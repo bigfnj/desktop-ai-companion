@@ -65,6 +65,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "missing-add-false", Run = (Action)MissingAddFalse },
                 new { Name = "duplicate-root-last-definition", Run = (Action)DuplicateRoot },
                 new { Name = "enclosing-conditions", Run = (Action)EnclosingConditions },
+                new { Name = "selection-constants", Run = (Action)SelectionConstants },
                 new { Name = "prepare-all-members", Run = (Action)PrepareAllMembers },
                 new { Name = "prepare-parses-once", Run = (Action)PrepareParsesOnce },
                 new { Name = "cross-schema-refusal", Run = (Action)CrossSchemaRefusal },
@@ -1264,6 +1265,27 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 using (JsonDocument map = JsonDocument.Parse(File.ReadAllText(fixture.MapPath)))
                     Require(map.RootElement.GetProperty("behaviours").GetProperty(root.Attribute("id").Value).GetString()
                         == "A|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Behavior[5]", "duplicate root refKey points at discarded definition");
+            }
+        }
+
+        private static void SelectionConstants()
+        {
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions();
+                actions.Root.AddFirst(S("Constant", A("Name", "threshold"), A("Value", "1")));
+                fixture.Actions(actions);
+                XDocument behaviors = BuildBehaviors();
+                behaviors.Descendants("Behavior").First().SetAttributeValue("Condition",
+                    "${mascot.totalCount < threshold && threshold === '07' && 'threshold'.length === 9}");
+                // The source collects *all* root constants before selection, including ones after the list.
+                behaviors.Root.Add(S("Constant", A("Name", "threshold"), A("Value", "07")));
+                behaviors.Root.Add(S("Constant", A("Name", "totalCount"), A("Value", "shadow")));
+                fixture.Behaviors(behaviors);
+                XDocument emitted = fixture.Convert();
+                Require(emitted.Descendants().Attributes("when").Any(a =>
+                    a.Value == "mascot.totalCount < \"07\" && \"07\" === '07' && 'threshold'.length === 9"),
+                    "selection constant lost its source string value, override order, or literal boundary");
             }
         }
 

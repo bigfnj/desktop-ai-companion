@@ -79,15 +79,15 @@ def write_conf(root, set_name, actions, behaviours):
     write_documents(root / "img" / set_name / "conf", actions, behaviours)
 
 
-def write_documents(conf, actions, behaviours):
+def write_documents(conf, actions, behaviours, action_constants=(), behaviour_constants=()):
     """One configuration folder's actions.xml and behaviors.xml, wherever the pack keeps them."""
     conf.mkdir(parents=True, exist_ok=True)
     (conf / "actions.xml").write_text(
         f'<?xml version="1.0" encoding="UTF-8"?>\n<Mascot xmlns="{NS}">\n  <ActionList>\n' + "\n".join(actions)
-        + "\n  </ActionList>\n</Mascot>\n", encoding="utf-8", newline="\n")
+        + "\n  </ActionList>\n" + "".join(c + "\n" for c in action_constants) + "</Mascot>\n", encoding="utf-8", newline="\n")
     (conf / "behaviors.xml").write_text(
         f'<?xml version="1.0" encoding="UTF-8"?>\n<Mascot xmlns="{NS}">\n  <BehaviorList>\n' + "\n".join(behaviours)
-        + "\n  </BehaviorList>\n</Mascot>\n", encoding="utf-8", newline="\n")
+        + "\n  </BehaviorList>\n" + "".join(c + "\n" for c in behaviour_constants) + "</Mascot>\n", encoding="utf-8", newline="\n")
 
 
 def sprites(root, set_name, count, prefix="shime"):
@@ -1503,6 +1503,25 @@ def pack_animation_choice(root):
         actions.append(act(name, "Stay", [anim([img("shime3.png")], Condition=condition),
                                            anim([img("shime6.png")])], Duration=100))
     member(root, "Alpha", actions, [beh("Frame", 1), beh("Once", 0, hidden=True)])
+
+
+def pack_selection_constant(root):
+    sprites(root, "Alpha", 6)
+    actions = [posed("Lead", "Stay", [img("shime1.png")], Duration=2),
+               posed("StringPath", "Stay", [img("shime3.png")], Duration=100),
+               posed("Other", "Stay", [img("shime6.png")], Duration=100)]
+    choices = [beh("Lead", 0), beh("StringPath", 1, Condition="#{threshold === '07'}"),
+               beh("Other", 1, Condition="#{threshold !== '07'}")]
+    write_documents(root / "img/Alpha/conf", actions + lifecycle_actions("shime"), choices + lifecycle_behaviours(),
+                    action_constants=['<Constant Name="threshold" Value="1"/>'],
+                    behaviour_constants=['<Constant Name="threshold" Value="07"/>'])
+
+
+PACKS["selection-constant"] = pack_selection_constant
+SCENARIOS.append(scenario(
+    "S-selection-constant-string-01", "Alpha leaves Lead for StringPath when the second document binds threshold to "
+    "the string 07. A numeric reading selects Other and displays a different sprite.",
+    "selection-constant", 8, [mascot("m1", "Alpha", "Lead", 640)], tape(0.5)))
 
 
 PACKS.update({"p2-toggle": pack_toggle_selection, "p2-condition": pack_condition_selection,

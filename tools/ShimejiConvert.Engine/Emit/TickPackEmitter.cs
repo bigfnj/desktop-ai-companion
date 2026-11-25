@@ -43,7 +43,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         // every name this emitter writes is already in KnownParameters, so the two scopes agree).
         private static readonly Func<string, bool> ActionScope = name =>
             Array.IndexOf(ShimejiFormatValidator.KnownParameters, name) >= 0 || Array.IndexOf(ShimejiFormatValidator.Locals, name) >= 0;
-        // A behaviour-selection condition sees the header constants only, and this emitter writes none.
+        // Source configuration constants are substituted as strings in behavior selection before parsing.
         private static readonly Func<string, bool> SelectionScope = name => false;
 
         /// <summary>Convert every immediate img/member directory. Returns the emitted animations.xml paths.
@@ -383,6 +383,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             private sealed class ActivationBounds { public int Count, Depth; }
             private readonly string _pack, _member;
             private readonly ShimejiSourceConfig _source;
+            private readonly Dictionary<string, string> _selectionConstants = new Dictionary<string, string>(StringComparer.Ordinal);
             private readonly List<XElement> _nodes = new List<XElement>();
             private readonly Dictionary<string, ShimejiSourceElement> _actions = new Dictionary<string, ShimejiSourceElement>(StringComparer.Ordinal);
             // Each nested action element and its node name (its Name, or the name an anonymous one is given).
@@ -530,8 +531,21 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 // through the document's own schema, exactly as the source compares them (see SchemaValue).
                 CheckRoot(_source.Actions.Root);
                 CheckRoot(_source.Behaviors.Root);
+                // Configuration.load collects the direct Constant children first. Main loads actions before behaviors;
+                // a later occurrence replaces the raw String in the selection map, regardless of its XML position.
+                foreach (ShimejiSourceElement constant in _source.Actions.Root.Children.Concat(_source.Behaviors.Root.Children)
+                    .Where(element => element.Kind == ShimejiSourceKind.Constant))
+                {
+                    string name = Required(constant, "Name");
+                    if (name == "mascot") continue; // Configuration.buildNextBehavior always replaces this entry.
+                    if (!Identifier.IsMatch(name) || !DesktopAICompanion.SafeScript.CanInlineBinding(name))
+                        Fail(constant, "TICK_SELECTION_CONSTANT_NAME: cannot represent the selection binding '" + name + "'");
+                    ShimejiSourceAttribute value = constant.Attribute("Value");
+                    _selectionConstants[name] = value == null ? null : value.RawValue;
+                }
                 foreach (ShimejiSourceElement list in _source.Actions.Root.Children)
                 {
+                    if (list.Kind == ShimejiSourceKind.Constant) continue;
                     if (list.Kind != ShimejiSourceKind.ActionList) Fail(list, "only ActionList is supported at the action document root");
                     Check(list);
                     foreach (ShimejiSourceElement action in list.Children)
@@ -546,6 +560,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 }
                 foreach (ShimejiSourceElement list in _source.Behaviors.Root.Children)
                 {
+                    if (list.Kind == ShimejiSourceKind.Constant) continue;
                     if (list.Kind != ShimejiSourceKind.BehaviorList) Fail(list, "only BehaviorList is supported at the behaviour document root");
                     Check(list);
                     CollectRoots(list, null);
@@ -1726,6 +1741,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 // Getter calls first, so a NaN part reads the same whether it calls getScreen() or names screen
                 // (review nit: the call form was refused as impure while the property form lowered).
                 string text = BeanProperties(attribute.Expression);
+                if (_selectionConstants.Count != 0 && scope == SelectionScope && owner.Kind != ShimejiSourceKind.Animation)
+                    text = BindSelectionConstants(text, owner);
                 // Decision 54: Math.random named without a call is NaN in the source (NaNLowering); it lowers only
                 // where this attribute's reader makes NaN a fixed value, and refuses by name everywhere else. Each part
                 // the pass replaces is first checked in this attribute's scope, with Math.random as a number (review
@@ -1991,6 +2008,35 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 if (type == "Move") return "0";
                 if (type == "Embedded" && Value(action, "Class") == "com.group_finity.mascot.action.Jump") return "0";
                 return null;
+            }
+
+            private string BindSelectionConstants(string text, ShimejiSourceElement owner)
+            {
+                // The host parses header constants as typed literals. Inlining a *quoted* source value preserves
+                // the source's string comparisons and coercions even for "07", "false", and script-looking text.
+                // Use the parser's tokens so a member or a word inside a quoted string retains its own meaning.
+                List<DesktopAICompanion.SafeScript.Token> tokens;
+                string error;
+                if (text.Length > DesktopAICompanion.SafeScript.MaximumLength
+                    || !DesktopAICompanion.SafeScript.Lexer.TryLex(text, out tokens, out error))
+                    return text; // The ordinary parser supplies the named refusal.
+                var result = new StringBuilder(text.Length);
+                int start = 0;
+                for (int i = 0; i < tokens.Count; ++i)
+                {
+                    var token = tokens[i];
+                    string value;
+                    if (token.Kind != DesktopAICompanion.SafeScript.TokenKind.Name || !_selectionConstants.TryGetValue(token.Text, out value)
+                        || (i > 0 && tokens[i - 1].Kind == DesktopAICompanion.SafeScript.TokenKind.Op && tokens[i - 1].Text == "."))
+                        continue;
+                    if ((value != null && value.Length > DesktopAICompanion.SafeScript.MaximumLength)
+                        || result.Length > DesktopAICompanion.SafeScript.MaximumLength)
+                        Fail(owner, "TICK_SELECTION_CONSTANT_LIMIT: the condition exceeds the expression length limit");
+                    result.Append(text, start, token.Offset - start);
+                    result.Append(JsonSerializer.Serialize(value));
+                    start = token.Offset + token.Text.Length;
+                }
+                return start == 0 ? text : result.Append(text, start, text.Length - start).ToString();
             }
 
             /// <summary>A Behavior, BehaviorReference, Condition or Animation selection condition: a literal boolean as

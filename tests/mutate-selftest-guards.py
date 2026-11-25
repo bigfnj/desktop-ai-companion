@@ -299,6 +299,13 @@ JOURNAL = None
 # (name, source file, find, replace, csproj to build, artifact that must advance,
 #  flag, marker, fragment of the assertion that must fail)
 CASES = (
+    # ---- lane bl/a ----
+    ("bl-a constants: a numeric-looking selection string is emitted as a number",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b"result.Append(JsonSerializer.Serialize(value));",
+     b"result.Append(int.TryParse(value, out int n) ? n.ToString(Invariant) : JsonSerializer.Serialize(value));",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/selection-constants",
+     "selection constant lost its source string value, override order, or literal boundary"),
     ("CheckAccepts given an input that is REJECTED",
      HARD,
      b'                    CheckAccepts("exact sprite pixel budget accepted",\n'

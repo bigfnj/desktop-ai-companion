@@ -94,7 +94,7 @@ namespace DesktopAICompanion
             public bool NewlineBefore;
         }
 
-        private static class Lexer
+        internal static class Lexer
         {
             private const char Backslash = (char)92;
             private const char SingleQuote = (char)39;
@@ -433,6 +433,11 @@ namespace DesktopAICompanion
             + "toLocaleString toLocaleUpperCase toLowerCase toPrecision toString toUpperCase trim trimLeft "
             + "trimRight valueOf wait ").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
         // END GENERATED nashorn-primitive-surface
+
+        internal static bool CanInlineBinding(string name)
+        {
+            return !IsReservedLiteral(name) && !ReservedWords.Contains(name) && !EngineBuiltins.Contains(name);
+        }
 
         private static bool IsReservedLiteral(string name)
         {
