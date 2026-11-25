@@ -268,6 +268,11 @@ namespace DesktopAICompanion
                 "anchor (ax, ay) is outside", "a pose anchor x past +" + limit + " is refused", ref failures, output);
             ExpectRefused(classic, r => { pose(r).AnchorY = -limit - 1; pose(r).AnchorYSpecified = true; },
                 "anchor (ax, ay) is outside", "a pose anchor y past -" + limit + " is refused", ref failures, output);
+            // N-audit-1106-147: the type's anchor, every pose's default, is held to the same bound, refused by its own name.
+            ExpectRefused(classic, r => { r.Image.AnchorX = limit + 1; r.Image.AnchorXSpecified = true; },
+                "image/anchorx " + (limit + 1) + " is outside", "an image anchor x past +" + limit + " is refused by name", ref failures, output);
+            ExpectRefused(classic, r => { r.Image.AnchorY = -limit - 1; r.Image.AnchorYSpecified = true; },
+                "image/anchory " + (-limit - 1) + " is outside", "an image anchor y past -" + limit + " is refused by name", ref failures, output);
             ExpectRefused(classic, r =>
                 {
                     r.Header.Clock = null;
@@ -288,11 +293,13 @@ namespace DesktopAICompanion
                     p.RightHeight = cellHeight; p.RightHeightSpecified = true;
                     p.AnchorX = limit; p.AnchorXSpecified = true;
                     p.AnchorY = -limit; p.AnchorYSpecified = true;
+                    r.Image.AnchorX = -limit; r.Image.AnchorXSpecified = true;
+                    r.Image.AnchorY = limit; r.Image.AnchorYSpecified = true;
                 });
             XmlData.RootNode parsed;
             string error;
             Check(CompanionXmlValidator.TryParseWithFeatures(Serialize(edges), AllExtensionFeatures, out parsed, out error),
-                "extension gate: WITNESS a pose using all six geometry attributes at their edges validates" + FormatError(error),
+                "extension gate: WITNESS a pose using all six geometry attributes at their edges validates, with an image anchor at its edges" + FormatError(error),
                 ref failures, output);
             XmlData.PoseNode read = parsed == null ? null : parsed.Animations.Animation[2].Act.Variants.Variant[0].Pose[0];
             Check(read != null && read.Width == cellWidth && read.Height == 1 && read.RightWidth == 1 && read.RightHeight == cellHeight

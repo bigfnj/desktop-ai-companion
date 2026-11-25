@@ -30237,6 +30237,22 @@ CASES = (
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "hang: POSITIVE CONTROL a rising pet hangs from the same window once its cloak is lifted ("),
 
+    # ---- lane bl/b ----
+    # Backlog burn-down 2026-11-25, lane B (shimeji-host). Each case is the defect its item named, put back; labels are
+    # the checks that must fail. Named "bl/b:" so one --only=bl/b: run covers the lane.
+    ("bl/b: an image anchor x past the pose bound is let through (N-audit-1106-147)",
+     os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
+     b'image.AnchorX > MaximumPoseAnchor))',
+     b'image.AnchorX > MaximumPoseAnchor + 1))',
+     HOST_CSPROJ, HOST_DLL,
+     SECURITY, None, 'an image anchor x past +4096 is refused by name'),
+    ("bl/b: an image anchor y past the pose bound is let through (N-audit-1106-147)",
+     os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
+     b'(image.AnchorY < -MaximumPoseAnchor ||',
+     b'(image.AnchorY < -MaximumPoseAnchor - 1 ||',
+     HOST_CSPROJ, HOST_DLL,
+     SECURITY, None, 'an image anchor y past -4096 is refused by name'),
+    # ---- end lane bl/b ----
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.
     # The B2/B3 cases of the same lane are in tests/mutate-diagnostics.py, which grades --wpf-options-selftest.

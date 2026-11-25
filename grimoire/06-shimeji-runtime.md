@@ -99,6 +99,8 @@ run.
 
 - **`<image><anchorx>`, `<anchory>`.** The type's default contact point (Shimeji's ImageAnchor) in cell pixels,
   before scaling, used by every pose that does not give its own (below). The default is bottom-centre, (cellW/2, cellH).
+  The validator holds each to -4096..4096, the bound a pose's own `ax`, `ay` is held to, and refuses a value past it
+  by name (`image/anchorx` or `image/anchory`).
 - **Per-pose geometry.** In the source every image has its OWN size and anchor (`ImagePairLoader.java:37-38`), and four
   things read them: the window rectangle, the off-screen drop-in test (`UserBehavior.java:252-255`, the image's left,
   right and top edges against the screen), a mirrored hotspot (`Hotspot.java:31`, the image's width) and Dragged's and
