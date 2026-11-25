@@ -687,6 +687,31 @@ namespace DesktopAICompanion
                 "WITNESS a decimal literal no longer read as before.");
         }
 
+        private static void TestTickLiteralJavaTrim()
+        {
+            // N-bd-host-mute-1-05: Double.parseDouble trims with String.trim(), every character at or below U+0020 and
+            // nothing else, so a literal padded with a next line (U+0085), a no-break space (U+00A0) or another Unicode
+            // space separator (U+2007, U+3000) stays the String the author wrote. One case per character class.
+            foreach (string pad in new[] { "\u0085", "\u00a0", "\u2007", "\u3000", "\u2028" })
+            {
+                foreach (string s in new[] { pad + "1", "1" + pad })
+                {
+                    ScriptValue v = TickType.ParseLiteral(s);
+                    AssertTrue(v.Kind == ScriptValueKind.String && v.Text == s,
+                        "A literal padded with U+" + ((int)pad[0]).ToString("X4") + " was trimmed as .NET trims, not as Java's trim(): '"
+                        + s + "' gave " + v.Kind);
+                }
+            }
+            // WITNESS: what Java's trim() does take (a space, a tab, a line feed, NUL and U+001F, both ends) still reads as
+            // the number, so the refusals above are the character class and not the padding.
+            foreach (string s in new[] { " 1 ", "\t1\n", "\u00001\u001f", "\r\n 2.5d \t" })
+            {
+                ScriptValue v = TickType.ParseLiteral(s);
+                AssertTrue(v.Kind == ScriptValueKind.Number,
+                    "WITNESS a literal padded with characters Java's trim() takes no longer reads as a number: '" + s.Replace("\u0000", "\\0") + "' gave " + v.Kind);
+            }
+        }
+
         private static void TestTickHandOffBound()
         {
             // UserBehavior.init hands a behaviour whose action cannot start straight to the next, one call inside the

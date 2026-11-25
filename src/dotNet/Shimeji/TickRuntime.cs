@@ -539,10 +539,12 @@ namespace DesktopAICompanion.Shimeji
             _world.ReportFault(_mascot, message + " in '" + source + "'", null, null);
         }
 
-        /// <summary>How many script faults this context has reported: an observation-only counter (CONTRACT v1.4 P2-A, the
-        /// one added state write, read by no engine path), so a passive read record can say a fault was reported during
-        /// its read. Counted here rather than in TickWorld.ReportFault, whose body a source invariant pins as exactly the
-        /// observer call; every script fault reaches the context (SafeScript's error path, TickVars.Get's self-reference).</summary>
+        /// <summary>How many script faults this context has reported: added as an observation-only counter (CONTRACT v1.4
+        /// P2-A, the one added state write), so a passive read record can say a fault was reported during its read. One
+        /// engine path reads it since N-bd-host-mute-1-03: TickMute.Apply, so a faulted Sound stops no clip (product lead
+        /// L3); it writes nothing, so every evaluation and trace line stays as it was. Counted here rather than in
+        /// TickWorld.ReportFault, whose body a source invariant pins as exactly the observer call; every script fault
+        /// reaches the context (SafeScript's error path, TickVars.Get's self-reference).</summary>
         public int FaultsReported { get; private set; }
 
         private ITickBorder Resolve(ScriptBorderId border)

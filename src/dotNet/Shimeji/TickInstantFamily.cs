@@ -65,21 +65,41 @@ namespace DesktopAICompanion.Shimeji
             // read selected, the result's kind before display coercion and whether a fault was reported during it. Every
             // completed read reaches the observer exactly once with that record: through Muted on the two branches that
             // report a `mute` (each still before its TickSound call), or through MuteReadNoEvent on the null-with-Sounds-off
-            // branch, which reports nothing. No second read, no second settings read, and TickSound receives the same
-            // argument as before; TickHost's observer stays a no-op.
+            // branch, which reports nothing. No second read and no second settings read; TickHost's observer stays a no-op.
+            //
+            // Two product repairs leave the observer calls, and so the parity trace, exactly as they were; only what
+            // TickSound is handed changes (CONTRACT v1.4 product leads L1 and L3, whose contract text is the parity lane's).
+            // N-bd-host-mute-1-03 (L3): the source's getSound() throws on a failed script and its Mute stops nothing, where
+            // a host script fault yields Null; that Null took the no-Sound branch and stopped every clip of every companion.
+            // The engine now counts the faults its own read reported (the context's count, also read by EvalString's
+            // passive record) and a faulted Null stops nothing. A script that yields null with no fault still stops all.
+            // N-bd-host-mute-1-01 (L1): a literal Sound that compiled to a number (01, 1.0, 1d) stopped clips by the
+            // number's display text (1); it stops them by the text written, as the source's String constant does.
             TickParamRead read;
+            int faultsBefore = Context.FaultsReported;
             string sound = EvalString("Sound", null, null, out read);
+            bool faulted = Context.FaultsReported != faultsBefore;
             if (sound != null)
             {
                 World.Observer.Muted(Mascot, sound, this, read);
-                TickSound.MuteNamed(World, Mascot, sound);
+                TickSound.MuteNamed(World, Mascot, WrittenLiteralSound() ?? sound);
             }
             else if (World.Settings.Get("Sounds", Mascot.Type.Name))
             {
                 World.Observer.Muted(Mascot, null, this, read);
-                TickSound.MuteAll(World, Mascot);
+                if (!faulted) TickSound.MuteAll(World, Mascot);
             }
             else World.Observer.MuteReadNoEvent(Mascot, this, read);
+        }
+
+        /// <summary>The Sound literal's written text when the definition read is a literal that compiled to a number (its
+        /// display text can differ from what was written), else null: the engine's display text stands. Passive, as
+        /// CurrentOffers' selection is: nothing is evaluated.</summary>
+        private string WrittenLiteralSound()
+        {
+            bool local;
+            TickParamDef winner = Vars.Selection("Sound", out local);
+            return !local && winner != null && winner.Program == null && winner.Literal.Kind == ScriptValueKind.Number ? winner.Text : null;
         }
     }
 

@@ -109,6 +109,7 @@ namespace DesktopAICompanion
                 Run("Tick engine: a start companion whose first behaviour cannot be built is reported and never joins", TestTickStartCannotBuild);
                 Run("Tick engine: behaviours that cannot start hand on a bounded number of times, then end the companion", TestTickHandOffBound);
                 Run("Tick literals: a hexadecimal floating literal reads as Double.parseDouble reads it", TestTickHexLiterals);
+                Run("Tick literals: a literal is trimmed as Java's trim() trims it, and nothing else", TestTickLiteralJavaTrim);
                 Run("Tick clock: the host steps on the source's 40 ms wall clock, whatever its timer's period", TestTickClockPacer);
                 Run("Tick instant Look and Offset apply at initialisation", TestTickLookAndOffset);
                 Run("Tick instant Mute and BringToFront", TestTickMuteAndFront);

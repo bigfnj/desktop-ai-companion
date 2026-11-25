@@ -167,6 +167,8 @@ namespace DesktopAICompanion
             w2.CreateAtStart("m1", alpha, new TickPoint(640, 680), false, "Hush");
             AssertEqual("stop Alpha/la@-6", string.Join("|", soft.Calls),
                 "A named Mute did not stop the initiator's running clip at a volume other than 0 dB: " + string.Join("|", soft.Calls));
+            // In this group, not one of its own, so a mutant that drops the named Mute fails one group (lane bl/b).
+            TestTickSoundMuteWrittenLiteral();
         }
 
         private static void TestTickSoundMuteAll()
@@ -191,6 +193,69 @@ namespace DesktopAICompanion
             w2.CreateAtStart("m1", alpha, new TickPoint(640, 680), false, "HushAll");
             AssertTrue(kept.Calls.Count == 0 && kept.Running.Contains("Beta/la@0"),
                 "A Mute with no Sound stopped clips while the initiator's sounds were off.");
+            // In this group, not one of its own, so a mutant that drops the no-Sound Mute fails one group (lane bl/b).
+            TestTickSoundMuteFaulted();
+        }
+
+        /// <summary>A type whose poses name the clips "1" and "01x", and whose Hush runs a Mute with the given Sound.</summary>
+        private static TickType TMuteClipsType(string name, XmlData.ParamNode sound)
+        {
+            return TickType.Compile(name, TickDoc(
+                TRoute(TEdge(10, 1), TEdge(11, 0), TEdge(12, 0)),
+                TBeh(10, "Hush", "Hush", 1, null),
+                TBeh(11, "One", "One", 0, null),
+                TBeh(12, "Oh", "Oh", 0, null),
+                TAct(30, "One", "Stay", null, new[] { TParam("Duration", "50") }, TSound(0, 5, "1")),
+                TAct(31, "Oh", "Stay", null, new[] { TParam("Duration", "50") }, TSound(0, 5, "01x")),
+                TAct(34, "Rest", "Stay", null, new[] { TParam("Duration", "50") }, TPose(2, 1)),
+                TSequence(35, "Hush", "MuteIt", "Rest"),
+                sound == null ? TInstant(36, "MuteIt", "Mute") : TInstant(36, "MuteIt", "Mute", sound)));
+        }
+
+        /// <summary>The clips a Hush of <paramref name="t"/> stopped, with "1" and "01x" both running.</summary>
+        private static string TMuteClipsStopped(TickType t, TickLog log)
+        {
+            var clips = new TickClipDesk();
+            clips.Running.Add(t.Name + "/1@0");
+            clips.Running.Add(t.Name + "/01x@0");
+            TickWorld w = TSoundWorld(log, clips, null, t);
+            w.CreateAtStart("m1", t, new TickPoint(640, 680), false, "Hush");   // the Mute applies at initialisation
+            return string.Join("|", clips.Calls);
+        }
+
+        private static void TestTickSoundMuteWrittenLiteral()
+        {
+            // N-bd-host-mute-1-01 (CONTRACT v1.4 product lead L1): a literal Sound that reads as a number compiles to one, and
+            // its display text is not what was written (01 displays 1). The source's constant is the String written, so the
+            // clips stopped are the ones whose names start with "01", never "1". The observer is still told the engine's
+            // display, so the parity trace is unchanged.
+            var log = new TickLog();
+            string stopped = TMuteClipsStopped(TMuteClipsType("Alpha", TParam("Sound", "01")), log);
+            AssertEqual("stop Alpha/01x@0", stopped,
+                "A literal Sound that reads as a number stopped clips by its display text, not by the text written: " + stopped);
+            AssertTrue(log.Events.Contains("m1 mute 1"), "The observer was not told the engine's display text for a numeric literal: "
+                + string.Join("; ", log.Events));
+            // WITNESS: a numeric literal whose display is its text still stops by it, so the case above is the spelling and
+            // not every numeric literal being dropped.
+            string plain = TMuteClipsStopped(TMuteClipsType("Alpha", TParam("Sound", "1")), new TickLog());
+            AssertEqual("stop Alpha/1@0", plain, "WITNESS a literal Sound 1 no longer stopped the clip named 1: " + plain);
+        }
+
+        private static void TestTickSoundMuteFaulted()
+        {
+            // N-bd-host-mute-1-03 (CONTRACT v1.4 product lead L3): a Sound script that faults yields Null, which took the
+            // no-Sound branch and stopped every clip of every companion; the source's failed getSound() stops nothing. The
+            // self-reference ${Sound} faults (TickVars.Get) and reads null. The observer still gets its mute, so the trace
+            // is unchanged; only the clips are left alone.
+            var log = new TickLog();
+            string faulted = TMuteClipsStopped(TMuteClipsType("Alpha", TParam("Sound", "Sound", "action")), log);
+            AssertTrue(faulted.Length == 0 && log.Faults.Exists(f => f.Contains("refers to itself")),
+                "A Mute whose Sound script faulted stopped clips (the source's failed read stops none): [" + faulted + "], faults "
+                + string.Join("; ", log.Faults));
+            // WITNESS: a script that yields null with no fault is the source's null Sound, and still stops every clip.
+            string unfaulted = TMuteClipsStopped(TMuteClipsType("Alpha", TParam("Sound", "null", "action")), new TickLog());
+            AssertEqual("stop Alpha/01x@0|stop Alpha/1@0", unfaulted,
+                "WITNESS a Sound script that yields null with no fault no longer stopped every clip: " + unfaulted);
         }
 
         private static void TestTickSoundVolume()
