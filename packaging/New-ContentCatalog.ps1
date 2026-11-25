@@ -64,6 +64,8 @@ $rawBase = "https://raw.githubusercontent.com/$owner/$repo/$Branch"
 # Test-ContentCatalogIntegrity.ps1 so the generator and the check cannot disagree about which bytes
 # a recorded sha256 describes.
 . (Join-Path $PSScriptRoot 'ContentCatalogAssets.ps1')
+# A companion's tick variant is read from its folder by the same helper the verifier uses.
+. (Join-Path $PSScriptRoot 'CompanionTickVariant.ps1')
 # The asset reader keeps one `git cat-file --batch` child open across the three loops below. This
 # script signals every failure by throw and is straight-line code, so the child is closed by a trap
 # on any terminating error and by the explicit Stop-CatalogAssetBatch at the end of the module loop
@@ -147,7 +149,7 @@ foreach ($dir in (Get-ChildItem -LiteralPath $petsRoot -Directory | Sort-Object 
                "the count being wrong rather than the pet being empty, and a catalog that ships it would " +
                "tell every user this companion is empty.")
     }
-    $pets += [ordered]@{
+    $petEntry = [ordered]@{
         id         = $id
         name       = if ($names.ContainsKey($id)) { $names[$id] } else { Get-PrettyName $id }
         author     = if ($authors.ContainsKey($id)) { $authors[$id] } else { '' }
@@ -157,6 +159,34 @@ foreach ($dir in (Get-ChildItem -LiteralPath $petsRoot -Directory | Sort-Object 
         animations = $animationCount
         sounds     = $soundCount
     }
+    # THE TICK VARIANT (N-shipped-shimeji-tick-01), when Companions\<id>\tick holds one. The keys above stay the classic
+    # file's, because every app released before the variant reader installs that file and ignores "tick" (shown on the
+    # released 1.11.0, 1.11.2 and 1.12.0 builds; the register's bl/c entry). Pack id, member keys and the main member come
+    # from each document's own header (CompanionTickVariant.ps1); the counts are the main member's, with the classic
+    # counts' two patterns, since the main member is what the installed card shows.
+    $tickLayout = Get-CompanionTickLayout $dir.FullName
+    if ($null -ne $tickLayout) {
+        $tickMembers = @()
+        foreach ($member in $tickLayout.Members) {
+            $memberAsset = Get-CatalogAsset $RepoRoot "Companions/$id/tick/$($member.File)" $member.Path
+            $tickMembers += [ordered]@{
+                key    = $member.Member
+                url    = "$rawBase/Companions/$id/tick/$($member.File)"
+                sha256 = $memberAsset.Sha256
+                bytes  = $memberAsset.Bytes
+            }
+        }
+        $mainText = Get-Content -LiteralPath $tickLayout.Members[0].Path -Raw -Encoding UTF8
+        $petEntry['tick'] = [ordered]@{
+            minHostVersion = $tickLayout.Floor
+            pack           = $tickLayout.PackId
+            main           = $tickLayout.Main
+            animations     = ([regex]::Matches($mainText, '<animation\s')).Count
+            sounds         = ([regex]::Matches($mainText, '<sound\b')).Count
+            members        = @($tickMembers)
+        }
+    }
+    $pets += $petEntry
 }
 
 # A count that is zero for EVERY companion is a broken pattern, not a silent corpus. This check exists
@@ -343,7 +373,9 @@ $catalog = [ordered]@{
     packs       = @($packs)
     modules     = @($modules)
 }
-$json = $catalog | ConvertTo-Json -Depth 6
+# Depth 8: a tick member is six levels down (catalog, companions, entry, tick, members, member), and past -Depth the
+# serialiser writes an object's type name in its place.
+$json = $catalog | ConvertTo-Json -Depth 8
 # Written to a scratch file FIRST, judged there by the app's own parser, and only then copied over the real
 # one byte for byte: a refused catalog never replaces a good catalog.json, and the bytes judged are the bytes
 # that land. Every refusal is listed, so one run names every entry to fix.
@@ -363,5 +395,5 @@ try {
 }
 finally { try { [IO.File]::Delete($candidatePath) } catch { } }
 Write-Host (
-    "Wrote $($pets.Count) pets + $($packs.Count) packs + $($modules.Count) modules to $OutputPath" ) `
+    "Wrote $($pets.Count) pets ($(@($pets | Where-Object { $_.Contains('tick') }).Count) with a tick variant) + $($packs.Count) packs + $($modules.Count) modules to $OutputPath" ) `
     -ForegroundColor Green
