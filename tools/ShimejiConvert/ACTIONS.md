@@ -78,6 +78,21 @@ The Mute counts cover recorded sound intentions. BringToFront uses a synthetic o
 Actual audio stopping and desktop window stacking require separate observations. The 20 later expression
 fixtures and the private skin recordings are outside the 176-case denominator.
 
+Twelve Mute fixtures remain **ungraded** because the source throws. Each suffix in the table names a
+synthetic fixture of the form `S-mute-<suffix>-01`.
+
+| Fixture suffix | Observed source failure |
+|---|---|
+| `computed-number` | The computed prefix is an Integer. The String cast throws `ClassCastException`. |
+| `literal-hex`, `literal-infinity`, `literal-nan`, `literal-negative-infinity`, `literal-number`, `literal-space-number` | Each prefix parses as a Double. The String cast throws `ClassCastException`. |
+| `literal-true` | The prefix parses as a Boolean. The String cast throws `ClassCastException`. |
+| `fault-off`, `fault-on`, `fault-refs` | Evaluating `Foo` raises a Nashorn `ReferenceError` because the name is undefined. |
+| `self-reference` | Evaluating the self-referential parameter recurses until Java throws `StackOverflowError`. |
+
+The two remaining historical Mute aborts came from the observation harness. `S-mute-draw-proof-01`
+has a script draw with no source-site identity. In `S-mute-literal-space-01` the Mute observer reports
+an incomplete entry after the Windows path reader throws.
+
 ## Converter stage and historical evidence
 
 The test-only command emits the tick subset described below from the ordered source IR:
@@ -263,6 +278,14 @@ id and label are its name (the source keys a disabled behaviour by name), and ea
 BehaviorReference that says Toggleable itself names it; a name over 64 characters is refused. A behaviour
 named exactly Fall, Thrown or Dragged never becomes a toggle, whatever it says, as the source's builder
 overrides the flag for those three.
+
+The host deliberately offers numeric and Boolean **literal** affordances as text. For example,
+`Affordance="42"` offers `42`, and `Affordance="true"` offers `true`. In Shimeji-EE,
+`Variable.parseConstant` types these as Double and Boolean. `ActionBase.getAffordance` asks
+`eval` for `String.class` and the cast throws. The host keeps an authored literal usable as a
+social signal. It stores the text in the action's offers and reads the scan parameter through
+`TickSocialFamily.Affordance`. Scripted offers still require a String result.
+
 A Japanese-vocabulary document's enumerated values are read through its own schema: its Type and BorderType
 values map to the English ones the host reads, and one with no mapping, or a scripted BorderType, is refused by
 name. A member whose behaviour document is Japanese (with no information document after it) enters its
