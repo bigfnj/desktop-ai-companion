@@ -1,5 +1,5 @@
 {
-  "scope": "Hand-derived future scanner controls only; no scanner implementation/runtime proof.",
+  "scope": "Shared candidate scanner controls for the host, oracle and comparer, revision H and CONTRACT section 11.11 S10.",
   "vectors": [
     {
       "name": "before-marker-NaN",
@@ -8,7 +8,7 @@
       "stopReason": "lexical",
       "offset": 5,
       "derivation": "At byte 5, N cannot begin a JSON value; no marker has completed.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "before-marker-Infinity",
@@ -17,7 +17,7 @@
       "stopReason": "lexical",
       "offset": 5,
       "derivation": "At byte 5, I cannot begin a JSON value; no marker has completed.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "before-marker--Infinity",
@@ -26,7 +26,7 @@
       "stopReason": "lexical",
       "offset": 6,
       "derivation": "The minus at byte 5 can begin a number, but I at byte 6 cannot continue it.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "before-marker-01",
@@ -35,7 +35,7 @@
       "stopReason": "lexical",
       "offset": 6,
       "derivation": "Zero at byte 5 forms the permitted leading-zero number; the second digit at byte 6 is not a permitted continuation.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "after-marker-minus-infinity",
@@ -44,7 +44,7 @@
       "stopReason": "lexical",
       "offset": 44,
       "derivation": "Completed marker survives later lexical error.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "after-root-invalid-raw-byte",
@@ -53,7 +53,7 @@
       "stopReason": "utf8",
       "offset": 38,
       "derivation": "Decode the next scalar before trailing-root lexical classification.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "after-root-nonascii-scalar",
@@ -62,7 +62,7 @@
       "stopReason": "lexical",
       "offset": 38,
       "derivation": "Decode the next scalar before trailing-root lexical classification.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "after-root-ascii-junk",
@@ -71,7 +71,7 @@
       "stopReason": "lexical",
       "offset": 38,
       "derivation": "Decode the next scalar before trailing-root lexical classification.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "complete-with-trailing-whitespace",
@@ -80,7 +80,7 @@
       "stopReason": "none",
       "offset": 42,
       "derivation": "Complete JSON plus allowed whitespace, absolute offset includes whitespace.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "completed-marker-before-eof",
@@ -89,7 +89,7 @@
       "stopReason": "eof",
       "offset": 37,
       "derivation": "Completed value token is enough even though root is incomplete.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "unfinished-marker-string",
@@ -98,7 +98,7 @@
       "stopReason": "eof",
       "offset": 36,
       "derivation": "No completed STRING value token.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "six-raw-byte-unpaired-root-name",
@@ -107,7 +107,7 @@
       "stopReason": "none",
       "offset": 49,
       "derivation": "Code-unit name unequal to schema, no scalar-decoding stop.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "twenty-five-raw-byte-unpaired-marker-value",
@@ -116,7 +116,7 @@
       "stopReason": "none",
       "offset": 38,
       "derivation": "Equal raw length is deliberate; decoded value is not the ASCII marker.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "before-marker-raw-ff",
@@ -125,7 +125,7 @@
       "stopReason": "utf8",
       "offset": 2,
       "derivation": "The FF byte at 2 can begin no well-formed UTF-8 sequence; its first maximal subpart starts at 2, before any marker.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "before-marker-encoded-surrogate",
@@ -134,7 +134,7 @@
       "stopReason": "utf8",
       "offset": 2,
       "derivation": "The first maximal subpart of ED A0 80 starts at ED at byte 2; encoded surrogate scalars are ill-formed UTF-8, so no later marker is discovered.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "before-marker-overlong",
@@ -143,7 +143,7 @@
       "stopReason": "utf8",
       "offset": 2,
       "derivation": "C0 at byte 2 can begin no well-formed UTF-8 sequence; the first maximal subpart starts there, before any marker.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "before-marker-above-max",
@@ -152,7 +152,7 @@
       "stopReason": "utf8",
       "offset": 2,
       "derivation": "F4 followed by 90 would encode above U+10FFFF; the first maximal subpart begins at byte 2, before any marker.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "truncated-multibyte-at-eof",
@@ -161,7 +161,7 @@
       "stopReason": "utf8",
       "offset": 6,
       "derivation": "The scalar starting with E2 at byte 6 lacks its last continuation byte at EOF; report utf8 at first maximal-subpart start 6, not eof at input length 8.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "raw-utf8-fault-before-invalid-escape",
@@ -170,7 +170,7 @@
       "stopReason": "utf8",
       "offset": 6,
       "derivation": "No token-wide lazy decoder may prefer the later invalid escape.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "earlier-json-stop-before-later-utf8",
@@ -179,7 +179,7 @@
       "stopReason": "lexical",
       "offset": 0,
       "derivation": "No whole-file UTF8 prevalidation or recovery into the later marker.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "leading-complete-bom",
@@ -188,7 +188,7 @@
       "stopReason": "bom",
       "offset": 0,
       "derivation": "The complete initial BOM is the explicit profile exception.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "root-plus-63-arrays-depth64",
@@ -197,7 +197,7 @@
       "stopReason": "none",
       "offset": 133,
       "derivation": "Root container depth1 plus63 arrays is allowed.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "root-plus-64-arrays-depth65",
@@ -206,7 +206,7 @@
       "stopReason": "depth",
       "offset": 68,
       "derivation": "Opening array64 is container65 at absolute byte5+63.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "marker-before-depth65",
@@ -215,7 +215,7 @@
       "stopReason": "depth",
       "offset": 105,
       "derivation": "Earlier completed root marker survives the depth stop.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "nonobject-root-with-nested-lookalike",
@@ -224,7 +224,7 @@
       "stopReason": "none",
       "offset": 40,
       "derivation": "Nonobject root yields no candidate but scanning facts still cover the full document.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "empty-input",
@@ -233,7 +233,7 @@
       "stopReason": "eof",
       "offset": 0,
       "derivation": "No complete root at EOF.",
-      "status": "normative expected facts; not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "whitespace-only",
@@ -242,7 +242,7 @@
       "stopReason": "eof",
       "offset": 2,
       "derivation": "No root value begins before input length 2; otherwise well-formed UTF-8 is exhausted.",
-      "status": "normative expected facts; hand-derived, not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "multibyte-cut-short-by-string-quote",
@@ -251,7 +251,7 @@
       "stopReason": "utf8",
       "offset": 6,
       "derivation": "The scalar beginning with E2 at byte 6 has one continuation byte, then a quote rather than the required continuation. First maximal-subpart start is 6, not the rejection-detection position 8.",
-      "status": "normative expected facts; hand-derived, not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "depth64-number-then-forbidden-array",
@@ -260,7 +260,7 @@
       "stopReason": "lexical",
       "offset": 65,
       "derivation": "At byte 65 a bracket cannot follow the number in an array without a comma; it does not open container 65.",
-      "status": "normative expected facts; hand-derived, not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "depth64-object-forbidden-array-name",
@@ -269,7 +269,7 @@
       "stopReason": "lexical",
       "offset": 64,
       "derivation": "The object at byte 63 is container 64. At byte 64 only a member name or object end is legal, so [ is lexical and opens nothing.",
-      "status": "normative expected facts; hand-derived, not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "depth64-value-position-array65",
@@ -278,7 +278,7 @@
       "stopReason": "depth",
       "offset": 64,
       "derivation": "The bracket at byte 64 is in a permitted value position and would open container 65.",
-      "status": "normative expected facts; hand-derived, not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "candidate-with-unpaired-pack-value",
@@ -287,7 +287,7 @@
       "stopReason": "none",
       "offset": 54,
       "derivation": "The completed schema marker is remembered. The pack escape follows the code-unit lexical grammar. A protective eager getter must yield no usable folder, then full-byte admission rejects the unregistered candidate.",
-      "status": "normative expected facts; hand-derived, not executed by this proposal"
+      "status": "normative scanner expectation"
     },
     {
       "name": "marker-before-depth64-forbidden-array",
@@ -296,7 +296,169 @@
       "stopReason": "lexical",
       "offset": 106,
       "derivation": "Root object plus 63 arrays reaches depth 64. A bracket after 1 is grammatically forbidden, so the earlier marker survives a lexical stop, not a depth stop.",
-      "status": "normative expected facts; hand-derived, not executed by this proposal"
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-huge-exponent-before-marker",
+      "inputHex": "7b2261223a31653130303030302c22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",
+      "candidate": true,
+      "stopReason": "none",
+      "offset": 51,
+      "derivation": "H :56, :195: 1e100000 is a valid number token, no float-range stop; the later marker counts.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-after-marker-NaN",
+      "inputHex": "7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32222c2261223a4e614e7d",
+      "candidate": true,
+      "stopReason": "lexical",
+      "offset": 42,
+      "derivation": "H :191: NaN after a completed marker is lexical at N and the marker is remembered.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-duplicate-schema-v2-then-v1",
+      "inputHex": "7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32222c22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f31227d",
+      "candidate": true,
+      "stopReason": "none",
+      "offset": 75,
+      "derivation": "H :50: duplicates are not collapsed; the earlier completed marker is sticky.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-duplicate-schema-v1-then-v2",
+      "inputHex": "7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f31222c22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",
+      "candidate": true,
+      "stopReason": "none",
+      "offset": 75,
+      "derivation": "H :50: the later marker is a candidate too.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-escaped-schema-name",
+      "inputHex": "7b227363685c75303036356d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",
+      "candidate": true,
+      "stopReason": "none",
+      "offset": 43,
+      "derivation": "H :48, :56: the DECODED name is compared, so an escaped e still spells schema.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-escaped-solidus-in-marker",
+      "inputHex": "7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f5c2f32227d",
+      "candidate": true,
+      "stopReason": "none",
+      "offset": 39,
+      "derivation": "H :56: an escaped solidus decodes to the marker's slash.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-case-folded-schema-name",
+      "inputHex": "7b22536368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",
+      "candidate": false,
+      "stopReason": "none",
+      "offset": 38,
+      "derivation": "H :48: ordinal and case-sensitive, so Schema is not schema.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-nested-object-lookalike",
+      "inputHex": "7b2261223a7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d7d",
+      "candidate": false,
+      "stopReason": "none",
+      "offset": 44,
+      "derivation": "H :48: only an immediate root member is a candidate site.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-object-valued-schema-lookalike",
+      "inputHex": "7b22736368656d61223a7b2276223a227368696d656a692d7061726974792d7363656e6172696f2f32227d7d",
+      "candidate": false,
+      "stopReason": "none",
+      "offset": 44,
+      "derivation": "H :48: an object-valued schema member is no completed STRING marker.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-string-description-lookalike",
+      "inputHex": "7b226465736372697074696f6e223a225c22736368656d615c223a5c227368696d656a692d7061726974792d7363656e6172696f2f325c22227d",
+      "candidate": false,
+      "stopReason": "none",
+      "offset": 58,
+      "derivation": "H :48: the marker spelled inside a string value is text, not a member.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-longer-surrogate-root-name",
+      "inputHex": "7b22736368656d615c7544433030223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",
+      "candidate": false,
+      "stopReason": "none",
+      "offset": 44,
+      "derivation": "H :195: schema then an unpaired low surrogate is a different, longer name; unequal, no stop.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-seven-raw-byte-surrogate-root-name",
+      "inputHex": "7b22735c7544383030223a312c22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",
+      "candidate": true,
+      "stopReason": "none",
+      "offset": 50,
+      "derivation": "H :195: a different-length unpaired name is unequal without stopping; the later marker counts.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-paired-surrogate-root-name-then-marker",
+      "inputHex": "7b225c75443833445c7544453030223a312c22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",
+      "candidate": true,
+      "stopReason": "none",
+      "offset": 55,
+      "derivation": "H :56: a paired escape is two code units, unequal to schema; the later marker counts.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-longer-surrogate-marker-value",
+      "inputHex": "7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f325c7544433030227d",
+      "candidate": false,
+      "stopReason": "none",
+      "offset": 44,
+      "derivation": "H :195: the marker followed by an unpaired surrogate is a longer value; unequal, no stop.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-shorter-marker-value",
+      "inputHex": "7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f227d",
+      "candidate": false,
+      "stopReason": "none",
+      "offset": 37,
+      "derivation": "H :48: a proper prefix of the marker is not the marker.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-partial-bom",
+      "inputHex": "efbb7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",
+      "candidate": false,
+      "stopReason": "utf8",
+      "offset": 0,
+      "derivation": "H :60: only a COMPLETE initial BOM is bom; EF BB cut short by { is utf8 at its first byte.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-string-root",
+      "inputHex": "227368696d656a692d7061726974792d7363656e6172696f2f3222",
+      "candidate": false,
+      "stopReason": "none",
+      "offset": 27,
+      "derivation": "H :48: a non-object root never yields a candidate and is scanned to the end.",
+      "status": "normative scanner expectation"
+    },
+    {
+      "name": "host-number-root",
+      "inputHex": "2d302e35652b33",
+      "candidate": false,
+      "stopReason": "none",
+      "offset": 7,
+      "derivation": "H :48, :56: a non-object number root, lexed whole, none at input length.",
+      "status": "normative scanner expectation"
     }
   ]
 }

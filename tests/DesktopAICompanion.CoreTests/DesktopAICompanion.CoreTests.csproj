@@ -151,6 +151,7 @@
       <Link>Production\Shimeji\TickWindowFamily.cs</Link>
     </Compile>
     <Compile Include="ParityScanTests.cs" />
+    <EmbeddedResource Include="..\..\tools\ShimejiParity\policy\SCANNER-CONTROLS.json" LogicalName="ParityScannerControls.json" />
     <Compile Include="..\..\src\dotNet\Shimeji\ParityScenarioScan.cs">
       <Link>Production\Shimeji\ParityScenarioScan.cs</Link>
     </Compile>

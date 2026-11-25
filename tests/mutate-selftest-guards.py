@@ -29412,21 +29412,24 @@ CASES = (
      b"                if (next >= 0x80) return Reject();\n",
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "Parity scan vector after-root-invalid-raw-byte: vector:"),
-    # Round 2, follow-up 2: the copied SCANNER-CONTROLS.json table is guarded by its row count and by a content digest
-    # the generator took from the pinned file. The first mutant edits one row's input so that its own vector still
-    # passes (01 and 02 are both lexical at 6), which only the digest can see; the second drops a row.
+    # The host embeds the shared reviewed fixture. Changing 01 to 02 preserves the lexical
+    # result at offset 6, so only the digest detects it. Removing a row exercises the count.
     ('bd-host-policy-1: scan controls copy holds a row whose input was edited while its vector still passes',
-     os.path.join(REPO, "tests", "DesktopAICompanion.CoreTests", "ParityScanTests.cs"),
-     b'                "7b2261223a30312c22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",\n',
-     b'                "7b2261223a30322c22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d",\n',
+     os.path.join(REPO, "tools", "ShimejiParity", "policy", "SCANNER-CONTROLS.json"),
+     b'"inputHex": "7b2261223a30312c22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d"',
+     b'"inputHex": "7b2261223a30322c22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d"',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, "Parity scan controls: the copied rows hash to the pinned file's content digest:"),
+     CORETESTS, None, "Parity scan controls: shared scanner fixture integrity: Shared SCANNER-CONTROLS.json bytes differ"),
     ('bd-host-policy-1: scan controls copy lost a row',
-     os.path.join(REPO, "tests", "DesktopAICompanion.CoreTests", "ParityScanTests.cs"),
-     b'            new ParityScanVector("after-root-ascii-junk",\n                "7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d78",\n                true, "lexical", 38),\n',
+     os.path.join(REPO, "tools", "ShimejiParity", "policy", "SCANNER-CONTROLS.json"),
+     b'    {\n      "name": "after-root-ascii-junk",\n'
+     b'      "inputHex": "7b22736368656d61223a227368696d656a692d7061726974792d7363656e6172696f2f32227d78",\n'
+     b'      "candidate": true,\n      "stopReason": "lexical",\n      "offset": 38,\n'
+     b'      "derivation": "Decode the next scalar before trailing-root lexical classification.",\n'
+     b'      "status": "normative scanner expectation"\n    },\n',
      b'',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, 'Parity scan controls: the pinned table holds all 33 vectors:'),
+     CORETESTS, None, "Parity scan controls: shared scanner fixture integrity: Shared SCANNER-CONTROLS.json vector count differs"),
     # N-parity-1107-03 C2, graded through CoreTests (TickPolicyTests.cs): policy:birth-cap's write-recorded limit and
     # the birth decision at the real comparison (signed revision H :158, review readings K3 and K9). Named
     # "bd-host-policy-1: limit" and "bd-host-policy-1: birth"; the K9 re-point keeps its own label above.
