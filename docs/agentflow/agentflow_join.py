@@ -559,8 +559,11 @@ def tier_report(files, buckets):
 
 @functools.lru_cache(maxsize=8192)
 def _compiled(pattern):
-    """`*` is the only wildcard; every other metacharacter is a literal."""
-    return re.compile("^" + re.escape(pattern).replace("\\*", ".*") + "$")
+    """`*` is the only wildcard; every other metacharacter is a literal. A `*` spans a line break (re.DOTALL), as the
+    shipping C# matcher's has since N-audit-1106-112: without it a mid-rule wildcard stopped at the first newline of a
+    multi-line command part (a heredoc commit), and the two copies disagreed (N-bd-w5-agentflow-1-01). The prefix path
+    below already agreed, because it uses startswith."""
+    return re.compile("^" + re.escape(pattern).replace("\\*", ".*") + "$", re.DOTALL)
 
 
 def matches(tool, pattern, value):
@@ -948,6 +951,10 @@ def matcher_selftest():
           classify_call("Edit", {"file_path": "C:/x.txt"}, bare_allow) == (WOULD_ALLOW, "Edit"))
     check("a paren-less deny rule denies every command of the tool",
           classify_call("Bash", {"command": "ls -la"}, bare_deny) == (WOULD_DENY, "ls"))
+    # N-bd-w5-agentflow-1-01: a mid-rule `*` spans a line break, as the shipping C# matcher's does (N-audit-1106-112).
+    check("WITNESS a mid-rule wildcard spans a line break in a multi-line command part",
+          matches("Bash", "git commit -m * --no-edit", "git commit -m \"subject\n\nbody\" --no-edit") and
+          not matches("Bash", "git commit -m * --no-edit", "git commit -m \"subject\n\nbody\""))
     check("_RULE parses a tool name with digits and an argument spanning lines",
           _RULE.match("Tool2(a\nb)") is not None and _RULE.match("Tool2(a\nb)").group(1) == "Tool2")
 
