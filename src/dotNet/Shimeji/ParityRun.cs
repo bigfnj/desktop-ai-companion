@@ -1546,7 +1546,7 @@ namespace DesktopAICompanion.Shimeji
         /// StampDesktopAICompanionSourceRevision target). Only this command reads it.</summary>
         internal const string SourceRevisionKey = "DesktopAICompanionSourceRevision";
 
-        /// <summary><c>--shimeji-parity-run &lt;scenario.json&gt; &lt;pets dir&gt; &lt;trace out&gt; &lt;converter exe&gt;</c>.
+        /// <summary><c>--shimeji-parity-run &lt;scenario.json&gt; &lt;pets dir&gt; &lt;trace out&gt; &lt;converter exe&gt; [off]</c>.
         /// Exit 0 = a complete trace, 1 = the run ended in error (the trace says why), 2 = refused.</summary>
         public static int Execute(string[] args, int at, TextWriter log)
         {
@@ -1568,7 +1568,7 @@ namespace DesktopAICompanion.Shimeji
         {
             if (args.Length < at + 5)
             {
-                log.WriteLine("usage: " + Flag + " <scenario.json> <pets dir> <trace out> <converter exe>");
+                log.WriteLine("usage: " + Flag + " <scenario.json> <pets dir> <trace out> <converter exe> [off]");
                 return 2;
             }
             // N-bd-w12-review-03, as the coordinator decided after two follow-ups: a trace path where anything already is (a
@@ -1635,7 +1635,9 @@ namespace DesktopAICompanion.Shimeji
                 { "engineSha256", engine.EngineSha256 },
                 { "converterSha256", converterSha256 },
             };
-            return ParityRun.Run(scenario, args[at + 2], args[at + 3], build, log, false, engine, false);
+            // Use the same admitted inputs and loaded build for both halves of the observation proof.
+            bool traceOff = args.Length > at + 5 && string.Equals(args[at + 5], "off", StringComparison.Ordinal);
+            return ParityRun.Run(scenario, args[at + 2], args[at + 3], build, log, traceOff, engine, false);
         }
 
         /// <summary>

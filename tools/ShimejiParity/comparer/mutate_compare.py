@@ -257,8 +257,8 @@ CASES = (
     ("bd-codex-parity-3: CC16 trace1 message still exact", "T2 CC16",
      'if trace2 and e["kind"] == "error":', 'if e["kind"] == "error":'),
     ("bd-codex-parity-3: CC17 scenario before body", "T2 CC17",
-     'if scenario is not None:\n            validate_scenario(scenario)',
-     'if scenario is not None:\n            load_trace(oracle, "oracle", defer_run_failure=True)\n            load_trace(host, "host", defer_run_failure=True)\n            validate_scenario(scenario)'),
+     'if scenario is not None:\n            validate_scenario(admission if supplied is not None else scenario)',
+     'if scenario is not None:\n            load_trace(oracle, "oracle", defer_run_failure=True)\n            load_trace(host, "host", defer_run_failure=True)\n            validate_scenario(admission if supplied is not None else scenario)'),
     ("bd-codex-parity-3: CC17 oracle validity before host body", "T2 CC17",
      'oh, ostates, oevents, ofoot = load_trace(oracle, "oracle", defer_run_failure=True)\n        hh, hstates, hevents, hfoot = load_trace(host, "host", defer_run_failure=True)',
      'hh, hstates, hevents, hfoot = load_trace(host, "host", defer_run_failure=True)\n        oh, ostates, oevents, ofoot = load_trace(oracle, "oracle", defer_run_failure=True)'),
@@ -635,8 +635,8 @@ CASES += (
      'if not isinstance(s["screens"], list) or not s["screens"] or len(s["screens"]) != 1:',
      "trace1 screens multiple: ('unjudgeable', 'scenario-invalid')", "unjudgeable", "scenario-invalid"),
     ("bd-codex-parity-screens: validation-before-traces", "Screens precedence",
-     'if scenario is not None:\n            validate_scenario(scenario)',
-     'if False:\n            validate_scenario(scenario)',
+     'if scenario is not None:\n            validate_scenario(admission if supplied is not None else scenario)',
+     'if False:\n            validate_scenario(admission if supplied is not None else scenario)',
      "trace1 screens before oracle header: ('unjudgeable', 'missing-field')", "unjudgeable", "missing-field"),
     # ---- lane bl/a ----
     ("bl-a P3-C: ignore a wrong host engine when its EXE is unreadable", "P3-C artifact binding",
@@ -760,6 +760,8 @@ def main():
             target.parent.mkdir(parents=True)
             (root / "oracle").mkdir()
             (root / "oracle" / "source-pin.json").write_bytes(pin)
+            (root / "policy").mkdir(exist_ok=True)
+            (root / "policy" / "REGISTRY.json").write_bytes((HERE.parent / "policy" / "REGISTRY.json").read_bytes())
             target.write_bytes(original)
             changed = text.replace(old, new).encode("utf-8")
             changed_digest = hashlib.sha256(changed).hexdigest()

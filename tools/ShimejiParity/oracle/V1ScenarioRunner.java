@@ -1190,9 +1190,20 @@ public final class V1ScenarioRunner implements DraftParityHooks.Controller, Draf
             }
             engine.put("scenarioText", json);
             Map<String, Object> scenario = object(engine.eval("Java.asJSONCompatible(JSON.parse(scenarioText))"));
-            if (!SCHEMA.equals(scenario.get("schema"))) throw new IllegalStateException("V1_SCENARIO_INVALID schema");
-            OutputStreamWriter stream = new OutputStreamWriter(Files.newOutputStream(Paths.get(args[2]),
-                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), StandardCharsets.UTF_8);
+            // Python admits the original scenario and pack before launching this child. Its policy context is
+            // bound to those exact scenario bytes independently of both the header and the parsed document.
+            boolean registered = trace2 && digest.toString().equals(System.getProperty("shimeji.parity.registeredScenarioSha256"));
+            String expectedSchema = registered ? "shimeji-parity-scenario/2" : SCHEMA;
+            if (!expectedSchema.equals(scenario.get("schema"))) throw new IllegalStateException("V1_SCENARIO_INVALID schema");
+            OutputStreamWriter stream;
+            try {
+                stream = new OutputStreamWriter(Files.newOutputStream(Paths.get(args[2]),
+                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), StandardCharsets.UTF_8);
+            } catch (java.nio.file.FileAlreadyExistsException occupied) {
+                System.err.println("V1_INPUT_REFUSED occupied-run-folder");
+                System.exit(2);
+                return;
+            }
             stream.write(header + "\n");
             stream.flush();
             writer = new DraftTraceWriter(stream);
