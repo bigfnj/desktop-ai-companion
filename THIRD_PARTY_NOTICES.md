@@ -30,9 +30,40 @@ The repository-root MIT license applies only to original contributions whose cop
 - Record the exact source revision, conversion procedure, and retained license file for
   `bge-small-en-v1.5` before distribution. Its upstream model card identifies the model as MIT, but
   the repository currently lacks a pinned provenance record for the two shipped model files.
-- `aibrain.zip` and `remembrance.zip` ship the Windows SDK projection, whose terms have not been
-  reviewed (N-bd-w2-docs-1-02). Every other third-party library a module ZIP carries ships its license
-  text beside it; see "License files that ship" below.
+- `aibrain.zip` and `remembrance.zip` ship the Windows SDK projection (`Microsoft.Windows.SDK.NET.dll`,
+  `WinRT.Runtime.dll`, package Microsoft.Windows.SDK.NET.Ref 10.0.19041.57), and whether this project
+  meets the conditions on redistributing it is **the owner's call, not settled here** (N-bd-w2-docs-1-02).
+  Every other third-party library a module ZIP carries ships its license text beside it; see "License
+  files that ship" below. Read on 2026-11-25:
+  - The package's license URL (https://aka.ms/WinSDKLicenseURL) is the "MICROSOFT SOFTWARE LICENSE TERMS,
+    MICROSOFT WINDOWS SOFTWARE DEVELOPMENT KIT (SDK) FOR WINDOWS 10". Its "Distributable Code" section
+    makes Distributable Code of "the object code form of code listed in REDIST.TXT files plus the files
+    listed on the REDIST.TXT list located at http://go.microsoft.com/fwlink/?LinkId=524842".
+  - That list ("Windows SDK redist lists", Microsoft Learn, updated 10/21/2024) names this package:
+    "The files included in the Microsoft.Windows.SDK.NET.Ref Nuget package
+    (https://www.nuget.org/packages/Microsoft.windows.sdk.net.ref) may be distributed unmodified as a
+    NuGet package, or as part of your program in order to enable your application to call WinRT Apis",
+    listing `./lib/net8.0/Microsoft.Windows.SDK.NET.dll` and `./lib/net8.0//WinRT.Runtime.dll` among
+    them. The shipped `Microsoft.Windows.SDK.NET.dll` is that `lib/net8.0` file unmodified (SHA-256
+    equal to the restored package's, measured 2026-11-25).
+  - The same section's "Distribution Requirements. For any Distributable Code you distribute, you must"
+    include: "Add significant primary functionality to it in your programs"; "Require distributors and
+    external end users to agree to terms that protect it at least as much as this agreement"; "Display
+    your valid copyright notice on your programs"; and "Indemnify, defend, and hold harmless Microsoft
+    from any claims, including attorneys' fees, related to the distribution or use of your programs".
+    Its "Distribution Restrictions" include: "Alter any copyright, trademark or patent notice in the
+    Distributable Code" and "Distribute Distributable Code to run on a platform other than the
+    Microsoft operating system platform".
+  - Open for the owner: this project distributes the module ZIPs under its own license with no end-user
+    terms covering the projection, so whether the "Require distributors and external end users to agree
+    to terms" and indemnity requirements are met is a legal reading this file does not make. The terms
+    name no license text that must ship beside the files, so none is added to either ZIP.
+  - Measured for Remembrance (option (b) of that entry, static read of the committed `remembrance.zip`):
+    `Remembrance.dll` references no WinRT assembly; `NAudio.Wasapi.dll` references
+    `Microsoft.Windows.SDK.NET` only for its MIDI and device-information types (`Windows.Devices.Midi.*`,
+    `Windows.Devices.Enumeration.DeviceInformation`), and Remembrance uses none of those (its NAudio.Wasapi
+    types are `MMDevice`, `MMDeviceEnumerator`, `WasapiCapture`, `WasapiLoopbackCapture` and `WasapiOut`).
+    The projection is kept in `remembrance.zip` until a run on real audio devices confirms nothing loads it.
 
 ## Bundled with a verified redistribution grant
 
@@ -130,7 +161,7 @@ Module projects keep no lock file. Each package is pinned by the exact `Version`
 | NAudio.Core | 3.0.0-preview.6 | MIT | https://github.com/naudio/NAudio | Remembrance | direct |
 | NAudio.Wasapi | 3.0.0-preview.6 | MIT | https://github.com/naudio/NAudio | Remembrance | direct |
 | NAudio.Midi | 3.0.0-preview.6 | MIT | https://github.com/naudio/NAudio | Remembrance | NAudio.Wasapi |
-| Windows SDK projection (`Microsoft.Windows.SDK.NET.dll`, `WinRT.Runtime.dll`) | 10.0.19041.57 | Windows SDK license terms, linked from the package metadata as https://aka.ms/WinSDKLicenseURL and not yet reviewed here | https://aka.ms/WinSDKProjectURL | AI Brain, Remembrance | the `net10.0-windows10.0.19041.0` target framework |
+| Windows SDK projection (`Microsoft.Windows.SDK.NET.dll`, `WinRT.Runtime.dll`) | 10.0.19041.57 | Windows SDK license terms, linked from the package metadata as https://aka.ms/WinSDKLicenseURL; Distributable Code by the Windows SDK redist list, with conditions recorded under "Unresolved redistribution items" | https://aka.ms/WinSDKProjectURL | AI Brain, Remembrance | the `net10.0-windows10.0.19041.0` target framework |
 
 The AgentBroker module's `worker/` folder is the one self-contained payload. It carries the .NET and
 ASP.NET Core shared frameworks and the Model Context Protocol C# SDK, whose packages are pinned by
