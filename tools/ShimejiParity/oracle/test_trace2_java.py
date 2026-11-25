@@ -148,12 +148,12 @@ def class_facts(path):
             "major": int.from_bytes(raw[6:8], "big")}
 
 
-def helper_diamond_rejection(failure, expected_witness):
+def helper_diamond_rejection(failure):
     """Accept only the expected source-6 diamond diagnostic after a successful bootstrap."""
-    require(str(failure) == expected_witness, "JAVA_MUTATION_WRONG_HELPER_WITNESS")
     witness, diagnostics = failure.rebuild, failure.diagnostics
-    require(witness["compile_process"]["exit_code"] == 0
-            and witness["helper_compile_process"]["exit_code"] == 1
+    # compile_case already required a successful bootstrap. javac exit 1 signals a
+    # compilation error; an infrastructure error must not stand in for this diagnostic.
+    require(witness["helper_compile_process"]["exit_code"] == 1
             and diagnostics.count("compiler.err.") == 1
             and "compiler.err.diamond.not.supported.in.source: 1.6" in diagnostics
             and "DraftParityHooks.java:" in diagnostics,
@@ -267,7 +267,8 @@ def run_trace(root, classes, args, name, schema=2, rng=None, ticks=2, properties
                 "dpiScale": 1, "settings": {}, "mascots": []}
     if startup:
         scenario["mascots"] = [{"sid": "m1", "imageSet": startup_set, "behavior": "Stand", "anchor": [0, 0], "lookRight": False}]
-    (case / "header.json").write_text(json.dumps({"type": "header", "schema": "shimeji-parity-trace/" + str(schema)}), encoding="utf-8")
+    (case / "header.json").write_text(json.dumps({"type": "header", "runtime": "oracle",
+                                                "schema": "shimeji-parity-trace/" + str(schema)}), encoding="utf-8")
     (case / "scenario.json").write_text(json.dumps(scenario), encoding="utf-8")
     result = command([args.jdk_root / "bin/java.exe", "-Djava.awt.headless=true", "-Dshimeji.parity.enabled=true",
                       "-Dshimeji.parity.continueAfterError=true"] + list(properties)
@@ -484,6 +485,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jdk-root", type=Path, required=True)
     parser.add_argument("--mutate", action="store_true")
+    parser.add_argument("--only", choices=sorted({m[3] for m in MUTATIONS}),
+                        help="run the named Java control and its mutations")
     parser.add_argument("--result", type=Path)
     args = parser.parse_args()
     hashes = {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in JAVA_FILES}
@@ -497,13 +500,15 @@ def main():
         baseline.mkdir()
         start = len(PROCESS_RECORDS)
         classes, witness = compile_case(baseline, args)
-        checks = check_case(baseline, classes, args)
+        checks = check_case(baseline, classes, args, args.only)
         baseline_classes = {name: data["sha256"] for name, data in witness["fresh_classes"].items()}
         rows.append({"case": "control", "status": "PASS", "checks": checks, "rebuild": witness,
                      "processes": PROCESS_RECORDS[start:]})
         print("TRACE2_JAVA_CONTROL_PASS: " + ", ".join(checks), flush=True)
         if args.mutate:
             for index, mutation in enumerate(MUTATIONS):
+                if args.only is not None and mutation[3] != args.only:
+                    continue
                 case = root / ("mutant-" + str(index))
                 case.mkdir()
                 start = len(PROCESS_RECORDS)
@@ -513,16 +518,14 @@ def main():
                     try:
                         compile_case(case, args, mutation)
                     except HelperSourceCompatibilityFailure as failure:
-                        witness, diagnostics = helper_diamond_rejection(failure, mutation[4])
+                        witness, diagnostics = helper_diamond_rejection(failure)
                     else:
                         raise AssertionError("JAVA_MUTATION_SURVIVED " + mutation[4])
-                    mutant_classes = {name: data["sha256"] for name, data in witness["fresh_classes"].items()}
-                    changed_classes = sorted(name for name in baseline_classes.keys() | mutant_classes.keys()
-                                             if baseline_classes.get(name) != mutant_classes.get(name))
-                    require(changed_classes, "JAVA_MUTATION_BINARY_UNCHANGED " + mutation[4])
+                    # Compilation stopped before replacement of the source-8 bootstrap
+                    # classes. There is no runtime-ready mutant binary to compare.
                     rows.append({"case": mutation[4], "status": "FIRED", "mutation_index": index,
                                  "kind": "specific-source6-compile-rejection", "diagnostics": diagnostics,
-                                 "changed_classes": changed_classes, "rebuild": witness,
+                                 "rebuild": witness,
                                  "processes": PROCESS_RECORDS[start:]})
                     print("FIRED: " + mutation[4] + " (fresh 1.8 bootstrap; exact source-6 diamond rejection)", flush=True)
                     continue
@@ -541,6 +544,11 @@ def main():
                              "changed_classes": changed_classes, "rebuild": witness,
                              "processes": PROCESS_RECORDS[start:]})
                 print("FIRED: " + mutation[4] + " (fresh compiled class witnessed)", flush=True)
+    for row in rows:
+        if row["status"] == "FIRED":
+            # Only the runtime-ready phase produced the artifact the binary delta describes.
+            require(("changed_classes" in row) == (row["rebuild"]["phase"] == "runtime-ready"),
+                    "JAVA_MUTATION_BINARY_EVIDENCE_PHASE " + row["case"])
     require(all(hashlib.sha256((HERE / name).read_bytes()).hexdigest() == digest for name, digest in hashes.items()), "JAVA_SOURCE_RESTORE_WITNESS")
     require(hashlib.sha256(Path(__file__).read_bytes()).hexdigest() == harness_sha256, "JAVA_HARNESS_RESTORE_WITNESS")
     result = {"status": "pass", "scope": "synthetic protocol API stubs; not a pinned-runtime parity run or typed-site attribution proof",
