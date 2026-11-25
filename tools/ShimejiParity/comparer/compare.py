@@ -1303,6 +1303,24 @@ def _registered_projection(entry, runtime, trace, states):
     return kept_states, projected_events
 
 
+def _host_proof(entry, engine_sha):
+    scope = ["window-effects", "active-pending-membership"]
+    if entry.id == "birth-cap":
+        scope.append("cap-configuration")
+    return {"noEffect": "producer-proof-required", "engineSha256": engine_sha, "scope": scope}
+
+
+def _cap_scope():
+    return {"declared": {"maximumCompanions": 16, "classicPets": 0},
+            "observed": "attempts 16 and 17 refused at population 16 (m1 plus 15 pending)",
+            "evidence": "producer-proof-required"}
+
+
+def _same_json(actual, expected):
+    # Python equates True with 1 and 0.0 with 0. The report contract distinguishes their wire types.
+    return json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
 def _grade_registered(entry, raw, body, policy, oracle, host, ostates, hstates):
     raw["policy"] = policy
     if (raw.get("class") or "").startswith("rng-") or raw.get("class") == "script-site-unmapped":
@@ -1328,14 +1346,9 @@ def _grade_registered(entry, raw, body, policy, oracle, host, ostates, hstates):
                       findings=[{"message": "aligned error events prevent policy qualification"}])
         return result
     policy.update(qualified=True, scenarioSha256=entry.scenarioSha256, packSha256=entry.packSha256)
-    scope = ["window-effects", "active-pending-membership"]
     if entry.id == "birth-cap":
-        scope.append("cap-configuration")
-        policy["capScope"] = {"declared": {"maximumCompanions": 16, "classicPets": 0},
-                              "observed": "attempts 16 and 17 refused at population 16 (m1 plus 15 pending)",
-                              "evidence": "producer-proof-required"}
-    policy["hostProof"] = {"noEffect": "producer-proof-required", "engineSha256": _trace_header(host)["build"]["engineSha256"],
-                           "scope": scope}
+        policy["capScope"] = _cap_scope()
+    policy["hostProof"] = _host_proof(entry, _trace_header(host)["build"]["engineSha256"])
     result["verdict"] = "policy:" + entry.id
     return result
 
@@ -3152,9 +3165,10 @@ def _arg(argv, name):
     return argv[argv.index(name) + 1] if name in argv else None
 
 
-def qualified_policy_success(report):
+def qualified_policy_success(report, engine_sha):
     policy = report.get("policy")
-    if not isinstance(policy, dict) or not all(policy.get(k) is True for k in ("footprintEvaluated", "footprintValid", "qualified")):
+    if (not isinstance(engine_sha, str) or re.fullmatch(r"[0-9a-f]{64}", engine_sha) is None
+            or not isinstance(policy, dict) or not all(policy.get(k) is True for k in ("footprintEvaluated", "footprintValid", "qualified"))):
         return False
     row = verified_registry().get(policy.get("scenarioSha256"))
     if row is None:
@@ -3166,7 +3180,9 @@ def qualified_policy_success(report):
             and policy.get("registry") == "shimeji-parity-policy/1" and policy.get("registrySha256") == POLICY_REGISTRY_SHA
             and policy.get("packSha256") == row.packSha256 and policy.get("entry") == entry
             and policy.get("candidates") == expected_candidates and policy.get("residualVerdict") == "exact"
-            and report.get("artifacts") == {key: matched for key, _, _, _ in PRIMARY_ARTIFACTS})
+            and policy.get("hostProof") == _host_proof(row, engine_sha)
+            and (_same_json(policy.get("capScope"), _cap_scope()) if row.id == "birth-cap" else "capScope" not in policy)
+            and _same_json(report.get("artifacts"), {key: matched for key, _, _, _ in PRIMARY_ARTIFACTS}))
 
 
 def main(argv):
@@ -3232,7 +3248,7 @@ def _main(argv):
         print(f"  draws: oracle {r['draws']['oracle']}, host {r['draws']['host']}")
     passed = r["verdict"] in ("exact", "time-share-pass") or r["verdict"].startswith("within-tolerance")
     if "policy" in r:
-        passed = qualified_policy_success(r)
+        passed = qualified_policy_success(r, artifacts.get("host-engine"))
     if campaign and r["verdict"].startswith("policy:"):
         passed = True
     return 0 if passed else (2 if r["verdict"] == "unjudgeable" else 1)

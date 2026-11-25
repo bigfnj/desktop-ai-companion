@@ -88,13 +88,35 @@ def controls(args):
 
     untested, invalid, residual = (False, False, False), (True, False, False), (True, True, False)
     good = case("qualified", verdict="policy:" + entry.id, footprint=(True,True,True))
-    assert compare.qualified_policy_success(good)
+    engine_sha = artifacts["host-engine"]
+    assert compare.qualified_policy_success(good, engine_sha)
+    assert not compare.qualified_policy_success(good, None), ("success-gate", "unsupplied engine")
+    assert not compare.qualified_policy_success(good, "0" * 64), ("success-gate", "different supplied engine")
+    bad = copy.deepcopy(good)
+    bad["artifacts"]["host-engine"]["matched"] = 1
+    assert not compare.qualified_policy_success(bad, engine_sha), ("success-gate", "artifact flag wire type")
     for key, value in (("qualified", False), ("entry", {}), ("packSha256", "0" * 64),
                        ("registry", "unverified"), ("candidates", {"host": good["policy"]["entry"]})):
         bad = copy.deepcopy(good)
         bad["policy"][key] = value
-        assert not compare.qualified_policy_success(bad), ("success-gate", key)
-    assert not compare.qualified_policy_success({"verdict":"policy:" + entry.id})
+        assert not compare.qualified_policy_success(bad, engine_sha), ("success-gate", key)
+    assert not compare.qualified_policy_success({"verdict":"policy:" + entry.id}, engine_sha)
+    for label, target, key, value in (
+            ("proof missing", "policy", "hostProof", {}),
+            ("different loaded engine", "hostProof", "engineSha256", "0" * 64),
+            ("incomplete proof scope", "hostProof", "scope", ["window-effects"]),
+            ("unsupported proof claim", "hostProof", "noEffect", "proved")):
+        bad = copy.deepcopy(good)
+        obj = bad["policy"] if target == "policy" else bad["policy"]["hostProof"]
+        obj[key] = value
+        assert not compare.qualified_policy_success(bad, engine_sha), ("success-gate", label)
+    if entry.id == "birth-cap":
+        for key, value in (("declared", {"maximumCompanions": 18, "classicPets": 2}),
+                           ("declared", {"maximumCompanions": 16.0, "classicPets": False}),
+                           ("observed", ""), ("evidence", "proved")):
+            bad = copy.deepcopy(good)
+            bad["policy"]["capScope"][key] = value
+            assert not compare.qualified_policy_success(bad, engine_sha), ("success-gate", "birth configuration", key)
     case("missing-scenario", supplied=None, bindings={}, verdict="unjudgeable", category="policy-scenario-required", footprint=untested)
     case("unavailable-engine", bindings=dict(artifacts, **{"host-engine":None}), verdict="unjudgeable",
          category="artifact-binding-required", footprint=untested)
