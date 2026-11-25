@@ -259,7 +259,7 @@ def compile_case(root, args, mutation=None):
 
 
 def run_trace(root, classes, args, name, schema=2, rng=None, ticks=2, properties=(), off=False, startup=False,
-              startup_set="StartupSynthetic"):
+              startup_set="StartupSynthetic", change_description=False):
     case = root / name
     case.mkdir()
     scenario = {"schema": "shimeji-parity-scenario/1", "ticks": ticks, "rng": rng or {"kind": "none"},
@@ -269,12 +269,18 @@ def run_trace(root, classes, args, name, schema=2, rng=None, ticks=2, properties
         scenario["mascots"] = [{"sid": "m1", "imageSet": startup_set, "behavior": "Stand", "anchor": [0, 0], "lookRight": False}]
     (case / "header.json").write_text(json.dumps({"type": "header", "runtime": "oracle",
                                                 "schema": "shimeji-parity-trace/" + str(schema)}), encoding="utf-8")
-    (case / "scenario.json").write_text(json.dumps(scenario), encoding="utf-8")
+    raw = json.dumps(scenario).encode("utf-8")
+    admitted = hashlib.sha256(raw).hexdigest()
+    if change_description:
+        raw = json.dumps(dict(scenario, description="edited after admission")).encode("utf-8")
+    (case / "scenario.json").write_bytes(raw)
     result = command([args.jdk_root / "bin/java.exe", "-Djava.awt.headless=true", "-Dshimeji.parity.enabled=true",
-                      "-Dshimeji.parity.continueAfterError=true"] + list(properties)
+                      "-Dshimeji.parity.continueAfterError=true", "-Dshimeji.parity.scenarioSha256=" + admitted] + list(properties)
                      + (["-XX:-OmitStackTraceInFastThrow"] if schema == 2 else [])
                      + ["-cp", classes, "com.group_finity.mascot.parity.V1ScenarioRunner", case / "header.json",
                         case / "scenario.json", case / "trace.jsonl"] + (["off"] if off else []), case)
+    if change_description and not (case / "trace.jsonl").exists():
+        return result, None
     lines = [json.loads(line) for line in (case / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
     return result, lines
 
@@ -292,6 +298,16 @@ def check_case(root, classes, args, only=None):
         require(len(helpers) >= 8 and all(class_facts(path)["major"] == 50 for path in helpers),
                 "JAVA_HELPER_SOURCE6_LOADED_CLASSES")
     run("helper-source6", helpers_java6)
+
+    def scenario_bytes():
+        for off in (False, True):
+            clean, rows = run_trace(root, classes, args, "admitted-" + str(off), off=off)
+            require(clean.returncode == 0 and rows[-1]["status"] == "complete", "JAVA_INPUT_ADMITTED_WITNESS")
+            changed, rows = run_trace(root, classes, args, "changed-" + str(off), off=off, change_description=True)
+            require(changed.returncode == 2 and rows is None
+                    and changed.stderr.splitlines().count("V1_INPUT_REFUSED scenario-input-changed") == 1,
+                    "JAVA_SCENARIO_BYTES_WITNESS")
+    run("scenario-bytes", scenario_bytes)
 
     def payload():
         result = command([args.jdk_root / "bin/java.exe", "-cp", classes, "com.group_finity.mascot.parity.Trace2ProtocolProbe"], root)
@@ -431,6 +447,9 @@ HOOK_CASES = {
 
 
 MUTATIONS = (
+    # ---- lane bl/a ----
+    ("V1ScenarioRunner.java", '!digest.toString().equals(System.getProperty("shimeji.parity.scenarioSha256"))', "false",
+     "scenario-bytes", "JAVA_SCENARIO_BYTES_WITNESS"),
     ("V1ScenarioRunner.java", 'if (trace2) record.put("error",', 'if (false) record.put("error",', "unknown", "JAVA_T2_UNCLASSIFIED"),
     ("V1ScenarioRunner.java", 'if (trace2) record.put("error",', 'if (true) record.put("error",', "v1", "JAVA_T1_EVENT_FREEZE"),
     ("V1ScenarioRunner.java", 'runner.trace2 || runner.tapeExhausted', 'runner.tapeExhausted', "quiet", "JAVA_T2_FALSE_FLAG"),

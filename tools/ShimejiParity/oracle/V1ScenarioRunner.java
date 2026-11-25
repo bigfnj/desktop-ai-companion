@@ -30,8 +30,6 @@ import java.awt.event.MouseEvent;
 import java.awt.event.MouseListener;
 import java.awt.event.MouseMotionListener;
 import java.awt.image.BufferedImage;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Field;
@@ -41,6 +39,8 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
@@ -1161,10 +1161,22 @@ public final class V1ScenarioRunner implements DraftParityHooks.Controller, Draf
         V1ScenarioRunner runner = null;
         String status = "error";
         try {
+            // The parent supplies the hash of its admitted bytes independently of header.json.
+            byte[] scenarioBytes = Files.readAllBytes(Paths.get(args[1]));
+            StringBuilder digest = new StringBuilder(64);
+            for (byte octet : MessageDigest.getInstance("SHA-256").digest(scenarioBytes)) {
+                digest.append(Character.forDigit((octet & 255) >>> 4, 16));
+                digest.append(Character.forDigit(octet & 15, 16));
+            }
+            if (!digest.toString().equals(System.getProperty("shimeji.parity.scenarioSha256"))) {
+                System.err.println("V1_INPUT_REFUSED scenario-input-changed");
+                System.exit(2);
+                return;
+            }
             if (!DraftParityHooks.enabled()) throw new IllegalStateException("V1_SEAMS_DISABLED");
             if (!Boolean.getBoolean("shimeji.parity.continueAfterError")) throw new IllegalStateException("V1_ERROR_MODE");
             String header = new String(Files.readAllBytes(Paths.get(args[0])), StandardCharsets.UTF_8).trim();
-            String json = new String(Files.readAllBytes(Paths.get(args[1])), StandardCharsets.UTF_8);
+            String json = new String(scenarioBytes, StandardCharsets.UTF_8);
             ScriptEngine engine = new ScriptEngineManager().getEngineByName("nashorn");
             engine.put("headerText", header);
             Map<String, Object> headerRecord = object(engine.eval("Java.asJSONCompatible(JSON.parse(headerText))"));
@@ -1179,7 +1191,8 @@ public final class V1ScenarioRunner implements DraftParityHooks.Controller, Draf
             engine.put("scenarioText", json);
             Map<String, Object> scenario = object(engine.eval("Java.asJSONCompatible(JSON.parse(scenarioText))"));
             if (!SCHEMA.equals(scenario.get("schema"))) throw new IllegalStateException("V1_SCENARIO_INVALID schema");
-            OutputStreamWriter stream = new OutputStreamWriter(new FileOutputStream(new File(args[2])), StandardCharsets.UTF_8);
+            OutputStreamWriter stream = new OutputStreamWriter(Files.newOutputStream(Paths.get(args[2]),
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), StandardCharsets.UTF_8);
             stream.write(header + "\n");
             stream.flush();
             writer = new DraftTraceWriter(stream);
