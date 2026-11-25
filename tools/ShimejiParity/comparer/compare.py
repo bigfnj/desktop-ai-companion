@@ -1,7 +1,7 @@
 """Shimeji parity comparer (CONTRACT.md v1.2, sections 3, 6, 9 and 10).
 
     compare.py <oracle trace.jsonl> <host trace.jsonl> [--scenario scenario.json] [--oracle-artifact <jar>]
-               [--host-exe <exe>] [--campaign-shape] [--json out.json]
+               [--host-exe <exe>] [--host-engine <dll>] [--campaign-shape] [--json out.json]
     compare.py --self-test
 
 Reads two traces of the same scenario and decides whether the runtimes behaved the same. Each trace is checked
@@ -75,7 +75,10 @@ BUILD_REQUIRED = {
     "oracle": {"sourceZipSha256": "hex", "patchSha256": "hex", "jdk": str, "deps": dict, "artifactSha256": "hex"},
     "host": {"commit": str, "exeSha256": "hex", "engineSha256": "hex", "converterSha256": "hex"},
 }
-ARTIFACT_FIELD = {"oracle": "artifactSha256", "host": "exeSha256"}
+# Ordered per CONTRACT section 11. A CLI path which could not be read has an entry with digest None.
+PRIMARY_ARTIFACTS = (("oracle", "--oracle-artifact", "oracle", "artifactSha256"),
+                     ("host", "--host-exe", "host", "exeSha256"),
+                     ("host-engine", "--host-engine", "host", "engineSha256"))
 BUTTON_EDGES = ("press", "release", "click")
 ERROR_OPERANDS = {
     "behavior-missing": {"imageSet", "behavior"},
@@ -541,6 +544,8 @@ def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artif
     """Returns a report dict: verdict, class, findings (each with tick/sid/field/oracle/host)."""
     tolerances = tolerances or {}
     artifacts = artifacts or {}
+    evidence = {key: {"supplied": key in artifacts, "readable": artifacts.get(key) is not None, "matched": None}
+                for key, _, _, _ in PRIMARY_ARTIFACTS}
     secondary_exhaustion = []
     try:
         if scenario is not None:
@@ -563,13 +568,18 @@ def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artif
         oh, ostates, oevents, ofoot = load_trace(oracle, "oracle", defer_run_failure=True)
         hh, hstates, hevents, hfoot = load_trace(host, "host", defer_run_failure=True)
         sid = (scenario or {}).get("id") or oh["scenario"]["id"]
+        headers = {"oracle": oh, "host": hh}
+        for key, _, runtime, field in PRIMARY_ARTIFACTS:
+            if evidence[key]["readable"]:
+                evidence[key]["matched"] = artifacts[key] == headers[runtime]["build"][field]
         for runtime, h in (("oracle", oh), ("host", hh)):
             if scenario_sha is not None and h["scenario"]["sha256"] != scenario_sha:
                 raise Unjudgeable("scenario-hash-mismatch", f"the {runtime} trace is not of this scenario file")
             if pack_sha is not None and h["scenario"]["packSha256"] != pack_sha:
                 raise Unjudgeable("pack-hash-mismatch", f"the {runtime} trace ran another version of the pack")
-            if runtime in artifacts and h["build"][ARTIFACT_FIELD[runtime]] != artifacts[runtime]:
-                raise Unjudgeable("artifact-hash-mismatch", f"the {runtime} artefact given is not the one the trace names")
+            for key, _, owner, _ in PRIMARY_ARTIFACTS:
+                if owner == runtime and evidence[key]["matched"] is False:
+                    raise Unjudgeable("artifact-hash-mismatch", f"the {key} artefact given is not the one the trace names")
         if oh["scenario"]["sha256"] != hh["scenario"]["sha256"] or oh["scenario"]["id"] != hh["scenario"]["id"]:
             raise Unjudgeable("scenario-hash-mismatch", "the traces are of different scenario files")
         if oh["scenario"]["packSha256"] != hh["scenario"]["packSha256"]:
@@ -588,6 +598,9 @@ def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artif
                 for row in states + events:
                     if row["tick"] > tick_bound:
                         raise Unjudgeable("malformed", f"{runtime}: tick {row['tick']} is outside 0..{tick_bound}")
+        unreadable = [key for key in evidence if evidence[key]["supplied"] and not evidence[key]["readable"]]
+        if unreadable:
+            raise Unjudgeable("artifact-read-failed", "could not read supplied artifact(s): " + ", ".join(unreadable))
         if scenario is not None:
             # Bind the observations to their inputs before judging this scenario's startup. Otherwise a wrong
             # --scenario file with different starters looks like a runtime startup defect instead of a hash mismatch.
@@ -625,11 +638,11 @@ def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artif
         for runtime, footer in sorted((("oracle", ofoot), ("host", hfoot)), key=lambda item: item[1] is not None):
             _check_run_status(runtime, footer)
     except Unjudgeable as u:
-        return {"verdict": "unjudgeable", "class": u.cls, "findings": [{"message": str(u)}]
+        return {"verdict": "unjudgeable", "artifacts": evidence, "class": u.cls, "findings": [{"message": str(u)}]
                 + (secondary_exhaustion if u.cls in ("truncated", "timeout", "aborted") else [])}
 
     report = {"verdict": "exact", "findings": [], "class": None, "scenario": sid,
-              "draws": {"oracle": ofoot["draws"], "host": hfoot["draws"]},
+              "draws": {"oracle": ofoot["draws"], "host": hfoot["draws"]}, "artifacts": evidence,
               "buildWitness": {runtime: {"artifactBound": runtime in artifacts,
                                          "verification": "artifact-bound" if runtime in artifacts else "shape-only"}
                                for runtime in ("oracle", "host")}, "tolerancesUsed": []}
@@ -1177,7 +1190,7 @@ def _scenario():
             "input": [{"tick": 0, "cursor": [1, 1]}]}
 
 
-BURNDOWN_CHECKS = ("N269 source pin", "N269 unbound report", "N270 typed state", "N270 typed event",
+BURNDOWN_CHECKS = ("P3-C artifact binding", "N269 source pin", "N269 unbound report", "N270 typed state", "N270 typed event",
                    "N270 event numbers", "N271 origin shape", "N272 tolerance names", "N400 starter population",
                    "N400 binding order", "N400 pending starters", "P2 inactive targets", "P2 input precedence",
                    "P2 partial input proof", "P2 physical input CLI", "P2 script pending", "P2 script precedence",
@@ -2344,7 +2357,48 @@ def burndown_check(name):
     if name.startswith("P2 "):
         return _p2_check(name)
     oracle, host = _reference()
-    if name == "N269 source pin":
+    if name == "P3-C artifact binding":
+        import contextlib
+        import io
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="parity-engine-") as folder:
+            root = Path(folder)
+            path = {key: root / key for key, _, _, _ in PRIMARY_ARTIFACTS}
+            for key, _, runtime, field in PRIMARY_ARTIFACTS:
+                data = key.encode("ascii")
+                path[key].write_bytes(data)
+                (oracle if runtime == "oracle" else host)[0]["build"][field] = sha256_bytes(data)
+            traces = [root / (s + ".jsonl") for s in ("oracle", "host")]
+            for target, trace in zip(traces, (oracle, host)):
+                target.write_text("\n".join(json.dumps(row) for row in trace) + "\n", encoding="utf-8")
+            target = root / "result.json"
+
+            def run(*inputs):
+                argv = ["compare.py", *map(str, traces), "--json", str(target)]
+                for flag, file in inputs:
+                    argv.extend([flag, str(file)])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = main(argv)
+                return code, json.loads(target.read_bytes())
+
+            status, report = run(*[(flag, path[key]) for key, flag, _, _ in PRIMARY_ARTIFACTS])
+            _case_require(status == 0 and report["verdict"] == "exact" and report["buildWitness"]["host"]["artifactBound"]
+                          and all(e == {"supplied": True, "readable": True, "matched": True} for e in report["artifacts"].values()),
+                          name, "three supplied matching artifacts did not bind")
+            status, report = run(("--host-engine", path["host-engine"]))
+            _case_require(status == 0 and not report["buildWitness"]["host"]["artifactBound"]
+                          and report["artifacts"]["host"] == {"supplied": False, "readable": False, "matched": None}
+                          and report["artifacts"]["host-engine"]["matched"] is True, name, "engine-only input bound the EXE")
+            missing = root / "missing"
+            status, report = run(("--host-exe", missing), ("--host-engine", path["oracle"]))
+            _case_require(status == 2 and report["class"] == "artifact-hash-mismatch"
+                          and "host-engine" in report["findings"][0]["message"], name, "wrong engine lost precedence to unreadable EXE")
+            status, report = run(("--host-exe", missing), ("--host-engine", missing))
+            _case_require(status == 2 and report["class"] == "artifact-read-failed"
+                          and report["findings"][0]["message"].endswith("host, host-engine")
+                          and report["artifacts"]["host-engine"] == {"supplied": True, "readable": False, "matched": None},
+                          name, "unavailable supplied artifacts were not named in order")
+    elif name == "N269 source pin":
         oracle[0]["build"]["sourceZipSha256"] = H("0")
         report = compare(oracle, host)
         _case_require(report["verdict"] == "unjudgeable" and report["class"] == "source-pin-mismatch", name,
@@ -2667,11 +2721,14 @@ def main(argv):
             print(f"{scenario.get('id', '?')}: unjudgeable ({u.cls})\n  {u}")
             return 2
     artifacts = {}
-    for runtime, flag in (("oracle", "--oracle-artifact"), ("host", "--host-exe")):
+    for key, flag, _, _ in PRIMARY_ARTIFACTS:
         p = _arg(argv, flag)
         if p:
-            with open(p, "rb") as f:
-                artifacts[runtime] = sha256_bytes(f.read())
+            try:
+                with open(p, "rb") as f:
+                    artifacts[key] = sha256_bytes(f.read())
+            except OSError:
+                artifacts[key] = None
     tolerances = (scenario or {}).get("tolerances", {})
     traces = (argv[1], argv[2])
     campaign = "--campaign-shape" in argv[3:]

@@ -638,6 +638,18 @@ CASES += (
      'if scenario is not None:\n            validate_scenario(scenario)',
      'if False:\n            validate_scenario(scenario)',
      "trace1 screens before oracle header: ('unjudgeable', 'missing-field')", "unjudgeable", "missing-field"),
+    # ---- lane bl/a ----
+    ("bl-a P3-C: ignore a wrong host engine when its EXE is unreadable", "P3-C artifact binding",
+     'if owner == runtime and evidence[key]["matched"] is False:',
+     'if key != "host-engine" and owner == runtime and evidence[key]["matched"] is False:',
+     "wrong engine lost precedence to unreadable EXE", "unjudgeable", "artifact-read-failed"),
+    ("bl-a P3-C: engine alone qualifies as an EXE binding", "P3-C artifact binding",
+     '"artifactBound": runtime in artifacts,',
+     '"artifactBound": runtime in artifacts or (runtime == "host" and "host-engine" in artifacts),',
+     "engine-only input bound the EXE", "exact", None),
+    ("bl-a P3-C: unreadable sibling is reported as omitted", "P3-C artifact binding",
+     'except OSError:\n                artifacts[key] = None', 'except OSError:\n                pass',
+     "unavailable supplied artifacts were not named in order", "exact", None),
 )
 
 
