@@ -7870,6 +7870,22 @@ Assert-True ($bdcLicenceFaults.Count -eq 0) (
     "coordinator: each module on the fixed licence list ships the licence texts of the libraries it carries, with no Condition" +
     $(if ($bdcLicenceFaults.Count) { ' -- ' + ($bdcLicenceFaults -join '; ') } else { '' }))
 
+# ---- lane bl/f ----
+# THE CAPTION READER ONLY LOOKS (N-remembrance-captions-01). TeamsCaptionSource reads Microsoft Teams' live captions from
+# its window through UI Automation while a meeting runs, and nothing it does may reach the meeting: no control pattern that
+# acts, no focus, no input, no window message. The module self-test reads a synthetic window through it, which proves what
+# it reads, not what it leaves alone; this proves the second half. The WITNESS shows the pattern finds such a call, and that
+# the file read is the reader (its one cache request).
+$blfReader = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'modules\Remembrance\Captions\TeamsCaptionSource.cs') -Raw)
+$blfActs = '\b(InvokePattern|TogglePattern|SelectionItemPattern|ScrollPattern|ScrollItemPattern|ValuePattern|ExpandCollapsePattern|WindowPattern|TransformPattern|LegacyIAccessiblePattern)\b|\.SetFocus\(|\bGetCurrentPattern\(|\bTryGetCurrentPattern\(|\bSendInput\b|\bPostMessage\b|\bSendMessage\b|\bkeybd_event\b|\bmouse_event\b|\bSetForegroundWindow\b'
+Assert-True ('element.SetFocus();' -cmatch $blfActs -and 'InvokePattern.Pattern' -cmatch $blfActs -and
+    $blfReader -cmatch 'container\.GetUpdatedCache\(RegionRequest\(\)\)') (
+    'lane bl/f: WITNESS the act pattern finds a focus call and an acting pattern, and the file read is the caption reader')
+$blfFound = @([regex]::Matches($blfReader, $blfActs) | ForEach-Object { $_.Value })
+Assert-True ($blfFound.Count -eq 0) (
+    'lane bl/f: the Teams caption reader only reads properties: no acting pattern, focus, input or window message' +
+    $(if ($blfFound.Count) { ' -- found ' + ($blfFound -join ', ') } else { '' }))
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

@@ -37,6 +37,108 @@ namespace DesktopAICompanion.RemembranceModule
             {
                 try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
             }
+            RunReader(check);
+        }
+
+        /// <summary>One read by <paramref name="source"/> on a pool thread, as the module makes it, bounded.</summary>
+        private static CaptionRead ReadOnPool(ICaptionSource source)
+        {
+            System.Threading.Tasks.Task<CaptionRead> read = System.Threading.Tasks.Task.Run(delegate { return source.Read(); });
+            return read.Wait(TimeSpan.FromSeconds(20)) ? read.Result : null;
+        }
+
+        private static string Describe(CaptionRead read)
+        {
+            if (read == null) return "no answer within 20 s";
+            return read.Kind + (read.Why.Length > 0 ? " (" + read.Why + ")" : "") + ", " + read.Lines.Count + " line(s)";
+        }
+
+        /// <summary>
+        /// The real reader, through real UI Automation, on <see cref="SyntheticCaptionsWindow"/>: what it proves is the
+        /// plumbing (the read off the window's thread, the cache request, a region that goes and comes back, a layout that
+        /// no longer parses) on a real UI Automation tree. It cannot prove that a profile matches Teams; only a real meeting
+        /// can (the owner's checks in lanes\f\DESIGN.md 6.5).
+        /// </summary>
+        internal static void RunReader(Action<string, bool> check)
+        {
+            check("captions reader: with no Teams window, a read is \"Teams not running\"",
+                ReadOnPool(new TeamsCaptionSource(delegate { return new System.Windows.Automation.AutomationElement[0]; },
+                    new[] { SyntheticCaptionsWindow.Profile() }, TimeSpan.Zero)) is CaptionRead none && none.Kind == CaptionReadKind.NoClient);
+
+            string failure;
+            using (SyntheticCaptionsWindow window = SyntheticCaptionsWindow.Open(out failure))
+            {
+                check("captions reader: the synthetic window opened (never activated, off screen)" + (failure == null ? "" : ": " + failure),
+                    window != null);
+                if (window == null) return;
+                Func<IReadOnlyList<System.Windows.Automation.AutomationElement>> windows =
+                    delegate { return new[] { window.Element() }; };
+
+                CaptionRead shipped = ReadOnPool(new TeamsCaptionSource(windows, TeamsCaptionSource.Profiles, TimeSpan.Zero));
+                check("captions reader: the shipped profiles never read a window that is not Teams' captions as captions (" +
+                      TeamsCaptionSource.Profiles.Length + " shipped): " + Describe(shipped),
+                    shipped != null && shipped.Kind != CaptionReadKind.Lines &&
+                    (TeamsCaptionSource.Profiles.Length > 0 || shipped.Why == CaptionRead.NoProfileWhy));
+
+                var source = new TeamsCaptionSource(windows, new[] { SyntheticCaptionsWindow.Profile() }, TimeSpan.Zero);
+                CaptionRead empty = ReadOnPool(source);
+                check("captions reader: an empty captions region reads as captions with no lines yet: " + Describe(empty),
+                    empty != null && empty.Kind == CaptionReadKind.Lines && empty.Lines.Count == 0 && empty.Profile == "synthetic");
+
+                window.AddLine("Avery", "Thanks for joining");
+                window.AddLine("Blake", "The draft is ready");
+                CaptionRead two = ReadOnPool(source);
+                check("captions reader: each item's speaker and text come back in screen order, keyed by RuntimeId: " + Describe(two),
+                    two != null && two.Kind == CaptionReadKind.Lines && two.Lines.Count == 2 &&
+                    two.Lines[0].Speaker == "Avery" && two.Lines[0].Text == "Thanks for joining" &&
+                    two.Lines[1].Speaker == "Blake" && two.Lines[1].Text == "The draft is ready" &&
+                    two.Lines[0].Key.Length > 0 && two.Lines[0].Key != two.Lines[1].Key);
+
+                window.SetText(1, "The draft was ready on Friday");
+                window.AddLine("Avery", "Let's review it");
+                CaptionRead three = ReadOnPool(source);
+                check("captions reader: a line rewritten in place keeps its key and shows its new text; a new line is added: " + Describe(three),
+                    three != null && two != null && three.Kind == CaptionReadKind.Lines && three.Lines.Count == 3 &&
+                    three.Lines[1].Key == two.Lines[1].Key && three.Lines[1].Text == "The draft was ready on Friday" &&
+                    three.Lines[0].Key == two.Lines[0].Key && three.Lines[2].Text == "Let's review it");
+
+                var log = new CaptionLog();
+                log.Apply(empty, TimeSpan.FromSeconds(1), true);
+                log.Apply(two, TimeSpan.FromSeconds(2), true);
+                log.Apply(three, TimeSpan.FromSeconds(3), true);
+                check("captions reader: the real reads through the log make three lines, the corrected one in place",
+                    Texts(log) == "Thanks for joining|The draft was ready on Friday|Let's review it");
+
+                window.RemoveRegion();
+                CaptionRead gone = ReadOnPool(source);
+                check("captions reader: with the captions region taken out of the window, a read is \"none showing\": " + Describe(gone),
+                    gone != null && gone.Kind == CaptionReadKind.NoneShowing);
+
+                window.RestoreRegion();
+                CaptionRead back = ReadOnPool(source);
+                check("captions reader: the region put back is found again and read: " + Describe(back),
+                    back != null && back.Kind == CaptionReadKind.Lines && back.Lines.Count == 3);
+
+                window.AddHeader("Casey");
+                window.AddContinuation("first point on the agenda");
+                window.AddContinuation("second point on the agenda");
+                CaptionRead grouped = ReadOnPool(new TeamsCaptionSource(windows, new[] { SyntheticCaptionsWindow.GroupedProfile() }, TimeSpan.Zero));
+                check("captions reader: a grouped layout found by a ClassName token gives each text item its header's speaker: " + Describe(grouped),
+                    grouped != null && grouped.Kind == CaptionReadKind.Lines && grouped.Lines.Count == 5 && grouped.Profile == "synthetic-grouped" &&
+                    grouped.Lines[3].Speaker == "Casey" && grouped.Lines[3].Text == "first point on the agenda" &&
+                    grouped.Lines[4].Speaker == "Casey" && grouped.Lines[2].Speaker == "Avery");
+
+                window.Restructure();
+                CaptionRead changed = ReadOnPool(source);
+                check("captions reader: a region whose items no longer match the profile is \"not readable (layout)\", never empty lines: " +
+                      Describe(changed),
+                    changed != null && changed.Kind == CaptionReadKind.Unreadable && changed.Why == CaptionRead.LayoutWhy);
+            }
+
+            CaptionRead thrown = ReadOnPool(new TeamsCaptionSource(delegate { throw new InvalidOperationException("synthetic"); },
+                new[] { SyntheticCaptionsWindow.Profile() }, TimeSpan.Zero));
+            check("captions reader: a read that fails never throws; it is \"not readable\" with the exception's type: " + Describe(thrown),
+                thrown != null && thrown.Kind == CaptionReadKind.Unreadable && thrown.Why == "InvalidOperationException");
         }
 
         /// <summary>Where the captions file goes and what the purge does with it.</summary>

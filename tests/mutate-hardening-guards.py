@@ -6838,6 +6838,13 @@ CASES = (
     ('S-016: the git listing runs under Stop again',
      HARDENING, b"    $ErrorActionPreference = 'Continue'\n", b'',
      'WITNESS (S-016)'),
+    # ---- lane bl/f ----
+    # The Teams caption reader focuses the region it reads before each read: something a meeting participant could see.
+    ("lane bl/f: the Teams caption reader focuses the region it reads",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            try { root = container.GetUpdatedCache(RegionRequest()); }\n",
+     b"            try { container.SetFocus(); root = container.GetUpdatedCache(RegionRequest()); }\n",
+     "lane bl/f: the Teams caption reader only reads properties"),
 )
 
 
