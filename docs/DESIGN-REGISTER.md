@@ -8174,6 +8174,46 @@ half, 2026-11-13).** `ParityMap` in `src/dotNet/Shimeji/ParityRun.cs` follows th
 - Control 12's self-test leg is judged by the exit code and the log alone. The withheld mute line of the defect read
   belongs to the provenance label, so a mutant that writes that line fails one label, not two.
 
+#### bl/c
+
+**A catalog companion carries an optional tick variant beside its classic file (N-shipped-shimeji-tick-01,
+2026-11-25).** `catalog.json`'s companion entry keeps `url`, `sha256` and `bytes` on the classic file and gains an
+optional `tick` object (`minHostVersion`, `pack`, `main`, `animations`, `sounds`, `members[]` of `key`, `url`, `sha256`,
+`bytes`), read by `RemoteCatalogClient.ReadTickVariant` and installed through `src/dotNet/CatalogTickInstall.cs`. Every
+released parser reads a companion entry by indexing the keys it knows and ignores the rest (1.12.0 and 1.11.2
+`RemoteCatalog.cs:905-920`, 1.11.0 `:893-908`; every tag from 1.0.0 reads by key), and the released 1.11.0, 1.11.2 and
+1.12.0 portable builds each passed `--catalog-parse-file` on a catalog whose every entry carried the variant, or a
+string, array, null or nested object under `tick`, and refused only the planted bad sha256 of the negative control.
+Decisions a later reader could take for defects:
+
+- A variant this build refuses keeps its entry, with the classic file, and goes to `RemoteCatalog.VariantsRefused`, not
+  `Rejected`. `Rejected` means "offered nowhere", and the weekly check and the panes count it; the entry IS offered.
+  `--catalog-parse-file` fails on either list, so the gate still refuses to publish a broken variant.
+- The floor is read STRICTLY (1 to 4 dot-separated numbers, `CatalogTickInstall.TryParseFloor`), where a module's
+  `MinHostVersion` is permissive by design (`ModuleHostRequirement`). An unreadable module floor lets a working module
+  load; an unreadable variant floor would hand a tick file to hosts that may refuse it, and the classic file is always
+  safe. The HOST version is read as the module gate reads it (a build suffix ignored), and one that does not read as a
+  version meets no floor.
+- The catalog parser bounds the variant's pack id (1 to 64 characters, no control character) instead of applying the
+  format's pack-id rule. That rule is the validator's (`ShimejiFormatValidator.IsPackKey`, private, in a file Companion
+  Studio links, so making it visible would mark Studio's payload stale), and the install holds every downloaded
+  member's validated header to the catalog's id exactly, so an id the format refuses can never be installed.
+- The MAIN member installs under the catalog id, not Studio's `<pack title> <member key>` slug: that is the id the
+  user's classic install already has, so the upgrade replaces it in place and every card, switch and freshness stamp
+  keyed by it carries on. Every other member follows Studio's rules (PackImport.PriorInstall's reuse of the library id
+  already carrying its pack id and key, then PackInstallIds' slug with the catalog id as the pack title).
+- An installed id, for uniqueness, is a folder holding an `animations.xml` (as Studio's `InstalledTypes` counts one),
+  so a folder left with only a provenance stamp is written into, not stepped around with a "-2".
+- Replacing or uninstalling a pack's MAIN member removes the pack's other library members, Studio-installed ones
+  included: a hidden helper or egg has no card to uninstall it from, and without its main member nothing reaches it.
+  The uninstall question names them first. Uninstalling a form or helper alone takes nothing with it.
+- Freshness compares the install with what THIS host would install, member by member (a missing member is an update),
+  so a classic install on a host at the floor is offered as an update: that is how the upgrade reaches someone who
+  already has the companion. Below the floor the classic comparison is unchanged.
+- The pane's download and uninstall WIRING is a source-shape check (runtime-hardening-selftest.ps1, `bl/c:`), because
+  the pane is WPF and reaches the network; the rules themselves run in `--catalog-selftest` on a scratch library with a
+  synthetic two-member pack.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

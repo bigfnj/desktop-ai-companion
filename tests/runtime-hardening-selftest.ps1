@@ -4752,7 +4752,8 @@ Assert-True ($insightFlagBody.Length -gt 0) 'catalog-insight: the --catalog-pars
 Assert-True (
     $insightFlagBody -cmatch 'RemoteCatalogClient\.ParseBytes\(catalogBytes\)' -and
     $insightFlagBody -cmatch 'RemoteCatalogClient\.ParseAppVersion\(\s*DesktopAICompanion\.SecureDownload\.DecodeUtf8\(catalogBytes\), true\)' -and
-    $insightFlagBody -cmatch 'if \(parsedCatalog\.Rejected\.Count == 0\)' -and
+    $insightFlagBody -cmatch 'int refusedCount = parsedCatalog\.Rejected\.Count \+ parsedCatalog\.VariantsRefused\.Count;' -and
+    $insightFlagBody -cmatch 'if \(refusedCount == 0\)' -and
     $insightFlagBody -cnotmatch 'RemoteCatalogClient\.Parse\(\s*File\.ReadAllText'
 ) 'catalog-insight: --catalog-parse-file reads the file as a fetch does and passes only a catalog with no entry refused'
 
@@ -7869,6 +7870,38 @@ Assert-True ($bdcOnnxWitness -and $bdcShipsSection.Length -gt 0) (
 Assert-True ($bdcLicenceFaults.Count -eq 0) (
     "coordinator: each module on the fixed licence list ships the licence texts of the libraries it carries, with no Condition" +
     $(if ($bdcLicenceFaults.Count) { ' -- ' + ($bdcLicenceFaults -join '; ') } else { '' }))
+
+# ---- lane bl/c ----
+# A catalog companion's tick variant (N-shipped-shimeji-tick-01). --catalog-selftest drives the rules themselves on a
+# scratch library; the pane's download and uninstall are WPF and reach the network, so their WIRING is pinned here.
+# ORDER in FetchPetAsync: the file set chosen, the pack it replaces read before anything is written, every tick member
+# checked, a refusal returning, and only then the install (the classic write also after the partners are read).
+# ORDER in UninstallPet: the pack's other members read before the question and named in it, removed after the main
+# member's folder goes.
+$blcFetch = Get-MethodBody $companionsPaneCodeHost 'private async Task FetchPetAsync(CatalogCompanion pet, Button trigger, bool isUpdate)' `
+    @("`n        private ", "`n        internal ", "`n        public ")
+$blcUninstall = Get-MethodBody $companionsPaneCodeHost 'private void UninstallPet(string id, string name)' `
+    @("`n        private ", "`n        internal ", "`n        public ")
+Assert-True ($blcFetch.Length -gt 0 -and $blcUninstall.Length -gt 0) 'bl/c: FetchPetAsync and UninstallPet were located'
+$blcChoose = $blcFetch.IndexOf('CatalogTickInstall.Choose(pet, CatalogTickInstall.RunningHostVersion)', [StringComparison]::Ordinal)
+$blcPartners = $blcFetch.IndexOf('CatalogTickInstall.PackPartners(pet.Id, libraryRoot)', [StringComparison]::Ordinal)
+$blcCheck = $blcFetch.IndexOf('CatalogTickInstall.CheckMembers(variant, memberBytes)', [StringComparison]::Ordinal)
+$blcRefusal = $blcFetch.IndexOf('if (refusal != null)', [StringComparison]::Ordinal)
+$blcInstall = $blcFetch.IndexOf('CatalogTickInstall.Install(pet, variant, memberBytes, libraryRoot,', [StringComparison]::Ordinal)
+$blcClassic = $blcFetch.IndexOf('SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);', [StringComparison]::Ordinal)
+$blcReturns = $blcRefusal -ge 0 -and $blcInstall -gt $blcRefusal -and
+    $blcFetch.Substring($blcRefusal, $blcInstall - $blcRefusal) -cmatch '(?s)\{[^{}]*\breturn;\s*\}'
+Assert-True ($blcChoose -ge 0 -and $blcPartners -gt $blcChoose -and $blcCheck -gt $blcPartners -and $blcReturns -and
+    $blcInstall -gt $blcCheck -and $blcClassic -gt $blcPartners) (
+    "bl/c: the catalog download chooses its file set, reads the pack it replaces, and checks every tick member before it installs " +
+    "(choose $blcChoose, partners $blcPartners, check $blcCheck, refusal returns $blcReturns, install $blcInstall, classic write $blcClassic)")
+$blcUPartners = $blcUninstall.IndexOf('CatalogTickInstall.PackPartners(id, AppPaths.LibraryPetsDirectory)', [StringComparison]::Ordinal)
+$blcUAsk = $blcUninstall.IndexOf('? This deletes it from your companion library." + alsoRemoved,', [StringComparison]::Ordinal)
+$blcUDelete = $blcUninstall.IndexOf('Directory.Delete(dir, true);', [StringComparison]::Ordinal)
+$blcURemove = $blcUninstall.IndexOf('CatalogTickInstall.RemoveLeftovers(partners, null, AppPaths.LibraryPetsDirectory, RemoveFromScreen,', [StringComparison]::Ordinal)
+Assert-True ($blcUPartners -ge 0 -and $blcUAsk -gt $blcUPartners -and $blcUDelete -gt $blcUAsk -and $blcURemove -gt $blcUDelete) (
+    "bl/c: uninstalling a pack's main member names the pack's other members in the question and removes them after its own folder " +
+    "(partners $blcUPartners, question $blcUAsk, delete $blcUDelete, remove $blcURemove)")
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

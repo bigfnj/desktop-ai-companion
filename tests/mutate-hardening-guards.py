@@ -3152,8 +3152,8 @@ CASES = (
     (
         "catalog-insight: --catalog-parse-file passes a catalog with entries refused",
         os.path.join(REPO, "src", "dotNet", "Program.cs"),
-        b"                        if (parsedCatalog.Rejected.Count == 0)",
-        b"                        if (parsedCatalog.Rejected.Count >= 0)",
+        b"                        if (refusedCount == 0)",
+        b"                        if (refusedCount >= 0)",
         "--catalog-parse-file reads the file as a fetch does and passes only",
     ),
     (
@@ -6838,6 +6838,38 @@ CASES = (
     ('S-016: the git listing runs under Stop again',
      HARDENING, b"    $ErrorActionPreference = 'Continue'\n", b'',
      'WITNESS (S-016)'),
+    # ---- lane bl/c ----
+    # A catalog companion's tick variant (N-shipped-shimeji-tick-01): the pane's download and uninstall wiring, and the
+    # --catalog-parse-file verdict counting a refused variant, pinned in runtime-hardening-selftest.ps1.
+    (
+        "bl/c: the catalog download installs tick members it never checked",
+        PETSPANE,
+        b"string refusal = await Task.Run(delegate { return CatalogTickInstall.CheckMembers(variant, memberBytes); })",
+        b"string refusal = await Task.Run(delegate { return (string)null; })",
+        "bl/c: the catalog download chooses its file set",
+    ),
+    (
+        "bl/c: a refused tick pack is installed anyway",
+        PETSPANE,
+        b"                        _status.Text = display + \" failed validation: \" + PaneText.Short(refusal);\n"
+        b"                        return;\n",
+        b"                        _status.Text = display + \" failed validation: \" + PaneText.Short(refusal);\n",
+        "bl/c: the catalog download chooses its file set",
+    ),
+    (
+        "bl/c: uninstalling a pack's main member leaves its other members behind",
+        PETSPANE,
+        b"                CatalogTickInstall.RemoveLeftovers(partners, null, AppPaths.LibraryPetsDirectory, RemoveFromScreen, removedPartners);\n",
+        b"",
+        "bl/c: uninstalling a pack's main member",
+    ),
+    (
+        "bl/c: --catalog-parse-file passes a catalog with a tick variant refused",
+        os.path.join(REPO, "src", "dotNet", "Program.cs"),
+        b"int refusedCount = parsedCatalog.Rejected.Count + parsedCatalog.VariantsRefused.Count;",
+        b"int refusedCount = parsedCatalog.Rejected.Count;",
+        "--catalog-parse-file reads the file as a fetch does and passes only",
+    ),
 )
 
 
