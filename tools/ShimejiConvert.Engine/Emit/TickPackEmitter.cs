@@ -446,11 +446,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             // Embedded audio assets by canonical Sound identity, in first-use order. Runtime clips additionally use
             // the pose's volume (TickClip): two volumes share these bytes but have independent playback state.
             // DecodedSeconds: set, under recovery only, when the clip decodes past the host's cap (Clip), so the member's
-            // build drops it (CarriedClips) instead of the pose refusing the member. Length is the clip's byte count, kept
-            // when Bytes is released: under recovery a clip that will be dropped whatever else happens (past the cap or
-            // the per-clip limit) keeps only its length and decoded length (review of 52fe1fab); the source identity
-            // hashes its file by path, streaming, so nothing else reads its bytes.
-            private sealed class SoundClip { public string Id, SourceName, DecodedSeconds; public byte[] Bytes; public long Length; public bool Used; }
+            // build drops it (CarriedClips) instead of the pose refusing the member. Only the metadata is held until
+            // the complete set of sounds to embed passes the host limits.
+            private sealed class SoundClip
+            {
+                public string Id, SourceName, Path, DecodedSeconds;
+                public long Length;
+                public DesktopAICompanion.WavFormat.WaveLayout Layout;
+                public bool Used;
+            }
             private readonly Dictionary<string, SoundClip> _clips = new Dictionary<string, SoundClip>(StringComparer.Ordinal);
             private readonly List<SoundClip> _clipOrder = new List<SoundClip>();
             // Source identity predates asset deduplication: only paths of played source spellings enter its manifest.
@@ -616,11 +620,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 // pf/sound-limits: under recovery a played clip the host cannot carry is dropped, never emitted, before
                 // anything reads the clip list (the 'wav' token, the sounds, the limits below); by default it refuses.
                 if (RecoverMissingNext) clips = CarriedClips(clips);
-                // Review of 52fe1fab: a clip whose bytes recovery released (Clip) is always one CarriedClips drops; one that
-                // reached the document would be emitted empty, so it is an internal fault, said by name.
-                if (clips.Any(c => c.Bytes == null))
-                    throw new InvalidOperationException("TICK_SOUND_RELEASED: clip '" + clips.First(c => c.Bytes == null).SourceName
-                        + "' had its bytes released for a drop that did not happen");
+                CheckAudioLimits(clips);
                 // grimoire/06 sections 1 and 3: every clip is a WAV (Clip refuses anything else), so 'wav' is declared.
                 if (clips.Count > 0) features += " wav";
                 // grimoire/06 section 3: a member no single grid holds keeps its frames on pages, declared by 'pages'.
@@ -647,7 +647,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     // One named asset per canonical Sound identity a pose plays, its bytes unchanged (the WAV lane's rule: id,
                     // format, probability 0, no loop, no animationid).
                     clips.Count == 0 ? null : E("sounds", clips.Select(c => E("sound", new XAttribute("id", c.Id),
-                        new XAttribute("format", "wav"), E("probability", 0), E("base64", Convert.ToBase64String(c.Bytes)))))));
+                        new XAttribute("format", "wav"), E("probability", 0), E("base64", EmbedClip(c)))))));
                 var frameMap = new List<object>();
                 Frame[] mapped = _pagedFrames ?? _frames.ToArray();
                 for (int i = 0; i < mapped.Length; i++)
@@ -680,7 +680,6 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     }
                 }
                 string xml = document.ToString();
-                CheckAudioLimits(clips);
                 if (png.Length > DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes
                     || (pages != null && pages.Any(p => p.Png.Length > DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes))
                     || Encoding.UTF8.GetByteCount(xml) > DesktopAICompanion.CompanionXmlValidator.MaximumXmlBytes)
@@ -1840,16 +1839,22 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     _soundSources.Add(soundText, new SoundSource { Name = soundText, PackPath = chosen, Clip = clip });
                     return clip;
                 }
-                byte[] bytes = File.ReadAllBytes(path);
                 string reason, decodedSeconds = null;
-                if (DesktopAICompanion.WavFormat.HasWaveHeader(bytes))
+                byte[] header;
+                long length;
+                bool decodable;
+                DesktopAICompanion.WavFormat.WaveLayout layout;
+                using (var stream = File.OpenRead(path))
                 {
-                    if (!DesktopAICompanion.WavFormat.IsDecodableWave(bytes, out reason))
+                    length = stream.Length;
+                    decodable = DesktopAICompanion.WavFormat.TryParse(stream, out layout, out reason, out header);
+                }
+                if (DesktopAICompanion.WavFormat.HasWaveHeader(header))
+                {
+                    if (!decodable)
                         Fail(pose, "TICK_SOUND_WAV: clip '" + soundText + "' " + reason + ", which the host's WAV rule refuses; no header repair is made");
                     // Decision 70: what the clip decodes to at the mixer format, from the layout the host's one parse
                     // proved (its frames, resampled to the mixer rate, times the mixer channels).
-                    DesktopAICompanion.WavFormat.WaveLayout layout;
-                    DesktopAICompanion.WavFormat.TryParse(bytes, out layout, out reason);
                     long frames = layout.DataLength / Math.Max(1, layout.BlockAlign);
                     long decoded = (long)Math.Ceiling(frames * (double)MixerSampleRate / layout.SampleRate) * MixerChannels;
                     if (decoded > MaximumClipDecodedSamples)
@@ -1860,16 +1865,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                         decodedSeconds = (frames / (double)layout.SampleRate).ToString("0.0", Invariant);
                     }
                 }
-                else if (DesktopAICompanion.Mp3Format.LooksLikeMp3(bytes, out reason))
+                else if (DesktopAICompanion.Mp3Format.LooksLikeMp3(header, out reason))
                     Fail(pose, "TICK_SOUND_MP3: clip '" + soundText + "' holds MP3 audio, which the source's javax.sound cannot open, so the source refuses this image set");
                 else
                     Fail(pose, "TICK_SOUND_FORMAT: clip '" + soundText + "' is neither a RIFF/WAVE nor MP3; the host plays WAV clips");
-                clip = new SoundClip { Id = id, SourceName = soundText, Bytes = bytes, Length = bytes.Length, DecodedSeconds = decodedSeconds };
-                // Review of 52fe1fab: recovery drops this clip whatever the member's other clips are, so its buffer is not
-                // held to the end of the member's build; its length and decoded length are all CarriedClips reads.
-                if (RecoverMissingNext && (decodedSeconds != null
-                    || bytes.Length > DesktopAICompanion.CompanionXmlValidator.MaximumAudioBytesFor(new XmlData.SoundNode { Format = "wav" })))
-                    clip.Bytes = null;
+                clip = new SoundClip { Id = id, SourceName = soundText, Path = path, Length = length, Layout = layout, DecodedSeconds = decodedSeconds };
                 _clips.Add(id, clip);
                 _clipOrder.Add(clip);
                 _soundSources.Add(soundText, new SoundSource { Name = soundText, PackPath = chosen, Clip = clip });
@@ -1982,15 +1982,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             private void CheckAudioLimits(List<SoundClip> clips)
             {
                 if (clips.Count == 0) return;
-                SoundClip largest = clips.OrderByDescending(c => c.Bytes.Length).First();
-                long total = clips.Sum(c => (long)c.Bytes.Length);
+                SoundClip largest = clips.OrderByDescending(c => c.Length).First();
                 int perClip = DesktopAICompanion.CompanionXmlValidator.MaximumAudioBytesFor(new XmlData.SoundNode { Format = "wav" });
-                if (largest.Bytes.Length > perClip)
-                    throw new InvalidDataException("TICK_SOUND_CLIP_LIMIT: the host refuses clip '" + largest.SourceName + "' (" + largest.Bytes.Length
+                if (largest.Length > perClip)
+                    throw new InvalidDataException("TICK_SOUND_CLIP_LIMIT: the host refuses clip '" + largest.SourceName + "' (" + largest.Length
                         + " bytes) as larger than its per-clip limit of " + perClip + " bytes: " + _member);
+                long total = clips.Sum(c => c.Length);
                 if (total > DesktopAICompanion.CompanionXmlValidator.MaximumAudioBytesTotal)
                     throw new InvalidDataException("TICK_SOUND_DOCUMENT_LIMIT: the host refuses the member's " + clips.Count + " clips (" + total
                         + " bytes) as more audio than one document may hold: " + _member);
+            }
+
+            // The two passes may see different files. Allocate only the admitted byte count and check the reopened
+            // clip's length and decoded layout before embedding it. File.OpenRead excludes writers on Windows.
+            private static string EmbedClip(SoundClip clip)
+            {
+                if (clip.DecodedSeconds != null)
+                    throw new InvalidDataException("TICK_SOUND_DECODE_LIMIT: clip '" + clip.SourceName + "' exceeds the decode limit");
+                return EncodeAdmittedWave(clip.Path, clip.SourceName, clip.Length, clip.Layout);
             }
 
             /// <summary>
@@ -2260,6 +2269,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         }
         private static bool IsMemberParameter(string name)
         { return name == "BornMascot" || name == "TransformMascot"; }
+        internal static string EncodeAdmittedWave(string path, string sourceName, long admittedLength,
+            DesktopAICompanion.WavFormat.WaveLayout admittedLayout)
+        {
+            SafeEntry(path);
+            using (var stream = File.OpenRead(path))
+            {
+                if (stream.Length != admittedLength)
+                    throw new InvalidDataException("TICK_SOUND_CHANGED: clip '" + sourceName + "' changed size during conversion");
+                byte[] bytes = new byte[checked((int)admittedLength)];
+                stream.ReadExactly(bytes, 0, bytes.Length);
+                DesktopAICompanion.WavFormat.WaveLayout current;
+                string reason;
+                if (!DesktopAICompanion.WavFormat.TryParse(bytes, out current, out reason) || !current.Equals(admittedLayout))
+                    throw new InvalidDataException("TICK_SOUND_CHANGED: clip '" + sourceName + "' changed audio format or sample layout during conversion");
+                return Convert.ToBase64String(bytes);
+            }
+        }
+
         private static string Hash(byte[] bytes)
         {
             using (SHA256 sha = SHA256.Create())

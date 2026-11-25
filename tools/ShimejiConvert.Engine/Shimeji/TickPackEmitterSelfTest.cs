@@ -101,6 +101,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "sprite-read-diagnostics", Run = (Action)SpriteReadDiagnostics },
                 new { Name = "sound-refusal", Run = (Action)SoundRefusal },
                 new { Name = "sound-source-sizes", Run = (Action)SoundSourceSizes },
+                new { Name = "sound-read-budget", Run = (Action)SoundReadBudget },
+                new { Name = "sound-admitted-source", Run = (Action)SoundAdmittedSource },
                 new { Name = "sound-recovery", Run = (Action)SoundRecovery },
                 new { Name = "configuration-spelling", Run = (Action)ConfigurationSpelling },
                 new { Name = "sheet-layout", Run = (Action)SheetLayout },
@@ -3438,6 +3440,78 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     Require(embedded.Length == 1 && embedded[0] == Convert.ToBase64String(bytes),
                         "sound source sizes: a clip of " + bytes.Length + " bytes did not convert with its bytes unchanged (" + embedded.Length + " clips)");
                 }
+        }
+
+        // A valid short WAV may be followed by megabytes of ancillary bytes. Refusal and recovery must decide what to
+        // carry from metadata. The current-thread allocation ceiling is smaller than the one rejected source buffer.
+        private static void SoundReadBudget()
+        {
+            const int MiB = 1024 * 1024;
+            foreach (bool recovery in new[] { false, true })
+                using (var fixture = new Fixture())
+                {
+                    byte[] good = Wave(100, 4);
+                    WriteBytes(fixture, "sound/large.wav", good);
+                    WriteBytes(fixture, "sound/keep.wav", good);
+                    using (var file = File.OpenWrite(Path.Combine(fixture.Pack, "sound", "large.wav")))
+                        file.SetLength(24L * MiB);
+                    fixture.Actions(SoundActions("/large.wav", null, "/keep.wav"));
+                    long start = GC.GetAllocatedBytesForCurrentThread();
+                    if (recovery)
+                    {
+                        IReadOnlyList<string> warnings;
+                        TickPackEmitter.ConvertPack(fixture.Pack, fixture.Output, null, out warnings, true);
+                        XElement sound = XDocument.Load(fixture.XmlPath).Descendants(Ns + "sound").Single();
+                        Require((string)sound.Attribute("id") == "keep.wav" && (string)sound.Element(Ns + "base64") == Convert.ToBase64String(good)
+                            && warnings.Any(w => w.Contains("/large.wav") && w.Contains("policy:sound-clip-dropped")),
+                            "sound read budget: recovery lost its kept bytes or its drop reason");
+                    }
+                    else Refusal(fixture, "TICK_SOUND_CLIP_LIMIT: the host refuses clip '/large.wav'");
+                    long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+                    Require(allocated < 12L * MiB, "sound read budget: " + (recovery ? "recovery" : "strict")
+                        + " materialized the oversized source clip (" + allocated + " bytes allocated)");
+                }
+            using (var fixture = new Fixture())
+            {
+                foreach (string name in new[] { "a.wav", "b.wav" })
+                {
+                    string relative = "sound/" + name;
+                    WriteBytes(fixture, relative, Wave(100, 4));
+                    using (var file = File.OpenWrite(Path.Combine(fixture.Pack, relative)))
+                        file.SetLength(5L * MiB);
+                }
+                fixture.Actions(SoundActions("/a.wav", null, "/b.wav"));
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                Refusal(fixture, "TICK_SOUND_DOCUMENT_LIMIT: the host refuses the member's 2 clips");
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+                Require(allocated < 8L * MiB, "sound read budget: strict import materialized clips beyond the document total ("
+                    + allocated + " bytes allocated)");
+            }
+        }
+
+        private static void SoundAdmittedSource()
+        {
+            using (var fixture = new Fixture())
+            {
+                byte[] original = Wave(100, 4);
+                DesktopAICompanion.WavFormat.WaveLayout layout;
+                string reason;
+                Require(DesktopAICompanion.WavFormat.TryParse(original, out layout, out reason), "sound admission: " + reason);
+                string path = Path.Combine(fixture.Pack, "sound", "change.wav");
+                WriteBytes(fixture, "sound/change.wav", original);
+                Require(TickPackEmitter.EncodeAdmittedWave(path, "change.wav", original.Length, layout) == Convert.ToBase64String(original),
+                    "sound admission: unchanged bytes did not survive");
+                foreach (string kind in new[] { "size", "audio format" })
+                {
+                    byte[] changed = kind == "size" ? original.Concat(new byte[2]).ToArray() : RawWave(48000, 2, 16, original.Length - 44);
+                    File.WriteAllBytes(path, changed);
+                    string refusal = "accepted";
+                    try { TickPackEmitter.EncodeAdmittedWave(path, "change.wav", original.Length, layout); }
+                    catch (InvalidDataException e) { refusal = e.Message; }
+                    Require(refusal.StartsWith("TICK_SOUND_CHANGED: clip 'change.wav' changed " + kind, StringComparison.Ordinal),
+                        "sound admission: changed " + kind + " escaped its own refusal: " + refusal);
+                }
+            }
         }
 
         // pf/sound-limits: under recovery (the decision-64 choice) a played clip the host cannot carry is dropped instead of

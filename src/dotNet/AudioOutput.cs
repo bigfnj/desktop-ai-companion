@@ -286,7 +286,7 @@ namespace DesktopAICompanion
             // float. Exactly the data chunk's bytes, under exactly the fmt the validator read.
             WaveFormat format = WaveFormat.CreateCustomFormat((WaveFormatEncoding)layout.Tag, layout.SampleRate, layout.Channels,
                 layout.SampleRate * layout.BlockAlign, layout.BlockAlign, layout.BitsPerSample);
-            using (var data = new MemoryStream(audio, layout.DataOffset, layout.DataLength, false))
+            using (var data = new MemoryStream(audio, checked((int)layout.DataOffset), checked((int)layout.DataLength), false))
             using (var raw = new RawSourceWaveStream(data, format))
                 return ReadClip(raw.ToSampleProvider());
         }
