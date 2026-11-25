@@ -423,6 +423,15 @@ namespace DesktopAICompanion.Shimeji
         public bool Dragging { get { return _mascot.Dragging; } }
         public int Count { get { return _mascot.InManager ? _world.CountOf(_mascot.Type) : 0; } }
         public int TotalCount { get { return _mascot.InManager ? _world.ActiveCount : 0; } }
+        public int? ManagerImageSetCount(string imageSet)
+        {
+            if (!_mascot.InManager) return null;
+            int count = 0;
+            // Manager.java getCount(String) visits its active list and compares source image-set names with String.equals.
+            foreach (TickMascot member in _world.Mascots)
+                if (string.Equals(member.Type.ReferenceKey, imageSet, StringComparison.Ordinal)) count++;
+            return count;
+        }
         public double Time { get { return _mascot.Time; } }
 
         public ScriptArea GetArea(ScriptAreaId area)

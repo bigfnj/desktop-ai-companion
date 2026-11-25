@@ -300,6 +300,22 @@ JOURNAL = None
 #  flag, marker, fragment of the assertion that must fail)
 CASES = (
     # ---- lane bl/a ----
+    ("bl-a image-set count: use installed names instead of source image sets",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
+     b"string.Equals(member.Type.ReferenceKey, imageSet, StringComparison.Ordinal)",
+     b"string.Equals(member.Type.Name, imageSet, StringComparison.Ordinal)",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Tick manager counts active source image sets"),
+    ("bl-a image-set count: fold differently cased source names",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
+     b"string.Equals(member.Type.ReferenceKey, imageSet, StringComparison.Ordinal)",
+     b"string.Equals(member.Type.ReferenceKey, imageSet, StringComparison.OrdinalIgnoreCase)",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Tick manager counts active source image sets"),
+    ("bl-a image-set count: count a pending companion before activation",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
+     b"foreach (TickMascot member in _world.Mascots)\n                if (string.Equals(member.Type.ReferenceKey, imageSet, StringComparison.Ordinal)) count++;",
+     b"foreach (TickMascot member in _world.Mascots)\n                if (string.Equals(member.Type.ReferenceKey, imageSet, StringComparison.Ordinal)) count++;\n"
+     b"            foreach (TickMascot pending in _world.Pending)\n                if (string.Equals(pending.Type.ReferenceKey, imageSet, StringComparison.Ordinal)) count++;",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Tick manager counts active source image sets"),
     ("bl-a audio: strict import reads every source sample before admission",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
      b"                    length = stream.Length;\n",

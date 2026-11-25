@@ -888,7 +888,7 @@ namespace DesktopAICompanion
                                 case "anchor": kind = ObjectKind.Anchor; path = next; continue;
                                 case "environment": kind = ObjectKind.Environment; path = next; continue;
                                 case "variables": kind = ObjectKind.Variables; path = next; UsesVariables = true; continue;
-                                // getManager(): only its getMascotWithAffordance (SPEC rule 5).
+                                // getManager(): subsequent calls are limited to the modeled manager methods below.
                                 case "manager": kind = ObjectKind.Manager; path = next; UsesStatements = true; continue;
                                 // getBounds(): a rectangle value whose members a dynamic chain reads (SPEC rule 7).
                                 case "bounds": UsesStatements = true; return new BoundsNode();
@@ -925,6 +925,14 @@ namespace DesktopAICompanion
                             }
                             break;
                         case ObjectKind.Manager:
+                            if (member == "getCount" && IsOp("("))
+                            {
+                                List<Node> args = ParseArguments();
+                                var literal = args.Count == 1 ? args[0] as LiteralNode : null;
+                                if (literal == null || literal.Value.Kind != ScriptValueKind.String)
+                                    throw new ScriptSyntaxException(next + " needs one literal image-set name (at " + offset + ")");
+                                return new ManagerCountNode(literal.Value.Text);
+                            }
                             if (member == "getMascotWithAffordance" && IsOp("("))
                             {
                                 List<Node> args = ParseArguments();
@@ -1227,6 +1235,17 @@ namespace DesktopAICompanion
                 if (a.Kind == ScriptValueKind.Null) return ScriptValue.Null;
                 object found = run.Context.FindMascotWithAffordance(a.ToDisplayString());
                 return found == null ? ScriptValue.Null : ScriptValue.FromWeakRef(found);
+            }
+        }
+
+        private sealed class ManagerCountNode : Node
+        {
+            private readonly string _imageSet;
+            public ManagerCountNode(string imageSet) { _imageSet = imageSet; }
+            public override ScriptValue Eval(ScriptRun run)
+            {
+                int? count = run.Context.ManagerImageSetCount(_imageSet);
+                return count.HasValue ? ScriptValue.FromNumber(count.Value) : run.Fail("TypeError: cannot call 'getCount' of null");
             }
         }
 
@@ -2131,6 +2150,8 @@ namespace DesktopAICompanion
         bool Dragging { get; }
         int Count { get; }
         int TotalCount { get; }
+        /// <summary>The manager's active companions with this source image-set name, or null when this mascot has no manager.</summary>
+        int? ManagerImageSetCount(string imageSet);
         double Time { get; }
         ScriptArea GetArea(ScriptAreaId area);
         ScriptBorder GetBorder(ScriptBorderId border);
