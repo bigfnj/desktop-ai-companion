@@ -13,8 +13,25 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
-$runRoot = Join-Path $repoRoot ('artifacts\isolated-gate\' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-function New-IsolatedGateEnvironment([string]$RunRoot) {
+$runId = [guid]::NewGuid().ToString('N').Substring(0, 8)
+$runRoot = Join-Path $repoRoot ('artifacts\isolated-gate\' + $runId)
+# TEMP OUTSIDE THE REPOSITORY (N-gate-isolated-temp-01). The children's TEMP was artifacts\isolated-gate\<run>\tmp, inside
+# the checkout, and the gate's strict map-readers check hands TEMP to tools\ShimejiConvert\verify-source-ir.ps1 as its
+# snapshot scratch root, which refuses any root inside the repository (SNAPSHOT_SCRATCH_INSIDE_REPOSITORY), so under this
+# wrapper that check failed as MAP_READERS_CHILD_FAILED on every run while tests\run-gate.ps1 with an outside TEMP passed.
+# The run's TEMP is now its own folder under the TEMP this wrapper was started with, still private to the run, and a base
+# TEMP that is itself inside the checkout is refused by name before anything runs. Not "dp-": Invoke-SelfTests.ps1 sweeps
+# aged dp-* folders from its caller's TEMP, and a long gate in that same base would lose its TEMP to another run's sweep.
+function Get-IsolatedGateTemp([string]$RepoRoot, [string]$BaseTemp, [string]$RunId) {
+    $repository = [IO.Path]::GetFullPath($RepoRoot).TrimEnd([char[]]@('\', '/')) + '\'
+    $temp = [IO.Path]::GetFullPath((Join-Path $BaseTemp ('dai-ig-' + $RunId)))
+    if (($temp + '\').StartsWith($repository, [StringComparison]::OrdinalIgnoreCase)) {
+        throw ('ISOLATED_GATE_TEMP_INSIDE_REPOSITORY: the run''s TEMP would be ' + $temp + ', inside ' + $repository +
+               ', where verify-source-ir.ps1 refuses its scratch root. Start the wrapper with TEMP outside the checkout.')
+    }
+    return $temp
+}
+function New-IsolatedGateEnvironment([string]$RunRoot, [string]$TempRoot) {
     return @{
     DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = '1'
     DESKTOP_AI_COMPANION_DATA_ROOT = (Join-Path $RunRoot 'data')
@@ -24,15 +41,17 @@ function New-IsolatedGateEnvironment([string]$RunRoot) {
     DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     DOTNET_NOLOGO = '1'
     PYTHONUNBUFFERED = '1'
-    TEMP = (Join-Path $RunRoot 'tmp')
-    TMP = (Join-Path $RunRoot 'tmp')
+    TEMP = $TempRoot
+    TMP = $TempRoot
     }
 }
-$overrides = New-IsolatedGateEnvironment $runRoot
+$runTemp = Get-IsolatedGateTemp $repoRoot ([IO.Path]::GetTempPath()) $runId
+$overrides = New-IsolatedGateEnvironment $runRoot $runTemp
 New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $overrides.TEMP -Force | Out-Null
 $previous = @{}
 Write-Host "Isolated gate artifacts: $runRoot"
+Write-Host "Isolated gate TEMP: $runTemp"
 
 function ConvertTo-WindowsProcessArgument([string]$Value) {
     # Start-Process joins ArgumentList into a command line. Quote every scalar explicitly so
@@ -205,5 +224,10 @@ if ($gateExit -eq 0) {
         } catch {
             Write-Warning 'The gate passed; its SDK cache was retained because safe cleanup was unavailable.'
         }
+        # The run's TEMP is scratch outside the checkout, so a pass removes it by the exact path this run created; a failed
+        # run keeps it (a red self-test's kept markers live there) and names it below.
+        try { if ([IO.Directory]::Exists($runTemp)) { [IO.Directory]::Delete($runTemp, $true) } }
+        catch { Write-Warning ('The gate passed; its TEMP was kept because it could not be removed: ' + $runTemp) }
 }
+else { Write-Host "Isolated gate TEMP kept for inspection: $runTemp" }
 exit $gateExit

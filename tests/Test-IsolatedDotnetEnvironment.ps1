@@ -48,7 +48,34 @@ function Same-Value($Actual, $Expected) {
 }
 
 $gateAst = Parse-PublicScript (Join-Path $repo 'tests\Invoke-IsolatedGate.ps1')
-. ([scriptblock]::Create((Get-ActualFunctions $gateAst @('New-IsolatedGateEnvironment', 'ConvertTo-WindowsProcessArgument'))))
+. ([scriptblock]::Create((Get-ActualFunctions $gateAst @('Get-IsolatedGateTemp', 'New-IsolatedGateEnvironment', 'ConvertTo-WindowsProcessArgument'))))
+# ---- lane bl/e ----
+# THE RUN'S TEMP IS OUTSIDE THE REPOSITORY (N-gate-isolated-temp-01): verify-source-ir.ps1 refuses a scratch root inside the
+# checkout, and the gate hands it TEMP. The wrapper's ACTUAL two assignments run here with a fixed run id, so the TEMP its
+# children get is the one judged; a base TEMP inside the checkout is refused by name. WITNESS: the outside base is not itself
+# inside the repository, so the first check is not passing on a refusal.
+$outsideBase = [IO.Path]::GetTempPath()
+$repoPrefix = $repo.TrimEnd('\') + '\'
+Check (-not ([IO.Path]::GetFullPath($outsideBase).TrimEnd('\') + '\').StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) ('WITNESS the base TEMP of this test is outside the repository: ' + $outsideBase)
+$gateAssignments = @{}
+foreach ($assigned in @('runTemp', 'overrides')) {
+    $found = @($gateAst.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq ('$' + $assigned) })
+    Check ($found.Count -eq 1) ('one actual gate assignment: $' + $assigned)
+    $gateAssignments[$assigned] = $found[0].Extent.Text
+}
+$gateTempProbe = & {
+    $repoRoot = $repo; $runId = 'abcd1234'; $runRoot = Join-Path $repo 'artifacts\isolated-gate\abcd1234'
+    . ([scriptblock]::Create($gateAssignments.runTemp))
+    . ([scriptblock]::Create($gateAssignments.overrides))
+    $overrides
+}
+$gateTemp = [IO.Path]::GetFullPath([string]$gateTempProbe.TEMP)
+Check (-not ($gateTemp.TrimEnd('\') + '\').StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase) -and
+       $gateTempProbe.TMP -ceq $gateTempProbe.TEMP -and [IO.Path]::GetFileName($gateTemp) -ceq 'dai-ig-abcd1234') ('the isolated gate TEMP is outside the repository, the run''s own folder: ' + $gateTemp)
+$insideRefusal = ''
+try { $null = Get-IsolatedGateTemp $repo (Join-Path $repo 'artifacts') 'abcd1234' } catch { $insideRefusal = $_.Exception.Message }
+Check ($insideRefusal.StartsWith('ISOLATED_GATE_TEMP_INSIDE_REPOSITORY: ', [StringComparison]::Ordinal)) ('a base TEMP inside the repository is refused by name: ' + $insideRefusal)
 # Retain the production environment setup and finally verbatim. Replace ONLY
 # the SDK/test dispatch switch with a child probe, so the healthy and negative
 # witnesses cannot reach dotnet, package installation, registry tests or input. The finally's
@@ -136,7 +163,8 @@ try {
             Set-ProcessValue 'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH' $seedGuard
             Set-ProcessValue 'DOTNET_CLI_HOME' $seedHome
             if ($Case -ne 'Controller') {
-                $overrides = New-IsolatedGateEnvironment (Join-Path $scratch ('gate-' + $seed + '-' + $outcome))
+                $gateRun = Join-Path $scratch ('gate-' + $seed + '-' + $outcome)
+                $overrides = New-IsolatedGateEnvironment $gateRun (Join-Path $gateRun 'tmp')
                 $previous = @{}; $record = @{}; $message = ''
                 $ProbeAction = {
                     $record.Child = Invoke-Probe $overrides.DOTNET_CLI_HOME $outcome
