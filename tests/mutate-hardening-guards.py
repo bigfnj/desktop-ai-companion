@@ -6838,6 +6838,14 @@ CASES = (
     ('S-016: the git listing runs under Stop again',
      HARDENING, b"    $ErrorActionPreference = 'Continue'\n", b'',
      'WITNESS (S-016)'),
+    # ---- lane bl/d ----
+    # N-bd-int-w3-12: FallDetect's call site passes the staged-pet test inverted, so the production pet never raises the
+    # window it landed on and a staged one would. No run reaches the raise, so the source invariant is the only grader.
+    ('lane bl/d: FallDetect passes the staged-pet test to RaisesLandedWindow inverted (N-bd-int-w3-12)',
+     FORMPET,
+     b'if (RaisesLandedWindow(EnumWindowsForSelfTest != null, () => Program.MyData.GetWindowForeground()))\n',
+     b'if (RaisesLandedWindow(EnumWindowsForSelfTest == null, () => Program.MyData.GetWindowForeground()))\n',
+     'lane bl/d: FallDetect raises the landed-on window only under RaisesLandedWindow'),
 )
 
 

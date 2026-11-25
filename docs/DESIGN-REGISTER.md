@@ -8174,6 +8174,24 @@ half, 2026-11-13).** `ParityMap` in `src/dotNet/Shimeji/ParityRun.cs` follows th
 - Control 12's self-test leg is judged by the exit code and the log alone. The withheld mute line of the defect read
   belongs to the provenance label, so a mutant that writes that line fails one label, not two.
 
+#### bl/d
+
+Lane D of the 2026-11-25 backlog burn-down (host, Contracts, the five modules and the options pane). Decisions a later
+reader could take for defects:
+
+- **Every classic window read is the visible frame, not only the grips (N-audit-1106-228, owner decision (a)).** The
+  decision named the grips, the underside and the sides; `FormCompanion.SurfaceRect` now serves all nine window reads in
+  the class, the top landing, the follow and the occluder walk included. `currentWindowSize`, set at a landing, is
+  compared against the next read to tell a moved window from a still one, so two different measures would read as a
+  move on every tick. The top edge is the same under both measures (0 px measured); the landing's horizontal extent
+  narrows by the border.
+- **A stood-on window that becomes cloaked drops the pet; one that becomes hidden still does not (N-bd-int-w3-13).**
+  `CheckTopWindow(true)` asks `IsCloaked` and not `IsWindowVisible`. The self-test's ride stages a window it never
+  shows, and a hidden stood-on window was never tested there; the grip release (`GripWindowLost`) asks both, as it did.
+- **The cover test needs the window over the character's whole visible span (N-audit-1106-230, owner decision (a)).**
+  The old rule needed the occluder over the whole 40 px strip, so this keeps its "covers the span" shape and changes the
+  span. A window over half the character does not drop it, as a window over half the strip did not.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

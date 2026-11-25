@@ -30357,6 +30357,54 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'SELFTEST_GROUP_ABORTED: RunPaneBrokerChecks threw InvalidOperationException'),
+    # ---- lane bl/d ----
+    # Backlog burn-down 2026-11-25, lane D (host-modules). Classic window geometry in FormCompanion, graded by
+    # --hardening-selftest's staged pets. "lane bl/d:" for one --only.
+    # N-bd-int-w3-13: a stood-on window that becomes cloaked no longer drops the pet.
+    ("lane bl/d: CheckTopWindow keeps a pet on a stood-on window that became cloaked (N-bd-int-w3-13)",
+     FORMCOMPANION_CS,
+     b'                    if (DesktopWindows.IsCloaked(hwndWindow))\n'
+     b'                    {\n'
+     b'                        return true;\n'
+     b'                    }\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "stand: a pet standing on a window that becomes CLOAKED leaves it"),
+    # N-bd-int-w3-13: the grip release no longer asks about the cloak.
+    ("lane bl/d: a gripping pet keeps hold of a window that became cloaked (N-bd-int-w3-13)",
+     FORMCOMPANION_CS,
+     b'                   DesktopWindows.IsCloaked(window) ||\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "grip: a gripped window that becomes CLOAKED is let go"),
+    # N-audit-1106-230: the cover test reads eSheep's fixed 40 px strip from the frame's left edge again.
+    ("lane bl/d: CheckTopWindow tests the fixed 40 px strip again, not the character (N-audit-1106-230)",
+     FORMCOMPANION_CS,
+     b'                                    if (rct.Left < coverLeft && rct.Right > coverRight)\n',
+     b'                                    if (rct.Left < PositionX && rct.Right > PositionX + 40)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "cover: a window over a padded pet's CHARACTER covers its surface"),
+    # N-audit-1106-228: classic pets measure windows with GetWindowRect again, invisible resize border included.
+    ("lane bl/d: classic pets measure a window by GetWindowRect again (N-audit-1106-228)",
+     FORMCOMPANION_CS,
+     b'            Rectangle r = DesktopWindows.VisualBounds(window);\n',
+     b'            Rectangle r = Rectangle.Empty;\n'
+     b'            NativeMethods.RECT raw;\n'
+     b'            if (NativeMethods.GetWindowRect(new HandleRef(null, window), out raw)) r = Rectangle.FromLTRB(raw.Left, raw.Top, raw.Right, raw.Bottom);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "frame: a classic pet hangs from a sizable window's VISIBLE underside"),
+    # N-bd-int-w3-12: the bring-to-front predicate never raises, which silently disables the user's option.
+    ("lane bl/d: the landed-on window is never brought forward (N-bd-int-w3-12)",
+     FORMCOMPANION_CS,
+     b'            return !staged && optionOn != null && optionOn();\n',
+     b'            return false;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "raise: the landed-on window is brought forward when the option is on"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

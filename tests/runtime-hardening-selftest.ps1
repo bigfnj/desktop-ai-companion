@@ -541,9 +541,11 @@ Assert-True (
 # 2. A degenerate rect releases. Minimised windows report one, and pinning to it teleports the pet.
 # 3. hwndWindow is a PROPERTY that clears the grip. Nine sites drop that handle for their own reasons and a
 #    grip surviving one of them pins the pet to a window it is no longer tracking.
+# Since lane bl/d the re-read and the release test are one method, GripWindowLost (N-bd-int-w3-13 added the cloak to
+# it, N-audit-1106-228 the visible frame), called by the grip branch with the live handle: 1 is the call, 2 its body.
 Assert-True (
-    $formPetSource -match '(?s)windowGrip != WindowGrip\.None[\s\S]{0,600}?GetWindowRect\(new HandleRef\(this, hwndWindow\)' -and
-    $formPetSource -match '(?s)windowGrip != WindowGrip\.None[\s\S]{0,600}?gripRect\.Right <= gripRect\.Left' -and
+    $formPetSource -match '(?s)windowGrip != WindowGrip\.None[\s\S]{0,600}?if \(GripWindowLost\(hwndWindow, out gripRect\)\)' -and
+    $formPetSource -match '(?s)static bool GripWindowLost\(IntPtr window, out NativeMethods\.RECT rect\)[\s\S]{0,400}?!SurfaceRect\(window, out rect\) \|\|\s*rect\.Right <= rect\.Left \|\| rect\.Bottom <= rect\.Top;' -and
     # The CONDITION, not just the assignment. Asserting only that the property body mentions
     # `windowGrip = WindowGrip.None` passes a setter whose guard has been disabled -- the statement is
     # still there, just unreachable. Negative-tested: this is the version that fails when the guard goes.
@@ -7869,6 +7871,19 @@ Assert-True ($bdcOnnxWitness -and $bdcShipsSection.Length -gt 0) (
 Assert-True ($bdcLicenceFaults.Count -eq 0) (
     "coordinator: each module on the fixed licence list ships the licence texts of the libraries it carries, with no Condition" +
     $(if ($bdcLicenceFaults.Count) { ' -- ' + ($bdcLicenceFaults -join '; ') } else { '' }))
+
+# ---- lane bl/d ----
+# THE BRING-TO-FRONT OPTION IS GUARDED BY ITS PREDICATE, WITH THE STAGED PET EXCLUDED (N-bd-int-w3-12). FallDetect raises the
+# window a pet landed on only when the user's option is on and the pet is not a self-test's staged one; --hardening-selftest
+# asserts the predicate (RaisesLandedWindow) on every input, and this asserts the ARGUMENT at its one call site, which no
+# run can reach without raising a real window: flipping `!= null` or passing true would silently disable the option. On
+# comment-stripped FallDetect, ending at RiseDetect. WITNESS first: the body was found and holds the raise itself.
+$bldForm = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\FormCompanion.cs') -Raw)
+$bldFall = Get-MethodBody $bldForm 'private WindowTopHit FallDetect(double y)' @("`n        private WindowTopHit RiseDetect(")
+Assert-True ($bldFall.Length -gt 0 -and [regex]::Matches($bldFall, 'NativeMethods\.SetForegroundWindow\(').Count -eq 1) (
+    'lane bl/d: WITNESS FallDetect was found in comment-stripped FormCompanion.cs and raises a window exactly once')
+Assert-True ($bldFall -cmatch 'if \(RaisesLandedWindow\(EnumWindowsForSelfTest != null, \(\) => Program\.MyData\.GetWindowForeground\(\)\)\)\s*\{\s*NativeMethods\.ShowWindow\(window, 5\);\s*NativeMethods\.SetForegroundWindow\(window\);') (
+    'lane bl/d: FallDetect raises the landed-on window only under RaisesLandedWindow(EnumWindowsForSelfTest != null, the option) (N-bd-int-w3-12)')
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
