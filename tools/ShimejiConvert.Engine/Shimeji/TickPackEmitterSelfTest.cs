@@ -77,6 +77,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "instant-without-animation", Run = (Action)InstantWithoutAnimation },
                 new { Name = "anonymous-nested-actions", Run = (Action)AnonymousNestedActions },
                 new { Name = "custom-variables", Run = (Action)CustomVariables },
+                new { Name = "unread-dragable-recovery", Run = (Action)UnreadDragableRecovery },
                 new { Name = "nashorn-globals", Run = (Action)NashornGlobals },
                 new { Name = "nashorn-binding-paths", Run = (Action)NashornBindingPaths },
                 new { Name = "ignored-behaviour-children", Run = (Action)IgnoredBehaviourChildren },
@@ -1571,6 +1572,44 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     S("Action", A("Name", "Chain/1"), A("Type", "Stay"), S("Animation", Pose("/p.png", 1))));
                 fixture.Actions(actions);
                 Refusal(fixture, "a nested action needs a unique name for this first lowering: 'Chain/1'");
+            }
+        }
+
+        private static void UnreadDragableRecovery()
+        {
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions();
+                XElement action = S("Action", A("Name", "Odd"), A("Type", "Stay"), A("Dragable", "false"), S("Animation", Pose("/p.png", 1)));
+                actions.Root.Element("ActionList").Add(action);
+                fixture.Actions(actions);
+                Refusal(fixture, "unrecognised source attribute 'Dragable'");
+                var recovered = TickPackEmitter.PrepareMembers(fixture.Pack, true, true).Single();
+                Require(recovered.Error == null, "recovery refused the unread Dragable literal: " + recovered.Error);
+                Require(recovered.Warnings.Count == 1 && recovered.Warnings[0].Contains("dropped unread Dragable=\"false\"")
+                    && recovered.Warnings[0].Contains("actions.xml#/") && recovered.Warnings[0].Contains("@Dragable"),
+                    "recovery did not name the dropped attribute and its source location: " + string.Join(" | ", recovered.Warnings));
+                Require(!NamedNode(XDocument.Parse(recovered.Xml), "Odd").Descendants(Ns + "param").Any(p =>
+                    (string)p.Attribute("name") == "Dragable" || (string)p.Attribute("name") == "Draggable"),
+                    "recovery emitted an unread variable or changed the drag setting");
+
+                action.SetAttributeValue("Duration", "${Dragable ? 3 : 2}");
+                fixture.Actions(actions);
+                var read = TickPackEmitter.PrepareMembers(fixture.Pack, true, true).Single();
+                Require(read.Error == null && read.Warnings.Count == 0
+                    && Bound(NamedNode(XDocument.Parse(read.Xml), "Odd").Element(Ns + "act"), "param", "Dragable") == "false",
+                    "recovery lost a script's ordinary Dragable binding: " + read.Error);
+                action.Attribute("Duration").Remove();
+                action.Attribute("Dragable").Remove();
+                foreach (XAttribute other in new[] { A("Dragabble", "false"), A("Dragable", "${false}"), A("Dragable", "true") })
+                {
+                    action.Add(other);
+                    fixture.Actions(actions);
+                    string error = TickPackEmitter.PrepareMembers(fixture.Pack, true, true).Single().Error ?? "";
+                    Require(error.Contains("unrecognised source attribute '" + other.Name + "'"),
+                        "recovery admitted an unreviewed name or value: " + other + " " + error);
+                    other.Remove();
+                }
             }
         }
 

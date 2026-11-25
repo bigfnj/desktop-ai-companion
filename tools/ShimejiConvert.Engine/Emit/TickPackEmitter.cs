@@ -411,6 +411,27 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             {
                 return IsCustom(attribute) && _scriptNames.Contains(attribute.SourceName);
             }
+
+            private IEnumerable<ShimejiSourceAttribute> ParameterAttributes(ShimejiSourceElement source)
+            {
+                foreach (ShimejiSourceAttribute attribute in source.Attributes)
+                {
+                    if (attribute.IsNamespaceDeclaration) continue;
+                    if (attribute.SchemaKey == null && !Carried(attribute))
+                    {
+                        // ActionBase looks up Draggable. This other spelling is an ordinary action
+                        // variable. Only the observed unread literal is eligible for recovery.
+                        if (RecoverMissingNext && IsCustom(attribute) && attribute.SourceName == "Dragable"
+                            && attribute.Cache == ShimejiSourceCache.Literal && attribute.RawValue == "false")
+                        {
+                            _warnings.Add("TICK_UNREAD_ATTRIBUTE_DROPPED: dropped unread Dragable=\"false\" at " + attribute.SourceKey);
+                            continue;
+                        }
+                        Fail(source, "unrecognised source attribute '" + attribute.QualifiedName + "'");
+                    }
+                    yield return attribute;
+                }
+            }
             private readonly HashSet<string> _globalActions = new HashSet<string>(StringComparer.Ordinal);
             private readonly HashSet<string> _boundAffordances = new HashSet<string>(StringComparer.Ordinal);
             private readonly List<ShimejiSourceElement> _actionOrder = new List<ShimejiSourceElement>();
@@ -687,10 +708,13 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     }
                 }
                 string xml = document.ToString();
-                if (png.Length > DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes
-                    || (pages != null && pages.Any(p => p.Png.Length > DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes))
-                    || Encoding.UTF8.GetByteCount(xml) > DesktopAICompanion.CompanionXmlValidator.MaximumXmlBytes)
-                    throw new InvalidDataException("Tick member exceeds the host's image or XML byte limit: " + _member);
+                int largestImage = pages == null || pages.Count == 0 ? png.Length : Math.Max(png.Length, pages.Max(p => p.Png.Length));
+                int xmlBytes = Encoding.UTF8.GetByteCount(xml);
+                if (largestImage > DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes
+                    || xmlBytes > DesktopAICompanion.CompanionXmlValidator.MaximumXmlBytes)
+                    throw new InvalidDataException("Tick member exceeds the host's image or XML byte limit: " + _member
+                        + " (largest image " + largestImage + " of " + DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes
+                        + " bytes, XML " + xmlBytes + " of " + DesktopAICompanion.CompanionXmlValidator.MaximumXmlBytes + " bytes)");
                 bool crossMember = _nodes.SelectMany(n => n.Descendants()).Any(n =>
                     (n.Name == Ns + "param" || n.Name == Ns + "bind") &&
                     IsMemberParameter((string)n.Attribute("name")));
@@ -893,7 +917,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 Func<string, bool> scope = ScopeFor(source);
                 _scope = scope;
                 _readerAction = source;
-                foreach (ShimejiSourceAttribute attribute in ParameterAttributes(source, Carried))
+                foreach (ShimejiSourceAttribute attribute in ParameterAttributes(source))
                 {
                     if (attribute.SchemaKey == "Name" || attribute.SchemaKey == "Type" || attribute.SchemaKey == "Class") continue;
                     if (Carried(attribute))
@@ -988,7 +1012,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                             // (ActionRef passes them in, ActionBuilder.createVariables), so their scope is the target's.
                             _scope = ScopeFor(_actions[target]);
                             _readerAction = _actions[target];
-                            foreach (ShimejiSourceAttribute attribute in ParameterAttributes(child, Carried))
+                            foreach (ShimejiSourceAttribute attribute in ParameterAttributes(child))
                             {
                                 if (attribute.SchemaKey == "Name") continue;
                                 if (Carried(attribute))
@@ -1296,7 +1320,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 // A behaviour's bindings are passed to the action it runs (BehaviorBuilder.java:72-78), whose scope they take.
                 _scope = ScopeFor(_actions[runs]);
                 _readerAction = _actions[runs];
-                foreach (ShimejiSourceAttribute attribute in ParameterAttributes(source, Carried))
+                foreach (ShimejiSourceAttribute attribute in ParameterAttributes(source))
                 {
                     if (new[] { "Name", "Action", "Frequency", "Hidden", "Condition" }.Contains(attribute.SchemaKey)) continue;
                     if (attribute.SchemaKey == "Toggleable")
@@ -2518,19 +2542,6 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 && Array.IndexOf(ShimejiFormatValidator.Locals, attribute.SourceName) < 0
                 && !ReservedNames.Contains(attribute.SourceName)
                 && !attribute.SourceName.StartsWith("AnimationCondition", StringComparison.Ordinal);
-        }
-
-        /// <summary>The attributes of an element whose attributes are action variables: as <see cref="Attributes"/>, but a
-        /// carried custom variable passes; any other attribute the schema does not name still refuses.</summary>
-        private static IEnumerable<ShimejiSourceAttribute> ParameterAttributes(ShimejiSourceElement source,
-            Func<ShimejiSourceAttribute, bool> carried)
-        {
-            foreach (ShimejiSourceAttribute attribute in source.Attributes)
-            {
-                if (attribute.IsNamespaceDeclaration) continue;
-                if (attribute.SchemaKey == null && !carried(attribute)) Fail(source, "unrecognised source attribute '" + attribute.QualifiedName + "'");
-                yield return attribute;
-            }
         }
 
         /// <summary>An element's attributes against the keys it may carry. Its direct text is not judged: the source's
