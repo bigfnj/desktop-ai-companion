@@ -304,6 +304,41 @@ namespace DesktopAICompanion.ReminderModule
             CheckRecurringQuestion(check, clock, t0);
             CheckMeetingInProgress(check, clock, t0);
             CheckLeadsAndJoinTray(check, clock, t0);
+            CheckHushHold(check, clock, t0);
+        }
+
+        // ---- lane bl/d ----
+        // N-audit-1106-294 (owner decision (a)): a hush hold is logged once with its cause and once when it ends, the
+        // reminder waits for it, and the switch says it covers fullscreen apps. The cause comes from the seam, so the run
+        // does not depend on what Windows says about this desktop.
+        private static void CheckHushHold(Action<string, bool> check, TestClock clock, DateTimeOffset t0)
+        {
+            clock.Now = t0;
+            using (var rig = new QuestionRig(s => s.Set("hushPresenting", "true")))
+            {
+                string cause = PresentationState.CauseOf(3);
+                rig.Module.HushCauseForSelfTest = () => cause;
+                rig.Host.RaiseCompanionSpawned(new FakeCompanion(1, "sheep"));
+                rig.Feed(new CalendarEvent { Id = "h1", Title = "Review", Start = t0.AddMinutes(3), End = t0.AddMinutes(33) });
+                rig.Tick();
+                rig.Tick();
+                int held = rig.Logged("reminders held: a full-screen game or video is running;");
+                int saidHeld = rig.Host.BroadcastLines.Count;
+                cause = null;
+                rig.Tick();
+                int resumed = rig.Logged("reminders resume: Windows no longer says now is a bad time to interrupt");
+                int saidAfter = rig.Host.BroadcastLines.Count;
+                string got = "held " + held + ", said " + saidHeld + ", resumed " + resumed + ", said after " + saidAfter;
+                check("hush: a hold under a fullscreen app is logged once with its cause and once when it ends, and the reminder " +
+                      "waits for it (held 1, said 0, resumed 1, said after 1 expected; got " + got + ")",
+                    got == "held 1, said 0, resumed 1, said after 1");
+                SettingField hushRow = null;
+                foreach (SettingField f in rig.Host.OptionsPanes[0].Schema) if (f.Id == "hushPresenting") hushRow = f;
+                check("hush: the switch says it covers fullscreen apps and no longer names Do Not Disturb (" +
+                      (hushRow == null ? "no row" : hushRow.Label) + ")",
+                    hushRow != null && hushRow.Label == "Stay quiet while presenting or while an app is fullscreen" &&
+                    PresentationState.CauseOf(2) != null && PresentationState.CauseOf(4) != null && PresentationState.CauseOf(5) == null);
+            }
         }
 
         // ---- the lead line once per meeting a tick, never for an all-day event, and no all-day event in the tray's Join ----

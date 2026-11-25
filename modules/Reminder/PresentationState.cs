@@ -13,9 +13,10 @@ namespace DesktopAICompanion.ReminderModule
     /// hour after setup or a feature update, when the shell holds notifications back. This comment called it
     /// "Do Not Disturb / quiet hours" until 2026-10-26. Whether Windows 11's Do Not Disturb (Focus) reaches this
     /// call at all is UNVERIFIED: no Do Not Disturb run has been read on a real machine, and the shell may not
-    /// report it here. The pane's "Stay quiet while presenting or in Do Not Disturb" promises it, so the check is
-    /// owed: switch Do Not Disturb on, ask a test question from the debug window, and read the host's
-    /// "[question] held" line, which is the same call.
+    /// report it here. The pane's switch no longer promises it: since lane bl/d (N-audit-1106-294, owner decision (a)) it
+    /// reads "Stay quiet while presenting or while an app is fullscreen", which is what QUNS_BUSY, the commonest answer,
+    /// means. The live Do Not Disturb check is still owed for the host's question card: switch Do Not Disturb on, ask a
+    /// test question from the debug window, and read the host's "[question] held" line, which is the same call.
     /// </summary>
     internal static class PresentationState
     {
@@ -33,25 +34,38 @@ namespace DesktopAICompanion.ReminderModule
         [DllImport("shell32.dll")]
         private static extern int SHQueryUserNotificationState(out QUERY_USER_NOTIFICATION_STATE state);
 
-        public static bool ShouldHush()
+        /// <summary>Why Windows says now is a bad time to interrupt, in words for the log, or null when it does not (or the
+        /// call failed, which never hushes). The cause is what makes a hold readable (N-audit-1106-294): reminders held
+        /// under a fullscreen app used to be dropped with no line at all once their window passed.</summary>
+        public static string HushCause()
         {
             try
             {
                 QUERY_USER_NOTIFICATION_STATE state;
-                if (SHQueryUserNotificationState(out state) != 0) return false;   // S_OK is 0; anything else, don't hush
-                switch (state)
-                {
-                    case QUERY_USER_NOTIFICATION_STATE.QUNS_BUSY:
-                    case QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN:
-                    case QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE:
-                    case QUERY_USER_NOTIFICATION_STATE.QUNS_QUIET_TIME:
-                    case QUERY_USER_NOTIFICATION_STATE.QUNS_APP:
-                        return true;
-                    default:
-                        return false;
-                }
+                if (SHQueryUserNotificationState(out state) != 0) return null;   // S_OK is 0; anything else, don't hush
+                return CauseOf((int)state);
             }
-            catch { return false; }
+            catch { return null; }
+        }
+
+        /// <summary>The hush cause for a SHQueryUserNotificationState answer, null for one that does not hush. Pure.</summary>
+        internal static string CauseOf(int state)
+        {
+            switch ((QUERY_USER_NOTIFICATION_STATE)state)
+            {
+                case QUERY_USER_NOTIFICATION_STATE.QUNS_BUSY:
+                    return "an app is fullscreen, or Windows' presentation settings are on";
+                case QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN:
+                    return "a full-screen game or video is running";
+                case QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE:
+                    return "Windows is in presentation mode";
+                case QUERY_USER_NOTIFICATION_STATE.QUNS_QUIET_TIME:
+                    return "Windows is in its quiet time after setup or an update";
+                case QUERY_USER_NOTIFICATION_STATE.QUNS_APP:
+                    return "a fullscreen Store app is running";
+                default:
+                    return null;
+            }
         }
     }
 }

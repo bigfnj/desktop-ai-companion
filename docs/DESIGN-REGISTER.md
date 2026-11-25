@@ -8199,6 +8199,11 @@ reader could take for defects:
   without the interface, which only a test double gives once its MinHostVersion names the host that ships the type.
 - **"Allow cloud data sharing" moved to the AI brain card under the same key (N-audit-1106-121, owner decision (a)).**
   A saved choice keeps its value. The card no engine greys is where AB2's rule puts a field every engine reads.
+- **Reminder's hush keeps every cause it had (N-audit-1106-294, owner decision (a)).** Fullscreen (QUNS_BUSY), a D3D
+  game, presentation mode, a fullscreen Store app and Windows' quiet time all still hold reminders; the label names
+  presenting and a fullscreen app, the two a user sees, and the log line names whichever Windows reported. A reminder
+  whose window passes during a hold is still not said: the hold line says so once, which is the part the decision
+  asked for.
 
 ## Known ABI gaps
 

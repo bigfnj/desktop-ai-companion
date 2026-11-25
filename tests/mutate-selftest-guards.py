@@ -30447,6 +30447,31 @@ CASES = (
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
      "aibrain consent: \u201cAllow cloud data sharing\u201d sits in the AI brain card"),
+    # Reminder, graded by its module self-test. "lane bl/d: reminder" for one --only.
+    # N-audit-1106-294: a hush hold is logged on every tick instead of once.
+    ("lane bl/d: reminder: a hush hold is logged on every tick (N-audit-1106-294)",
+     REMINDER_MODULE,
+     b'            if (string.Equals(cause, _hushLogged, StringComparison.Ordinal)) return;\n',
+     b'',
+     REMINDER_CSPROJ, REMINDER_DLL,
+     "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
+     "hush: a hold under a fullscreen app is logged once with its cause and once when it ends"),
+    # N-audit-1106-294: a hush hold is not logged at all (the shipped silence).
+    ("lane bl/d: reminder: a hush hold is never logged (N-audit-1106-294)",
+     REMINDER_MODULE,
+     b'                else if (!quiet && HasSomethingDue(events, now)) NoteHushed(hushCause);\n',
+     b'                else if (!quiet && HasSomethingDue(events, now) && hushCause == null) NoteHushed(hushCause);\n',
+     REMINDER_CSPROJ, REMINDER_DLL,
+     "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
+     "hush: a hold under a fullscreen app is logged once with its cause and once when it ends"),
+    # N-audit-1106-294: the switch promises Do Not Disturb again.
+    ("lane bl/d: reminder: the hush switch names Do Not Disturb again (N-audit-1106-294)",
+     REMINDER_MODULE,
+     b'        internal const string HushLabel = "Stay quiet while presenting or while an app is fullscreen";\n',
+     b'        internal const string HushLabel = "Stay quiet while presenting or in Do Not Disturb";\n',
+     REMINDER_CSPROJ, REMINDER_DLL,
+     "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
+     "hush: the switch says it covers fullscreen apps and no longer names Do Not Disturb"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
