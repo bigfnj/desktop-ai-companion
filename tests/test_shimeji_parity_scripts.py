@@ -108,6 +108,16 @@ def check_runner(source):
 
 def mutate(generator_source, runner_source, only):
     cases = []
+    # ---- lane bl/a ----
+    if only in ("all", "generator", "weighted-order"):
+        cases += [
+            ("reverse the weighted root behaviors", "generator",
+             '[beh("A", 1), beh("B", 3)]', '[beh("B", 3), beh("A", 1)]',
+             "TAPE_EXHAUSTION_WEIGHTS_WITNESS"),
+            ("repeat a weighted root behavior", "generator",
+             '[beh("A", 1), beh("B", 3)]', '[beh("A", 1), beh("A", 1), beh("B", 3)]',
+             "TAPE_EXHAUSTION_WEIGHTS_WITNESS"),
+        ]
     # ---- burndown/codex-parity ----
     if only in ("all", "generator"):
         cases += [
@@ -195,13 +205,13 @@ def mutate(generator_source, runner_source, only):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--only", choices=("all", "generator", "offline-runner"), default="all")
+    parser.add_argument("--only", choices=("all", "generator", "weighted-order", "offline-runner"), default="all")
     parser.add_argument("--mutate", action="store_true")
     args = parser.parse_args()
     before = {path: path.read_bytes() for path in (GENERATOR, RUNNER)}
     generator_source, runner_source = (before[path].decode("utf-8-sig") for path in (GENERATOR, RUNNER))
     try:
-        if args.only in ("all", "generator"):
+        if args.only in ("all", "generator", "weighted-order"):
             check_generator(GENERATOR)
         if args.only in ("all", "offline-runner"):
             check_runner(runner_source)

@@ -1859,10 +1859,10 @@ def _check_tape_exhaustion_fixture(out):
                 and poses[0].attrib == {"Image": "/shime" + str(index) + ".png", "ImageAnchor": "32,64",
                                         "Velocity": "0,0", "Duration": "2"}, "TAPE_EXHAUSTION_LITERAL_ACTION_WITNESS")
     roots = ET.parse(conf / "behaviors.xml").findall(".//{" + NS + "}Behavior")
-    weighted = {node.get("Name"): node for node in roots if node.get("Frequency") != "0"}
-    require({name: node.get("Frequency") for name, node in weighted.items()} == {"A": "1", "B": "3"},
+    weighted = [node for node in roots if node.get("Frequency") != "0"]
+    require([(node.get("Name"), node.get("Frequency")) for node in weighted] == [("A", "1"), ("B", "3")],
             "TAPE_EXHAUSTION_WEIGHTS_WITNESS")
-    require(all(node.get("Condition") is None and not list(node) for node in weighted.values()),
+    require(all(node.get("Condition") is None and not list(node) for node in weighted),
             "TAPE_EXHAUSTION_LITERAL_SELECTION_WITNESS")
     draws = list(range(5, document["ticks"] + 1, 4))
     require(draws == [5, 9, 13, 17] and document["rng"]["kind"] == "tape"
