@@ -1,0 +1,205 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace DesktopAICompanion.RemembranceModule
+{
+    /// <summary>
+    /// The live-captions self-test (N-remembrance-captions-01, lane bl/f). <see cref="RunLog"/> drives the pure
+    /// <see cref="CaptionLog"/> with made-up reads: every caption line here is synthetic, and none comes from a meeting.
+    /// Labels start "captions:" so one mutation run can select them.
+    /// </summary>
+    internal static class CaptionSelfCheck
+    {
+        private static CaptionLine L(string speaker, string text) { return new CaptionLine("", speaker, text); }
+        private static CaptionLine K(string key, string speaker, string text) { return new CaptionLine(key, speaker, text); }
+        private static CaptionRead Show(params CaptionLine[] lines) { return CaptionRead.Showing(lines, "synthetic"); }
+        private static TimeSpan S(int seconds) { return TimeSpan.FromSeconds(seconds); }
+
+        private static List<CaptionLog.Entry> Lines(CaptionLog log)
+        {
+            return log.Entries.Where(e => e.Kind == CaptionLog.EntryKind.Line).ToList();
+        }
+
+        private static string Texts(CaptionLog log)
+        {
+            return string.Join("|", Lines(log).Select(e => e.Text));
+        }
+
+        internal static void RunLog(Action<string, bool> check)
+        {
+            // ---- one line stays one line ----
+            var log = new CaptionLog();
+            log.Apply(Show(L("Avery", "Thanks")), S(1), true);
+            log.Apply(Show(L("Avery", "Thanks for join")), S(2), true);
+            log.Apply(Show(L("Avery", "Thanks for joining everyone.")), S(3), true);
+            List<CaptionLog.Entry> lines = Lines(log);
+            check("captions: a line that grows word by word is one line, at the time it first appeared, with its final text",
+                lines.Count == 1 && lines[0].Text == "Thanks for joining everyone." && lines[0].At == S(1) && lines[0].Revisions == 2);
+
+            log = new CaptionLog();
+            log.Apply(Show(K("k1", "Blake", "the schedule moves to next week")), S(5), true);
+            log.Apply(Show(K("k1", "Blake", "the schedule moved to next week")), S(6), true);
+            check("captions: a word corrected in place replaces the old word, and the superseded wording is not kept",
+                Texts(log) == "the schedule moved to next week" &&
+                !log.Render("Synthetic", null, S(7)).Contains("moves to next week"));
+
+            log = new CaptionLog();
+            log.Apply(Show(L("Blake", "the schedule moves to next week")), S(5), true);
+            log.Apply(Show(L("Blake", "the schedule moved to next week")), S(6), true);
+            check("captions: without RuntimeIds, a correction in the middle of a line is still that line",
+                Texts(log) == "the schedule moved to next week");
+
+            log = new CaptionLog();
+            log.Apply(Show(K("k1", "Avery", "hello there")), S(1), true);
+            log.Apply(Show(K("k1", "Avery", "good morning everyone")), S(2), true);
+            check("captions: a line whose whole text Teams rewrites stays one line when its RuntimeId is the same",
+                Texts(log) == "good morning everyone" &&
+                !log.Entries.Any(e => e.Kind == CaptionLog.EntryKind.MissingMarker));
+
+            // ---- lines scroll ----
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "first line here"), L("Blake", "second line here"), L("Avery", "third line here")), S(1), true);
+            log.Apply(Show(L("Blake", "second line here"), L("Avery", "third line here now"), L("Blake", "fourth line here")), S(2), true);
+            check("captions: lines that scroll off the top are kept, and only the new line at the bottom is added",
+                Texts(log) == "first line here|second line here|third line here now|fourth line here");
+
+            log = new CaptionLog();
+            log.Apply(Show(K("k1", "Avery", "first line here"), K("k2", "Blake", "second line here")), S(1), true);
+            log.Apply(Show(K("k9", "Avery", "first line here"), K("k8", "Blake", "second line here"), K("k7", "Avery", "third")), S(2), true);
+            check("captions: a re-rendered region whose RuntimeIds are all new is aligned by text, with no line twice",
+                Texts(log) == "first line here|second line here|third");
+
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "Yes.")), S(1), true);
+            log.Apply(Show(L("Avery", "Yes."), L("Avery", "Yes.")), S(2), true);
+            check("captions: the same short reply said twice is two lines", Lines(log).Count == 2);
+
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "one thing"), L("", "said without a name")), S(1), true);
+            string named = log.Render("Synthetic", null, S(2));
+            check("captions: each line keeps its own speaker, and a line Teams showed with no name says so",
+                named.Contains("] Avery: one thing") && named.Contains("] " + CaptionLog.NoNameShown + ": said without a name"));
+
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "  spread \r\n over   two\tlines  ")), S(1), true);
+            check("captions: a line's whitespace and line breaks fold to single spaces", Texts(log) == "spread over two lines");
+
+            // ---- markers ----
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "already here")), S(1), true);
+            check("captions: lines already on screen at the first read come after a marker saying anything before is not here",
+                log.Entries.Count == 2 && log.Entries[0].Kind == CaptionLog.EntryKind.StartMarker);
+
+            log = new CaptionLog();
+            log.Apply(Show(), S(1), true);
+            log.Apply(Show(L("Avery", "spoken after reading began")), S(2), true);
+            check("captions: when the region is empty at the first read, the lines that follow need no marker",
+                log.Entries.Count == 1 && log.Entries[0].Kind == CaptionLog.EntryKind.Line && log.State == CaptionState.Reading);
+
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "alpha beta gamma"), L("Blake", "delta epsilon")), S(1), true);
+            log.Apply(Show(L("Avery", "nothing alike"), L("Blake", "entirely different words")), S(2), true);
+            check("captions: when everything on screen changed between two reads, a marker says lines may be missing",
+                log.Entries.Count(e => e.Kind == CaptionLog.EntryKind.MissingMarker) == 1 && Lines(log).Count == 4);
+
+            // ---- gaps ----
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "before")), S(1), true);
+            log.Apply(CaptionRead.NoneShowing(), S(2), true);
+            log.Apply(Show(L("Avery", "before")), S(3), true);
+            check("captions: one read with no captions is not a gap", log.GapCount == 0 && log.State == CaptionState.Reading);
+
+            log.Apply(CaptionRead.NoneShowing(), S(4), true);
+            check("captions: WITNESS the first read of a closed pane changes nothing yet", log.GapCount == 0 && log.State == CaptionState.Reading);
+            log.Apply(CaptionRead.NoneShowing(), S(5), true);
+            log.Apply(CaptionRead.NoneShowing(), S(6), true);
+            CaptionState during = log.State;
+            log.Apply(Show(L("Avery", "before"), L("Blake", "after the pane came back")), S(8), true);
+            string gapped = log.Render("Synthetic", null, S(9));
+            check("captions: a closed captions pane is a gap from its first read to the read that saw captions again",
+                during == CaptionState.NotShowing && log.GapCount == 1 &&
+                gapped.Contains("[00:00:04 to 00:00:08] Gap: live captions were not showing in Teams."));
+            check("captions: lines Teams shows again when the pane comes back are not added twice",
+                Texts(log) == "before|after the pane came back" && !log.Entries.Any(e => e.Kind == CaptionLog.EntryKind.MissingMarker));
+
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "readable")), S(1), true);
+            log.Apply(CaptionRead.Unreadable(CaptionRead.LayoutWhy, "synthetic"), S(2), true);
+            log.Apply(CaptionRead.Unreadable(CaptionRead.LayoutWhy, "synthetic"), S(3), true);
+            bool notYet = log.GapCount == 0;
+            log.Apply(CaptionRead.Unreadable(CaptionRead.LayoutWhy, "synthetic"), S(4), true);
+            check("captions: a region that will not parse is \"not readable\" after three reads, from the first of them",
+                notYet && log.State == CaptionState.NotReadable && log.LastWhy == CaptionRead.LayoutWhy &&
+                log.Render("Synthetic", null, S(5)).Contains("[00:00:02 to 00:00:05, still going] Gap: Remembrance could not read Teams' captions (Teams has changed how its window is built)."));
+
+            log = new CaptionLog();
+            log.Apply(CaptionRead.Unreadable(CaptionRead.StalledWhy, ""), S(10), true);
+            check("captions: a read Teams does not answer is a gap at once, worded as Teams not answering",
+                log.State == CaptionState.Stalled && log.Render("x", null, S(11)).Contains("(Teams did not answer)"));
+
+            log = new CaptionLog();
+            log.Apply(CaptionRead.NoClient(), S(1), null);
+            log.Apply(CaptionRead.NoClient(), S(2), null);
+            check("captions: no Teams window is a gap that says Teams was not running",
+                log.State == CaptionState.NoTeams && log.Render("x", null, S(3)).Contains("Gap: Teams was not running."));
+
+            log = new CaptionLog();
+            log.Apply(CaptionRead.NoneShowing(), S(1), false);
+            log.Apply(CaptionRead.NoneShowing(), S(2), false);
+            var waiting = new CaptionLog();
+            waiting.Apply(CaptionRead.NoneShowing(), S(1), null);
+            waiting.Apply(CaptionRead.NoneShowing(), S(2), null);
+            check("captions: no captions while Teams is not holding the microphone is \"not in a call\"; with that record unreadable it is waiting",
+                log.State == CaptionState.NotInCall && log.Render("x", null, S(3)).Contains("Gap: Teams was not in a call.") &&
+                waiting.State == CaptionState.Waiting);
+
+            log = new CaptionLog();
+            log.Apply(CaptionRead.NoneShowing(), S(1), true);
+            log.Apply(CaptionRead.NoneShowing(), S(2), true);
+            log.End(S(60));
+            string empty = log.Render("Synthetic", null, S(60));
+            check("captions: a recording with no caption ever read still says why, and is never an empty file",
+                empty.Contains("[00:00:01 to 00:01:00] Gap: live captions were not showing in Teams.") &&
+                empty.Contains("No caption lines were read during this recording; the lines above say why.") &&
+                empty.Contains("0 lines read, 1 gap. Reading ended when the recording stopped, at 00:01:00."));
+
+            // ---- off and on, the trim, the end ----
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "while on")), S(1), true);
+            log.TurnOff(S(10));
+            log.Apply(Show(L("Avery", "while on"), L("Blake", "said while off")), S(11), true);
+            bool offIgnored = Texts(log) == "while on" && log.State == CaptionState.Off;
+            log.TurnOn(S(20));
+            log.Apply(Show(L("Blake", "said while off"), L("Avery", "back on")), S(21), true);
+            string offOn = log.Render("Synthetic", null, S(22));
+            check("captions: turned off, nothing is read; turned on again, a marker says what was said meanwhile is not here",
+                offIgnored && offOn.Contains("[00:00:10] Reading captions was turned off here.") &&
+                offOn.Contains("[00:00:21] Reading captions was turned on again here;") && Lines(log).Count == 3);
+
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "inside the meeting")), S(10), true);
+            log.Apply(CaptionRead.NoneShowing(), S(20), true);
+            log.Apply(CaptionRead.NoneShowing(), S(21), true);
+            log.Apply(Show(L("Blake", "after the meeting looked over")), S(50), true);
+            log.Cut(S(30));
+            log.End(S(55));
+            string cut = log.Render("Synthetic", null, S(55));
+            check("captions: the meeting-end trim cuts the captions where it cuts the audio, and says so",
+                Texts(log) == "inside the meeting" && cut.Contains("[00:00:20 to 00:00:30] Gap:") &&
+                cut.Contains("[00:00:30] The recording's audio was cut here") && cut.Contains("stopped, at 00:00:30."));
+
+            // ---- the file's own words ----
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "a line")), S(3725), true);
+            string file = log.Render("Design review", new DateTimeOffset(2026, 11, 25, 14, 8, 0, TimeSpan.Zero), S(3726));
+            string[] head = file.Split(new[] { "\r\n" }, StringSplitOptions.None);
+            check("captions: the file is headed as captions, not a transcript, and never calls itself one",
+                head[0] == "Design review (live captions)" && head[1].StartsWith("Recorded: ", StringComparison.Ordinal) &&
+                head[2] == CaptionLog.SourceLine && head[3] == CaptionLog.NotATranscript &&
+                !file.Contains("Transcribed:") && !file.Contains("Transcript"));
+            check("captions: times are hours, minutes and seconds from the recording's start; a file written mid-recording says so",
+                file.Contains("[01:02:05] Avery: a line") && file.Contains("Still reading at 01:02:06, when this was written."));
+        }
+    }
+}

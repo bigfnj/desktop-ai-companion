@@ -5315,6 +5315,8 @@ namespace DesktopAICompanion.RemembranceModule
             SelfCheckLatestSummaryShapes(check);
             // Lane feature/host-abi-180: the shared Claude Code sign-in (RemembranceModule.SharedSignIn.cs).
             SelfCheckSharedSignIn(check);
+            // Lane bl/f (N-remembrance-captions-01): the live captions read from Teams' window (Captions\CaptionSelfCheck.cs).
+            CaptionSelfCheck.RunLog(check);
 
             detail = sb.ToString();
             return ok;
