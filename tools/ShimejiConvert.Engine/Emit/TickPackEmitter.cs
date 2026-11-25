@@ -393,6 +393,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             // Unlike ordinary missing custom names, engine/context fall back to source global objects. They need
             // the intersection of ALL invocation bindings, including an invocation that supplies no custom names.
             private readonly Dictionary<string, HashSet<string>> _alwaysBoundCustom = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            // A localized animation guard can name a coordinate supplied by the action or by every caller.
+            private readonly Dictionary<string, List<ShimejiSourceElement>> _coordinateCallers = new Dictionary<string, List<ShimejiSourceElement>>(StringComparer.Ordinal);
+            private readonly HashSet<string> _coordinateConflicts = new HashSet<string>(StringComparer.Ordinal);
+            private static readonly string[] Coordinates = { "TargetX", "TargetY", "FootX" };
             // The scope ScriptParameter parses in: the action whose variable map the attribute being lowered joins.
             private Func<string, bool> _scope;
             // The action whose map the parameter being lowered joins, for the NaN pass's reader (NaNReading).
@@ -582,7 +586,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     foreach (ShimejiSourceElement element in scripted.Root.DescendantsAndSelf())
                         foreach (ShimejiSourceAttribute attribute in element.Attributes)
                             if (attribute.Cache != ShimejiSourceCache.Literal)
+                            {
                                 foreach (Match token in ScriptToken.Matches(attribute.Expression)) _scriptNames.Add(token.Value);
+                                NoteCoordinateConflicts(attribute.Expression);
+                            }
                 foreach (ShimejiSourceElement element in _source.Actions.Root.DescendantsAndSelf())
                     if (element.Kind == ShimejiSourceKind.ActionReference) NoteBindings(LiteralRaw(element, "Name"), element);
                 foreach (ShimejiSourceElement element in _source.Behaviors.Root.DescendantsAndSelf())
@@ -1659,6 +1666,13 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             private void NoteBindings(string target, ShimejiSourceElement element)
             {
                 if (target == null) return;
+                if (_source.Actions.Schema == ShimejiSourceSchema.Japanese)
+                {
+                    List<ShimejiSourceElement> callers;
+                    if (!_coordinateCallers.TryGetValue(target, out callers))
+                        _coordinateCallers.Add(target, callers = new List<ShimejiSourceElement>());
+                    callers.Add(element);
+                }
                 if (element.Attribute("Affordance") != null) _boundAffordances.Add(target);
                 var supplied = new HashSet<string>(StringComparer.Ordinal);
                 foreach (ShimejiSourceAttribute attribute in element.Attributes)
@@ -1740,6 +1754,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 // Getter calls first, so a NaN part reads the same whether it calls getScreen() or names screen
                 // (review nit: the call form was refused as impure while the property form lowered).
                 string text = BeanProperties(attribute.Expression);
+                if (owner.Kind == ShimejiSourceKind.Animation && scope != SelectionScope && _readerAction != null)
+                    text = BindAnimationCoordinates(text, _readerAction);
                 if (_selectionConstants.Count != 0 && scope == SelectionScope && owner.Kind != ShimejiSourceKind.Animation)
                     text = BindSelectionConstants(text, owner);
                 // Decision 54: Math.random named without a call is NaN in the source (NaNLowering); it lowers only
@@ -2017,6 +2033,84 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 if (type == "Move") return "0";
                 if (type == "Embedded" && Value(action, "Class") == "com.group_finity.mascot.action.Jump") return "0";
                 return null;
+            }
+
+            // A script-global write under either spelling, or a free use of the English name in the source,
+            // can make the two names independently visible. Leave such coordinates to the ordinary parser.
+            private void NoteCoordinateConflicts(string expression)
+            {
+                if (_source.Actions.Schema != ShimejiSourceSchema.Japanese) return;
+                foreach (string key in Coordinates)
+                {
+                    string local = ShimejiParser.SchemaString(_source.Actions.Schema, key);
+                    if (!expression.Contains(local) && !expression.Contains(key)) continue;
+                    string body = BeanProperties(expression);
+                    List<DesktopAICompanion.SafeScript.Token> tokens;
+                    DesktopAICompanion.ScriptProgram program;
+                    string error;
+                    if (!DesktopAICompanion.SafeScript.Lexer.TryLex(body, out tokens, out error)
+                        || !DesktopAICompanion.SafeScript.TryParse(body, name => true, out program, out error)
+                        || program == null || program.Globals.Contains(local))
+                    {
+                        _coordinateConflicts.Add(key);
+                        continue;
+                    }
+                    for (int i = 0; i < tokens.Count; i++)
+                        if (BareName(tokens, i, key)) _coordinateConflicts.Add(key);
+                }
+            }
+
+            private static bool BareName(List<DesktopAICompanion.SafeScript.Token> tokens, int i, string name)
+            {
+                return tokens[i].Kind == DesktopAICompanion.SafeScript.TokenKind.Name && tokens[i].Text == name
+                    && (i == 0 || tokens[i - 1].Kind != DesktopAICompanion.SafeScript.TokenKind.Op || tokens[i - 1].Text != ".");
+            }
+
+            private string BindAnimationCoordinates(string body, ShimejiSourceElement action)
+            {
+                if (_source.Actions.Schema != ShimejiSourceSchema.Japanese) return body;
+                foreach (string key in Coordinates)
+                {
+                    string local = ShimejiParser.SchemaString(_source.Actions.Schema, key);
+                    if (!body.Contains(local) || _coordinateConflicts.Contains(key)) continue;
+                    // ActionBuilder.createVariables stores the authored names. Translation is valid only when
+                    // the source coordinate exists on every entry and no caller binds another spelling to this slot.
+                    if (key == "FootX")
+                    {
+                        // Dragged.java publishes its schema's FootX immediately before selecting the animation.
+                        // TickDragged.Tick publishes the same value as FootX at that same point.
+                        if (ActionType(action) != "Embedded" || LiteralRaw(action, "Class") != "com.group_finity.mascot.action.Dragged") continue;
+                    }
+                    else if (!EveryCallerBindsCoordinate(action, key, local)) continue;
+                    List<DesktopAICompanion.SafeScript.Token> tokens;
+                    string error;
+                    if (!DesktopAICompanion.SafeScript.Lexer.TryLex(body, out tokens, out error)) continue;
+                    var result = new StringBuilder(body.Length);
+                    int start = 0;
+                    for (int i = 0; i < tokens.Count; i++)
+                    {
+                        if (!BareName(tokens, i, local)) continue;
+                        result.Append(body, start, tokens[i].Offset - start).Append(key);
+                        start = tokens[i].Offset + local.Length;
+                    }
+                    if (start != 0) body = result.Append(body, start, body.Length - start).ToString();
+                }
+                return body;
+            }
+
+            private bool EveryCallerBindsCoordinate(ShimejiSourceElement action, string key, string local)
+            {
+                ShimejiSourceAttribute own = action.Attribute(key);
+                if (own != null && own.QualifiedName != local) return false;
+                List<ShimejiSourceElement> callers;
+                string target = _nestedNames.ContainsKey(action) ? null : LiteralRaw(action, "Name");
+                if (target == null || !_coordinateCallers.TryGetValue(target, out callers)) return own != null;
+                foreach (ShimejiSourceElement caller in callers)
+                {
+                    ShimejiSourceAttribute binding = caller.Attribute(key) ?? own;
+                    if (binding == null || binding.QualifiedName != local) return false;
+                }
+                return true;
             }
 
             private string BindSelectionConstants(string text, ShimejiSourceElement owner)
@@ -2383,9 +2477,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             return char.ToLowerInvariant(name[0]) + name.Substring(1);
         }
 
-        // A name a script can read: an ASCII identifier, as the host's grammar reads one; and one inside a script.
-        private static readonly Regex ScriptToken = new Regex(@"[A-Za-z_$][A-Za-z0-9_$]*");
-        private static readonly Regex Identifier = new Regex(@"^[A-Za-z_$][A-Za-z0-9_$]*$");
+        // SafeScript.Lexer starts a name at a letter, '_' or '$' and also permits decimal digits after it.
+        private const string IdentifierPattern = @"[\p{L}_$][\p{L}\p{Nd}_$]*";
+        private static readonly Regex ScriptToken = new Regex(IdentifierPattern);
+        private static readonly Regex Identifier = new Regex(@"\A" + IdentifierPattern + @"\z");
         // Names a custom variable may not take: the grammar's own words (and, in IsCustom, the prefix of the parameters
         // this emitter generates for scripted Animation Conditions); and the names of the script engine's global object,
         // which a script's free name resolves to ahead of the action's variables (one engine, Script.java:19, evaluated

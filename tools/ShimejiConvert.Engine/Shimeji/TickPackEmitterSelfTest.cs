@@ -111,6 +111,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "information-lowering", Run = (Action)InformationLowering },
                 new { Name = "own-set-binding-reset", Run = (Action)OwnSetBindingReset },
                 new { Name = "japanese-schema-values", Run = (Action)JapaneseSchemaValues },
+                new { Name = "japanese-coordinate-guards", Run = (Action)JapaneseCoordinateGuards },
                 new { Name = "japanese-schema-refusal", Run = (Action)JapaneseSchemaRefusal },
                 new { Name = "japanese-engine-names", Run = (Action)JapaneseEngineNames },
                 new { Name = "japanese-engine-name-refusal", Run = (Action)JapaneseEngineNameRefusal },
@@ -4075,6 +4076,54 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     "a literal BornBehavior naming 落下する was not renamed");
                 XElement hotspot = NamedNode(document, "Stand").Descendants(Ns + "hotspot").Single();
                 Require((string)hotspot.Attribute("behaviour") == "Thrown", "a hotspot naming 投げられる was not renamed");
+            }
+        }
+
+        private static void JapaneseCoordinateGuards()
+        {
+            const string guard = "目的地Y < mascot.anchor.y && 目的地X === 5 && 差2 === 2 && '目的地Y' !== 'TargetY'";
+            foreach (string mode in new[] { "bound", "missing", "shadow", "canonical", "other-family" })
+            {
+                using (var fixture = new Fixture())
+                {
+                    XDocument actions = JapaneseEngineActions(A("生まれた時の行動", "Main"));
+                    XElement stand = actions.Descendants("動作").Single(a => (string)a.Attribute("名前") == "Stand");
+                    stand.SetAttributeValue("目的地X", "5");
+                    string text = mode == "shadow" ? "var 目的地Y = 8; 目的地Y === 8" : guard;
+                    stand.Element("アニメーション").SetAttributeValue("条件", "#{" + text + "}");
+                    XElement held = actions.Descendants("動作").Single(a => (string)a.Attribute("名前") == "Hold");
+                    held.Element("アニメーション").SetAttributeValue("条件", "#{footX < mascot.anchor.x}");
+                    if (mode == "other-family") held.SetAttributeValue("クラス", "com.group_finity.mascot.action.Fall");
+                    if (mode == "canonical")
+                        stand.SetAttributeValue("長さ", "${TargetY + 1}");
+                    fixture.Actions(actions);
+                    XDocument behaviours = JapaneseEngineBehaviours();
+                    behaviours.Descendants("行動").Single(b => (string)b.Attribute("名前") == "Main").SetAttributeValue("目的地Y", "400");
+                    // An unrelated unread attribute still refuses. Only introduce this custom binding where the guard reads it.
+                    if (mode != "shadow")
+                        behaviours.Descendants("行動").Single(b => (string)b.Attribute("名前") == "Main").SetAttributeValue("差2", "2");
+                    if (mode == "missing")
+                        behaviours.Root.Element("行動リスト").Add(S("行動", A("名前", "Other"), A("動作", "Stand"), A("頻度", 0)));
+                    fixture.Behaviors(behaviours);
+                    if (mode == "missing" || mode == "canonical" || mode == "other-family")
+                    {
+                        try { fixture.Convert(); }
+                        catch (InvalidDataException ex)
+                        {
+                            Require(ex.Message.Contains("TICK_EXPRESSION_UNSUPPORTED"), "Unexpected localized guard refusal: " + ex.Message);
+                            continue;
+                        }
+                        throw new InvalidOperationException("Localized coordinate guard accepted an unproven " + mode + " mapping");
+                    }
+                    XDocument document = fixture.Convert();
+                    XElement act = NamedNode(document, "Stand").Element(Ns + "act");
+                    string lowered = act.Elements(Ns + "param").Single(p => ((string)p.Attribute("name")).StartsWith("AnimationCondition", StringComparison.Ordinal)).Attribute("value").Value;
+                    Require(lowered == (mode == "shadow" ? text : "TargetY < mascot.anchor.y && TargetX === 5 && 差2 === 2 && '目的地Y' !== 'TargetY'"),
+                        "Localized coordinate guard lost an authored binding, quoted name or script global: " + lowered);
+                    XElement drag = NamedNode(document, "Hold").Element(Ns + "act");
+                    Require(drag.Elements(Ns + "param").Any(p => (string)p.Attribute("value") == "FootX < mascot.anchor.x"),
+                        "Localized coordinate guard lost the Dragged action's published FootX");
+                }
             }
         }
 
