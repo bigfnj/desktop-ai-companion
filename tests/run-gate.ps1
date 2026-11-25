@@ -60,6 +60,23 @@ Push-Location $repoRoot
 try {
     $failures = New-Object 'Collections.Generic.List[string]'
 
+    # THE COMMIT THIS GATE JUDGED (N-bd-int-w3-10). A saved gate log named no commit, so tying one to a commit rested on
+    # its file name, the reflog and file times. HEAD and the tree's state come first, before anything builds; a dirty
+    # tree is said with its count of changed paths, because the gate judges the working tree, not HEAD. Said, never a
+    # failure: a box where git cannot answer still runs the gate, and the line then says that.
+    $gateCommit = 'unknown (git rev-parse HEAD did not answer)'
+    try {
+        $gateHead = @(& git -C $repoRoot rev-parse HEAD 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $gateHead.Count -eq 1) {
+            $gateChanged = @(& git -C $repoRoot status --porcelain=v1 --untracked-files=normal 2>$null)
+            $gateCommit = $gateHead[0] + ' (' + $(if ($LASTEXITCODE -ne 0) { 'tree state unknown: git status failed' }
+                elseif ($gateChanged.Count -eq 0) { 'clean tree' }
+                else { 'DIRTY tree: ' + $gateChanged.Count + ' changed or untracked path(s)' }) + ')'
+        }
+    }
+    catch { $gateCommit = 'unknown (git could not be run: ' + $_.Exception.Message + ')' }
+    Write-Host ('GATE-COMMIT: ' + $gateCommit)
+
     Write-Host '=== build (Release x64, host + modules)' -ForegroundColor Cyan
     # NOTE: never pipe build.ps1 through Select-Object -First; that short-circuits the upstream pipeline and
     # terminates the build partway, which silently skips the module builds.

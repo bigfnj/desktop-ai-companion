@@ -7911,6 +7911,19 @@ Assert-True (@($leStepCounts | Where-Object { $_ -gt 10 }).Count -eq 2 -and
 Assert-True ($leWiring.Count -eq 0) (
     'lane bl/e: each workflow uploads the module self-test markers when, and only when, its module self-test step failed' +
     $(if ($leWiring.Count) { ' -- ' + ($leWiring -join '; ') } else { '' }))
+# THE GATE'S LOG NAMES THE COMMIT IT JUDGED (N-bd-int-w3-10): run-gate.ps1 prints GATE-COMMIT, HEAD read by git rev-parse and
+# the tree's state read by git status, inside its try and BEFORE the first build header, so a saved log is tied to a commit
+# by its own text. Comment-stripped; the order is asserted, not the presence of the line alone.
+$leGate = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\run-gate.ps1') -Raw)
+$leGateRevParse = $leGate.IndexOf('$gateHead = @(& git -C $repoRoot rev-parse HEAD 2>$null)', [StringComparison]::Ordinal)
+$leGateStatus = $leGate.IndexOf('$gateChanged = @(& git -C $repoRoot status --porcelain=v1 --untracked-files=normal 2>$null)', [StringComparison]::Ordinal)
+$leGatePrint = $leGate.IndexOf("Write-Host ('GATE-COMMIT: ' + `$gateCommit)", [StringComparison]::Ordinal)
+$leGateBuild = $leGate.IndexOf("Write-Host '=== build (Release x64, host + modules)'", [StringComparison]::Ordinal)
+$leGateTry = $leGate.IndexOf("Push-Location `$repoRoot`r`ntry {", [StringComparison]::Ordinal)
+if ($leGateTry -lt 0) { $leGateTry = $leGate.IndexOf("Push-Location `$repoRoot`ntry {", [StringComparison]::Ordinal) }
+Assert-True ($leGateTry -ge 0 -and $leGateRevParse -gt $leGateTry -and $leGateStatus -gt $leGateRevParse -and $leGatePrint -gt $leGateStatus -and
+             $leGateBuild -gt $leGatePrint) (
+    "lane bl/e: run-gate.ps1 prints GATE-COMMIT (HEAD and the tree's state) inside its try, before the first build header (try $leGateTry, rev-parse $leGateRevParse, status $leGateStatus, print $leGatePrint, build $leGateBuild)")
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

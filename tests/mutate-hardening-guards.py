@@ -6862,6 +6862,18 @@ CASES = (
      b"$evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE'\n",
      b"$evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_MARKERS'\n",
      "lane bl/e: WITNESS both workflows were sliced into steps and Test-ModuleSelfTests.ps1 reads"),
+    # N-bd-int-w3-10: the gate's log stops naming the commit it judged: the GATE-COMMIT line goes, or moves below the first
+    # build header. "lane-e-gate-commit:" for one --only.
+    ("lane-e-gate-commit: run-gate.ps1 no longer prints GATE-COMMIT",
+     os.path.join(REPO, "tests", "run-gate.ps1"),
+     b"    Write-Host ('GATE-COMMIT: ' + $gateCommit)\n\n",
+     b"\n",
+     "lane bl/e: run-gate.ps1 prints GATE-COMMIT (HEAD and the tree's state) inside its try, before the first build header"),
+    ("lane-e-gate-commit: run-gate.ps1 prints GATE-COMMIT after the build has started",
+     os.path.join(REPO, "tests", "run-gate.ps1"),
+     b"    Write-Host ('GATE-COMMIT: ' + $gateCommit)\n\n    Write-Host '=== build (Release x64, host + modules)' -ForegroundColor Cyan\n",
+     b"\n    Write-Host '=== build (Release x64, host + modules)' -ForegroundColor Cyan\n    Write-Host ('GATE-COMMIT: ' + $gateCommit)\n",
+     "lane bl/e: run-gate.ps1 prints GATE-COMMIT (HEAD and the tree's state) inside its try, before the first build header"),
 )
 
 
