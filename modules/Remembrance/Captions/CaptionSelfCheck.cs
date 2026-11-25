@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 namespace DesktopAICompanion.RemembranceModule
@@ -24,6 +25,57 @@ namespace DesktopAICompanion.RemembranceModule
         private static string Texts(CaptionLog log)
         {
             return string.Join("|", Lines(log).Select(e => e.Text));
+        }
+
+        /// <summary>Every captions check: the pure log, where the files go, and the module end to end.</summary>
+        internal static void Run(Action<string, bool> check)
+        {
+            RunLog(check);
+            string scratch = Path.Combine(Path.GetTempPath(), "dp-remembrance-captions-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try { RunStore(check, scratch); }
+            finally
+            {
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
+            }
+        }
+
+        /// <summary>Where the captions file goes and what the purge does with it.</summary>
+        internal static void RunStore(Action<string, bool> check, string scratch)
+        {
+            check("captions: the purge never takes a captions file, either layout's name",
+                !CaptureStore.IsEphemeral(@"c:\x\recording.captions.txt") && !CaptureStore.IsEphemeral(@"c:\x\2026-11-25 14-08 Sync.captions.txt") &&
+                !CaptureStore.NamesThisModuleWrites("recording.captions.txt", true));
+
+            DateTimeOffset at = new DateTimeOffset(2026, 11, 25, 14, 8, 0, TimeSpan.Zero);
+            var perCapture = new CaptureStore(Path.Combine(scratch, "per"), FolderLayout.PerCapture);
+            CapturePaths one = perCapture.NewCapture("Sync", at);
+            var byDate = new CaptureStore(Path.Combine(scratch, "date"), FolderLayout.ByDate);
+            CapturePaths first = byDate.NewCapture("Sync", at);
+            check("captions: the file sits beside the transcript, recording.captions.txt per capture and <name>.captions.txt by date",
+                one.Captions == Path.Combine(one.Directory, "recording.captions.txt") &&
+                first.Captions == Path.Combine(first.Directory, first.BaseName + ".captions.txt") &&
+                Path.GetDirectoryName(first.Captions) == Path.GetDirectoryName(first.Transcript));
+
+            CapturePaths free = byDate.NewCapture("Sync", at);
+            File.WriteAllText(first.Captions, "synthetic");
+            CapturePaths second = byDate.NewCapture("Sync", at);
+            check("captions: by date, a captions file alone keeps its name from the next capture in the same minute",
+                free.BaseName == first.BaseName && second.BaseName == first.BaseName + " (2)");
+
+            // The purge, on a capture four days old: the audio goes, the captions and the transcript stay.
+            var aged = new CaptureStore(Path.Combine(scratch, "aged"), FolderLayout.PerCapture);
+            CapturePaths old = aged.NewCapture("Sync", DateTimeOffset.Now.AddDays(-4));
+            DateTime fourDaysAgo = DateTime.UtcNow.AddDays(-4);
+            foreach (string file in new[] { old.Audio, old.Captions, old.Transcript })
+            {
+                File.WriteAllText(file, "synthetic");
+                File.SetLastWriteTimeUtc(file, fourDaysAgo);
+            }
+            Directory.SetLastWriteTimeUtc(old.Directory, fourDaysAgo);
+            Directory.SetCreationTimeUtc(old.Directory, fourDaysAgo);
+            DeletionReport report = aged.Purge();
+            check("captions: the 72-hour purge takes a capture's audio and keeps its captions, as it keeps the transcript",
+                report.AudioFiles == 1 && !File.Exists(old.Audio) && File.Exists(old.Captions) && File.Exists(old.Transcript));
         }
 
         internal static void RunLog(Action<string, bool> check)
