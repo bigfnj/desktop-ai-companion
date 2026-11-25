@@ -442,9 +442,10 @@ namespace DesktopAICompanion.Plugins
         ///
         /// A refused or unparseable combo used to become the no-op handle with no line anywhere (N-audit-1106-013), so a
         /// module hotkey another application already held simply never fired and nobody could say why. The ABI still
-        /// has no way to hand the refusal to the module (that is the owner's call: a new contract member), so the log
-        /// says it, naming the combo, the reason and the module whose Init asked. Internal for the registrar's
-        /// self-test, which tells a live registration from the no-op (<see cref="IsLiveHotkey"/>) by this (-024).
+        /// had no way to hand the refusal to the module, so the log says it, naming the combo, the reason and the module whose
+        /// Init asked. Since lane bl/d (owner decision A) the handle says it too: both kinds implement IHotkeyRegistration, a
+        /// refused one carrying the same line as its Reason, so a module's pane can say its hotkey is unavailable. Internal
+        /// for the registrar's self-test, which tells a live registration from the no-op (<see cref="IsLiveHotkey"/>) (-024).
         /// </summary>
         internal IDisposable RegisterHotkey(string combo, Action onPressed, out int win32Error, out string refusal)
         {
@@ -454,12 +455,12 @@ namespace DesktopAICompanion.Plugins
             // never fires) rather than throwing into the module. Called on the UI thread.
             win32Error = 0;
             refusal = null;
-            if (string.IsNullOrWhiteSpace(combo) || onPressed == null) return new Noop();
+            if (string.IsNullOrWhiteSpace(combo) || onPressed == null) return new RefusedHotkey(null);
             uint modifiers, key;
             if (!HotkeyListener.TryParse(combo, out modifiers, out key))
             {
                 refusal = HotkeyRefused(combo, "does not parse: it needs at least one of Ctrl, Alt, Shift or Win and exactly one key");
-                return new Noop();
+                return new RefusedHotkey(refusal);
             }
             HotkeyListener listener = null;
             try
@@ -473,17 +474,17 @@ namespace DesktopAICompanion.Plugins
                     refusal = HotkeyRefused(combo, win32Error == HotkeyListener.ErrorHotkeyAlreadyRegistered
                         ? "is already held by another application or another hotkey (Win32 error " + win32Error + ")"
                         : "was refused by Windows (Win32 error " + win32Error + ")");
-                    return new Noop();
+                    return new RefusedHotkey(refusal);
                 }
             }
             catch (Exception ex)
             {
                 if (listener != null) { try { listener.Dispose(); } catch { } }
                 refusal = HotkeyRefused(combo, "could not be registered: " + ex.GetType().Name + ": " + ex.Message);
-                return new Noop();
+                return new RefusedHotkey(refusal);
             }
             HotkeyListener registered = listener;
-            var remover = new Remover(() => { try { registered.Dispose(); } catch { } });
+            var remover = new LiveHotkey(() => { try { registered.Dispose(); } catch { } });
             if (_initLedger != null) _initLedger.Registrations.Add(remover);   // undone if this Init throws (F344)
             return remover;
         }
@@ -500,7 +501,26 @@ namespace DesktopAICompanion.Plugins
         /// returns. For the registrar's self-test (N-audit-1106-024): both are non-null, which is all it could see.</summary>
         internal static bool IsLiveHotkey(IDisposable handle)
         {
-            return handle is Remover;
+            return handle is LiveHotkey;
+        }
+
+        /// <summary>A hotkey Windows accepted: disposing it unregisters it (IHotkeyRegistration, N-audit-1106-013).</summary>
+        private sealed class LiveHotkey : IDisposable, IHotkeyRegistration
+        {
+            private Action _a;
+            public LiveHotkey(Action a) { _a = a; }
+            public bool Registered { get { return true; } }
+            public string Reason { get { return null; } }
+            public void Dispose() { Action a = _a; _a = null; if (a != null) a(); }
+        }
+
+        /// <summary>A hotkey that will never fire, and why (the line the log got), or no reason for an empty combo.</summary>
+        private sealed class RefusedHotkey : IDisposable, IHotkeyRegistration
+        {
+            public RefusedHotkey(string reason) { Reason = reason; }
+            public bool Registered { get { return false; } }
+            public string Reason { get; private set; }
+            public void Dispose() { }
         }
         public IModuleStorage GetStorage(string moduleId) { return new ModuleStorage(ModuleDataDir(moduleId)); }
         public IModuleSettings GetSettings(string moduleId)

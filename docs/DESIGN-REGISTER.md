@@ -8191,6 +8191,14 @@ reader could take for defects:
 - **The cover test needs the window over the character's whole visible span (N-audit-1106-230, owner decision (a)).**
   The old rule needed the occluder over the whole 40 px strip, so this keeps its "covers the span" shape and changes the
   span. A window over half the character does not drop it, as a window over half the strip did not.
+- **A hotkey's refusal reaches the module through the handle, not through IHost (N-audit-1106-013, owner decision A).**
+  `IHotkeyRegistration` (Registered, Reason) is an optional Contracts interface the host's handle implements, asked for
+  with `as`, as `ICompanionStandDown` is: no IHost member, so no test double and no ModuleKit payload changes. The caller
+  id the audit also asked for is not added; the host log already names the module whose Init asked. AI Brain's "Ask
+  hotkey status" row reads "Asked for; this version of the app does not say whether Windows accepted it." for a handle
+  without the interface, which only a test double gives once its MinHostVersion names the host that ships the type.
+- **"Allow cloud data sharing" moved to the AI brain card under the same key (N-audit-1106-121, owner decision (a)).**
+  A saved choice keeps its value. The card no engine greys is where AB2's rule puts a field every engine reads.
 
 ## Known ABI gaps
 

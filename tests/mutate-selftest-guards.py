@@ -310,7 +310,7 @@ CASES = (
 
     ("an EMPTY hotkey combo returns null instead of a no-op handle",
      HOST,
-     b"            if (string.IsNullOrWhiteSpace(combo) || onPressed == null) return new Noop();",
+     b"            if (string.IsNullOrWhiteSpace(combo) || onPressed == null) return new RefusedHotkey(null);",
      b"            if (string.IsNullOrWhiteSpace(combo) || onPressed == null) return null;",
      HOST_CSPROJ, HOST_DLL,
      "--aibrain-selftest", "dp-aibrain-selftest.txt", "EMPTY combo"),
@@ -30405,6 +30405,48 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "raise: the landed-on window is brought forward when the option is on"),
+    # AI Brain and the host's hotkey registrar: the registrar through --aibrain-selftest, the module's rows through
+    # --module-selftest=aibrain (the same probe, without --aibrain-selftest's aggregate engine line). "lane bl/d: aibrain" for one --only.
+    # N-audit-1106-013: a refused handle claims it registered.
+    ("lane bl/d: aibrain: a refused hotkey handle says it registered (N-audit-1106-013)",
+     HOST,
+     b'            public bool Registered { get { return false; } }\n',
+     b'            public bool Registered { get { return true; } }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--aibrain-selftest", "dp-aibrain-selftest.txt",
+     "hotkey registrar: a refused handle tells the module it did not register"),
+    # N-audit-1106-013: a live handle does not implement the interface, so a module cannot learn it registered.
+    ("lane bl/d: aibrain: a live hotkey handle does not say it registered (N-audit-1106-013)",
+     HOST,
+     b'        private sealed class LiveHotkey : IDisposable, IHotkeyRegistration\n',
+     b'        private sealed class LiveHotkey : IDisposable\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--aibrain-selftest", "dp-aibrain-selftest.txt",
+     "hotkey registrar: a live handle says it registered"),
+    # N-audit-1106-013: AI Brain's status row reads a refused handle as registered.
+    ("lane bl/d: aibrain: the Ask hotkey row reads a refused hotkey as registered (N-audit-1106-013)",
+     os.path.join(REPO, "modules", "AiBrain", "AiBrainModule.cs"),
+     b'            if (registration.Registered) return "\xe2\x9c\x93 " + (combo ?? "").Trim() + " is registered.";\n',
+     b'            if (registration.Registered || registration.Reason != null) return "\xe2\x9c\x93 " + (combo ?? "").Trim() + " is registered.";\n',
+     AIBRAIN_CSPROJ, AIBRAIN_DLL,
+     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
+     "aibrain hotkey: the Triggers card says a refused Ask hotkey is unavailable"),
+    # N-audit-1106-013: the row is never filled, so the pane shows nothing.
+    ("lane bl/d: aibrain: the Ask hotkey row is never loaded into the pane (N-audit-1106-013)",
+     os.path.join(REPO, "modules", "AiBrain", "AiBrainModule.cs"),
+     b'                d["hotkeyStatus"] = HotkeyStatusLine(s.Hotkey, _hotkey);\n',
+     b'',
+     AIBRAIN_CSPROJ, AIBRAIN_DLL,
+     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
+     "aibrain hotkey: the Triggers card says a refused Ask hotkey is unavailable"),
+    # N-audit-1106-121: the consent refusals stop naming where the switch is (the shipped wording).
+    ("lane bl/d: aibrain: the consent refusal no longer names the AI brain card (N-audit-1106-121)",
+     os.path.join(REPO, "modules", "AiBrain", "AiBrainModule.cs"),
+     b'        internal const string NoConsentFirst = "Turn on \xe2\x80\x9cAllow cloud data sharing\xe2\x80\x9d in the AI brain card first";\n',
+     b'        internal const string NoConsentFirst = "Approve cloud data sharing first";\n',
+     AIBRAIN_CSPROJ, AIBRAIN_DLL,
+     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
+     "aibrain consent: \u201cAllow cloud data sharing\u201d sits in the AI brain card"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

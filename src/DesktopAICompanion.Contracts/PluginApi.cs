@@ -1216,6 +1216,24 @@ namespace DesktopAICompanion.Modules
         bool IsCompanionStoodDown(ICompanion pet);
     }
 
+    // ---- whether a hotkey registered (host 1.13.0+) ----
+    // IHost.RegisterHotkey hands back a handle whether or not Windows accepted the combo. A combo another application
+    // already holds, or one that does not parse, gets a handle that does nothing, and until this interface the module could
+    // not tell, so its pane could not say "hotkey unavailable" (N-audit-1106-013; the host's log has named the refusal and
+    // the module since the burn-down before). The host's handle implements this too, so a module asks
+    // `handle as IHotkeyRegistration`. Null from the cast means a host older than the interface, or a test double; a module
+    // that relies on it declares the MinHostVersion of the host that ships it. An optional interface rather than an IHost
+    // member, for the reason ICompanionStandDown gives above.
+    public interface IHotkeyRegistration
+    {
+        // True when the hotkey will fire.
+        bool Registered { get; }
+        // Why it will not, in words a pane can show, e.g. "the hotkey 'Ctrl+Alt+A' will never fire: it is already held by
+        // another application or another hotkey (Win32 error 1409)". Null when Registered, and for an empty combo, which
+        // asked for nothing.
+        string Reason { get; }
+    }
+
     // ---- questions by the clock (host 1.6.0+) ----
     // A module asks the user something with two to four answers -- "Your meeting looks over. Keep recording?" -- and gets
     // back which one they picked, or that nobody answered. The HOST draws it: a small card just above the notification
