@@ -1078,6 +1078,60 @@ namespace DesktopAICompanion.RemembranceModule
         /// <summary>The paths of the most recent capture, for the self-test's stop-path checks.</summary>
         internal CapturePaths LastCaptureForSelfTest { get; private set; }
 
+        // ---- where a recording's summary goes, read again before it leaves (N-audit-1106-389) ----
+
+        internal const string SummaryTurnedOff = "the summary was turned off after the recording stopped";
+        internal const string SummaryMoved = "where the summary runs changed after the recording stopped";
+        internal const string SummaryUnreadable = "the summary settings could not be read again";
+        internal const string FollowUpTurnedOff = "it was turned off after the recording stopped";
+
+        /// <summary>Where a summary goes, as one comparable string: "off", the CLI, the cloud provider and its host, or the
+        /// local Ollama's host. Two reads that differ here send the transcript to different places. Pure.</summary>
+        private static string SummaryVendorOf(bool on, CodingAgentKind cli, CloudCall cloud, string endpoint)
+        {
+            if (!on) return "off";
+            if (cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);
+            if (cli != CodingAgentKind.None) return "cli " + cli;
+            return "local at " + CloudProviders.HostOf(OllamaSummarizer.NormalizeEndpoint(endpoint));
+        }
+
+        /// <summary>Why a summary read as <paramref name="atStop"/> must not go now that the settings read as
+        /// <paramref name="now"/> (null: could not be read), or null when it may. Pure.</summary>
+        internal static string SummaryHeldBack(string atStop, string now)
+        {
+            if (now == null) return SummaryUnreadable;
+            if (now == "off") return SummaryTurnedOff;
+            return string.Equals(atStop, now, StringComparison.Ordinal) ? null : SummaryMoved;
+        }
+
+        /// <summary>The summary's destination as the SAVED settings say now, read on the UI thread (the settings are one
+        /// unsynchronised dictionary the pane's Apply writes there; see PersistOnUi); null when they cannot be read.</summary>
+        private string CurrentSummaryVendor()
+        {
+            return ReadOnUi(delegate
+            {
+                string route = _settings.Get(SummaryRoute.SettingKey, SummaryRoute.LocalId);
+                return SummaryVendorOf(_settings.GetBool("summaryOn", false), SummaryRoute.AgentOf(route),
+                    SummaryRoute.IsCloud(route) ? CloudCallFrom(_settings) : null,
+                    _settings.Get("ollamaEndpoint", OllamaSummarizer.DefaultEndpoint));
+            }, null);
+        }
+
+        /// <summary><paramref name="read"/> on the UI thread, waited for, or <paramref name="failed"/> when it throws or the
+        /// UI cannot be reached. Reads only; writes go through PersistOnUi.</summary>
+        private T ReadOnUi<T>(Func<T> read, T failed)
+        {
+            try
+            {
+                SynchronizationContext ui = _ui;
+                if (ui == null || SynchronizationContext.Current == ui) return read();
+                T value = failed;
+                ui.Send(delegate { try { value = read(); } catch { value = failed; } }, null);
+                return value;
+            }
+            catch { return failed; }
+        }
+
         private void StopRecording() { StopRecording(false, null, null); }
 
         private void StopRecording(bool shuttingDown) { StopRecording(shuttingDown, null, null); }
@@ -1308,6 +1362,19 @@ namespace DesktopAICompanion.RemembranceModule
                     // model, and none runs on this path, so keeping AI Brain stood down for the call would protect nothing
                     // (feature/cli-backend, the register). A transcript over the one-call limit takes the local map-reduce
                     // below, flag and all, and with no local model it is said rather than dropped.
+                    // RE-READ JUST BEFORE THE TRANSCRIPT LEAVES (N-audit-1106-389, owner decision (b)). The route above was
+                    // read when Stop was pressed, and transcription can take hours; a user who turned the summary off, or
+                    // chose another engine, in that window still had this recording's transcript sent where the stop said.
+                    // It goes now only if the summary is still on and to the same place; otherwise no summary is written and
+                    // the Status line says why. A call already under way is not cancelled (option (c), not chosen).
+                    string heldBack = did && summaryOn
+                        ? SummaryHeldBack(SummaryVendorOf(true, summaryCli, summaryCloud, summaryEndpoint), CurrentSummaryVendor())
+                        : null;
+                    if (heldBack != null)
+                    {
+                        summaryOn = false;
+                        Log("summary not sent: " + heldBack);
+                    }
                     bool fitsOneCall = SummaryRoute.FitsOneCall(SummaryRoute.Utf8Bytes(transcript));
                     bool viaCli = did && summaryOn && summaryCli != CodingAgentKind.None && fitsOneCall;
                     // On a cloud provider (2.2.0) the same ONE call when it fits. remembrance.busy is cleared for a remote
@@ -1368,10 +1435,18 @@ namespace DesktopAICompanion.RemembranceModule
                                       " call, and no local summary model is set): " + paths.BaseName;
                         Log("summary skipped: the transcript is over the one-call limit and no local summary model is set");
                     }
+                    if (heldBack != null) _lastStatus = "Transcript (summary not sent: " + heldBack + "): " + paths.BaseName;
                     if (summaryWritten) _lastStatus += promptNote;
+                    // The follow-up's switch is re-read too, as the summary's is above (N-audit-1106-389): it sends the summary,
+                    // and with it perhaps the transcript, to a CLI.
+                    if (summaryWritten && followUp.On && !ReadOnUi(delegate { return FollowUpCallFrom(_settings).On; }, false))
+                    {
+                        Log("follow-up not sent: " + FollowUpTurnedOff);
+                        _lastStatus = "Transcript + summary (follow-up not sent: " + FollowUpTurnedOff + "): " + paths.BaseName + promptNote;
+                    }
                     // The follow-up (2.8.0): after a summary that was WRITTEN, whichever engine wrote it, when the step is on.
                     // remembrance.busy goes first: a follow-up runs on a CLI, and nothing of it runs on this machine's GPU.
-                    if (summaryWritten && followUp.On)
+                    else if (summaryWritten && followUp.On)
                     {
                         if (busy != null) { busy.Dispose(); busy = null; }
                         string followUpFailure = await WriteFollowUpAsync(followUp,
@@ -3763,7 +3838,7 @@ namespace DesktopAICompanion.RemembranceModule
                     return false;
                 }
                 System.IO.File.WriteAllText(summaryPath,
-                    OllamaSummarizer.FileHeader(meetingName, model) + result.Text,
+                    OllamaSummarizer.FileHeader(meetingName, model, endpoint) + result.Text,
                     new System.Text.UTF8Encoding(false));
                 NoteSummaryWritten(summaryPath);
                 // A successful result can still carry a message: the coverage note of a map-reduce that
@@ -5034,7 +5109,35 @@ namespace DesktopAICompanion.RemembranceModule
             check("a torn line is skipped rather than throwing",
                 OllamaSummarizer.ParsePullLine("{\"status\":\"down") == null);
             check("the summary file header names the model",
-                OllamaSummarizer.FileHeader("Standup", "dolphin3").Contains("dolphin3"));
+                OllamaSummarizer.FileHeader("Standup", "dolphin3", OllamaSummarizer.DefaultEndpoint).Contains("dolphin3"));
+            // ---- lane bl/d ----
+            // N-audit-1106-037: the local summary held the address to no rule and stamped every file "nothing left this
+            // machine". The rule is AI Brain's (plain http to this computer only); the header names any other host.
+            string remoteHttpError, remoteHttpsError, loopbackError;
+            bool remoteHttp = OllamaSummarizer.EndpointAllowed("http://192.0.2.10:11434", out remoteHttpError);
+            bool remoteHttps = OllamaSummarizer.EndpointAllowed("https://ollama.example.test", out remoteHttpsError);
+            bool loopback = OllamaSummarizer.EndpointAllowed(OllamaSummarizer.DefaultEndpoint, out loopbackError);
+            // The summarizer itself asks the rule before it sends. A cancelled token, so a summarizer that skipped the rule
+            // ends in a cancellation rather than reaching for the network.
+            OllamaSummarizer.SummaryResult refusedSend;
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                refusedSend = OllamaSummarizer.SummarizeAsync("http://192.0.2.10:11434", "dolphin3", "Standup",
+                    "A transcript.", null, null, cancelled.Token).GetAwaiter().GetResult();
+            }
+            check("remembrance local summary: plain http to another computer is refused before the transcript leaves, by the rule and by " +
+                  "the summarizer, and https there and http to this computer are not (remote http " + remoteHttp + " [" + remoteHttpError +
+                  "], summarizer " + (refusedSend.Ok ? "sent" : refusedSend.Message) + ", remote https " + remoteHttps + ", loopback " + loopback + ")",
+                !remoteHttp && remoteHttpError != null && remoteHttpError.StartsWith("The summary was not sent: Plaintext HTTP", StringComparison.Ordinal) &&
+                !refusedSend.Ok && (refusedSend.Message ?? "").StartsWith("The summary was not sent: Plaintext HTTP", StringComparison.Ordinal) &&
+                remoteHttps && loopback);
+            string loopbackHeader = OllamaSummarizer.FileHeader("Standup", "dolphin3", "http://localhost:11434");
+            string remoteHeader = OllamaSummarizer.FileHeader("Standup", "dolphin3", "https://ollama.example.test");
+            check("remembrance local summary: only an Ollama on this computer is stamped 'nothing left this machine'; another host is named",
+                loopbackHeader.Contains("Model: dolphin3 (local Ollama; nothing left this machine)") &&
+                remoteHeader.Contains("Model: dolphin3 (Ollama at ollama.example.test; the transcript was sent there to be summarized)") &&
+                !remoteHeader.Contains("nothing left this machine"));
 
             // ---- options pane: a value the user picks must survive Apply ----
             // Reported from a real install: choose a recording device, hit Apply, reopen the pane, and

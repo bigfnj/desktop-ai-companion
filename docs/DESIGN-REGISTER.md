@@ -8197,6 +8197,10 @@ reader could take for defects:
   id the audit also asked for is not added; the host log already names the module whose Init asked. AI Brain's "Ask
   hotkey status" row reads "Asked for; this version of the app does not say whether Windows accepted it." for a handle
   without the interface, which only a test double gives once its MinHostVersion names the host that ships the type.
+- **The local summary's address follows AI Brain's endpoint rule, and an https Ollama elsewhere is allowed
+  (N-audit-1106-037).** Plain http only to this computer, https anywhere; the refusal happens before the transcript
+  leaves and the header names any other host instead of "nothing left this machine". Only the summary is held to it:
+  the model list and pull send no transcript and keep their old reach.
 - **"Allow cloud data sharing" moved to the AI brain card under the same key (N-audit-1106-121, owner decision (a)).**
   A saved choice keeps its value. The card no engine greys is where AB2's rule puts a field every engine reads.
 - **Reminder's hush keeps every cause it had (N-audit-1106-294, owner decision (a)).** Fullscreen (QUNS_BUSY), a D3D
@@ -8204,6 +8208,11 @@ reader could take for defects:
   presenting and a fullscreen app, the two a user sees, and the log line names whichever Windows reported. A reminder
   whose window passes during a hold is still not said: the hold line says so once, which is the part the decision
   asked for.
+- **A recording's summary route is read again just before the transcript leaves, on the UI thread (N-audit-1106-389,
+  owner decision (b)).** A changed engine sends the transcript nowhere rather than to the new choice: the user changed
+  a setting, not a recording, and the stop never asked about the new place. A settings read that fails holds the
+  summary back too. A call already under way is not cancelled (option (c), not chosen). The follow-up's switch is
+  re-read the same way.
 
 ## Known ABI gaps
 

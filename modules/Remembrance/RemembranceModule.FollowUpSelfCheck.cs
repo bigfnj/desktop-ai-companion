@@ -310,6 +310,53 @@ namespace DesktopAICompanion.RemembranceModule
                         check("remembrance 2.8.0 follow-up: off by default, a recording's summary makes no second call (" + firstCalls.Count + " model call)",
                             summarized && firstCalls.Count == 1 && PromptOf(firstCalls[0]).StartsWith(OllamaSummarizer.BuiltInOpening, StringComparison.Ordinal));
 
+                        // ---- lane bl/d ----
+                        // N-audit-1106-389: the summary's route is read again just before the transcript leaves. The user's
+                        // change lands DURING transcription (inside the transcribe seam), after the stop has read the route.
+                        TranscribeFile transcribing = TranscribeWav;
+                        Func<Action, string> recordChanging = delegate(Action change)
+                        {
+                            TranscribeWav = delegate(string wav, string transcriptPath, string whisperExe, string modelPath,
+                                string meeting, IReadOnlyList<string> attendees, DateTimeOffset? recordedAt, out bool did)
+                            {
+                                change();
+                                return transcribing(wav, transcriptPath, whisperExe, modelPath, meeting, attendees, recordedAt, out did);
+                            };
+                            int callsBefore = fake.Calls.FindAll(c => c.IsModelCall).Count;
+                            int localBefore = Volatile.Read(ref localSummaries);
+                            recordOnce();
+                            pumpUntil(delegate { return module.StatusLine().StartsWith("Transcript", StringComparison.Ordinal); });
+                            Thread.Sleep(150);
+                            ui.Drain();
+                            TranscribeWav = transcribing;
+                            string line = module.StatusLine();
+                            int bar = line.IndexOf("  |  ", StringComparison.Ordinal);
+                            if (bar >= 0) line = line.Substring(0, bar);
+                            int named = line.LastIndexOf(": ", StringComparison.Ordinal);
+                            return (named >= 0 ? line.Substring(0, named) : line) + ": calls " +
+                                (fake.Calls.FindAll(c => c.IsModelCall).Count - callsBefore + Volatile.Read(ref localSummaries) - localBefore);
+                        };
+                        string turnedOff = recordChanging(delegate { s.Set("summaryOn", "false"); });
+                        s.Set("summaryOn", "true");
+                        check("remembrance summary route: a summary turned off while the recording transcribes is not sent, and the Status line says so (" +
+                              "Transcript (summary not sent: the summary was turned off after the recording stopped): calls 0 expected; got " + turnedOff + ")",
+                            turnedOff == "Transcript (summary not sent: the summary was turned off after the recording stopped): calls 0");
+                        string moved = recordChanging(delegate { s.Set(SummaryRoute.SettingKey, "codex"); });
+                        s.Set(SummaryRoute.SettingKey, CodingAgents.ClaudeId);
+                        check("remembrance summary route: a summary whose engine changed while the recording transcribes is sent nowhere, and the Status line says so (" +
+                              "Transcript (summary not sent: where the summary runs changed after the recording stopped): calls 0 expected; got " + moved + ")",
+                            moved == "Transcript (summary not sent: where the summary runs changed after the recording stopped): calls 0");
+                        string unchanged = recordChanging(delegate { s.Set("summaryOn", "true"); });
+                        check("remembrance summary route: WITNESS a setting rewritten to the same value still sends the summary once (" +
+                              "Transcript + summary: calls 1 expected; got " + unchanged + ")",
+                            unchanged == "Transcript + summary: calls 1");
+                        s.Set(FollowUp.OnKey, "true");
+                        string followUpOff = recordChanging(delegate { s.Set(FollowUp.OnKey, "false"); });
+                        check("remembrance summary route: a follow-up turned off while the recording transcribes is not sent, the summary still is (" +
+                              "Transcript + summary (follow-up not sent: it was turned off after the recording stopped): calls 1 expected; got " + followUpOff + ")",
+                            followUpOff == "Transcript + summary (follow-up not sent: it was turned off after the recording stopped): calls 1");
+                        s.Set(FollowUp.OnKey, "false");
+
                         // ---- Save the built-in prompt to a file… ----
                         string savedPromptPath = System.IO.Path.Combine(scratch, "saved prompt.txt");
                         string suggested = null;

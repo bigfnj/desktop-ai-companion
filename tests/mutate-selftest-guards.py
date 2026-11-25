@@ -17204,8 +17204,8 @@ CASES = (
      "remembrance 2.8.0 prompt: an Apply of your own file stores the choice and the path"),
     ("remembrance-next: a recording's summary is never followed up",
      REMEMBRANCE_MODULE,
-     b"                    if (summaryWritten && followUp.On)\n",
-     b"                    if (summaryWritten && followUp.On && followUp.Agent == CodingAgentKind.None)\n",
+     b"                    else if (summaryWritten && followUp.On)\n",
+     b"                    else if (summaryWritten && followUp.On && followUp.Agent == CodingAgentKind.None)\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "remembrance 2.8.0 follow-up: after a recording's summary, the follow-up goes through Codex by default"),
@@ -30405,6 +30405,57 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "raise: the landed-on window is brought forward when the option is on"),
+    # Remembrance, graded by its module self-test. "lane bl/d: remembrance" for one --only.
+    # N-audit-1106-037: the summarizer no longer asks the endpoint rule before it sends.
+    ("lane bl/d: remembrance: the local summarizer sends without asking the endpoint rule (N-audit-1106-037)",
+     os.path.join(REPO, "modules", "Remembrance", "OllamaSummarizer.cs"),
+     b'            string endpointError;\n'
+     b'            if (!EndpointAllowed(endpoint, out endpointError))\n'
+     b'                return new SummaryResult { Ok = false, Message = endpointError };\n',
+     b'',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance local summary: plain http to another computer is refused before the transcript leaves"),
+    # N-audit-1106-037: the rule admits any address (the shipped behaviour).
+    ("lane bl/d: remembrance: the local summary's endpoint rule admits plain http to another computer (N-audit-1106-037)",
+     os.path.join(REPO, "modules", "Remembrance", "OllamaSummarizer.cs"),
+     b'            if (DesktopAICompanion.Ai.AiEndpointPolicy.TryNormalize(NormalizeEndpoint(endpoint), out normalized, out error)) return true;\n',
+     b'            if (DesktopAICompanion.Ai.AiEndpointPolicy.TryNormalize(NormalizeEndpoint(endpoint), out normalized, out error) || true) return true;\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance local summary: plain http to another computer is refused before the transcript leaves"),
+    # N-audit-1106-037: every local summary is stamped "nothing left this machine" again.
+    ("lane bl/d: remembrance: every local summary header says nothing left this machine (N-audit-1106-037)",
+     os.path.join(REPO, "modules", "Remembrance", "OllamaSummarizer.cs"),
+     b'            sb.AppendLine("Model: " + (model ?? "") + (DesktopAICompanion.Ai.AiEndpointPolicy.IsLoopbackEndpoint(address)\n',
+     b'            sb.AppendLine("Model: " + (model ?? "") + (address != null\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance local summary: only an Ollama on this computer is stamped"),
+    # N-audit-1106-389: a summary turned off is read as a moved one, so the Status line names the wrong cause.
+    ("lane bl/d: remembrance: a summary turned off after the stop is reported as moved (N-audit-1106-389)",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.cs"),
+     b'            if (now == "off") return SummaryTurnedOff;\n',
+     b'',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance summary route: a summary turned off while the recording transcribes is not sent"),
+    # N-audit-1106-389: a changed route is let through, so the transcript goes where the stop said.
+    ("lane bl/d: remembrance: a summary whose engine changed after the stop is sent anyway (N-audit-1106-389)",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.cs"),
+     b'            return string.Equals(atStop, now, StringComparison.Ordinal) ? null : SummaryMoved;\n',
+     b'            return null;\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance summary route: a summary whose engine changed while the recording transcribes is sent nowhere"),
+    # N-audit-1106-389: the follow-up's switch is not read again.
+    ("lane bl/d: remembrance: a follow-up turned off after the stop still runs (N-audit-1106-389)",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.cs"),
+     b'                    if (summaryWritten && followUp.On && !ReadOnUi(delegate { return FollowUpCallFrom(_settings).On; }, false))\n',
+     b'                    if (summaryWritten && followUp.On && !ReadOnUi(delegate { return true; }, false))\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance summary route: a follow-up turned off while the recording transcribes is not sent"),
     # AI Brain and the host's hotkey registrar: the registrar through --aibrain-selftest, the module's rows through
     # --module-selftest=aibrain (the same probe, without --aibrain-selftest's aggregate engine line). "lane bl/d: aibrain" for one --only.
     # N-audit-1106-013: a refused handle claims it registered.

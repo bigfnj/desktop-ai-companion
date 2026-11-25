@@ -13,9 +13,12 @@ namespace DesktopAICompanion.RemembranceModule
     /// <summary>
     /// Turns a finished transcript into a short summary using a LOCAL Ollama, and nothing else.
     ///
-    /// This class is local-only by construction: a meeting recording can contain confidential, privileged or
-    /// consent-regulated speech, so there is no cloud provider, no API-key field and no code path here that could
-    /// acquire one, and the endpoint defaults to loopback. Since 2.1.0 the user may instead route the summary through
+    /// This class is local by design: a meeting recording can contain confidential, privileged or consent-regulated
+    /// speech, so there is no cloud provider, no API-key field and no code path here that could acquire one, and the
+    /// endpoint defaults to loopback. The address is still the user's to type, so it is held to AI Brain's endpoint rule
+    /// before the transcript leaves (N-audit-1106-037): plain http only to this computer, https anywhere else. An https
+    /// Ollama on another machine is allowed, and its summary's header says the transcript went there instead of claiming
+    /// that nothing left this machine, which the header said whatever the address was. Since 2.1.0 the user may instead route the summary through
     /// a coding-agent CLI, an opt-in that is off by default (SummaryRoute in CliSummary.cs, the owner's reversal of
     /// "no cloud summary path, ever" on 2026-10-06); that path never passes through this class, and its file header
     /// says where the transcript went, where this one's says nothing left the machine.
@@ -579,6 +582,9 @@ namespace DesktopAICompanion.RemembranceModule
                 return new SummaryResult { Ok = false, Message = "The transcript is empty." };
             if (string.IsNullOrWhiteSpace(model))
                 return new SummaryResult { Ok = false, Message = "No summary model is configured." };
+            string endpointError;
+            if (!EndpointAllowed(endpoint, out endpointError))
+                return new SummaryResult { Ok = false, Message = endpointError };
 
             using (HttpClient http = CreateClient(GenerationTimeout))
             {
@@ -735,13 +741,32 @@ namespace DesktopAICompanion.RemembranceModule
             return "";
         }
 
-        /// <summary>Header written above a summary file, so a stray .summary.txt is self-describing.</summary>
-        public static string FileHeader(string meetingName, string model)
+        /// <summary>
+        /// Whether the transcript may be sent to <paramref name="endpoint"/>: AI Brain's endpoint rule (AiEndpointPolicy,
+        /// linked into this module), so plain http only to this computer and https anywhere else, with no credentials or
+        /// query in the address. The local summary sent the whole transcript to whatever "Local Ollama address" held, over
+        /// plain http to another computer if one was typed (N-audit-1106-037). <paramref name="error"/> is the refusal.
+        /// </summary>
+        internal static bool EndpointAllowed(string endpoint, out string error)
+        {
+            string normalized;
+            if (DesktopAICompanion.Ai.AiEndpointPolicy.TryNormalize(NormalizeEndpoint(endpoint), out normalized, out error)) return true;
+            error = "The summary was not sent: " + error;
+            return false;
+        }
+
+        /// <summary>Header written above a summary file, so a stray .summary.txt is self-describing. "Nothing left this
+        /// machine" only for an Ollama on this computer; any other address is named, since the transcript went there
+        /// (N-audit-1106-037).</summary>
+        public static string FileHeader(string meetingName, string model, string endpoint)
         {
             var sb = new StringBuilder();
             sb.AppendLine(string.IsNullOrWhiteSpace(meetingName) ? "Recording" : meetingName.Trim());
             sb.AppendLine("Summary written: " + DateTime.Now.ToString("f"));
-            sb.AppendLine("Model: " + (model ?? "") + " (local Ollama; nothing left this machine)");
+            string address = NormalizeEndpoint(endpoint);
+            sb.AppendLine("Model: " + (model ?? "") + (DesktopAICompanion.Ai.AiEndpointPolicy.IsLoopbackEndpoint(address)
+                ? " (local Ollama; nothing left this machine)"
+                : " (Ollama at " + CloudProviders.HostOf(address) + "; the transcript was sent there to be summarized)"));
             sb.AppendLine(new string('-', 48));
             sb.AppendLine();
             return sb.ToString();
