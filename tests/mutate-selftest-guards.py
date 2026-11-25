@@ -22059,7 +22059,7 @@ CASES = (
      b"                if (!ShimejiParser.HasSourceConfiguration(packRoot, member))\n                {\n",
      b"                if (!ShimejiParser.HasSourceConfiguration(packRoot, member) && member == null)\n                {\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, None, "conf-less-member-skipped: Could not find file"),
+     SHIMEJI, "tick-emitter/conf-less-member-skipped", "conf-less-member-skipped: TICK_MEMBER_CONFIGURATION"),
     ("convert-corpus: the pack API refuses options that name a skipped set",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "PackConversion.cs"),
      b"                        if (!keys.Contains(key) && !skipped.Contains(key)) errors.Add(\"TICK_PACK_OPTIONS_UNKNOWN:",
@@ -22078,7 +22078,7 @@ CASES = (
      b"                foreach (ShimejiSourceDocument scripted in new[] { _source.Actions, _source.Behaviors })\n",
      b"                foreach (ShimejiSourceDocument scripted in new[] { _source.Actions })\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, None, "a NaN-lowered TargetX that a behaviour-document script reads by name was lowered"),
+     SHIMEJI, "tick-emitter/nan-refusal", "a NaN-lowered TargetX that a behaviour-document script reads by name was lowered"),
     ("convert-corpus: a 0-long pose's Sound is not resolved or checked (r4 M2)",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
      b"                        if (neverPlayed != null) { Clip(neverPlayed, child); PoseVolume(child); }\n",
@@ -22223,18 +22223,15 @@ CASES = (
      b"                    bool neverCurrent = ticks == 0;\n",
      b"                    bool neverCurrent = ticks == int.MinValue;\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, None, "zero-duration-poses: actions.xml#/Mascot[1]/ActionList[1]/Action[3]/Animation[1]/Pose[2]"),
-    # Re-pointed 2026-11-24 (pf/guard-repoint): 73af6a18 has CheckSprite name the attribute a missing image came from
-    # (TICK_SPRITE_MISSING Image), and its self-test 'missing-pose-image', which runs before 'zero-duration-poses', is now
-    # the first to meet the mutant. Its Duration 0 pose is its Animation's only one, so with the image unchecked the
-    # conversion goes on to refuse that Animation as TICK_POSE_ZERO_LENGTH: the source loads the missing image first and
-    # fails there, and the self-test catches only that FileNotFoundException (measured with --only at 3167c3cd).
+     SHIMEJI, "tick-emitter/zero-duration-poses", "zero-duration-poses: actions.xml#/Mascot[1]/ActionList[1]/Action[3]/Animation[1]/Pose[2]"),
+    # The zero-duration witness appends a never-shown pose to an otherwise playable animation. Its missing
+    # sprite still refuses on load. Run that witness directly so another fixture cannot mask its result.
     ("convert-corpus: a never-shown pose's image is not checked",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
      b"                            CheckSprite(image, child, \"Image\");\n",
      b"",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, None, "TickPackEmitterSelfTest/missing-pose-image: actions.xml#/Mascot[1]/ActionList[1]/Action[1]/Action[1]/Animation[1] (6,10): TICK_POSE_ZERO_LENGTH"),
+     SHIMEJI, "tick-emitter/zero-duration-poses", "a never-shown pose's missing image was not refused as the source's load refuses it"),
     ("convert-corpus: an Animation whose every pose is 0 long is refused unnamed",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
      b"                if (!variant.Elements().Any() && anyPose)\n",
@@ -22276,7 +22273,7 @@ CASES = (
      b"                if (clips.Count > 0) features += \" wav\";\n",
      b"                if (clips.Count < 0) features += \" wav\";\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, None, "sound-lowering: TICK_OUTPUT_INVALID: image set 'A': the host's validator refuses the emitted document: sound '/tone.wav' format needs feature 'wav'"),
+     SHIMEJI, "tick-emitter/sound-lowering", "sound-lowering: TICK_OUTPUT_INVALID: image set 'A': the host's validator refuses the emitted document: sound 'tone.wav' format needs feature 'wav'"),
     ("convert-corpus: a pose's Volume is dropped",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
      b"                            if (volume != 0) pose.Add(new XAttribute(\"volume\", volume.ToString(\"R\", Invariant)));\n",
@@ -22298,7 +22295,7 @@ CASES = (
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
      # pf/sound-limits: the fixture is cut inside its fmt chunk now (a clip cut in its data plays, as in the source), and
      # the host names a clip by its normalized id ('cut.wav'), measured with --only.
-     SHIMEJI, None, "sound-refusal: wrong refusal: TICK_OUTPUT_INVALID: image set 'A': the host's validator refuses the emitted document: Sound 'cut.wav' is declared format=\"wav\" but is truncated: its 'fmt ' chunk runs past the end"),
+     SHIMEJI, "tick-emitter/sound-refusal", "sound-refusal: wrong refusal: TICK_OUTPUT_INVALID: image set 'A': the host's validator refuses the emitted document: Sound 'cut.wav' is declared format=\"wav\" but is truncated: its 'fmt ' chunk runs past the end"),
     ("convert-corpus: a clip over the host's per-clip limit is not refused by name",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
      b"                int perClip = DesktopAICompanion.CompanionXmlValidator.MaximumAudioBytesFor(new XmlData.SoundNode { Format = \"wav\" });\n",
@@ -22873,7 +22870,7 @@ CASES = (
      b'if (width < 1 || height < 1 || width > SpriteSheetBuilder.MaxTickCell || height > SpriteSheetBuilder.MaxTickCell)',
      b'if (width < 1 || height < 1 || width > SpriteSheetBuilder.MaxCell || height > SpriteSheetBuilder.MaxTickCell)',
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, None, "TickPackEmitterSelfTest/tick-cell-cap"),
+     SHIMEJI, "tick-emitter/tick-cell-cap", "TickPackEmitterSelfTest/tick-cell-cap"),
     # The declared clip's size limit (8 MiB since pf/sound-limits, the document total; undeclared 2 MiB), reached only
     # through feature 'wav', whose gate runs first.
     ("host-limits: the declared clip's limit falls back to 4 MiB (pf/sound-limits)",
