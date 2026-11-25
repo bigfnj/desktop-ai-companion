@@ -544,6 +544,15 @@ namespace DesktopAICompanion.Wpf
             return null;
         }
 
+        /// <summary>The row's note for a module loaded from a folder not named after its id (N-audit-1106-257, owner decision
+        /// (b)): it loads, and the row says so, as the log does. Null when the two agree. Pure.</summary>
+        internal static string FolderMismatchNote(string folder, string moduleId)
+        {
+            string id = (moduleId ?? "").Trim();
+            if (id.Length == 0 || string.Equals(id, folder, StringComparison.OrdinalIgnoreCase)) return null;
+            return "Its folder is “" + folder + "”, not its id “" + id + "”; its settings are kept under the id.";
+        }
+
         /// <summary>The name of the folder <paramref name="module"/>'s assembly was loaded from, or null when it has no location.</summary>
         internal static string LoadedFolderOf(IModule module)
         {
@@ -609,6 +618,9 @@ namespace DesktopAICompanion.Wpf
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 ToolTip = failure != null ? failure.Reason : null,
             });
+            string mismatch = info != null ? FolderMismatchNote(id, info.Id) : null;
+            if (mismatch != null)
+                nameStack.Children.Add(new TextBlock { Text = mismatch, FontSize = 11, Foreground = Brushes.Gray, TextWrapping = TextWrapping.Wrap });
             sp.Children.Add(nameStack);
 
             // UNINSTALL STANDS IN ONE COLUMN (the owner, 2026-11-02): straight after the name on every row, whatever else

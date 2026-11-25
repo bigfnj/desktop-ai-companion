@@ -121,6 +121,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= EmptiedUnprobeableMarker(sb);
                 ok &= InitRollback(sb, modulesRoot);
                 ok &= RefusalKeyedByFolder(sb, modulesRoot, scratch);
+                ok &= OneModulePerId(sb, modulesRoot, scratch);
                 ok &= TooNewPartialLoad(sb, scratch);
                 ok &= SelfTestFinder(sb);
                 ok &= ResponderChainDeclines(sb);
@@ -1001,6 +1002,60 @@ namespace DesktopAICompanion.Plugins
         /// moment the two differed and the row fell back to "restart to activate". The folder is renamed away
         /// from the module's declared id to make the two differ.
         /// </summary>
+        /// <summary>
+        /// ---- lane bl/d ---- N-audit-1106-257 (owner decision (b)): the test module twice, in "renamed-testmodule" and in
+        /// "testmodule", both declaring "testmodule". The loader walks folders in order, so the renamed copy loads first,
+        /// with a log line saying its folder is not named after its id, and the second is refused before Init, keyed by its
+        /// own folder and naming the folder that holds the id.
+        /// </summary>
+        private static bool OneModulePerId(StringBuilder sb, string modulesRoot, string scratch)
+        {
+            string bundled = Path.Combine(modulesRoot, "testmodule");
+            if (!Directory.Exists(bundled))
+            {
+                sb.AppendLine("SKIP: no bundled test module for the one-id check");
+                return true;
+            }
+            string root = SelfTestScratch.Create("module-one-id");
+            bool ok = true;
+            try
+            {
+                SelfTestScratch.CopyTree(bundled, Path.Combine(root, "renamed-testmodule"));
+                SelfTestScratch.CopyTree(bundled, Path.Combine(root, "testmodule"));
+                var oneIdHost = new RecordingHost { StorageRoot = scratch };
+                var lines = new List<string>();
+                using (var loader = new ModuleHost())
+                {
+                    int loaded = loader.LoadFrom(root, oneIdHost, s => lines.Add(s));
+                    // The refusal is looked up by its folder, not as the only failure: whether the loader records anything else is
+                    // "failures: a healthy load reports none"'s question.
+                    ModuleLoadFailure f = null;
+                    foreach (ModuleLoadFailure x in loader.Failures) if (x != null && x.Id == "testmodule") f = x;
+                    string got = "loaded " + loaded + ", refused " + (f == null ? "(none for the folder testmodule)" : f.Id + ": " + f.Reason);
+                    ok &= Check(sb, "one id: a second module declaring an id already loaded is refused, keyed by its folder and naming the " +
+                                    "folder that holds the id (" + got + ")",
+                        loaded == 1 && f != null && f.Id == "testmodule" &&
+                        f.Reason.StartsWith("another module already loaded declares the id 'testmodule' (the folder 'renamed-testmodule')", StringComparison.Ordinal));
+                    int flagged = 0;
+                    foreach (string l in lines) if (l.Contains("module 'testmodule' loads from the folder 'renamed-testmodule', which is not named after its id")) flagged++;
+                    ok &= Check(sb, "one id: a module whose folder is not named after its id still loads, and the log says so once (" + flagged + " lines)",
+                        loaded >= 1 && flagged == 1);
+                }
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (one id): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
         private static bool RefusalKeyedByFolder(StringBuilder sb, string modulesRoot, string scratch)
         {
             string bundled = Path.Combine(modulesRoot, "testmodule");

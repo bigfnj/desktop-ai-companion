@@ -525,10 +525,10 @@ CASES = (
     # same place: a failure recorded for every module the loader accepts.
     ("LoadFrom records a spurious failure for every module it loads",
      MODULE_HOST,
-     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc });\n"
+     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder });\n"
      b"                    PublishSnapshot();\n"
      b"                    count++;",
-     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc });\n"
+     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder });\n"
      b"                    PublishSnapshot();\n"
      b'                    _failures.Add(new ModuleLoadFailure { Id = Path.GetFileName(dir), Reason = "spurious" });\n'
      b"                    count++;",
@@ -30523,6 +30523,31 @@ CASES = (
      REMINDER_CSPROJ, REMINDER_DLL,
      "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
      "hush: the switch says it covers fullscreen apps and no longer names Do Not Disturb"),
+    # The module loader and the Modules pane. "lane bl/d: loader" for one --only.
+    # N-audit-1106-257: a second module declaring a loaded id is let through again.
+    ("lane bl/d: loader: a second module declaring a loaded id loads (N-audit-1106-257)",
+     MODULE_HOST,
+     b'                    string holder = ownId.Length > 0 ? FolderHolding(ownId) : null;\n',
+     b'                    string holder = null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "one id: a second module declaring an id already loaded is refused"),
+    # N-audit-1106-257: the mismatch goes unlogged again.
+    ("lane bl/d: loader: a module loaded from a folder not named after its id is not logged (N-audit-1106-257)",
+     MODULE_HOST,
+     b'                    if (ownId.Length > 0 && !string.Equals(ownId, loadedFolder, StringComparison.OrdinalIgnoreCase) && log != null)\n',
+     b'                    if (ownId.Length > 0 && !string.Equals(ownId, loadedFolder, StringComparison.OrdinalIgnoreCase) && log == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "one id: a module whose folder is not named after its id still loads, and the log says so"),
+    # N-audit-1106-257: the row's note is not added.
+    ("lane bl/d: loader: the Modules row does not say its folder differs from its id (N-audit-1106-257)",
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'            string mismatch = info != null ? FolderMismatchNote(id, info.Id) : null;\n',
+     b'            string mismatch = null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "renamed-folder: the row says its folder is not named after its id"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

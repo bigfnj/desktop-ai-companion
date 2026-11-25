@@ -2041,6 +2041,13 @@ namespace DesktopAICompanion
                     ModulesPaneProbe.Captions(probe.Buttons()) + ")",
                     probe.CountText("Allowed the shared Claude Code sign-in.") == 1 &&
                     ModulesPaneProbe.Find(probe.Buttons(), DesktopAICompanion.Wpf.ModulesPaneControl.SignInRevokeCaption) != null);
+                // ---- lane bl/d ----
+                // N-audit-1106-257 (owner decision (b)): the row also SAYS the folder is not named after the id.
+                string mismatchNote = DesktopAICompanion.Wpf.ModulesPaneControl.FolderMismatchNote(folder, renamed.Info.Id);
+                ok &= Check(sb, "renamed-folder: the row says its folder is not named after its id (" + (mismatchNote ?? "no note") + ", " +
+                    (mismatchNote == null ? 0 : probe.CountText(mismatchNote)) + " on the row)",
+                    mismatchNote != null && probe.CountText(mismatchNote) == 1 &&
+                    DesktopAICompanion.Wpf.ModulesPaneControl.FolderMismatchNote("testmodule", "TestModule") == null);
                 ok &= Check(sb, "renamed-folder: the declared id, which names no folder, finds no module",
                     DesktopAICompanion.Wpf.ModulesPaneControl.LoadedInfoIn(new IModule[] { renamed }, renamed.Info.Id) == null);
             }

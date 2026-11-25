@@ -8213,6 +8213,11 @@ reader could take for defects:
   a setting, not a recording, and the stop never asked about the new place. A settings read that fails holds the
   summary back too. A call already under way is not cancelled (option (c), not chosen). The follow-up's switch is
   re-read the same way.
+- **A module whose folder is not named after its id still loads; a second module with a loaded id does not
+  (N-audit-1106-257, owner decision (b)).** The mismatch is logged and said on its Modules row, and the module runs as it
+  did, since refusing it would stop sideloaded modules that run today. The duplicate is refused before Init, keyed by
+  its own folder, naming the folder that holds the id: the two would share one data folder and one sign-in grant. The
+  first folder in the loader's walk keeps the id.
 
 ## Known ABI gaps
 

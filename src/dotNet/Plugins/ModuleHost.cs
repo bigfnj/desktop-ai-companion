@@ -29,7 +29,7 @@ namespace DesktopAICompanion.Plugins
     {
         // Directory was here, assigned once and read by nothing: Loaded is private to this type, and
         // its only consumers are ShutdownAll (Module, Alc) and the Modules projection (Module).
-        private sealed class Loaded { public IModule Module; public ModuleLoadContext Alc; }
+        private sealed class Loaded { public IModule Module; public ModuleLoadContext Alc; public string Folder; }
         private readonly List<Loaded> _loaded = new List<Loaded>();
         private readonly List<ModuleLoadFailure> _failures = new List<ModuleLoadFailure>();
 
@@ -153,6 +153,24 @@ namespace DesktopAICompanion.Plugins
                     // the loader's reason (the catch below names the exception and unloads).
                     if (partialLoad != null) throw partialLoad;
 
+                    // ONE MODULE PER ID (N-audit-1106-257, owner decision (b)). A second module declaring an id a loaded one
+                    // already has is refused before Init, keyed by its folder like every refusal: two modules with one id
+                    // share its data folder and its sign-in grant, and uninstalling either takes the other's. A module whose
+                    // folder is not named after its id still loads, as it did, and the log says so; its row says it too.
+                    string loadedFolder = Path.GetFileName(dir);
+                    string ownId = info != null && !string.IsNullOrWhiteSpace(info.Id) ? info.Id.Trim() : "";
+                    string holder = ownId.Length > 0 ? FolderHolding(ownId) : null;
+                    if (holder != null)
+                    {
+                        Fail(dir, "another module already loaded declares the id '" + ownId + "' (the folder '" + holder +
+                            "'); two modules with one id would share its data folder and its sign-in grant", log);
+                        alc.Unload();
+                        continue;
+                    }
+                    if (ownId.Length > 0 && !string.Equals(ownId, loadedFolder, StringComparison.OrdinalIgnoreCase) && log != null)
+                        log("module '" + ownId + "' loads from the folder '" + loadedFolder + "', which is not named after its id; " +
+                            "its data and sign-in grant are kept under the id");
+
                     // Attribute everything registered inside Init to this module. The finally is the
                     // whole point: a module that throws from Init must not leave the next one's panes
                     // credited to it -- and, since F344, must not keep its OWN either: an Init that threw
@@ -170,7 +188,7 @@ namespace DesktopAICompanion.Plugins
                             else attributing.RollBackModuleInit();
                         }
                     }
-                    _loaded.Add(new Loaded { Module = module, Alc = alc });
+                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder });
                     PublishSnapshot();
                     count++;
                     // GUARDED, like the two reads of Info above it. This line dereferenced it bare,
@@ -198,6 +216,18 @@ namespace DesktopAICompanion.Plugins
                 }
             }
             return count;
+        }
+
+        /// <summary>The folder of the loaded module that declares <paramref name="id"/>, or null when none does.</summary>
+        private string FolderHolding(string id)
+        {
+            foreach (Loaded l in _loaded)
+            {
+                ModuleInfo i = null;
+                try { i = l.Module.Info; } catch { }
+                if (i != null && string.Equals((i.Id ?? "").Trim(), id, StringComparison.OrdinalIgnoreCase)) return l.Folder;
+            }
+            return null;
         }
 
         private static bool IsPendingRemoval(string dir, IReadOnlyCollection<string> pendingRemoval)
