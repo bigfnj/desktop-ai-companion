@@ -264,7 +264,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Pillow installation failed (exit $LASTEXITCODE)." }
 
       - name: Test the build being released
+        id: release_tests
         shell: pwsh
+        # Test-ModuleSelfTests.ps1 copies a red run's markers here; the step after this one uploads them
+        # (N-remembrance-pull-shutdown-flake-01, whose first failure was in this step and kept nothing).
+        env:
+          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: ${{ runner.temp }}\module-selftest-evidence
         run: |
           $outputRoot = 'build\DesktopAICompanionPortable\bin\Release\x64'
           $exe = Join-Path $outputRoot 'DesktopAICompanion.exe'
@@ -302,6 +307,17 @@ jobs:
             foreach ($failure in $failures) { Write-Host "FAIL: $failure" }
             throw "$($failures.Count) failure(s) in the build being released; nothing was published."
           }
+
+      - name: Keep the module self-test markers of a red run
+        # Only after the test step failed, so a published release never carries this artifact; warn, not error, because
+        # the step can fail in a runner other than the module self-tests, which then leave no markers.
+        if: ${{ !cancelled() && steps.release_tests.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: module-selftest-markers
+          path: ${{ runner.temp }}/module-selftest-evidence/
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Assemble release assets and checksums
         shell: pwsh

@@ -446,6 +446,32 @@ function Save-RunEnvironment([string]$Directory, [string]$OriginalTemp, [string[
     catch { Write-Host ("  the run's environment could not be recorded: " + $_.Exception.Message) }
 }
 
+# A RED RUN'S MARKERS, HANDED TO CI (N-remembrance-pull-shutdown-flake-01). The kept directory lives under the runner's TEMP,
+# which a hosted runner throws away with the job, so both of that check's failures (release.yml and build.yml, on hosted
+# runners, passing on rerun) left nothing to read. When DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE names a directory, a red run
+# also copies the kept directory's top-level text files there: every module's marker (each FAIL line with the trace its
+# check writes) and environment.txt. Top level only, never the staged module copies below it. The workflows set the
+# variable and upload that directory when this step fails. Best-effort like Save-RunEnvironment: a failure to copy is
+# said, and never replaces the run's own verdict. Returns the number of files copied.
+$evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE'
+function Copy-RunEvidence([string]$Directory, [string]$Destination) {
+    if ([string]::IsNullOrWhiteSpace($Destination)) { return 0 }
+    try {
+        $null = [IO.Directory]::CreateDirectory($Destination)
+        $copied = 0
+        foreach ($file in @(Get-ChildItem -LiteralPath $Directory -File -Filter '*.txt' -Force -ErrorAction Stop)) {
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $Destination $file.Name) -Force -ErrorAction Stop
+            $copied++
+        }
+        Write-Host ("  $copied marker and environment file(s) copied for the CI artifact: " + $Destination)
+        return $copied
+    }
+    catch {
+        Write-Host ("  the markers could not be copied for the CI artifact: " + $_.Exception.Message)
+        return 0
+    }
+}
+
 $previousTemp = $env:TEMP
 $previousTmp = $env:TMP
 $runTemp = Join-Path $env:TEMP ('dp-msr-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
@@ -872,6 +898,7 @@ finally {
         # throw below, so a red run keeps its directory and names it. Invoke-SelfTests.ps1 does the same.
         Write-Host ("  markers kept for inspection: " + $runTemp)
         Save-RunEnvironment $runTemp $previousTemp $problems
+        $null = Copy-RunEvidence $runTemp ([Environment]::GetEnvironmentVariable($evidenceVariable))
     }
     else {
         # Best-effort: every child has exited, so nothing maps the staged module copies any more. A

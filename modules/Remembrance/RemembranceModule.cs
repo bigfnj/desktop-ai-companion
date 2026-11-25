@@ -6641,6 +6641,13 @@ namespace DesktopAICompanion.RemembranceModule
             int calls = 0;
             int cancelledPulls = 0;
             CancellationToken seen = CancellationToken.None;
+            // The shutdown check's TRACE (N-remembrance-pull-shutdown-flake-01): how many pull bodies ran, how the last
+            // one ended and when, against the moment Shutdown returned. That check failed twice on hosted runners and
+            // passed on every rerun, and neither run kept anything to say which part lost the race.
+            int bodies = 0;
+            int endedBodies = 0;
+            string lastEnd = "no body ended";
+            long lastEndTicks = 0;
             string scratch = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
                 "dp-remembrance-pull-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             try
@@ -6650,19 +6657,45 @@ namespace DesktopAICompanion.RemembranceModule
                 {
                     Interlocked.Increment(ref calls);
                     seen = token;
+                    // The token is watched through a REGISTRATION made here, while the source is certainly alive, and
+                    // never through token.WaitHandle inside the body (N-remembrance-pull-shutdown-flake-01). Shutdown
+                    // cancels _installCts and then disposes it, and a disposed source's WaitHandle throws
+                    // ObjectDisposedException: a body that lost the CPU between started.Set() and building its wait
+                    // array met a disposed source, faulted, and never counted the cancellation, so the check below
+                    // failed with nothing wrong in Shutdown. A registration fires on Cancel whatever the body is doing,
+                    // which is also how an HTTP pull sees the token; the body waits only on events this check owns.
+                    var cancelledSignal = new ManualResetEventSlim(false);
+                    CancellationTokenRegistration registration = token.Register(delegate { cancelledSignal.Set(); });
                     return Task.Run(delegate
                     {
-                        report(id + ": pulling manifest");
-                        started.Set();
-                        // Held until the check releases it OR the token fires, which is how the real pull ends
-                        // under a cancelled token.
-                        WaitHandle.WaitAny(new[] { hold.WaitHandle, token.WaitHandle }, TimeSpan.FromSeconds(10));
-                        if (token.IsCancellationRequested) Interlocked.Increment(ref cancelledPulls);
-                        return new OllamaSummarizer.PullResult
+                        Interlocked.Increment(ref bodies);
+                        try
                         {
-                            Ok = !token.IsCancellationRequested,
-                            Message = token.IsCancellationRequested ? "The download of " + id + " was cancelled." : id + " is installed.",
-                        };
+                            report(id + ": pulling manifest");
+                            started.Set();
+                            // Held until the check releases it OR the token fires, which is how the real pull ends
+                            // under a cancelled token.
+                            int woke = WaitHandle.WaitAny(new[] { hold.WaitHandle, cancelledSignal.WaitHandle }, TimeSpan.FromSeconds(10));
+                            lastEnd = woke == 0 ? "released" : woke == 1 ? "woken by the token" : "timed out after 10 s";
+                            if (token.IsCancellationRequested) Interlocked.Increment(ref cancelledPulls);
+                            return new OllamaSummarizer.PullResult
+                            {
+                                Ok = !token.IsCancellationRequested,
+                                Message = token.IsCancellationRequested ? "The download of " + id + " was cancelled." : id + " is installed.",
+                            };
+                        }
+                        catch (Exception ex)
+                        {
+                            lastEnd = "threw " + ex.GetType().Name;
+                            throw;
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref lastEndTicks, Stopwatch.GetTimestamp());
+                            Interlocked.Increment(ref endedBodies);
+                            registration.Dispose();
+                            cancelledSignal.Dispose();
+                        }
                     });
                 };
                 ListModels = delegate { return Task.FromResult((IReadOnlyList<string>)new List<string> { "probe:1b" }); };
@@ -6704,9 +6737,21 @@ namespace DesktopAICompanion.RemembranceModule
                     && Interlocked.CompareExchange(ref calls, 0, 0) == 2);
 
                 module.Shutdown();
+                long shutdownReturned = Stopwatch.GetTimestamp();
                 bool cancelled = SpinWait.SpinUntil(
                     delegate { return Interlocked.CompareExchange(ref cancelledPulls, 0, 0) == 1; }, TimeSpan.FromSeconds(5));
-                check("Shutdown cancels a pull still in flight", cancelled && seen.IsCancellationRequested);
+                // The trace rides on the label, at its end, on every run: a failure on a hosted runner prints it in the
+                // runner's PROBLEM line, and the marker CI keeps on a red run holds it too.
+                long endedAt = Interlocked.Read(ref lastEndTicks);
+                string endedWhen = endedAt == 0 ? "never" :
+                    ((endedAt - shutdownReturned) * 1000 / Stopwatch.Frequency).ToString(CultureInfo.InvariantCulture) + " ms after Shutdown returned";
+                check("Shutdown cancels a pull still in flight; trace: cancelled pulls "
+                      + Interlocked.CompareExchange(ref cancelledPulls, 0, 0).ToString(CultureInfo.InvariantCulture)
+                      + ", the token says cancelled " + (seen.IsCancellationRequested ? "yes" : "no")
+                      + ", pull bodies run " + Interlocked.CompareExchange(ref bodies, 0, 0).ToString(CultureInfo.InvariantCulture)
+                      + " and ended " + Interlocked.CompareExchange(ref endedBodies, 0, 0).ToString(CultureInfo.InvariantCulture)
+                      + ", the last to end " + lastEnd + " " + endedWhen,
+                    cancelled && seen.IsCancellationRequested);
             }
             catch (Exception ex) { check("pull gate: " + ex.Message, false); }
             finally

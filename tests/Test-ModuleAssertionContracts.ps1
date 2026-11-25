@@ -333,6 +333,59 @@ try {
     . ([scriptblock]::Create($beforeBranches[0].Extent.Text))
     . ([scriptblock]::Create($afterBranches[0].Extent.Text))
     Check ($null -eq $artifactBefore) 'MODULE_ARTIFACT_OTHER_MODULE_OPENS_NO_ARTIFACTS'
+
+    # ---- lane bl/e ----
+    # A red run's markers reach the CI artifact (N-remembrance-pull-shutdown-flake-01). The ACTUAL Copy-RunEvidence and the
+    # ACTUAL kept-run branch of the runner's finally, executed on a synthetic kept directory: a red run with the variable set
+    # copies exactly the top-level text files, a red run without it copies nothing, and a green run never copies.
+    $copyFunction = @($syntax.FindAll({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Copy-RunEvidence' }, $true))
+    Check ($copyFunction.Count -eq 1) 'MODULE_EVIDENCE_COPY_FUNCTION_SINGLE'
+    . ([scriptblock]::Create($copyFunction[0].Extent.Text))
+    . ([scriptblock]::Create((Assignment 'evidenceVariable')))
+    Check ($evidenceVariable -ceq 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE') 'MODULE_EVIDENCE_VARIABLE_IS_THE_ONE_THE_WORKFLOWS_SET'
+    $keptBranches = @($syntax.FindAll({ param($node)
+        $node -is [Management.Automation.Language.IfStatementAst] -and
+        $node.Clauses[0].Item1.Extent.Text -ceq '$problems.Count -gt 0 -or -not $runFinished' }, $true))
+    Check ($keptBranches.Count -eq 1 -and $null -ne $keptBranches[0].ElseClause) 'MODULE_EVIDENCE_KEPT_RUN_BRANCH_SINGLE'
+    function Save-RunEnvironment { }   # the real one reads the host exe; this check is about the copy alone
+    function New-KeptRun([string]$Name) {
+        $kept = Join-Path $fixture $Name
+        [void][IO.Directory]::CreateDirectory((Join-Path $kept 'staged'))
+        [IO.File]::WriteAllText((Join-Path $kept 'dp-module-remembrance-selftest.txt'), "FAIL: synthetic check; trace: synthetic`nRESULT=FAIL`n")
+        [IO.File]::WriteAllText((Join-Path $kept 'environment.txt'), "written: synthetic`n")
+        [IO.File]::WriteAllBytes((Join-Path $kept 'staged\Remembrance.dll'), [Text.Encoding]::ASCII.GetBytes('synthetic-module'))
+        [IO.File]::WriteAllBytes((Join-Path $kept 'leftover.bin'), [Text.Encoding]::ASCII.GetBytes('synthetic-bytes'))
+        return $kept
+    }
+    $savedEvidence = [Environment]::GetEnvironmentVariable($evidenceVariable, 'Process')
+    try {
+        $evidence = Join-Path $fixture 'evidence-red'
+        [Environment]::SetEnvironmentVariable($evidenceVariable, $evidence, 'Process')
+        $runTemp = New-KeptRun 'kept-red'; $problems = @('remembrance : synthetic'); $runFinished = $true
+        $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
+        $copied = @(if ([IO.Directory]::Exists($evidence)) { Get-ChildItem -LiteralPath $evidence -Force -Recurse | ForEach-Object { $_.Name } | Sort-Object })
+        Check (($copied -join '|') -ceq 'dp-module-remembrance-selftest.txt|environment.txt') ('MODULE_EVIDENCE_RED_RUN_COPIES_THE_MARKERS ' + ($copied -join '|'))
+        Check ([IO.File]::ReadAllText((Join-Path $evidence 'dp-module-remembrance-selftest.txt')) -ceq "FAIL: synthetic check; trace: synthetic`nRESULT=FAIL`n") 'MODULE_EVIDENCE_MARKER_COPIED_WHOLE'
+        $evidence = Join-Path $fixture 'evidence-unfinished'
+        [Environment]::SetEnvironmentVariable($evidenceVariable, $evidence, 'Process')
+        $runTemp = New-KeptRun 'kept-unfinished'; $problems = @(); $runFinished = $false
+        $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
+        Check ([IO.Directory]::Exists($evidence) -and @(Get-ChildItem -LiteralPath $evidence -Force).Count -eq 2) 'MODULE_EVIDENCE_UNFINISHED_RUN_COPIES_THE_MARKERS'
+        # WITNESS: a green run never copies, and a red run without the variable copies nothing.
+        $evidence = Join-Path $fixture 'evidence-green'
+        [Environment]::SetEnvironmentVariable($evidenceVariable, $evidence, 'Process')
+        $runTemp = New-KeptRun 'kept-green'; $problems = @(); $runFinished = $true
+        $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
+        Check (-not [IO.Directory]::Exists($evidence)) 'MODULE_EVIDENCE_GREEN_RUN_COPIES_NOTHING'
+        [Environment]::SetEnvironmentVariable($evidenceVariable, $null, 'Process')
+        $runTemp = New-KeptRun 'kept-unset'; $problems = @('remembrance : synthetic'); $runFinished = $true
+        $before = @(Get-ChildItem -LiteralPath $fixture -Force -Recurse | ForEach-Object { $_.FullName }) -join '|'
+        $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
+        $after = @(Get-ChildItem -LiteralPath $fixture -Force -Recurse | ForEach-Object { $_.FullName }) -join '|'
+        Check ($before -ceq $after -and (Copy-RunEvidence $runTemp '') -eq 0) 'MODULE_EVIDENCE_UNSET_VARIABLE_COPIES_NOTHING'
+    }
+    finally { [Environment]::SetEnvironmentVariable($evidenceVariable, $savedEvidence, 'Process') }
 }
 finally {
     # Only the fresh named fixture is removed; this check precedes recursive deletion.

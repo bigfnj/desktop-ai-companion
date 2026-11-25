@@ -6838,6 +6838,30 @@ CASES = (
     ('S-016: the git listing runs under Stop again',
      HARDENING, b"    $ErrorActionPreference = 'Continue'\n", b'',
      'WITNESS (S-016)'),
+    # ---- lane bl/e ----
+    # N-remembrance-pull-shutdown-flake-01: a red module self-test run's markers stop reaching the CI artifact. The upload
+    # runs on every outcome, the step stops setting the variable, release.yml's test step loses the id its upload reads, or
+    # the runner reads another variable than the one the workflows set. "lane-e-evidence:" for one --only.
+    ("lane-e-evidence: build.yml uploads the markers on every outcome, not on the step's failure",
+     BUILD_YML,
+     b"        if: ${{ !cancelled() && steps.module_selftests.outcome == 'failure' }}\n",
+     b"        if: ${{ always() }}\n",
+     "each workflow uploads the module self-test markers when, and only when, its module self-test step failed -- build.yml: 0 upload step(s)"),
+    ("lane-e-evidence: build.yml's module self-test step stops setting the evidence folder",
+     BUILD_YML,
+     b"        env:\n          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: ${{ runner.temp }}\\module-selftest-evidence\n        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
+     b"        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
+     "-- build.yml: that step does not set DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE"),
+    ("lane-e-evidence: release.yml's test step loses the id its upload reads",
+     RELEASE_YML,
+     b"        id: release_tests\n",
+     b"",
+     "-- release.yml: that step has no id release_tests"),
+    ("lane-e-evidence: the runner reads another variable than the workflows set",
+     os.path.join(REPO, "tests", "Test-ModuleSelfTests.ps1"),
+     b"$evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE'\n",
+     b"$evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_MARKERS'\n",
+     "lane bl/e: WITNESS both workflows were sliced into steps and Test-ModuleSelfTests.ps1 reads"),
 )
 
 

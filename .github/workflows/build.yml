@@ -197,9 +197,25 @@ jobs:
         # only CI had regressed. Not `always()`: Test-ModuleSelfTests.ps1 throws 'The Release host is
         # not built' without the build, which would bury the real failure under an invented one, so
         # the condition is "the build landed", read from the build step's own outcome.
+        id: module_selftests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
+        # A red run copies its markers here (every FAIL line with the trace its check writes, and environment.txt); the
+        # step below uploads them. N-remembrance-pull-shutdown-flake-01 failed twice on hosted runners and kept nothing.
+        env:
+          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: ${{ runner.temp }}\module-selftest-evidence
         run: .\tests\Test-ModuleSelfTests.ps1
+
+      - name: Keep the module self-test markers of a red run
+        if: ${{ !cancelled() && steps.module_selftests.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: module-selftest-markers
+          path: ${{ runner.temp }}/module-selftest-evidence/
+          # warn, not error: a runner that threw before any module ran has no markers, and the red step above already
+          # says why; an upload step failing beside it would only add a second red line.
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Convert and verify the shipped companion corpus
         # The local gate runs these and CI did not, so a regression in the shipped Companions

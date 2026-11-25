@@ -30357,6 +30357,17 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'SELFTEST_GROUP_ABORTED: RunPaneBrokerChecks threw InvalidOperationException'),
+    # ---- lane bl/e ----
+    # N-remembrance-pull-shutdown-flake-01: the check whose stub now watches the token through a registration still kills a
+    # Shutdown that disposes the module's token without cancelling it. The pull is then never woken, and the check fails with
+    # its trace naming no cancelled pull. "lane-e-pull:" for one --only.
+    ("lane-e-pull: Shutdown disposes the install token without cancelling it (N-remembrance-pull-shutdown-flake-01)",
+     REMEMBRANCE_MODULE,
+     b"            if (install != null) { try { install.Cancel(); install.Dispose(); } catch { } }\n",
+     b"            if (install != null) { try { install.Dispose(); } catch { } }\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "Shutdown cancels a pull still in flight; trace: cancelled pulls 0"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

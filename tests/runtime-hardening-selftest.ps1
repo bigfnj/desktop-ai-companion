@@ -7869,6 +7869,48 @@ Assert-True ($bdcOnnxWitness -and $bdcShipsSection.Length -gt 0) (
 Assert-True ($bdcLicenceFaults.Count -eq 0) (
     "coordinator: each module on the fixed licence list ships the licence texts of the libraries it carries, with no Condition" +
     $(if ($bdcLicenceFaults.Count) { ' -- ' + ($bdcLicenceFaults -join '; ') } else { '' }))
+# ---- lane bl/e ----
+# A RED MODULE SELF-TEST RUN KEEPS ITS MARKERS IN CI (N-remembrance-pull-shutdown-flake-01). Both of that check's failures were
+# on hosted runners, whose TEMP goes with the job, so neither kept the marker naming which part lost the race. In each workflow
+# the one step that runs tests\Test-ModuleSelfTests.ps1 carries an id and sets DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE (the
+# variable that script reads) to one folder under runner.temp, and exactly one upload-artifact step AFTER it uploads that folder
+# when, and only when, that step failed. Per-step slicing with comment lines dropped, as w5-packaging-ci-1 does, so a
+# commented-out env line or upload step does not count. WITNESS: both workflows were sliced into steps and the runner's own
+# assignment of the variable was read.
+$leSteps = {
+    param([string] $leName)
+    @([regex]::Split((Get-Content -LiteralPath (Join-Path $repoRoot ('.github\workflows\' + $leName)) -Raw), '(?m)^      - name:') |
+        Select-Object -Skip 1 | ForEach-Object { $_ -replace '(?m)^[ \t]*#.*$', '' })
+}
+$leRunnerText = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Test-ModuleSelfTests.ps1') -Raw)
+$leWiring = @()
+$leStepCounts = @()
+foreach ($leCase in @(@('build.yml', 'module_selftests', '(?m)^        run: \.\\tests\\Test-ModuleSelfTests\.ps1\r?$'),
+                      @('release.yml', 'release_tests', '(?m)^\s+foreach \(\$checkScript in @\(''tests\\Test-ModuleSelfTests\.ps1'', '))) {
+    $leAll = @(& $leSteps $leCase[0])
+    $leStepCounts += $leAll.Count
+    $leRunAt = @(for ($leAt = 0; $leAt -lt $leAll.Count; $leAt++) { if ($leAll[$leAt] -cmatch $leCase[2]) { $leAt } })
+    $leUploadAt = @(for ($leAt = 0; $leAt -lt $leAll.Count; $leAt++) {
+        if ($leAll[$leAt] -cmatch '(?m)^        uses: actions/upload-artifact@' -and
+            $leAll[$leAt] -cmatch ('(?m)^        if: \$\{\{ !cancelled\(\) && steps\.' + $leCase[1] + '\.outcome == ''failure'' \}\}\r?$') -and
+            $leAll[$leAt] -cmatch '(?m)^          path: \$\{\{ runner\.temp \}\}/module-selftest-evidence/\r?$') { $leAt }
+    })
+    if ($leRunAt.Count -ne 1) { $leWiring += ($leCase[0] + ': ' + $leRunAt.Count + ' steps run the module self-tests'); continue }
+    $leRun = $leAll[$leRunAt[0]]
+    if ($leRun -cnotmatch ('(?m)^        id: ' + $leCase[1] + '\r?$')) { $leWiring += ($leCase[0] + ': that step has no id ' + $leCase[1]) }
+    if ($leRun -cnotmatch '(?m)^        env:\r?\n          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: \$\{\{ runner\.temp \}\}\\module-selftest-evidence\r?$') {
+        $leWiring += ($leCase[0] + ': that step does not set DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE to the folder the upload reads')
+    }
+    if ($leUploadAt.Count -ne 1 -or $leUploadAt[0] -le $leRunAt[0]) {
+        $leWiring += ($leCase[0] + ': ' + $leUploadAt.Count + ' upload step(s) for that step''s failure, at ' + ($leUploadAt -join ',') + ' against the run at ' + $leRunAt[0])
+    }
+}
+Assert-True (@($leStepCounts | Where-Object { $_ -gt 10 }).Count -eq 2 -and
+             $leRunnerText -cmatch '(?m)^\$evidenceVariable = ''DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE''\r?$') (
+    "lane bl/e: WITNESS both workflows were sliced into steps and Test-ModuleSelfTests.ps1 reads DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE (steps $($leStepCounts -join ', '))")
+Assert-True ($leWiring.Count -eq 0) (
+    'lane bl/e: each workflow uploads the module self-test markers when, and only when, its module self-test step failed' +
+    $(if ($leWiring.Count) { ' -- ' + ($leWiring -join '; ') } else { '' }))
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
