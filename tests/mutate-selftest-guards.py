@@ -30375,6 +30375,14 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "Shutdown cancels a pull still in flight; trace: cancelled pulls 0"),
+    # N-bd-int-w3-18, graded through PRIVACY: a configured identifier or user name holding a lone surrogate is matched in
+    # its raw form again instead of refused. "lane-e-privacy:" for one --only.
+    ("lane-e-privacy: a malformed configured identifier is matched raw again (N-bd-int-w3-18)",
+     PRIVACY_PS1,
+     b"    catch [ArgumentException] { throw 'The privacy check cannot normalize malformed Unicode text.' }\n",
+     b"    catch [ArgumentException] { return $Value }\n",
+     None, None, PRIVACY, None,
+     "a configured identifier or user name holding a lone surrogate was not refused"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

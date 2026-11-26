@@ -104,14 +104,17 @@ function Get-PrivacyNeedles([string[]]$Identifiers, [string]$UserName) {
     # name does not end it. The prefix is required, so the bare word never matches.
     # Each value is kept as given AND composed (NFC), so a name stored one way still matches text written the other way
     # (N-codex-1102-01): Test-PrivacyText reads the text as given and composed too.
+    # A CONFIGURED value that Normalize refuses (a lone surrogate) is refused here with a fixed diagnostic, as master's version
+    # did (N-bd-int-w3-18): matched in its raw form it could only find text holding the same malformed sequence. The TEXT
+    # scanned is still read as given (ConvertTo-ComposedPrivacyText), which finds strictly more.
     $fixed = New-Object 'Collections.Generic.List[string]'
     foreach ($value in $Identifiers) {
-        foreach ($form in @($value, (ConvertTo-ComposedPrivacyText $value))) { if (-not $fixed.Contains($form)) { $fixed.Add($form) } }
+        foreach ($form in @($value, (ConvertTo-ComposedPrivacyNeedle $value))) { if (-not $fixed.Contains($form)) { $fixed.Add($form) } }
     }
     $profileRoot = ''
     if (-not [string]::IsNullOrEmpty($UserName)) {
         $names = @([regex]::Escape($UserName))
-        $composedName = ConvertTo-ComposedPrivacyText $UserName
+        $composedName = ConvertTo-ComposedPrivacyNeedle $UserName
         if (-not [string]::Equals($composedName, $UserName, [StringComparison]::Ordinal)) { $names += [regex]::Escape($composedName) }
         $profileRoot = '[\\/]Users[\\/]+(?:' + ($names -join '|') + ')\.?(?![\p{L}\p{M}\p{N}\p{Pc}.$-])'
     }
@@ -121,6 +124,12 @@ function Get-PrivacyNeedles([string[]]$Identifiers, [string]$UserName) {
 # The composed (NFC) form, or the text unchanged when it holds a lone surrogate, which Normalize refuses.
 function ConvertTo-ComposedPrivacyText([string]$Text) {
     try { return $Text.Normalize([Text.NormalizationForm]::FormC) } catch [ArgumentException] { return $Text }
+}
+
+# The composed form of a configured identifier or user name; one that Normalize refuses is refused (N-bd-int-w3-18).
+function ConvertTo-ComposedPrivacyNeedle([string]$Value) {
+    try { return $Value.Normalize([Text.NormalizationForm]::FormC) }
+    catch [ArgumentException] { throw 'The privacy check cannot normalize malformed Unicode text.' }
 }
 
 # The categories that continue a name, the profile pattern's lookahead class: a letter, mark or number of any script, or
@@ -754,6 +763,21 @@ if ($SelfTest) {
         }
         $count++
     }
+    # A configured identifier or user name holding a lone surrogate is refused with the fixed diagnostic (N-bd-int-w3-18).
+    # WITNESS: SCANNED text holding one is still read, and an identifier inside it is still found.
+    foreach ($malformed in @({ Get-PrivacyNeedles @('Synthetic' + [char]0xD800) 'SyntheticProfile' },
+                             { Get-PrivacyNeedles @('SyntheticIdentifier') ('Synthetic' + [char]0xD800) })) {
+        $refusal = ''
+        try { [void](& $malformed) } catch { $refusal = $_.Exception.Message }
+        if ($refusal -cne 'The privacy check cannot normalize malformed Unicode text.') {
+            throw 'Public privacy Unicode self-test failed: a configured identifier or user name holding a lone surrogate was not refused.'
+        }
+        $count++
+    }
+    if (-not (Test-PrivacyText ('Built for Contoso ' + [char]0xD800) (Get-PrivacyNeedles @('Contoso') ''))) {
+        throw 'Public privacy Unicode self-test failed: scanned text holding a lone surrogate was no longer read.'
+    }
+    $count++
     Write-Host 'PASS: privacy Unicode scalar boundaries and NFC in both directions'
     if (-not ('PrivacyChunkedStream' -as [type])) {
         Add-Type -TypeDefinition @'
