@@ -295,12 +295,10 @@ Invoke-CheckedChild 'run_agentbroker_hygiene_mutations.py --check' $PythonExecut
 # The parity policy registry build proof and its declaration grammar and CLI isolation units (N-parity-1107-03 C8,
 # N-bd-host-policy-1-03). run-gate.ps1 ran both modes and CI neither, so a change that broke the REGISTRY.json build proof
 # or the grammar passed CI and failed only the local gate. Here, in the runner both the gate and build.yml call, judged by
-# exit code and the script's RESULT=PASS line; the gate's own step is gone. Neither mode builds or launches anything (the
-# CLI legs need a built exe and run by hand).
-Invoke-CheckedChild 'test_shimeji_parity_policy.py (build proof)' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_shimeji_parity_policy.py')) '^RESULT=PASS$'
-Invoke-CheckedChild 'test_shimeji_parity_policy.py --self-test' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_shimeji_parity_policy.py'), '--self-test') '^RESULT=PASS$'
+# exit code and the script's RESULT=PASS line; the gate's own step is gone. --check runs both modes in one process; neither
+# builds or launches anything (the CLI legs need a built exe and run by hand).
+Invoke-CheckedChild 'test_shimeji_parity_policy.py --check' $PythonExecutable `
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_shimeji_parity_policy.py'), '--check') '^RESULT=PASS$'
 
 $repoTests = $PSScriptRoot
 # tests\test_shimeji_parity_scripts.py's offline-runner leg shares the Python loop (N-bd-w9-tests-scripts-2-01): it runs

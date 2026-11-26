@@ -3,6 +3,7 @@ inputs, and the fresh-process CLI legs of the host's admitted route.
 
   python tests/test_shimeji_parity_policy.py                  the build proof (reads files only)
   python tests/test_shimeji_parity_policy.py --self-test      the declaration grammar guards against their named unit inputs
+  python tests/test_shimeji_parity_policy.py --check          the build proof and --self-test in one process (the offline runner's)
   python tests/test_shimeji_parity_policy.py --mutate         each guard broken in a private copy of this file: its unit FAILs
   python tests/test_shimeji_parity_policy.py --exe E --converter C --work W
                                                               the build proof, then one built process per CLI leg
@@ -580,12 +581,18 @@ def cli_legs(exe, converter, work, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--self-test", action="store_true")
+    # Both offline modes in one process, one RESULT line: what tests/Invoke-OfflineScriptChecks.ps1 runs, so CI and the
+    # gate run the build proof and the units as one checked child (N-bd-host-policy-1-03).
+    parser.add_argument("--check", action="store_true")
     parser.add_argument("--mutate", action="store_true")
     parser.add_argument("--exe")
     parser.add_argument("--converter")
     parser.add_argument("--work")
     args = parser.parse_args()
-    if args.self_test:
+    if args.check:
+        build_proof()
+        self_test()
+    elif args.self_test:
         self_test()
     elif args.mutate:
         mutate()

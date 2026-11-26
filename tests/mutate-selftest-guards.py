@@ -30390,6 +30390,26 @@ CASES = (
      b'                    break;\n',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', "a paged sheet's thumbnails cut every page"),
+    # N-bd-host-policy-1-05: the row-specific kills for the carry-off and minimize-off per-input legs, as the throw-off
+    # row has its own ("bd-host-policy-1: registry admitted Find skips the throw-off row"). Each is a documented two-label
+    # owner (measured with --only: COLLATERAL, these 2 labels and no other): one registered input refused also fails
+    # "four admitted documents interpret" (3 of 4). Never narrow either.
+    ('bl/b: registry admitted Find skips the carry-off row (N-bd-host-policy-1-05)',
+     os.path.join(REPO, "src", "dotNet", "Shimeji", 'ParityPolicyRegistry.cs'),
+     b'                    if (string.Equals(row.ScenarioSha256, scenarioSha256, StringComparison.Ordinal)) return new Admission(row);\n',
+     b'                    if (row.Case != "window-carry-off" && string.Equals(row.ScenarioSha256, scenarioSha256, StringComparison.Ordinal)) return new Admission(row);\n',
+     HOST_CSPROJ, HOST_DLL,
+     '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
+     ('parity policy registry: INPUT-ADMITTED with every field, then a trace with its digests and runId, for S-window-carry-off-01 (',
+      'parity policy registry: four admitted documents interpret under admission context')),
+    ('bl/b: registry admitted Find skips the minimize-off row (N-bd-host-policy-1-05)',
+     os.path.join(REPO, "src", "dotNet", "Shimeji", 'ParityPolicyRegistry.cs'),
+     b'                    if (string.Equals(row.ScenarioSha256, scenarioSha256, StringComparison.Ordinal)) return new Admission(row);\n',
+     b'                    if (row.Case != "window-minimize-off" && string.Equals(row.ScenarioSha256, scenarioSha256, StringComparison.Ordinal)) return new Admission(row);\n',
+     HOST_CSPROJ, HOST_DLL,
+     '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
+     ('parity policy registry: INPUT-ADMITTED with every field, then a trace with its digests and runId, for S-window-minimize-off-01 (',
+      'parity policy registry: four admitted documents interpret under admission context')),
     # ---- end lane bl/b ----
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.
