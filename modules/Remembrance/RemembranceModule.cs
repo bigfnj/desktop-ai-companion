@@ -3931,10 +3931,11 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>The key a press uses: one typed on screen (checked, never saved here), else the saved one. Null words
         /// when there is a key or none is needed yet; otherwise why the press cannot go on.</summary>
-        private string KeyForPress(IReadOnlyDictionary<string, string> pending, out string key, out bool typed)
+        private string KeyForPress(IReadOnlyDictionary<string, string> pending, string host, out string key, out bool typed, out string withheld)
         {
             key = null;
             typed = false;
+            withheld = "";
             string onScreen;
             if (pending != null && pending.TryGetValue("cloudApiKey", out onScreen) && IsTypedCloudKey(onScreen))
             {
@@ -3946,18 +3947,60 @@ namespace DesktopAICompanion.RemembranceModule
             CloudKeyStore keys = _cloudKeys;
             if (keys != null && keys.Read(out key) == CloudKeyStore.State.Unreadable)
                 return "The saved API key cannot be read by this Windows account (it was saved by another user, or on another machine). Enter it again, or press Remove key.";
+            string bound = SavedKeyHost();
+            if (!string.IsNullOrEmpty(key) && !KeyGoesTo(bound, host))
+            {
+                withheld = KeyWithheldNote(bound, host);
+                key = null;
+            }
             return null;
+        }
+
+        // ---- the saved key goes only to the host that proved it (N-audit-1106-278, owner decision (b)) ----
+
+        /// <summary>The setting naming the host the saved API key was last proved on (a press the provider answered).</summary>
+        internal const string KeyHostKey = "cloudKeyHost";
+
+        /// <summary>
+        /// The host the saved key may go to: the one a press last proved it on, else (settings from before the binding) the
+        /// host of the SAVED cloud route, where the key has been going. One key was sent as a Bearer token to whichever
+        /// provider or custom base URL was on screen, so a typo in a custom URL, or a switch of provider, sent it to a host
+        /// that never proved it. The one-key pane is unchanged; a key typed in the card and proved elsewhere moves the binding.
+        /// </summary>
+        private string SavedKeyHost()
+        {
+            string bound = _settings.Get(KeyHostKey, "");
+            if (!string.IsNullOrWhiteSpace(bound)) return bound.Trim();
+            CloudCall saved = CloudCallFrom(_settings);
+            return saved == null ? "" : CloudProviders.HostOf(saved.Url);
+        }
+
+        /// <summary>Whether the saved key may be sent to <paramref name="host"/>. Pure.</summary>
+        internal static bool KeyGoesTo(string boundHost, string host)
+        {
+            return !string.IsNullOrEmpty(boundHost) && string.Equals(boundHost, (host ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>What a press or a summary adds when the saved key was not sent. Pure.</summary>
+        internal static string KeyWithheldNote(string boundHost, string host)
+        {
+            return " The saved API key was not sent: it was proved on " + (string.IsNullOrEmpty(boundHost) ? "no host" : boundHost) +
+                   ", not " + host + ". Type the key for " + host + " in this card and press again to use it there.";
         }
 
         /// <summary>Save a typed key a press has just PROVED (the provider answered with it): the press rebuilds the pane,
         /// which empties the key's box, so an Apply afterwards would have nothing to save (2.2.0; the CLI token's 1.3.3 rule).
         /// The sentence to append to the press's answer.</summary>
-        private string KeepProvenKey(string key)
+        private string KeepProvenKey(string key, string host)
         {
             CloudKeyStore keys = _cloudKeys;
             string error = "the module has no key store";
             if (keys != null && keys.TrySet(key, out error))
             {
+                // The host it was proved on is where it may go from now (N-audit-1106-278).
+                _settings.Set(KeyHostKey, host ?? "");
+                string notPersisted;
+                TrySaveSettings("the host the API key was proved on", out notPersisted);
                 Log("cloud: api key saved");
                 return " The API key typed in this card answered, and it is now saved: no Apply needed.";
             }
@@ -3978,6 +4021,17 @@ namespace DesktopAICompanion.RemembranceModule
             {
                 Log("summary failed: cloud-key-unreadable");
                 return "the saved API key cannot be read by this Windows account";
+            }
+            // Only to the host the key was proved on (N-audit-1106-278): elsewhere the call goes with no key, as to a local
+            // server that needs none, and a failure says why. Read on the UI thread, like the route above.
+            string summaryHost = CloudProviders.HostOf(call.Url);
+            string keyHost = ReadOnUi<string>(SavedKeyHost, "");
+            string withheld = "";
+            if (!string.IsNullOrEmpty(key) && !KeyGoesTo(keyHost, summaryHost))
+            {
+                withheld = KeyWithheldNote(keyHost, summaryHost).TrimEnd('.');
+                key = null;
+                Log("cloud: the saved api key was not sent: the host differs from the one it was proved on");
             }
             CancellationToken token;
             try
@@ -4002,7 +4056,7 @@ namespace DesktopAICompanion.RemembranceModule
                     Log("cloud: summary " + (result.Ok ? "ok" : result.Category) + " ms=" +
                         result.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture) + " provider=" + call.Provider +
                         (result.Ok && result.StoppedAtLimit ? " cut-at-output-limit" : ""));
-                    if (!result.Ok) return result.Failure.TrimEnd('.');
+                    if (!result.Ok) return result.Failure.TrimEnd('.') + (withheld.Length > 0 ? "." + withheld : "");
                     System.IO.File.WriteAllText(summaryPath,
                         SummaryRoute.CloudFileHeader(meetingName, call.Provider, call.Model, cloud.Host) + CloudSummarizer.TextAsSaved(result),
                         new System.Text.UTF8Encoding(false));
@@ -4025,7 +4079,8 @@ namespace DesktopAICompanion.RemembranceModule
             CloudCall call = CloudCallFrom(OnScreenSettings(pending));
             string key;
             bool typed;
-            string refusal = KeyForPress(pending, out key, out typed);
+            string withheld;
+            string refusal = KeyForPress(pending, CloudProviders.HostOf(call.Url), out key, out typed, out withheld);
             if (refusal != null) return "✗ " + refusal;
             string error;
             using (CloudSummarizer cloud = CloudSummarizer.TryCreate(call.Url, key, CloudHandlerForDiagnostics, out error))
@@ -4034,8 +4089,8 @@ namespace DesktopAICompanion.RemembranceModule
                 CloudResult listed = await cloud.ListModelsAsync(CancellationToken.None).ConfigureAwait(true);
                 Log("cloud: list " + (listed.Ok ? "ok count=" + listed.Models.Count.ToString(CultureInfo.InvariantCulture) : listed.Category) +
                     " provider=" + call.Provider);
-                if (!listed.Ok) return "✗ " + listed.Failure + ".";
-                string kept = typed ? KeepProvenKey(key) : "";
+                if (!listed.Ok) return "✗ " + listed.Failure + "." + withheld;
+                string kept = (typed ? KeepProvenKey(key, cloud.Host) : "") + withheld;
                 if (listed.Models.Count == 0) return "⚠ " + cloud.Host + " answered but listed no models." + kept;
                 _settings.Set("cloudModelsCache", string.Join("|", listed.Models));
                 string notPersisted;
@@ -4053,7 +4108,8 @@ namespace DesktopAICompanion.RemembranceModule
             CloudCall call = CloudCallFrom(OnScreenSettings(pending));
             string key;
             bool typed;
-            string refusal = KeyForPress(pending, out key, out typed);
+            string withheld;
+            string refusal = KeyForPress(pending, CloudProviders.HostOf(call.Url), out key, out typed, out withheld);
             if (refusal != null) return "✗ " + refusal;
             string modelRefusal = CloudSummarizer.CheckModel(call.Model);
             if (modelRefusal != null) return "✗ " + modelRefusal;
@@ -4070,8 +4126,8 @@ namespace DesktopAICompanion.RemembranceModule
                 _lastCloudValidation = (answered.Ok ? "✓ answered" : "✗ " + answered.Category.Replace('-', ' ')) + " at " +
                                        DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + ", in " + seconds + " s";
                 NotifyInfoChanged();   // the cloud card's Status row (N-cli-model-effort-07)
-                if (!answered.Ok) return "✗ " + answered.Failure + ".";
-                return "✓ " + cloud.Host + " answered in " + seconds + " s on " + call.Model + "." + (typed ? KeepProvenKey(key) : "");
+                if (!answered.Ok) return "✗ " + answered.Failure + "." + withheld;
+                return "✓ " + cloud.Host + " answered in " + seconds + " s on " + call.Model + "." + (typed ? KeepProvenKey(key, cloud.Host) : "") + withheld;
             }
         }
 
@@ -9415,6 +9471,21 @@ namespace DesktopAICompanion.RemembranceModule
                         validated != null && validated.StartsWith("✓ cloud.example.invalid answered in", StringComparison.Ordinal) &&
                         validated.EndsWith("on gpt-test-small.", StringComparison.Ordinal) && provider.ChatCount == 1 &&
                         pane.Load()["cloudStatus"].StartsWith("✓ answered at ", StringComparison.Ordinal));
+                    // ---- lane bl/d ----
+                    // N-audit-1106-278 (owner decision (b)): the saved key goes only to the host it was proved on. The same
+                    // Validate with another base URL on screen sends no key and says so; the bound host still gets it.
+                    string[] boundCall = provider.LastChat();
+                    Dictionary<string, string> elsewhere = CopyOf(picked);
+                    elsewhere["cloudEndpoint"] = "https://other.example.invalid/v1";
+                    string otherHost = Press(PaneActionFor(pane, SummaryRoute.CloudCardGroup, "Validate"), elsewhere, ui, TimeSpan.FromSeconds(10)) ?? "";
+                    string[] otherCall = provider.LastChat();
+                    string sentTo = "bound " + (boundCall == null ? "none" : boundCall[2] == "Bearer " + Key ? "the key" : "'" + boundCall[2] + "'") +
+                                    ", other " + (otherCall == null || ReferenceEquals(otherCall, boundCall) ? "no call" : otherCall[2] == "" ? "no key" : "'" + otherCall[2] + "'");
+                    check("remembrance cloud key: the saved key goes only to the host a press proved it on; another host on screen gets no key and " +
+                          "the answer says so (bound the key, other no key expected; got " + sentTo + "; " + otherHost + ")",
+                        sentTo == "bound the key, other no key" && otherHost.StartsWith("✗ other.example.invalid refused the API key", StringComparison.Ordinal) &&
+                        otherHost.Contains("The saved API key was not sent: it was proved on cloud.example.invalid, not other.example.invalid.") &&
+                        s.Get(KeyHostKey, "") == "cloud.example.invalid");
                     // Applied WITH the key typed in its row, the case that could leak it: a mutant that sends the key row to
                     // settings.json stored only Load's "set" while this Apply carried none (17/18, 2026-10-07).
                     Dictionary<string, string> applyWithKey = CopyOf(picked);
@@ -9490,7 +9561,9 @@ namespace DesktopAICompanion.RemembranceModule
                     transcriptToGive = "Alice: we agreed to ship on Friday.\nBob: I will write the release notes.";
 
                     // ---- a provider on THIS computer keeps remembrance.busy up: it runs a local model ----
+                    // It asks for no key: since N-audit-1106-278 the saved key, proved on cloud.example.invalid, is not sent here.
                     s.Set("cloudEndpoint", "http://127.0.0.1:9/v1");
+                    provider.AcceptKey = null;
                     provider.Hold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     chatsBefore = provider.ChatCount;
                     Thread.Sleep(1100);
@@ -9498,14 +9571,20 @@ namespace DesktopAICompanion.RemembranceModule
                     Thread.Sleep(80);
                     module.StopRecordingForSelfTest();
                     bool localAsked = pumpUntil(delegate { return provider.ChatCount > chatsBefore; });
+                    string[] localServerChat = provider.LastChat();
                     ui.Drain();
                     string busyLocalServer = BusyNow(host);
                     provider.Hold.SetResult(true);
                     provider.Hold = null;
                     check("remembrance cloud: a provider on this computer (custom at 127.0.0.1) keeps remembrance.busy up, summarizing: " + busyLocalServer,
                         localAsked && BusyPhaseOf(busyLocalServer) == BusySummarizing);
+                    // ---- lane bl/d ---- N-audit-1106-278: a recording's summary to a host the key was not proved on carries none.
+                    check("remembrance cloud key: a recording's summary to a host the saved key was not proved on (a server on this computer) " +
+                          "carries no key (" + (localServerChat == null ? "no call" : localServerChat[2] == "" ? "no key" : "'" + localServerChat[2] + "'") + ")",
+                        localAsked && localServerChat != null && localServerChat[2] == "");
                     pumpUntil(delegate { return BusyNow(host) == ""; });
                     s.Set("cloudEndpoint", "https://cloud.example.invalid/v1");
+                    provider.AcceptKey = Key;
 
                     // ---- Summarize a transcript… follows the route on screen ----
                     string manual = System.IO.Path.Combine(scratch, "Planning.transcript.txt");
