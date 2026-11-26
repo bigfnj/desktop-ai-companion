@@ -357,6 +357,49 @@ namespace DesktopAICompanion.Shimeji
                 "parity policy: a surrogate id or pack value is refused as scenario-invalid naming that value, exit 2, no trace (" + said(surrogateId)
                 + " | " + said(pack) + ")");
 
+            // N-host-policy-1-r4-02: the same escape in a start companion's imageSet, or in an input row's sid or button value,
+            // was decoded only inside the run's try, after the trace was open, and ended the run in error (exit 1, an error
+            // footer). Each is refused at the scenario read, naming the value, exit 2 and no trace.
+            const string plainInput = "\"input\":[{\"tick\":0,\"cursor\":[100,100]}]";
+            string[] surrogateSet = run("S-input-imageSet", plainText.Replace("\"imageSet\":\"Par\"", "\"imageSet\":\"P\\ud800ar\""));
+            string[] surrogateSid = run("S-input-rowsid", plainText.Replace(plainInput, plainInput.Replace("}]", "},{\"tick\":2,\"sid\":\"m\\ud800\"}]")));
+            string[] surrogatePress = run("S-input-rowpress", plainText.Replace(plainInput, plainInput.Replace("}]", "},{\"tick\":2,\"sid\":\"m1\",\"press\":\"le\\ud800ft\"}]")));
+            check(surrogateSet[0] == "2" && surrogateSet[1] == null
+                  && surrogateSet[2].StartsWith("refused " + surrogateSet[3] + ": scenario-invalid: start companion 'm1' imageSet cannot be read: ", StringComparison.Ordinal)
+                  && surrogateSid[0] == "2" && surrogateSid[1] == null
+                  && surrogateSid[2].StartsWith("refused " + surrogateSid[3] + ": scenario-invalid: input entry tick 2 sid cannot be read: ", StringComparison.Ordinal)
+                  && surrogatePress[0] == "2" && surrogatePress[1] == null
+                  && surrogatePress[2].StartsWith("refused " + surrogatePress[3] + ": scenario-invalid: input entry tick 2 press cannot be read: ", StringComparison.Ordinal),
+                "parity policy: a surrogate start imageSet, input sid or input button value is refused at the scenario read naming it, exit 2, no trace ("
+                + said(surrogateSet) + " | " + said(surrogateSid) + " | " + said(surrogatePress) + ")");
+
+            // A member NAME with an escaped unpaired surrogate (the shared scanner controls' six-raw-byte-unpaired-root-name):
+            // the claim's pack lookup decoded it and threw out of the command, which a headless host could not report, so a
+            // bounded caller saw it hang. Bounded here too, so a regression fails this leg rather than the run: a scenario/2
+            // candidate is refused as not registered, and the same name in a legacy scenario is K5's string refusal.
+            Func<string, string, string[]> bounded = (name, text) =>
+            {
+                string scenario = Path.Combine(root, name + ".json");
+                File.WriteAllBytes(scenario, Encoding.ASCII.GetBytes(text));
+                string trace = Path.Combine(root, name + ".jsonl");
+                var runLog = new StringWriter();
+                var work = System.Threading.Tasks.Task.Run(() =>
+                {
+                    try { return ParityRun.Run(scenario, pets, trace, build, runLog).ToString(CultureInfo.InvariantCulture); }
+                    catch (Exception e) { return "threw " + e.GetType().Name + ": " + e.Message; }
+                });
+                string exit = work.Wait(TimeSpan.FromSeconds(60)) ? work.Result : "still running after 60 s";
+                return new[] { exit, File.Exists(trace) ? "left" : null, runLog.ToString(), scenario };
+            };
+            string[] candidateName = bounded("S-input-unpaired-name-v2", "{\"\\uD800\":1,\"schema\":\"shimeji-parity-scenario/2\"}");
+            string[] legacyName = bounded("S-input-unpaired-name-v1", "{\"\\uD800\":1,\"schema\":\"shimeji-parity-scenario/1\"}");
+            check(candidateName[0] == "2" && candidateName[1] == null
+                  && candidateName[2].Contains("refused " + candidateName[3] + ": scenario-invalid: " + ParityRun.ScenarioNotRegistered + ": ")
+                  && legacyName[0] == "2" && legacyName[1] == null
+                  && legacyName[2].Contains(ParityRun.ScenarioInputUnreadable + " string: refused " + legacyName[3] + ": the scenario's 'member name' string cannot be decoded: "),
+                "parity policy: a member name with an unpaired surrogate is refused within a bounded time, a candidate as not registered and a legacy scenario as unreadable (exit "
+                + candidateName[0] + " and " + legacyName[0] + ", " + OneLine(candidateName[2]) + " || " + OneLine(legacyName[2]) + ")");
+
             // WITNESS: the accepted scenario/1 runs, and the same scenario with a deep unused member (60 nested arrays, inside
             // JsonDocument's default depth of 64) writes the same records after its header.
             var deep = new StringBuilder();

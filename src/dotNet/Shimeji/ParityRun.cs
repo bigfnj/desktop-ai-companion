@@ -1546,7 +1546,7 @@ namespace DesktopAICompanion.Shimeji
         /// StampDesktopAICompanionSourceRevision target). Only this command reads it.</summary>
         internal const string SourceRevisionKey = "DesktopAICompanionSourceRevision";
 
-        /// <summary><c>--shimeji-parity-run &lt;scenario.json&gt; &lt;pets dir&gt; &lt;trace out&gt; &lt;converter exe&gt;</c>.
+        /// <summary><c>--shimeji-parity-run &lt;scenario.json&gt; &lt;pets dir&gt; &lt;trace out&gt; &lt;converter exe&gt; [off]</c>.
         /// Exit 0 = a complete trace, 1 = the run ended in error (the trace says why), 2 = refused.</summary>
         public static int Execute(string[] args, int at, TextWriter log)
         {
@@ -1568,7 +1568,7 @@ namespace DesktopAICompanion.Shimeji
         {
             if (args.Length < at + 5)
             {
-                log.WriteLine("usage: " + Flag + " <scenario.json> <pets dir> <trace out> <converter exe>");
+                log.WriteLine("usage: " + Flag + " <scenario.json> <pets dir> <trace out> <converter exe> [" + TraceOffFlag + "]");
                 return 2;
             }
             // N-bd-w12-review-03, as the coordinator decided after two follow-ups: a trace path where anything already is (a
@@ -1635,7 +1635,18 @@ namespace DesktopAICompanion.Shimeji
                 { "engineSha256", engine.EngineSha256 },
                 { "converterSha256", converterSha256 },
             };
-            return ParityRun.Run(scenario, args[at + 2], args[at + 3], build, log, false, engine, false);
+            return ParityRun.Run(scenario, args[at + 2], args[at + 3], build, log, TraceOffAsked(args, at), engine, false);
+        }
+
+        /// <summary>The optional fifth argument, <c>off</c> (N-bd-host-policy-1-06; the spelling lane A's comparer
+        /// passes): CONTRACT v1.1 section 5's trace-off run, every record formed and folded, only the final states and a
+        /// footer with the withheld totals and eventSequenceSha256 written. Without it a trace-off run, and so a trace-on/trace-off pair over a scenario,
+        /// could be made only in-process, by a driver kept outside the repository.</summary>
+        public const string TraceOffFlag = "off";
+
+        internal static bool TraceOffAsked(string[] args, int at)
+        {
+            return args.Length > at + 5 && string.Equals(args[at + 5], TraceOffFlag, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -2009,9 +2020,17 @@ namespace DesktopAICompanion.Shimeji
                 using (JsonDocument doc = JsonDocument.Parse(scenario.Bytes))
                 {
                     JsonElement pack;
-                    if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("pack", out pack)
-                        || pack.ValueKind != JsonValueKind.String)
-                        return null;
+                    if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+                    // A root member NAME with an escaped unpaired surrogate ({"\uD800":1,...}, the shared scanner controls'
+                    // six-raw-byte-unpaired-root-name) makes the lookup itself throw: TryGetProperty unescapes the names it
+                    // passes on its way to "pack", and that one cannot be decoded. Uncaught, it left the command as an
+                    // unhandled exception from the claim, before the run could refuse the scenario by its own line (a
+                    // candidate as not registered). Such a scenario names no usable pack folder, as an undecodable pack
+                    // value does below.
+                    bool named;
+                    try { named = doc.RootElement.TryGetProperty("pack", out pack); }
+                    catch (InvalidOperationException) { return null; }
+                    if (!named || pack.ValueKind != JsonValueKind.String) return null;
                     // N-parity-1107-03 C6 (H :45): a pack string with an escaped unpaired surrogate cannot be decoded, so
                     // it names no usable pack folder; the claim goes on without one and the run refuses the scenario by
                     // its own line. Caught round the decode only, so nothing else here is taken for it.
@@ -2605,6 +2624,9 @@ namespace DesktopAICompanion.Shimeji
             }
         }
 
+        /// <summary>The input row strings ParityEnvironment.Tick decodes (N-host-policy-1-r4-02).</summary>
+        private static readonly string[] InputStrings = { "sid", "press", "release", "click" };
+
         /// <summary>The fields CONTRACT section 1 requires, as the comparer's validate_scenario lists them.</summary>
         private static readonly string[] ScenarioFields = { "id", "pack", "screens", "workArea", "dpiScale", "ticks", "rng", "settings", "mascots" };
 
@@ -2629,7 +2651,12 @@ namespace DesktopAICompanion.Shimeji
         /// legacy route; only Find's admission lets the schema test accept scenario/2 (H step 5).</summary>
         private static Scenario ReadScenario(JsonElement s, ParityPolicyRegistry.Admission admission, out string refusal)
         {
-            refusal = ScenarioInvalid(s, admission);
+            // A member NAME with an escaped unpaired surrogate makes a lookup throw once the lookup has to decode it on its
+            // way (TryGetProperty unescapes the names it passes), whatever field was asked for; outside every guarded getter,
+            // that left the command as an unhandled exception (found by the shared scanner controls' unpaired-root-name
+            // vector, through the claim, PackFolderOf). It is K5's string detail here, named as a member name.
+            try { refusal = ScenarioInvalid(s, admission); }
+            catch (InvalidOperationException fault) { throw new ScenarioInputUnreadableException("member name", StringDetail, fault); }
             if (refusal != null) return null;
             string reading = "screens, workArea, activeWindow or input";
             try
@@ -2650,6 +2677,26 @@ namespace DesktopAICompanion.Shimeji
                 read.Pack = s.GetProperty("pack").GetString();
                 reading = "ticks";
                 read.Ticks = s.GetProperty("ticks").GetInt32();
+                // N-host-policy-1-r4-02: every string the run decodes after its trace is open is decoded here first, each
+                // named, so an escaped unpaired surrogate there (or a value of another kind where a string is read) is this
+                // refusal, exit 2 and no trace, rather than an error footer: each start companion's imageSet (the inner
+                // Run's FindType) and each input row's sid, press, release and click (ParityEnvironment.Tick). The start
+                // sid and behavior are already decoded by ScenarioInvalid.
+                foreach (JsonElement m in s.GetProperty("mascots").EnumerateArray())
+                {
+                    reading = "start companion '" + m.GetProperty("sid").GetString() + "' imageSet";
+                    m.GetProperty("imageSet").GetString();
+                }
+                JsonElement input;
+                if (s.TryGetProperty("input", out input))
+                    foreach (JsonElement row in input.EnumerateArray())
+                        foreach (string field in InputStrings)
+                        {
+                            JsonElement value;
+                            if (!row.TryGetProperty(field, out value)) continue;
+                            reading = "input entry tick " + row.GetProperty("tick").GetRawText() + " " + field;
+                            value.GetString();
+                        }
                 return read;
             }
             catch (Exception e) when (IsRefusal(e))
@@ -2858,14 +2905,24 @@ namespace DesktopAICompanion.Shimeji
                     log.WriteLine("run failed: " + e);
                 }
                 birthWitness();
-                // A15's verdict (H :136, :150): a failing checkpoint was logged when it failed and the run went on to N; its
-                // status is error, set here before Finish, which stays as it was. Then the positive witness, or the count
-                // of checkpoints a run that stopped early reached.
-                if (ledger.Failure != null && status == "complete") status = "error";
-                string closing = ledger.ClosingLine(ticks);
-                if (closing != null) log.WriteLine(closing);
-                return Finish(writer, ticks, status, random, log);
+                return EndCompleted(writer, ledger, ticks, status, random, log);
             }
+        }
+
+        /// <summary>
+        /// The end of a run that went its whole course or failed in the runtime (not a scenario abort, which is
+        /// <see cref="EndAborted"/>). A15's verdict (H :136, :150): a failing checkpoint was logged when it failed and the
+        /// run went on to N; its status is error, set here before Finish, which stays as it was. Then the positive witness,
+        /// or the count of checkpoints a run that stopped early reached. Internal so ShimejiWindowSelfTest drives these same
+        /// lines with a ledger it failed by hand (N-bd-host-policy-1-01): no unmutated run fails its ledger, so the status
+        /// line had no killing mutation.
+        /// </summary>
+        internal static int EndCompleted(ParityTraceWriter writer, ParityRunLedger ledger, int ticks, string status, ParityRandom random, TextWriter log)
+        {
+            if (ledger.Failure != null && status == "complete") status = "error";
+            string closing = ledger.ClosingLine(ticks);
+            if (closing != null) log.WriteLine(closing);
+            return Finish(writer, ticks, status, random, log);
         }
 
         /// <summary>The end of every run: a name the writer could not tie to a node (its ProvenanceFault, decision 67)
