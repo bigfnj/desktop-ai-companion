@@ -202,6 +202,8 @@ namespace DesktopAICompanion
                 Run("Tick packs resolution: a member key resolves inside its own pack, never another pack's", TestTickPacksResolveInScope);
                 Run("Tick packs fallback: a missing member keeps the current type, one diagnostic per (type, reference)", TestTickPacksFallback);
                 Run("Tick packs resolver: the host stages an unknown member once, from the asker's pack only", TestTickPacksResolver);
+                Run("Tick packs reinstall: a reference that failed while its member was uninstalled resolves once the installed companions change", TestTickPacksReinstall);
+                Run("Tick pack switches: the main card merges every member's rows, reads on only when all are on, writes all", TestTickPackSwitchesMerged);
                 Run("Tick packs conflict: a second type claiming a held member key never replaces the first, and is reported once", TestTickPacksReferenceConflict);
                 Run("Tick packs startup: the startup member and behaviour, and the egg preference only for an egg", TestTickPacksStartPlan);
                 Run("Tick packs index: library first, then folder order; a duplicate is reported and never wins", TestTickPacksIndex);

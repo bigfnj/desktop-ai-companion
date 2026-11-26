@@ -62,6 +62,17 @@ namespace DesktopAICompanion.Shimeji
             return staged.Type;
         }
 
+        /// <summary>The installed companions changed (one was written or deleted): every reference that failed to resolve
+        /// is asked again at its next use (N-bd-w14-review-10, <see cref="TickWorld.ForgetUnresolved"/>). Safe from any
+        /// thread: it only moves a count the world reads on its own.</summary>
+        public void ForgetUnresolvedReferences()
+        {
+            _world.ForgetUnresolved();
+        }
+
+        /// <summary>Run once when the host is disposed: the app's binding takes its catalog subscription back here.</summary>
+        public Action Disposing { get; set; }
+
         /// <summary>The host type a compiled type is drawn from, or null.</summary>
         public TickHostType HostTypeOf(TickType type)
         {

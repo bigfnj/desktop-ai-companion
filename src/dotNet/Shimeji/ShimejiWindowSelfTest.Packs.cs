@@ -200,6 +200,7 @@ namespace DesktopAICompanion.Shimeji
             CheckUninstallPendingBirth(check, log, scratch);
             // ---- burndown/w14-host-1 ----
             CheckUninstallTransformedCompanion(check, log, scratch);
+            CheckReinstallReachesReferences(check, log, scratch);
         }
 
         /// <summary>
@@ -360,6 +361,63 @@ namespace DesktopAICompanion.Shimeji
         /// copy afresh, never take back the deleted library copy's entry, which the transformed companion still holds under
         /// the same id (review-05).
         /// </summary>
+        /// <summary>
+        /// N-bd-w14-review-10, through the app's pack binding (StartUp.BindTickPacks) and the real catalog event: Alpha names
+        /// Ball while Ball is not installed, so the reference falls back and is remembered. Ball is then installed (the
+        /// reader and the index find it) and CompanionCatalog.Forget is called for it, as every installer does; the next
+        /// reference stages Ball, though Alpha never left the world. WITNESS: before the Forget, the remembered failure
+        /// still answers, so the leg is the event and not the install alone.
+        /// </summary>
+        private static void CheckReinstallReachesReferences(Action<bool, string> check, StringBuilder log, string scratch)
+        {
+            var registry = new CompanionTypeRegistry();
+            var lines = new List<string>();
+            var docs = new Dictionary<string, string>(StringComparer.Ordinal) { { "sp-alpha", Serialize(AlphaShiftDoc(), Color.Red) } };
+            var sizes = new LocalData(new AppSettingsStore(Path.Combine(scratch, "reinstall-sizes.json"), null));
+            ActiveCompanionSource.PackReader read = delegate (string id, out string xml, out string error)
+            {
+                error = docs.ContainsKey(id) ? null : "not installed";
+                return docs.TryGetValue(id, out xml);
+            };
+            Func<string, CompanionTypeRegistry.Entry> stageType = id => StartUp.StageExtraType(registry, id, read, sizes, line => lines.Add(line));
+            CompanionPackIndex index = CompanionPackIndex.Build(new[] { IndexEntry("sp-alpha", "Alpha", "main", false) });
+            var tickEntries = new Dictionary<string, CompanionTypeRegistry.Entry>(StringComparer.Ordinal);
+            TickHost host = null;
+            try
+            {
+                host = new TickHost(t => null, form => form.Close(), message => lines.Add(message)) { RenderOpacity = 0.0 };
+                host.Environment.SearchesWindows = false;
+                TickPackBinding binding = StartUp.BindTickPacks(host, registry, stageType, () => index, id => false, tickEntries,
+                    line => lines.Add(line));
+                CompanionTypeRegistry.Entry alphaEntry = stageType("sp-alpha");
+                TickType alpha = TickStaging.Of(alphaEntry.Xml);
+                host.AddType(binding.Describe(alphaEntry, alpha));
+                TickType missing = host.World.ResolveReference(alpha, "Ball");
+                // Ball is installed: the reader and the pack index find it now.
+                docs["sp-ball"] = Serialize(BallLayDoc(), Color.Blue);
+                index = CompanionPackIndex.Build(new[] { IndexEntry("sp-alpha", "Alpha", "main", false), IndexEntry("sp-ball", "Ball", "helper", true) });
+                TickType remembered = host.World.ResolveReference(alpha, "Ball");
+                check(ReferenceEquals(missing, alpha) && ReferenceEquals(remembered, alpha),
+                    "reinstall: WITNESS a reference to a member that was not installed falls back, and the failure is remembered until the catalog says otherwise ("
+                    + missing.Name + ", then " + remembered.Name + ")");
+                CompanionCatalog.Forget("sp-ball");
+                TickType after = host.World.ResolveReference(alpha, "Ball");
+                check(after != null && after.Member == "Ball" && !ReferenceEquals(after, alpha),
+                    "reinstall: once an installer tells the catalog, a reference that failed while its member was uninstalled stages it ("
+                    + (after == null ? "none" : after.Name) + ")");
+            }
+            catch (Exception e)
+            {
+                check(false, "reinstall: the reference checks ran without an exception: " + e);
+            }
+            finally
+            {
+                if (host != null) host.Dispose();
+                registry.DisposeAll();
+                foreach (string l in lines) log.AppendLine("LOG: " + l);
+            }
+        }
+
         private static void CheckUninstallTransformedCompanion(Action<bool, string> check, StringBuilder log, string scratch)
         {
             var registry = new CompanionTypeRegistry();
@@ -475,6 +533,13 @@ namespace DesktopAICompanion.Shimeji
                 check(fallback != null && ofUninstalled == 0 && host.FormOf(fallback) == null,
                     "uninstall: a birth that falls back to the uninstalled type, from a kept companion that became it, gets no window (windows "
                     + ofUninstalled + ")");
+                // N-bd-w14-review-09: a later birth of the same retired type is removed too, without a second log line (a
+                // kept companion that breeds periodically wrote one per birth for the rest of the session).
+                TickMascot again = fallback == null ? null : host.World.CreateAtStart("x-review-09", ball, new TickPoint(work.Left + 40, work.Bottom), false, "Wait");
+                host.Step();
+                int refusedLines = lines.FindAll(l => l.Contains("its type was uninstalled, so it gets no window")).Count;
+                check(again != null && again.Disposing && host.FormOf(again) == null && refusedLines == 1,
+                    "uninstall: a second refused birth of the uninstalled type is removed without a second log line (lines " + refusedLines + ")");
 
                 // N-bd-w13-review-05: a second kept Alpha tosses a Ball. The id is still installed (the bundled copy), so the Toss
                 // stages it afresh; the deleted library copy's entry, still alive for the transformed companion, is not it.

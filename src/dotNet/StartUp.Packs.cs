@@ -46,6 +46,18 @@ namespace DesktopAICompanion
                 if (t != null) entries[t.Type.Name] = t.Owner as CompanionTypeRegistry.Entry;
                 return t;
             };
+            // N-bd-w14-review-10: every writer that installs, rewrites or deletes a companion calls CompanionCatalog.Forget
+            // (the pane's download and uninstall, Companion Studio's install through the companion manager), so its event is
+            // where a reinstall becomes visible: the world forgets the references that failed while a member was missing.
+            // Taken back when the host is disposed, so a disposed host is never told.
+            Action<string> forgotten = id => host.ForgetUnresolvedReferences();
+            CompanionCatalog.Forgotten += forgotten;
+            Action previous = host.Disposing;
+            host.Disposing = delegate
+            {
+                CompanionCatalog.Forgotten -= forgotten;
+                if (previous != null) previous();
+            };
             return binding;
         }
 

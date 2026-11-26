@@ -113,7 +113,8 @@ namespace DesktopAICompanion.Shimeji
     /// <list type="number">
     /// <item>an empty name names no type: the current one, silently (the source's default "");</item>
     /// <item>a type already in the world with the same scope and that key;</item>
-    /// <item>a reference this type already failed to resolve stays the current type, with no second diagnostic;</item>
+    /// <item>a reference this type already failed to resolve stays the current type, with no second diagnostic, until
+    /// the installed companions change (<see cref="ForgetUnresolved"/>);</item>
     /// <item>the host's <see cref="TypeResolver"/>, which may stage the member on demand from the same pack;</item>
     /// <item>otherwise the current type, as the source does (Transform.java:50, Breed.java:76), with ONE diagnostic per
     /// (type, reference) through <see cref="UnresolvedReference"/>.</item>
@@ -125,6 +126,21 @@ namespace DesktopAICompanion.Shimeji
     {
         private readonly Dictionary<string, TickType> _byReference = new Dictionary<string, TickType>(StringComparer.Ordinal);
         private readonly Dictionary<TickType, HashSet<string>> _unresolved = new Dictionary<TickType, HashSet<string>>();
+
+        // N-bd-w14-review-10: the failures above are remembered until the installed companions change. Bumped by
+        // ForgetUnresolved from any thread (the Pets pane's install runs on its own); read on the world's thread, which
+        // empties the failures when the count it saw last has moved. Without it a failure was kept until the REFERRING
+        // type left the world, so after a reinstall a kept companion of another type that had named the member while it
+        // was uninstalled kept falling back for the rest of the session.
+        private int _unresolvedEpoch, _unresolvedSeen;
+
+        /// <summary>Forget every reference that failed to resolve, so the next one asks the host again: the app calls it
+        /// whenever an installed companion is written or deleted (CompanionCatalog.Forgotten). A reference that still
+        /// fails is reported once more. Safe from any thread.</summary>
+        public void ForgetUnresolved()
+        {
+            System.Threading.Interlocked.Increment(ref _unresolvedEpoch);
+        }
 
         /// <summary>The host's way to stage a member the world does not have yet: (the referring type, the member key)
         /// to a type, already added through <see cref="AddType"/>, or null. Null: nothing beyond the world's types.</summary>
@@ -177,6 +193,12 @@ namespace DesktopAICompanion.Shimeji
             TickType found;
             string key = TickPack.IndexKey(from.PackScope, name);
             if (_byReference.TryGetValue(key, out found)) return found;
+            int epoch = System.Threading.Volatile.Read(ref _unresolvedEpoch);
+            if (epoch != _unresolvedSeen)
+            {
+                _unresolved.Clear();
+                _unresolvedSeen = epoch;
+            }
             HashSet<string> failed;
             if (_unresolved.TryGetValue(from, out failed) && failed.Contains(name)) return null;
             if (TypeResolver != null)

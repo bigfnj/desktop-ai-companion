@@ -109,6 +109,18 @@ namespace DesktopAICompanion
             return packId != null && member != null && _byKey.TryGetValue(Key(packId, member), out e) ? e : null;
         }
 
+        /// <summary>Every member indexed for <paramref name="packId"/> (the one that won each key), by member key, ordinal:
+        /// what the Pets pane merges onto the pack's main card (N-shimeji-host-02). Empty for a null or unknown id.</summary>
+        public List<PackIndexEntry> MembersOf(string packId)
+        {
+            var members = new List<PackIndexEntry>();
+            if (packId == null) return members;
+            foreach (PackIndexEntry e in _byKey.Values)
+                if (string.Equals(e.Facts.PackId, packId, StringComparison.Ordinal)) members.Add(e);
+            members.Sort((a, b) => string.CompareOrdinal(a.Facts.Member, b.Facts.Member));
+            return members;
+        }
+
         /// <summary>Build from every installed companion that declares a pack, in any order: the precedence is applied
         /// here, so it is the same whoever enumerates.</summary>
         public static CompanionPackIndex Build(IEnumerable<PackIndexEntry> candidates)

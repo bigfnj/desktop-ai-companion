@@ -118,6 +118,34 @@ namespace DesktopAICompanion
                 ok &= Check(sb, "arrive as an egg: a main member that arrives as an egg has the row on its card (" + string.Join(", ", eggLabels) + ")",
                     eggLabels.Count == 1 && eggLabels[0] == "Arrive as an egg");
 
+                // N-shimeji-host-02 (owner-delegated decision (A), merged): a pack's main card carries its hidden helper's
+                // switches too, one box per key; a box shows on only when every member using it is on, and a click writes the
+                // key to every member that uses it.
+                const string helperId = "tick-switch-selftest-helper";
+                Program.MyData.SetCompanionSwitch(id, TickTypeSwitches.Breeding, true);
+                Program.MyData.SetCompanionSwitch(helperId, TickTypeSwitches.Breeding, false);
+                List<TickPackSwitch> packSwitches = TickPackSwitches.Merge(new[]
+                {
+                    new KeyValuePair<string, IList<TickSettingRow>>(id, new List<TickSettingRow> { rows[0] }),
+                    new KeyValuePair<string, IList<TickSettingRow>>(helperId, new List<TickSettingRow>
+                    {
+                        new TickSettingRow { Key = TickTypeSwitches.Breeding, Label = "Breeding", DefaultOn = true }, rows[2],
+                    }),
+                });
+                List<CheckBox> packBoxes = CheckBoxesIn(pane.BuildPackSwitchRows(id, "Tick Pet", packSwitches));
+                var packSeen = new List<string>();
+                foreach (CheckBox b in packBoxes) packSeen.Add(((TextBlock)b.Content).Text + "=" + b.IsChecked);
+                bool helperOffShowsOff = string.Join(", ", packSeen) == "Breeding=False, Stands about=False";
+                if (packBoxes.Count == 2) packBoxes[0].IsChecked = true;
+                bool bothOn = Program.MyData.GetCompanionSwitch(id, TickTypeSwitches.Breeding) == true
+                              && Program.MyData.GetCompanionSwitch(helperId, TickTypeSwitches.Breeding) == true;
+                if (packBoxes.Count == 2) packBoxes[1].IsChecked = true;
+                bool helperOnly = Program.MyData.GetCompanionSwitch(helperId, "toggle:Standing") == true
+                                  && Program.MyData.GetCompanionSwitch(id, "toggle:Standing") == null;
+                ok &= Check(sb, "tick switches: a pack's main card merges its hidden member's switches, on only when every member is on, and a click writes every member using the key ("
+                    + string.Join(", ", packSeen) + ")",
+                    packBoxes.Count == 2 && helperOffShowsOff && bothOn && helperOnly && packBoxes[0].IsChecked == true);
+
                 // DRAWN, in both themes (N-shimeji-1106-15). The checks above read control properties, which cannot see a
                 // label coloured locally (black on the dark theme) or painted away by a template. Each switch row and the egg
                 // row is rendered as the settings window draws it, in the light and the dark theme, and every label must show

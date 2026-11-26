@@ -106,6 +106,83 @@ namespace DesktopAICompanion
                 "An empty name (the source's default) was reported or asked of the host.");
         }
 
+        private sealed class PackSwitchStore : ITickSwitchStore
+        {
+            public readonly Dictionary<string, bool> Values = new Dictionary<string, bool>(StringComparer.Ordinal);
+            public bool? Get(string typeId, string key) { bool v; return Values.TryGetValue(typeId + "|" + key, out v) ? v : (bool?)null; }
+        }
+
+        private static void TestTickPackSwitchesMerged()
+        {
+            // N-shimeji-host-02, owner-delegated decision (A): the main card shows the union of every member's rows, main
+            // first; a box is on only when every member using its key is on (each by its own row's default); a change is
+            // written to every member using the key, and to no other.
+            var mainRows = new List<TickSettingRow>
+            {
+                new TickSettingRow { Key = TickTypeSwitches.Transformation, Label = "Transformation", DefaultOn = true },
+                new TickSettingRow { Key = "toggle:Hop", Label = "Hops", DefaultOn = true },
+            };
+            var eggRows = new List<TickSettingRow> { new TickSettingRow { Key = TickTypeSwitches.Transformation, Label = "Transformation", DefaultOn = true } };
+            var helperRows = new List<TickSettingRow>
+            {
+                new TickSettingRow { Key = TickTypeSwitches.WindowActions, Label = "Let it move windows", DefaultOn = false },
+                new TickSettingRow { Key = "toggle:Hop", Label = "Hops", DefaultOn = false },
+            };
+            List<TickPackSwitch> merged = TickPackSwitches.Merge(new[]
+            {
+                new KeyValuePair<string, IList<TickSettingRow>>("p-main", mainRows),
+                new KeyValuePair<string, IList<TickSettingRow>>("p-egg", eggRows),
+                new KeyValuePair<string, IList<TickSettingRow>>("p-helper", helperRows),
+            });
+            string shape = string.Join(", ", merged.ConvertAll(s => s.Row.Key + "=" + string.Join("+", s.Members.ConvertAll(m => m.Key))));
+            AssertEqual("Transformation=p-main+p-egg, toggle:Hop=p-main+p-helper, WindowActions=p-helper", shape,
+                "The main card's switches were not the union of the members' rows, main first: " + shape);
+            var store = new PackSwitchStore();
+            TickPackSwitch transform = merged[0], hop = merged[1];
+            AssertTrue(TickPackSwitches.IsOn(store, transform) && !TickPackSwitches.IsOn(store, hop),
+                "A merged box did not read on only when every member using it is on, by each member's own default (Hops: main on, helper off).");
+            store.Values["p-egg|" + TickTypeSwitches.Transformation] = false;
+            AssertTrue(!TickPackSwitches.IsOn(store, transform),
+                "A merged box read on while a hidden member using the key had it off.");
+            TickPackSwitches.Set(transform, true, (id, key, on) => store.Values[id + "|" + key] = on);
+            AssertTrue(store.Values.Count == 2 && store.Values["p-main|" + TickTypeSwitches.Transformation] && store.Values["p-egg|" + TickTypeSwitches.Transformation]
+                       && TickPackSwitches.IsOn(store, transform),
+                "A click did not write the key to every member that uses it, and to no other: " + string.Join(", ", store.Values.Keys));
+        }
+
+        private static void TestTickPacksReinstall()
+        {
+            // N-bd-w14-review-10: Alpha names Ball while Ball is not installed, so the reference fails and is remembered (the
+            // host is not asked again). Ball is then installed; the app tells the world (ForgetUnresolved, on every install,
+            // rewrite or uninstall), and the next reference asks the host again and resolves, though Alpha never left the world.
+            TickType alpha = PackGrown("p-alpha", "p", "Alpha", "Ball");
+            TickType ball = TickType.Compile("p-ball", PackDoc("p", "Ball", "helper", null,
+                TRoute(TEdge(10, 1)), TBeh(10, "Stand", "Stand", 1, null),
+                TAct(30, "Stand", "Stay", null, new[] { TParam("Duration", "50") }, TPose(3, 1))));
+            var diag = new PackDiagnostics();
+            bool installed = false;
+            int asked = 0;
+            TickWorld w = TickWorldOf(new TickLog(), null, alpha);
+            diag.Attach(w);
+            w.TypeResolver = (from, name) =>
+            {
+                asked++;
+                if (!installed) return null;
+                w.AddType(ball);
+                return ball;
+            };
+            AssertTrue(ReferenceEquals(w.ResolveReference(alpha, "Ball"), alpha) && asked == 1,
+                "WITNESS a member that is not installed did not fall back to the current type.");
+            installed = true;
+            AssertTrue(ReferenceEquals(w.ResolveReference(alpha, "Ball"), alpha) && asked == 1,
+                "WITNESS a failed reference was asked of the host again before the installed companions changed.");
+            w.ForgetUnresolved();
+            TickType after = w.ResolveReference(alpha, "Ball");
+            AssertTrue(ReferenceEquals(after, ball) && asked == 2,
+                "After a reinstall a reference that failed while the member was uninstalled still fell back (asked " + asked + ", got " + after.Name + ").");
+            AssertEqual(1, diag.Unresolved.Count, "The reinstalled member was reported missing again: " + string.Join("; ", diag.Unresolved));
+        }
+
         private static void TestTickPacksResolver()
         {
             // Alpha breeds Ball, which the world does not have: the host stages it once, and every later birth finds it.
