@@ -2353,10 +2353,12 @@ CASES = (
     # RA-001: the module self-test step loses its `if:` on the build step's outcome and is back under
     # GitHub's default success(), so one red host self-test skips all seven module suites again.
     (
+        # Re-pointed by lane bl/e: the step now carries id: module_selftests and an env: block (the marker upload of
+        # N-remembrance-pull-shutdown-flake-01). Same intent: the if: on the build outcome goes.
         "build.yml: the module self-test step loses its if: on the build outcome",
         BUILD_YML,
-        b"        if: ${{ !cancelled() && steps.build.outcome == 'success' }}\n        shell: pwsh\n        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
-        b"        shell: pwsh\n        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
+        b"        id: module_selftests\n        if: ${{ !cancelled() && steps.build.outcome == 'success' }}\n        shell: pwsh\n",
+        b"        id: module_selftests\n        shell: pwsh\n",
         "runs whenever the build step succeeded",
     ),
     # RA-190: target the pack command INSIDE the two-command run block, not its old inline form.
@@ -4954,8 +4956,9 @@ CASES = (
     (
         "bd-w2-packaging-ci-1: the release test step may fail without failing the job (N-audit-1106-034)",
         RELEASE_YML,
-        b"      - name: Test the build being released\n        shell: pwsh\n",
-        b"      - name: Test the build being released\n        continue-on-error: true\n        shell: pwsh\n",
+        # Re-pointed by lane bl/e: the step now carries id: release_tests (the marker upload). Same intent.
+        b"      - name: Test the build being released\n        id: release_tests\n        shell: pwsh\n",
+        b"      - name: Test the build being released\n        id: release_tests\n        continue-on-error: true\n        shell: pwsh\n",
         "w2-packaging-ci-1: release test step has no if: or continue-on-error",
     ),
     (
