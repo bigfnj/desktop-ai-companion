@@ -392,7 +392,9 @@ namespace DesktopAICompanion
                     throw new InvalidDataException(where + " must be exactly one of <act>, <behaviour> or <route> in a tick-clock companion.");
                 if (a.Sequence != null && a.Sequence.Frame != null && a.Sequence.Frame.Length > 0)
                     throw new InvalidDataException(where + " has classic frames; a tick-clock node plays poses inside <act>.");
-                if (a.Sequence != null && !string.IsNullOrWhiteSpace(a.Sequence.Action))
+                // Every <action> written, not the first alone (N-bd-w7-contracts-1-01): the DTO keeps them all since
+                // fab27568, and a non-blank one after a blank first was accepted though tick mode runs none of them.
+                if (a.Sequence != null && a.Sequence.Actions != null && Array.Exists(a.Sequence.Actions, s => !string.IsNullOrWhiteSpace(s)))
                     throw new InvalidDataException(where + " has a classic sequence action.");
                 if (a.Act != null)
                 {

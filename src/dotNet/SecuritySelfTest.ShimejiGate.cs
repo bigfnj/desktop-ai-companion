@@ -314,6 +314,15 @@ namespace DesktopAICompanion
         /// </summary>
         private static void CheckUsageAndShapeRules(XmlData.RootNode classic, ref int failures, TextWriter output)
         {
+            // N-bd-w7-contracts-1-01: tick mode runs no sequence action, and every <action> written is read, not the first
+            // alone, so a non-blank one after a blank first is refused too.
+            ExpectRefused(classic, r => StandAnimation(r).Sequence.Actions = new[] { " ", "Bogus" },
+                "has a classic sequence action", "a tick node with a non-blank sequence action after a blank first is refused", ref failures, output);
+            XmlData.RootNode blankActions = With(TickFixture(classic), r => StandAnimation(r).Sequence.Actions = new[] { " ", "" });
+            XmlData.RootNode blankParsed;
+            string blankError;
+            Check(CompanionXmlValidator.TryParseWithFeatures(Serialize(blankActions), AllExtensionFeatures, out blankParsed, out blankError),
+                "extension gate: WITNESS a tick node whose sequence actions are all blank validates" + FormatError(blankError), ref failures, output);
             // A scripted binding is an expression, on a behaviour or on a composite child.
             ExpectRefused(classic, r =>
                 {
@@ -744,6 +753,11 @@ namespace DesktopAICompanion
         private static XmlData.ActNode StandAct(XmlData.RootNode r)
         {
             return r.Animations.Animation[2].Act;
+        }
+
+        private static XmlData.AnimationNode StandAnimation(XmlData.RootNode r)
+        {
+            return r.Animations.Animation[2];
         }
 
         /// <summary>A minimal tick-clock companion: one route, one behaviour, one Stay action of two poses, on the bundled

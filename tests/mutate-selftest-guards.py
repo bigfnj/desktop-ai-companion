@@ -30324,6 +30324,12 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      ('a scenario that is not JSON is refused as scenario-invalid', 'parity policy: the read fault and the syntax fault carry the token')),
+    ("bl/b: a tick node's later sequence actions are not read again (N-bd-w7-contracts-1-01)",
+     os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
+     b'if (a.Sequence != null && a.Sequence.Actions != null && Array.Exists(a.Sequence.Actions, s => !string.IsNullOrWhiteSpace(s)))',
+     b'if (a.Sequence != null && !string.IsNullOrWhiteSpace(a.Sequence.Action))',
+     HOST_CSPROJ, HOST_DLL,
+     SECURITY, None, 'a tick node with a non-blank sequence action after a blank first is refused'),
     # ---- end lane bl/b ----
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.
