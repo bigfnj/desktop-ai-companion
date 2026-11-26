@@ -338,6 +338,29 @@ Two consequences of the watch to know about:
   after 72 hours as the module promises, while transcripts, summaries and every file Remembrance did not write are
   left alone. A remembered folder that is missing or cannot be read is logged once and tried again at each purge.
 
+The optional **Remembrance** module can also save a Teams meeting's **live captions** beside a recording. It is off by
+default (**Save Teams live captions beside each recording**, on the **Sources** card).
+
+- **What is read.** While a recording runs and the switch is on, once a second: the captions region of the Microsoft
+  Teams desktop app's own windows (new Teams, `ms-teams`), through Windows UI Automation, the interface screen readers
+  use, meaning each caption line's text and the speaker's name Teams shows beside it. Properties only: Remembrance
+  never clicks, focuses or types into Teams, and never reads a window's title. Whether Teams holds the microphone, from
+  the record described above, tells "not in a call" from "captions off". Turning the switch off stops reading at once,
+  during a recording too. **Check Teams captions now** makes one read and keeps nothing.
+- **What is kept.** `recording.captions.txt` (`<name>.captions.txt` with a folder by date) beside the transcript in the
+  storage folder: each caption line as Teams last corrected it, its speaker, and the time it first appeared; wording
+  Teams replaced is not kept. While the file is replaced, a `.captions.txt.partial` file sits beside it for a moment,
+  and one left by a crash holds an older copy of the same captions. Both are kept like the transcript: the 72-hour
+  purge never deletes them, and they stay until you delete them. A storage folder inside OneDrive uploads them, as it
+  uploads the transcript.
+- **What is not done.** Nothing leaves the computer, and the summary and the follow-up never read the captions. The
+  diagnostic log records only the outcome (reading, not showing, not readable and why, by reason code or error type),
+  counts, and the name of the captions layout it matched; never a caption, a speaker or a meeting's name.
+- **The other people in the meeting.** Teams itself keeps no captions ("Teams doesn't save captions", Microsoft's
+  support article on live captions); this keeps them on your computer, which is a record the other participants may
+  not expect, and Remembrance tells nobody in the meeting that it reads them. The module declares `ScreenContext`,
+  which covers reading another application's on-screen text.
+
 ## Data stored locally
 
 An installed copy stores mutable data in `%LOCALAPPDATA%\DesktopAICompanion`. A portable copy stores it in

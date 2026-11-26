@@ -8174,6 +8174,43 @@ half, 2026-11-13).** `ParityMap` in `src/dotNet/Shimeji/ParityRun.cs` follows th
 - Control 12's self-test leg is judged by the exit code and the log alone. The withheld mute line of the defect read
   belongs to the provenance label, so a mutant that writes that line fails one label, not two.
 
+#### bl/f
+
+**Live Teams captions in Remembrance (N-remembrance-captions-01, 2026-11-25; the burn-down's lanes\f\DESIGN.md).**
+Decisions a later reader could take for defects:
+
+- Polling once a second, not UI Automation events. Whether Teams' caption markup raises LiveRegionChanged or
+  TextChanged is documented nowhere; a correction can rewrite any visible line, so every read is compared whole anyway;
+  a closed captions pane raises no event, so only a timed read notices the gap; and handlers must be added and removed
+  on one MTA thread, and one left registered outlives an unloaded module.
+- No layout profile ships (`TeamsCaptionSource.Profiles` is empty, the coordinator's decision Q1). Nobody on this side
+  has seen Teams' captions tree, and a guessed or loose selector ("a list whose items hold a name and a text") also
+  matches the meeting chat. Until the owner runs `tools/remembrance/Describe-TeamsCaptions.ps1` in a real meeting and
+  the profiles are written from its output, every read with Teams open is "not readable (no profile)" and says so on
+  the pane, the Status line and in the file: never an empty captions file.
+- The captions file is written BEFORE the audio save on both stop paths (`StopRecording`). A crash, a kill or an app
+  exit during the save, which mixes for tens of seconds after a long meeting, must not lose the captions, and writing
+  them costs a few milliseconds before the save goes on. The design first put them after the audio on the closing path;
+  changed in the build. `tests/runtime-hardening-selftest.ps1` pins the trim argument (`keepUntil`) and this order.
+- Captions are kept like the transcript, and the 72-hour purge takes only audio and snapshots (decision Q3).
+  `CaptureStore.IsEphemeral` names `.captions.txt` explicitly although its `.txt` ending would fall through anyway, by
+  that method's own rule that the kept kinds are listed.
+- The summary does not read the captions (decision Q2): they add every speaker's name to what a CLI or cloud summary
+  sends, and the "Goes through" rows would stop being true. Proposed as a later item with its own switch and row.
+- No new permission flag (decision Q5): the declared `ScreenContext` covers reading another application's on-screen
+  text.
+- A held captions region that reads empty is confirmed by a fresh search at most every 5 seconds. A provider can answer
+  for an element taken out of its window with no children instead of an error (WPF does, on the self-test's synthetic
+  window), and a closed pane would otherwise read as captions on with nobody talking for the rest of the meeting.
+- One bad read is not a gap: two in a row are (three for "not readable", one for a read still running at 10 seconds),
+  back-dated to the first.
+- A read that lands after the switch went off and came back on is dropped by the generation counter. After a stop the
+  log ignores a late read by itself, so the switch round trip is the case only the counter catches, and the self-test
+  holds a read across it.
+- The managed `System.Windows.Automation` client, hence `UseWPF` in `Remembrance.csproj`, not the native COM API: the
+  native API's configurable timeouts are covered by the single-flight gate and the "Teams is not answering" state, and
+  declaring its interfaces by hand was not worth it.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

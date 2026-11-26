@@ -522,6 +522,20 @@ stays in OneDrive's recycle bin). Since Remembrance 2.7.0 a fresh install whose 
 records to `Remembrance` in the application's data folder instead of `Documents\Remembrance`, and the Status line
 says so; an existing install keeps its folder. Requires the v1.7.0 (or newer) host: 1.6.0 draws its questions and 1.7.0 greys its Remove token off Claude Code.
 
+**Live captions** (off by default: **Save Teams live captions beside each recording** on the **Sources** card). While a
+recording runs, Remembrance reads the live captions the Microsoft Teams desktop app shows on this computer, once a
+second, through Windows UI Automation, the interface screen readers use. It only reads: it never clicks, focuses or
+types into Teams, and never reads a window's title. The captions are kept as `recording.captions.txt`
+(`<name>.captions.txt` with a folder by date) beside the transcript. They are captions, not a transcript: the file
+holds only what Teams showed from the moment reading began, each line as Teams last corrected it, with the speaker
+Teams named and the time the line first appeared, and it marks every gap (captions closed, Teams not running or not in
+a call, captions that could not be read) with its time span, so it is never silently empty. The 72-hour purge keeps
+it, as it keeps the transcript; the summary does not read it, and nothing is sent anywhere. Turning the switch off
+stops reading at once, during a recording too, and **Check Teams captions now** makes one read and says what it found,
+saving nothing. Teams' captions layout is Microsoft's and is not published, so this version knows none yet: until one
+is described from a real meeting, a recording with captions on says, on the **Captions** row, on the Status line and
+in the file, that this version cannot read Teams' captions yet.
+
 ### 🚦 AgentFlow (optional module)
 <img align="right" width="66" src="docs/images/agentflow-icon.jpg" alt="AgentFlow">
 
