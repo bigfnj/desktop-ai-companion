@@ -168,7 +168,7 @@ namespace DesktopAICompanion
             AssertEqual("stop Alpha/la@-6", string.Join("|", soft.Calls),
                 "A named Mute did not stop the initiator's running clip at a volume other than 0 dB: " + string.Join("|", soft.Calls));
             // In this group, not one of its own, so a mutant that drops the named Mute fails one group (lane bl/b).
-            TestTickSoundMuteWrittenLiteral();
+            CheckTickSoundMuteWrittenLiteral();
         }
 
         private static void TestTickSoundMuteAll()
@@ -194,7 +194,7 @@ namespace DesktopAICompanion
             AssertTrue(kept.Calls.Count == 0 && kept.Running.Contains("Beta/la@0"),
                 "A Mute with no Sound stopped clips while the initiator's sounds were off.");
             // In this group, not one of its own, so a mutant that drops the no-Sound Mute fails one group (lane bl/b).
-            TestTickSoundMuteFaulted();
+            CheckTickSoundMuteFaulted();
         }
 
         /// <summary>A type whose poses name the clips "1" and "01x", and whose Hush runs a Mute with the given Sound.</summary>
@@ -223,7 +223,7 @@ namespace DesktopAICompanion
             return string.Join("|", clips.Calls);
         }
 
-        private static void TestTickSoundMuteWrittenLiteral()
+        private static void CheckTickSoundMuteWrittenLiteral()
         {
             // N-bd-host-mute-1-01 (CONTRACT v1.4 product lead L1): a literal Sound that reads as a number compiles to one, and
             // its display text is not what was written (01 displays 1). The source's constant is the String written, so the
@@ -241,7 +241,7 @@ namespace DesktopAICompanion
             AssertEqual("stop Alpha/1@0", plain, "WITNESS a literal Sound 1 no longer stopped the clip named 1: " + plain);
         }
 
-        private static void TestTickSoundMuteFaulted()
+        private static void CheckTickSoundMuteFaulted()
         {
             // N-bd-host-mute-1-03 (CONTRACT v1.4 product lead L3): a Sound script that faults yields Null, which took the
             // no-Sound branch and stopped every clip of every companion; the source's failed getSound() stops nothing. The
