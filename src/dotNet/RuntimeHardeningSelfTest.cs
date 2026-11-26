@@ -2019,6 +2019,17 @@ namespace DesktopAICompanion
                     RemoteCatalogClient.ParseAppVersion("") == "");
                 Check("update: a non-string version is refused rather than coerced",
                     RemoteCatalogClient.ParseAppVersion("{\"app\":{\"version\":19.8}}") == "");
+                // ---- lane bl/d ----
+                // N-bd-w6-docs-1-04 (owner decision): the weekly companion check TELLS the user, with the count, and says
+                // nothing when every companion is current.
+                string[] petBalloonOne = StartUp.PetUpdateBalloon(1), petBalloonThree = StartUp.PetUpdateBalloon(3);
+                string petBalloons = (StartUp.PetUpdateBalloon(0) == null ? "none" : "a balloon") + " / " +
+                    (petBalloonOne == null ? "none" : petBalloonOne[0] + ": " + petBalloonOne[1]) + " / " +
+                    (petBalloonThree == null ? "none" : petBalloonThree[1]);
+                Check("update: the weekly companion check announces newer companions with their count, and nothing when all are current (" +
+                      petBalloons + ")",
+                    petBalloons == "none / Companion update available: 1 companion has a newer version — click here to open Settings, " +
+                                   "Companions. / 3 companions have a newer version — click here to open Settings, Companions.");
 
                 // LETTING GO. The underside grip pins y to 0 and BOTH of its release conditions test y, so
                 // anything that keeps the grip while wanting to move vertically is stuck for ever. That

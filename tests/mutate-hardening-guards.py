@@ -6846,6 +6846,14 @@ CASES = (
      b'if (RaisesLandedWindow(EnumWindowsForSelfTest != null, () => Program.MyData.GetWindowForeground()))\n',
      b'if (RaisesLandedWindow(EnumWindowsForSelfTest == null, () => Program.MyData.GetWindowForeground()))\n',
      'lane bl/d: FallDetect raises the landed-on window only under RaisesLandedWindow'),
+    # N-bd-w6-docs-1-04: the check computes the balloon and never shows it.
+    ('lane bl/d: the weekly companion check computes its balloon and never shows it (N-bd-w6-docs-1-04)',
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'                if (balloon != null)\n'
+     b'                    PostToUi(delegate\n',
+     b'                if (balloon != null && balloon == null)\n'
+     b'                    PostToUi(delegate\n',
+     'lane bl/d: the weekly companion check shows its count in a balloon'),
 )
 
 

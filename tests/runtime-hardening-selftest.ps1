@@ -7885,6 +7885,19 @@ Assert-True ($bldFall.Length -gt 0 -and [regex]::Matches($bldFall, 'NativeMethod
 Assert-True ($bldFall -cmatch 'if \(RaisesLandedWindow\(EnumWindowsForSelfTest != null, \(\) => Program\.MyData\.GetWindowForeground\(\)\)\)\s*\{\s*NativeMethods\.ShowWindow\(window, 5\);\s*NativeMethods\.SetForegroundWindow\(window\);') (
     'lane bl/d: FallDetect raises the landed-on window only under RaisesLandedWindow(EnumWindowsForSelfTest != null, the option) (N-bd-int-w3-12)')
 
+# THE WEEKLY COMPANION CHECK SHOWS ITS ANSWER (N-bd-w6-docs-1-04). --hardening-selftest asserts the balloon's words
+# (StartUp.PetUpdateBalloon); this asserts that RunPetUpdateCheckAsync asks for it with the check's own count, AFTER
+# that count exists, and hands both strings to the tray icon's balloon whose click opens Settings, Companions. On the
+# comment-stripped method, ending at the next private member. WITNESS first: the body and its stale list were found.
+$bldPetCheck = Get-MethodBody (Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\StartUp.cs') -Raw)) 'private async System.Threading.Tasks.Task RunPetUpdateCheckAsync()'
+$bldStaleAt = $bldPetCheck.IndexOf('List<string> stale = ', [StringComparison]::Ordinal)
+Assert-True ($bldPetCheck.Length -gt 0 -and $bldStaleAt -ge 0) (
+    'lane bl/d: WITNESS RunPetUpdateCheckAsync and its stale list were found in comment-stripped StartUp.cs')
+$bldBalloonAt = $bldPetCheck.IndexOf('string[] balloon = PetUpdateBalloon(stale.Count);', [StringComparison]::Ordinal)
+Assert-True ($bldBalloonAt -gt $bldStaleAt -and
+             $bldPetCheck -cmatch 'if \(balloon != null\)\s*PostToUi\(delegate\s*\{\s*if \(pi != null\)\s*pi\.ShowBalloon\(balloon\[0\], balloon\[1\], delegate \{ DesktopAICompanion\.Wpf\.OptionsShell\.Open\("Companions"\); \}\);') (
+    'lane bl/d: the weekly companion check shows its count in a balloon that opens Settings, Companions (N-bd-w6-docs-1-04)')
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

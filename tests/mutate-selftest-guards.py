@@ -30557,6 +30557,14 @@ CASES = (
      REMINDER_CSPROJ, REMINDER_DLL,
      "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
      "join tray: a declined meeting is not offered to join while Skip meetings I've declined is on"),
+    # N-bd-w6-docs-1-04: the weekly companion check announces nothing again.
+    ("lane bl/d: the weekly companion check never announces (N-bd-w6-docs-1-04)",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            if (newer <= 0) return null;\n',
+     b'            if (newer <= 0 || newer > 0) return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "update: the weekly companion check announces newer companions with their count"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
