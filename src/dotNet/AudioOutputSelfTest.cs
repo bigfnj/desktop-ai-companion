@@ -599,6 +599,78 @@ namespace DesktopAICompanion
                 ok &= Check(sb, "a second clean stop of the chosen device soon after moves the next sound to the default",
                     started && device == Guid.Empty && output.ChosenDeviceFailed);
             }
+
+            // ---- lane bl/d ----
+            // N-audit-1106-218 (owner decision (b)): the chosen device comes back. It cannot be opened (the stand-in throws for
+            // it, the synchronous half of a device that is gone), the default takes the sound, and the clock and the device
+            // list are the seams': inside the interval nothing changes even with the device listed; after it, a device still
+            // gone keeps the default and costs no reopen; one interval later, with the device back, listed and nothing playing,
+            // the next sound opens the chosen device again. The synchronous path, so these legs ask about the comeback alone
+            // and not about OnPlaybackStopped, which the checks above grade.
+            using (var output = new AudioOutput())
+            {
+                Guid chosen = Guid.NewGuid();
+                DateTime now = new DateTime(2026, 11, 25, 12, 0, 0, DateTimeKind.Utc);
+                bool listed = false, gone = true;
+                output.UtcNow = delegate { return now; };
+                output.DeviceListed = delegate (Guid d) { return listed && d == chosen; };
+                var opened = new System.Collections.Generic.List<StoppableOutput>();
+                output.OpenOutput = delegate (Guid d)
+                {
+                    if (gone && d == chosen) throw new InvalidOperationException("stand-in headset unplugged");
+                    var o = new StoppableOutput(); opened.Add(o); return o;
+                };
+                output.SetDevice(chosen.ToString());
+                Func<string> where = delegate
+                {
+                    Guid? at;
+                    bool on = output.EnsureStartedForTest(out at);
+                    return !on ? "off" : at == chosen ? "chosen" : at == Guid.Empty ? "default" : "elsewhere";
+                };
+                string fellBack = where();
+                listed = true;
+                now = now.AddMinutes(1);
+                string inside = where();
+                listed = false;
+                now = now.AddMinutes(2);
+                string stillGone = where();
+                listed = true;
+                gone = false;
+                now = now.AddMinutes(1);
+                string tooSoon = where();
+                now = now.AddMinutes(1.5);
+                string back = where();
+                string got = fellBack + ", " + inside + ", " + stillGone + ", " + tooSoon + ", " + back + " (" + opened.Count + " opened)";
+                ok &= Check(sb, "the chosen device comes back once per retry interval when it is listed again (default, default, default, " +
+                                "default, chosen (2 opened) expected; got " + got + ")",
+                    got == "default, default, default, default, chosen (2 opened)");
+            }
+            // ...and not over a sound: a tone added on the fallback (the stand-in reads nothing, so it stays playing) keeps the
+            // default past the interval with the device listed.
+            using (var output = new AudioOutput())
+            {
+                Guid chosen = Guid.NewGuid();
+                DateTime now = new DateTime(2026, 11, 25, 12, 0, 0, DateTimeKind.Utc);
+                bool gone = true;
+                output.UtcNow = delegate { return now; };
+                output.DeviceListed = delegate (Guid d) { return d == chosen; };
+                var opened = new System.Collections.Generic.List<StoppableOutput>();
+                output.OpenOutput = delegate (Guid d)
+                {
+                    if (gone && d == chosen) throw new InvalidOperationException("stand-in headset unplugged");
+                    var o = new StoppableOutput(); opened.Add(o); return o;
+                };
+                output.SetDevice(chosen.ToString());
+                output.PlayTestTone();   // fails over to the default, where the tone stays playing
+                gone = false;
+                now = now.AddMinutes(3);
+                Guid? at;
+                bool on = output.EnsureStartedForTest(out at);
+                string held = (!on ? "off" : at == chosen ? "chosen" : at == Guid.Empty ? "default" : "elsewhere") + " (" + opened.Count + " opened)";
+                ok &= Check(sb, "the chosen device does not take over while a sound plays on the fallback (default (1 opened) expected; got " +
+                                held + ")",
+                    held == "default (1 opened)");
+            }
             return ok;
         }
 

@@ -102,6 +102,17 @@ namespace DesktopAICompanion
         /// it latches as an error does. <see cref="DateTime.MinValue"/> until the first.
         /// </summary>
         private DateTime _cleanStopReopenedUtc = DateTime.MinValue;
+        /// <summary>
+        /// When a sound played on the FALLBACK may first try the chosen device again (N-audit-1106-218, owner decision (b)).
+        /// One stop of the chosen device moved all audio to the default for the rest of the session: _chosenDeviceFailed
+        /// was cleared only by SetDevice and by the _unavailable retry, which never runs while the default keeps working.
+        /// Set one <see cref="RetryInterval"/> on whenever the chosen device fails, and again after each look.
+        /// </summary>
+        private DateTime _chosenRetryAfterUtc = DateTime.MinValue;
+        /// <summary>Whether a playback device is listed now (DirectSoundOut.Devices). A seam for --audio-selftest.</summary>
+        internal Func<Guid, bool> DeviceListed = ListedNow;
+        /// <summary>The clock the chosen device's retry reads. A seam for --audio-selftest.</summary>
+        internal Func<DateTime> UtcNow = delegate { return DateTime.UtcNow; };
         /// <summary>The device the running output was opened on; null when nothing is running.</summary>
         private Guid? _runningDevice;
         /// <summary>How many times the output thread reported a stop we did not ask for.</summary>
@@ -550,6 +561,27 @@ namespace DesktopAICompanion
 
         private bool EnsureStarted()
         {
+            // BACK TO THE CHOSEN DEVICE (N-audit-1106-218, owner decision (b)). On the fallback, once per RetryInterval: when
+            // the chosen device is listed again and nothing is playing, the fallback closes and this sound opens the chosen
+            // device, as a user who picked a headset expects when it is plugged back in. Listed first, so a device still gone
+            // costs no sound; nothing playing first, so no speech line is cut. A device listed but still failing falls back
+            // again below and waits one more interval.
+            if (_started && _chosenDeviceFailed && _deviceId != Guid.Empty && _runningDevice == Guid.Empty &&
+                UtcNow() >= _chosenRetryAfterUtc)
+            {
+                _chosenRetryAfterUtc = UtcNow() + RetryInterval;
+                if (NothingPlaying() && DeviceListed(_deviceId))
+                {
+                    DisposeOutput();
+                    _chosenDeviceFailed = false;
+                    try
+                    {
+                        DiagnosticLog.Write(LogCategory.Audio, "info", null,
+                            "audio output: the chosen device " + _deviceId + " is listed again and nothing is playing; the next sound opens it");
+                    }
+                    catch { }
+                }
+            }
             if (_started) return true;
             if (_unavailable)
             {
@@ -563,9 +595,27 @@ namespace DesktopAICompanion
             if (_deviceId != Guid.Empty)
             {
                 _chosenDeviceFailed = true;                             // chosen device gone -> default
+                _chosenRetryAfterUtc = UtcNow() + RetryInterval;
                 if (TryStart(Guid.Empty)) return true;
             }
             MarkUnavailable();
+            return false;
+        }
+
+        /// <summary>Whether no clip is playing or queued in the mixer.</summary>
+        private bool NothingPlaying()
+        {
+            lock (_liveSync) return _live.Count == 0;
+        }
+
+        private static bool ListedNow(Guid device)
+        {
+            try
+            {
+                foreach (DirectSoundDeviceInfo d in DirectSoundOut.Devices)
+                    if (d.Guid == device) return true;
+            }
+            catch { }
             return false;
         }
 
@@ -668,7 +718,8 @@ namespace DesktopAICompanion
                     // the callback; the next play is the natural moment, and it costs that one sound nothing
                     // but the fallback it would have had anyway.
                     _chosenDeviceFailed = true;
-                    next = "the next sound goes to the default device";
+                    _chosenRetryAfterUtc = UtcNow() + RetryInterval;
+                    next = "the next sound goes to the default device, and the chosen one is tried again when it is listed";
                 }
                 else
                 {
