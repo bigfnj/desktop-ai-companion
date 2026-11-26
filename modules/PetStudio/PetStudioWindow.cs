@@ -2003,7 +2003,7 @@ namespace DesktopAICompanion.PetStudioModule
             string key = SpriteKey(report);
             if (!string.Equals(key, _spriteKey, StringComparison.Ordinal))
             {
-                _sprite = PetSprite.TryDecode(report.SpritePngBase64, report.TilesX, report.TilesY, report.TransparencyColor);
+                _sprite = PetSprite.TryDecode(report.SpritePngBase64, report.TilesX, report.TilesY, report.TransparencyColor, report.SpritePages);
                 _spriteKey = key;
             }
 
@@ -2044,7 +2044,11 @@ namespace DesktopAICompanion.PetStudioModule
         {
             string b = r.SpritePngBase64 ?? "";
             string ends = b.Length > 64 ? b.Substring(0, 32) + b.Substring(b.Length - 32) : b;
-            return r.TilesX + "x" + r.TilesY + "|" + r.TransparencyColor + "|" + b.Length + "|" + ends;
+            // A paged sheet's further pages count too (N-shimeji-pages-thumbnails-01): their grids and lengths.
+            var pages = new System.Text.StringBuilder();
+            foreach (PetReport.SpritePage p in r.SpritePages)
+                pages.Append('|').Append(p.TilesX).Append('x').Append(p.TilesY).Append(':').Append((p.PngBase64 ?? "").Length);
+            return r.TilesX + "x" + r.TilesY + "|" + r.TransparencyColor + "|" + b.Length + "|" + ends + pages;
         }
 
         private void RenderReport(PetReport report)

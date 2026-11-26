@@ -30384,6 +30384,12 @@ CASES = (
      b'if (t.TypeId == null) { fromTitle = false; break; }',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', "WITNESS audit-1106-309: a pack installed under another title's ids is not taken for an earlier version"),
+    ('bl/b: a paged sheet\'s thumbnails cut the first page only again (N-shimeji-pages-thumbnails-01)',
+     os.path.join(REPO, "modules", "PetStudio", "PetSprite.cs"),
+     b'                    sheets.Add(next);\n',
+     b'                    break;\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', "a paged sheet's thumbnails cut every page"),
     # ---- end lane bl/b ----
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.
