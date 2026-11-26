@@ -2111,8 +2111,8 @@ Assert-True (-not $setupLineBody.Contains('VsCodeSetup.Inspect(')) (
 Assert-True ($setupLineBody.Contains('BeginSetupProbe()')) (
     'SetupStatusLine asks for the probe in the background instead, so the next pane build has it')
 
-# The tick worker must be handed ArgvPath rather than reading it. CompanionHost.ModuleSettings is a
-# bare Dictionary<string,string> with no lock, written on the UI thread on every Apply. The tick's own
+# The tick worker must be handed ArgvPath rather than reading it. CompanionHost.ModuleSettings's Get and Set
+# touch its Dictionary<string,string> with no lock (only Load and Save hold one), written on the UI thread on every Apply. The tick's own
 # comment says every value on that beat is copied across the boundary; ArgvPath was the exception,
 # and it hid behind a property so it did not read as a settings access.
 $tickBody = Get-MethodBody (Remove-LineComments $agentFlowSource) `

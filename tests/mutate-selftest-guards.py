@@ -28724,14 +28724,16 @@ CASES = (
     # in by the compiler's SourceLink property naming the synthetic map under tools\ShimejiConvert\fixtures\symbols,
     # so it fires in any copy of the repository. The two rooted-path cases below follow the test's new share-root
     # pattern (same intent, new bytes); the new legs are under burndown/w14-tests-core-1.
-    ("bd-w13-contracts-1: ModuleKit keeps the SDK's default Source Link record again (N-bd-w12-converter-1-01); bd-w14-tests-core-1: re-pointed at a record the build puts in directly (N-bd-w13-review-02)",
+    # Renamed by lane bl/e (N-bd-w14-review-16): the mutant no longer re-enables the SDK's default record; it keeps
+    # EnableSourceLink false and puts a synthetic fixture record in through the SourceLink property.
+    ("bd-w13-contracts-1: ModuleKit's shipped symbols carry a Source Link record again, a synthetic fixture map put in through the SourceLink property with EnableSourceLink still false (N-bd-w12-converter-1-01; re-pointed by bd-w14-tests-core-1, N-bd-w13-review-02)",
      MODULEKIT_CSPROJ,
      b"    <EnableSourceLink>false</EnableSourceLink>\n",
      b"    <EnableSourceLink>false</EnableSourceLink>\n"
      b"    <SourceLink>$(MSBuildThisFileDirectory)..\\..\\tools\\ShimejiConvert\\fixtures\\symbols\\sourcelink.json</SourceLink>\n",
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "ModuleKit: the shipped symbols carry a Source Link record"),
-    ("bd-w13-contracts-1: Contracts keeps the SDK's default Source Link record again (N-bd-w12-converter-1-01); bd-w14-tests-core-1: re-pointed at a record the build puts in directly (N-bd-w13-review-02)",
+    ("bd-w13-contracts-1: Contracts' shipped symbols carry a Source Link record again, a synthetic fixture map put in through the SourceLink property with EnableSourceLink still false (N-bd-w12-converter-1-01; re-pointed by bd-w14-tests-core-1, N-bd-w13-review-02)",
      os.path.join(REPO, "src", "DesktopAICompanion.Contracts", "DesktopAICompanion.Contracts.csproj"),
      b"    <EnableSourceLink>false</EnableSourceLink>\n",
      b"    <EnableSourceLink>false</EnableSourceLink>\n"

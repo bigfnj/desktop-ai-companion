@@ -1554,8 +1554,8 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>Settings writes from a background task go through here, for the same reason host calls
         /// go through <see cref="Announce"/>. _settings is ONE shared instance cached at Init, and
-        /// CompanionHost.ModuleSettings is a bare unsynchronised Dictionary whose Save serialises it -- which
-        /// the pane's Apply does on the UI thread. An unmarshalled Set from a continuation races that
+        /// CompanionHost.ModuleSettings's Get and Set touch its Dictionary with no lock (its Load and Save hold one), and
+        /// Save serialises that Dictionary -- which the pane's Apply does on the UI thread. An unmarshalled Set from a continuation races that
         /// Serialize, throws "Collection was modified" inside Save, which swallows it and returns false, and
         /// the user is told their edits did not save.</summary>
         private void PersistOnUi(Action write)

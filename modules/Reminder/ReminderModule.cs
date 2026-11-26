@@ -1855,9 +1855,9 @@ namespace DesktopAICompanion.ReminderModule
 
         // --- settings writes outside the pane's Apply (RA-178) ----------------------------------------
         // Five writes happen outside Apply -- the fired set, the personal list, the briefing stamp, a chime pick
-        // and the migration marker -- and every one of them ignored Save()'s false. The host's Save is a
-        // File.WriteAllText inside a try/catch (CompanionHost.ModuleSettings), so a settings.json a backup agent
-        // holds for a few seconds fails it silently: "Add a reminder" and "Browse for a chime" answered ✓ over an
+        // and the migration marker -- and every one of them ignored Save()'s false. The host's Save writes through
+        // AtomicFile.TryWriteAllText under one lock per settings path (CompanionHost.ModuleSettings) and returns false
+        // when the write fails, so a settings.json a backup agent holds for a few seconds fails it: "Add a reminder" and "Browse for a chime" answered ✓ over an
         // unsaved edit, and a restart with no later successful save re-fired the ids still in their lead window
         // and re-fired a once-only personal reminder, the F199 commitments lost after all. Now one latch: the
         // first failure is logged, the tick retries (the module keeps ONE handle, so under the shipped host the

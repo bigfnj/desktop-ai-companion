@@ -90,19 +90,20 @@ neglect.
 - **`IHost.ContextChanged` is the push half for a reader that must REACT to a change, and
   Remembrance reading `ReadContext` instead is NOT the bug.** Decided 2026-09-17, after an audit
   found the event has zero subscribers anywhere in the repo. Reminder publishes `meeting.current`
-  (`modules/Reminder/ReminderModule.cs:1358`); Remembrance, the only consumer, calls
-  `ReadContext` (`modules/Remembrance/RemembranceModule.cs:960`). The two readings on the table were
+  (`PublishMeetingContext` in `modules/Reminder/ReminderModule.cs`); Remembrance, the only consumer, calls
+  `ReadContext` (`StartRecording` in `modules/Remembrance/RemembranceModule.cs`). The two readings on the table were
   "it exists for out-of-tree modules" and "Remembrance should subscribe, so the polling is the bug".
   It is the first, and the deciding detail is that Remembrance does **not poll**: it reads once,
   inside `StartRecording()`, at the instant the value is used. (Its meeting-end watch, added later,
-  reads it again on each watch tick, `modules/Remembrance/RemembranceModule.Watch.cs:256` and `:272`:
+  reads it again on each watch tick, `OnWatchTick` through `ReadMeetingJson` in
+  `modules/Remembrance/RemembranceModule.Watch.cs`:
   still a read at the instant of use, still no subscription.) Three reasons that pull is the
   stronger pattern for this consumer, each readable in the code rather than argued:
   1. The host RETAINS the value. `CompanionHost._context`
-     (`src/dotNet/Plugins/CompanionHost.cs:1211`) is a dictionary that outlives every raise, so a
+     (`src/dotNet/Plugins/CompanionHost.cs`) is a dictionary that outlives every raise, so a
      reader arriving late still gets the current value, while a late SUBSCRIBER gets nothing until
      the next publish.
-  2. The publisher publishes **only on change** (`ReminderModule.cs:1356` returns early when the
+  2. The publisher publishes **only on change** (`PublishMeetingContext` returns early when the
      JSON is unchanged). One meeting publishes once, possibly an hour before the user presses
      Record, so "wait for the next event" is not a substitute for "read the value now".
   3. A subscription is one more handler `Shutdown` has to detach, and a handler that outlived
@@ -112,7 +113,7 @@ neglect.
   So the channel's push half is for a module that must act ON THE CHANGE, which no module in this
   repo does yet, and `PluginApi.cs` now says so in the channel's own comment. **What the decision
   left open**, the raise itself, is closed and no longer filed in [`../BACKLOG.md`](../BACKLOG.md):
-  `SharedContextChannel` in `src/dotNet/Plugins/ModuleHostSelfTest.cs:1318` drives the real
+  `SharedContextChannel` in `src/dotNet/Plugins/ModuleHostSelfTest.cs` drives the real
   `CompanionHost.PublishContext` raise (delivery with the key, a throwing subscriber that does not
   stop the next one, and a late subscriber that gets nothing while a late reader gets the value).
   The shipped test double mirrors the raise too (`ModuleKit.Testing.RecordingHost.PublishContext`),
@@ -212,7 +213,8 @@ those two was true.
 
 ### Fortunes does not declare Network, and that is correct (2026-09-17)
 
-Fortunes triggers real HTTPS catalog fetches and pack downloads (`FortunesModule.cs:1756` and `:1948`)
+Fortunes triggers real HTTPS catalog fetches and pack downloads (its calls to the host's `FetchCatalogItemsAsync` and
+`DownloadCatalogItemAsync` in `FortunesModule.cs`)
 while its shipped consent line reads "Speech, ScreenContext, Storage". Raised by the ABI audit as a
 possible under-declaration, ranked low by it, and settled here as NOT one.
 
@@ -4641,7 +4643,7 @@ saying that changing the speed or unticking "Stop when Caps Lock is on" starts i
 made that sentence true: a pane Apply that changed the speed or unticked "Stop when Caps Lock is on" switched such an off
 back on and cleared its reason in its own Save(), as those choices end a session stop. Its review found what that did to
 the user's next Apply. The options window re-reads a pane after Apply only when the schema has an Info or Header row
-(`RefreshAfterApply`, `src/Portable/Wpf/OptionsWindow.cs:450-454` and `:520-535`), and this schema has neither, so the
+(`RefreshAfterApply` in `src/Portable/Wpf/OptionsWindow.cs`, read by the Apply path and overridden by the schema pane), and this schema has neither, so the
 pane went on showing the off it had loaded. The next Apply from it, picking another speed or changing only the announce
 box, sent that off; `SavePaneValues` compares the submitted on/off with the disk's, which now read on, took it for the
 user's Off, cleared the reason and saved a plain off the user never picked. That is the failure this version exists to
@@ -8400,8 +8402,8 @@ them in a commit message.
 ## Numbers in documentation
 
 **A number nobody re-measures goes stale, so make the code count it.**
-`tests/DesktopAICompanion.CoreTests/Program.cs:206-212` is the in-repo model: it **counts** its groups
-(`_groups`, incremented in `Run` and printed in the summary at `:193-194`) rather than hardcoding them,
+`tests/DesktopAICompanion.CoreTests/Program.cs` is the in-repo model: it **counts** its groups
+(the `_groups` field, incremented in `Run` and printed in the summary's "PASS: " line) rather than hardcoding them,
 and the comment beside it records the drift that motivated it — *"the
 literal in the summary line had drifted five groups behind reality, so it reported 26 while 31 groups
 ran."*

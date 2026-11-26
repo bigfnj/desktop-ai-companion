@@ -1150,7 +1150,9 @@ namespace DesktopAICompanion
                     Check("ride: a CLOAKED window over the ridden window's top edge does not knock the pet off it (moved 40,80 sunk 0 " +
                           "[cloak hr=0 visible=True cloaked=True title='ride cloak probe'] expected; moved " + cloakedRide + ")",
                           cloakedRide == "40,80 sunk 0 [cloak hr=0 visible=True cloaked=True title='ride cloak probe']");
-                    // POSITIVE CONTROL for the check above: a window the user CAN see over the same edge still covers it, or
+                    // POSITIVE CONTROL for the check above: a window IsWindowVisible reports and DWM does not cloak, over the
+                    // same edge, still covers it (the probe is a layered window at Opacity 0, so this proves the walk's notion
+                    // of visible, not what a user sees; N-bd-int-w3-06), or
                     // a walk that counted nothing at all would pass every ride check. Asked of CheckTopWindow directly, as the
                     // still step asks it: a covered pet drops through SetNewAnimation(-1) here (the staged document has no
                     // next animation), whose respawn needs the running app. "without it" is the same walk with the probe left
