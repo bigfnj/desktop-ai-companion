@@ -30612,6 +30612,33 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "remembrance cloud key: a recording's summary to a host the saved key was not proved on"),
+    # N-host-module-update-runtime-01, graded by --wpf-options-selftest. "lane bl/d: runtime" for one --only.
+    ("lane bl/d: runtime: Update all reads a framework load failure as the loader's text again (N-host-module-update-runtime-01)",
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'                if (name.StartsWith("System.", StringComparison.Ordinal) || name.StartsWith("Microsoft.", StringComparison.Ordinal)) return true;\n',
+     b'                if (name.StartsWith("Sys.", StringComparison.Ordinal) || name.StartsWith("Microsoft.", StringComparison.Ordinal)) return true;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "Update all: when .NET was replaced under the app, the run stops at the first module"),
+    ("lane bl/d: runtime: Update all names the cause but keeps fetching (N-host-module-update-runtime-01)",
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'                                        lines[toFetch[rest]] = "\xe2\x9c\x97 Stopped before updating " + offers[toFetch[rest]].Module.Name + ".";\n'
+     b'                                    break;\n'
+     b'                                }\n'
+     b'                            }\n',
+     b'                                        lines[toFetch[rest]] = "\xe2\x9c\x97 Stopped before updating " + offers[toFetch[rest]].Module.Name + ".";\n'
+     b'                                }\n'
+     b'                            }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "Update all: when .NET was replaced under the app, the run stops at the first module"),
+    ("lane bl/d: runtime: the pane blames .NET while the runtime folder is still there (N-host-module-update-runtime-01)",
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'            return gone ? RuntimeReplacedText : null;\n',
+     b'            return RuntimeReplacedText;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "Update all: WITNESS with the runtime folder present the same failures read as the loader's own words"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

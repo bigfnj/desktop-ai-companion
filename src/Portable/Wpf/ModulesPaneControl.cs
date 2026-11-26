@@ -916,7 +916,7 @@ namespace DesktopAICompanion.Wpf
             catch (Exception ex)
             {
                 DiscardStaged(stagedHere);
-                if (IsLoaded) _status.Text = "Couldn't update " + module.Name + ": " + PaneText.Short(ex.Message);
+                if (IsLoaded) _status.Text = "Couldn't update " + module.Name + ": " + (RuntimeReplacedReason(ex) ?? PaneText.Short(ex.Message));
             }
             finally
             {
@@ -1008,6 +1008,39 @@ namespace DesktopAICompanion.Wpf
         /// A failure part-way deletes what this call staged (F366) and rethrows, so the caller's catch has
         /// nothing of this call's left to clean up.
         /// </summary>
+        /// <summary>What a module update says when .NET was replaced under the running app (N-host-module-update-runtime-01).</summary>
+        internal const string RuntimeReplacedText =
+            ".NET was updated while the app was running, so no module can be updated until the app restarts. Restart it, then update again.";
+
+        /// <summary>
+        /// Whether <paramref name="ex"/> (or an inner exception) is a framework assembly that could not be loaded: a
+        /// FileNotFoundException or FileLoadException naming a System.* or Microsoft.* assembly. Seen 2026-11-23: a .NET
+        /// servicing update installed a new runtime and removed the folder of the one the app was running on, and
+        /// ZipFile, loaded lazily on the first module update, could no longer be found, so each module's line read the raw
+        /// loader text and nothing named the cause. Pure.
+        /// </summary>
+        internal static bool IsFrameworkLoadFailure(Exception ex)
+        {
+            for (Exception e = ex; e != null; e = e.InnerException)
+            {
+                var missing = e as FileNotFoundException;
+                var refused = e as FileLoadException;
+                string name = missing != null ? missing.FileName : refused != null ? refused.FileName : null;
+                if (string.IsNullOrEmpty(name)) continue;
+                if (name.StartsWith("System.", StringComparison.Ordinal) || name.StartsWith("Microsoft.", StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>The words for an update that failed because the process's own runtime folder is gone, else null.</summary>
+        private string RuntimeReplacedReason(Exception ex)
+        {
+            if (!IsFrameworkLoadFailure(ex) || _seams.RuntimeFolderGone == null) return null;
+            bool gone;
+            try { gone = _seams.RuntimeFolderGone(); } catch { gone = false; }
+            return gone ? RuntimeReplacedText : null;
+        }
+
         private async Task<string> StageUpdateAsync(CatalogModule module, CancellationToken token)
         {
             string installDir = SafeModuleDir(module.Id);   // validates the id, and where it will land
@@ -1228,9 +1261,18 @@ namespace DesktopAICompanion.Wpf
                             }
                             catch (Exception ex)
                             {
-                                // This module's line, and the run goes on to the next one.
+                                // This module's line, and the run goes on to the next one -- unless .NET itself was replaced
+                                // under the app (N-host-module-update-runtime-01): then every module after it fails the same
+                                // way, so the run stops here and says what finishes it.
                                 DiscardStaged(stagedHere);
-                                lines[toFetch[n]] = "✗ Couldn't update " + module.Name + ": " + PaneText.Short(ex.Message);
+                                string replaced = RuntimeReplacedReason(ex);
+                                lines[toFetch[n]] = "✗ Couldn't update " + module.Name + ": " + (replaced ?? PaneText.Short(ex.Message));
+                                if (replaced != null)
+                                {
+                                    for (int rest = n + 1; rest < toFetch.Count; rest++)
+                                        lines[toFetch[rest]] = "✗ Stopped before updating " + offers[toFetch[rest]].Module.Name + ".";
+                                    break;
+                                }
                             }
                         }
                     }
@@ -1674,11 +1716,19 @@ namespace DesktopAICompanion.Wpf
         /// <summary>Why a module on disk did not load, or null (2026-11-02, so a Reinstall row can be laid out under
         /// --wpf-options-selftest): the running host's failures, shipped. Null in a probe that sets none: no module failed.</summary>
         internal Func<string, DesktopAICompanion.Plugins.ModuleLoadFailure> LoadFailure;
+        /// <summary>Whether the .NET runtime folder this process loaded from is gone (N-host-module-update-runtime-01): the
+        /// folder of the core library, shipped. Null in a probe that sets none: the runtime is where it was.</summary>
+        internal Func<bool> RuntimeFolderGone;
 
         internal static ModulesPaneSeams Live()
         {
             return new ModulesPaneSeams
             {
+                RuntimeFolderGone = delegate
+                {
+                    string folder = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+                    return !string.IsNullOrEmpty(folder) && !Directory.Exists(folder);
+                },
                 ModulesRoot = Path.Combine(AppContext.BaseDirectory, "modules"),
                 StagingRoot = DesktopAICompanion.Plugins.PendingModuleUpdates.DefaultStagingRoot,
                 MarkForUpdate = DesktopAICompanion.Plugins.PendingModuleUpdates.MarkForUpdate,
