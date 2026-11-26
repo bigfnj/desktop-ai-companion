@@ -24,6 +24,13 @@ PARENT_ERR = b"PARENT_STDERR|"
 LATE_OUT = b"LATE_STDOUT|"
 LATE_ERR = b"LATE_STDERR|"
 PYTHON_FLAGS = ("-I", "-S", "-X", "utf8")
+# The spawn-late tests' budget (N-bd-int-w3-23). The direct child is an interpreter that starts a second one, the late
+# writer, and returns only once that writer says it is ready, so the bound covers two interpreter startups. At 3 s it
+# failed in 3 of 6 runs during step 11 verification, each time beside another heavy job, with no code fault. It must
+# stay well below WRITER_RELEASE_WAIT: a capture that wrongly waited for the inherited writer's EOF would then run into
+# the budget (TimeoutExpired) long before the writer gave up waiting and finished on its own.
+SPAWN_BUDGET = 10
+WRITER_RELEASE_WAIT = 30.0
 
 
 def _wait_for_file(path, timeout=5.0):
@@ -70,7 +77,7 @@ def _fixture(mode, arguments):
     if mode == "late-writer":
         directory = Path(arguments[0])
         (directory / "writer-ready.txt").write_text("ready", encoding="ascii")
-        released = _wait_for_file(directory / "release.txt", timeout=8.0)
+        released = _wait_for_file(directory / "release.txt", timeout=WRITER_RELEASE_WAIT)
         offsets = {"stdout": os.lseek(1, 0, os.SEEK_CUR),
                    "stderr": os.lseek(2, 0, os.SEEK_CUR),
                    "released": released}
@@ -88,7 +95,7 @@ def _fixture(mode, arguments):
         if not _wait_for_file(directory / "writer-ready.txt"):
             return 11
         if mode == "spawn-timeout":
-            time.sleep(10)
+            time.sleep(3 * SPAWN_BUDGET)
         return 0
     raise ValueError("unknown synthetic fixture mode")
 
@@ -107,6 +114,12 @@ class MutationCaptureTests(unittest.TestCase):
 
     def tearDown(self):
         self.capture_location.stop()
+        # A late writer still waiting holds its inherited capture files open, so removing the folder under it failed
+        # with WinError 5 after a timed-out run and left a mutation-capture-check-* folder in tests (N-bd-int-w3-23).
+        # Release it and wait for it to finish first; a writer that never started has nothing to wait for.
+        if (self.root / "writer-ready.txt").exists() and not (self.root / "writer-finished.txt").exists():
+            (self.root / "release.txt").write_text("release", encoding="ascii")
+            _wait_for_file(self.root / "writer-finished.txt", timeout=WRITER_RELEASE_WAIT)
         self.assertEqual(self.root.parent, Path(__file__).resolve().parent)
         self.assertTrue(self.root.name.startswith("mutation-capture-check-"))
         self.directory.cleanup()
@@ -195,7 +208,7 @@ class MutationCaptureTests(unittest.TestCase):
 
     def test_parent_exit_does_not_wait_for_inherited_writer_eof(self):
         try:
-            result = mutation_process.run_bytes(self.command("spawn-late", self.root), timeout=3)
+            result = mutation_process.run_bytes(self.command("spawn-late", self.root), timeout=SPAWN_BUDGET)
             self.assertEqual(result.returncode, 0)
             self.assertEqual((result.stdout, result.stderr), (PARENT_OUT, PARENT_ERR))
             self.assertTrue((self.root / "writer-ready.txt").exists())
@@ -226,7 +239,7 @@ class MutationCaptureTests(unittest.TestCase):
 
         try:
             with patch.object(mutation_process, "_snapshot", side_effect=interleaved_snapshot):
-                result = mutation_process.run_bytes(self.command("spawn-late", self.root), timeout=3)
+                result = mutation_process.run_bytes(self.command("spawn-late", self.root), timeout=SPAWN_BUDGET)
             self.assertTrue(released)
             self.assertEqual((result.stdout, result.stderr), (PARENT_OUT, PARENT_ERR))
         finally:
@@ -254,7 +267,7 @@ class MutationCaptureTests(unittest.TestCase):
         try:
             with patch.object(mutation_process.tempfile, "tempdir", str(temp)), \
                     patch.object(mutation_process, "_snapshot", side_effect=observing_snapshot):
-                result = mutation_process.run_bytes(self.command("spawn-late", self.root), timeout=3)
+                result = mutation_process.run_bytes(self.command("spawn-late", self.root), timeout=SPAWN_BUDGET)
             self.assertEqual((result.stdout, result.stderr), (PARENT_OUT, PARENT_ERR))
             self.assertTrue(observed, "the snapshot ran")
             in_temp, beside = observed[0]
@@ -274,9 +287,9 @@ class MutationCaptureTests(unittest.TestCase):
         arguments = self.command("spawn-timeout", self.root)
         try:
             with self.assertRaises(subprocess.TimeoutExpired) as failure:
-                mutation_process.run_bytes(arguments, timeout=3)
+                mutation_process.run_bytes(arguments, timeout=SPAWN_BUDGET)
             self.assertEqual(failure.exception.cmd, arguments)
-            self.assertEqual(failure.exception.timeout, 3)
+            self.assertEqual(failure.exception.timeout, SPAWN_BUDGET)
             self.assertEqual(failure.exception.output, PARENT_OUT)
             self.assertEqual(failure.exception.stderr, PARENT_ERR)
             self.assertTrue((self.root / "writer-ready.txt").exists())
