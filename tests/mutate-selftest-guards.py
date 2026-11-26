@@ -28651,12 +28651,17 @@ CASES = (
     # N-bd-w12-review-05, graded through PRIVACY: during an unresolved merge the default mode skips the unmerged stages
     # again, reads a stage git grep -I calls binary, reads a stage of a protected path, or lists an unmerged protected
     # path once per stage again. "bd-w13-tests-scripts-1:" for one --only.
+    # Re-pointed by lane bl/e (N-bd-int-w3-27): emptying the stage loop also drops every symbolic link's stage (the wave
+    # 14 link fix reads links through the same loop), and the self-test stops at its first failure, the link check, so
+    # the expected label never printed and the case graded WRONG. The mutant now drops only the unmerged regular-file
+    # stages and leaves the links' entries, so the first failure is an unmerged-stage check: the first of them the
+    # self-test reaches, the stage-2-only file (measured: exactly that one failing label).
     ("bd-w13-tests-scripts-1: the default mode skips the unmerged stages again (N-bd-w12-review-05)",
      PRIVACY_PS1,
-     b"    foreach ($name in (Select-IndexedTextStages ([string[]]@($stages.Keys)) $Repository)) {\n",
-     b"    foreach ($name in @()) {\n",
+     b"        elseif ($entry[0].StartsWith('100') -and -not (Get-ProtectedPattern $path)) { $stages[':' + $entry[2] + ':' + $path] = @($path, $entry[1]) }\n",
+     b"        elseif ($false) { $stages[':' + $entry[2] + ':' + $path] = @($path, $entry[1]) }\n",
      None, None, PRIVACY, None,
-     "the unmerged text files were not each reported once from their stages"),
+     "an unmerged file whose identifier only ours (stage 2) carries was not reported"),
     ("bd-w13-tests-scripts-1: the unmerged stages are read binary or not (N-bd-w12-review-05)",
      PRIVACY_PS1,
      b"(@('grep', '--no-textconv', '-I', '-l', '-z', '-e', '', '--end-of-options') + $batch)",
