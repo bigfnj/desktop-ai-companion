@@ -7924,6 +7924,29 @@ if ($leGateTry -lt 0) { $leGateTry = $leGate.IndexOf("Push-Location `$repoRoot`n
 Assert-True ($leGateTry -ge 0 -and $leGateRevParse -gt $leGateTry -and $leGateStatus -gt $leGateRevParse -and $leGatePrint -gt $leGateStatus -and
              $leGateBuild -gt $leGatePrint) (
     "lane bl/e: run-gate.ps1 prints GATE-COMMIT (HEAD and the tree's state) inside its try, before the first build header (try $leGateTry, rev-parse $leGateRevParse, status $leGateStatus, print $leGatePrint, build $leGateBuild)")
+# CATALOG app.version FOLLOWS THE PUBLISHED RELEASES, NOT THE TAGS (N-bd-w2-packaging-ci-1-01, decision 189 option (a)).
+# The freshness check's check 2 and the catalog generator each load packaging\ReleaseVersions.ps1 and take the newest
+# release from Get-NewestPublishedRelease, and neither lists v* tags itself any more (a tag can stand with no release
+# behind it); build.yml's freshness step gives gh its token, without which CI refuses. Comment-stripped. WITNESS: the
+# library's CI refusal is still decided by GITHUB_ACTIONS, so the token wiring is not vacuous.
+$leRelFaults = @()
+foreach ($leRelScript in @('packaging\Test-ModulePublishFreshness.ps1', 'packaging\New-ContentCatalog.ps1')) {
+    $leRelText = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot $leRelScript) -Raw)
+    $leRelLoad = $leRelText.IndexOf(". (Join-Path `$PSScriptRoot 'ReleaseVersions.ps1')", [StringComparison]::Ordinal)
+    $leRelCall = $leRelText.IndexOf('$newestPublished = Get-NewestPublishedRelease -RepoRoot $RepoRoot', [StringComparison]::Ordinal)
+    if ($leRelLoad -lt 0 -or $leRelCall -le $leRelLoad) { $leRelFaults += ($leRelScript + ' does not load ReleaseVersions.ps1 and then call Get-NewestPublishedRelease') }
+    if ($leRelText -cmatch "tag'?,?\s*'?--list'?,?\s*'v\*'") { $leRelFaults += ($leRelScript + ' still lists v* tags itself') }
+}
+$leRelLibrary = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\ReleaseVersions.ps1') -Raw)
+$leRelFreshnessStep = @(& $leSteps 'build.yml' | Where-Object { $_ -cmatch '(?m)^          \.\\packaging\\Test-ModulePublishFreshness\.ps1\r?$' })
+if ($leRelFreshnessStep.Count -ne 1 -or $leRelFreshnessStep[0] -cnotmatch '(?m)^        env:\r?\n          GH_TOKEN: \$\{\{ github\.token \}\}\r?$') {
+    $leRelFaults += ('build.yml''s freshness step (' + $leRelFreshnessStep.Count + ' found) does not give gh GH_TOKEN')
+}
+Assert-True ($leRelLibrary -cmatch '\$env:GITHUB_ACTIONS -eq ''true''' -and $leRelLibrary -cmatch "release list --repo \`$Repository --exclude-drafts --exclude-pre-releases") (
+    'lane bl/e: WITNESS ReleaseVersions.ps1 reads published releases with gh and decides the CI refusal by GITHUB_ACTIONS')
+Assert-True ($leRelFaults.Count -eq 0) (
+    'lane bl/e: the catalog generator and the freshness check take app.version from the newest published release, and CI gives gh its token' +
+    $(if ($leRelFaults.Count) { ' -- ' + ($leRelFaults -join '; ') } else { '' }))
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

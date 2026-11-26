@@ -1119,4 +1119,54 @@ Invoke-Case 'G6_CONTROL_REFUSED_WITHOUT_ROWS' 'a #Pdb refusal that ignores the r
     -not (Test-G6Leg $g6NoPdbStreamNoRows)
 }
 
+# ---- lane bl/e ----
+# RV: THE NEWEST PUBLISHED RELEASE (N-bd-w2-packaging-ci-1-01, decision 189 option (a)). packaging\ReleaseVersions.ps1,
+# dot-sourced as the two packaging scripts load it, fed synthetic release and tag lists: the published list wins over a
+# newer tag whose release failed; a local run whose gh cannot answer is DEGRADED and falls back to the newest tag, saying
+# so; CI refuses an unreadable or empty list; and neither source readable refuses. No gh or git runs here.
+$releaseLibraryPath = Join-Path $RepoRoot 'packaging\ReleaseVersions.ps1'
+. $releaseLibraryPath
+Write-Host ('LOADED packaging/ReleaseVersions.ps1 sha256 ' + (Get-Sha256Hex ([IO.File]::ReadAllBytes($releaseLibraryPath))))
+$rvTags = { param($root) [pscustomobject]@{ Ok = $true; Tags = @('v1.11.2', 'v1.13.0', 'v1.12.0', 'vnext') } }
+$rvPublished = { param($repo) [pscustomobject]@{ Ok = $true; Reason = ''; Tags = @('v1.11.2', 'v1.12.0') } }
+$rvNoGh = { param($repo) [pscustomobject]@{ Ok = $false; Reason = 'gh is not on PATH'; Tags = @() } }
+$rvEmpty = { param($repo) [pscustomobject]@{ Ok = $true; Reason = ''; Tags = @() } }
+$rvNoTags = { param($root) [pscustomobject]@{ Ok = $true; Tags = @() } }
+Invoke-Case 'RV_PUBLISHED_WINS' 'a v1.13.0 tag whose release failed loses to the newest published release, v1.12.0' {
+    $r = Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -Repository 'synthetic/repo' -RequireReleases $true -ListReleases $rvPublished -ListTags $rvTags
+    $r.Version -eq [version]'1.12.0' -and -not $r.Degraded -and $r.Source -clike '*published release of synthetic/repo*'
+}
+Invoke-Case 'RV_LOCAL_DEGRADES_TO_TAGS' 'a local run whose gh cannot answer says DEGRADED and takes the newest local v* tag' {
+    $r = Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -Repository 'synthetic/repo' -RequireReleases $false -ListReleases $rvNoGh -ListTags $rvTags 3>$null
+    $r.Version -eq [version]'1.13.0' -and $r.Degraded -and $r.Source -ceq 'the newest local v* tag, DEGRADED: gh is not on PATH'
+}
+Invoke-Case 'RV_CI_REFUSES_UNREADABLE' 'CI refuses when the published releases cannot be read, rather than trusting tags' {
+    $m = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -Repository 'synthetic/repo' -RequireReleases $true -ListReleases $rvNoGh -ListTags $rvTags }
+    $null -ne $m -and $m.StartsWith('PUBLISHED_RELEASES_UNREADABLE: ', [StringComparison]::Ordinal) -and $m.Contains('gh is not on PATH')
+}
+Invoke-Case 'RV_CI_REFUSES_EMPTY' 'CI refuses a Releases list that names no published v* release' {
+    $m = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -Repository 'synthetic/repo' -RequireReleases $true -ListReleases $rvEmpty -ListTags $rvTags }
+    $null -ne $m -and $m.StartsWith('PUBLISHED_RELEASES_UNREADABLE: ', [StringComparison]::Ordinal)
+}
+Invoke-Case 'RV_NOTHING_READABLE_REFUSES' 'a local run with no readable releases and no v* tag refuses instead of guessing' {
+    $m = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -Repository 'synthetic/repo' -RequireReleases $false -ListReleases $rvNoGh -ListTags $rvNoTags 3>$null }
+    $null -ne $m -and $m.StartsWith('Coverage narrowed silently: ', [StringComparison]::Ordinal)
+}
+Invoke-Case 'RV_GH_JSON_READ_PER_ROW' 'gh''s JSON answer reads as one tag per row under this PowerShell, so the real list is not one joined string' {
+    $tags = @(ConvertFrom-ReleaseListJson '[{"tagName":"v1.12.0"},{"tagName":"v1.11.2"},{"tagName":"v1.11.1"}]')
+    $one = @(ConvertFrom-ReleaseListJson '[{"tagName":"v1.12.0"}]')
+    ($tags -join '|') -ceq 'v1.12.0|v1.11.2|v1.11.1' -and ($one -join '|') -ceq 'v1.12.0' -and (Select-NewestVersionTag $tags) -eq [version]'1.12.0'
+}
+Invoke-Case 'RV_CI_DECIDED_BY_ENVIRONMENT' 'with no explicit choice, GITHUB_ACTIONS=true makes the unreadable list a refusal (WITNESS: unset, it degrades)' {
+    $saved = $env:GITHUB_ACTIONS
+    try {
+        $env:GITHUB_ACTIONS = 'true'
+        $ci = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -Repository 'synthetic/repo' -ListReleases $rvNoGh -ListTags $rvTags }
+        Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
+        $local = Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -Repository 'synthetic/repo' -ListReleases $rvNoGh -ListTags $rvTags 3>$null
+    }
+    finally { if ($null -eq $saved) { Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue } else { $env:GITHUB_ACTIONS = $saved } }
+    $null -ne $ci -and $ci.StartsWith('PUBLISHED_RELEASES_UNREADABLE: ', [StringComparison]::Ordinal) -and $local.Degraded
+}
+
 Write-Output ('SUMMARY: Test-ModulePublishFreshnessRules passed ' + $script:checks + ' checks under PowerShell ' + $PSVersionTable.PSVersion + '; synthetic repository removed.')

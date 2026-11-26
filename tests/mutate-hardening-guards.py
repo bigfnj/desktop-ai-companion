@@ -6874,6 +6874,24 @@ CASES = (
      b"    Write-Host ('GATE-COMMIT: ' + $gateCommit)\n\n    Write-Host '=== build (Release x64, host + modules)' -ForegroundColor Cyan\n",
      b"\n    Write-Host '=== build (Release x64, host + modules)' -ForegroundColor Cyan\n    Write-Host ('GATE-COMMIT: ' + $gateCommit)\n",
      "lane bl/e: run-gate.ps1 prints GATE-COMMIT (HEAD and the tree's state) inside its try, before the first build header"),
+    # N-bd-w2-packaging-ci-1-01: catalog app.version stops following the published releases. The catalog generator stops
+    # loading the release reader, build.yml's freshness step loses the token gh needs, or the reader stops asking gh for
+    # published releases only. "lane-e-release:" for one --only.
+    ("lane-e-release: New-ContentCatalog.ps1 stops loading the release reader",
+     os.path.join(REPO, "packaging", "New-ContentCatalog.ps1"),
+     b". (Join-Path $PSScriptRoot 'ReleaseVersions.ps1')\n",
+     b"",
+     "-- packaging\\New-ContentCatalog.ps1 does not load ReleaseVersions.ps1 and then call Get-NewestPublishedRelease"),
+    ("lane-e-release: build.yml's freshness step loses GH_TOKEN",
+     BUILD_YML,
+     b"        env:\n          GH_TOKEN: ${{ github.token }}\n",
+     b"",
+     "-- build.yml's freshness step (1 found) does not give gh GH_TOKEN"),
+    ("lane-e-release: the release reader no longer excludes drafts and pre-releases",
+     os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
+     b"release list --repo $Repository --exclude-drafts --exclude-pre-releases --limit 100",
+     b"release list --repo $Repository --limit 100",
+     "lane bl/e: WITNESS ReleaseVersions.ps1 reads published releases with gh and decides the CI refusal by GITHUB_ACTIONS"),
 )
 
 

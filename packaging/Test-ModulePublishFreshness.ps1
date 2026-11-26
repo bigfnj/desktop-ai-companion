@@ -619,14 +619,14 @@ if ($null -eq $catalogAppVersion) {
 # does not exist on the releases page. The second is the worse one and the old rule made it the path
 # of least resistance.
 #
-# This offline check enforces two local metadata agreements. It does not query GitHub releases or
-# verify downloadable assets. A local tag alone does not prove that a release succeeded or still exists.
-#
 #   1. The catalog must not EXCEED props. A catalog ahead of the build offers every user an update
 #      that cannot be downloaded.
-#   2. The catalog must MATCH THE NEWEST LOCAL VERSION TAG. This catches a catalog lagging behind
-#      the local tag set. A failed, pending or pruned GitHub release can leave such a tag behind;
-#      deciding published-release availability belongs to the separate app release process.
+#   2. The catalog must MATCH THE NEWEST PUBLISHED RELEASE (N-bd-w2-packaging-ci-1-01, decision 189 option
+#      (a)). Since a red release test step stops the publish, a pushed v* tag can stand with no release
+#      behind it, so the newest TAG is no longer the newest download. packaging\ReleaseVersions.ps1 reads
+#      GitHub's Releases list through gh; CI must (a gh that cannot answer fails the check there), and a
+#      local run without gh says DEGRADED and falls back to the newest local v* tag, as this check read
+#      before. It does not verify the release's assets.
 $catalogVersionParsed = $null
 $productVersionParsed = $null
 if (-not [version]::TryParse($catalogAppVersion, [ref]$catalogVersionParsed)) {
@@ -642,39 +642,23 @@ if ($catalogVersionParsed -gt $productVersionParsed) {
            "downloaded. Regenerate the catalog (packaging\New-ContentCatalog.ps1) and commit it.")
 }
 
-# Check 2 needs tags. It FAILS rather than degrading, for the reason spelled out in the sibling
-# Test-ModuleTemplate.ps1: a control that can run degraded has to say so in a way that stops the run,
-# or it is a check that quietly stopped checking.
-$releaseTags = @(Invoke-GitLines @('tag', '--list', 'v*'))
-if ($script:GitExit -ne 0 -or $releaseTags.Count -eq 0) {
-    Write-Warning ("DEGRADED  no v* tags are reachable, so catalog.json app.version could not be " +
-                   "checked against the newest local version tag (shallow clone?)")
-    throw ("Coverage narrowed silently: the catalog-versus-newest-local-tag check could not run because " +
-           "no v* tags are reachable. Fetch tags (CI uses fetch-depth: 0) and re-run. This refuses " +
-           "rather than passing without the local tag agreement. This offline check does not prove " +
-           "that a GitHub release or its downloadable assets exists.")
-}
-$taggedVersions = @()
-foreach ($releaseTag in $releaseTags) {
-    $parsedTag = $null
-    if ([version]::TryParse($releaseTag.TrimStart('v'), [ref]$parsedTag)) { $taggedVersions += $parsedTag }
-}
-if ($taggedVersions.Count -eq 0) {
-    throw "No v* tag parsed as a version number, so the newest local version tag could not be determined."
-}
-$newestRelease = @($taggedVersions | Sort-Object -Descending | Select-Object -First 1)[0]
+# Check 2 needs the newest release. Unreadable in CI, or with neither releases nor tags locally, it FAILS
+# rather than passing, for the reason spelled out in the sibling Test-ModuleTemplate.ps1: a control that can
+# run degraded has to say so, and the local fallback to tags says DEGRADED on its own line and in Source.
+. (Join-Path $PSScriptRoot 'ReleaseVersions.ps1')
+$newestPublished = Get-NewestPublishedRelease -RepoRoot $RepoRoot
+$newestRelease = $newestPublished.Version
 if ($catalogVersionParsed -ne $newestRelease) {
-    throw ("catalog.json app.version is '$catalogAppVersion' but the newest local version tag is " +
-           "'v$newestRelease'. This proves a local metadata disagreement, not release availability. " +
-           "Verify the app release and its assets before changing the advertised catalog version; " +
-           "a failed or pending release can leave a newer local tag behind.")
+    throw ("catalog.json app.version is '$catalogAppVersion' but $($newestPublished.Source) is " +
+           "'v$newestRelease'. Regenerate the catalog (packaging\New-ContentCatalog.ps1, which reads the same " +
+           "source) once the release and its assets are published.")
 }
 if ($catalogVersionParsed -lt $productVersionParsed) {
-    Write-Host ("OK   app -- catalog.json app.version $catalogAppVersion matches the newest local version tag " +
+    Write-Host ("OK   app -- catalog.json app.version $catalogAppVersion matches $($newestPublished.Source) " +
                 "v$newestRelease; ProductVersion.props is ahead at $productVersion (built, not released yet)")
 }
 else {
-    Write-Host "OK   app -- catalog.json app.version $catalogAppVersion matches the newest local version tag and the declared build version"
+    Write-Host "OK   app -- catalog.json app.version $catalogAppVersion matches $($newestPublished.Source) and the declared build version"
 }
 
 $stale = @()
