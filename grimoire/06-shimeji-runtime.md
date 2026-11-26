@@ -596,6 +596,10 @@ playable variant has no duration whose last tick could fire anything.
   the source refuses it; there is no automatic semicolon insertion.
 - The reference a lookup returns is weak, as the source's is: a reference kept in `mascot.variables` or a global
   does not keep a companion alive.
+- Three more approximations of the statement grammar, recorded rather than modelled (no in-tree companion uses the
+  grammar): a reference's string form names its kind, not the source's class name and hash; the scope of names an
+  action's sibling scripts declare ignores a name declared only inside a binding's script; and a behaviour-selection
+  condition gets no sibling scope at all.
 - `mascot.variables['empty']`, `['class']` and `['rawMap']` are refused: Nashorn links those keys to the map's own
   bean getters.
 
