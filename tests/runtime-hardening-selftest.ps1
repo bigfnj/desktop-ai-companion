@@ -7334,9 +7334,9 @@ Assert-True ($w14Every -cmatch 'if \(RemovePetInstance\(pet\)\) removed\+\+;\s*F
 # WITNESS: the legs ran; the zip loop hands every zip to master's Get-ModuleZipPrivacyVerdict, which reads each DLL of
 # ours and scans the CodeView string; and the identity pass after the loop reads every zip's own DLLs.
 $w14Legs = @(& { . (Join-Path $repoRoot 'packaging\EmbeddedPortablePdb.ps1'); Test-BuildIdentityScan })
-# EXACTLY eleven legs, not "some": a leg deleted from Test-BuildIdentityScan leaves its rule with no grader and every
+# EXACTLY fourteen legs, not "some" (eleven until N-bd-w14-review-07 added three UNC spellings): a leg deleted from Test-BuildIdentityScan leaves its rule with no grader and every
 # remaining leg green, and only the count can see that.
-Assert-True ($w14Legs.Count -eq 11) "w14-packaging-ci-1: WITNESS the build-identity scan's synthetic proof ran exactly its 11 legs (ran $($w14Legs.Count))"
+Assert-True ($w14Legs.Count -eq 14) "w14-packaging-ci-1: WITNESS the build-identity scan's synthetic proof ran exactly its 14 legs (ran $($w14Legs.Count))"
 foreach ($w14Leg in $w14Legs) {
     Assert-True ($w14Leg.Passed) ("w14-packaging-ci-1: the build-identity scan proves the leg: $($w14Leg.Name) ($($w14Leg.Detail))")
 }
@@ -7475,7 +7475,9 @@ $w14RunSection = {
     $ourAssemblies = @('DesktopAICompanion.ModuleKit.dll')
     $printed = New-Object 'Collections.Generic.List[string]'
     $message = ''
-    try { . ([scriptblock]::Create($Text)) 6>&1 | ForEach-Object { $printed.Add([string]$_) } }
+    # EVERY stream, not the host and the pipeline alone (N-bd-w14-review-07): a section that printed a found path with
+    # Write-Warning or Write-Verbose was invisible to the planted-path checks below.
+    try { . ([scriptblock]::Create($Text)) *>&1 | ForEach-Object { $printed.Add([string]$_) } }
     catch { $message = $_.Exception.Message }
     [pscustomobject]@{ Threw = ($message.Length -gt 0); Message = $message; Printed = ($printed -join "`n") }
 }

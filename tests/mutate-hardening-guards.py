@@ -6475,15 +6475,17 @@ CASES = (
     (
         "bd-w14-packaging-ci-1: a forward-slash UNC root passes again (N-bd-w13-contracts-1-02)",
         os.path.join(REPO, "packaging", "EmbeddedPortablePdb.ps1"),
-        rb"""|(?<!\+)//(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})/(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$]))'""",
+        # Re-pointed by lane bl/e (N-bd-w14-review-07 added the forward long form to this alternative). Same intent.
+        rb"""|(?<!\+)//(?:[?.]/UNC/)?(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})/(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$]))'""",
         rb""")'""",
         "w14-packaging-ci-1: the build-identity scan proves the leg: a forward-slash UNC root in the ASCII DLL bytes",
     ),
     (
         "bd-w14-packaging-ci-1: the forward-slash UNC rule reads base64 as a root (N-bd-w13-contracts-1-02)",
         os.path.join(REPO, "packaging", "EmbeddedPortablePdb.ps1"),
-        rb"""|(?<!\+)//(?<host>""",
-        rb"""|//(?<host>""",
+        # Re-pointed by lane bl/e (N-bd-w14-review-07). Same intent: the "+" guard goes.
+        rb"""|(?<!\+)//(?:[?.]/UNC/)?(?<host>""",
+        rb"""|//(?:[?.]/UNC/)?(?<host>""",
         "w14-packaging-ci-1: the build-identity scan proves the leg: the clean control",
     ),
     (
@@ -6890,6 +6892,25 @@ CASES = (
      b"        env:\n          GH_TOKEN: ${{ github.token }}\n",
      b"",
      "-- build.yml's freshness step (1 found) does not give gh GH_TOKEN"),
+    # N-bd-w14-review-07: the build-identity scan misses a UNC spelling again (the mixed leading pair, or the forward
+    # long form), or the planted-path section run stops seeing a path printed on the warning stream: this mutant prints
+    # the DLL's bytes with Write-Warning, which the old 6>&1 capture let through. "lane-e-identity:" for one --only.
+    ("lane-e-identity: the UNC pattern loses the mixed leading pair",
+     os.path.join(REPO, "packaging", "EmbeddedPortablePdb.ps1"),
+     b"|(?:\\\\/|/\\\\)[\\\\/]*(?:[?.][\\\\/]+UNC[\\\\/]+)?(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})[\\\\/]+(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$])",
+     b"",
+     "w14-packaging-ci-1: the build-identity scan proves the leg: a UNC root led by a backslash then a slash is reported"),
+    ("lane-e-identity: the UNC pattern loses the forward long form",
+     os.path.join(REPO, "packaging", "EmbeddedPortablePdb.ps1"),
+     b"|(?<!\\+)//(?:[?.]/UNC/)?(?<host>",
+     b"|(?<!\\+)//(?<host>",
+     "w14-packaging-ci-1: the build-identity scan proves the leg: a forward-slash long-form UNC root is reported"),
+    ("lane-e-identity: the shipped-DLL section prints a DLL's bytes on the warning stream",
+     os.path.join(REPO, "packaging", "Test-ModulePublishFreshness.ps1"),
+     b"        $identity = Get-BuildIdentityFindings -Image $bpDll.Bytes\n",
+     b"        $identity = Get-BuildIdentityFindings -Image $bpDll.Bytes\n"
+     b"        Write-Warning ([Text.Encoding]::GetEncoding(28591).GetString($bpDll.Bytes))\n",
+     "w14-packaging-ci-1: run on a DLL whose only finding is a user-profile path in its bytes"),
     ("lane-e-release: the release reader no longer excludes drafts and pre-releases",
      os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
      b"release list --repo $Repository --exclude-drafts --exclude-pre-releases --limit 100",
