@@ -30548,6 +30548,15 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "renamed-folder: the row says its folder is not named after its id"),
+    # N-bd-w6-reminder-1-01: the tray's Join offers a declined meeting again.
+    ("lane bl/d: reminder: the tray's Join offers a declined meeting (N-bd-w6-reminder-1-01)",
+     REMINDER_MODULE,
+     b'                if (!PassesFilter(e)) continue;\n'
+     b'                DateTimeOffset end = e.End ?? e.Start.AddMinutes(60);\n',
+     b'                DateTimeOffset end = e.End ?? e.Start.AddMinutes(60);\n',
+     REMINDER_CSPROJ, REMINDER_DLL,
+     "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
+     "join tray: a declined meeting is not offered to join while Skip meetings I've declined is on"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

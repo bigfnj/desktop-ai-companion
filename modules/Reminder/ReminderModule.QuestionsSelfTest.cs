@@ -305,6 +305,30 @@ namespace DesktopAICompanion.ReminderModule
             CheckMeetingInProgress(check, clock, t0);
             CheckLeadsAndJoinTray(check, clock, t0);
             CheckHushHold(check, clock, t0);
+            CheckDeclinedNotJoinable(check, clock, t0);
+        }
+
+        // ---- lane bl/d ----
+        // N-bd-w6-reminder-1-01 (owner decision): the tray's Join honours "Skip meetings I've declined" as the announcements
+        // and the join question do. The same meeting is offered once the switch is off, so the filter is the only difference.
+        private static void CheckDeclinedNotJoinable(Action<string, bool> check, TestClock clock, DateTimeOffset t0)
+        {
+            clock.Now = t0;
+            using (var rig = new QuestionRig(null))
+            {
+                CalendarEvent declined = MeetingAt("dec1", t0.AddMinutes(5));
+                declined.Title = "Declined sync";
+                declined.ResponseStatus = "declined";
+                rig.Feed(declined);
+                rig.Tick();
+                CalendarEvent whileOn = rig.Module.BestJoinable();
+                rig.Settings.Set("skipDeclined", "false");
+                CalendarEvent whileOff = rig.Module.BestJoinable();
+                string got = "on " + (whileOn == null ? "none" : whileOn.Title) + ", off " + (whileOff == null ? "none" : whileOff.Title);
+                check("join tray: a declined meeting is not offered to join while Skip meetings I've declined is on, and is once it is " +
+                      "off (on none, off Declined sync expected; got " + got + ")",
+                    got == "on none, off Declined sync");
+            }
         }
 
         // ---- lane bl/d ----

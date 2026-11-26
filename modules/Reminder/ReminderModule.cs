@@ -1348,6 +1348,9 @@ namespace DesktopAICompanion.ReminderModule
         // keep an event until it ENDS (N-audit-1106-042), so an all-day event with a link in its location or body was
         // offered here all day whenever no timed meeting was near (N-bd-w2-reminder-1-02); the join question and
         // meeting.current skip it the same way. The clock is the module's (ReminderClock), so the self-test can set it.
+        // Nor a meeting the announce filter drops (N-bd-w6-reminder-1-01, owner decision): with "Skip meetings I've declined"
+        // on, a declined meeting with a link was still the tray's "Join: <title>" while CurrentMeeting and the join
+        // question skipped it; the setting reads as covering every offer.
         private CalendarEvent BestJoinable()
         {
             CalendarSnapshot snap = _lastSnapshot;
@@ -1358,6 +1361,7 @@ namespace DesktopAICompanion.ReminderModule
             foreach (CalendarEvent e in snap.Events)
             {
                 if (e == null || e.AllDay) continue;
+                if (!PassesFilter(e)) continue;
                 DateTimeOffset end = e.End ?? e.Start.AddMinutes(60);
                 if (now < e.Start.AddMinutes(-10) || now > end) continue;   // not ongoing/imminent
                 string url, kind;
