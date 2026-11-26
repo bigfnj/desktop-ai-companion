@@ -38,6 +38,7 @@ namespace DesktopAICompanion.RemembranceModule
                 try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
             }
             RunReader(check);
+            RemembranceModule.SelfCheckCaptionsInModule(check);
         }
 
         /// <summary>One read by <paramref name="source"/> on a pool thread, as the module makes it, bounded.</summary>
@@ -286,6 +287,21 @@ namespace DesktopAICompanion.RemembranceModule
             check("captions: a region that will not parse is \"not readable\" after three reads, from the first of them",
                 notYet && log.State == CaptionState.NotReadable && log.LastWhy == CaptionRead.LayoutWhy &&
                 log.Render("Synthetic", null, S(5)).Contains("[00:00:02 to 00:00:05, still going] Gap: Remembrance could not read Teams' captions (Teams has changed how its window is built)."));
+
+            log = new CaptionLog();
+            for (int i = 1; i <= 3; i++) log.Apply(CaptionRead.Unreadable(CaptionRead.NoProfileWhy, ""), S(i), true);
+            check("captions: with no layout profile, the gap says this version cannot read Teams' captions yet",
+                log.State == CaptionState.NotReadable &&
+                log.Render("x", null, S(4)).Contains("Gap: Remembrance could not read Teams' captions (this version does not know how Teams lays them out yet)."));
+
+            log = new CaptionLog();
+            log.Apply(Show(L("Avery", "one")), S(1), true);
+            int v1 = log.Version;
+            log.Apply(Show(L("Avery", "one")), S(2), true);
+            int v2 = log.Version;
+            log.Apply(Show(L("Avery", "one more")), S(3), true);
+            check("captions: the file's version moves on a revision and stays put on a read that changes nothing",
+                v1 > 0 && v2 == v1 && log.Version > v2);
 
             log = new CaptionLog();
             log.Apply(CaptionRead.Unreadable(CaptionRead.StalledWhy, ""), S(10), true);

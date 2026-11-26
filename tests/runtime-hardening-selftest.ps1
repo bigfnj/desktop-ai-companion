@@ -7886,6 +7886,28 @@ Assert-True ($blfFound.Count -eq 0) (
     'lane bl/f: the Teams caption reader only reads properties: no acting pattern, focus, input or window message' +
     $(if ($blfFound.Count) { ' -- found ' + ($blfFound -join ', ') } else { '' }))
 
+# BOTH STOP PATHS FINISH THE CAPTIONS WITH THE TRIM, BEFORE THE AUDIO SAVE (lane bl/f). StopRecording freezes the captions
+# session before it branches, and each branch writes the captions file, cut where the meeting-end trim cuts the audio
+# (keepUntil), before recorder.Stop: a crash, a kill or an exit that does not wait out the mix must not lose the captions,
+# a few milliseconds of text against a save that can take tens of seconds. The module self-test drives both paths through
+# the module; the trim's argument and this order are what it cannot see, since its trims come from the meeting-end watch.
+$blfModule = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'modules\Remembrance\RemembranceModule.cs') -Raw)
+$blfStop = Get-MethodBody $blfModule 'private void StopRecording(bool shuttingDown, TimeSpan? keepUntil, string reason)'
+$blfFreeze = $blfStop.IndexOf('CaptionSession captions = FreezeCaptions();', [StringComparison]::Ordinal)
+$blfBranch = $blfStop.IndexOf('if (shuttingDown)', [StringComparison]::Ordinal)
+$blfExitSave = 'string wav = recorder.Stop(keepUntil);'
+$blfExitStop = $blfStop.IndexOf($blfExitSave, [StringComparison]::Ordinal)
+$blfNormalStop = if ($blfExitStop -ge 0) { $blfStop.IndexOf('wav = recorder.Stop(keepUntil);', $blfExitStop + $blfExitSave.Length, [StringComparison]::Ordinal) } else { -1 }
+$blfFinishes = @([regex]::Matches($blfStop, 'FinishCaptions\(([^)]*)\)'))
+Assert-True ($blfStop.Length -gt 0 -and $blfBranch -gt 0 -and $blfExitStop -gt $blfBranch -and $blfNormalStop -gt $blfExitStop) (
+    'lane bl/f: WITNESS StopRecording was located with its two audio saves')
+Assert-True ($blfFreeze -ge 0 -and $blfFreeze -lt $blfBranch -and $blfFinishes.Count -eq 2 -and
+    @($blfFinishes | Where-Object { $_.Groups[1].Value -cne 'captions, keepUntil' }).Count -eq 0 -and
+    $blfFinishes[0].Index -gt $blfBranch -and $blfFinishes[0].Index -lt $blfExitStop -and
+    $blfFinishes[1].Index -gt $blfExitStop -and $blfFinishes[1].Index -lt $blfNormalStop) (
+    'lane bl/f: both stop paths finish the captions with the trim, before the audio save' +
+    ' -- ' + $blfFinishes.Count + ' FinishCaptions call(s): ' + (@($blfFinishes | ForEach-Object { $_.Groups[1].Value }) -join '; '))
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

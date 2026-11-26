@@ -6845,6 +6845,18 @@ CASES = (
      b"            try { root = container.GetUpdatedCache(RegionRequest()); }\n",
      b"            try { container.SetFocus(); root = container.GetUpdatedCache(RegionRequest()); }\n",
      "lane bl/f: the Teams caption reader only reads properties"),
+    # The normal stop drops the meeting-end trim from the captions: lines after the cut audio would stay in the file.
+    ("lane bl/f: the normal stop finishes the captions without the trim",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.cs"),
+     b"                    FinishCaptions(captions, keepUntil);   // before the audio save",
+     b"                    FinishCaptions(captions, null);   // before the audio save",
+     "lane bl/f: both stop paths finish the captions with the trim, before the audio save"),
+    # The app-closing path no longer writes the captions before its save: an exit inside the mix loses them.
+    ("lane bl/f: the app-closing stop never finishes the captions",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.cs"),
+     b"                FinishCaptions(captions, keepUntil);\n",
+     b"",
+     "lane bl/f: both stop paths finish the captions with the trim, before the audio save"),
 )
 
 

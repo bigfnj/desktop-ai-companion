@@ -47,6 +47,8 @@ namespace DesktopAICompanion.RemembranceModule
             public int Revisions;
             /// <summary>A gap's reason.</summary>
             public CaptionState Reason;
+            /// <summary>A not-readable gap's cause (metadata: a reason code or an exception type), for its wording.</summary>
+            public string Why = "";
         }
 
         private readonly List<Entry> _entries = new List<Entry>();
@@ -78,6 +80,9 @@ namespace DesktopAICompanion.RemembranceModule
         /// <summary>Why the last unreadable read failed (metadata), for the log.</summary>
         public string LastWhy { get; private set; } = "";
         public bool Ended { get { return _endedAt.HasValue; } }
+        /// <summary>Moves on whenever the file would read differently (a line, a revision, a gap, a marker, the end), so the
+        /// module rewrites the file only when there is something new to write.</summary>
+        public int Version { get; private set; }
         internal IReadOnlyList<Entry> Entries { get { return _entries; } }
 
         public int LineCount { get { return Count(EntryKind.Line); } }
@@ -164,11 +169,12 @@ namespace DesktopAICompanion.RemembranceModule
             }
             if (IsGap(next))
             {
-                _openGap = new Entry { Kind = EntryKind.Gap, At = since, Reason = next };
+                _openGap = new Entry { Kind = EntryKind.Gap, At = since, Reason = next, Why = next == CaptionState.NotReadable ? LastWhy : "" };
                 _entries.Add(_openGap);
             }
             _state = next;
             _stateSince = since;
+            Version++;
         }
 
         private void ApplyLines(IReadOnlyList<CaptionLine> lines, TimeSpan at)
@@ -213,6 +219,8 @@ namespace DesktopAICompanion.RemembranceModule
             bool noneMatched = true;
             foreach (Entry e in mapped) if (e != null) { noneMatched = false; break; }
 
+            int entriesBefore = _entries.Count;
+            bool revised = false;
             if (_needStartMarker)
             {
                 _entries.Add(new Entry { Kind = _resumed ? EntryKind.ResumeMarker : EntryKind.StartMarker, At = at });
@@ -238,10 +246,14 @@ namespace DesktopAICompanion.RemembranceModule
                     {
                         e.Text = line.Text;
                         e.Revisions++;
+                        revised = true;
                     }
                     // A name Teams attaches after the text (or changes) is taken; a name it drops is kept.
                     if (line.Speaker.Length > 0 && !string.Equals(e.Speaker, line.Speaker, StringComparison.Ordinal))
+                    {
                         e.Speaker = line.Speaker;
+                        revised = true;
+                    }
                 }
                 if (line.Key.Length > 0)
                 {
@@ -253,6 +265,7 @@ namespace DesktopAICompanion.RemembranceModule
             _visible = visible;
             _visibleLines = shown;
             _lastReadNonEmpty = true;
+            if (revised || _entries.Count != entriesBefore) Version++;
         }
 
         /// <summary>
@@ -357,6 +370,7 @@ namespace DesktopAICompanion.RemembranceModule
             if (_off || _endedAt.HasValue) return;
             if (_openGap != null) { _openGap.Until = at; _openGap = null; }
             _entries.Add(new Entry { Kind = EntryKind.OffMarker, At = at });
+            Version++;
             _off = true;
             _state = CaptionState.Off;
             _stateSince = at;
@@ -390,6 +404,7 @@ namespace DesktopAICompanion.RemembranceModule
             _openGap = null;
             _entries.Add(new Entry { Kind = EntryKind.CutMarker, At = keepUntil });
             _endedAt = keepUntil;
+            Version++;
         }
 
         /// <summary>The recording stopped <paramref name="at"/>: an open gap ends there, and nothing more is read.</summary>
@@ -398,6 +413,7 @@ namespace DesktopAICompanion.RemembranceModule
             if (_endedAt.HasValue) return;
             if (_openGap != null) { _openGap.Until = at; _openGap = null; }
             _endedAt = at;
+            Version++;
         }
 
         // ---- the file ----
@@ -445,7 +461,7 @@ namespace DesktopAICompanion.RemembranceModule
                     return "[" + Stamp(e.At) + "] " + (e.Speaker.Length > 0 ? e.Speaker : NoNameShown) + ": " + e.Text;
                 case EntryKind.Gap:
                     return "[" + Stamp(e.At) + " to " + (e.Until.HasValue ? Stamp(e.Until.Value) : Stamp(writtenAt) + ", still going") +
-                           "] Gap: " + GapReason(e.Reason) + ".";
+                           "] Gap: " + GapReason(e.Reason, e.Why) + ".";
                 case EntryKind.StartMarker:
                     return "[" + Stamp(e.At) + "] Already on screen when reading began; anything said before this is not here.";
                 case EntryKind.ResumeMarker:
@@ -461,8 +477,10 @@ namespace DesktopAICompanion.RemembranceModule
         }
 
         /// <summary>A gap's reason, as the file says it.</summary>
-        internal static string GapReason(CaptionState state)
+        internal static string GapReason(CaptionState state, string why)
         {
+            if (state == CaptionState.NotReadable && why == CaptionRead.NoProfileWhy)
+                return "Remembrance could not read Teams' captions (this version does not know how Teams lays them out yet)";
             switch (state)
             {
                 case CaptionState.NoTeams: return "Teams was not running";
