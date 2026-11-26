@@ -101,7 +101,8 @@ namespace DesktopAICompanion.PetStudioModule
             "Previews the whole pack on your desktop: the main member arrives as the pack starts it (an egg hatches), and " +
             "its transforms and births reach the pack's other members, inside the preview only. Nothing is installed.";
         // Set by PickSkin when the author pressed "Import all as a pack"; read and cleared by the import core around
-        // SelectSkin, whose rule (one skin converts unasked) stays the one the self-test pins. UI thread only.
+        // SelectSkin, whose rule (one skin converts unasked unless it is laid out as a pack) is the one the self-test
+        // pins. UI thread only.
         private bool _pickedAsPack;
         // The name the author chose for this import: the folder's, or the zip's without ".zip". The pack title when
         // the pack is the import root itself, which on the zip path is this module's extraction tree. Cleared when the
@@ -1198,13 +1199,15 @@ namespace DesktopAICompanion.PetStudioModule
                 // a cancel converts nothing) is SelectSkin's so the self-test can pin it; the picker itself is
                 // the modal list in PickSkin, on the dispatcher, where this continuation already is.
                 _pickedAsPack = false;
-                DetectedSkin skin = SelectSkin(skins, _skinPicker);
+                DetectedSkin skin = SelectSkin(skins, _skinPicker, s => PackImport.PackRootOf(s) != null);
                 bool asPack = _pickedAsPack;
                 _pickedAsPack = false;
                 if (skin == null)
                 {
                     HideImportLoss();
-                    SetStatus("Import cancelled: " + skins.Count + " skins were found and none was chosen.");
+                    SetStatus(skins.Count == 1
+                        ? "Import cancelled: nothing was converted."
+                        : "Import cancelled: " + skins.Count + " skins were found and none was chosen.");
                     return;
                 }
                 if (asPack)
@@ -1252,11 +1255,15 @@ namespace DesktopAICompanion.PetStudioModule
         /// <see cref="PickSkin"/>. Until 1.1.18 the first skin was converted with a note naming it, so a pack's
         /// other characters were unreachable from the import dialog (N-burn-tools-01).
         /// </summary>
+        /// <param name="packable">Whether a skin is laid out as a pack (PackImport.PackRootOf finds its root). One skin that
+        /// is goes to the picker too (N-audit-1106-313, owner-delegated decision (a)): the pack button lived only in the
+        /// picker, so a folder or zip holding exactly one character could never be imported for the Shimeji runtime. The
+        /// picker's default button is Convert, so Enter keeps the one-skin result it always had. Null: never.</param>
         internal static DetectedSkin SelectSkin(IReadOnlyList<DetectedSkin> skins,
-            Func<IReadOnlyList<DetectedSkin>, DetectedSkin> picker)
+            Func<IReadOnlyList<DetectedSkin>, DetectedSkin> picker, Func<DetectedSkin, bool> packable = null)
         {
             if (skins == null || skins.Count == 0) return null;
-            if (skins.Count == 1) return skins[0];
+            if (skins.Count == 1 && (picker == null || packable == null || !packable(skins[0]))) return skins[0];
             return picker == null ? null : picker(skins);
         }
 
@@ -1279,9 +1286,10 @@ namespace DesktopAICompanion.PetStudioModule
             list.SelectedIndex = 0;
 
             DetectedSkin chosen = null;
+            bool single = skins.Count == 1;
             var dialog = new Window
             {
-                Title = "Which skin?",
+                Title = single ? "Convert or import as a pack?" : "Which skin?",
                 Owner = this,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 SizeToContent = SizeToContent.WidthAndHeight,
@@ -1321,7 +1329,10 @@ namespace DesktopAICompanion.PetStudioModule
             var panel = new StackPanel { Margin = new Thickness(12) };
             panel.Children.Add(new TextBlock
             {
-                Text = "This archive holds " + skins.Count + " skins. Convert the highlighted one on its own, or import every image set as one pack with it as the main member:",
+                // A single skin reaches this list only when it is laid out as a pack (SelectSkin, N-audit-1106-313).
+                Text = single
+                    ? "This skin is laid out as a pack. Convert it on its own, or import every image set as one pack with it as the main member:"
+                    : "This archive holds " + skins.Count + " skins. Convert the highlighted one on its own, or import every image set as one pack with it as the main member:",
                 TextWrapping = TextWrapping.Wrap,
                 MaxWidth = 520,
             });

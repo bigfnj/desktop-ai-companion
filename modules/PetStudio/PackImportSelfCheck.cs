@@ -735,6 +735,40 @@ namespace DesktopAICompanion.PetStudioModule
             probe.Check("WITNESS audit-1106-047: a no installs nothing and says so",
                 declined.Installs.Count == 0 && no.Message.StartsWith("Install pack cancelled", StringComparison.Ordinal));
 
+            // N-audit-1106-309 (owner-delegated decision (a)): an UPDATED pack has a new pack id, so PriorInstall finds
+            // nothing. An installed pack whose member keys include this pack's main key and whose ids all come from the same
+            // pack title is offered as an earlier version, named so; a yes writes the shared members under their ids, gives
+            // the new member a fresh one, and names the member the update dropped, which stays installed.
+            var older = new RecordingCompanionManager();
+            foreach (KeyValuePair<string, string> earlier in new Dictionary<string, string>
+                     { { "Alpha", "synthetic-pack-alpha" }, { ".Helper", "synthetic-pack-helper" }, { "Gone", "synthetic-pack-gone" } })
+                older.InstalledInfo.Add(new CompanionTypeInfo
+                {
+                    TypeId = earlier.Value, DisplayName = earlier.Key, PackId = accepted.PackId + "-older", PackMember = earlier.Key,
+                    PackRole = earlier.Key == "Alpha" ? "main" : "helper", PackHidden = earlier.Key != "Alpha",
+                });
+            string earlierQuestion = null;
+            PackInstallOutcome updated = PackImport.InstallPackAsked(accepted, "Synthetic Pack", older,
+                delegate (string q) { earlierQuestion = q; return true; }, delegate { return accepted; });
+            string updatedIds = string.Join(", ", older.Installs.Select(i => i.Key));
+            probe.Check("audit-1106-309: an earlier version of the pack is offered for replace, named an earlier version, and the dropped member is named: "
+                        + updatedIds + " / " + updated.Message,
+                earlierQuestion != null && earlierQuestion.StartsWith("An earlier version of the pack 'Synthetic Pack' is installed: ", StringComparison.Ordinal)
+                && updated.Complete && updated.Replaced
+                && updatedIds == "synthetic-pack-helper, synthetic-pack-egg-2, synthetic-pack-alpha"
+                && (updated.Message ?? "").IndexOf("Still installed from before, and no longer in this pack: 'Gone' as 'synthetic-pack-gone'.", StringComparison.Ordinal) >= 0);
+            var stranger = new RecordingCompanionManager();
+            stranger.InstalledInfo.Add(new CompanionTypeInfo
+            {
+                TypeId = "another-title-alpha", DisplayName = "Alpha", PackId = accepted.PackId + "-other", PackMember = "Alpha", PackRole = "main",
+            });
+            int strangerAsked = 0;
+            PackInstallOutcome fresh = PackImport.InstallPackAsked(accepted, "Synthetic Pack", stranger,
+                delegate { strangerAsked++; return true; }, delegate { return accepted; });
+            probe.Check("WITNESS audit-1106-309: a pack installed under another title's ids is not taken for an earlier version (asked "
+                        + strangerAsked + "): " + fresh.Message,
+                strangerAsked == 0 && fresh.Complete && !fresh.Replaced);
+
             // N-audit-1106-310: a REPLACE that stops part way. Order is .Helper, Egg (2), then the main member; the egg fails.
             var stopping = EarlierInstall(accepted);
             stopping.FailId = "synthetic-pack-egg-2";

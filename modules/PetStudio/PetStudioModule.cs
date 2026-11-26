@@ -786,6 +786,22 @@ namespace DesktopAICompanion.PetStudioModule
                     ReferenceEquals(PetStudioWindow.SelectSkin(three, recordingPicker), three[1]) && asked == 1);
                 probe.Check("WITNESS a cancelled pick converts nothing",
                     PetStudioWindow.SelectSkin(three, delegate (IReadOnlyList<DetectedSkin> offered) { return null; }) == null);
+                // N-audit-1106-313 (owner-delegated decision (a)): one skin laid out as a pack is put to the picker, where the
+                // pack button lives, so a single character can reach the Shimeji runtime import; one that is not still
+                // converts unasked (WITNESS), and a cancel of the single pack-shaped skin converts nothing.
+                int soloAsked = 0;
+                Func<IReadOnlyList<DetectedSkin>, DetectedSkin> soloPicker = delegate (IReadOnlyList<DetectedSkin> offered)
+                {
+                    soloAsked++;
+                    return offered[0];
+                };
+                probe.Check("one skin laid out as a pack is put to the picker, which can import it as a pack (N-audit-1106-313)",
+                    ReferenceEquals(PetStudioWindow.SelectSkin(new[] { solo }, soloPicker, s => true), solo) && soloAsked == 1
+                    && PetStudioWindow.SelectSkin(new[] { solo }, delegate (IReadOnlyList<DetectedSkin> offered) { return null; }, s => true) == null);
+                int plainAsked = 0;
+                probe.Check("WITNESS one skin not laid out as a pack converts without asking",
+                    ReferenceEquals(PetStudioWindow.SelectSkin(new[] { solo }, delegate (IReadOnlyList<DetectedSkin> offered) { plainAsked++; return offered[0]; }, s => false), solo)
+                    && plainAsked == 0);
 
                 // F164: FindBundleRoot survives a folder it cannot list. Its two probes are injected, so no ACL
                 // games: the lister throws for one subfolder that sorts ahead of the bundle, as a denied folder

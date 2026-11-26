@@ -367,6 +367,79 @@ namespace DesktopAICompanion.PetStudioModule
             return prior;
         }
 
+        /// <summary>
+        /// An installed EARLIER VERSION of this pack, by member key, or empty (N-audit-1106-309, owner-delegated decision
+        /// (a)). A pack's id is a hash of every member's name and source bytes, so a re-downloaded or edited copy of an
+        /// installed pack has a new id and <see cref="PriorInstall"/> finds nothing: it went in as a second copy under
+        /// "-2" ids, and Add a companion listed two main members. An installed pack (one pack id, not this one) is taken
+        /// for an earlier version when its member keys include this pack's main key and EVERY one of its ids is one a
+        /// first install of this pack title would give that key (<see cref="IsInstallIdOf"/>, the base id or a "-n"
+        /// suffix). The replace question names it an earlier version and asks before anything is written, so a wrong
+        /// match costs one Cancel. When several installed packs qualify, the one sharing the most member keys with this
+        /// pack is offered, then the smallest pack id. Empty when the host cannot list its types.
+        /// </summary>
+        internal static Dictionary<string, string> EarlierVersion(ICompanionManager pets, PackConversionResult pack, string packTitle)
+        {
+            var none = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (pets == null || pack == null || string.IsNullOrEmpty(pack.MainMember)) return none;
+            IReadOnlyList<CompanionTypeInfo> installed;
+            try { installed = pets.InstalledTypes(); }
+            catch (Exception) { return none; }
+            if (installed == null) return none;
+            var keys = new HashSet<string>(pack.Members.Where(m => m != null).Select(m => m.SourceKey), StringComparer.Ordinal);
+            Dictionary<string, string> best = none;
+            string bestId = null;
+            int bestShared = -1;
+            foreach (IGrouping<string, CompanionTypeInfo> group in installed
+                .Where(t => t != null && !t.IsBuiltIn && !string.IsNullOrEmpty(t.PackId) && !string.Equals(t.PackId, pack.PackId, StringComparison.Ordinal)
+                            && !string.IsNullOrEmpty(t.TypeId) && !string.IsNullOrEmpty(t.PackMember))
+                .GroupBy(t => t.PackId, StringComparer.Ordinal))
+            {
+                var members = new Dictionary<string, string>(StringComparer.Ordinal);
+                bool fromTitle = true;
+                foreach (CompanionTypeInfo t in group.OrderBy(t => t.TypeId, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!IsInstallIdOf(t.TypeId, packTitle, t.PackMember)) { fromTitle = false; break; }
+                    if (!members.ContainsKey(t.PackMember)) members.Add(t.PackMember, t.TypeId);
+                }
+                if (!fromTitle || !members.ContainsKey(pack.MainMember)) continue;
+                int shared = members.Keys.Count(keys.Contains);
+                if (shared > bestShared || (shared == bestShared && string.CompareOrdinal(group.Key, bestId) < 0))
+                {
+                    best = members;
+                    bestId = group.Key;
+                    bestShared = shared;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>Whether <paramref name="id"/> is an id a first install of <paramref name="packTitle"/> gives the member
+        /// <paramref name="key"/> (<see cref="PackInstallIds"/>): the base id, or it with a "-n" suffix (n of 2 or more),
+        /// ignoring case as the host's ids do. Pure.</summary>
+        internal static bool IsInstallIdOf(string id, string packTitle, string key)
+        {
+            if (string.IsNullOrEmpty(id) || key == null) return false;
+            string slug = SafeId((packTitle ?? "") + " " + key);
+            if (string.Equals(id, FitId(slug, ""), StringComparison.OrdinalIgnoreCase)) return true;
+            int dash = id.LastIndexOf('-');
+            int n;
+            return dash > 0 && int.TryParse(id.Substring(dash + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out n)
+                && n >= 2 && string.Equals(id, FitId(slug, "-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture)), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>The question "Install pack" asks before replacing an EARLIER VERSION of the pack
+        /// (<see cref="EarlierVersion"/>). Pure.</summary>
+        internal static string EarlierVersionQuestion(string packTitle, IReadOnlyDictionary<string, string> earlier)
+        {
+            var parts = earlier.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => "'" + p.Key + "' as '" + p.Value + "'");
+            return "An earlier version of the pack '" + packTitle + "' is installed: " + string.Join(", ", parts) + ".\n\n" +
+                "Replace it with this version? Every member it shares with this version is written again under the id it " +
+                "already has, so the companions you added keep working; a member new to this version gets a new id, and a " +
+                "member this version no longer has stays installed. No: nothing is installed. To keep both versions, cancel " +
+                "and give this pack another title.";
+        }
+
         /// <summary>What "Install pack" says when the pack on screen changed while its replace question was open.</summary>
         internal const string PackChangedUnderQuestion =
             "Nothing was installed: another pack was loaded while the replace question was open. Install pack installs the pack shown now.";
@@ -389,10 +462,19 @@ namespace DesktopAICompanion.PetStudioModule
             if (!CanInstall(pack, pets != null))
                 return new PackInstallOutcome { Message = "Nothing was installed: the converter did not accept the whole pack." };
             Dictionary<string, string> prior = PriorInstall(pets, pack.PackId);
+            // N-audit-1106-309: no install of this very pack, so an earlier version of it is asked about instead.
+            bool earlier = false;
+            if (prior.Count == 0)
+            {
+                prior = EarlierVersion(pets, pack, packTitle);
+                earlier = prior.Count > 0;
+            }
             if (prior.Count > 0)
             {
-                if (confirmReplace == null || !confirmReplace(ReplaceQuestion(packTitle, prior)))
-                    return new PackInstallOutcome { Message = "Install pack cancelled: the pack installed before is unchanged, and nothing was installed." };
+                if (confirmReplace == null || !confirmReplace(earlier ? EarlierVersionQuestion(packTitle, prior) : ReplaceQuestion(packTitle, prior)))
+                    return new PackInstallOutcome { Message = earlier
+                        ? "Install pack cancelled: the earlier version stays installed as it was, and nothing was installed."
+                        : "Install pack cancelled: the pack installed before is unchanged, and nothing was installed." };
                 if (shownAfter == null || !ReferenceEquals(shownAfter(), pack))
                     return new PackInstallOutcome { Message = PackChangedUnderQuestion };
             }
