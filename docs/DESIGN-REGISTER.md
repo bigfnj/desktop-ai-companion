@@ -8218,6 +8218,16 @@ reader could take for defects:
   did, since refusing it would stop sideloaded modules that run today. The duplicate is refused before Init, keyed by
   its own folder, naming the folder that holds the id: the two would share one data folder and one sign-in grant. The
   first folder in the loader's walk keeps the id.
+- **A chosen audio device that is listed but still failing costs one sound per retry interval (N-audit-1106-218, owner
+  decision (b)).** The comeback is tried at the first sound after each RetryInterval on the fallback, only when the
+  device is listed and nothing plays; a device that is listed and fails again takes that one sound to the failure and
+  falls back, as the first failure did.
+- **A summary to a host the saved key was not proved on goes with no key rather than being refused (N-audit-1106-278,
+  owner decision (b)).** "Gets no key" is the decision's wording, and a server on this computer needs none; a host that
+  wants one answers 401, and the failure says the key was not sent and why. Settings from before the binding bind the
+  key to the saved route's host, where it had been going.
+- **Shutdown's focus-guard removal may not finish before the process ends (N-audit-1106-093).** It runs on a worker, as
+  the tick's does; what it does not reach lapses with the guard's lease, the fallback the module already had.
 
 ## Known ABI gaps
 
