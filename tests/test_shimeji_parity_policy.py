@@ -120,7 +120,14 @@ def declaration_fault(policy):
 
 
 def scenario_fault(doc):
-    """None, or why a decoded scenario/2 breaks the base grammar this proof checks, or its declaration."""
+    """None, or why a decoded scenario/2 breaks the base grammar this proof checks, or its declaration.
+
+    Scope, recorded (N-bd-host-policy-1-04): this proof checks that each root field CONTRACT section 1 requires is
+    PRESENT, the kinds of id, pack and ticks, and the declaration. It does not refuse an extra root member (scenarios
+    carry optional ones: description, input, activeWindow) or a missing nested member (a start companion's anchor):
+    the base grammar's owners are the comparer's validate_scenario and the host's ParityRun.ScenarioInvalid, which
+    refuse a missing nested member by name, and the four registered inputs are pinned here by their full SHA-256, so a
+    nested change to one of them fails this proof at its digest whatever its grammar."""
     if not isinstance(doc, dict):
         return "the scenario is not an object"
     if doc.get("schema") != SCENARIO2:
@@ -243,6 +250,10 @@ def isolation_fault(env, work):
     if not data_root or not os.path.isabs(data_root):
         return ISOLATION_DATA_ROOT + " is not set to an absolute folder, so the exe would use the real data root"
     local = (env.get("LOCALAPPDATA") or "").strip()
+    # N-bd-host-policy-1-02: absent, both LOCALAPPDATA checks below were skipped without a word, so a data root equal to
+    # the installed app's folder passed, though the exe still finds that folder (it asks Windows, not this variable).
+    if not local or not os.path.isabs(local):
+        return "LOCALAPPDATA is not set to an absolute folder, so the installed app's data root and the shared temp folder cannot be ruled out"
     if local and _under(data_root, os.path.join(local, "DesktopAICompanion")):
         return ISOLATION_DATA_ROOT + " is the installed app's data root"
     temp, tmp = (env.get("TEMP") or "").strip(), (env.get("TMP") or "").strip()
@@ -250,6 +261,9 @@ def isolation_fault(env, work):
         return "TEMP or TMP is not set to an absolute folder"
     if _folder(temp) != _folder(tmp):
         return "TEMP and TMP are not the same lane folder"
+    # The shared per-user temp folder ITSELF is refused; a private folder under it is a lane folder (N-bd-host-policy-1-02,
+    # decided): what the exe writes to TEMP lands in that folder alone, which is all the isolation asks of TEMP, and a
+    # gate or a person may well make its private TEMP there. Refusing every folder under it would refuse those for nothing.
     if local and _folder(temp) == _folder(os.path.join(local, "Temp")):
         return "TEMP is the shared per-user temp folder, not a lane folder"
     if not _under(work, temp):
@@ -279,6 +293,10 @@ def isolation_units():
     check(fault(dict(complete, TEMP=shared, TMP=shared), os.path.join(shared, "work")).startswith("TEMP is the shared per-user temp folder"),
           "policy CLI isolation unit: the shared per-user temp folder as TEMP is refused by name")
     check(fault(complete, os.path.join(lane, "elsewhere", "work")).startswith("--work is not under TEMP"), "policy CLI isolation unit: a --work folder outside TEMP is refused by name")
+    check(fault(without("LOCALAPPDATA")).startswith("LOCALAPPDATA is not set"), "policy CLI isolation unit: a missing LOCALAPPDATA is refused by name")
+    private = os.path.join(shared, "lane-private")
+    check(isolation_fault(dict(complete, TEMP=private, TMP=private), os.path.join(private, "work")) is None,
+          "policy CLI isolation unit: WITNESS a private folder under the shared per-user temp folder is a lane folder")
     check(fault(dict(complete, **{ISOLATION_NO_REAL_INPUT: "0"})).startswith(ISOLATION_NO_REAL_INPUT + " is not 1"),
           "policy CLI isolation unit: NO_REAL_INPUT other than 1 is refused by name")
     global SINK
@@ -377,6 +395,8 @@ MUTATIONS = (
      (ISO + "a missing data root override is refused by name",)),
     ("isolation installed data root accepted", '    if local and _under(data_root, os.path.join(local, "DesktopAICompanion")):\n', '    if False:\n',
      (ISO + "the installed app's data root as the override is refused by name",)),
+    ("isolation LOCALAPPDATA presence unchecked", '    if not local or not os.path.isabs(local):\n', '    if False:\n',
+     (ISO + "a missing LOCALAPPDATA is refused by name",)),
     ("isolation TEMP and TMP presence unchecked", '    if not temp or not tmp or not os.path.isabs(temp) or not os.path.isabs(tmp):\n', '    if False:\n',
      (ISO + "a missing TMP is refused by name",)),
     ("isolation TEMP and TMP apart accepted", '    if _folder(temp) != _folder(tmp):\n', '    if False:\n', (ISO + "TEMP and TMP apart are refused by name",)),

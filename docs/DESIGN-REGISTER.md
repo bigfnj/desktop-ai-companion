@@ -8174,6 +8174,27 @@ half, 2026-11-13).** `ParityMap` in `src/dotNet/Shimeji/ParityRun.cs` follows th
 - Control 12's self-test leg is judged by the exit code and the log alone. The withheld mute line of the defect read
   belongs to the provenance label, so a mutant that writes that line fails one label, not two.
 
+#### bl/b
+
+Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader could take for defects:
+
+- `TickMute.Apply` reads the script context's fault count (`TickScriptContext.FaultsReported`), which CONTRACT v1.4
+  P2-A added as observation-only (N-bd-host-mute-1-03). A faulted Sound read now stops no clip, as the source's failed
+  `getSound()` stops none; the count is only read, so no evaluation, cache write or trace line changes. Its observer
+  calls are untouched, so the parity trace still writes the `mute` line the contract grades as lead L3.
+- A numeric literal Sound is matched by its written text (N-bd-host-mute-1-01) while the observer, and so the trace,
+  still gets the engine's display text: the trace's spelling is the map's business (P2-C), the clips stopped are the
+  product's.
+- The Pets pane merges a pack's switches onto its main member's card only (N-shimeji-host-02, owner-delegated (A)).
+  A visible form member keeps its own card and its own switches, so its box on the main card can read off while its
+  own card reads on for another key: the main card's box is on only when EVERY member using the key is on.
+- `tests/test_shimeji_parity_policy.py` `isolation_fault` accepts a private folder under the shared per-user temp
+  folder as a lane TEMP (N-bd-host-policy-1-02): only the shared folder itself is refused. What the exe writes to TEMP
+  lands in that private folder alone. Its `scenario_fault` checks root-field presence and three kinds only, by design
+  (N-bd-host-policy-1-04, the docstring states the scope): the base grammar's owners are the comparer and the host.
+- The parity command's optional trace-off argument is the bare word `off`, lane A's spelling, not a `--` flag
+  (N-bd-host-policy-1-06), so the comparer's driver and the host agree on one argument.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of
