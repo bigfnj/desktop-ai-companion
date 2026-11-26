@@ -28211,9 +28211,10 @@ CASES = (
      b"",
      None, None, PRIVACY, None,
      "a composed spelling of a decomposed profile name"),
+    # Re-pointed by lane bl/e (N-bd-int-w3-18 composes configured needles through ConvertTo-ComposedPrivacyNeedle). Same intent.
     ("bd-w11-tests-scripts-1: the identifier needles drop the composed identifier (N-codex-1102-01)",
      PRIVACY_PS1,
-     b"foreach ($form in @($value, (ConvertTo-ComposedPrivacyText $value)))",
+     b"foreach ($form in @($value, (ConvertTo-ComposedPrivacyNeedle $value)))",
      b"foreach ($form in @($value))",
      None, None, PRIVACY, None,
      "a composed spelling of a decomposed identifier"),
