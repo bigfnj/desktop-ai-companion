@@ -22,6 +22,13 @@ namespace DesktopAICompanion
         /// hand, installed by a build older than the provenance stamp, or authored in Companion Studio. Cannot be
         /// told apart from LocallyModified, so it is treated the same way rather than assumed safe.</summary>
         UnknownProvenance,
+        /// <summary>An install, update or removal of this catalog entry's tick pack did not finish: its record
+        /// (CatalogTickInstall.RecordFileName) is still open. Nothing was lost, and updating finishes it
+        /// (N-shipped-shimeji-tick-01).</summary>
+        Incomplete,
+        /// <summary>A library copy of this entry's pack that the catalog did not install (Companion Studio's, or a hand
+        /// copy) holds one of its members, so the app may run that copy instead. Updating asks before replacing it.</summary>
+        Shadowed,
     }
 
     /// <summary>
@@ -114,7 +121,9 @@ namespace DesktopAICompanion
         {
             return freshness == CompanionFreshness.UpdateAvailable ||
                    freshness == CompanionFreshness.LocallyModified ||
-                   freshness == CompanionFreshness.UnknownProvenance;
+                   freshness == CompanionFreshness.UnknownProvenance ||
+                   freshness == CompanionFreshness.Incomplete ||
+                   freshness == CompanionFreshness.Shadowed;
         }
 
         /// <summary>One line explaining the state, so the pane and the tests read the same wording.</summary>
@@ -125,6 +134,10 @@ namespace DesktopAICompanion
                 case CompanionFreshness.UpToDate: return "Up to date.";
                 case CompanionFreshness.NotInstalled: return "Not installed.";
                 case CompanionFreshness.UpdateAvailable: return "A newer version is available.";
+                case CompanionFreshness.Incomplete:
+                    return "An earlier install or update of this companion did not finish. Updating finishes it, and asks before replacing anything you changed.";
+                case CompanionFreshness.Shadowed:
+                    return "Another copy of this companion's pack, installed outside the catalog, would run instead of this one. Updating asks before replacing it.";
                 case CompanionFreshness.LocallyModified:
                     return "A newer version is available, but this pet has been edited since you installed it — updating replaces your changes.";
                 default:
@@ -163,10 +176,14 @@ namespace DesktopAICompanion
         internal static CompanionFreshness FreshnessOfInstalled(CatalogCompanion pet, string hostVersion, string libraryRoot)
         {
             if (pet == null || string.IsNullOrEmpty(pet.Id)) return CompanionFreshness.NotInstalled;
+            // Through the install's own plan, so freshness and the install read ownership one way: the entry's record
+            // (CatalogTickInstall.RecordFileName). With no record and the classic file this is the classification it
+            // always was: the main file's hash against the catalog's and its stamp.
             CatalogTickVariant variant = CatalogTickInstall.Choose(pet, hostVersion);
-            if (variant != null) return CatalogTickInstall.Freshness(pet, variant, libraryRoot);
-            string directory = Path.Combine(libraryRoot ?? "", pet.Id);
-            return Classify(HashFile(Path.Combine(directory, "animations.xml")), pet.Sha256, ReadStamp(directory));
+            TickInstallPlan plan = variant != null
+                ? CatalogTickInstall.PlanVariant(pet, variant, libraryRoot, null)
+                : CatalogTickInstall.PlanClassic(pet, libraryRoot, null);
+            return CatalogTickInstall.Freshness(plan, libraryRoot);
         }
 
         /// <summary>As above, for this app against its own library.</summary>

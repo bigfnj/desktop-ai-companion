@@ -1277,10 +1277,15 @@ Assert-True (
 $petsPaneSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\CompanionsPaneControl.cs') -Raw
 $petsPaneCode = Remove-LineComments $petsPaneSource
 $fetchIndex = $petsPaneCode.IndexOf('SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);')
-$afterWrite = if ($fetchIndex -ge 0) { $petsPaneCode.Substring($fetchIndex, [Math]::Min(1200, $petsPaneCode.Length - $fetchIndex)) } else { '' }
+# 1800 since lane bl/c (N-shipped-shimeji-tick-01): the catalog entry's transaction around the classic write (its
+# record's open, finish and failure paths) now sits between the write and the Forget and reload calls, in the same
+# method; 1200 no longer reached the reload. The ReloadOnScreen( call is the only one in FetchPetAsync.
+$afterWrite = if ($fetchIndex -ge 0) { $petsPaneCode.Substring($fetchIndex, [Math]::Min(1800, $petsPaneCode.Length - $fetchIndex)) } else { '' }
 Assert-True (
     $fetchIndex -ge 0 -and
-    $afterWrite -cmatch 'CompanionCatalog\.Forget\(pet\.Id\);' -and
+    # Re-pointed by lane bl/c (N-shipped-shimeji-tick-01): the download now writes inside the catalog entry's
+    # transaction and forgets every id it wrote, the classic file's included, in one loop after it; same property.
+    $afterWrite -cmatch 'foreach \(string id in installed\.Written\) CompanionCatalog\.Forget\(id\);' -and
     $afterWrite -cnotmatch 'ForgetStats\('
 ) 'replacing a pet file drops its cached display name and stats through the one Forget call, whose Forgotten listeners reach the pane caches'
 
@@ -7874,34 +7879,47 @@ Assert-True ($bdcLicenceFaults.Count -eq 0) (
 # ---- lane bl/c ----
 # A catalog companion's tick variant (N-shipped-shimeji-tick-01). --catalog-selftest drives the rules themselves on a
 # scratch library; the pane's download and uninstall are WPF and reach the network, so their WIRING is pinned here.
-# ORDER in FetchPetAsync: the file set chosen, the pack it replaces read before anything is written, every tick member
-# checked, a refusal returning, and only then the install (the classic write also after the partners are read).
-# ORDER in UninstallPet: the pack's other members read before the question and named in it, removed after the main
-# member's folder goes.
+# ORDER in FetchPetAsync: the file set chosen, every tick member checked and a refusal returning, the plan made, then the
+# two questions only the user can answer (another copy of the pack; files changed since the catalog wrote them), each
+# returning when declined, and only then the install; the classic file is written inside the record's transaction.
+# ORDER in UninstallPet (Codex's review, 2026-11-25): the entry's recorded members read before the question and named in
+# it, removed FIRST, and a failure returning before the main member's folder goes, so a hidden helper never outlives
+# the card it would be uninstalled from.
 $blcFetch = Get-MethodBody $companionsPaneCodeHost 'private async Task FetchPetAsync(CatalogCompanion pet, Button trigger, bool isUpdate)' `
     @("`n        private ", "`n        internal ", "`n        public ")
 $blcUninstall = Get-MethodBody $companionsPaneCodeHost 'private void UninstallPet(string id, string name)' `
     @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($blcFetch.Length -gt 0 -and $blcUninstall.Length -gt 0) 'bl/c: FetchPetAsync and UninstallPet were located'
-$blcChoose = $blcFetch.IndexOf('CatalogTickInstall.Choose(pet, CatalogTickInstall.RunningHostVersion)', [StringComparison]::Ordinal)
-$blcPartners = $blcFetch.IndexOf('CatalogTickInstall.PackPartners(pet.Id, libraryRoot)', [StringComparison]::Ordinal)
-$blcCheck = $blcFetch.IndexOf('CatalogTickInstall.CheckMembers(variant, memberBytes)', [StringComparison]::Ordinal)
-$blcRefusal = $blcFetch.IndexOf('if (refusal != null)', [StringComparison]::Ordinal)
-$blcInstall = $blcFetch.IndexOf('CatalogTickInstall.Install(pet, variant, memberBytes, libraryRoot,', [StringComparison]::Ordinal)
-$blcClassic = $blcFetch.IndexOf('SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);', [StringComparison]::Ordinal)
-$blcReturns = $blcRefusal -ge 0 -and $blcInstall -gt $blcRefusal -and
-    $blcFetch.Substring($blcRefusal, $blcInstall - $blcRefusal) -cmatch '(?s)\{[^{}]*\breturn;\s*\}'
-Assert-True ($blcChoose -ge 0 -and $blcPartners -gt $blcChoose -and $blcCheck -gt $blcPartners -and $blcReturns -and
-    $blcInstall -gt $blcCheck -and $blcClassic -gt $blcPartners) (
-    "bl/c: the catalog download chooses its file set, reads the pack it replaces, and checks every tick member before it installs " +
-    "(choose $blcChoose, partners $blcPartners, check $blcCheck, refusal returns $blcReturns, install $blcInstall, classic write $blcClassic)")
-$blcUPartners = $blcUninstall.IndexOf('CatalogTickInstall.PackPartners(id, AppPaths.LibraryPetsDirectory)', [StringComparison]::Ordinal)
-$blcUAsk = $blcUninstall.IndexOf('? This deletes it from your companion library." + alsoRemoved,', [StringComparison]::Ordinal)
-$blcUDelete = $blcUninstall.IndexOf('Directory.Delete(dir, true);', [StringComparison]::Ordinal)
-$blcURemove = $blcUninstall.IndexOf('CatalogTickInstall.RemoveLeftovers(partners, null, AppPaths.LibraryPetsDirectory, RemoveFromScreen,', [StringComparison]::Ordinal)
-Assert-True ($blcUPartners -ge 0 -and $blcUAsk -gt $blcUPartners -and $blcUDelete -gt $blcUAsk -and $blcURemove -gt $blcUDelete) (
-    "bl/c: uninstalling a pack's main member names the pack's other members in the question and removes them after its own folder " +
-    "(partners $blcUPartners, question $blcUAsk, delete $blcUDelete, remove $blcURemove)")
+$blcAt = { param($body, $text) $body.IndexOf($text, [StringComparison]::Ordinal) }
+$blcReturnsBetween = { param($body, $from, $to) $from -ge 0 -and $to -gt $from -and $body.Substring($from, $to - $from) -cmatch '(?s)\{[^{}]*\breturn;\s*\}' }
+$blcChoose = & $blcAt $blcFetch 'CatalogTickInstall.Choose(pet, CatalogTickInstall.RunningHostVersion)'
+$blcCheck = & $blcAt $blcFetch 'CatalogTickInstall.CheckMembers(variant, memberBytes)'
+$blcRefusal = & $blcAt $blcFetch 'if (refusal != null)'
+$blcPlan = & $blcAt $blcFetch 'plan = CatalogTickInstall.PlanVariant(pet, variant, libraryRoot, bundledRoot);'
+$blcConflicts = & $blcAt $blcFetch 'if (plan.Conflicts.Count > 0)'
+$blcMigrate = & $blcAt $blcFetch 'migrate = true;'
+$blcEdited = & $blcAt $blcFetch 'if (plan.Edited.Count > 0 && !askedEdits)'
+$blcConsent = & $blcAt $blcFetch 'consentEdited = true;'
+$blcInstall = & $blcAt $blcFetch 'CatalogTickInstall.Install(plan, memberBytes, consentEdited, migrate, libraryRoot, RemoveFromScreen, null)'
+$blcOpen = & $blcAt $blcFetch 'CatalogTickInstall.Open(plan, consentEdited, migrate, libraryRoot);'
+$blcClassic = & $blcAt $blcFetch 'SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);'
+$blcFinish = & $blcAt $blcFetch 'CatalogTickInstall.Finish(plan, consentEdited, libraryRoot, RemoveFromScreen, null, installed);'
+$blcOrdered = $blcChoose -ge 0 -and $blcCheck -gt $blcChoose -and (& $blcReturnsBetween $blcFetch $blcRefusal $blcPlan) -and
+    $blcConflicts -gt $blcPlan -and (& $blcReturnsBetween $blcFetch $blcConflicts $blcMigrate) -and
+    $blcEdited -gt $blcMigrate -and (& $blcReturnsBetween $blcFetch $blcEdited $blcConsent) -and
+    $blcInstall -gt $blcConsent -and $blcOpen -gt $blcConsent -and $blcClassic -gt $blcOpen -and $blcFinish -gt $blcClassic
+Assert-True $blcOrdered (
+    "bl/c: the catalog download checks every member, plans, asks about another copy and changed files (each returning when declined), and only then installs " +
+    "(choose $blcChoose, check $blcCheck, plan $blcPlan, conflicts $blcConflicts, edited $blcEdited, install $blcInstall, open $blcOpen, classic write $blcClassic, finish $blcFinish)")
+$blcUPlan = & $blcAt $blcUninstall 'TickInstallPlan owned = CatalogTickInstall.PlanUninstall(id, AppPaths.LibraryPetsDirectory);'
+$blcUAsk = & $blcAt $blcUninstall '? This deletes it from your companion library." + alsoRemoved,'
+$blcUPartners = & $blcAt $blcUninstall 'CatalogTickInstall.RemovePartners(owned, AppPaths.LibraryPetsDirectory, RemoveFromScreen, null);'
+$blcUFailed = & $blcAt $blcUninstall 'if (!partnersOut.Complete)'
+$blcUDelete = & $blcAt $blcUninstall 'Directory.Delete(dir, true);'
+Assert-True ($blcUPlan -ge 0 -and $blcUAsk -gt $blcUPlan -and $blcUPartners -gt $blcUAsk -and $blcUFailed -gt $blcUPartners -and
+    (& $blcReturnsBetween $blcUninstall $blcUFailed $blcUDelete) -and $blcUDelete -gt $blcUFailed) (
+    "bl/c: uninstalling a catalog entry names its recorded members, removes them first, and returns on a failure before its own folder goes " +
+    "(plan $blcUPlan, question $blcUAsk, members $blcUPartners, failure check $blcUFailed, delete $blcUDelete)")
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

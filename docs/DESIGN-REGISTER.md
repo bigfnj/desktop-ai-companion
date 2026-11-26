@@ -8198,21 +8198,40 @@ Decisions a later reader could take for defects:
   format's pack-id rule. That rule is the validator's (`ShimejiFormatValidator.IsPackKey`, private, in a file Companion
   Studio links, so making it visible would mark Studio's payload stale), and the install holds every downloaded
   member's validated header to the catalog's id exactly, so an id the format refuses can never be installed.
-- The MAIN member installs under the catalog id, not Studio's `<pack title> <member key>` slug: that is the id the
-  user's classic install already has, so the upgrade replaces it in place and every card, switch and freshness stamp
-  keyed by it carries on. Every other member follows Studio's rules (PackImport.PriorInstall's reuse of the library id
-  already carrying its pack id and key, then PackInstallIds' slug with the catalog id as the pack title).
-- An installed id, for uniqueness, is a folder holding an `animations.xml` (as Studio's `InstalledTypes` counts one),
-  so a folder left with only a provenance stamp is written into, not stepped around with a "-2".
-- Replacing or uninstalling a pack's MAIN member removes the pack's other library members, Studio-installed ones
-  included: a hidden helper or egg has no card to uninstall it from, and without its main member nothing reaches it.
-  The uninstall question names them first. Uninstalling a form or helper alone takes nothing with it.
-- Freshness compares the install with what THIS host would install, member by member (a missing member is an update),
-  so a classic install on a host at the floor is offered as an update: that is how the upgrade reaches someone who
-  already has the companion. Below the floor the classic comparison is unchanged.
+- OWNERSHIP IS A RECORD, NOT A HEADER (rework after Codex's review, 2026-11-25, message 0b68db70). Each entry keeps
+  `catalog.pack.json` in its main member's folder: the pack id and every member's key, id and installed SHA-256, and,
+  while an install, update or removal runs, the open transaction. The catalog install overwrites or deletes only a
+  folder the record names whose bytes are still what it wrote. The first version claimed every folder declaring the
+  pack, so a download could overwrite a Companion Studio import, an update could delete an edited or duplicate folder,
+  and a failed update lost its leftovers. A same-pack folder the record does not name is never touched: if it holds one
+  of the entry's (pack id, member key) the install refuses and the pane asks; only a yes to the named question
+  ("Replace that copy with the catalog's? Its folders are removed.") removes it. A file the record names whose bytes
+  changed is replaced or removed only on the user's yes too.
+- Ids: the MAIN member installs under the catalog id (the id a classic install already has, so the upgrade replaces it
+  in place). Another member keeps the id the record gives its key; a new one gets Companion Studio's slug of
+  "<catalog id> <member key>", unique against every library folder and bundled companion. Studio's PriorInstall reuse
+  of whatever library folder carries the key is deliberately NOT used: that folder may be the user's.
+- One transaction per install, update or member removal: the record is opened BEFORE anything is written, then the
+  other members, the main member last, then the removals (every id the record named that the new set does not write,
+  so a renamed pack, a dropped member or a return to the classic file leaves nothing behind), then the commit. A failure
+  leaves the record open: the entry reads as Incomplete, the pane's update or download card finishes it, and a retry
+  writes the same ids. Uninstall removes the members FIRST and the main member's folder (with the record) last, so a
+  hidden helper never outlives the card it would be uninstalled from; an entry with no record removes its own folder
+  only, as it always did.
+- Freshness compares the install with what THIS host would install, through the same plan: the main member as before,
+  each recorded member against its recorded hash (a missing member is an update), each recorded member the new set
+  drops (an update, or LocallyModified when edited), a different pack id (an update), an open record (Incomplete) and a
+  conflicting copy (Shadowed). A classic install on a host at the floor is therefore an update, which is how the upgrade
+  reaches someone who already has the companion; below the floor, with no record, the classic comparison is unchanged.
+- runtime-hardening-selftest.ps1's `$afterWrite` window (the Forget and reload checks after the classic write) is 1800
+  characters since this lane, up from 1200: the record's transaction now sits between the write and those calls in the
+  same method. The reload half gained a mutation case of its own.
 - The pane's download and uninstall WIRING is a source-shape check (runtime-hardening-selftest.ps1, `bl/c:`), because
   the pane is WPF and reaches the network; the rules themselves run in `--catalog-selftest` on a scratch library with a
-  synthetic two-member pack.
+  synthetic two-member pack, with failures injected on the last write, on cleanup and part way through an uninstall.
+- packaging/CompanionTickVariant.ps1 reads a member's header with one `Read` per step and nothing else that moves the
+  cursor (the first version's `ReadElementContentAsString` skipped a `<pack>` written straight after `</features>`);
+  Test-ContentCatalogIntegrity.ps1 checks a compact, an indented and a reordered header on every run.
 
 ## Known ABI gaps
 

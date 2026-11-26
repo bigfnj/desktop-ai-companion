@@ -28,6 +28,12 @@ $CompanionTickFloorPattern = '^[0-9]+(\.[0-9]+){0,3}$'
 
 # The <pack> facts of one member document's header, read with an XmlReader that stops at </header> (the documents are
 # megabytes of base64 sheet after it). Throws when the document declares no pack.
+#
+# ONE Read per step and nothing else that moves the cursor: a ReadElementContentAsString inside this loop (the first
+# version read <features> that way) leaves the reader on the NEXT node, which the loop's own Read then skips, so a <pack>
+# written straight after </features> with no whitespace between was never seen (Codex's review, 2026-11-25). The header's
+# elements may come in any order (src/Resources/animations.xsd), so compact and indented headers must read alike;
+# Test-ContentCatalogIntegrity.ps1 checks both on every run.
 function Read-CompanionTickHeader([string]$Path) {
     $settings = New-Object System.Xml.XmlReaderSettings
     $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
@@ -37,7 +43,6 @@ function Read-CompanionTickHeader([string]$Path) {
     try {
         $headerDepth = -1
         $facts = $null
-        $features = ''
         while ($reader.Read()) {
             if ($reader.NodeType -eq [System.Xml.XmlNodeType]::EndElement -and $reader.LocalName -eq 'header') { break }
             if ($reader.NodeType -ne [System.Xml.XmlNodeType]::Element) { continue }
@@ -50,14 +55,12 @@ function Read-CompanionTickHeader([string]$Path) {
                     Role   = [string]$reader.GetAttribute('role')
                 }
             }
-            elseif ($reader.LocalName -eq 'features') { $features = [string]$reader.ReadElementContentAsString() }
         }
     }
     finally { $reader.Dispose() }
     if ($null -eq $facts -or [string]::IsNullOrEmpty($facts.PackId) -or [string]::IsNullOrEmpty($facts.Member)) {
         throw "$Path declares no pack (header/pack with an id and a member), so it cannot be a tick variant member."
     }
-    $facts | Add-Member -NotePropertyName Features -NotePropertyValue $features
     return $facts
 }
 
@@ -98,7 +101,6 @@ function Get-CompanionTickLayout([string]$CompanionDirectory) {
             PackId   = $facts.PackId
             Member   = $facts.Member
             Role     = $facts.Role
-            Features = $facts.Features
         })
     }
     if ($members.Count -lt 1) { throw "Companions\$id\tick holds no member document." }

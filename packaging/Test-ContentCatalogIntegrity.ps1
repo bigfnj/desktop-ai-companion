@@ -382,6 +382,35 @@ if (@($tickOutcomes[64].Lines | Where-Object { $_ -like "refused: companion ""$t
 Write-Host ("  ok   the app-parser check can fail on a tick variant: a malformed member sha256 on '$tickControlId' is refused by " +
             "name and rule, and a well-formed one is read ($controlTicks variant(s) counted)")
 
+# THE LAYOUT'S HEADER READER READS EQUIVALENT HEADERS ALIKE (N-shipped-shimeji-tick-01, Codex's review). The header's
+# elements come in any order and with any whitespace (src/Resources/animations.xsd), and the first reader skipped a <pack>
+# written straight after another element's end tag, so the generator's answer depended on pretty-printing. Three spellings
+# of one header (compact with <pack> right after <features>, the same indented, and <pack> first) must give the same facts.
+$headerControlDirectory = Join-Path ([IO.Path]::GetTempPath()) ('dp-hdrctl-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+New-Item -ItemType Directory -Path $headerControlDirectory -Force | Out-Null
+$headerSpellings = [ordered]@{
+    compact  = '<?xml version="1.0" encoding="utf-8"?><animations xmlns="https://esheep.petrucci.ch/"><header><title>t</title><features>tick packs</features><pack id="control-pack" member="Control Key" role="main" hidden="false" /><clock>tick</clock></header></animations>'
+    indented = "<?xml version=""1.0"" encoding=""utf-8""?>`n<animations xmlns=""https://esheep.petrucci.ch/"">`n  <header>`n    <title>t</title>`n    <features>tick packs</features>`n    <pack id=""control-pack"" member=""Control Key"" role=""main"" hidden=""false"" />`n    <clock>tick</clock>`n  </header>`n</animations>`n"
+    first    = '<?xml version="1.0" encoding="utf-8"?><animations xmlns="https://esheep.petrucci.ch/"><header><pack id="control-pack" member="Control Key" role="main" hidden="false" /><title>t</title><features>tick packs</features></header></animations>'
+}
+$headerReads = @{}
+try {
+    foreach ($spelling in $headerSpellings.Keys) {
+        $headerPath = Join-Path $headerControlDirectory "$spelling.xml"
+        [IO.File]::WriteAllText($headerPath, $headerSpellings[$spelling], (New-Object Text.UTF8Encoding($false)))
+        try { $read = Read-CompanionTickHeader $headerPath; $headerReads[$spelling] = "$($read.PackId)|$($read.Member)|$($read.Role)" }
+        catch { $headerReads[$spelling] = 'refused: ' + $_.Exception.Message }
+    }
+}
+finally { try { [IO.Directory]::Delete($headerControlDirectory, $true) } catch { } }
+$headerWanted = 'control-pack|Control Key|main'
+$headerWrong = @($headerSpellings.Keys | Where-Object { $headerReads[$_] -cne $headerWanted })
+if ($headerWrong.Count -gt 0) {
+    throw ("The tick layout's header reader reads equivalent headers differently: " +
+           (($headerSpellings.Keys | ForEach-Object { "$_ -> $($headerReads[$_])" }) -join '; ') + ". Expected '$headerWanted' for each.")
+}
+Write-Host ("  ok   the tick layout's header reader reads a compact, an indented and a reordered header alike ($headerWanted)")
+
 # ---- membership, both directions --------------------------------------------------------------
 # A catalogued asset that no longer exists is caught above. This is the other half: an asset that
 # exists and is NOT catalogued, which is invisible to every user and fails nothing.

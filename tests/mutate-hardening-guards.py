@@ -2064,8 +2064,10 @@ CASES = (
     (
         "the download forgets the stats cache twice again",
         PETSPANE,
-        b"                CompanionCatalog.Forget(pet.Id);\n\n                // An update to a pet that is ON SCREEN",
-        b"                CompanionCatalog.Forget(pet.Id);\n                ForgetStats(pet.Id);\n\n                // An update to a pet that is ON SCREEN",
+        # Re-pointed by lane bl/c: the one Forget is now the loop over every id the download wrote; same intent.
+        b"                foreach (string id in installed.Written) CompanionCatalog.Forget(id);\n",
+        b"                foreach (string id in installed.Written) CompanionCatalog.Forget(id);\n"
+        b"                foreach (string id in installed.Written) ForgetStats(id);\n",
         "through the one Forget call",
     ),
     # RA-315: UninstallPet grows its inline containment copy back.
@@ -6840,35 +6842,57 @@ CASES = (
      'WITNESS (S-016)'),
     # ---- lane bl/c ----
     # A catalog companion's tick variant (N-shipped-shimeji-tick-01): the pane's download and uninstall wiring, and the
-    # --catalog-parse-file verdict counting a refused variant, pinned in runtime-hardening-selftest.ps1.
+    # --catalog-parse-file verdict counting a refused variant, pinned in runtime-hardening-selftest.ps1. Re-pointed after
+    # Codex's review (message 0b68db70): the questions that must return when declined, and the uninstall that must stop
+    # before the main member's folder when a member's removal fails. Generated from the live source bytes.
     (
-        "bl/c: the catalog download installs tick members it never checked",
+        'bl/c: the catalog download installs tick members it never checked',
         PETSPANE,
-        b"string refusal = await Task.Run(delegate { return CatalogTickInstall.CheckMembers(variant, memberBytes); })",
-        b"string refusal = await Task.Run(delegate { return (string)null; })",
-        "bl/c: the catalog download chooses its file set",
+        b'string refusal = await Task.Run(delegate { return CatalogTickInstall.CheckMembers(variant, memberBytes); })',
+        b'string refusal = await Task.Run(delegate { return (string)null; })',
+        'bl/c: the catalog download checks every member, plans, asks about another copy and changed files',
     ),
     (
-        "bl/c: a refused tick pack is installed anyway",
+        'bl/c: a refused tick pack is installed anyway',
         PETSPANE,
-        b"                        _status.Text = display + \" failed validation: \" + PaneText.Short(refusal);\n"
-        b"                        return;\n",
-        b"                        _status.Text = display + \" failed validation: \" + PaneText.Short(refusal);\n",
-        "bl/c: the catalog download chooses its file set",
+        b'                        _status.Text = display + " failed validation: " + PaneText.Short(refusal);\n                        return;\n',
+        b'                        _status.Text = display + " failed validation: " + PaneText.Short(refusal);\n',
+        'bl/c: the catalog download checks every member, plans, asks about another copy and changed files',
     ),
     (
-        "bl/c: uninstalling a pack's main member leaves its other members behind",
+        'bl/c: declining to replace another copy of the pack installs anyway (Codex 1)',
         PETSPANE,
-        b"                CatalogTickInstall.RemoveLeftovers(partners, null, AppPaths.LibraryPetsDirectory, RemoveFromScreen, removedPartners);\n",
-        b"",
-        "bl/c: uninstalling a pack's main member",
+        b'                            copies + ") was kept.";\n                        return;\n',
+        b'                            copies + ") was kept.";\n',
+        'bl/c: the catalog download checks every member, plans, asks about another copy and changed files',
     ),
     (
-        "bl/c: --catalog-parse-file passes a catalog with a tick variant refused",
+        'bl/c: declining to discard changed files installs anyway (Codex 2)',
+        PETSPANE,
+        b'                            (plan.Edited.Count == 1 ? "was" : "were") + " kept.";\n                        return;\n',
+        b'                            (plan.Edited.Count == 1 ? "was" : "were") + " kept.";\n',
+        'bl/c: the catalog download checks every member, plans, asks about another copy and changed files',
+    ),
+    (
+        "bl/c: a failed member removal still deletes the main member's folder (Codex 3)",
+        PETSPANE,
+        b'                        " is still installed; Uninstall again to finish.";\n                    Reload();\n                    return;\n',
+        b'                        " is still installed; Uninstall again to finish.";\n                    Reload();\n',
+        'bl/c: uninstalling a catalog entry names its recorded members, removes them first',
+    ),
+    (
+        'bl/c: --catalog-parse-file passes a catalog with a tick variant refused',
         os.path.join(REPO, "src", "dotNet", "Program.cs"),
-        b"int refusedCount = parsedCatalog.Rejected.Count + parsedCatalog.VariantsRefused.Count;",
-        b"int refusedCount = parsedCatalog.Rejected.Count;",
-        "--catalog-parse-file reads the file as a fetch does and passes only",
+        b'int refusedCount = parsedCatalog.Rejected.Count + parsedCatalog.VariantsRefused.Count;',
+        b'int refusedCount = parsedCatalog.Rejected.Count;',
+        '--catalog-parse-file reads the file as a fetch does and passes only',
+    ),
+    (
+        'bl/c: the download stops reloading the copies on screen (the widened window still sees the call)',
+        PETSPANE,
+        b'                    outcome = ReloadOnScreen(pet.Id, display);\n',
+        b'',
+        'replacing a pet file reloads any copies of it that are on screen',
     ),
 )
 
