@@ -766,6 +766,10 @@ namespace DesktopAICompanion.AgentFlow
             else Log("no UI context at Init, so the first scan waits for the timer");
         }
 
+        /// <summary>Self-test: the guard removal Shutdown started on a worker (N-audit-1106-093), and the thread it ran on.</summary>
+        internal System.Threading.Tasks.Task ShutdownGuardRemovalForSelfTest;
+        internal int ShutdownGuardRemovalThreadForSelfTest;
+
         public void Shutdown()
         {
             BeginShutdown();
@@ -773,8 +777,16 @@ namespace DesktopAICompanion.AgentFlow
             // The standing focus guard leaves with the module (1.12.3): every panel's originals back exactly.
             if (_focusGuardOn)
             {
-                // Best effort; whatever this cannot reach, and any install still on its way, lapses with its lease.
-                CdpApprover.RemoveFocusGuard(CdpPort, 1000);
+                // Best effort; whatever this cannot reach, and any install still on its way, lapses with its lease. ON A
+                // WORKER (N-audit-1106-093), as OnTick's identical removal is: it is two HTTP GETs and a CDP session with
+                // its own deadlines, and Shutdown runs on the caller's thread, the UI thread at app exit. A process that
+                // ends before the worker finishes leaves the guard to its lease, the fallback it already had.
+                int guardPort = CdpPort;
+                ShutdownGuardRemovalForSelfTest = System.Threading.Tasks.Task.Run(delegate
+                {
+                    ShutdownGuardRemovalThreadForSelfTest = Environment.CurrentManagedThreadId;
+                    CdpApprover.RemoveFocusGuard(guardPort, 1000);
+                });
                 _focusGuardOn = false;
             }
             if (_timer != null)

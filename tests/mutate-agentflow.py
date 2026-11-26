@@ -2641,7 +2641,7 @@ CASES = (
     (
         "agentflow-focus: Shutdown does not take the guard out",
         MODULE,
-        "                CdpApprover.RemoveFocusGuard(CdpPort, 1000);\n",
+        "                    CdpApprover.RemoveFocusGuard(guardPort, 1000);\n",
         "",
         "Shutdown takes the standing guard out of every panel",
     ),
@@ -3093,6 +3093,21 @@ CASES = (
         "                note = string.Join(\" | \", pass.PressNotes.ToArray());\n",
         "            pass.NoteFocusMoved(timeoutMs);\n",
         "a focus no in-page guard reaches (an extension's reveal) is reported on the press's",
+    ),
+    # ---- lane bl/d ----
+    # N-audit-1106-093: Shutdown removes the focus guard on its caller's thread again (the removal runs inline).
+    (
+        "lane bl/d: Shutdown removes the focus guard on its caller's thread (N-audit-1106-093)",
+        MODULE,
+        "                ShutdownGuardRemovalForSelfTest = System.Threading.Tasks.Task.Run(delegate\n"
+        "                {\n"
+        "                    ShutdownGuardRemovalThreadForSelfTest = Environment.CurrentManagedThreadId;\n"
+        "                    CdpApprover.RemoveFocusGuard(guardPort, 1000);\n"
+        "                });\n",
+        "                ShutdownGuardRemovalThreadForSelfTest = Environment.CurrentManagedThreadId;\n"
+        "                CdpApprover.RemoveFocusGuard(guardPort, 1000);\n"
+        "                ShutdownGuardRemovalForSelfTest = System.Threading.Tasks.Task.CompletedTask;\n",
+        "Shutdown hands the guard's removal to a worker",
     ),
 )
 
