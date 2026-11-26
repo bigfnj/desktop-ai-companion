@@ -953,13 +953,6 @@ namespace DesktopAICompanion.PetStudioModule
         }
 
         /// <summary>
-        /// "Import Shimeji .zip" over the archive shape Dropbox writes, which is the shape every shared-folder
-        /// skin arrives in: an entry named "/" ahead of the skin. ZipFile.ExtractToDirectory refused all 381 of the
-        /// downloaded packs tested on 2026-11-04 for that one entry. SkinZip skips it and must still refuse an
-        /// entry that climbs out of the destination, before writing anything. Fixture zips are built under this
-        /// run's TEMP and removed in the finally.
-        /// </summary>
-        /// <summary>
         /// N-shimeji-pages-thumbnails-01: a paged sheet's frames number on across its pages, as the host stages them, and
         /// Studio's thumbnails cut them from the right page. A first sheet of two red 4x4 tiles and one page of one blue
         /// tile: frame 2 is the page's (blue), frame 3 is none. WITNESS: without its pages the same sheet has no frame 2.
@@ -1007,6 +1000,13 @@ namespace DesktopAICompanion.PetStudioModule
             return px[2].ToString("X2") + px[1].ToString("X2") + px[0].ToString("X2");
         }
 
+        /// <summary>
+        /// "Import Shimeji .zip" over the archive shape Dropbox writes, which is the shape every shared-folder
+        /// skin arrives in: an entry named "/" ahead of the skin. ZipFile.ExtractToDirectory refused all 381 of the
+        /// downloaded packs tested on 2026-11-04 for that one entry. SkinZip skips it and must still refuse an
+        /// entry that climbs out of the destination, before writing anything. Fixture zips are built under this
+        /// run's TEMP and removed in the finally.
+        /// </summary>
         private static void SelfCheckSkinZip(SelfTestProbe probe)
         {
             string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dp-petstudio-skinzip-" + Guid.NewGuid().ToString("N"));
