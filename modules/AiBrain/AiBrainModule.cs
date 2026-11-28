@@ -919,6 +919,10 @@ namespace DesktopAICompanion.AiBrainModule
                     // The engine, one choice of four (feature/cli-backend). The radio never greys; everything else that only
                     // one engine reads does, so a field is never live while nothing reads it.
                     new SettingField { Id = "brainRunsOn", Label = "Brain runs on", Kind = SettingKind.Radio, Options = BrainRunsOnLabels(), Group = "AI brain" },
+                    // In the AI brain card, which no engine greys, since N-audit-1106-121 (owner decision (a)): it governs every
+                    // non-loopback endpoint, an Ollama on another computer as much as a cloud provider, and in the Cloud
+                    // provider card it greyed with that card on Local model, where the refusal sent the user to it anyway.
+                    new SettingField { Id = "cloudConsent", Label = "Allow cloud data sharing", Kind = SettingKind.Bool, Group = "AI brain" },
                     // ---- the coding-agent CLI card: the rows in the mockup's order, then Validate and Update CLI ----
                     // Greyed whole, its two buttons included, unless a CLI is chosen on screen (the mockup's cw).
                     // ONE CLI ROW PER CLI (lane feature/cli-runner-aibrain, BACKLOG N-cli-model-effort-15), each with its CLI's
@@ -973,6 +977,8 @@ namespace DesktopAICompanion.AiBrainModule
                     // "Randomly drop a fortune / insight" schedule in Preferences via OnDrop. The hotkey is
                     // the only trigger this module still owns, because it is the only one that is its own.
                     new SettingField { Id = "hotkey", Label = "Ask hotkey", Kind = SettingKind.Text, Group = "Triggers" },
+                    // Whether Windows took it (N-audit-1106-013): a combo another application holds never fired and nothing said.
+                    new SettingField { Id = "hotkeyStatus", Label = "Ask hotkey status", Kind = SettingKind.Info, Group = "Triggers" },
                     // Vision, when on, applies to EVERY remark about the screen: the hotkey, the tray row and
                     // the unprompted drop alike, so the companion reacts to what is actually on screen rather
                     // than to OCR text. Owner decision 2026-09-29 (BUG-010): the label used to say "on explicit
@@ -1062,7 +1068,6 @@ namespace DesktopAICompanion.AiBrainModule
                     new SettingField { Id = "apiKey", Label = "API key (cloud providers)", Kind = SettingKind.Secret, Group = "Cloud provider" },
                     _cloudTextModelField,
                     _cloudVisionModelField,
-                    new SettingField { Id = "cloudConsent", Label = "Allow cloud data sharing", Kind = SettingKind.Bool, Group = "Cloud provider" },
                     // Fallback: the runtime half is FallbackBackend, built by CreateBrain whenever a cloud provider is
                     // primary and this is on (F094; this line said "a later change" long after it shipped, RA-054). Folded
                     // into the Cloud provider card in 1.3.0 (AB2): it is read only when the cloud is primary.
@@ -1273,7 +1278,7 @@ namespace DesktopAICompanion.AiBrainModule
                 return "✗ " + endpointError;
             bool cloud = auditionCli == CodingAgentKind.None && !AiEndpointPolicy.IsLoopbackEndpoint(normalized);
             if (cloud && !s.CloudDataConsent)
-                return "✗ Approve cloud data sharing first — an audition sends " +
+                return "✗ " + NoConsentFirst + " — an audition sends " +
                        DispositionScenes.All.Length + " requests to your provider.";
 
             // Per sample rather than for the run, so one stuck generation costs one example instead of
@@ -1467,7 +1472,7 @@ namespace DesktopAICompanion.AiBrainModule
             string normalized, err;
             if (!AiEndpointPolicy.TryNormalize(endpoint, out normalized, out err)) return "✗ " + err;
             if (!AiEndpointPolicy.IsLoopbackEndpoint(normalized) && !s.CloudDataConsent)
-                return "✗ Approve cloud data sharing first.";
+                return NoConsentAnswer;
             try
             {
                 TimeSpan timeout = TimeSpan.FromSeconds(Math.Max(10, Math.Min(120, s.TimeoutSeconds)));
@@ -1686,6 +1691,32 @@ namespace DesktopAICompanion.AiBrainModule
         private CodingAgentKind CliOnScreen(IReadOnlyDictionary<string, string> pending)
         {
             return CodingAgents.FromId(RunsOnOnScreen(pending));
+        }
+
+        /// <summary>The consent refusals, naming where the switch is (N-audit-1106-121): they said only "Approve cloud data
+        /// sharing", while the switch sat in a card the local model greys.</summary>
+        internal const string NoConsentFirst = "Turn on “Allow cloud data sharing” in the AI brain card first";
+        internal const string NoConsentAnswer = "✗ " + NoConsentFirst + ".";
+        internal const string NoConsentForEndpoint =
+            "Turn on “Allow cloud data sharing” in the AI brain card before using an AI endpoint on another computer.";
+
+        /// <summary>
+        /// The Ask hotkey's status row (N-audit-1106-013, owner decision A): whether the handle the host gave back registered,
+        /// from IHotkeyRegistration (host 1.13.0), and the host's reason when it did not. No handle: the module registers the
+        /// hotkey only while the AI brain is on and its configuration is usable. A handle without the interface is a host
+        /// older than it, which MinHostVersion excludes outside a test double. Pure.
+        /// </summary>
+        /// <summary>Diagnostics: the handle the host gave back for the Ask hotkey, null while none is registered.</summary>
+        internal IDisposable HotkeyForDiagnostics { get { return _hotkey; } }
+
+        internal static string HotkeyStatusLine(string combo, IDisposable handle)
+        {
+            if (handle == null) return "Not registered: the hotkey is registered while the AI brain is on.";
+            IHotkeyRegistration registration = handle as IHotkeyRegistration;
+            if (registration == null) return "Asked for; this version of the app does not say whether Windows accepted it.";
+            if (registration.Registered) return "✓ " + (combo ?? "").Trim() + " is registered.";
+            string reason = string.IsNullOrWhiteSpace(registration.Reason) ? "the hotkey was not registered" : registration.Reason.Trim();
+            return "✗ " + char.ToUpperInvariant(reason[0]) + reason.Substring(1) + ". Choose another combination and Apply.";
         }
 
         internal const string PickACliFirst = "⚠ Pick Claude Code CLI or Codex CLI under \"Brain runs on\" first.";
@@ -2403,6 +2434,7 @@ namespace DesktopAICompanion.AiBrainModule
                 d["apiKey"] = string.IsNullOrEmpty(s.ApiKey) ? "" : "set";   // cloud-key presence hint; never the plaintext
                 d["useLocalFallback"] = s.UseLocalFallback ? "true" : "false";
                 d["hotkey"] = s.Hotkey ?? "";
+                d["hotkeyStatus"] = HotkeyStatusLine(s.Hotkey, _hotkey);
                 // The radio and the CLI card (feature/cli-backend): the CLI row about the SAVED choice, served from the
                 // runner's cache and refreshed behind (a pane open never waits on a child process). After Apply the host
                 // rebuilds a pane carrying Info rows, so a new choice shows its own rows at once. The "signed in as" and
@@ -3823,7 +3855,7 @@ namespace DesktopAICompanion.AiBrainModule
             if (!AiEndpointPolicy.TryNormalize(SelectedEndpoint(s), out normalized, out error)) return false;
             if (!AiEndpointPolicy.IsLoopbackEndpoint(normalized) && !s.CloudDataConsent)
             {
-                error = "Approve cloud data sharing before using a non-local AI endpoint.";
+                error = NoConsentForEndpoint;
                 return false;
             }
             // A cloud slot has no model until the user picks one: the dropdown is empty until "Refresh cloud

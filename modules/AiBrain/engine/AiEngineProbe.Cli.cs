@@ -341,7 +341,7 @@ namespace DesktopAICompanion.AiBrainModule
 
         private static readonly string[] CloudOnlyFields =
         {
-            "cloudProvider", "cloudEndpoint", "apiKey", "cloudTextModel", "cloudVisionModel", "cloudConsent", "useLocalFallback",
+            "cloudProvider", "cloudEndpoint", "apiKey", "cloudTextModel", "cloudVisionModel", "useLocalFallback",
         };
 
         private static readonly string[] CliCardRows = { "cliStatus" };
@@ -354,9 +354,18 @@ namespace DesktopAICompanion.AiBrainModule
 
         private static readonly string[] AlwaysLiveFields =
         {
-            "brainStatus", "enabled", "brainRunsOn", "companionName", "userName", "disposition", "hotkey", "useVision",
+            "brainStatus", "enabled", "brainRunsOn", "cloudConsent", "companionName", "userName", "disposition", "hotkey", "useVision",
             "tesseractPath",
         };
+
+        /// <summary>A hotkey handle saying what the host's would (IHotkeyRegistration, N-audit-1106-013).</summary>
+        private sealed class ProbeHotkey : IDisposable, IHotkeyRegistration
+        {
+            public ProbeHotkey(bool registered, string reason) { Registered = registered; Reason = reason; }
+            public bool Registered { get; private set; }
+            public string Reason { get; private set; }
+            public void Dispose() { }
+        }
 
         private static SettingField FieldOf(OptionsPane pane, string id)
         {
@@ -450,6 +459,31 @@ namespace DesktopAICompanion.AiBrainModule
                                 CodingAgentModuleWords.Module + ", " + CodingAgentModuleWords.EngineRow,
                     CodingAgentModuleWords.Module == rig.Module.Info.Name && radio != null &&
                     CodingAgentModuleWords.EngineRow == radio.Label);
+                // ---- lane bl/d ----
+                // N-audit-1106-121 (owner decision (a)): the consent switch sits in the AI brain card, which carries no card
+                // condition, so it is live on every engine; and each refusal names that card.
+                SettingField consent = FieldOf(pane, "cloudConsent");
+                SettingField enabledRow = FieldOf(pane, "enabled");
+                ok &= Check(sb, "aibrain consent: “Allow cloud data sharing” sits in the AI brain card, which no engine greys, and every " +
+                                "refusal names that card (" + (consent == null ? "no field" : consent.Group) + ")",
+                    consent != null && consent.Kind == SettingKind.Bool && consent.Group == "AI brain" && string.IsNullOrEmpty(consent.CardEnabledWhen) &&
+                    enabledRow != null && enabledRow.Group == "AI brain" && string.IsNullOrEmpty(enabledRow.CardEnabledWhen) &&
+                    AiBrainModule.NoConsentAnswer.Contains("in the AI brain card") &&
+                    AiBrainModule.NoConsentForEndpoint.Contains("in the AI brain card") &&
+                    AiBrainModule.NoConsentFirst.Contains("“" + consent.Label + "”"));
+                // N-audit-1106-013 (owner decision A): the Triggers card says whether the Ask hotkey registered, from the handle.
+                string refusedLine = AiBrainModule.HotkeyStatusLine("Ctrl+Alt+P", new ProbeHotkey(false,
+                    "the hotkey 'Ctrl+Alt+P' will never fire: it is already held by another application or another hotkey (Win32 error 1409)"));
+                string liveLine = AiBrainModule.HotkeyStatusLine("Ctrl+Alt+P", new ProbeHotkey(true, null));
+                string shownStatus;
+                bool statusLoaded = pane.Load().TryGetValue("hotkeyStatus", out shownStatus);
+                ok &= Check(sb, "aibrain hotkey: the Triggers card says a refused Ask hotkey is unavailable, with the host's reason, and a " +
+                                "registered one is (" + refusedLine + " / " + liveLine + " / shown " + (shownStatus ?? "nothing") + ")",
+                    FieldOf(pane, "hotkeyStatus") != null && FieldOf(pane, "hotkeyStatus").Group == "Triggers" &&
+                    statusLoaded && shownStatus == AiBrainModule.HotkeyStatusLine(rig.Settings.Hotkey, rig.Module.HotkeyForDiagnostics) &&
+                    refusedLine == "✗ The hotkey 'Ctrl+Alt+P' will never fire: it is already held by another application or another hotkey " +
+                                   "(Win32 error 1409). Choose another combination and Apply." &&
+                    liveLine == "✓ Ctrl+Alt+P is registered.");
                 SettingField vision = FieldOf(pane, "useVision");
                 ok &= Check(sb, "aibrain cli: Use vision sits in What it sees, beside the OCR engine, and Fallback in Cloud provider",
                     vision != null && vision.Group == "What it sees" && FieldOf(pane, "tesseractPath") != null &&

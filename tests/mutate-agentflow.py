@@ -2641,7 +2641,7 @@ CASES = (
     (
         "agentflow-focus: Shutdown does not take the guard out",
         MODULE,
-        "                CdpApprover.RemoveFocusGuard(CdpPort, 1000);\n",
+        "                    CdpApprover.RemoveFocusGuard(guardPort, 1000);\n",
         "",
         "Shutdown takes the standing guard out of every panel",
     ),
@@ -2926,7 +2926,7 @@ CASES = (
     (
         "bd-w4-agentflow-1: the sessions row ignores the Watch switches again (N-audit-1106-107)",
         MODULE,
-        "            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex);",
+        "            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, _screenPrompts);",
         "            _sessionsLine = SessionsLine(results);",
         "(N-audit-1106-107) ...and the row Apply writes from a scan names it too",
     ),
@@ -3022,8 +3022,8 @@ CASES = (
     (
         "bd-w6-agentflow-1: the sessions row reads the live switches instead of the scan's (N-cxr-w34-05)",
         MODULE,
-        "            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex);",
-        "            _sessionsLine = SessionsLine(results, WatchClaude, WatchCodex);",
+        "            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, _screenPrompts);",
+        "            _sessionsLine = SessionsLine(results, WatchClaude, WatchCodex, _screenPrompts);",
         ("(N-cxr-w34-05) a scan that read Codex, applied after Watch Codex went off",
          "(N-cxr-w34-05) a scan that did not read Codex, applied after Watch Codex came on"),
     ),
@@ -3093,6 +3093,50 @@ CASES = (
         "                note = string.Join(\" | \", pass.PressNotes.ToArray());\n",
         "            pass.NoteFocusMoved(timeoutMs);\n",
         "a focus no in-page guard reaches (an extension's reveal) is reported on the press's",
+    ),
+    # ---- lane bl/d ----
+    # N-audit-1106-093: Shutdown removes the focus guard on its caller's thread again (the removal runs inline).
+    (
+        "lane bl/d: Shutdown removes the focus guard on its caller's thread (N-audit-1106-093)",
+        MODULE,
+        "                ShutdownGuardRemovalForSelfTest = System.Threading.Tasks.Task.Run(delegate\n"
+        "                {\n"
+        "                    ShutdownGuardRemovalThreadForSelfTest = Environment.CurrentManagedThreadId;\n"
+        "                    CdpApprover.RemoveFocusGuard(guardPort, 1000);\n"
+        "                });\n",
+        "                ShutdownGuardRemovalThreadForSelfTest = Environment.CurrentManagedThreadId;\n"
+        "                CdpApprover.RemoveFocusGuard(guardPort, 1000);\n"
+        "                ShutdownGuardRemovalForSelfTest = System.Threading.Tasks.Task.CompletedTask;\n",
+        "Shutdown hands the guard's removal to a worker",
+    ),
+    # ---- lane bl/d round 2 ---- N-audit-1106-108 (owner decision (A), with (B)'s wording when the screen was not read).
+    (
+        "lane bl/d r2: the sessions row ignores the prompts read on screen (N-audit-1106-108)",
+        STATUS,
+        "            int waiting = screenPrompts.HasValue ? Math.Max(0, screenPrompts.Value) : 0;\n",
+        "            int waiting = 0;\n",
+        "a prompt read on screen counts as waiting though its session's transcript is in an auto mode",
+    ),
+    (
+        "lane bl/d r2: the sessions row counts a VS Code session's transcript beside the screen read (N-audit-1106-108)",
+        STATUS,
+        "                bool onScreen = screenPrompts.HasValue && AgentHosts.ScreenReads(detection.Session);\n",
+        "                bool onScreen = false;\n",
+        "with the screen read, a VS Code session is counted from the screen and every other one from its transcript",
+    ),
+    (
+        "lane bl/d r2: with no screen read the sessions row claims None for sessions nothing judged (N-audit-1106-108)",
+        STATUS,
+        "                               : \"None waiting that the transcripts can show; \")\n",
+        "                               : \"None waiting on a prompt; \")\n",
+        "with no screen read the row says what it could not judge instead of None",
+    ),
+    (
+        "lane bl/d r2: with the screen read, None does not say the unjudged sessions are outside VS Code (N-audit-1106-108)",
+        STATUS,
+        "                   + (screenRead ? \" outside VS Code\" : \"\") + (unjudged == 1 ? \" is\" : \" are\") + \" not judged.\";\n",
+        "                   + (unjudged == 1 ? \" is\" : \" are\") + \" not judged.\";\n",
+        "with the screen read, None names the sessions outside VS Code that nothing judged",
     ),
 )
 

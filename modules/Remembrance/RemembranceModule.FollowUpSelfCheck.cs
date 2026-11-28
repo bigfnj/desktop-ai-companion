@@ -310,6 +310,53 @@ namespace DesktopAICompanion.RemembranceModule
                         check("remembrance 2.8.0 follow-up: off by default, a recording's summary makes no second call (" + firstCalls.Count + " model call)",
                             summarized && firstCalls.Count == 1 && PromptOf(firstCalls[0]).StartsWith(OllamaSummarizer.BuiltInOpening, StringComparison.Ordinal));
 
+                        // ---- lane bl/d ----
+                        // N-audit-1106-389: the summary's route is read again just before the transcript leaves. The user's
+                        // change lands DURING transcription (inside the transcribe seam), after the stop has read the route.
+                        TranscribeFile transcribing = TranscribeWav;
+                        Func<Action, string> recordChanging = delegate(Action change)
+                        {
+                            TranscribeWav = delegate(string wav, string transcriptPath, string whisperExe, string modelPath,
+                                string meeting, IReadOnlyList<string> attendees, DateTimeOffset? recordedAt, out bool did)
+                            {
+                                change();
+                                return transcribing(wav, transcriptPath, whisperExe, modelPath, meeting, attendees, recordedAt, out did);
+                            };
+                            int callsBefore = fake.Calls.FindAll(c => c.IsModelCall).Count;
+                            int localBefore = Volatile.Read(ref localSummaries);
+                            recordOnce();
+                            pumpUntil(delegate { return module.StatusLine().StartsWith("Transcript", StringComparison.Ordinal); });
+                            Thread.Sleep(150);
+                            ui.Drain();
+                            TranscribeWav = transcribing;
+                            string line = module.StatusLine();
+                            int bar = line.IndexOf("  |  ", StringComparison.Ordinal);
+                            if (bar >= 0) line = line.Substring(0, bar);
+                            int named = line.LastIndexOf(": ", StringComparison.Ordinal);
+                            return (named >= 0 ? line.Substring(0, named) : line) + ": calls " +
+                                (fake.Calls.FindAll(c => c.IsModelCall).Count - callsBefore + Volatile.Read(ref localSummaries) - localBefore);
+                        };
+                        string turnedOff = recordChanging(delegate { s.Set("summaryOn", "false"); });
+                        s.Set("summaryOn", "true");
+                        check("remembrance summary route: a summary turned off while the recording transcribes is not sent, and the Status line says so (" +
+                              "Transcript (summary not sent: the summary was turned off after the recording stopped): calls 0 expected; got " + turnedOff + ")",
+                            turnedOff == "Transcript (summary not sent: the summary was turned off after the recording stopped): calls 0");
+                        string moved = recordChanging(delegate { s.Set(SummaryRoute.SettingKey, "codex"); });
+                        s.Set(SummaryRoute.SettingKey, CodingAgents.ClaudeId);
+                        check("remembrance summary route: a summary whose engine changed while the recording transcribes is sent nowhere, and the Status line says so (" +
+                              "Transcript (summary not sent: where the summary runs changed after the recording stopped): calls 0 expected; got " + moved + ")",
+                            moved == "Transcript (summary not sent: where the summary runs changed after the recording stopped): calls 0");
+                        string unchanged = recordChanging(delegate { s.Set("summaryOn", "true"); });
+                        check("remembrance summary route: WITNESS a setting rewritten to the same value still sends the summary once (" +
+                              "Transcript + summary: calls 1 expected; got " + unchanged + ")",
+                            unchanged == "Transcript + summary: calls 1");
+                        s.Set(FollowUp.OnKey, "true");
+                        string followUpOff = recordChanging(delegate { s.Set(FollowUp.OnKey, "false"); });
+                        check("remembrance summary route: a follow-up turned off while the recording transcribes is not sent, the summary still is (" +
+                              "Transcript + summary (follow-up not sent: it was turned off after the recording stopped): calls 1 expected; got " + followUpOff + ")",
+                            followUpOff == "Transcript + summary (follow-up not sent: it was turned off after the recording stopped): calls 1");
+                        s.Set(FollowUp.OnKey, "false");
+
                         // ---- Save the built-in prompt to a file… ----
                         string savedPromptPath = System.IO.Path.Combine(scratch, "saved prompt.txt");
                         string suggested = null;
@@ -547,7 +594,9 @@ namespace DesktopAICompanion.RemembranceModule
                         var provider = new FakeCloudProvider { AcceptKey = CloudKey };
                         module.CloudHandlerForDiagnostics = provider;
                         string keyError;
-                        bool keySaved = module._cloudKeys != null && module._cloudKeys.TrySet(CloudKey, out keyError);
+                        // Proved on the host this summary goes to, as a Validate there records it (N-audit-1106-278): a key is
+                        // sent only to the host it was proved on, recorded with the key.
+                        bool keySaved = module._cloudKeys != null && module._cloudKeys.TrySet(CloudKey, "https://cloud.example.invalid", out keyError);
                         Dictionary<string, string> cloudScreen = CopyOf(pane.Load());
                         cloudScreen[SummaryRoute.SettingKey] = SummaryRoute.CloudDisplay;
                         cloudScreen["cloudProvider"] = "custom";
@@ -565,6 +614,58 @@ namespace DesktopAICompanion.RemembranceModule
                               (keySaved ? "" : "no key saved, ") + module.StatusLine().Split(new[] { "  |  " }, StringSplitOptions.None)[0],
                             keySaved && cloudDone && chat != null && chat[3].Contains("SENTINEL-SCREEN-PROMPT-31cd") && chat[3].Contains("orchard harvest moves") &&
                             !chat[3].Contains("Topics: a part"));
+
+                        // ---- lane bl/d round-1 rework (R4) ---- (last in this block: it leaves the follow-up's CLI and scope SAVED,
+                        // which the earlier checks of a fresh, never-saved follow-up must not see) the follow-up's scope and CLI,
+                        // changed WHILE the summary is being
+                        // answered (the fake CLI applies the change as the summary call arrives), are read again at dispatch: a
+                        // narrower scope is honoured, another CLI holds it. WITNESS: with no change the transcript goes with it.
+                        Func<FakeCliCall, CancellationToken, Task<CliProcessResult>> answering = fake.Respond;
+                        Func<Action, string> duringSummary = delegate(Action change)
+                        {
+                            bool changed = false;
+                            fake.Respond = delegate(FakeCliCall call, CancellationToken token)
+                            {
+                                if (call.IsModelCall && !changed && !PromptOf(call).StartsWith("SENTINEL-FOLLOWUP-PROMPT", StringComparison.Ordinal))
+                                {
+                                    changed = true;
+                                    if (change != null) change();
+                                }
+                                return answering(call, token);
+                            };
+                            fake.Clear();
+                            recordOnce();
+                            pumpUntil(delegate
+                            {
+                                string now = module.StatusLine();
+                                return now.StartsWith("Transcript + summary + follow-up", StringComparison.Ordinal) ||
+                                       now.StartsWith("Transcript + summary (follow-up", StringComparison.Ordinal);
+                            });
+                            fake.Respond = answering;
+                            FakeCliCall follow = fake.Calls.Find(c => c.IsModelCall && PromptOf(c).StartsWith("SENTINEL-FOLLOWUP-PROMPT", StringComparison.Ordinal));
+                            // The Status line up to the recording's name, which starts with its date; a prompt note may follow the name.
+                            string line = module.StatusLine();
+                            System.Text.RegularExpressions.Match named = System.Text.RegularExpressions.Regex.Match(line, @"^(.*?): \d{4}-\d{2}-\d{2} ");
+                            return (named.Success ? named.Groups[1].Value : line) + ": " +
+                                   (follow == null ? "no follow-up" : PromptOf(follow).Contains("TRANSCRIPT:") ? "with the transcript" : "without the transcript");
+                        };
+                        s.Set(FollowUp.OnKey, "true");
+                        s.Set(FollowUp.CliKey, CodingAgents.CodexId);
+                        s.Set(FollowUp.InputKey, FollowUp.InputBothId);
+                        string scopeKept = duringSummary(null);
+                        string scopeNarrowed = duringSummary(delegate { s.Set(FollowUp.InputKey, FollowUp.InputSummaryId); });
+                        s.Set(FollowUp.InputKey, FollowUp.InputBothId);
+                        string cliMoved = duringSummary(delegate { s.Set(FollowUp.CliKey, CodingAgents.ClaudeId); });
+                        s.Set(FollowUp.CliKey, CodingAgents.CodexId);
+                        s.Set(FollowUp.InputKey, FollowUp.InputSummaryId);
+                        check("remembrance summary route: a follow-up narrowed to the summary while the summary runs leaves the transcript out (" +
+                              "with the transcript, then without it expected; got " + scopeKept + " / " + scopeNarrowed + ")",
+                            scopeKept == "Transcript + summary + follow-up: with the transcript" &&
+                            scopeNarrowed == "Transcript + summary + follow-up: without the transcript");
+                        check("remembrance summary route: a follow-up whose CLI changed while the summary runs is held, and the Status line says why (" +
+                              "Transcript + summary (follow-up not sent: the follow-up's CLI changed after the recording stopped): no follow-up expected; got " +
+                              cliMoved + ")",
+                            cliMoved == "Transcript + summary (follow-up not sent: the follow-up's CLI changed after the recording stopped): no follow-up");
 
                         everyLine.AddRange(host.LoggedLines);
                         check("remembrance 2.8.0 follow-up: no log line carries the prompts, the transcript, the summary or the follow-up's answer (" +

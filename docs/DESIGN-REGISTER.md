@@ -8248,6 +8248,61 @@ Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader co
   and the read goes on with the display text, as before. Not `ReportFault`: that adds an engine fault event to every
   parity trace and changes more than Mute, and the parity run sets no hook, so no trace line changes.
 
+#### bl/d
+
+Lane D of the 2026-11-25 backlog burn-down (host, Contracts, the five modules and the options pane). Decisions a later
+reader could take for defects:
+
+- **Every classic window read is the visible frame, not only the grips (N-audit-1106-228, owner decision (a)).** The
+  decision named the grips, the underside and the sides; `FormCompanion.SurfaceRect` now serves all nine window reads in
+  the class, the top landing, the follow and the occluder walk included. `currentWindowSize`, set at a landing, is
+  compared against the next read to tell a moved window from a still one, so two different measures would read as a
+  move on every tick. The top edge is the same under both measures (0 px measured); the landing's horizontal extent
+  narrows by the border.
+- **A stood-on window that becomes cloaked drops the pet; one that becomes hidden still does not (N-bd-int-w3-13).**
+  `CheckTopWindow(true)` asks `IsCloaked` and not `IsWindowVisible`. The self-test's ride stages a window it never
+  shows, and a hidden stood-on window was never tested there; the grip release (`GripWindowLost`) asks both, as it did.
+- **The cover test needs the window over the character's whole visible span (N-audit-1106-230, owner decision (a)).**
+  The old rule needed the occluder over the whole 40 px strip, so this keeps its "covers the span" shape and changes the
+  span. A window over half the character does not drop it, as a window over half the strip did not.
+- **A hotkey's refusal reaches the module through the handle, not through IHost (N-audit-1106-013, owner decision A).**
+  `IHotkeyRegistration` (Registered, Reason) is an optional Contracts interface the host's handle implements, asked for
+  with `as`, as `ICompanionStandDown` is: no IHost member, so no test double and no ModuleKit payload changes. The caller
+  id the audit also asked for is not added; the host log already names the module whose Init asked. AI Brain's "Ask
+  hotkey status" row reads "Asked for; this version of the app does not say whether Windows accepted it." for a handle
+  without the interface, which only a test double gives once its MinHostVersion names the host that ships the type.
+- **The local summary's address follows AI Brain's endpoint rule, and an https Ollama elsewhere is allowed
+  (N-audit-1106-037).** Plain http only to this computer, https anywhere; the refusal happens before the transcript
+  leaves and the header names any other host instead of "nothing left this machine". Only the summary is held to it:
+  the model list and pull send no transcript and keep their old reach.
+- **"Allow cloud data sharing" moved to the AI brain card under the same key (N-audit-1106-121, owner decision (a)).**
+  A saved choice keeps its value. The card no engine greys is where AB2's rule puts a field every engine reads.
+- **Reminder's hush keeps every cause it had (N-audit-1106-294, owner decision (a)).** Fullscreen (QUNS_BUSY), a D3D
+  game, presentation mode, a fullscreen Store app and Windows' quiet time all still hold reminders; the label names
+  presenting and a fullscreen app, the two a user sees, and the log line names whichever Windows reported. A reminder
+  whose window passes during a hold is still not said: the hold line says so once, which is the part the decision
+  asked for.
+- **A recording's summary route is read again just before the transcript leaves, on the UI thread (N-audit-1106-389,
+  owner decision (b)).** A changed engine sends the transcript nowhere rather than to the new choice: the user changed
+  a setting, not a recording, and the stop never asked about the new place. A settings read that fails holds the
+  summary back too. A call already under way is not cancelled (option (c), not chosen). The follow-up's switch is
+  re-read the same way.
+- **A module whose folder is not named after its id still loads; a second module with a loaded id does not
+  (N-audit-1106-257, owner decision (b)).** The mismatch is logged and said on its Modules row, and the module runs as it
+  did, since refusing it would stop sideloaded modules that run today. The duplicate is refused before Init, keyed by
+  its own folder, naming the folder that holds the id: the two would share one data folder and one sign-in grant. The
+  first folder in the loader's walk keeps the id.
+- **A chosen audio device that is listed but still failing costs one sound per retry interval (N-audit-1106-218, owner
+  decision (b)).** The comeback is tried at the first sound after each RetryInterval on the fallback, only when the
+  device is listed and nothing plays; a device that is listed and fails again takes that one sound to the failure and
+  falls back, as the first failure did.
+- **A summary to a host the saved key was not proved on goes with no key rather than being refused (N-audit-1106-278,
+  owner decision (b)).** "Gets no key" is the decision's wording, and a server on this computer needs none; a host that
+  wants one answers 401, and the failure says the key was not sent and why. Settings from before the binding bind the
+  key to the saved route's host, where it had been going.
+- **Shutdown's focus-guard removal may not finish before the process ends (N-audit-1106-093).** It runs on a worker, as
+  the tick's does; what it does not reach lapses with the guard's lease, the fallback the module already had.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

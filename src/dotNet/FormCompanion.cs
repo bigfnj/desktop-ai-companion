@@ -501,7 +501,7 @@ namespace DesktopAICompanion
             Left = AnimationRuntimeLimits.ClampFormCoordinate(PositionX);
             Top = AnimationRuntimeLimits.ClampFormCoordinate(PositionY + OffsetY);
             hwndWindow = window;
-            NativeMethods.GetWindowRect(new HandleRef(this, window), out currentWindowSize);
+            SurfaceRect(window, out currentWindowSize);
         }
 
         /// <summary>Self-test: one classic step as the timer takes it, the timer left off afterwards. False when the step
@@ -562,6 +562,18 @@ namespace DesktopAICompanion
         internal double PositionXForSelfTest { get { return PositionX; } }
         internal double PositionYForSelfTest { get { return PositionY; } }
         internal double OffsetYForSelfTest { get { return OffsetY; } }
+
+        /// <summary>Self-test (N-audit-1106-230): the character's visible span in the frame shown now, as the cover test reads
+        /// it, "left..right" in screen x.</summary>
+        internal string CharacterSpanForSelfTest
+        {
+            get
+            {
+                SpriteInsets ins = GetSpriteInsets();
+                return (PositionX + ins.Left).ToString(System.Globalization.CultureInfo.InvariantCulture) + ".." +
+                       (PositionX + ins.Left + ins.Width).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
 
         /// <summary>Self-test: the frame this window shows now, as its transparency mode drew it (the alpha path's last
         /// per-pixel push, else the picture box's image).</summary>
@@ -831,6 +843,51 @@ namespace DesktopAICompanion
             windowGrip = WindowGrip.None;
             hwndWindow = (IntPtr)0;
             if (startFalling && Name.IndexOf("child") < 0) SetNewAnimation(Animations.AnimationFall);
+        }
+
+        /// <summary>
+        /// Whether a gripping pet must let go of <paramref name="window"/>: it is gone, hidden, CLOAKED, or reports a
+        /// degenerate rect (minimised windows do); else <paramref name="rect"/> is its visible frame. Cloaked since
+        /// N-bd-int-w3-13: a suspended UWP app or a window moved to another virtual desktop stays IsWindowVisible with an
+        /// unchanged rect, and the pet held on to a surface nobody could see. Internal for --hardening-selftest.
+        /// </summary>
+        internal static bool GripWindowLost(IntPtr window, out NativeMethods.RECT rect)
+        {
+            rect = default(NativeMethods.RECT);
+            return window == IntPtr.Zero ||
+                   !NativeMethods.IsWindowVisible(window) ||
+                   DesktopWindows.IsCloaked(window) ||
+                   !SurfaceRect(window, out rect) ||
+                   rect.Right <= rect.Left || rect.Bottom <= rect.Top;
+        }
+
+        /// <summary>
+        /// A window's VISIBLE frame as a classic pet measures it: DWM's extended frame bounds, else GetWindowRect
+        /// (<see cref="DesktopWindows.VisualBounds"/>). False when neither can be read (the window is gone).
+        ///
+        /// GetWindowRect includes the invisible resize border Windows 10 and 11 draw round a sizable window (measured 7 px on
+        /// the left, right and bottom, 0 at the top, 8 px each side maximised, 0 for borderless apps), so a classic pet
+        /// hung that far below a window's visible underside and clung that far outside its sides (N-audit-1106-228; owner
+        /// decision (a), 2026-11-25). The tick runtime and DesktopWindows already measured the visible frame. EVERY window
+        /// read in this class goes through here, not only the grips: currentWindowSize is compared against the next read
+        /// to tell a moved window from a still one, so two different measures would read as a move on every tick.
+        /// </summary>
+        internal static bool SurfaceRect(IntPtr window, out NativeMethods.RECT rect)
+        {
+            Rectangle r = DesktopWindows.VisualBounds(window);
+            rect = new NativeMethods.RECT { Left = r.Left, Top = r.Top, Right = r.Right, Bottom = r.Bottom };
+            return !r.IsEmpty;
+        }
+
+        /// <summary>
+        /// Whether FallDetect brings the window a pet just landed on to the front: the user's option, and never for a
+        /// self-test's staged pet (<paramref name="staged"/>), whose option is not loaded and whose probe must not take focus.
+        /// The option is read only when it can matter. One predicate so --hardening-selftest can assert it: the term that
+        /// excludes the staged pet was guarded by nothing, and flipping it would silently disable the option (N-bd-int-w3-12).
+        /// </summary>
+        internal static bool RaisesLandedWindow(bool staged, Func<bool> optionOn)
+        {
+            return !staged && optionOn != null && optionOn();
         }
 
         internal Image SpriteFrameForDiagnostics(int index)
@@ -1389,12 +1446,9 @@ namespace DesktopAICompanion
             bool gripping = false;
             if (windowGrip != WindowGrip.None)
             {
-                if (hwndWindow == (IntPtr)0 ||
-                    !NativeMethods.IsWindowVisible(hwndWindow) ||
-                    !NativeMethods.GetWindowRect(new HandleRef(this, hwndWindow), out gripRect) ||
-                    gripRect.Right <= gripRect.Left || gripRect.Bottom <= gripRect.Top)
+                if (GripWindowLost(hwndWindow, out gripRect))
                 {
-                    // The window is gone, hidden, or reports a degenerate rect (minimised windows do).
+                    // The window is gone, hidden, cloaked, or reports a degenerate rect (minimised windows do).
                     // bNewAnimation with it, as the climbed-off-the-bottom release below already does:
                     // ReleaseWindowGrip swaps CurrentAnimation to the fall but renders nothing, so without
                     // it the tick finished showing the old climbing pose for one more step, at the old
@@ -1460,7 +1514,7 @@ namespace DesktopAICompanion
                 }
                 else
                 {
-                    if (NativeMethods.GetWindowRect(new HandleRef(this, hwndWindow), out NativeMethods.RECT rct))
+                    if (SurfaceRect(hwndWindow, out NativeMethods.RECT rct))
                     {
                         if (PositionX + ins.Left + x < rct.Left)    // left window border!
                         {
@@ -1513,7 +1567,7 @@ namespace DesktopAICompanion
                 }
                 else
                 {
-                    if (NativeMethods.GetWindowRect(new HandleRef(this, hwndWindow), out NativeMethods.RECT rct))
+                    if (SurfaceRect(hwndWindow, out NativeMethods.RECT rct))
                     {
                         if (PositionX + x + Width - ins.Right > rct.Right)    // right window border!
                         {
@@ -2041,8 +2095,8 @@ namespace DesktopAICompanion
                 // For each valid window found:
             foreach (IntPtr window in windows)
             {
-                    // Get size and position of window
-                if (NativeMethods.GetWindowRect(new HandleRef(this, window), out NativeMethods.RECT rct))
+                    // Get size and position of window: its visible frame (N-audit-1106-228, see SurfaceRect)
+                if (SurfaceRect(window, out NativeMethods.RECT rct))
                 {
                         // If vertical position is in the falling range and pet is over window and window is at least 20 pixels under the screen border
                     if (DesktopGeometry.CrossesDescendingBoundary(
@@ -2064,7 +2118,8 @@ namespace DesktopAICompanion
 								// Only if the option is set (this is an invasive functionality). Never for the self-test's
 								// staged pet (EnumWindowsForSelfTest set): the option lives in the app's settings, which a
 								// self-test flag does not load, and raising a probe would take focus from the desktop.
-							if (EnumWindowsForSelfTest == null && Program.MyData.GetWindowForeground())
+								// One predicate, asserted by --hardening-selftest (N-bd-int-w3-12).
+							if (RaisesLandedWindow(EnumWindowsForSelfTest != null, () => Program.MyData.GetWindowForeground()))
 							{
 								NativeMethods.ShowWindow(window, 5);        // show window again
 								NativeMethods.SetForegroundWindow(window);  // set focus to window
@@ -2130,7 +2185,7 @@ namespace DesktopAICompanion
             foreach (IntPtr window in windows)
             {
                 NativeMethods.RECT rct;
-                if (!NativeMethods.GetWindowRect(new HandleRef(this, window), out rct)) continue;
+                if (!SurfaceRect(window, out rct)) continue;
                 if (rct.Right <= rct.Left || rct.Bottom <= rct.Top) continue;   // minimised
 
                 // A maximised window's bottom edge sits on the work area, i.e. right on top of a pet
@@ -2560,9 +2615,7 @@ namespace DesktopAICompanion
             {
 				// Get window size and position of the current pet
 				NativeMethods.RECT rctO;
-                if (!NativeMethods.GetWindowRect(
-                        new HandleRef(this, hwndWindow),
-                        out rctO) ||
+                if (!SurfaceRect(hwndWindow, out rctO) ||
                     rctO.Right <= rctO.Left ||
                     rctO.Bottom <= rctO.Top)
                     return false;
@@ -2630,7 +2683,7 @@ namespace DesktopAICompanion
             if (hwndWindow != IntPtr.Zero)
             {
 				// Get window size and position of the current pet
-				NativeMethods.GetWindowRect(new HandleRef(this, hwndWindow), out NativeMethods.RECT rctO);
+				SurfaceRect(hwndWindow, out NativeMethods.RECT rctO);
 
 				// If pet was walking on a window, check if window is still in the same position
 				if (bCheck)
@@ -2639,7 +2692,23 @@ namespace DesktopAICompanion
                     {
                         return true;
                     }
+                    // A stood-on window that has become CLOAKED or HIDDEN is no longer a surface: a suspended UWP app, a
+                    // window moved to another virtual desktop (N-bd-int-w3-13), or one hidden without closing, such as an app
+                    // that hides to the tray (N-bd-d-hidden-window). Its rect does not change, and the walk below asks only
+                    // what covers it, so a pet stood on a surface nobody could see. The grip release asks the same two.
+                    if (DesktopWindows.IsCloaked(hwndWindow) || !NativeMethods.IsWindowVisible(hwndWindow))
+                    {
+                        return true;
+                    }
                 }
+
+                // The CHARACTER's span in this frame, not eSheep's fixed 40 px from the frame's left edge (N-audit-1106-230):
+                // for a padded pet that strip is mostly transparent padding, so a window over the character was missed and one
+                // over the padding dropped it. The same span RiseDetect's whole-width rule tests. A pet with no picture yet
+                // gets the whole frame (GetSpriteInsets' zero insets).
+                SpriteInsets coverIns = GetSpriteInsets();
+                double coverLeft = PositionX + coverIns.Left;
+                double coverRight = coverLeft + coverIns.Width;
 
                     // Get more informations about the current window title bar
                 NativeMethods.TITLEBARINFO titleBarInfo = new NativeMethods.TITLEBARINFO();
@@ -2693,13 +2762,13 @@ namespace DesktopAICompanion
                             // rect test admits them anyway, so it is gone (RA-240). Note the test cannot
                             // reject any rect GetTitleBarInfo returns; the occluder filter is the has-a-title
                             // test above plus the geometry below.
-                            if (NativeMethods.GetWindowRect(new HandleRef(this, hwnd2), out NativeMethods.RECT rct) &&
+                            if (SurfaceRect(hwnd2, out NativeMethods.RECT rct) &&
                                 titleBarInfo.rcTitleBar.Bottom >= titleBarInfo.rcTitleBar.Top)
                             {
                                 //Debug.WriteLine("   -->  Pos:" + rct.Top + "," + rct.Left + " - Size:" + (rct.Right - rct.Left).ToString() + "," + (rct.Bottom - rct.Top).ToString());
                                 if (rct.Top < rctO.Top && rct.Bottom > rctO.Top)
                                 {
-                                    if (rct.Left < PositionX && rct.Right > PositionX + 40/* && iAnimationStep > 4*/)
+                                    if (rct.Left < coverLeft && rct.Right > coverRight)
                                     {
                                         //Debug.WriteLine("   --> Window found!");
                                         return true;

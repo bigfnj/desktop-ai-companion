@@ -1425,21 +1425,81 @@ namespace DesktopAICompanion
                 ref failures,
                 output);
 
-            // ---- N-catalog-insight-04: the production handler answers an authenticating proxy ----
-            using (HttpClientHandler production = SecureDownload.CreateHandler())
+            // ---- N-catalog-insight-04: the production handler answers an authenticating proxy, and since N-audit-1106-387
+            // (revised 2026-11-28) only when the call opts in: the host's own Check, Install and Update buttons ----
+            HttpClientHandler unprompted = SecureDownload.CreateHandler(false);
+            HttpClientHandler asked = SecureDownload.CreateHandler(true);
+            try
             {
                 Check(
-                    ReferenceEquals(production.DefaultProxyCredentials, CredentialCache.DefaultCredentials) &&
-                    !production.UseDefaultCredentials && production.UseProxy && production.Proxy == null,
-                    "the production handler answers a proxy's 407 with the user's default credentials, offered to the " +
-                        "system proxy only and never to the server",
+                    ReferenceEquals(asked.DefaultProxyCredentials, CredentialCache.DefaultCredentials) &&
+                    !asked.UseDefaultCredentials && asked.UseProxy && asked.Proxy == null,
+                    "the production handler answers a proxy's 407 with the user's default credentials when the call opts in, " +
+                        "offered to the system proxy only and never to the server",
                     ref failures,
                     output);
                 Check(
-                    !production.AllowAutoRedirect && !production.UseCookies,
+                    unprompted.DefaultProxyCredentials == null,
+                    "proxy sign-in: a call that does not opt in (a launch check, a pane as it opens, any module's call) sends no " +
+                        "credentials (N-audit-1106-387)",
+                    ref failures,
+                    output);
+                Check(
+                    !asked.AllowAutoRedirect && !asked.UseCookies && !unprompted.AllowAutoRedirect && !unprompted.UseCookies,
                     "WITNESS the production handler still follows no redirect and keeps no cookies",
                     ref failures,
                     output);
+            }
+            finally
+            {
+                unprompted.Dispose();
+                asked.Dispose();
+            }
+
+            // A proxy's 407 on a call that did not opt in is said as the sign-in it did not send: the host's panes name the
+            // button that sends it, and a module (which never sends it in this release) gets the reason in the exception's
+            // own words. The same 407 on a call that opted in is the ordinary answered failure (WITNESS).
+            var signInProxy = new ScriptedHandler(delegate { return new HttpResponseMessage(HttpStatusCode.ProxyAuthenticationRequired); });
+            Exception onItsOwn = FailureOf(DownloadThrough(signInProxy, 1024, SecureDownload.CatalogLimits));
+            Exception onAPress = FailureOf(SecureDownload.DownloadBytesAsync(
+                new Uri("https://example.invalid/reliability"), 1024, SecureDownload.CatalogLimits, signInProxy, true, CancellationToken.None));
+            DateTime proxyAt = new DateTime(2026, 11, 28, 9, 5, 0);
+            string ownLine = CatalogText.FetchFailed(onItsOwn, proxyAt, "Check for modules online");
+            string pressLine = CatalogText.FetchFailed(onAPress, proxyAt, "Check for modules online");
+            Check(
+                onItsOwn is ProxySignInWithheldException &&
+                ownLine.EndsWith(": a proxy on this network asks for your Windows sign-in, which the app sends only when you " +
+                                 "ask. Press “Check for modules online” to send it.", StringComparison.Ordinal),
+                "proxy sign-in: a proxy's 407 on a download the app started on its own is said as a sign-in only a press " +
+                    "sends, naming the button (" + ownLine + ")",
+                ref failures,
+                output);
+            Check(
+                onItsOwn != null && onItsOwn.Message == "A proxy on this network asks for a Windows sign-in, which this download does " +
+                    "not send: the app sends it only from its own Check, Install and Update buttons",
+                "proxy sign-in: a module's download behind such a proxy is told why in the exception's own words (" +
+                    (onItsOwn == null ? "none" : onItsOwn.Message) + ")",
+                ref failures,
+                output);
+            Check(
+                onAPress is HttpRequestException && !(onAPress is ProxySignInWithheldException) &&
+                pressLine.IndexOf("Windows sign-in", StringComparison.Ordinal) < 0,
+                "WITNESS the same 407 on a press, which sent the sign-in, is the ordinary answered failure (" + pressLine + ")",
+                ref failures,
+                output);
+        }
+
+        /// <summary>The exception a download ended with, waited for at most five seconds; null when it completed.</summary>
+        private static Exception FailureOf(Task<byte[]> download)
+        {
+            try
+            {
+                if (!download.Wait(TimeSpan.FromSeconds(5))) return new TimeoutException("the download did not end within 5 s");
+                return null;
+            }
+            catch (AggregateException ended)
+            {
+                return ended.InnerException;
             }
         }
 

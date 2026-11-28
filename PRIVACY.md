@@ -177,8 +177,8 @@ DesktopAICompanion sends data only when a network feature is used:
   application makes without being asked, so it is worth being precise about them. Each is a plain HTTPS
   GET of a public file from the project's repository, sends no identifiers, settings, or usage data of any
   kind, and downloads or installs nothing: updating stays a button you click. The app check shows a newer
-  version as a link in the corner of Preferences, the module check as a notification; the companion check
-  only writes a line to the diagnostic log, and the Companions pane shows the update when you open it. The
+  version as a link in the corner of Preferences, and the module and companion checks as a notification
+  saying how many have a newer version; the Companions pane shows the companion updates when you open it. The
   module check is skipped entirely when no module is installed. A check waits a week only after it got an
   answer. When the catalog could not be fetched or read (offline, for instance), or, for the module and
   companion checks, it held an entry of that kind the app had to refuse, the check is not counted: the app

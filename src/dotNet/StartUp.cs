@@ -171,6 +171,13 @@ namespace DesktopAICompanion
             get { return moduleHost != null ? moduleHost.Modules : Array.Empty<DesktopAICompanion.Modules.IModule>(); }
         }
 
+        /// <summary>The id the module loaded from <paramref name="folder"/> was admitted under (Codex ff5c1ae9, point 3b), or
+        /// null when none was loaded from it: what an uninstall records, never a fresh read of the module's Info.</summary>
+        internal string AdmittedModuleIdOf(string folder)
+        {
+            return moduleHost != null ? moduleHost.AdmittedIdOf(folder) : null;
+        }
+
         /// <summary>Module folders that did not end up running, so the Modules pane can say so instead of
         /// showing them as installed-and-waiting forever.</summary>
         internal IReadOnlyList<DesktopAICompanion.Plugins.ModuleLoadFailure> ModuleFailures
@@ -2601,6 +2608,20 @@ namespace DesktopAICompanion
             catch { }
         }
 
+        /// <summary>The weekly companion check's balloon for <paramref name="newer"/> installed companions with a newer
+        /// version in the catalog: { title, text }, or null when there are none (N-bd-w6-docs-1-04). Pure, for
+        /// --hardening-selftest.</summary>
+        internal static string[] PetUpdateBalloon(int newer)
+        {
+            if (newer <= 0) return null;
+            return new[]
+            {
+                "Companion update available",
+                newer + (newer == 1 ? " companion has" : " companions have") +
+                    " a newer version — click here to open Settings, Companions.",
+            };
+        }
+
         private async System.Threading.Tasks.Task RunPetUpdateCheckAsync()
         {
             try
@@ -2628,6 +2649,17 @@ namespace DesktopAICompanion
                     : "[pets] update check: " + stale.Count + " pet(s) have a newer version") +
                     (refusedPets == 0 ? "" : "; not stamped, because " + refusedPets +
                         " companion entr" + (refusedPets == 1 ? "y was" : "ies were") + " refused, so the next launch checks again"));
+                // THE USER IS TOLD (N-bd-w6-docs-1-04, owner decision). The switch says "tells you; never installs on its own",
+                // and the answer reached only the diagnostics log, so this was an unprompted request whose result nobody saw.
+                // One balloon per check that found newer versions, with the count, as the module check announces its offers;
+                // nothing when every companion is current. On the UI thread: this continuation runs on a pool thread.
+                string[] balloon = PetUpdateBalloon(stale.Count);
+                if (balloon != null)
+                    PostToUi(delegate
+                    {
+                        if (pi != null)
+                            pi.ShowBalloon(balloon[0], balloon[1], delegate { DesktopAICompanion.Wpf.OptionsShell.Open("Companions"); });
+                    });
             }
             catch (Exception ex)
             {

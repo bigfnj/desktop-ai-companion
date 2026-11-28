@@ -421,7 +421,7 @@ speech font/size/colour, and its own chime (browse for any WAV/MP3, or turn it o
 Work event read and sound different.
 
 Beyond the basics: one or several lead times (e.g. `15,5`), quiet hours, and a **hush while you're
-presenting or in Do Not Disturb**. A meeting with a **Teams / Zoom / Google Meet / Webex** link gets a
+presenting or an app is fullscreen**. A meeting with a **Teams / Zoom / Google Meet / Webex** link gets a
 one-click **Join** in the tray, and when it starts a small card above the tray clock asks **Join / Dismiss**
 until three minutes past the start. The card takes itself down as soon as Teams or Zoom is using your
 microphone, because by then you've joined; turn it off with **Ask me to join when a meeting starts**. With

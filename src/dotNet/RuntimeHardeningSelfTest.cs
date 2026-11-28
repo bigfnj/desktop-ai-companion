@@ -1082,7 +1082,7 @@ namespace DesktopAICompanion
                     rideAnimations.SheepAnimations[2] = sitting("sit", 2, -6, -6);
                     // HERMETIC Z-ORDER. The ride's last step is a still one, and a standing pet's still step asks
                     // CheckTopWindow whether anything covers its window's top edge. That walk runs from the top of the live
-                    // desktop down to the ridden window, and this never-shown form sits near the bottom of it (measured z 668
+                    // desktop down to the ridden window, and this form (never shown until lane bl/d round 2) sits near the bottom of it (measured z 668
                     // of 686), where any window on the desktop can count as covering it; a z-order raise does not move it
                     // (measured, hidden and shown). So each staged pet walks a fixed list (ZOrderWalkForSelfTest): the
                     // ridden window alone, or a probe above it. A cloaked window counted there is what made both rides
@@ -1095,6 +1095,16 @@ namespace DesktopAICompanion
                         return new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.FixedToolWindow,
                             ShowInTaskbar = false, Text = title, Opacity = 0, Bounds = new Rectangle(380, 440, 200, 100) };
                     };
+                    // The ridden window, SHOWN (lane bl/d round 2): a stood-on window that is hidden now drops its pet
+                    // (N-bd-d-hidden-window), so a ridden window the self-test never showed would drop every rider. Borderless
+                    // and Opacity 0, so it draws nothing, and shown without activation, as the probes are.
+                    Func<Rectangle, Form> riddenForm = delegate (Rectangle bounds)
+                    {
+                        var form = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
+                            ShowInTaskbar = false, Opacity = 0, Bounds = bounds };
+                        NativeMethods.SetWindowPos(form.Handle, IntPtr.Zero, 0, 0, 0, 0, probeShowFlags);
+                        return form;
+                    };
                     Func<IntPtr, string> probeState = delegate (IntPtr probe)
                     {
                         var title = new StringBuilder(64);
@@ -1104,8 +1114,7 @@ namespace DesktopAICompanion
                     };
                     Func<int, double, double, bool, string> rideWith = delegate (int animationId, double atX, double atY, bool cloakedAbove)
                     {
-                        using (var ridden = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
-                                   ShowInTaskbar = false, Bounds = new Rectangle(300, 400, 600, 300) })
+                        using (var ridden = riddenForm(new Rectangle(300, 400, 600, 300)))
                         using (var cloaker = probeForm("ride cloak probe"))
                         using (var rider = new FormCompanion(rideAnimations, rideXml))
                         {
@@ -1165,8 +1174,7 @@ namespace DesktopAICompanion
                     // the positive control on answers that went FALSE for the listed probe (measured 2026-11-27), which no
                     // other window on the desktop can cause, so that case's verdict comes from the probe.
                     string coverControl, cloakToggle;
-                    using (var ridden = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
-                               ShowInTaskbar = false, Bounds = new Rectangle(340, 480, 600, 300) })
+                    using (var ridden = riddenForm(new Rectangle(340, 480, 600, 300)))
                     using (var cover = probeForm("ride cover probe"))
                     using (var rider = new FormCompanion(rideAnimations, rideXml))
                     {
@@ -1225,7 +1233,7 @@ namespace DesktopAICompanion
                             string hr = "cloak hr=" + RideDwmSetWindowAttribute(probe.Handle, 13, ref cloak, 4);
                             NativeMethods.SetWindowPos(probe.Handle, IntPtr.Zero, 0, 0, 0, 0, probeShowFlags);
                             NativeMethods.RECT edge;
-                            NativeMethods.GetWindowRect(new System.Runtime.InteropServices.HandleRef(probe, probe.Handle), out edge);
+                            FormCompanion.SurfaceRect(probe.Handle, out edge);   // the detectors' own measure (N-audit-1106-228)
                             rider.EnumWindowsForSelfTest = new[] { probe.Handle };
                             rider.ZOrderWalkForSelfTest = new[] { probe.Handle };   // FallDetect's cover test walks it
                             Func<string> land = delegate
@@ -1279,6 +1287,159 @@ namespace DesktopAICompanion
                     Check("hang: the candidates come from the staged list: with the shown probe left out of it, a rising pet finds " +
                           "nothing (none [uncloak hr=0 visible=True cloaked=False title='surface probe'] expected; got " + riseUnlisted + ")",
                           riseUnlisted == "none [uncloak hr=0 visible=True cloaked=False title='surface probe']");
+
+                    // ---- lane bl/d ----
+                    // A STOOD-ON OR GRIPPED WINDOW THAT BECOMES CLOAKED (N-bd-int-w3-13). Once a pet had taken a window, nothing
+                    // asked whether that window itself had been cloaked (a suspended UWP app, a move to another virtual desktop):
+                    // its rect does not change and it stays IsWindowVisible. Each leg cloaks the window the pet holds and then
+                    // lifts the cloak, so the cloak is the only thing that differs between the two answers.
+                    string standCloaked;
+                    using (var ridden = riddenForm(new Rectangle(340, 480, 600, 300)))
+                    using (var rider = new FormCompanion(rideAnimations, rideXml))
+                    {
+                        rider.StandOnWindowForSelfTest(ridden.Handle, 2, 440, 480 - 32);
+                        rider.ZOrderWalkForSelfTest = new[] { ridden.Handle };
+                        int cloak = 1;
+                        int hr = RideDwmSetWindowAttribute(ridden.Handle, 13, ref cloak, 4);
+                        bool leavesCloaked = rider.CheckTopWindowForSelfTest();
+                        cloak = 0;
+                        int uhr = RideDwmSetWindowAttribute(ridden.Handle, 13, ref cloak, 4);
+                        bool leavesShown = rider.CheckTopWindowForSelfTest();
+                        standCloaked = "cloaked " + leavesCloaked + ", uncloaked " + leavesShown + " [hr=" + hr + "/" + uhr + "]";
+                    }
+                    Check("stand: a pet standing on a window that becomes CLOAKED leaves it, and stays once the cloak is lifted " +
+                          "(cloaked True, uncloaked False [hr=0/0] expected; got " + standCloaked + ")",
+                          standCloaked == "cloaked True, uncloaked False [hr=0/0]");
+                    // ---- lane bl/d round 2 ---- N-bd-d-hidden-window: a stood-on window that becomes HIDDEN (not closed,
+                    // not cloaked) drops the pet too, and showing it again keeps it, so the hide is the only difference.
+                    string standHidden;
+                    using (var ridden = riddenForm(new Rectangle(340, 480, 600, 300)))
+                    using (var rider = new FormCompanion(rideAnimations, rideXml))
+                    {
+                        rider.StandOnWindowForSelfTest(ridden.Handle, 2, 440, 480 - 32);
+                        rider.ZOrderWalkForSelfTest = new[] { ridden.Handle };
+                        NativeMethods.ShowWindow(ridden.Handle, 0);            // SW_HIDE
+                        bool leavesHidden = rider.CheckTopWindowForSelfTest();
+                        NativeMethods.ShowWindow(ridden.Handle, 4);            // SW_SHOWNOACTIVATE
+                        bool leavesShown = rider.CheckTopWindowForSelfTest();
+                        standHidden = "hidden " + leavesHidden + ", shown again " + leavesShown;
+                    }
+                    Check("stand: a pet standing on a window that becomes HIDDEN leaves it, and stays once it is shown again " +
+                          "(hidden True, shown again False expected; got " + standHidden + ")",
+                          standHidden == "hidden True, shown again False");
+                    string gripCloaked;
+                    using (var gripProbe = probeForm("grip cloak probe"))
+                    {
+                        NativeMethods.SetWindowPos(gripProbe.Handle, IntPtr.Zero, 0, 0, 0, 0, probeShowFlags);
+                        NativeMethods.RECT unused;
+                        int cloak = 1;
+                        int hr = RideDwmSetWindowAttribute(gripProbe.Handle, 13, ref cloak, 4);
+                        bool lostCloaked = FormCompanion.GripWindowLost(gripProbe.Handle, out unused);
+                        cloak = 0;
+                        int uhr = RideDwmSetWindowAttribute(gripProbe.Handle, 13, ref cloak, 4);
+                        bool lostShown = FormCompanion.GripWindowLost(gripProbe.Handle, out unused);
+                        gripCloaked = "cloaked " + lostCloaked + ", uncloaked " + lostShown + " [hr=" + hr + "/" + uhr + " " + probeState(gripProbe.Handle) + "]";
+                    }
+                    Check("grip: a gripped window that becomes CLOAKED is let go, and held once the cloak is lifted (cloaked True, " +
+                          "uncloaked False [hr=0/0 visible=True cloaked=False title='grip cloak probe'] expected; got " + gripCloaked + ")",
+                          gripCloaked == "cloaked True, uncloaked False [hr=0/0 visible=True cloaked=False title='grip cloak probe']");
+
+                    // THE COVER TEST READS THE CHARACTER'S SPAN (N-audit-1106-230). CheckTopWindow tested eSheep's fixed 40 px
+                    // from the frame's left edge, so for a padded frame it tested padding. Staged: a 200 px frame whose character
+                    // is drawn at x 150 to 190 only, stood at x 440 on a window whose top is at 480, so the character spans 590
+                    // to 630. One probe covers the old strip (x 380 to 580) and none of the character; the other covers the
+                    // character (x 560 to 660) and none of the strip. One still step first, so the pet shows its frame.
+                    string coverSpan;
+                    using (var padded = new Bitmap(200, 32))
+                    {
+                        using (Graphics g = Graphics.FromImage(padded)) { g.Clear(Color.Magenta); g.FillRectangle(Brushes.Red, 150, 0, 40, 32); }   // padding in the colour key, as a classic sheet draws it
+                        var paddedXml = new Xml(new System.Collections.Generic.List<Bitmap> { padded }, 200, 32);
+                        var paddedAnimations = new Animations(paddedXml);
+                        var still = new TAnimation("sit", 2, paddedXml);
+                        for (int f = 0; f < 11; f++) still.Sequence.Frames.Add(0);
+                        still.Start.Interval.Value = 200;
+                        still.End.Interval.Value = 200;
+                        still.Start.Opacity = 1.0;
+                        still.End.Opacity = 1.0;
+                        still.Gravity = true;
+                        paddedAnimations.SheepAnimations[2] = still;
+                        using (var ridden = riddenForm(new Rectangle(340, 480, 600, 300)))
+                        using (var stripProbe = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.FixedToolWindow,
+                                   ShowInTaskbar = false, Text = "strip probe", Opacity = 0, Bounds = new Rectangle(380, 440, 200, 100) })
+                        using (var characterProbe = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.FixedToolWindow,
+                                   ShowInTaskbar = false, Text = "character probe", Opacity = 0, Bounds = new Rectangle(560, 440, 100, 100) })
+                        using (var rider = new FormCompanion(paddedAnimations, paddedXml))
+                        {
+                            NativeMethods.SetWindowPos(stripProbe.Handle, IntPtr.Zero, 0, 0, 0, 0, probeShowFlags);
+                            NativeMethods.SetWindowPos(characterProbe.Handle, IntPtr.Zero, 0, 0, 0, 0, probeShowFlags);
+                            // Sized to its 200 px cell as Show(w, h) sizes a shown pet (SizeToCell); a staged pet is never shown.
+                            rider.OpenHiddenForTick(200, 32);
+                            rider.StandOnWindowForSelfTest(ridden.Handle, 2, 440, 480 - 32);
+                            rider.ZOrderWalkForSelfTest = new[] { ridden.Handle };
+                            bool stepped = rider.StepForSelfTest();
+                            rider.ZOrderWalkForSelfTest = new[] { stripProbe.Handle, ridden.Handle };
+                            bool stripCovers = rider.CheckTopWindowForSelfTest();
+                            rider.ZOrderWalkForSelfTest = new[] { characterProbe.Handle, ridden.Handle };
+                            bool characterCovers = rider.CheckTopWindowForSelfTest();
+                            coverSpan = (stepped ? "" : "faulted (" + rider.LastTickFaultForSelfTest + ") ") +
+                                "strip " + stripCovers + ", character " + characterCovers + " [span " + rider.CharacterSpanForSelfTest + "]";
+                        }
+                    }
+                    Check("cover: a window over a padded pet's CHARACTER covers its surface and one over only the old 40 px strip " +
+                          "of padding does not (strip False, character True [span 590..630] expected; got " + coverSpan + ")",
+                          coverSpan == "strip False, character True [span 590..630]");
+
+                    // A CLASSIC PET MEASURES A WINDOW BY ITS VISIBLE FRAME (N-audit-1106-228, owner decision (a)). GetWindowRect
+                    // includes the invisible resize border of a sizable window, so a classic pet hung below a window's visible
+                    // underside and clung outside its sides. A sizable probe, offered alone: the hang's bottom and a grip's
+                    // sides are compared with DWM's frame read here directly, and the WITNESS is that GetWindowRect really is
+                    // wider on this desktop, or the comparison could not tell the two measures apart.
+                    string frameRead, frameWant, frameWitness;
+                    using (var rider = new FormCompanion(rideAnimations, rideXml))
+                    {
+                        Rectangle area = Screen.PrimaryScreen.WorkingArea;
+                        int petWidth = rider.Width, petHeight = rider.Height;
+                        var sizableBounds = new Rectangle(area.X + 100, area.Y + petHeight + 60, petWidth + 200, 140);
+                        using (var sizable = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.Sizable,
+                                   ShowInTaskbar = false, Text = "frame probe", Opacity = 0, Bounds = sizableBounds })
+                        {
+                            NativeMethods.SetWindowPos(sizable.Handle, IntPtr.Zero, 0, 0, 0, 0, probeShowFlags);
+                            Rectangle visible = DesktopWindows.VisualBounds(sizable.Handle);
+                            NativeMethods.RECT raw;
+                            NativeMethods.GetWindowRect(new System.Runtime.InteropServices.HandleRef(sizable, sizable.Handle), out raw);
+                            rider.EnumWindowsForSelfTest = new[] { sizable.Handle };
+                            rider.ZOrderWalkForSelfTest = new[] { sizable.Handle };
+                            IntPtr chosen;
+                            int bottom;
+                            bool hung = rider.RiseDetectForSelfTest(visible.Left + 20, visible.Bottom + 4, -10, out chosen, out bottom);
+                            NativeMethods.RECT grip;
+                            bool lost = FormCompanion.GripWindowLost(sizable.Handle, out grip);
+                            frameRead = "hang " + (hung ? bottom.ToString(System.Globalization.CultureInfo.InvariantCulture) : "none") +
+                                ", grip " + (lost ? "lost" : grip.Left + ".." + grip.Right);
+                            frameWant = "hang " + visible.Bottom + ", grip " + visible.Left + ".." + visible.Right;
+                            frameWitness = "border " + (raw.Bottom - visible.Bottom) + "/" + (visible.Left - raw.Left) + "/" + (raw.Right - visible.Right);
+                        }
+                    }
+                    Check("frame: a classic pet hangs from a sizable window's VISIBLE underside and grips its visible sides, not " +
+                          "GetWindowRect's invisible border (" + frameWant + " expected, " + frameWitness + "; got " + frameRead + ")",
+                          frameRead == frameWant && frameWitness != "border 0/0/0" && !frameWitness.Contains("-"));
+
+                    // THE BRING-TO-FRONT OPTION HAS ONE PREDICATE (N-bd-int-w3-12). FallDetect raises the window a pet landed on
+                    // when the user's option is on, and never for a staged pet; the term that excludes the staged pet was
+                    // guarded by nothing. The option is counted, so the staged leg also proves it is not read there.
+                    int optionReads = 0;
+                    Func<bool> optionOn = delegate { optionReads++; return true; };
+                    Func<bool> optionOff = delegate { optionReads++; return false; };
+                    bool raisesLive = FormCompanion.RaisesLandedWindow(false, optionOn);
+                    bool raisesOff = FormCompanion.RaisesLandedWindow(false, optionOff);
+                    int readsBeforeStaged = optionReads;
+                    bool raisesStaged = FormCompanion.RaisesLandedWindow(true, optionOn);
+                    string raise = "live " + raisesLive + ", option off " + raisesOff + ", staged " + raisesStaged +
+                                   " (reads " + (optionReads - readsBeforeStaged) + ")";
+                    Check("raise: the landed-on window is brought forward when the option is on and the pet is not staged, and " +
+                          "never when staged, which does not read the option (live True, option off False, staged False (reads 0) " +
+                          "expected; got " + raise + ")",
+                          raise == "live True, option off False, staged False (reads 0)");
                 }
 
                 // ---- VELOCITY SCALING ----
@@ -1913,6 +2074,43 @@ namespace DesktopAICompanion
                     RemoteCatalogClient.ParseAppVersion("") == "");
                 Check("update: a non-string version is refused rather than coerced",
                     RemoteCatalogClient.ParseAppVersion("{\"app\":{\"version\":19.8}}") == "");
+                // ---- lane bl/d round 2 ---- N-bd-host-policy-1-07: an exception no catch takes is named and ends the process
+                // with exit 70. The probe is this exe, launched with --last-chance-selftest, which throws on a worker thread
+                // through the handler Main installs first: the real registration and the real handler, not a call to it.
+                string lastChance;
+                try
+                {
+                    var probe = new System.Diagnostics.ProcessStartInfo(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName, LastChance.SelfTestFlag)
+                    {
+                        UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true,
+                        StandardErrorEncoding = System.Text.Encoding.UTF8, StandardOutputEncoding = System.Text.Encoding.UTF8,
+                    };
+                    using (System.Diagnostics.Process child = System.Diagnostics.Process.Start(probe))
+                    {
+                        System.Threading.Tasks.Task<string> err = child.StandardError.ReadToEndAsync();
+                        child.StandardOutput.ReadToEndAsync();
+                        bool exited = child.WaitForExit(30000);
+                        if (!exited) { try { child.Kill(); } catch { } }
+                        lastChance = (exited ? "exit " + child.ExitCode : "did not exit") + ", said: " + (err.Wait(5000) ? err.Result.Trim() : "(nothing)");
+                    }
+                }
+                catch (Exception ex) { lastChance = "could not run the probe: " + ex.GetType().Name; }
+                string lastChanceWant = "exit 70, said: " + LastChance.Describe(new InvalidOperationException(LastChance.ProbeMessage));
+                Check("last chance: an exception no catch takes is named on standard error and ends the process with exit 70 (" +
+                      lastChanceWant + " expected; got " + lastChance + ")",
+                    lastChance == lastChanceWant);
+
+                // ---- lane bl/d ----
+                // N-bd-w6-docs-1-04 (owner decision): the weekly companion check TELLS the user, with the count, and says
+                // nothing when every companion is current.
+                string[] petBalloonOne = StartUp.PetUpdateBalloon(1), petBalloonThree = StartUp.PetUpdateBalloon(3);
+                string petBalloons = (StartUp.PetUpdateBalloon(0) == null ? "none" : "a balloon") + " / " +
+                    (petBalloonOne == null ? "none" : petBalloonOne[0] + ": " + petBalloonOne[1]) + " / " +
+                    (petBalloonThree == null ? "none" : petBalloonThree[1]);
+                Check("update: the weekly companion check announces newer companions with their count, and nothing when all are current (" +
+                      petBalloons + ")",
+                    petBalloons == "none / Companion update available: 1 companion has a newer version — click here to open Settings, " +
+                                   "Companions. / 3 companions have a newer version — click here to open Settings, Companions.");
 
                 // LETTING GO. The underside grip pins y to 0 and BOTH of its release conditions test y, so
                 // anything that keeps the grip while wanting to move vertically is stuck for ever. That

@@ -1754,6 +1754,15 @@ namespace DesktopAICompanion.FortunesModule
         private readonly List<CatalogItem> _availablePacks = new List<CatalogItem>();
         private readonly HashSet<string> _selectedPacks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // The listed packs whose file is on disk but the loader refused (N-audit-1106-216), offered as a repair. UI thread
+        // only, filled by CacheMissingPacks beside _availablePacks.
+        // ...with the SHA-256 of the file as it was when shown (Codex review of lane bl/d round 2, point 6): a download replaces
+        // only that file, unchanged; anything else on disk at the pack's name is never overwritten.
+        private readonly Dictionary<string, string> _refusedOnDisk = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The row's detail for a pack on disk the loader refused (N-audit-1106-216, owner decision (b)).</summary>
+        internal const string RefusedOnDiskDetail = "on disk but could not be loaded: downloading replaces it";
+
         // What the last check threw and when, for Available online's red block; null once a check works (and
         // before any has run). UI thread only, like the two above.
         private Exception _catalogFailure;
@@ -1779,7 +1788,7 @@ namespace DesktopAICompanion.FortunesModule
                 {
                     Id = pack.Id,
                     Label = string.IsNullOrWhiteSpace(pack.Name) ? PrettySource(pack.Id) : pack.Name,
-                    Detail = detail,
+                    Detail = _refusedOnDisk.ContainsKey(pack.Id) ? RefusedOnDiskDetail : detail,
                     Checked = _selectedPacks.Contains(pack.Id),
                     Group = string.IsNullOrWhiteSpace(pack.Group) ? CollectionFor(pack.Id) : pack.Group.Trim(),
                 });
@@ -2000,6 +2009,9 @@ namespace DesktopAICompanion.FortunesModule
                 var pending = new List<CatalogItem>();
                 foreach (CatalogItem item in _availablePacks)
                     if (item != null && _selectedPacks.Contains(item.Id)) pending.Add(item);
+                // The digests SHOWN for them, taken here, before the first await (Codex d4443cdc, point b): a Check online during
+                // the downloads rebuilds the live set, and a repair stays bound to what the user saw when pressing Download.
+                Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);
 
                 int installed = 0, failed = 0;
                 // The four failure CAUSES, counted apart. Three of them throw nothing, so a refused id, an
@@ -2008,6 +2020,9 @@ namespace DesktopAICompanion.FortunesModule
                 // line is where they are told apart.
                 int rejectedId = 0, emptyPayload = 0, malformed = 0, threw = 0;
                 int rowsLeftOut = 0;   // entries the installed packs dropped (N-audit-1106-212)
+                int repaired = 0;      // refused packs on disk replaced, their old copies kept (N-audit-1106-216)
+                var keptNames = new List<string>();   // the real names the old copies were kept under (point 6)
+                int leftOnDisk = 0;    // packs not written because the file at their name is not the one shown (point 6)
                 string lastError = "";
                 string lastCategory = "";
                 foreach (CatalogItem item in pending)
@@ -2039,7 +2054,39 @@ namespace DesktopAICompanion.FortunesModule
                         // Asynchronous, like the download before it: a synchronous write sat on the UI thread
                         // once per ticked pack (F146; median 23 KB, so the small half of that handler's
                         // stall -- the large half was the re-parse, now off the thread in RebuildEngineAsync).
-                        await File.WriteAllBytesAsync(Path.Combine(directory, item.Id + ".txt"), bytes, _shutdown.Token);
+                        string destination = Path.Combine(directory, item.Id + ".txt");
+                        string leftReason;
+                        PackWrite write = DecidePackWrite(item.Id, directory, shown, out leftReason);
+                        if (write == PackWrite.Leave)
+                        {
+                            // Not the file that was shown (point 6): changed since the list was made, or appeared since. It is
+                            // the user's, so it stays as it is, and the status says why this pack was not written.
+                            failed++;
+                            leftOnDisk++;
+                            lastError = leftReason;
+                            continue;
+                        }
+                        if (write == PackWrite.Replace)
+                        {
+                            // On disk but refused by the loader (N-audit-1106-216, owner decision (b)): held under a private name,
+                            // hashed against the digest recorded when it was SHOWN, and only then replaced create-new, the held
+                            // file kept as the named backup (Codex ff5c1ae9, point 6). Otherwise it goes back, and the reason says why.
+                            string listed = shown[item.Id];
+                            RepairResult repair = await Task.Run(delegate { return ReplaceKeepingRefusedCopy(bytes, item.Id, directory, listed, _shutdown.Token); });
+                            if (!repair.Replaced)
+                            {
+                                failed++;
+                                leftOnDisk++;
+                                lastError = repair.Reason;
+                                continue;
+                            }
+                            repaired++;
+                            if (repair.Kept != null) keptNames.Add(repair.Kept);
+                        }
+                        else
+                            // CREATE-NEW (point 6): a file that appears at the name between the check and this write is never
+                            // overwritten; the write fails, and the catch below counts it.
+                            await WriteNewPackAsync(destination, bytes, _shutdown.Token);
                         _selectedPacks.Remove(item.Id);
                         installed++;
                         rowsLeftOut += leftOut;   // only once the pack is written: a failed write's rows were never in
@@ -2059,8 +2106,14 @@ namespace DesktopAICompanion.FortunesModule
                 await RebuildEngineAsync(IndexChange.Packs);   // the new packs join the pool (and the smart index) right away
                 // Drop the installed ones from the available list so the card shows what's still missing.
                 CacheMissingPacks(_availablePacks);
+                if (leftOnDisk > 0)
+                    Log("pack download: " + leftOnDisk + (leftOnDisk == 1 ? " pack" : " packs") +
+                        " not written, the file at its name not being the one listed");
+                if (repaired > 0)
+                    Log("pack download: " + repaired + (repaired == 1 ? " refused pack" : " refused packs") +
+                        " on disk replaced, the old copies kept beside them");
                 string status = "Downloaded " + installed + (installed == 1 ? " pack." : " packs.") +
-                    RowsLeftOutSentence(rowsLeftOut);
+                    RowsLeftOutSentence(rowsLeftOut) + RepairedSentence(repaired, keptNames);
                 if (failed > 0)
                     status += " " + failed + (failed == 1 ? " pack" : " packs") + " failed" +
                         (lastError.Length > 0 ? " (" + lastError + ")" : "") + ".";
@@ -2181,7 +2234,252 @@ namespace DesktopAICompanion.FortunesModule
                 if (item != null && !string.IsNullOrEmpty(item.Id) && !installed.Contains(item.Id))
                     _availablePacks.Add(item);
             _selectedPacks.RemoveWhere(id => installed.Contains(id));
+            _refusedOnDisk.Clear();
+            try
+            {
+                foreach (KeyValuePair<string, string> shown in RefusedOnDisk(_availablePacks, FortunePaths.FortunesDir))
+                    _refusedOnDisk[shown.Key] = shown.Value;
+            }
+            catch { }
             return _availablePacks.Count;
+        }
+
+        /// <summary>
+        /// The ids among <paramref name="notLoaded"/> (catalog packs no loaded source answers to) whose file is on disk in
+        /// <paramref name="directory"/>: packs the loader refused, offered as a repair (N-audit-1106-216), each with the
+        /// SHA-256 of its file as shown (point 6). A file that cannot be read is not offered.
+        /// </summary>
+        internal static Dictionary<string, string> RefusedOnDisk(IEnumerable<CatalogItem> notLoaded, string directory)
+        {
+            var shown = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (notLoaded == null || string.IsNullOrEmpty(directory)) return shown;
+            foreach (CatalogItem item in notLoaded)
+            {
+                if (item == null || !IsPlainPackId(item.Id)) continue;
+                string sha = FileSha256(Path.Combine(directory, item.Id + ".txt"));
+                if (sha != null) shown[item.Id] = sha;
+            }
+            return shown;
+        }
+
+        /// <summary>The SHA-256 of a file, lowercase hex, or null when it is not there or cannot be read.</summary>
+        private static string FileSha256(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return null;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (FileStream stream = File.OpenRead(path))
+                    return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            }
+            catch { return null; }
+        }
+
+        /// <summary>How a downloaded pack may be written (point 6).</summary>
+        internal enum PackWrite { Create, Replace, Leave }
+
+        /// <summary>
+        /// Create when nothing is at the pack's name; Replace only when the file there is the refused one SHOWN, unchanged;
+        /// Leave, with the reason, for a file that changed after it was listed or that appeared without being listed
+        /// (Codex review of lane bl/d round 2, point 6). Reads the disk, writes nothing.
+        /// </summary>
+        internal static PackWrite DecidePackWrite(string id, string directory, IDictionary<string, string> shown, out string reason)
+        {
+            reason = null;
+            string path = Path.Combine(directory, id + ".txt");
+            if (!File.Exists(path)) return PackWrite.Create;
+            string listed;
+            if (shown != null && shown.TryGetValue(id, out listed))
+            {
+                if (string.Equals(FileSha256(path), listed, StringComparison.Ordinal)) return PackWrite.Replace;
+                reason = id + ".txt changed after the list was made, so it was left as it is; check online again to replace it";
+                return PackWrite.Leave;
+            }
+            reason = "a file named " + id + ".txt is already in the fortunes folder, so it was left as it is";
+            return PackWrite.Leave;
+        }
+
+        /// <summary>Write a new pack file, failing (never overwriting) when one is already at the name.</summary>
+        /// <summary>--module-selftest: a fault the write meets once its staging file exists (a full disk, say), or null.</summary>
+        internal static Func<string, Exception> PublishFaultForSelfTest;
+
+        /// <summary>--module-selftest: the staging path a write uses, so a test can make its CreateNew meet a file that is not
+        /// its own; null in production (a fresh random name).</summary>
+        internal static Func<string, string> StagingNameForSelfTest;
+
+        /// <summary>The digests SHOWN for the packs about to be downloaded, taken before Download selected's first await
+        /// (Codex d4443cdc, point b): a Check online during the downloads rebuilds the live set, and must not lend a later
+        /// file's digest to a repair the user approved for the file shown. Pure.</summary>
+        internal static Dictionary<string, string> ShownDigestsOf(IEnumerable<CatalogItem> pending, IDictionary<string, string> refusedOnDisk)
+        {
+            var shown = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (pending == null || refusedOnDisk == null) return shown;
+            foreach (CatalogItem item in pending)
+            {
+                string digest;
+                if (item != null && item.Id != null && refusedOnDisk.TryGetValue(item.Id, out digest)) shown[item.Id] = digest;
+            }
+            return shown;
+        }
+
+        internal static async Task WriteNewPackAsync(string path, byte[] bytes, System.Threading.CancellationToken token)
+        {
+            // STAGED, then published by a move that never replaces (Codex ff5c1ae9, point 6): the final name is never opened
+            // before the bytes are complete, so a cancelled or failed write leaves no file there, and the private staging
+            // file goes with it.
+            string staging = Path.Combine(Path.GetDirectoryName(path), "." + Path.GetFileName(path) + ".staging-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Func<string, string> stagingName = StagingNameForSelfTest;
+            if (stagingName != null) staging = stagingName(path);
+            bool published = false, created = false;
+            try
+            {
+                using (var stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, true))
+                {
+                    created = true;   // only a staging file THIS call created is ever deleted (Codex d4443cdc, a)
+                    Func<string, Exception> fault = PublishFaultForSelfTest;
+                    Exception injected = fault != null ? fault(path) : null;
+                    if (injected != null) throw injected;
+                    await stream.WriteAsync(bytes, 0, bytes.Length, token).ConfigureAwait(false);
+                    await stream.FlushAsync(token).ConfigureAwait(false);
+                }
+                token.ThrowIfCancellationRequested();
+                File.Move(staging, path);   // no overwrite: an existing file at the name fails the move
+                published = true;
+            }
+            finally
+            {
+                if (created && !published) { try { File.Delete(staging); } catch { } }
+            }
+        }
+
+        /// <summary>What a repair did: <see cref="Replaced"/> with the name the refused copy is kept under, or not, with the reason
+        /// (and where the refused copy is when it could not go back to its own name).</summary>
+        internal sealed class RepairResult
+        {
+            internal bool Replaced;
+            internal string Kept;
+            internal string Reason;
+        }
+
+        /// <summary>
+        /// The repair of a pack on disk the loader refused (N-audit-1106-216, owner decision (b)), bound to the file SHOWN (Codex
+        /// ff5c1ae9, point 6): the file at &lt;id&gt;.txt is first renamed, atomically, to a private holding name, so nothing can
+        /// change it after the check; the HELD bytes are hashed against <paramref name="listedSha256"/>, the digest recorded when
+        /// the row was shown. On a match the new pack is published at &lt;id&gt;.txt create-new (staged, then a move that never
+        /// replaces) and the held file becomes the named backup &lt;id&gt;.refused (or .refused-2, ...), which the loader never
+        /// reads. On a mismatch, or when the name was taken meanwhile, nothing is replaced: the held file goes back to its own
+        /// name create-new when that is free, else stays under the backup name, and the reason says which. No in-place replace.
+        /// </summary>
+        internal static RepairResult ReplaceKeepingRefusedCopy(byte[] bytes, string id, string directory, string listedSha256,
+            System.Threading.CancellationToken token)
+        {
+            string original = Path.Combine(directory, id + ".txt");
+            string held = Path.Combine(directory, "." + id + ".held-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            File.Move(original, held);   // atomic; throws when the file is gone, and then nothing has changed
+            bool matches = listedSha256 != null && string.Equals(FileSha256(held), listedSha256, StringComparison.Ordinal);
+            if (matches)
+            {
+                Exception failure = null;
+                try { WriteNewPackAsync(original, bytes, token).GetAwaiter().GetResult(); }
+                catch (Exception ex) { failure = ex; }   // EVERY failure: cancellation, a full disk, a taken name (Codex d4443cdc, a)
+                if (failure == null) return new RepairResult { Replaced = true, Kept = KeepAsBackup(held, directory, id) };
+                // Not published: the listed copy goes back to its own name, never over anything that holds the name now.
+                Exception restoreFailure = null;   // kept APART from the publication's own failure (Codex a559a92c)
+                if (!File.Exists(original))
+                {
+                    try
+                    {
+                        File.Move(held, original);
+                        return new RepairResult { Reason = id + ".txt was not replaced: " + FailureCause(failure) + "; it was left as it was" };
+                    }
+                    catch (Exception back) { restoreFailure = back; }
+                }
+                string kept = KeepAsBackup(held, directory, id);
+                return new RepairResult { Reason = NotReplacedReason(id, failure, restoreFailure, NameConflict(original, id), kept) };
+            }
+            // Not the file shown: back to its own name, never over anything that took the name meanwhile.
+            Exception notBack = null;
+            if (!File.Exists(original))
+            {
+                try
+                {
+                    File.Move(held, original);
+                    return new RepairResult { Reason = id + ".txt changed after the list was made, so it was left as it is; check online again to replace it" };
+                }
+                catch (Exception ex) { notBack = ex; }
+            }
+            bool nameTaken = File.Exists(original);
+            string changedKept = KeepAsBackup(held, directory, id);
+            return new RepairResult
+            {
+                Reason = nameTaken
+                    ? id + ".txt changed after the list was made and its name was taken meanwhile; the changed copy is kept as “" + changedKept + "”"
+                    : id + ".txt changed after the list was made and could not go back to its name (" + FailureCause(notBack) + "); it is kept as “" +
+                      changedKept + "”",
+            };
+        }
+
+        /// <summary>What holds a pack's name now, as seen: "a file named &lt;id&gt;.txt appeared", "a folder named &lt;id&gt;.txt is
+        /// in the way", or null when nothing does.</summary>
+        private static string NameConflict(string original, string id)
+        {
+            if (File.Exists(original)) return "a file named " + id + ".txt appeared";
+            if (Directory.Exists(original)) return "a folder named " + id + ".txt is in the way";
+            return null;
+        }
+
+        /// <summary>The status for a repair that published nothing and could not put the listed copy back (Codex a559a92c):
+        /// the publication's cause, then the put-back's when it failed, then what holds the name when something does, then
+        /// the exact name the listed copy is kept under. Pure.</summary>
+        internal static string NotReplacedReason(string id, Exception publication, Exception restore, string conflict, string kept)
+        {
+            var reason = new StringBuilder(id + ".txt was not replaced: " + FailureCause(publication));
+            if (restore != null)
+                reason.Append("; putting the listed copy back failed too (" + restore.GetType().Name + ": " + restore.Message + ")");
+            if (conflict != null) reason.Append("; " + conflict);
+            reason.Append("; the listed copy is kept as “" + kept + "”");
+            return reason.ToString();
+        }
+
+        /// <summary>Why a publication failed, in plain words for the status line.</summary>
+        private static string FailureCause(Exception failure)
+        {
+            if (failure == null) return "an unknown failure";
+            if (failure is OperationCanceledException) return "the download was cancelled";
+            return "the write failed (" + failure.GetType().Name + ": " + failure.Message + ")";
+        }
+
+        /// <summary>Rename the held file to the first free &lt;id&gt;.refused[-N] name; its held name when that fails.</summary>
+        private static string KeepAsBackup(string held, string directory, string id)
+        {
+            for (int n = 1; n < 100; n++)
+            {
+                string named = Path.Combine(directory, id + (n == 1 ? ".refused" : ".refused-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                if (File.Exists(named)) continue;
+                try
+                {
+                    File.Move(held, named);
+                    return Path.GetFileName(named);
+                }
+                catch (IOException) { }
+            }
+            return Path.GetFileName(held);
+        }
+
+        /// <summary>The download status's clause for the refused packs it replaced (N-audit-1106-216), naming the REAL names
+        /// the old copies were kept under (point 6: a .refused-2, or an internal backup name when the rename failed), or "".
+        /// Pure.</summary>
+        internal static string RepairedSentence(int repaired, IList<string> kept)
+        {
+            if (repaired <= 0) return "";
+            var named = new List<string>();
+            if (kept != null) foreach (string name in kept) if (!string.IsNullOrEmpty(name)) named.Add("“" + name + "”");
+            string what = repaired == 1 ? " Replaced 1 pack that was on disk but could not be loaded"
+                                        : " Replaced " + repaired + " packs that were on disk but could not be loaded";
+            if (named.Count == 0) return what + ".";
+            string list = named.Count == 1 ? named[0]
+                : string.Join(", ", named.GetRange(0, named.Count - 1).ToArray()) + " and " + named[named.Count - 1];
+            return what + (named.Count == 1 ? "; its old copy is kept as " : "; their old copies are kept as ") + list + ".";
         }
 
         /// <summary>The ids of the packs on disk, ignoring case: what Available online leaves out.</summary>
@@ -3151,6 +3449,7 @@ namespace DesktopAICompanion.FortunesModule
                 string cacheDetail;
                 ok &= FortuneEngineProbe.CustomCacheSelfTest(out cacheDetail);
                 sb.Append(cacheDetail);
+                ok &= SelfCheckPackRepair(sb, scratch);
                 ok &= SelfTestCheck(sb, "the engine's writes during the self-test landed under its scratch root (the redirect took)",
                     Directory.Exists(Path.Combine(scratch, "fortunes")));
             }
@@ -3168,6 +3467,226 @@ namespace DesktopAICompanion.FortunesModule
             }
             detail = sb.ToString();
             return ok;
+        }
+
+        // ---- lane bl/d round 2: N-audit-1106-216 (owner decision (b)) ----
+        private static bool SelfCheckPackRepair(StringBuilder sb, string scratch)
+        {
+            bool ok = true;
+            string dir = Path.Combine(scratch, "pack-repair");
+            Directory.CreateDirectory(dir);
+            byte[] refused = new byte[] { 0xFF, 0xFE, 0x00, 0x01 };   // not a pack the loader reads
+            File.WriteAllBytes(Path.Combine(dir, "wisdom.txt"), refused);
+            var catalog = new List<CatalogItem> { new CatalogItem { Id = "wisdom" }, new CatalogItem { Id = "humour" } };
+            Dictionary<string, string> offered = RefusedOnDisk(catalog, dir);
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a catalog pack whose file is on disk but not loaded is offered as a repair, " +
+                "labelled \"" + RefusedOnDiskDetail + "\", and one not on disk is not (" + string.Join(", ", new List<string>(offered.Keys).ToArray()) + ")",
+                offered.Count == 1 && offered.ContainsKey("wisdom") &&
+                RefusedOnDiskDetail == "on disk but could not be loaded: downloading replaces it");
+
+            // ---- lane bl/d round-2 rework (Codex bdd89f78, point 6) ---- the write is bound to the file SHOWN.
+            string changedReason, appearedReason, freshReason;
+            File.WriteAllBytes(Path.Combine(dir, "wisdom.txt"), new byte[] { 0xFF, 0xFE, 0x00, 0x02 });   // edited after listing
+            PackWrite afterEdit = DecidePackWrite("wisdom", dir, offered, out changedReason);
+            File.WriteAllBytes(Path.Combine(dir, "wisdom.txt"), refused);                                   // as it was shown
+            PackWrite asShown = DecidePackWrite("wisdom", dir, offered, out freshReason);
+            File.WriteAllText(Path.Combine(dir, "humour.txt"), "the user's own file, never listed");
+            PackWrite appeared = DecidePackWrite("humour", dir, offered, out appearedReason);
+            PackWrite absent = DecidePackWrite("absent", dir, offered, out freshReason);
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a refused file is replaced only while it is the one shown; a file changed after " +
+                "the list or never listed is left as it is, with the reason (" + afterEdit + ", " + asShown + ", " + appeared + ", " + absent + "; " +
+                changedReason + "; " + appearedReason + ")",
+                afterEdit == PackWrite.Leave && asShown == PackWrite.Replace && appeared == PackWrite.Leave && absent == PackWrite.Create &&
+                changedReason == "wisdom.txt changed after the list was made, so it was left as it is; check online again to replace it" &&
+                appearedReason == "a file named humour.txt is already in the fortunes folder, so it was left as it is");
+            Exception createNew = null;
+            try { WriteNewPackAsync(Path.Combine(dir, "humour.txt"), Encoding.UTF8.GetBytes("A plain fortune."), System.Threading.CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (Exception ex) { createNew = ex; }
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a new pack is written create-new, so a file that appeared at its name is never " +
+                "overwritten (" + (createNew == null ? "no error" : createNew.GetType().Name) + ", " + File.ReadAllText(Path.Combine(dir, "humour.txt")) + ")",
+                createNew is IOException && File.ReadAllText(Path.Combine(dir, "humour.txt")) == "the user's own file, never listed");
+            File.Delete(Path.Combine(dir, "humour.txt"));
+
+            byte[] fresh = Encoding.UTF8.GetBytes("A plain fortune that replaces a damaged download.");
+            string kept = null;
+            Exception threw = null;
+            try
+            {
+                RepairResult repaired = ReplaceKeepingRefusedCopy(fresh, "wisdom", dir, offered["wisdom"], System.Threading.CancellationToken.None);
+                kept = repaired.Replaced ? repaired.Kept : null;
+            }
+            catch (Exception ex) { threw = ex; }
+            bool replaced = threw == null && SameBytes(File.ReadAllBytes(Path.Combine(dir, "wisdom.txt")), fresh);
+            bool keptOld = kept == "wisdom.refused" && File.Exists(Path.Combine(dir, kept)) &&
+                           SameBytes(File.ReadAllBytes(Path.Combine(dir, kept)), refused);
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): downloading a pack on disk the loader refused replaces it and keeps the refused " +
+                "copy beside it, under a name the loader never reads (" +
+                (threw != null ? threw.GetType().Name + ": " + threw.Message : kept ?? "no copy kept") + ")",
+                replaced && keptOld);
+            var internalLeft = new List<string>();
+            foreach (string file in Directory.GetFiles(dir))
+            {
+                string leaf = Path.GetFileName(file);
+                if (leaf.StartsWith(".", StringComparison.Ordinal)) internalLeft.Add(leaf);   // held, staging or importer names
+            }
+            ok &= SelfTestCheck(sb, "packs: WITNESS (N-audit-1106-216) the repair leaves no held, staging or backup file under a private name (" +
+                string.Join(", ", internalLeft.ToArray()) + ")", internalLeft.Count == 0);
+
+            // ---- round 3 (Codex ff5c1ae9, point 6) ---- the file is edited AFTER it was listed and before the repair runs:
+            // the edit stays at its own name, nothing is replaced, no backup is made, and the answer says why.
+            Func<byte[], string, string, string, string> replaceShown = delegate (byte[] bytes, string id, string folder, string listed)
+            {
+                RepairResult r = ReplaceKeepingRefusedCopy(bytes, id, folder, listed, System.Threading.CancellationToken.None);
+                return r.Replaced ? "replaced, kept " + r.Kept : r.Reason;
+            };
+            File.WriteAllBytes(Path.Combine(dir, "craft.txt"), refused);
+            Dictionary<string, string> listedCraft = RefusedOnDisk(new List<CatalogItem> { new CatalogItem { Id = "craft" } }, dir);
+            byte[] edited = Encoding.UTF8.GetBytes("The user's own edit, made after the list.");
+            File.WriteAllBytes(Path.Combine(dir, "craft.txt"), edited);
+            string raceAnswer;
+            try { raceAnswer = replaceShown(fresh, "craft", dir, listedCraft.ContainsKey("craft") ? listedCraft["craft"] : null); }
+            catch (Exception ex) { raceAnswer = ex.GetType().Name + ": " + ex.Message; }
+            var craftFiles = new List<string>();
+            foreach (string file in Directory.GetFiles(dir))
+                if (Path.GetFileName(file).IndexOf("craft", StringComparison.OrdinalIgnoreCase) >= 0) craftFiles.Add(Path.GetFileName(file));
+            craftFiles.Sort(StringComparer.Ordinal);
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a refused file edited after it was listed is never replaced: the edit stays at its " +
+                "own name and no backup is made (" + string.Join(", ", craftFiles.ToArray()) + "; " + (raceAnswer ?? "") + ")",
+                File.Exists(Path.Combine(dir, "craft.txt")) && SameBytes(File.ReadAllBytes(Path.Combine(dir, "craft.txt")), edited) &&
+                craftFiles.Count == 1 && craftFiles[0] == "craft.txt" &&
+                raceAnswer == "craft.txt changed after the list was made, so it was left as it is; check online again to replace it");
+            foreach (string leftover in Directory.GetFiles(dir))
+                if (Path.GetFileName(leftover).IndexOf("craft", StringComparison.OrdinalIgnoreCase) >= 0) File.Delete(leftover);
+            // ---- round 4 (Codex d4443cdc, point a) ---- a repair whose publication fails puts the listed copy back at its
+            // own name: cancelled, and failed with an IOException that is not a taken name (a full disk), never reported as
+            // "appeared".
+            Func<string, System.Threading.CancellationToken, Func<string, Exception>, string> failedRepair =
+                delegate (string id, System.Threading.CancellationToken repairToken, Func<string, Exception> fault)
+            {
+                File.WriteAllBytes(Path.Combine(dir, id + ".txt"), refused);
+                Dictionary<string, string> listedNow = RefusedOnDisk(new List<CatalogItem> { new CatalogItem { Id = id } }, dir);
+                Func<string, Exception> savedFault = PublishFaultForSelfTest;
+                string answer;
+                try
+                {
+                    PublishFaultForSelfTest = fault;
+                    RepairResult r = ReplaceKeepingRefusedCopy(fresh, id, dir, listedNow[id], repairToken);
+                    answer = r.Replaced ? "replaced" : r.Reason;
+                }
+                catch (Exception ex) { answer = "threw " + ex.GetType().Name; }
+                finally { PublishFaultForSelfTest = savedFault; }
+                var left = new List<string>();
+                foreach (string file in Directory.GetFiles(dir))
+                    if (Path.GetFileName(file).IndexOf(id, StringComparison.OrdinalIgnoreCase) >= 0) left.Add(Path.GetFileName(file));
+                left.Sort(StringComparer.Ordinal);
+                bool back = File.Exists(Path.Combine(dir, id + ".txt")) && SameBytes(File.ReadAllBytes(Path.Combine(dir, id + ".txt")), refused);
+                foreach (string file in Directory.GetFiles(dir))
+                    if (Path.GetFileName(file).IndexOf(id, StringComparison.OrdinalIgnoreCase) >= 0) File.Delete(file);
+                return (back ? "back" : "not back") + " {" + string.Join(",", left.ToArray()) + "} " + answer;
+            };
+            var cancelledRepair = new System.Threading.CancellationTokenSource();
+            cancelledRepair.Cancel();
+            string afterCancel = failedRepair("tide", cancelledRepair.Token, null);
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a repair cancelled while it publishes puts the listed copy back at its own name, " +
+                "leaves nothing held, and says so (" + afterCancel + ")",
+                afterCancel.StartsWith("back {tide.txt} tide.txt was not replaced: the download was cancelled", StringComparison.Ordinal));
+            string afterDiskFull = failedRepair("dune", System.Threading.CancellationToken.None,
+                delegate { return new IOException("There is not enough space on the disk."); });
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a repair whose write fails for another reason (a full disk) puts the listed copy " +
+                "back and names that cause, never that a file appeared (" + afterDiskFull + ")",
+                afterDiskFull.StartsWith("back {dune.txt} dune.txt was not replaced: the write failed (IOException: There is not enough space on " +
+                    "the disk.)", StringComparison.Ordinal) && afterDiskFull.IndexOf("appeared", StringComparison.Ordinal) < 0);
+
+            // ---- round 5 (Codex a559a92c) ---- a publication failure is kept apart from a failed put-back and from a name
+            // found taken: the status names the publication's cause, then the put-back's, then what holds the name, then the
+            // exact name the listed copy is kept under.
+            string withCompetitor = failedRepair("cove", System.Threading.CancellationToken.None, delegate (string at)
+            {
+                File.WriteAllText(at, "a competing file written while the repair published");
+                return new IOException("There is not enough space on the disk.");
+            });
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a repair whose write fails while another file takes the name says both, the write " +
+                "failure and the conflict, and where the listed copy is (" + withCompetitor + ")",
+                withCompetitor.Contains("cove.txt was not replaced: the write failed (IOException: There is not enough space on the disk.)") &&
+                withCompetitor.Contains("a file named cove.txt appeared") && withCompetitor.Contains("the listed copy is kept as “cove.refused”"));
+            string withFolder = failedRepair("bay", System.Threading.CancellationToken.None, delegate (string at)
+            {
+                Directory.CreateDirectory(at);
+                return new IOException("There is not enough space on the disk.");
+            });
+            try { Directory.Delete(Path.Combine(dir, "bay.txt"), true); } catch { }
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a repair whose put-back is blocked by a folder names the publication's cause AND " +
+                "the put-back's, and where the listed copy is (" + withFolder + ")",
+                withFolder.Contains("bay.txt was not replaced: the write failed (IOException: There is not enough space on the disk.)") &&
+                withFolder.Contains("putting the listed copy back failed too (") && withFolder.Contains("a folder named bay.txt is in the way") &&
+                withFolder.Contains("the listed copy is kept as “bay.refused”"));
+
+            // ---- round 4 (point b) ---- the digests are taken when Download is pressed: a Check online that rebuilds the live
+            // set meanwhile, after the file changed, cannot lend the new file's digest to the repair.
+            File.WriteAllBytes(Path.Combine(dir, "reef.txt"), refused);
+            var liveSet = new Dictionary<string, string>(RefusedOnDisk(new List<CatalogItem> { new CatalogItem { Id = "reef" } }, dir),
+                StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> atPress = ShownDigestsOf(new List<CatalogItem> { new CatalogItem { Id = "reef" } }, liveSet);
+            byte[] laterFile = Encoding.UTF8.GetBytes("Another refused copy that a later Check online listed.");
+            File.WriteAllBytes(Path.Combine(dir, "reef.txt"), laterFile);
+            liveSet.Clear();
+            foreach (KeyValuePair<string, string> later in RefusedOnDisk(new List<CatalogItem> { new CatalogItem { Id = "reef" } }, dir))
+                liveSet[later.Key] = later.Value;
+            string pressReason;
+            PackWrite atPressWrite = DecidePackWrite("reef", dir, atPress, out pressReason);
+            RepairResult atPressRepair = ReplaceKeepingRefusedCopy(fresh, "reef", dir, atPress["reef"], System.Threading.CancellationToken.None);
+            bool reefKept = File.Exists(Path.Combine(dir, "reef.txt")) && SameBytes(File.ReadAllBytes(Path.Combine(dir, "reef.txt")), laterFile);
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): the digest a repair is bound to is the one shown when Download was pressed, not the " +
+                "one a later Check online put in the live set (" + atPressWrite + ", " + (atPressRepair.Replaced ? "replaced" : atPressRepair.Reason) + ")",
+                atPressWrite == PackWrite.Leave && !atPressRepair.Replaced && reefKept);
+            foreach (string leftover in Directory.GetFiles(dir))
+                if (Path.GetFileName(leftover).IndexOf("reef", StringComparison.OrdinalIgnoreCase) >= 0) File.Delete(leftover);
+
+            // ---- round 4 (point a) ---- a write whose staging CreateNew meets a file it did not create never deletes that file.
+            string notOurs = Path.Combine(dir, ".shoal.txt.staging-notours");
+            File.WriteAllText(notOurs, "someone else's file");
+            Func<string, string> savedStaging = StagingNameForSelfTest;
+            Exception stagingThrew = null;
+            try
+            {
+                StagingNameForSelfTest = delegate { return notOurs; };
+                WriteNewPackAsync(Path.Combine(dir, "shoal.txt"), fresh, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch (Exception ex) { stagingThrew = ex; }
+            finally { StagingNameForSelfTest = savedStaging; }
+            bool notOursKept = File.Exists(notOurs) && File.ReadAllText(notOurs) == "someone else's file";
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a write deletes only a staging file it created, never one already at that name (" +
+                (stagingThrew == null ? "no error" : stagingThrew.GetType().Name) + ", " + (notOursKept ? "kept" : "deleted") + ")",
+                stagingThrew is IOException && notOursKept && !File.Exists(Path.Combine(dir, "shoal.txt")));
+            try { File.Delete(notOurs); } catch { }
+
+            // A new pack whose write is cancelled leaves no file at its name, and nothing staged beside it.
+            var cancelled = new System.Threading.CancellationTokenSource();
+            cancelled.Cancel();
+            Exception cancelledThrew = null;
+            try { WriteNewPackAsync(Path.Combine(dir, "late.txt"), fresh, cancelled.Token).GetAwaiter().GetResult(); }
+            catch (Exception ex) { cancelledThrew = ex; }
+            var lateFiles = new List<string>();
+            foreach (string file in Directory.GetFiles(dir))
+                if (Path.GetFileName(file).IndexOf("late", StringComparison.OrdinalIgnoreCase) >= 0) lateFiles.Add(Path.GetFileName(file));
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a new pack whose write is cancelled leaves no file at its name and nothing staged (" +
+                (cancelledThrew == null ? "no error" : cancelledThrew.GetType().Name) + "; " + string.Join(", ", lateFiles.ToArray()) + ")",
+                cancelledThrew is OperationCanceledException && lateFiles.Count == 0);
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): the download's status names the kept copy",
+                RepairedSentence(1, new[] { "wisdom.refused" }) ==
+                " Replaced 1 pack that was on disk but could not be loaded; its old copy is kept as “wisdom.refused”." &&
+                RepairedSentence(0, null) == "");
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): several repairs name each old copy by the name it really has (point 6)",
+                RepairedSentence(3, new[] { "a.refused", "b.refused-2", ".b1x2y3z4" }) ==
+                " Replaced 3 packs that were on disk but could not be loaded; their old copies are kept as “a.refused”, “b.refused-2” and “.b1x2y3z4”.");
+            return ok;
+        }
+
+        private static bool SameBytes(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
         }
 
         private static bool SelfTestCheck(StringBuilder sb, string name, bool cond)

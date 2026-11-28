@@ -231,10 +231,22 @@ namespace DesktopAICompanion
         // Wiring this in at those sites would have been a strictly WEAKER check anyway, since the
         // filename there is a hardcoded literal containing no id.
 
-        /// <summary>The catalog fetch: <see cref="CatalogLimits"/>, through the production handler.</summary>
-        public static Task<byte[]> DownloadBytesAsync(Uri uri, int maximumBytes, CancellationToken ct)
+        /// <summary>The catalog fetch: <see cref="CatalogLimits"/>, through the production handler. <paramref name="proxySignIn"/>
+        /// is true only for the host's own Check, Install and Update buttons (N-audit-1106-387, revised).</summary>
+        public static Task<byte[]> DownloadBytesAsync(Uri uri, int maximumBytes, bool proxySignIn, CancellationToken ct)
         {
-            return DownloadBytesAsync(uri, maximumBytes, CatalogLimits, null, ct);
+            return DownloadBytesAsync(uri, maximumBytes, CatalogLimits, null, proxySignIn, ct);
+        }
+
+        /// <summary>As below, sending no proxy sign-in: what every self-test transport call means.</summary>
+        internal static Task<byte[]> DownloadBytesAsync(
+            Uri uri,
+            int maximumBytes,
+            DownloadLimits limits,
+            HttpMessageHandler transport,
+            CancellationToken ct)
+        {
+            return DownloadBytesAsync(uri, maximumBytes, limits, transport, false, ct);
         }
 
         /// <summary>
@@ -242,17 +254,22 @@ namespace DesktopAICompanion
         /// is null in production, which builds <see cref="CreateHandler"/>'s handler for this call; a self-test
         /// passes a fake, so the rest of the path it drives is the production one.
         /// </summary>
+        /// <param name="proxySignIn">Whether a proxy's 407 is answered with the user's Windows sign-in: an explicit opt-in
+        /// each call names, true only for the host's own Check, Install and Update buttons (N-audit-1106-387, revised: an
+        /// ambient mark reached every module action and could outlive it). False everywhere else, a module's call included.</param>
         internal static async Task<byte[]> DownloadBytesAsync(
             Uri uri,
             int maximumBytes,
             DownloadLimits limits,
             HttpMessageHandler transport,
+            bool proxySignIn,
             CancellationToken ct)
         {
             if (uri == null) throw new ArgumentNullException("uri");
             if (maximumBytes < 1) throw new ArgumentOutOfRangeException("maximumBytes");
 
-            HttpClientHandler owned = transport == null ? CreateHandler() : null;
+            bool credentials = proxySignIn;
+            HttpClientHandler owned = transport == null ? CreateHandler(proxySignIn) : null;
             try
             {
                 using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
@@ -264,6 +281,12 @@ namespace DesktopAICompanion
                         limits,
                         ct).ConfigureAwait(false);
                 }
+            }
+            // A proxy that asked for a sign-in this download did not send (N-audit-1106-387): said as that, so the pane
+            // can name the button that sends it instead of "the server answered, try again in a few minutes".
+            catch (HttpRequestException failure) when (!credentials && IsProxySignInRequest(failure))
+            {
+                throw new ProxySignInWithheldException(failure);
             }
             finally
             {
@@ -279,15 +302,33 @@ namespace DesktopAICompanion
         /// proxy only: UseDefaultCredentials, which would offer them to raw.githubusercontent.com itself, stays
         /// false. No authenticating proxy was reachable when this was written, so the setting is asserted by
         /// --security-selftest and the 407 exchange itself is unverified here.
+        ///
+        /// Only when <paramref name="proxySignIn"/> (N-audit-1106-387, revised 2026-11-28): the host's own Check, Install and
+        /// Update buttons pass it; a download the app starts on its own (the launch checks, a pane's fetch as it opens) and
+        /// every module's call send none, so a proxy found by auto-detection on an untrusted network cannot collect an NTLM
+        /// exchange without the user pressing one of those buttons.
         /// </summary>
-        internal static HttpClientHandler CreateHandler()
+        internal static HttpClientHandler CreateHandler(bool proxySignIn)
         {
             return new HttpClientHandler
             {
                 AllowAutoRedirect = false,
                 UseCookies = false,
-                DefaultProxyCredentials = CredentialCache.DefaultCredentials
+                DefaultProxyCredentials = proxySignIn ? CredentialCache.DefaultCredentials : null
             };
+        }
+
+        /// <summary>
+        /// A proxy asking for a sign-in: a 407 answer, or the tunnel to an https server refused with 407 (which
+        /// SocketsHttpHandler reports as a proxy tunnel error naming the status). Unverified against a real
+        /// authenticating proxy, as above.
+        /// </summary>
+        internal static bool IsProxySignInRequest(HttpRequestException failure)
+        {
+            if (failure == null) return false;
+            if (failure.StatusCode == HttpStatusCode.ProxyAuthenticationRequired) return true;
+            return failure.HttpRequestError == HttpRequestError.ProxyTunnelError &&
+                   (failure.Message ?? "").IndexOf("407", StringComparison.Ordinal) >= 0;
         }
 
         /// <summary>The catalog's deadline shape with a test-sized deadline: what CheckSecureDownloadDeadline

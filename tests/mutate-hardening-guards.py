@@ -1552,9 +1552,9 @@ CASES = (
     (
         "the app-version check downloads the catalog for itself again",
         os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
-        b"            byte[] bytes = await FetchSharedBytesAsync(cancellationToken).ConfigureAwait(false);\n"
+        b"            byte[] bytes = await FetchSharedBytesAsync(false, cancellationToken).ConfigureAwait(false);\n"
         b"            return ParseAppVersion(",
-        b"            byte[] bytes = await SecureDownload.DownloadBytesAsync(uri, MaximumCatalogBytes, cancellationToken).ConfigureAwait(false);\n"
+        b"            byte[] bytes = await SecureDownload.DownloadBytesAsync(uri, MaximumCatalogBytes, false, cancellationToken).ConfigureAwait(false);\n"
         b"            return ParseAppVersion(",
         "reads the shared catalog bytes",
     ),
@@ -1562,7 +1562,7 @@ CASES = (
     (
         "the Companions check-now drops the shared catalog without refilling it",
         PETSPANE,
-        b"                _lastCatalog = await RemoteCatalogClient.RefreshSharedAsync(_netCts.Token);",
+        b"                _lastCatalog = await RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: _netCts.Token);",
         b"                RemoteCatalogClient.InvalidateShared();\n"
         b"                _lastCatalog = await RemoteCatalogClient.FetchAsync(_netCts.Token);",
         "refill the shared catalog copy",
@@ -3051,8 +3051,8 @@ CASES = (
     (
         "feature/modules-update-all: the shipped download seam drops the catalog's hash",
         PETSPANE_MODULES,
-        b"RemoteCatalogClient.DownloadVerifiedAsync(m.Url, m.Sha256, RemoteCatalogClient.MaximumModuleBytes, t);",
-        b"RemoteCatalogClient.DownloadVerifiedAsync(m.Url, \"\", RemoteCatalogClient.MaximumModuleBytes, t);",
+        b"RemoteCatalogClient.DownloadVerifiedAsync(m.Url, m.Sha256, RemoteCatalogClient.MaximumModuleBytes,",
+        b"RemoteCatalogClient.DownloadVerifiedAsync(m.Url, \"\", RemoteCatalogClient.MaximumModuleBytes,",
         "still downloads through DownloadVerifiedAsync",
     ),
     # The three invariants under the lane anchor: located, the shipped wiring (WITNESS), and the absence.
@@ -3202,8 +3202,8 @@ CASES = (
     (
         "catalog-insight: the Modules check-now drops the shared catalog without refilling it",
         PETSPANE_MODULES,
-        b"                RefreshCatalog = delegate (CancellationToken token) { return RemoteCatalogClient.RefreshSharedAsync(token); },",
-        b"                RefreshCatalog = delegate (CancellationToken token) { RemoteCatalogClient.InvalidateShared(); return RemoteCatalogClient.FetchAsync(token); },",
+        b"                    return RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: token);",
+        b"                    RemoteCatalogClient.InvalidateShared(); return RemoteCatalogClient.FetchAsync(token);",
         "both panes' check-now buttons refill the shared catalog copy",
     ),
     (
@@ -4430,22 +4430,22 @@ CASES = (
     (
         "host-fixes: the catalog download entry hands DownloadBytesAsync the asset limits",
         os.path.join(REPO, "src", "dotNet", "SecureDownload.cs"),
-        b"            return DownloadBytesAsync(uri, maximumBytes, CatalogLimits, null, ct);\n",
-        b"            return DownloadBytesAsync(uri, maximumBytes, AssetLimits, null, ct);\n",
+        b"            return DownloadBytesAsync(uri, maximumBytes, CatalogLimits, null, proxySignIn, ct);\n",
+        b"            return DownloadBytesAsync(uri, maximumBytes, AssetLimits, null, proxySignIn, ct);\n",
         "host-fixes: the catalog fetch goes through the entry that hands DownloadBytesAsync CatalogLimits",
     ),
     (
         "host-fixes: a catalog asset download is handed the catalog's limits",
         os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
-        b"                uri, maximumBytes, SecureDownload.AssetLimits, transport, cancellationToken).ConfigureAwait(false);\n",
-        b"                uri, maximumBytes, SecureDownload.CatalogLimits, transport, cancellationToken).ConfigureAwait(false);\n",
+        b"                uri, maximumBytes, SecureDownload.AssetLimits, transport, proxySignIn, cancellationToken).ConfigureAwait(false);\n",
+        b"                uri, maximumBytes, SecureDownload.CatalogLimits, transport, proxySignIn, cancellationToken).ConfigureAwait(false);\n",
         "host-fixes: a catalog asset download hands DownloadBytesAsync AssetLimits",
     ),
     (
         "host-fixes: the catalog fetch goes round its entry with the asset limits",
         os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
-        b"                    uri, MaximumCatalogBytes, cancellationToken).ConfigureAwait(false);\n",
-        b"                    uri, MaximumCatalogBytes, SecureDownload.AssetLimits, null, cancellationToken).ConfigureAwait(false);\n",
+        b"                    uri, MaximumCatalogBytes, proxySignIn, cancellationToken).ConfigureAwait(false);\n",
+        b"                    uri, MaximumCatalogBytes, SecureDownload.AssetLimits, null, proxySignIn, cancellationToken).ConfigureAwait(false);\n",
         "host-fixes: the catalog fetch goes through the entry that hands DownloadBytesAsync CatalogLimits",
     ),
     # N-cli-model-effort-16: the two shapes --hardening-selftest cannot run or cannot see. The bubble's policy change
@@ -7069,6 +7069,95 @@ CASES = (
      b"--jq '[length], (.[] | select(.draft == false and .prerelease == false) | .tag_name)'",
      b"--jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'",
      "lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh"),
+    # ---- lane bl/d ----
+    # N-bd-int-w3-12: FallDetect's call site passes the staged-pet test inverted, so the production pet never raises the
+    # window it landed on and a staged one would. No run reaches the raise, so the source invariant is the only grader.
+    ('lane bl/d: FallDetect passes the staged-pet test to RaisesLandedWindow inverted (N-bd-int-w3-12)',
+     FORMPET,
+     b'if (RaisesLandedWindow(EnumWindowsForSelfTest != null, () => Program.MyData.GetWindowForeground()))\n',
+     b'if (RaisesLandedWindow(EnumWindowsForSelfTest == null, () => Program.MyData.GetWindowForeground()))\n',
+     'lane bl/d: FallDetect raises the landed-on window only under RaisesLandedWindow'),
+    # N-bd-w6-docs-1-04: the check computes the balloon and never shows it.
+    ('lane bl/d: the weekly companion check computes its balloon and never shows it (N-bd-w6-docs-1-04)',
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'                if (balloon != null)\n'
+     b'                    PostToUi(delegate\n',
+     b'                if (balloon != null && balloon == null)\n'
+     b'                    PostToUi(delegate\n',
+     'lane bl/d: the weekly companion check shows its count in a balloon'),
+    # ---- lane bl/d round 2 ----
+    # N-audit-1106-233 (revised 2026-11-28): LoadFrom no longer names the legacy folders, or a move comes back.
+    ('lane bl/d r2: LoadFrom never moves a legacy data folder (N-audit-1106-233)',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHost.cs"),
+     b'            NoteLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);\n',
+     b'',
+     'lane bl/d r2: LoadFrom names legacy data folders once'),
+    ('lane bl/d rw2 point 3: a Directory.Move comes back into the module host (N-audit-1106-233)',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHost.cs"),
+     b'                if (!Directory.Exists(Path.Combine(dataRoot, legacy))) continue;\n',
+     b'                if (!Directory.Exists(Path.Combine(dataRoot, legacy))) continue;\n'
+     b'                Directory.Move(Path.Combine(dataRoot, legacy), Path.Combine(dataRoot, own));\n',
+     'lane bl/d r2: LoadFrom names legacy data folders once'),
+    # N-audit-1106-241 (revised): the pane marks the removal without the identity its loaded module declared.
+    ('lane bl/d rw2 point 3: the pane marks an uninstall without its identity (N-audit-1106-241)',
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, admitted ?? "");\n',
+     b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id);\n',
+     'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared'),
+    # Round 3 (Codex ff5c1ae9, point 3b): the pane reads the module's Info afresh instead of the admission snapshot.
+    ('lane bl/d r3 point 3: the pane records a fresh read of Info, not the admitted id (N-audit-1106-241)',
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'                        string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;\n',
+     b'                        string admitted = LoadedInfo(id) != null ? LoadedInfo(id).Id : null;\n',
+     'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared'),
+    # N-audit-1106-387 (revised 2026-11-28): the Modules pane's Check stops opting in, and a launch check opts in.
+    ('lane bl/d r2: the Modules pane Check does not opt in to the proxy sign-in (N-audit-1106-387)',
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'                    return RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: token);\n',
+     b'                    return RemoteCatalogClient.RefreshSharedAsync(proxySignIn: false, cancellationToken: token);\n',
+     "lane bl/d r2: the host's own Check, Install and Update opt in to the proxy sign-in"),
+    ('lane bl/d r2: the module launch check opts in to the proxy sign-in (N-audit-1106-387)',
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'                RemoteCatalog catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n'
+     b'                    .ConfigureAwait(true);\n',
+     b'                RemoteCatalog catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n'
+     b'                    .ConfigureAwait(true);\n'
+     b'                await RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: System.Threading.CancellationToken.None);\n',
+     'lane bl/d r2: nothing else in src opts in to the proxy sign-in, and no ambient mark exists'),
+    # N-audit-1106-108: the screen count is taken with an unreadable card too, or Apply builds the row without it.
+    ('lane bl/d r2: the screen count is taken though a card was unreadable (N-audit-1106-108)',
+     os.path.join(REPO, "modules", "AgentFlow", "AgentFlowModule.cs"),
+     b'                        if (sawPanel && !sawBlind) screenPrompts = pass.Unpressed.Count;\n',
+     b'                        if (sawPanel) screenPrompts = pass.Unpressed.Count;\n',
+     "lane bl/d r2: the sessions row is built from the tick's screen read"),
+    ('lane bl/d r2: Apply builds the sessions row without the screen read (N-audit-1106-108)',
+     os.path.join(REPO, "modules", "AgentFlow", "AgentFlowModule.cs"),
+     b'            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, _screenPrompts);\n',
+     b'            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex);\n',
+     "lane bl/d r2: the sessions row is built from the tick's screen read"),
+    # N-audit-1106-216: Download selected writes over a refused pack in place again; Available online stops labelling it.
+    ('lane bl/d r2: Download selected overwrites a refused pack in place (N-audit-1106-216)',
+     os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
+     b'                        if (write == PackWrite.Leave)\n',
+     b'                        if (false)\n',
+     'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
+    ('lane bl/d r2: Available online lists a refused pack as an ordinary download (N-audit-1106-216)',
+     os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
+     b'                    Detail = _refusedOnDisk.ContainsKey(pack.Id) ? RefusedOnDiskDetail : detail,\n',
+     b'                    Detail = detail,\n',
+     'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
+    # Point 6 (Codex bdd89f78): a new pack is written in place again instead of create-new.
+    ('lane bl/d rw2 point 6: Download selected writes a new pack over whatever appeared (N-audit-1106-216)',
+     os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
+     b'                            await WriteNewPackAsync(destination, bytes, _shutdown.Token);\n',
+     b'                            await File.WriteAllBytesAsync(destination, bytes, _shutdown.Token);\n',
+     'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
+    # Round 4 (Codex d4443cdc, point b): the repair reads the live set again instead of the digests shown at the press.
+    ('lane bl/d r4: Download selected reads the live digest set during its downloads (N-audit-1106-216)',
+     os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
+     b'                Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);\n',
+     b'                Dictionary<string, string> shown = (Dictionary<string, string>)_refusedOnDisk;\n',
+     'lane bl/d r2: Download selected binds each repair to the digest shown when it was pressed'),
 )
 
 

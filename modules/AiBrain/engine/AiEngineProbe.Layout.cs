@@ -248,7 +248,7 @@ namespace DesktopAICompanion.AiBrainModule
             string unusedNormalized;
             AiEndpointPolicy.TryNormalize("not a url", out unusedNormalized, out policyError);
             string localRefused = "✗ " + policyError;
-            const string NoConsent = "✗ Approve cloud data sharing first.";
+            const string NoConsent = AiBrainModule.NoConsentAnswer;
             using (var rig = new CliRig("aibrain-layout-test", ""))
             {
                 OptionsPane pane = rig.Pane;

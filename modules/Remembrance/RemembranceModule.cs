@@ -1078,6 +1078,85 @@ namespace DesktopAICompanion.RemembranceModule
         /// <summary>The paths of the most recent capture, for the self-test's stop-path checks.</summary>
         internal CapturePaths LastCaptureForSelfTest { get; private set; }
 
+        // ---- where a recording's summary goes, read again before it leaves (N-audit-1106-389) ----
+
+        internal const string SummaryTurnedOff = "the summary was turned off after the recording stopped";
+        internal const string SummaryMoved = "where the summary runs changed after the recording stopped";
+        internal const string SummaryUnreadable = "the summary settings could not be read again";
+        internal const string FollowUpTurnedOff = "it was turned off after the recording stopped";
+        internal const string FollowUpMoved = "the follow-up's CLI changed after the recording stopped";
+        internal const string FollowUpUnreadable = "the follow-up settings could not be read again";
+
+        /// <summary>Why a follow-up read as <paramref name="atStop"/> must not go now that its settings read as
+        /// <paramref name="now"/> (null: could not be read), or null when it may (R4). A narrower scope is not a reason to
+        /// hold: the caller sends the narrower one.</summary>
+        private static string FollowUpHeldBack(FollowUpCall atStop, FollowUpCall now)
+        {
+            if (now == null) return FollowUpUnreadable;
+            if (!now.On) return FollowUpTurnedOff;
+            return now.Agent == atStop.Agent ? null : FollowUpMoved;
+        }
+
+        /// <summary>Where a summary goes, as one comparable string: "off", the CLI, the cloud provider and its endpoint, or the
+        /// local Ollama's endpoint. Two reads that differ here send the transcript to different places. Pure.</summary>
+        /// <param name="fitsOneCall">Whether this transcript fits one call: when it does not, a CLI or cloud route falls back
+        /// to the local map-reduce, so the local address is where it goes (R3).</param>
+        /// <remarks>Each endpoint is compared as <see cref="CloudProviders.EndpointIdentity"/> (Codex review of lane bl/d round
+        /// 2, point 2): scheme, host and effective port, and the base path with its case, since another port is another
+        /// service and a server may route paths that differ only in case to different back ends.</remarks>
+        private static string SummaryVendorOf(bool on, CodingAgentKind cli, CloudCall cloud, string endpoint, bool fitsOneCall)
+        {
+            if (!on) return "off";
+            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.EndpointIdentity(cloud.Url);
+            if (fitsOneCall && cli != CodingAgentKind.None) return "cli " + cli;
+            return "local at " + CloudProviders.EndpointIdentity(OllamaSummarizer.NormalizeEndpoint(endpoint));
+        }
+
+        /// <summary>--module-selftest: <see cref="SummaryVendorOf"/> for a cloud route at <paramref name="cloudUrl"/> (or none) and
+        /// the local address <paramref name="endpoint"/>.</summary>
+        internal static string SummaryVendorForSelfTest(string cloudUrl, string endpoint, bool fitsOneCall)
+        {
+            return SummaryVendorOf(true, CodingAgentKind.None, cloudUrl == null ? null : new CloudCall { Provider = "custom", Url = cloudUrl },
+                endpoint, fitsOneCall);
+        }
+
+        /// <summary>Why a summary read as <paramref name="atStop"/> must not go now that the settings read as
+        /// <paramref name="now"/> (null: could not be read), or null when it may. Pure.</summary>
+        internal static string SummaryHeldBack(string atStop, string now)
+        {
+            if (now == null) return SummaryUnreadable;
+            if (now == "off") return SummaryTurnedOff;
+            return string.Equals(atStop, now, StringComparison.Ordinal) ? null : SummaryMoved;
+        }
+
+        /// <summary>The summary's destination as the SAVED settings say now, read on the UI thread (the settings are one
+        /// unsynchronised dictionary the pane's Apply writes there; see PersistOnUi); null when they cannot be read.</summary>
+        private string CurrentSummaryVendor(bool fitsOneCall)
+        {
+            return ReadOnUi(delegate
+            {
+                string route = _settings.Get(SummaryRoute.SettingKey, SummaryRoute.LocalId);
+                return SummaryVendorOf(_settings.GetBool("summaryOn", false), SummaryRoute.AgentOf(route),
+                    SummaryRoute.IsCloud(route) ? CloudCallFrom(_settings) : null,
+                    _settings.Get("ollamaEndpoint", OllamaSummarizer.DefaultEndpoint), fitsOneCall);
+            }, null);
+        }
+
+        /// <summary><paramref name="read"/> on the UI thread, waited for, or <paramref name="failed"/> when it throws or the
+        /// UI cannot be reached. Reads only; writes go through PersistOnUi.</summary>
+        private T ReadOnUi<T>(Func<T> read, T failed)
+        {
+            try
+            {
+                SynchronizationContext ui = _ui;
+                if (ui == null || SynchronizationContext.Current == ui) return read();
+                T value = failed;
+                ui.Send(delegate { try { value = read(); } catch { value = failed; } }, null);
+                return value;
+            }
+            catch { return failed; }
+        }
+
         private void StopRecording() { StopRecording(false, null, null); }
 
         private void StopRecording(bool shuttingDown) { StopRecording(shuttingDown, null, null); }
@@ -1308,7 +1387,23 @@ namespace DesktopAICompanion.RemembranceModule
                     // model, and none runs on this path, so keeping AI Brain stood down for the call would protect nothing
                     // (feature/cli-backend, the register). A transcript over the one-call limit takes the local map-reduce
                     // below, flag and all, and with no local model it is said rather than dropped.
+                    // RE-READ JUST BEFORE THE TRANSCRIPT LEAVES (N-audit-1106-389, owner decision (b)). The route above was
+                    // read when Stop was pressed, and transcription can take hours; a user who turned the summary off, or
+                    // chose another engine, in that window still had this recording's transcript sent where the stop said.
+                    // It goes now only if the summary is still on and to the same place; otherwise no summary is written and
+                    // the Status line says why. A call already under way is not cancelled (option (c), not chosen).
+                    // Compared as the destination THIS transcript would go to (Codex review of lane bl/d, R3): over the one-call
+                    // limit a CLI or cloud route falls back to the local map-reduce at the Ollama address, so that address is
+                    // the destination there, and a change to it alone must hold the summary too.
                     bool fitsOneCall = SummaryRoute.FitsOneCall(SummaryRoute.Utf8Bytes(transcript));
+                    string heldBack = did && summaryOn
+                        ? SummaryHeldBack(SummaryVendorOf(true, summaryCli, summaryCloud, summaryEndpoint, fitsOneCall), CurrentSummaryVendor(fitsOneCall))
+                        : null;
+                    if (heldBack != null)
+                    {
+                        summaryOn = false;
+                        Log("summary not sent: " + heldBack);
+                    }
                     bool viaCli = did && summaryOn && summaryCli != CodingAgentKind.None && fitsOneCall;
                     // On a cloud provider (2.2.0) the same ONE call when it fits. remembrance.busy is cleared for a remote
                     // provider, as for a CLI, and kept (moved to summarizing) for one on THIS computer, which runs a local
@@ -1368,10 +1463,27 @@ namespace DesktopAICompanion.RemembranceModule
                                       " call, and no local summary model is set): " + paths.BaseName;
                         Log("summary skipped: the transcript is over the one-call limit and no local summary model is set");
                     }
+                    if (heldBack != null) _lastStatus = "Transcript (summary not sent: " + heldBack + "): " + paths.BaseName;
                     if (summaryWritten) _lastStatus += promptNote;
+                    // The follow-up's switch is re-read too, as the summary's is above (N-audit-1106-389): it sends the summary,
+                    // and with it perhaps the transcript, to a CLI.
+                    // Its scope and destination too, not only its switch (Codex review of lane bl/d, R4): a narrower scope set
+                    // since the stop is honoured (the transcript left out), and another CLI holds the follow-up with the reason.
+                    string followUpHeld = null;
+                    if (summaryWritten && followUp.On)
+                    {
+                        FollowUpCall nowFollowUp = ReadOnUi<FollowUpCall>(delegate { return FollowUpCallFrom(_settings); }, null);
+                        followUpHeld = FollowUpHeldBack(followUp, nowFollowUp);
+                        if (followUpHeld == null && !nowFollowUp.ReadsTranscript) followUp.ReadsTranscript = false;
+                    }
+                    if (followUpHeld != null)
+                    {
+                        Log("follow-up not sent: " + followUpHeld);
+                        _lastStatus = "Transcript + summary (follow-up not sent: " + followUpHeld + "): " + paths.BaseName + promptNote;
+                    }
                     // The follow-up (2.8.0): after a summary that was WRITTEN, whichever engine wrote it, when the step is on.
                     // remembrance.busy goes first: a follow-up runs on a CLI, and nothing of it runs on this machine's GPU.
-                    if (summaryWritten && followUp.On)
+                    else if (summaryWritten && followUp.On)
                     {
                         if (busy != null) { busy.Dispose(); busy = null; }
                         string followUpFailure = await WriteFollowUpAsync(followUp,
@@ -2739,8 +2851,10 @@ namespace DesktopAICompanion.RemembranceModule
 
                     // The cloud card's three (2.2.0), all on the provider, base URL, key and model ON SCREEN, greyed with their
                     // card off the cloud and refusing in words if a press reaches them anyway. Each rebuilds the pane, which
-                    // empties the key's box (the host's Secret editor; BACKLOG N-cli-token-04), so a typed key that Refresh
-                    // or Validate PROVES is saved there and then, and one the provider refuses is not.
+                    // empties the key's box (the host's Secret editor; BACKLOG N-cli-token-04), so a typed key the provider
+                    // accepts is saved there and then, and one it refuses is not. Only Validate PROVES a key (Codex review of
+                    // lane bl/d round 2, point 1): a key Refresh used is saved unproved, and Refresh never sends a saved key no
+                    // Validate has proved.
                     new PaneAction { Label = "Refresh cloud models", Group = SummaryRoute.CloudCardGroup, ReloadPaneAfter = true,
                         InvokeWithPendingAsync = RefreshCloudModelsAsync },
                     new PaneAction { Label = "Validate", Group = SummaryRoute.CloudCardGroup, ReloadPaneAfter = true,
@@ -2824,7 +2938,7 @@ namespace DesktopAICompanion.RemembranceModule
                     ["cloudEndpoint"] = _settings.Get("cloudEndpoint", ""),
                     ["cloudApiKey"] = SavedCloudKeyHint(),
                     ["cloudModel"] = CloudModelValue(),
-                    ["cloudStatus"] = _lastCloudValidation ?? "Not validated yet. Press Validate.",
+                    ["cloudStatus"] = _lastCloudValidation ?? (SavedKeyUnchecked() ? KeyUncheckedStatus : "Not validated yet. Press Validate."),
                     ["cloudSends"] = SummaryRoute.CloudSendsLine(CloudProviders.HostOf(
                         CloudProviders.EffectiveUrl(SavedCloudProvider(), _settings.Get("cloudEndpoint", "")))),
                     ["tryItOnAFile"] = "Transcribe uses Whisper above; Summarize uses whichever engine Summary runs on.",
@@ -2898,8 +3012,10 @@ namespace DesktopAICompanion.RemembranceModule
                     // one that cannot be a key, or cannot be sealed, refuses the whole Apply with the reason in the log,
                     // which never carries the key.
                     string typedKey;
-                    if (values != null && values.TryGetValue("cloudApiKey", out typedKey) && IsTypedCloudKey(typedKey))
+                    if (values != null && values.TryGetValue("cloudApiKey", out typedKey) && IsTypedCloudKey(typedKey) && !IsSavedKey(typedKey))
                     {
+                        // A NEW key is sealed unproved, which clears the old key's proof with it (N-audit-1106-278, R2): it goes
+                        // to no summary until a press proves it. The same key typed again changes nothing, its proof included.
                         string keyError = "the module has no key store";
                         if (_cloudKeys == null || !_cloudKeys.TrySet(typedKey, out keyError))
                         {
@@ -3763,7 +3879,7 @@ namespace DesktopAICompanion.RemembranceModule
                     return false;
                 }
                 System.IO.File.WriteAllText(summaryPath,
-                    OllamaSummarizer.FileHeader(meetingName, model) + result.Text,
+                    OllamaSummarizer.FileHeader(meetingName, model, endpoint) + result.Text,
                     new System.Text.UTF8Encoding(false));
                 NoteSummaryWritten(summaryPath);
                 // A successful result can still carry a message: the coverage note of a map-reduce that
@@ -3856,10 +3972,21 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>The key a press uses: one typed on screen (checked, never saved here), else the saved one. Null words
         /// when there is a key or none is needed yet; otherwise why the press cannot go on.</summary>
-        private string KeyForPress(IReadOnlyDictionary<string, string> pending, out string key, out bool typed)
+        /// <param name="mayProve">True for Validate, the one press that proves a key: a SAVED key no press has proved goes only
+        /// with it (Codex review of lane bl/d round 2, point 1); for Refresh it is withheld, and the answer says so.</param>
+        /// <param name="provingSaved">True when the press sends a SAVED key no press has proved yet: the press is the check
+        /// that proves it, and an answer records the host (Codex review of lane bl/d, R1).</param>
+        /// <param name="generation">The key store's generation when the press began, captured BEFORE the store is read: what
+        /// the press commits, it commits only while the store is unchanged (point 1).</param>
+        private string KeyForPress(IReadOnlyDictionary<string, string> pending, string host, bool mayProve, out string key, out bool typed,
+            out string withheld, out bool provingSaved, out long generation)
         {
             key = null;
             typed = false;
+            withheld = "";
+            provingSaved = false;
+            CloudKeyStore store = _cloudKeys;
+            generation = store != null ? store.Generation : 0;
             string onScreen;
             if (pending != null && pending.TryGetValue("cloudApiKey", out onScreen) && IsTypedCloudKey(onScreen))
             {
@@ -3869,22 +3996,110 @@ namespace DesktopAICompanion.RemembranceModule
                 return null;
             }
             CloudKeyStore keys = _cloudKeys;
-            if (keys != null && keys.Read(out key) == CloudKeyStore.State.Unreadable)
+            CloudKeyStore.Credential saved = null;
+            if (keys != null && keys.Read(out saved) == CloudKeyStore.State.Unreadable)
                 return "The saved API key cannot be read by this Windows account (it was saved by another user, or on another machine). Enter it again, or press Remove key.";
+            if (saved == null) return null;
+            if (!saved.Proved && !mayProve)
+                withheld = KeyUncheckedNote;
+            else if (!saved.Proved)
+            {
+                // Validate is how a saved key gets checked: it goes to the host on screen, and an answer proves it there.
+                key = saved.Key;
+                provingSaved = true;
+            }
+            else if (KeyGoesTo(saved.ProvedHost, host)) key = saved.Key;
+            else withheld = KeyWithheldNote(saved.ProvedHost, host);
             return null;
+        }
+
+        /// <summary>What a press adds once a saved key no press had proved has answered: the proof recorded with it, atomically,
+        /// unless the key changed meanwhile.</summary>
+        private string ProveSavedKey(string key, string host, long generation)
+        {
+            CloudKeyStore keys = _cloudKeys;
+            string error = "the module has no key store";
+            if (keys != null && keys.TryProve(key, host, generation, out error))
+            {
+                Log("cloud: saved api key proved");
+                return " The saved API key answered, so summaries now send it to " + host + ".";
+            }
+            return " The saved API key answered, but that could not be recorded (" + error + "), so summaries still do not send it.";
+        }
+
+        // ---- the saved key goes only to the host that proved it (N-audit-1106-278, owner decision (b)) ----
+
+        /// <summary>
+        /// One key was sent as a Bearer token to whichever provider or custom base URL was on screen, so a typo in a custom
+        /// URL, or a switch of provider, sent it to a host that never proved it. The key now goes only to the host a press
+        /// proved it on, recorded WITH the key in its one sealed record (CloudKeyStore.Credential); a key no press has proved,
+        /// including one saved before the proof existed, goes to no summary until a press checks it.
+        /// </summary>
+        internal const string KeyUncheckedNote =
+            " The saved API key was not sent: it has not been checked yet. Press Validate in the Cloud provider card once to use it.";
+
+        /// <summary>Whether the saved key may be sent to <paramref name="host"/>. Pure.</summary>
+        internal static bool KeyGoesTo(string boundHost, string host)
+        {
+            // By the origin's fields (Codex ff5c1ae9, point 2), never by the text, in which an IPv6 host and a port run together.
+            return !string.IsNullOrEmpty(boundHost) && CloudProviders.SameOrigin(boundHost, host);
+        }
+
+        /// <summary>Whether <paramref name="typed"/> is the key already saved (so an Apply of it keeps its proof).</summary>
+        private bool IsSavedKey(string typed)
+        {
+            string key;
+            CloudKeyStore.Credential saved;
+            return _cloudKeys != null && CloudKeyStore.Check(typed, out key) == null &&
+                   _cloudKeys.Read(out saved) == CloudKeyStore.State.Saved && saved != null && string.Equals(saved.Key, key, StringComparison.Ordinal);
+        }
+
+        /// <summary>The cloud card's Status row while the saved key has not been checked by a press (R1).</summary>
+        internal const string KeyUncheckedStatus =
+            "⚠ The saved API key has not been checked yet. Press Validate once; until then no summary sends it.";
+
+        /// <summary>Whether a key is saved that no press has proved.</summary>
+        private bool SavedKeyUnchecked()
+        {
+            CloudKeyStore keys = _cloudKeys;
+            CloudKeyStore.Credential saved;
+            return keys != null && keys.Read(out saved) == CloudKeyStore.State.Saved && saved != null && !saved.Proved;
+        }
+
+        /// <summary>What a press or a summary adds when the saved key was not sent. Pure.</summary>
+        internal static string KeyWithheldNote(string boundHost, string host)
+        {
+            return " The saved API key was not sent: it was proved on " + (string.IsNullOrEmpty(boundHost) ? "no host" : boundHost) +
+                   ", not " + host + ". Type the key for " + host + " in this card and press again to use it there.";
         }
 
         /// <summary>Save a typed key a press has just PROVED (the provider answered with it): the press rebuilds the pane,
         /// which empties the key's box, so an Apply afterwards would have nothing to save (2.2.0; the CLI token's 1.3.3 rule).
         /// The sentence to append to the press's answer.</summary>
-        private string KeepProvenKey(string key)
+        private string KeepProvenKey(string key, string host, long generation)
         {
             CloudKeyStore keys = _cloudKeys;
             string error = "the module has no key store";
-            if (keys != null && keys.TrySet(key, out error))
+            // The key and the host it was proved on, in ONE atomic write (N-audit-1106-278, R2): both saved, or neither. And only
+            // while the store is as the press found it (round-2 rework, point 1): a Remove or another key meanwhile wins.
+            if (keys != null && keys.TrySetIfUnchanged(generation, key, host, out error))
             {
                 Log("cloud: api key saved");
                 return " The API key typed in this card answered, and it is now saved: no Apply needed.";
+            }
+            return " The API key typed in this card answered but could not be saved: " + error + ".";
+        }
+
+        /// <summary>Refresh's counterpart of <see cref="KeepProvenKey"/>: the typed key is saved so the rebuilt pane does not lose
+        /// it, but UNPROVED, since only Validate proves a key (round-2 rework, point 1); and only while the store is unchanged.</summary>
+        private string KeepUnprovedKey(string key, long generation)
+        {
+            CloudKeyStore keys = _cloudKeys;
+            string error = "the module has no key store";
+            if (keys != null && keys.TrySetIfUnchanged(generation, key, null, out error))
+            {
+                Log("cloud: api key saved unproved");
+                return " The API key typed in this card answered, and it is now saved; press Validate once so summaries send it.";
             }
             return " The API key typed in this card answered but could not be saved: " + error + ".";
         }
@@ -3899,10 +4114,24 @@ namespace DesktopAICompanion.RemembranceModule
         {
             string key = null;
             CloudKeyStore keys = _cloudKeys;
-            if (keys != null && keys.Read(out key) == CloudKeyStore.State.Unreadable)
+            CloudKeyStore.Credential saved = null;
+            if (keys != null && keys.Read(out saved) == CloudKeyStore.State.Unreadable)
             {
                 Log("summary failed: cloud-key-unreadable");
                 return "the saved API key cannot be read by this Windows account";
+            }
+            if (saved != null) key = saved.Key;
+            // Only to the host the key was proved on (N-audit-1106-278), read with the key from its one record above: a key no
+            // press has proved goes nowhere, and elsewhere the call goes with no key, as to a local server that needs none;
+            // a failure says why.
+            // The ORIGIN, scheme, host and effective port (point 2): the host alone let another service on the host reach it.
+            string summaryHost = CloudProviders.OriginOf(call.Url);
+            string withheld = "";
+            if (!string.IsNullOrEmpty(key) && !(saved != null && saved.Proved && KeyGoesTo(saved.ProvedHost, summaryHost)))
+            {
+                withheld = (saved != null && saved.Proved ? KeyWithheldNote(saved.ProvedHost, summaryHost) : KeyUncheckedNote).TrimEnd('.');
+                key = null;
+                Log("cloud: the saved api key was not sent: " + (saved != null && saved.Proved ? "the host differs from the one it was proved on" : "no press has checked it"));
             }
             CancellationToken token;
             try
@@ -3927,7 +4156,7 @@ namespace DesktopAICompanion.RemembranceModule
                     Log("cloud: summary " + (result.Ok ? "ok" : result.Category) + " ms=" +
                         result.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture) + " provider=" + call.Provider +
                         (result.Ok && result.StoppedAtLimit ? " cut-at-output-limit" : ""));
-                    if (!result.Ok) return result.Failure.TrimEnd('.');
+                    if (!result.Ok) return result.Failure.TrimEnd('.') + (withheld.Length > 0 ? "." + withheld : "");
                     System.IO.File.WriteAllText(summaryPath,
                         SummaryRoute.CloudFileHeader(meetingName, call.Provider, call.Model, cloud.Host) + CloudSummarizer.TextAsSaved(result),
                         new System.Text.UTF8Encoding(false));
@@ -3950,7 +4179,11 @@ namespace DesktopAICompanion.RemembranceModule
             CloudCall call = CloudCallFrom(OnScreenSettings(pending));
             string key;
             bool typed;
-            string refusal = KeyForPress(pending, out key, out typed);
+            string withheld;
+            bool provingSaved;
+            long generation;
+            string refusal = KeyForPress(pending, CloudProviders.OriginOf(call.Url), false, out key, out typed, out withheld, out provingSaved,
+                out generation);
             if (refusal != null) return "✗ " + refusal;
             string error;
             using (CloudSummarizer cloud = CloudSummarizer.TryCreate(call.Url, key, CloudHandlerForDiagnostics, out error))
@@ -3959,8 +4192,8 @@ namespace DesktopAICompanion.RemembranceModule
                 CloudResult listed = await cloud.ListModelsAsync(CancellationToken.None).ConfigureAwait(true);
                 Log("cloud: list " + (listed.Ok ? "ok count=" + listed.Models.Count.ToString(CultureInfo.InvariantCulture) : listed.Category) +
                     " provider=" + call.Provider);
-                if (!listed.Ok) return "✗ " + listed.Failure + ".";
-                string kept = typed ? KeepProvenKey(key) : "";
+                if (!listed.Ok) return "✗ " + listed.Failure + "." + withheld;
+                string kept = (typed ? KeepUnprovedKey(key, generation) : "") + withheld;
                 if (listed.Models.Count == 0) return "⚠ " + cloud.Host + " answered but listed no models." + kept;
                 _settings.Set("cloudModelsCache", string.Join("|", listed.Models));
                 string notPersisted;
@@ -3978,7 +4211,11 @@ namespace DesktopAICompanion.RemembranceModule
             CloudCall call = CloudCallFrom(OnScreenSettings(pending));
             string key;
             bool typed;
-            string refusal = KeyForPress(pending, out key, out typed);
+            string withheld;
+            bool provingSaved;
+            long generation;
+            string refusal = KeyForPress(pending, CloudProviders.OriginOf(call.Url), true, out key, out typed, out withheld, out provingSaved,
+                out generation);
             if (refusal != null) return "✗ " + refusal;
             string modelRefusal = CloudSummarizer.CheckModel(call.Model);
             if (modelRefusal != null) return "✗ " + modelRefusal;
@@ -3995,8 +4232,10 @@ namespace DesktopAICompanion.RemembranceModule
                 _lastCloudValidation = (answered.Ok ? "✓ answered" : "✗ " + answered.Category.Replace('-', ' ')) + " at " +
                                        DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + ", in " + seconds + " s";
                 NotifyInfoChanged();   // the cloud card's Status row (N-cli-model-effort-07)
-                if (!answered.Ok) return "✗ " + answered.Failure + ".";
-                return "✓ " + cloud.Host + " answered in " + seconds + " s on " + call.Model + "." + (typed ? KeepProvenKey(key) : "");
+                if (!answered.Ok) return "✗ " + answered.Failure + "." + withheld;
+                return "✓ " + cloud.Host + " answered in " + seconds + " s on " + call.Model + "." +
+                       (typed ? KeepProvenKey(key, CloudProviders.OriginOf(call.Url), generation)
+                              : provingSaved ? ProveSavedKey(key, CloudProviders.OriginOf(call.Url), generation) : "") + withheld;
             }
         }
 
@@ -5034,7 +5273,35 @@ namespace DesktopAICompanion.RemembranceModule
             check("a torn line is skipped rather than throwing",
                 OllamaSummarizer.ParsePullLine("{\"status\":\"down") == null);
             check("the summary file header names the model",
-                OllamaSummarizer.FileHeader("Standup", "dolphin3").Contains("dolphin3"));
+                OllamaSummarizer.FileHeader("Standup", "dolphin3", OllamaSummarizer.DefaultEndpoint).Contains("dolphin3"));
+            // ---- lane bl/d ----
+            // N-audit-1106-037: the local summary held the address to no rule and stamped every file "nothing left this
+            // machine". The rule is AI Brain's (plain http to this computer only); the header names any other host.
+            string remoteHttpError, remoteHttpsError, loopbackError;
+            bool remoteHttp = OllamaSummarizer.EndpointAllowed("http://192.0.2.10:11434", out remoteHttpError);
+            bool remoteHttps = OllamaSummarizer.EndpointAllowed("https://ollama.example.test", out remoteHttpsError);
+            bool loopback = OllamaSummarizer.EndpointAllowed(OllamaSummarizer.DefaultEndpoint, out loopbackError);
+            // The summarizer itself asks the rule before it sends. A cancelled token, so a summarizer that skipped the rule
+            // ends in a cancellation rather than reaching for the network.
+            OllamaSummarizer.SummaryResult refusedSend;
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                refusedSend = OllamaSummarizer.SummarizeAsync("http://192.0.2.10:11434", "dolphin3", "Standup",
+                    "A transcript.", null, null, cancelled.Token).GetAwaiter().GetResult();
+            }
+            check("remembrance local summary: plain http to another computer is refused before the transcript leaves, by the rule and by " +
+                  "the summarizer, and https there and http to this computer are not (remote http " + remoteHttp + " [" + remoteHttpError +
+                  "], summarizer " + (refusedSend.Ok ? "sent" : refusedSend.Message) + ", remote https " + remoteHttps + ", loopback " + loopback + ")",
+                !remoteHttp && remoteHttpError != null && remoteHttpError.StartsWith("The summary was not sent: Plaintext HTTP", StringComparison.Ordinal) &&
+                !refusedSend.Ok && (refusedSend.Message ?? "").StartsWith("The summary was not sent: Plaintext HTTP", StringComparison.Ordinal) &&
+                remoteHttps && loopback);
+            string loopbackHeader = OllamaSummarizer.FileHeader("Standup", "dolphin3", "http://localhost:11434");
+            string remoteHeader = OllamaSummarizer.FileHeader("Standup", "dolphin3", "https://ollama.example.test");
+            check("remembrance local summary: only an Ollama on this computer is stamped 'nothing left this machine'; another host is named",
+                loopbackHeader.Contains("Model: dolphin3 (local Ollama; nothing left this machine)") &&
+                remoteHeader.Contains("Model: dolphin3 (Ollama at ollama.example.test; the transcript was sent there to be summarized)") &&
+                !remoteHeader.Contains("nothing left this machine"));
 
             // ---- options pane: a value the user picks must survive Apply ----
             // Reported from a real install: choose a recording device, hit Apply, reopen the pane, and
@@ -5259,6 +5526,8 @@ namespace DesktopAICompanion.RemembranceModule
             SelfCheckLookupBound(check);
             SelfCheckDownloadCleanup(check);
             SelfCheckDownloadBounds(check);
+            SelfCheckWhisperDigests(check);
+            SelfCheckCloudKeyRecord(check);
             SelfCheckPullBounds(check);
             SelfCheckPullGate(check);
             SelfCheckSaveReporting(check);
@@ -9170,6 +9439,273 @@ namespace DesktopAICompanion.RemembranceModule
             }
         }
 
+        // ---- lane bl/d round-1 rework (Codex be87a372, R1 and R2): the key and its proof are one record ----
+        private static void SelfCheckCloudKeyRecord(Action<string, bool> check)
+        {
+            const string KeyA = "sk-test-record-a-0123456789", KeyB = "sk-test-record-b-9876543210";
+            SynchronizationContext previous = SynchronizationContext.Current;
+            var ui = new RecorderSelfCheck.QueueSynchronizationContext();
+            var storage = new DesktopAICompanion.ModuleKit.Testing.TempModuleStorage(Id);
+            string scratch = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dp-remembrance-keyrecord-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            var provider = new FakeCloudProvider();   // answers any key, records what each request carried
+            RemembranceModule module = null;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(ui);
+                System.IO.Directory.CreateDirectory(scratch);
+                var host = new DesktopAICompanion.ModuleKit.Testing.RecordingHost();
+                host.UseStorage(Id, storage);
+                DesktopAICompanion.ModuleKit.Testing.FakeModuleSettings s = host.SettingsFor(Id);
+                s.Set("storageLocation", System.IO.Path.Combine(scratch, "store"));
+                s.Set(SummaryRoute.SettingKey, "cloud");
+                s.Set("cloudProvider", "custom");
+                s.Set("cloudEndpoint", "https://a.example.invalid/v1");
+                s.Set("cloudModel", "gpt-test-small");
+                Func<RemembranceModule> start = delegate
+                {
+                    if (module != null) { try { module.Shutdown(); } catch { } }
+                    var started = new RemembranceModule();
+                    started.CloudHandlerForDiagnostics = provider;
+                    started.Init(host);
+                    return started;
+                };
+                Func<string> summaryCarried = delegate
+                {
+                    int before = provider.ChatCount;
+                    module.WriteCloudSummaryAsync(CloudCallFrom(s), "Standup", "A transcript.",
+                        System.IO.Path.Combine(scratch, "Standup.summary.txt"), null).GetAwaiter().GetResult();
+                    string[] last = provider.LastChat();
+                    return provider.ChatCount > before && last != null ? (last[2] == "" ? "no key" : last[2].Replace("Bearer ", "")) : "no call";
+                };
+                Func<Dictionary<string, string>> shown = delegate { return CopyOf(host.OptionsPanes[host.OptionsPanes.Count - 1].Load()); };
+                Func<Dictionary<string, string>, string> validate = delegate(Dictionary<string, string> values)
+                {
+                    return Press(PaneActionFor(host.OptionsPanes[host.OptionsPanes.Count - 1], SummaryRoute.CloudCardGroup, "Validate"), values, ui,
+                        TimeSpan.FromSeconds(10)) ?? "(no answer)";
+                };
+
+                // R1: a key saved by a version before the proof; the user Applies another provider without typing a key, and
+                // the app restarts. The summary must not carry the old key to the new route, and the card says to check it.
+                module = start();
+                bool legacySaved = module._cloudKeys.TrySetLegacyForSelfTest(KeyA);
+                Dictionary<string, string> toB = shown();
+                toB["cloudEndpoint"] = "https://b.example.invalid/v1";
+                bool applied = host.OptionsPanes[host.OptionsPanes.Count - 1].Save(toB);
+                module = start();
+                string afterUpgrade = summaryCarried();
+                string status = shown()["cloudStatus"];
+                check("remembrance cloud key record: a key saved before the proof goes to no summary after the route changes and the app " +
+                      "restarts, and the card says to check it (no key, unchecked expected; got " + afterUpgrade + ", " +
+                      (status == KeyUncheckedStatus ? "unchecked" : status) + ")",
+                    legacySaved && applied && afterUpgrade == "no key" && status == KeyUncheckedStatus);
+
+                // R2: two keys and two hosts. A proved on a, a new key B Applied: B is unproved, so neither key goes to a; a
+                // Validate on a with B saved sends B, which proves it there, and only then does a summary carry B.
+                s.Set("cloudEndpoint", "https://a.example.invalid/v1");
+                string proveA;
+                bool provedA = module._cloudKeys.TrySet(KeyA, "https://a.example.invalid", out proveA);
+                string withA = summaryCarried();
+                Dictionary<string, string> typedB = shown();
+                typedB["cloudApiKey"] = KeyB;
+                bool appliedB = host.OptionsPanes[host.OptionsPanes.Count - 1].Save(typedB);
+                string afterApplyB = summaryCarried();
+                string pressed = validate(shown());
+                string afterValidate = summaryCarried();
+                string twoKeys = "A " + withA + ", after Apply B " + afterApplyB + ", after Validate " + afterValidate + " proved on " + ProvedHostOf(module);
+                check("remembrance cloud key record: a new key Applied over a proved one is unproved until a press proves it, and neither key " +
+                      "reaches the old host meanwhile (A " + KeyA + ", after Apply B no key, after Validate " + KeyB + " proved on https://a.example.invalid " +
+                      "expected; got " + twoKeys + "; " + pressed + ")",
+                    provedA && appliedB && twoKeys == "A " + KeyA + ", after Apply B no key, after Validate " + KeyB + " proved on https://a.example.invalid" &&
+                    pressed.Contains("The saved API key answered, so summaries now send it to https://a.example.invalid."));
+
+                // ---- lane bl/d round-2 rework (Codex bdd89f78, point 2) ---- the key is bound to an ORIGIN: B, proved on
+                // https://a.example.invalid, goes to the same origin written with an explicit default port and another case, and
+                // not to another port of the same host.
+                s.Set("cloudEndpoint", "https://A.Example.Invalid:443/v1");
+                string sameOrigin = summaryCarried();
+                s.Set("cloudEndpoint", "https://a.example.invalid:8443/v1");
+                string otherPort = summaryCarried();
+                s.Set("cloudEndpoint", "https://a.example.invalid/v1");
+                check("remembrance cloud key: the saved key is bound to an origin, scheme, host and effective port, so another port of the " +
+                      "same host gets no key (B, then no key expected; got " + (sameOrigin == KeyB ? "B" : sameOrigin) + ", " + otherPort + ")",
+                    sameOrigin == KeyB && otherPort == "no key");
+                // ...and a queued summary compares the endpoint it was stopped with by origin AND base path, the path's case kept:
+                // for the one-call cloud route, and for the local address an oversized transcript falls back to.
+                string cloudAt = SummaryVendorForSelfTest("https://a.example.invalid/v1", OllamaSummarizer.DefaultEndpoint, true);
+                string[] cloudSame = { SummaryVendorForSelfTest("HTTPS://A.EXAMPLE.invalid:443/v1/", OllamaSummarizer.DefaultEndpoint, true) };
+                string[] cloudOther = { SummaryVendorForSelfTest("https://a.example.invalid:8443/v1", OllamaSummarizer.DefaultEndpoint, true),
+                                        SummaryVendorForSelfTest("https://a.example.invalid/V1", OllamaSummarizer.DefaultEndpoint, true) };
+                string localAt = SummaryVendorForSelfTest(null, "http://127.0.0.1:11434/api", false);
+                string[] localSame = { SummaryVendorForSelfTest(null, "HTTP://127.0.0.1:11434/api/", false) };
+                string[] localOther = { SummaryVendorForSelfTest(null, "http://127.0.0.1:11435/api", false),
+                                        SummaryVendorForSelfTest(null, "http://127.0.0.1:11434/API", false) };
+                check("remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path with " +
+                      "its case, for the cloud route and the oversized fallback (" + cloudAt + " | " + string.Join(" | ", cloudOther) + " | " +
+                      localAt + " | " + string.Join(" | ", localOther) + ")",
+                    cloudSame[0] == cloudAt && localSame[0] == localAt &&
+                    Array.TrueForAll(cloudOther, v => v != cloudAt) && Array.TrueForAll(localOther, v => v != localAt));
+
+                // ---- round 3 (Codex ff5c1ae9, point 2) ---- an IPv6 origin with a non-default port: host and port are kept
+                // apart, so it reads back whole and never meets another host whose text runs on into the port's digits.
+                string v6 = CloudProviders.OriginOf("https://[2001:db8::1]:8443/v1");
+                Uri v6Back;
+                bool v6RoundTrip = Uri.TryCreate(v6, UriKind.Absolute, out v6Back) && v6Back.Port == 8443 &&
+                                   v6Back.HostNameType == UriHostNameType.IPv6 &&
+                                   string.Equals(v6Back.IdnHost, "2001:db8::1", StringComparison.OrdinalIgnoreCase);
+                check("remembrance cloud key: an IPv6 origin with a non-default port reads back as the same scheme, host and port, and the " +
+                      "key goes by those fields (" + v6 + ")",
+                    v6RoundTrip && KeyGoesTo(v6, CloudProviders.OriginOf("https://[2001:DB8:0::1]:8443/other")) &&
+                    !KeyGoesTo(v6, CloudProviders.OriginOf("https://[2001:db8::1:8443]/v1")) &&
+                    !KeyGoesTo(v6, CloudProviders.OriginOf("https://[2001:db8::1]/v1")));
+                string v6Endpoint = CloudProviders.EndpointIdentity("https://[2001:db8::1]:8443/v1");
+                check("remembrance summary route: an IPv6 endpoint's identity keeps its host and port apart",
+                    v6Endpoint == CloudProviders.EndpointIdentity("HTTPS://[2001:DB8:0:0::1]:8443/v1/") &&
+                    v6Endpoint != CloudProviders.EndpointIdentity("https://[2001:db8::1:8443]/v1") &&
+                    v6Endpoint != CloudProviders.EndpointIdentity("https://[2001:db8::1]:8444/v1"));
+
+                // R2: a typed key that answers but whose record cannot be written is reported, never "saved", and after a restart
+                // nothing claims it. The record's path is made a folder, which no atomic replace can write over.
+                string recordPath = module._cloudKeys.PathForDiagnostics;
+                string removedWords, removedLog;
+                module._cloudKeys.Remove(out removedWords, out removedLog);
+                System.IO.Directory.CreateDirectory(recordPath);
+                Dictionary<string, string> typedA = shown();
+                typedA["cloudApiKey"] = KeyA;
+                string unsaved = validate(typedA);
+                System.IO.Directory.Delete(recordPath, true);
+                module = start();
+                string afterRestart;
+                CloudKeyStore.State restartState = module._cloudKeys.Read(out afterRestart);
+                check("remembrance cloud key record: a key that answered but could not be recorded says so, and after a restart nothing is saved (" +
+                      unsaved + "; after restart " + restartState + ")",
+                    unsaved.Contains("The API key typed in this card answered but could not be saved:") && !unsaved.Contains("it is now saved") &&
+                    restartState == CloudKeyStore.State.None);
+
+                // R2: a proof for a key that is no longer the saved one is not recorded: B is saved unproved, and a press that ran
+                // with A (replaced while it ran) reports A's answer; the record keeps B, unproved.
+                string bError;
+                long beforeB = module._cloudKeys.Generation;
+                module._cloudKeys.TrySet(KeyB, out bError);
+                string proveError;
+                bool provedStale = module._cloudKeys.TryProve(KeyA, "https://a.example.invalid", beforeB, out proveError);
+                string kept;
+                module._cloudKeys.Read(out kept);
+                check("remembrance cloud key record: a proof for a key replaced while the press ran is not recorded, and the new key stays " +
+                      "unproved (" + provedStale + ", " + proveError + ", " + (kept == KeyB ? "B kept" : "B lost") + ", proved on '" + ProvedHostOf(module) + "')",
+                    !provedStale && kept == KeyB && ProvedHostOf(module) == "");
+
+                // ---- lane bl/d round-2 rework (Codex bdd89f78, point 1) ---- a press commits what it proved only while the key
+                // store is as the press found it: a Remove (even of nothing) or another key saved while the provider is answering
+                // wins over the late answer. The provider holds its chat answer until the interference is done.
+                Func<Dictionary<string, string>, Action, string> heldValidate = delegate(Dictionary<string, string> values, Action during)
+                {
+                    int chatsBefore = provider.ChatCount;
+                    provider.Hold = new TaskCompletionSource<bool>();
+                    PaneAction action = PaneActionFor(host.OptionsPanes[host.OptionsPanes.Count - 1], SummaryRoute.CloudCardGroup, "Validate");
+                    Task<string> pressed = action.InvokeWithPendingAsync(values);
+                    Stopwatch waited = Stopwatch.StartNew();
+                    while (provider.ChatCount == chatsBefore && !pressed.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(10))
+                    {
+                        ui.Drain();
+                        Thread.Sleep(5);
+                    }
+                    if (during != null) during();
+                    provider.Hold.TrySetResult(true);
+                    while (!pressed.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(20))
+                    {
+                        ui.Drain();
+                        Thread.Sleep(5);
+                    }
+                    ui.Drain();
+                    provider.Hold = null;
+                    return pressed.IsCompleted && !pressed.IsFaulted ? pressed.Result ?? "" : "(no answer)";
+                };
+                const string KeyC = "sk-test-record-c-5555555555";
+                Func<string> recordNow = delegate
+                {
+                    CloudKeyStore.Credential c;
+                    CloudKeyStore.State st = module._cloudKeys.Read(out c);
+                    return st != CloudKeyStore.State.Saved || c == null ? st.ToString()
+                        : (c.Key == KeyA ? "A" : c.Key == KeyB ? "B" : c.Key == KeyC ? "C" : "other") + (c.Proved ? " proved" : " unproved");
+                };
+                string ignoredWords, ignoredLog;
+                // A typed key whose answer arrives after a Remove of NOTHING: the store was empty, and stays empty.
+                module._cloudKeys.Remove(out ignoredWords, out ignoredLog);
+                Dictionary<string, string> typedC = shown();
+                typedC["cloudApiKey"] = KeyC;
+                string lateAfterRemove = heldValidate(typedC, delegate { module.RemoveCloudKeyAsync(null).GetAwaiter().GetResult(); });
+                string afterRemove = recordNow();
+                check("remembrance cloud key press: a typed key that answers after a Remove (of nothing) is not saved (None expected; got " +
+                      afterRemove + "; " + lateAfterRemove + ")",
+                    afterRemove == "None" && lateAfterRemove.Contains("could not be saved: " + CloudKeyStore.ChangedDuringPress));
+                // ...and after another key was saved meanwhile: that key stays, unproved.
+                typedC = shown();
+                typedC["cloudApiKey"] = KeyC;
+                string lateAfterReplace = heldValidate(typedC, delegate { string e; module._cloudKeys.TrySet(KeyB, out e); });
+                string afterReplace = recordNow();
+                check("remembrance cloud key press: a typed key that answers after another key was saved does not overwrite it (B unproved " +
+                      "expected; got " + afterReplace + "; " + lateAfterReplace + ")",
+                    afterReplace == "B unproved" && lateAfterReplace.Contains("could not be saved: " + CloudKeyStore.ChangedDuringPress));
+                // A saved key's proof, when the key was removed and saved again (the same text) while the press ran: not recorded.
+                module._cloudKeys.Remove(out ignoredWords, out ignoredLog);
+                string aError;
+                module._cloudKeys.TrySet(KeyA, out aError);
+                string lateReAdded = heldValidate(shown(), delegate
+                {
+                    module.RemoveCloudKeyAsync(null).GetAwaiter().GetResult();
+                    string e;
+                    module._cloudKeys.TrySet(KeyA, out e);
+                });
+                string afterReAdd = recordNow();
+                check("remembrance cloud key press: a saved key removed and saved again while Validate ran is not proved by that press (A " +
+                      "unproved expected; got " + afterReAdd + "; " + lateReAdded + ")",
+                    afterReAdd == "A unproved" && lateReAdded.Contains("could not be recorded (" + CloudKeyStore.ChangedDuringPress + ")"));
+                // WITNESS: an undisturbed Validate of a typed key saves it, proved.
+                module._cloudKeys.Remove(out ignoredWords, out ignoredLog);
+                typedC = shown();
+                typedC["cloudApiKey"] = KeyC;
+                string undisturbed = heldValidate(typedC, null);
+                check("remembrance cloud key press: WITNESS an undisturbed Validate saves the typed key, proved (C proved expected; got " +
+                      recordNow() + "; " + undisturbed + ")",
+                    recordNow() == "C proved" && undisturbed.Contains("it is now saved: no Apply needed"));
+                // Only Validate proves: Refresh with a saved key no press has proved sends no key and proves nothing.
+                module._cloudKeys.Remove(out ignoredWords, out ignoredLog);
+                module._cloudKeys.TrySet(KeyA, out aError);
+                int requestsBefore;
+                lock (provider.Requests) requestsBefore = provider.Requests.Count;
+                string refreshed = Press(PaneActionFor(host.OptionsPanes[host.OptionsPanes.Count - 1], SummaryRoute.CloudCardGroup,
+                    "Refresh cloud models"), shown(), ui, TimeSpan.FromSeconds(10)) ?? "(no answer)";
+                string listedWith;
+                lock (provider.Requests)
+                {
+                    string[] listing = provider.Requests.Count > requestsBefore ? provider.Requests[provider.Requests.Count - 1] : null;
+                    listedWith = listing == null ? "no call" : listing[2] == "" ? "no key" : listing[2].Replace("Bearer ", "");
+                }
+                check("remembrance cloud key press: Refresh never sends a saved key no Validate has proved, and proves nothing (no key, A " +
+                      "unproved expected; got " + listedWith + ", " + recordNow() + "; " + refreshed + ")",
+                    listedWith == "no key" && recordNow() == "A unproved" && refreshed.Contains(KeyUncheckedNote.Trim()));
+            }
+            catch (Exception ex)
+            {
+                check("remembrance cloud key record: the checks ran without throwing (" + ex.GetType().Name + ": " + ex.Message + ")", false);
+            }
+            finally
+            {
+                if (module != null) { try { module.Shutdown(); } catch { } }
+                SynchronizationContext.SetSynchronizationContext(previous);
+                try { storage.Dispose(); } catch { }
+                try { if (System.IO.Directory.Exists(scratch)) System.IO.Directory.Delete(scratch, true); } catch { }
+            }
+        }
+
+        /// <summary>The host the module's saved key record says it was proved on, "" for none.</summary>
+        private static string ProvedHostOf(RemembranceModule module)
+        {
+            CloudKeyStore.Credential saved;
+            return module._cloudKeys != null && module._cloudKeys.Read(out saved) == CloudKeyStore.State.Saved && saved != null
+                ? saved.ProvedHost ?? "" : "";
+        }
+
         private static void SelfCheckCloudSummary(Action<string, bool> check)
         {
             const string Key = "sk-test-cloud-0123456789abcdef";
@@ -9331,10 +9867,12 @@ namespace DesktopAICompanion.RemembranceModule
                     Dictionary<string, string> typedKey = CopyOf(onCloud);
                     typedKey["cloudApiKey"] = Key;
                     string refreshed = Press(PaneActionFor(pane, SummaryRoute.CloudCardGroup, "Refresh cloud models"), typedKey, ui, TimeSpan.FromSeconds(10));
-                    check("remembrance cloud: Refresh lists the provider's models and keeps the typed key it proved: " + refreshed,
+                    // Kept, but unproved: only Validate proves a key (Codex review of lane bl/d round 2, point 1).
+                    check("remembrance cloud: Refresh lists the provider's models and keeps the typed key, unproved until Validate: " + refreshed,
                         refreshed != null && refreshed.StartsWith("✓ cloud.example.invalid lists 2 models.", StringComparison.Ordinal) &&
-                        refreshed.Contains("it is now saved: no Apply needed") &&
+                        refreshed.Contains("it is now saved; press Validate once so summaries send it") &&
                         module._cloudKeys.Read(out readKey) == CloudKeyStore.State.Saved && readKey == Key &&
+                        ProvedHostOf(module) == "" &&
                         s.Get("cloudModelsCache", "") == "a-model-first|gpt-test-small");
                     shown = pane.Load();
                     check("remembrance cloud: after Refresh the dropdown asks for a pick over the provider's list, and nothing is picked for the user",
@@ -9357,10 +9895,26 @@ namespace DesktopAICompanion.RemembranceModule
                     check("remembrance live info: a cloud Validate tells the open pane once its answer is kept for the card's Status row: " +
                           string.Join(" | ", cloudSeen),
                         cloudSeen.Exists(n => n.StartsWith("\u2713 answered at ", StringComparison.Ordinal)));
-                    check("remembrance cloud: Validate makes one tiny call on the model on screen with the saved key: " + validated,
+                    check("remembrance cloud: Validate makes one tiny call on the model on screen with the saved key, which proves it: " + validated,
                         validated != null && validated.StartsWith("✓ cloud.example.invalid answered in", StringComparison.Ordinal) &&
-                        validated.EndsWith("on gpt-test-small.", StringComparison.Ordinal) && provider.ChatCount == 1 &&
+                        validated.EndsWith("on gpt-test-small. The saved API key answered, so summaries now send it to https://cloud.example.invalid.",
+                            StringComparison.Ordinal) && provider.ChatCount == 1 &&
                         pane.Load()["cloudStatus"].StartsWith("✓ answered at ", StringComparison.Ordinal));
+                    // ---- lane bl/d ----
+                    // N-audit-1106-278 (owner decision (b)): the saved key goes only to the host it was proved on. The same
+                    // Validate with another base URL on screen sends no key and says so; the bound host still gets it.
+                    string[] boundCall = provider.LastChat();
+                    Dictionary<string, string> elsewhere = CopyOf(picked);
+                    elsewhere["cloudEndpoint"] = "https://other.example.invalid/v1";
+                    string otherHost = Press(PaneActionFor(pane, SummaryRoute.CloudCardGroup, "Validate"), elsewhere, ui, TimeSpan.FromSeconds(10)) ?? "";
+                    string[] otherCall = provider.LastChat();
+                    string sentTo = "bound " + (boundCall == null ? "none" : boundCall[2] == "Bearer " + Key ? "the key" : "'" + boundCall[2] + "'") +
+                                    ", other " + (otherCall == null || ReferenceEquals(otherCall, boundCall) ? "no call" : otherCall[2] == "" ? "no key" : "'" + otherCall[2] + "'");
+                    check("remembrance cloud key: the saved key goes only to the host a press proved it on; another host on screen gets no key and " +
+                          "the answer says so (bound the key, other no key expected; got " + sentTo + "; " + otherHost + ")",
+                        sentTo == "bound the key, other no key" && otherHost.StartsWith("✗ other.example.invalid refused the API key", StringComparison.Ordinal) &&
+                        otherHost.Contains("The saved API key was not sent: it was proved on https://cloud.example.invalid, not https://other.example.invalid.") &&
+                        ProvedHostOf(module) == "https://cloud.example.invalid");
                     // Applied WITH the key typed in its row, the case that could leak it: a mutant that sends the key row to
                     // settings.json stored only Load's "set" while this Apply carried none (17/18, 2026-10-07).
                     Dictionary<string, string> applyWithKey = CopyOf(picked);
@@ -9433,10 +9987,44 @@ namespace DesktopAICompanion.RemembranceModule
                     check("remembrance cloud: a transcript over the one-call limit is summarized by the local map-reduce instead",
                         localRan && provider.ChatCount == chatsBefore);
                     pumpUntil(delegate { return BusyNow(host) == ""; });
+                    // ---- lane bl/d round-1 rework (R3) ---- over the limit the Ollama address IS the destination: changing it
+                    // alone while the recording transcribes holds the summary, the cloud choice unchanged; WITNESS the same
+                    // address rewritten sends it.
+                    TranscribeFile overLimitTranscribe = TranscribeWav;
+                    Func<string, string> overLimitWith = delegate(string endpointDuring)
+                    {
+                        s.Set("ollamaEndpoint", "https://ollama.example.invalid");
+                        TranscribeWav = delegate(string wav, string transcriptPath, string whisperExe, string modelPath,
+                            string meeting, IReadOnlyList<string> attendees, DateTimeOffset? recordedAt, out bool didIt)
+                        {
+                            s.Set("ollamaEndpoint", endpointDuring);
+                            return overLimitTranscribe(wav, transcriptPath, whisperExe, modelPath, meeting, attendees, recordedAt, out didIt);
+                        };
+                        int localBefore = localSummaries;
+                        Thread.Sleep(1100);
+                        module.StartRecordingForSelfTest();
+                        Thread.Sleep(80);
+                        module.StopRecordingForSelfTest();
+                        pumpUntil(delegate { return module.StatusLine().StartsWith("Transcript", StringComparison.Ordinal); });
+                        pumpUntil(delegate { return BusyNow(host) == ""; });
+                        TranscribeWav = overLimitTranscribe;
+                        string line = module.StatusLine().Split(new[] { "  |  " }, StringSplitOptions.None)[0];
+                        int named = line.LastIndexOf(": ", StringComparison.Ordinal);
+                        return (named >= 0 ? line.Substring(0, named) : line) + ": local " + (localSummaries - localBefore);
+                    };
+                    string fallbackMoved = overLimitWith("http://127.0.0.1:11434");
+                    string fallbackSame = overLimitWith("https://ollama.example.invalid");
+                    s.Set("ollamaEndpoint", OllamaSummarizer.DefaultEndpoint);
+                    check("remembrance summary route: over the one-call limit, a changed Ollama address holds the summary though the cloud " +
+                          "choice is the same, and the same address sends it (held, then sent expected; got " + fallbackMoved + " / " + fallbackSame + ")",
+                        fallbackMoved == "Transcript (summary not sent: where the summary runs changed after the recording stopped): local 0" &&
+                        fallbackSame == "Transcript + summary: local 1");
                     transcriptToGive = "Alice: we agreed to ship on Friday.\nBob: I will write the release notes.";
 
                     // ---- a provider on THIS computer keeps remembrance.busy up: it runs a local model ----
+                    // It asks for no key: since N-audit-1106-278 the saved key, proved on cloud.example.invalid, is not sent here.
                     s.Set("cloudEndpoint", "http://127.0.0.1:9/v1");
+                    provider.AcceptKey = null;
                     provider.Hold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     chatsBefore = provider.ChatCount;
                     Thread.Sleep(1100);
@@ -9444,14 +10032,20 @@ namespace DesktopAICompanion.RemembranceModule
                     Thread.Sleep(80);
                     module.StopRecordingForSelfTest();
                     bool localAsked = pumpUntil(delegate { return provider.ChatCount > chatsBefore; });
+                    string[] localServerChat = provider.LastChat();
                     ui.Drain();
                     string busyLocalServer = BusyNow(host);
                     provider.Hold.SetResult(true);
                     provider.Hold = null;
                     check("remembrance cloud: a provider on this computer (custom at 127.0.0.1) keeps remembrance.busy up, summarizing: " + busyLocalServer,
                         localAsked && BusyPhaseOf(busyLocalServer) == BusySummarizing);
+                    // ---- lane bl/d ---- N-audit-1106-278: a recording's summary to a host the key was not proved on carries none.
+                    check("remembrance cloud key: a recording's summary to a host the saved key was not proved on (a server on this computer) " +
+                          "carries no key (" + (localServerChat == null ? "no call" : localServerChat[2] == "" ? "no key" : "'" + localServerChat[2] + "'") + ")",
+                        localAsked && localServerChat != null && localServerChat[2] == "");
                     pumpUntil(delegate { return BusyNow(host) == ""; });
                     s.Set("cloudEndpoint", "https://cloud.example.invalid/v1");
+                    provider.AcceptKey = Key;
 
                     // ---- Summarize a transcript… follows the route on screen ----
                     string manual = System.IO.Path.Combine(scratch, "Planning.transcript.txt");
@@ -10346,6 +10940,226 @@ namespace DesktopAICompanion.RemembranceModule
                 SynchronizationContext.SetSynchronizationContext(previous);
                 try { if (System.IO.Directory.Exists(scratch)) System.IO.Directory.Delete(scratch, true); } catch { }
             }
+        }
+
+        // ---- lane bl/d round 2: what Whisper setup verified (N-audit-1106-390, owner decision (b) and (d)) ----
+
+        /// <summary>A stand-in for GitHub's release list, the release zip, Hugging Face's resolve URL (a 302 carrying, or not,
+        /// the published SHA-256) and the CDN the 302 points at, which serves <see cref="ModelLength"/> zero bytes.</summary>
+        private sealed class WhisperHub : System.Net.Http.HttpMessageHandler
+        {
+            internal string ZipDigest;          // the release asset's "digest", or null for none
+            internal string ModelHeader;        // X-Linked-Etag's raw value, or null to send none
+            internal string ModelETag;          // ETag's raw value on the same response, or null to send none
+            internal long ModelLength;
+            internal byte[] Zip;
+            internal readonly List<string> Asked = new List<string>();
+
+            protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,
+                CancellationToken cancellationToken)
+            {
+                string url = request.RequestUri.AbsoluteUri;
+                lock (Asked) Asked.Add(url);
+                var response = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK);
+                if (url.StartsWith("https://api.github.com/", StringComparison.Ordinal))
+                {
+                    string digest = ZipDigest == null ? "" : ",\"digest\":\"" + ZipDigest + "\"";
+                    response.Content = new System.Net.Http.StringContent("[{\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"whisper-bin-x64.zip\"," +
+                        "\"browser_download_url\":\"https://github.example.invalid/whisper-bin-x64.zip\"" + digest + "}]}]");
+                }
+                else if (url.EndsWith(".zip", StringComparison.Ordinal))
+                {
+                    response.Content = new System.Net.Http.ByteArrayContent(Zip);
+                    response.Content.Headers.ContentLength = Zip.Length;
+                }
+                else if (url.StartsWith("https://huggingface.co/", StringComparison.Ordinal))
+                {
+                    response.StatusCode = System.Net.HttpStatusCode.Found;
+                    response.Headers.Location = new Uri("https://cdn.example.invalid/" + System.IO.Path.GetFileName(request.RequestUri.AbsolutePath));
+                    if (ModelHeader != null) response.Headers.TryAddWithoutValidation("X-Linked-Etag", ModelHeader);
+                    if (ModelETag != null) response.Headers.TryAddWithoutValidation("ETag", ModelETag);
+                    response.Content = new System.Net.Http.ByteArrayContent(new byte[0]);
+                }
+                else
+                {
+                    response.Content = new System.Net.Http.StreamContent(new ZeroStream(ModelLength));
+                    response.Content.Headers.ContentLength = ModelLength;
+                }
+                return Task.FromResult(response);
+            }
+        }
+
+        /// <summary>A readable stream of <c>length</c> zero bytes, so a model-sized download costs no memory.</summary>
+        private sealed class ZeroStream : System.IO.Stream
+        {
+            private readonly long _length;
+            private long _position;
+            internal ZeroStream(long length) { _length = length; }
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                int n = (int)Math.Min(count, _length - _position);
+                if (n <= 0) return 0;
+                Array.Clear(buffer, offset, n);
+                _position += n;
+                return n;
+            }
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return _length; } }
+            public override long Position { get { return _position; } set { throw new NotSupportedException(); } }
+            public override void Flush() { }
+            public override long Seek(long offset, System.IO.SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        }
+
+        private static void SelfCheckWhisperDigests(Action<string, bool> check)
+        {
+            const string Model = "ggml-tiny.en.bin";
+            long length = WhisperInstaller.MinimumModelBytes(Model) + 17;
+            string zerosSha;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var zeros = new ZeroStream(length))
+                zerosSha = BitConverter.ToString(sha.ComputeHash(zeros)).Replace("-", "").ToLowerInvariant();
+            string otherSha = new string('a', 64);
+
+            check("whisper digest: Hugging Face's ETag shape reads as a SHA-256 only when it is 64 hex characters (quoted " +
+                  "and weak forms too); a git SHA-1 or anything else is none",
+                WhisperInstaller.NormalizeSha256("\"" + zerosSha + "\"") == zerosSha &&
+                WhisperInstaller.NormalizeSha256("W/\"" + zerosSha.ToUpperInvariant() + "\"") == zerosSha &&
+                WhisperInstaller.NormalizeSha256("\"" + new string('b', 40) + "\"") == null &&
+                WhisperInstaller.NormalizeSha256("sha256:" + zerosSha) == null && WhisperInstaller.NormalizeSha256("") == null);
+
+            // presentModel: a model already in place ("<name>" with no record, "<name>+record" with a verified download's
+            // record beside it). The answer adds what is left in the models folder after the install (point 5).
+            Func<WhisperHub, bool, string, string> install = delegate(WhisperHub hub, bool withExe, string presentModel)
+            {
+                string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dp-remembrance-digest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                Func<System.Net.Http.HttpMessageHandler> saved = WhisperInstaller.HandlerForSelfTest;
+                Func<string, string, string> savedVerify = WhisperInstaller.VerifyForSelfTest;
+                bool withRecord = presentModel != null && presentModel.EndsWith("+record", StringComparison.Ordinal);
+                if (withRecord) presentModel = presentModel.Substring(0, presentModel.Length - "+record".Length);
+                // "+stale": a record whose SHA-256 is not the model's bytes, of the same length (round 3, point 5).
+                bool staleRecord = presentModel != null && presentModel.EndsWith("+stale", StringComparison.Ordinal);
+                if (staleRecord) presentModel = presentModel.Substring(0, presentModel.Length - "+stale".Length);
+                try
+                {
+                    System.IO.Directory.CreateDirectory(root);
+                    string knownExe = null;
+                    if (withExe)
+                    {
+                        knownExe = System.IO.Path.Combine(root, "stand-in", "whisper-cli.exe");
+                        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(knownExe));
+                        System.IO.File.WriteAllText(knownExe, "not a program");
+                    }
+                    if (presentModel != null)
+                    {
+                        System.IO.Directory.CreateDirectory(System.IO.Path.Combine(root, "models"));
+                        using (var f = new System.IO.FileStream(System.IO.Path.Combine(root, "models", presentModel), System.IO.FileMode.Create))
+                            f.SetLength(length);
+                        if (withRecord || staleRecord)
+                            System.IO.File.WriteAllText(WhisperInstaller.VerificationRecordPath(System.IO.Path.Combine(root, "models", presentModel)),
+                                (staleRecord ? otherSha : zerosSha) + "\n" + length.ToString(CultureInfo.InvariantCulture) + "\n");
+                    }
+                    WhisperInstaller.HandlerForSelfTest = delegate { return hub; };
+                    WhisperInstaller.VerifyForSelfTest = delegate { return "the stand-in was not run"; };
+                    var progress = new List<string>();
+                    // On a pool thread, with a bound: no caller's synchronization context can hold a continuation, and a
+                    // setup that never ends fails this leg instead of the whole self-test.
+                    Task<WhisperInstaller.InstallResult> running = Task.Run(() => WhisperInstaller.InstallAsync(root, Model,
+                        delegate(string line) { lock (progress) progress.Add(line); }, CancellationToken.None, knownExe));
+                    if (!running.Wait(TimeSpan.FromSeconds(90))) return "setup did not finish within 90 s";
+                    WhisperInstaller.InstallResult result = running.Result;
+                    bool modelKept = System.IO.File.Exists(System.IO.Path.Combine(root, "models", Model));
+                    var left = new List<string>();
+                    foreach (string file in System.IO.Directory.GetFiles(System.IO.Path.Combine(root, "models")))
+                        left.Add(System.IO.Path.GetFileName(file));
+                    left.Sort(StringComparer.Ordinal);
+                    lock (progress)
+                        return "progress [" + string.Join(" | ", progress.FindAll(l => l.StartsWith("verifying", StringComparison.Ordinal) ||
+                                   l.StartsWith("not verified", StringComparison.Ordinal))) + "] model " + (modelKept ? "kept" : "gone") +
+                               " result <" + (result.Message ?? "") + "> files {" + string.Join(",", left) + "}";
+                }
+                finally
+                {
+                    WhisperInstaller.HandlerForSelfTest = saved;
+                    WhisperInstaller.VerifyForSelfTest = savedVerify;
+                    try { System.IO.Directory.Delete(root, true); } catch { }
+                }
+            };
+
+            string matched = install(new WhisperHub { ModelHeader = "\"" + zerosSha + "\"", ModelLength = length }, true, null);
+            check("whisper digest: a model matching the SHA-256 Hugging Face published in its response is verified and kept (" + matched + ")",
+                matched.StartsWith("progress [verifying " + Model + " against the SHA-256 Hugging Face published...] model kept", StringComparison.Ordinal) &&
+                !matched.Contains("Not verified"));
+            string differs = install(new WhisperHub { ModelHeader = "\"" + otherSha + "\"", ModelLength = length }, true, null);
+            check("whisper digest: a model that does not match the published SHA-256 is deleted and the setup says why (" + differs + ")",
+                differs.Contains("model gone result <The " + Model + " download does not match the SHA-256 Hugging Face published for it; it was deleted.>"));
+            // ---- lane bl/d round-2 rework (Codex bdd89f78, point 5) ----
+            check("whisper digest: the download is hashed BEFORE it gets the model's name, so a mismatch leaves no model and no part file, and a " +
+                  "verified one leaves its record (" + matched + " / " + differs + ")",
+                differs.EndsWith("files {}", StringComparison.Ordinal) &&
+                matched.EndsWith("files {" + Model + "," + Model + ".verified}", StringComparison.Ordinal));
+            Func<string, bool> savedDelete = WhisperInstaller.DeleteForSelfTest;
+            string undeleted;
+            try
+            {
+                WhisperInstaller.DeleteForSelfTest = delegate { return false; };
+                undeleted = install(new WhisperHub { ModelHeader = "\"" + otherSha + "\"", ModelLength = length }, true, null);
+            }
+            finally { WhisperInstaller.DeleteForSelfTest = savedDelete; }
+            check("whisper digest: a mismatched download that could not be deleted is never said to be deleted, and keeps a name nothing uses (" +
+                  undeleted + ")",
+                undeleted.Contains("download does not match the SHA-256 Hugging Face published for it; it could not be deleted and stays at ") &&
+                undeleted.Contains(Model + ".part, under a name nothing uses.>") && !undeleted.Contains("it was deleted"));
+            string unpublished = install(new WhisperHub { ModelLength = length }, true, null);
+            check("whisper digest: a model with no published SHA-256 is kept and said to be not verified, in the progress and the result (" +
+                  unpublished + ")",
+                unpublished.StartsWith("progress [not verified: no digest published for " + Model + "] model kept", StringComparison.Ordinal) &&
+                unpublished.Contains(" Not verified: no digest published for " + Model + ".>"));
+            string invalid = install(new WhisperHub { ModelHeader = "\"" + new string('b', 40) + "\"", ModelLength = length }, true, null);
+            check("whisper digest: a published digest that is not a SHA-256 is told apart from none (" + invalid + ")",
+                invalid.StartsWith("progress [not verified: the digest published for " + Model + " is not a SHA-256] model kept", StringComparison.Ordinal) &&
+                invalid.Contains(" Not verified: the digest published for " + Model + " is not a SHA-256.>"));
+            string fellThrough = install(new WhisperHub { ModelHeader = "\"" + new string('b', 40) + "\"", ModelETag = "\"" + zerosSha + "\"",
+                ModelLength = length }, true, null);
+            check("whisper digest: an X-Linked-Etag that is not a SHA-256 falls through to the ETag, which verifies the model (" + fellThrough + ")",
+                fellThrough.StartsWith("progress [verifying " + Model + " against the SHA-256 Hugging Face published...] model kept", StringComparison.Ordinal) &&
+                !fellThrough.Contains("Not verified"));
+            string cached = install(new WhisperHub { ModelLength = length }, true, Model);
+            string cachedVerified = install(new WhisperHub { ModelLength = length }, true, Model + "+record");
+            check("whisper digest: a model already here with no record of a verified download is said to be not verified; one with a record " +
+                  "is not (" + cached + " / " + cachedVerified + ")",
+                cached.StartsWith("progress [not verified: " + Model + " was already here, with no record of a verified download] model kept",
+                    StringComparison.Ordinal) &&
+                cached.Contains(" Not verified: " + Model + " was already here, with no record of a verified download.>") &&
+                cachedVerified.StartsWith("progress [] model kept", StringComparison.Ordinal) && !cachedVerified.Contains("Not verified"));
+            // ---- round 3 (Codex ff5c1ae9, point 5) ---- the record is checked against the bytes, not only their length.
+            string cachedStale = install(new WhisperHub { ModelLength = length }, true, Model + "+stale");
+            check("whisper digest: a model already here whose record names other bytes of the same length is said to be not verified (" +
+                  cachedStale + ")",
+                cachedStale.StartsWith("progress [not verified: " + Model + " was already here, with no record of a verified download] model kept",
+                    StringComparison.Ordinal));
+
+            byte[] zip;
+            using (var buffer = new System.IO.MemoryStream())
+            {
+                using (var archive = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, true))
+                using (var entry = new System.IO.StreamWriter(archive.CreateEntry("whisper-cli.exe").Open()))
+                    entry.Write("not a program");
+                zip = buffer.ToArray();
+            }
+            string zipInvalid = install(new WhisperHub { Zip = zip, ZipDigest = "sha256:" + new string('c', 40), ModelLength = length }, false,
+                Model + "+record");
+            check("whisper digest: a release zip whose published digest is not a SHA-256 says so, not that none was published (" + zipInvalid + ")",
+                zipInvalid.StartsWith("progress [not verified: the digest published for whisper-bin-x64.zip is not a SHA-256]", StringComparison.Ordinal) &&
+                zipInvalid.Contains(" Not verified: the digest published for whisper-bin-x64.zip is not a SHA-256.>"));
+            string zipNoDigest = install(new WhisperHub { Zip = zip, ZipDigest = null, ModelLength = length }, false, Model + "+record");
+            check("whisper digest: a release zip with no published digest is said to be not verified, in the progress and the result (" +
+                  zipNoDigest + ")",
+                zipNoDigest.StartsWith("progress [not verified: no digest published for whisper-bin-x64.zip]", StringComparison.Ordinal) &&
+                zipNoDigest.Contains(" Not verified: no digest published for whisper-bin-x64.zip.>"));
         }
 
         /// <summary>An HttpMessageHandler that answers 200 with <paramref name="body"/> as the content and

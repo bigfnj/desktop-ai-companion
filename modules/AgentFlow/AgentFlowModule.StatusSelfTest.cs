@@ -141,6 +141,46 @@ namespace DesktopAICompanion.AgentFlow
                 && SessionsLine(sessions, false, true).StartsWith(sessionsLine, StringComparison.Ordinal)
                 && SessionsLine(sessions, false, true).EndsWith(" Claude Code not counted: Watch Claude Code is off.", StringComparison.Ordinal)
                 && SessionsLine(null, false, false) == "Not watched: Watch Claude Code and Watch Codex are both off.");
+
+            // ---- lane bl/d round 2 ---- N-audit-1106-108 (owner decision (A), with (B)'s wording when the screen was not
+            // read): a Claude session in auto mode never reads Blocked, so the transcripts alone said "None waiting" beside a
+            // prompt the same tick read off the screen.
+            var autoMode = new List<Detection>
+            {
+                new Detection { Outcome = DetectionOutcome.StoodDownAutoMode, Session = new AgentSession { Agent = "claude", Host = "claude-vscode" } },
+                new Detection { Outcome = DetectionOutcome.Working, Session = new AgentSession { Agent = "codex", Host = "codex_exec" } },
+            };
+            string screenSaw = SessionsLine(autoMode, true, true, 1);
+            string notRead = SessionsLine(autoMode, true, true, null);
+            probe.Check("status: (N-audit-1106-108) a prompt read on screen counts as waiting though its session's transcript is in an " +
+                        "auto mode (" + screenSaw + ")",
+                screenSaw.EndsWith(". 1 waiting on a prompt.", StringComparison.Ordinal));
+            probe.Check("status: (N-audit-1106-108) with no screen read the row says what it could not judge instead of None (" + notRead + ")",
+                notRead.EndsWith(". None waiting that the transcripts can show; 1 in an auto mode is not judged.", StringComparison.Ordinal));
+            // The screen read found nothing waiting (the VS Code prompt was answered): that session's stale Blocked transcript
+            // is not counted, the desktop one is.
+            var mixed = new List<Detection>
+            {
+                new Detection { Outcome = DetectionOutcome.Blocked, Session = new AgentSession { Agent = "claude", Host = "claude-vscode" } },
+                new Detection { Outcome = DetectionOutcome.Blocked, Session = new AgentSession { Agent = "claude", Host = "claude-desktop" } },
+            };
+            string counted = SessionsLine(mixed, true, true, 0);
+            probe.Check("status: (N-audit-1106-108) with the screen read, a VS Code session is counted from the screen and every other one " +
+                        "from its transcript (" + counted + ")",
+                counted.EndsWith(". 1 waiting on a prompt.", StringComparison.Ordinal));
+            var outside = new List<Detection>
+            {
+                new Detection { Outcome = DetectionOutcome.StoodDownAutoMode, Session = new AgentSession { Agent = "codex", Host = "Codex Desktop" } },
+                new Detection { Outcome = DetectionOutcome.Idle, Session = new AgentSession { Agent = "claude", Host = "claude-vscode" } },
+            };
+            string outsideLine = SessionsLine(outside, true, true, 0);
+            probe.Check("status: (N-audit-1106-108) with the screen read, None names the sessions outside VS Code that nothing judged (" +
+                        outsideLine + ")",
+                outsideLine.EndsWith(". None waiting on screen in VS Code or that the transcripts can show; 1 in an auto mode outside VS Code " +
+                                     "is not judged.", StringComparison.Ordinal));
+            probe.Check("status: WITNESS (N-audit-1106-108) every session judged and none waiting still reads None waiting on a prompt",
+                SessionsLine(new List<Detection> { new Detection { Outcome = DetectionOutcome.Idle, Session = new AgentSession { Agent = "claude", Host = "claude-vscode" } } },
+                             true, true, 0).EndsWith(". None waiting on a prompt.", StringComparison.Ordinal));
             var watchHost = new DesktopAICompanion.ModuleKit.Testing.RecordingHost();
             using (var watchStorage = new DesktopAICompanion.ModuleKit.Testing.TempModuleStorage("agentflow-watchrow"))
             {

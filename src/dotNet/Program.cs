@@ -39,6 +39,14 @@ namespace DesktopAICompanion
         [STAThread]
         static void Main(string[] args)
         {
+            // FIRST, before any window or dispatch: an exception no catch takes is logged and ends the process with a named
+            // exit, never the runtime's own message and 0xE0434352 (N-bd-host-policy-1-07). See LastChance.
+            LastChance.Install();
+            if (args != null && Array.IndexOf(args, LastChance.SelfTestFlag) >= 0)
+            {
+                LastChance.ThrowForSelfTest();
+                return;
+            }
             // Refuse misspelled diagnostics before a self-test, reset, or normal launch can touch data.
             string unknownSwitch = FindUnknownSwitch(args);
             if (unknownSwitch != null)
@@ -473,7 +481,7 @@ namespace DesktopAICompanion
                 "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
                 "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest",
                 "--online-selftest", "--security-selftest", "--resource-churn-selftest",
-                Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag
+                Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag
             };
             foreach (string arg in args)
             {

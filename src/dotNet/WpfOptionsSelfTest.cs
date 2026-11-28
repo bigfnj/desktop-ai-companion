@@ -2041,6 +2041,13 @@ namespace DesktopAICompanion
                     ModulesPaneProbe.Captions(probe.Buttons()) + ")",
                     probe.CountText("Allowed the shared Claude Code sign-in.") == 1 &&
                     ModulesPaneProbe.Find(probe.Buttons(), DesktopAICompanion.Wpf.ModulesPaneControl.SignInRevokeCaption) != null);
+                // ---- lane bl/d ----
+                // N-audit-1106-257 (owner decision (b)): the row also SAYS the folder is not named after the id.
+                string mismatchNote = DesktopAICompanion.Wpf.ModulesPaneControl.FolderMismatchNote(folder, renamed.Info.Id);
+                ok &= Check(sb, "renamed-folder: the row says its folder is not named after its id (" + (mismatchNote ?? "no note") + ", " +
+                    (mismatchNote == null ? 0 : probe.CountText(mismatchNote)) + " on the row)",
+                    mismatchNote != null && probe.CountText(mismatchNote) == 1 &&
+                    DesktopAICompanion.Wpf.ModulesPaneControl.FolderMismatchNote("testmodule", "TestModule") == null);
                 ok &= Check(sb, "renamed-folder: the declared id, which names no folder, finds no module",
                     DesktopAICompanion.Wpf.ModulesPaneControl.LoadedInfoIn(new IModule[] { renamed }, renamed.Info.Id) == null);
             }
@@ -2155,6 +2162,40 @@ namespace DesktopAICompanion
                     failing.StagedHolds("alpha", "Alpha", "1.1.0") && failing.StagedHolds("gamma", "Gamma", "1.0.1") &&
                     !Directory.Exists(Path.Combine(failing.StagingRoot, "beta.staged")) &&
                     failing.Pane.StatusText.Contains("✗ Couldn't update Beta: " + ModulesPaneProbe.FailedCheck));
+
+                // ---- lane bl/d ----
+                // N-host-module-update-runtime-01: .NET replaced under the running app. The first module's staging cannot load
+                // ZipFile; the run stops there, names the cause and what finishes it, and fetches nothing more. WITNESS: the
+                // same failures with the runtime folder still present read as their own loader text, and the run goes on.
+                var replaced = new ModulesPaneProbe(root, "runtime-gone");
+                replaced.Offer("alpha", "Alpha", "1.0.0", "1.1.0");
+                replaced.Offer("beta", "Beta", "1.0.0", "2.0.0");
+                replaced.Offer("gamma", "Gamma", "1.0.0", "1.0.1");
+                replaced.FrameworkMissing.Add("alpha");
+                replaced.FrameworkMissing.Add("beta");
+                replaced.FrameworkMissing.Add("gamma");
+                replaced.RuntimeGone = true;
+                replaced.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.UpdateAll(replaced.Buttons()));
+                bool replacedDone = PumpUntil(delegate { return !replaced.Pane.IsBusy; }, 20000);
+                string replacedReport = replaced.Pane.StatusText.Replace(Environment.NewLine, " / ");
+                ok &= Check(sb, "Update all: when .NET was replaced under the app, the run stops at the first module and says a restart finishes it (" +
+                    replaced.Downloads.Count + " fetched; " + replacedReport + ")",
+                    replacedDone && replaced.Downloads.Count == 1 &&
+                    replacedReport == "✗ Couldn't update Alpha: " + DesktopAICompanion.Wpf.ModulesPaneControl.RuntimeReplacedText +
+                                      " / ✗ Stopped before updating Beta. / ✗ Stopped before updating Gamma. / Nothing was updated.");
+                var present = new ModulesPaneProbe(root, "runtime-present");
+                present.Offer("alpha", "Alpha", "1.0.0", "1.1.0");
+                present.Offer("beta", "Beta", "1.0.0", "2.0.0");
+                present.FrameworkMissing.Add("alpha");
+                present.FrameworkMissing.Add("beta");
+                present.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.UpdateAll(present.Buttons()));
+                bool presentDone = PumpUntil(delegate { return !present.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "Update all: WITNESS with the runtime folder present the same failures read as the loader's own words and the run goes on (" +
+                    present.Downloads.Count + " fetched)",
+                    presentDone && present.Downloads.Count == 2 && present.Pane.StatusText.Contains("✗ Couldn't update Beta: ") &&
+                    !present.Pane.StatusText.Contains(DesktopAICompanion.Wpf.ModulesPaneControl.RuntimeReplacedText));
 
                 // ---- nothing staged, so no restart ----
                 var none = new ModulesPaneProbe(root, "none");
@@ -4046,6 +4087,7 @@ namespace DesktopAICompanion
         private sealed class ModulesPaneProbe
         {
             internal const string FailedCheck = "Downloaded content does not match the catalog's SHA-256.";
+            internal const string FrameworkMissingText = "Could not load file or assembly 'System.IO.Compression.ZipFile, Version=10.0.0.0'.";
             internal const string StagedNote = "An update is staged and applies at the next restart.";
 
             internal readonly string ModulesRoot;
@@ -4067,6 +4109,10 @@ namespace DesktopAICompanion
                 new Dictionary<string, TaskCompletionSource<byte[]>>(StringComparer.OrdinalIgnoreCase);
             /// <summary>Ids whose download fails the catalog's hash check.</summary>
             internal readonly HashSet<string> Failing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>Modules whose staging fails as a framework assembly that cannot be loaded (N-host-module-update-runtime-01).</summary>
+            internal readonly HashSet<string> FrameworkMissing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>What the RuntimeFolderGone seam answers.</summary>
+            internal bool RuntimeGone;
             /// <summary>(caption, text) to Yes; No to everything unless a case says otherwise.</summary>
             internal Func<string, string, bool> Answer = delegate { return false; };
             internal DesktopAICompanion.Wpf.ModulesPaneControl Pane;
@@ -4150,6 +4196,7 @@ namespace DesktopAICompanion
                         ModuleInfo info; return Loaded.TryGetValue(id, out info) ? info : null;
                     },
                     DownloadVerified = Serve,
+                    RuntimeFolderGone = delegate { return RuntimeGone; },
                     AskYesNo = delegate (string text, string caption, System.Windows.MessageBoxImage icon)
                     {
                         Asked.Add(caption + " | " + text);
@@ -4267,6 +4314,9 @@ namespace DesktopAICompanion
                 DownloadStatus.Add(Pane != null ? Pane.StatusText : "");
                 if (Failing.Contains(module.Id))
                     return Task.FromException<byte[]>(new InvalidDataException(FailedCheck));
+                if (FrameworkMissing.Contains(module.Id))
+                    return Task.FromException<byte[]>(new FileNotFoundException(FrameworkMissingText,
+                        "System.IO.Compression.ZipFile, Version=10.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"));
                 TaskCompletionSource<byte[]> held;
                 if (Held.TryGetValue(module.Id, out held)) return held.Task;
                 return Task.FromResult(Payload(module));

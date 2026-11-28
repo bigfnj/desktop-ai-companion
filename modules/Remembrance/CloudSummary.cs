@@ -69,6 +69,68 @@ namespace DesktopAICompanion.RemembranceModule
             Uri uri;
             return Uri.TryCreate((url ?? "").Trim(), UriKind.Absolute, out uri) && uri.Host.Length > 0 ? uri.Host : (url ?? "").Trim();
         }
+
+        /// <summary>
+        /// The origin a URL names, normalized: the scheme and the host in lowercase, and the port only when it is not the
+        /// scheme's default ("https://api.openai.com", "https://a.example:8443", "http://127.0.0.1:11434"); "" when it is not an
+        /// absolute URL. What the saved key is bound to (Codex review of lane bl/d round 2, point 2): the host alone let a key
+        /// proved on one service reach another service on another port or scheme of the same host. Pure.
+        /// </summary>
+        internal static string OriginOf(string url)
+        {
+            Uri uri;
+            string scheme, host;
+            int port;
+            if (!TryOrigin(url, out uri, out scheme, out host, out port)) return "";
+            // An IPv6 host keeps its brackets, so the text reads back as the same host and port (Codex ff5c1ae9, point 2).
+            return scheme + "://" + (uri.HostNameType == UriHostNameType.IPv6 ? "[" + host + "]" : host) +
+                   (uri.IsDefaultPort ? "" : ":" + port.ToString(CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>A URL's origin as its three FIELDS: the scheme and the host in lowercase (an IPv6 host without brackets,
+        /// in the compressed form Uri gives it) and the effective port. False when it is not an absolute URL. Pure.</summary>
+        internal static bool TryOrigin(string url, out Uri uri, out string scheme, out string host, out int port)
+        {
+            scheme = host = null;
+            port = 0;
+            if (!Uri.TryCreate((url ?? "").Trim(), UriKind.Absolute, out uri) || uri.Host.Length == 0) return false;
+            scheme = uri.Scheme.ToLowerInvariant();
+            host = uri.IdnHost.Trim('[', ']').ToLowerInvariant();
+            port = uri.Port;
+            return true;
+        }
+
+        /// <summary>Whether two URLs (or origins) name the same origin, compared field by field: scheme, host, effective
+        /// port. Never by a joined text, in which an IPv6 host's last group and a port could run together (round 3,
+        /// point 2). False when either is not an absolute URL. Pure.</summary>
+        internal static bool SameOrigin(string a, string b)
+        {
+            Uri ua, ub;
+            string sa, ha, sb, hb;
+            int pa, pb;
+            return TryOrigin(a, out ua, out sa, out ha, out pa) && TryOrigin(b, out ub, out sb, out hb, out pb) &&
+                   string.Equals(sa, sb, StringComparison.Ordinal) && string.Equals(ha, hb, StringComparison.Ordinal) && pa == pb;
+        }
+
+        /// <summary>
+        /// A summary endpoint as one comparable string: its <see cref="OriginOf"/> and its base path, the path's case KEPT (a
+        /// server may route /V1 and /v1 to different back ends, and the call posts to the path as typed), one trailing slash
+        /// dropped. Only the parts a URL compares without case (scheme, host) and the default port are normalized (point 2).
+        /// The text itself, trimmed, when it is not an absolute URL. Pure.
+        /// </summary>
+        internal static string EndpointIdentity(string url)
+        {
+            Uri uri;
+            string scheme, host;
+            int port;
+            string text = (url ?? "").Trim();
+            if (!TryOrigin(text, out uri, out scheme, out host, out port)) return text;
+            string path = uri.AbsolutePath;
+            if (path.EndsWith("/", StringComparison.Ordinal)) path = path.Substring(0, path.Length - 1);
+            // The FIELDS, each kept apart by a separator no URL component can hold (round 3, point 2): the effective port is
+            // always there, so a host never runs on into a port's digits.
+            return scheme + "\u001f" + host + "\u001f" + port.ToString(CultureInfo.InvariantCulture) + "\u001f" + path;
+        }
     }
 
     /// <summary>How one cloud call ended. <see cref="Failure"/> is the plain words for the pane and the Status line, and
@@ -323,16 +385,41 @@ namespace DesktopAICompanion.RemembranceModule
     /// current Windows user, with an entropy string of its own, in this module's data folder (cloud\api-key.dpapi), never in
     /// settings.json (IModuleSettings stores cleartext; PluginApi.cs says so), never logged and never shown again. One
     /// key, not one per provider: a key that does not fit the provider chosen is what Validate says.
+    ///
+    /// ONE RECORD FOR THE KEY AND ITS PROOF (N-audit-1106-278; Codex review of lane bl/d, R1 and R2): the sealed text holds
+    /// the host a press last proved the key on, or nothing for a key no press has proved, and the key, written in one atomic
+    /// replace and read in one read, so a sender always sees a key with its own proof. A key sealed before this record (the
+    /// key alone) reads as unproved, so an upgrade does not hand the old key to whatever route is saved now.
     /// </summary>
     internal sealed class CloudKeyStore
     {
         internal enum State { None, Saved, Unreadable }
+
+        /// <summary>The saved key and the host it was proved on (null: not proved by any press yet).</summary>
+        internal sealed class Credential
+        {
+            internal string Key;
+            internal string ProvedHost;
+            internal bool Proved { get { return !string.IsNullOrEmpty(ProvedHost); } }
+        }
+
+        /// <summary>The first line of a record that carries a proof; a record without it is a key sealed before the proof.</summary>
+        internal const string RecordHeader = "remembrance-cloud-key/2";
 
         internal const string FileName = "api-key.dpapi";
         internal const int MaximumKeyCharacters = 8192;
         internal static readonly byte[] Entropy = Encoding.UTF8.GetBytes("DesktopAICompanion.Remembrance.CloudApiKey");
 
         private readonly string _path;
+
+        // Every write and every Remove, under one lock, moves the generation on (Codex review of lane bl/d round 2, point 1). A
+        // press captures it when it starts and commits what it proved only while it is unchanged, so an answer that arrives
+        // after a Remove (even of nothing) or after another key was saved cannot re-create or overwrite the record.
+        private readonly object _gate = new object();
+        private long _generation;
+
+        /// <summary>Why a press's commit was refused: the store changed after the press began.</summary>
+        internal const string ChangedDuringPress = "the saved API key was removed or replaced while the press ran";
 
         /// <param name="folder">This module's own folder for it, or null when the host gave no storage.</param>
         internal CloudKeyStore(string folder)
@@ -341,6 +428,24 @@ namespace DesktopAICompanion.RemembranceModule
         }
 
         internal string PathForDiagnostics { get { return _path; } }
+
+        /// <summary>The store's generation: what a press captures when it starts (see <see cref="TrySetIfUnchanged"/>).</summary>
+        internal long Generation { get { lock (_gate) return _generation; } }
+
+        /// <summary>As <see cref="TrySet(string, string, out string)"/>, but only while the store is still at
+        /// <paramref name="generation"/>; otherwise nothing is written and the error says the store changed.</summary>
+        internal bool TrySetIfUnchanged(long generation, string value, string provedHost, out string error)
+        {
+            lock (_gate)
+            {
+                if (_generation != generation)
+                {
+                    error = ChangedDuringPress;
+                    return false;
+                }
+                return TrySet(value, provedHost, out error);
+            }
+        }
 
         /// <summary>Null when <paramref name="value"/> can be a key, which comes back trimmed; else the reason. Like the
         /// sign-in token's check it refuses what cannot work (a space inside, a web address), not a prefix.</summary>
@@ -357,11 +462,35 @@ namespace DesktopAICompanion.RemembranceModule
             return null;
         }
 
+        /// <summary>Seal <paramref name="value"/> as the key no press has proved yet: what Apply of a typed key writes, so a new
+        /// key never inherits the old key's proof.</summary>
         internal bool TrySet(string value, out string error)
+        {
+            return TrySet(value, null, out error);
+        }
+
+        /// <summary>Seal the key and the host it was proved on (null: not proved), in one atomic replace.</summary>
+        internal bool TrySet(string value, string provedHost, out string error)
+        {
+            lock (_gate)
+            {
+                bool written = WriteRecord(value, provedHost, out error);
+                if (written) _generation++;
+                return written;
+            }
+        }
+
+        private bool WriteRecord(string value, string provedHost, out string error)
         {
             string key;
             error = Check(value, out key);
             if (error != null) return false;
+            string host = (provedHost ?? "").Trim();
+            if (host.IndexOf('\n') >= 0 || host.IndexOf('\r') >= 0)
+            {
+                error = "That host name cannot be recorded.";
+                return false;
+            }
             if (_path == null)
             {
                 error = "This module has no data folder of its own to keep an API key in.";
@@ -370,7 +499,8 @@ namespace DesktopAICompanion.RemembranceModule
             string sealedKey;
             try
             {
-                sealedKey = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key), Entropy, DataProtectionScope.CurrentUser));
+                sealedKey = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(RecordHeader + "\n" + host + "\n" + key),
+                    Entropy, DataProtectionScope.CurrentUser));
             }
             catch (Exception ex)
             {
@@ -387,16 +517,35 @@ namespace DesktopAICompanion.RemembranceModule
 
         internal State Read(out string key)
         {
-            key = null;
+            Credential credential;
+            State state = Read(out credential);
+            key = credential != null ? credential.Key : null;
+            return state;
+        }
+
+        /// <summary>The key and its proof, from ONE read of the record.</summary>
+        internal State Read(out Credential credential)
+        {
+            credential = null;
             if (_path == null) return State.None;
             try
             {
                 if (!File.Exists(_path)) return State.None;
                 byte[] clear = ProtectedData.Unprotect(Convert.FromBase64String(File.ReadAllText(_path).Trim()), Entropy,
                     DataProtectionScope.CurrentUser);
+                string text = Encoding.UTF8.GetString(clear);
+                string host = null, keyText = text;
+                if (text.StartsWith(RecordHeader + "\n", StringComparison.Ordinal))
+                {
+                    string rest = text.Substring(RecordHeader.Length + 1);
+                    int newline = rest.IndexOf('\n');
+                    if (newline < 0) return State.Unreadable;
+                    host = rest.Substring(0, newline).Trim();
+                    keyText = rest.Substring(newline + 1);
+                }
                 string unsealed;
-                if (Check(Encoding.UTF8.GetString(clear), out unsealed) != null) return State.Unreadable;
-                key = unsealed;
+                if (Check(keyText, out unsealed) != null) return State.Unreadable;
+                credential = new Credential { Key = unsealed, ProvedHost = string.IsNullOrEmpty(host) ? null : host };
                 return State.Saved;
             }
             catch
@@ -405,9 +554,49 @@ namespace DesktopAICompanion.RemembranceModule
             }
         }
 
+        /// <summary>Record that <paramref name="key"/> answered on <paramref name="host"/>, but only while the store is still at the
+        /// <paramref name="generation"/> the press began with: every write and every Remove moves it on, so a key removed and
+        /// saved again, or replaced, while the press ran keeps its own (unproved) state. False with the reason otherwise.</summary>
+        internal bool TryProve(string key, string host, long generation, out string error)
+        {
+            lock (_gate)
+            {
+                Credential current;
+                if (_generation != generation || Read(out current) != State.Saved || current == null)
+                {
+                    error = ChangedDuringPress;
+                    return false;
+                }
+                return TrySet(key, host, out error);
+            }
+        }
+
+        /// <summary>--module-selftest: seal <paramref name="key"/> in the form a version before the proof wrote (the key alone).</summary>
+        internal bool TrySetLegacyForSelfTest(string key)
+        {
+            if (_path == null) return false;
+            lock (_gate)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_path));
+                _generation++;
+                return AtomicFile.TryWriteAllText(_path, Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key), Entropy,
+                    DataProtectionScope.CurrentUser)), null);
+            }
+        }
+
         /// <summary>Delete the saved key. The user's data, so the caller logs the delete either way (the delete-logging
         /// rule); this answers what happened in the pane's words and the log's.</summary>
         internal bool Remove(out string words, out string logLine)
+        {
+            lock (_gate)
+            {
+                // First, and whatever follows: a Remove invalidates every press still running, even with nothing saved.
+                _generation++;
+                return RemoveRecord(out words, out logLine);
+            }
+        }
+
+        private bool RemoveRecord(out string words, out string logLine)
         {
             if (_path == null || !File.Exists(_path))
             {

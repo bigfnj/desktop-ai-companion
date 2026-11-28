@@ -507,6 +507,18 @@ namespace DesktopAICompanion.Wpf
                    "token stays), or reinstall with \"Clear all settings and modules\" ticked, which resets the whole app.";
         }
 
+        /// <summary>The shipped seam for AdmittedIdOf: the loader's admission snapshot (round 3, point 3b).</summary>
+        internal static string LiveAdmittedId(string folder)
+        {
+            try
+            {
+                if (Program.Mainthread == null) return null;
+                return Program.Mainthread.AdmittedModuleIdOf(folder);
+            }
+            catch { }
+            return null;
+        }
+
         // The live ModuleInfo for the module loaded from the folder <id>, or null when it's on disk but not (yet)
         // loaded -- e.g. just installed, still waiting on the restart prompt. The shipped seam for LoadedInfo.
         internal static ModuleInfo LiveLoadedInfo(string id)
@@ -542,6 +554,15 @@ namespace DesktopAICompanion.Wpf
                     return m.Info;
             }
             return null;
+        }
+
+        /// <summary>The row's note for a module loaded from a folder not named after its id (N-audit-1106-257, owner decision
+        /// (b)): it loads, and the row says so, as the log does. Null when the two agree. Pure.</summary>
+        internal static string FolderMismatchNote(string folder, string moduleId)
+        {
+            string id = (moduleId ?? "").Trim();
+            if (id.Length == 0 || string.Equals(id, folder, StringComparison.OrdinalIgnoreCase)) return null;
+            return "Its folder is “" + folder + "”, not its id “" + id + "”; its settings are kept under the id.";
         }
 
         /// <summary>The name of the folder <paramref name="module"/>'s assembly was loaded from, or null when it has no location.</summary>
@@ -609,6 +630,9 @@ namespace DesktopAICompanion.Wpf
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 ToolTip = failure != null ? failure.Reason : null,
             });
+            string mismatch = info != null ? FolderMismatchNote(id, info.Id) : null;
+            if (mismatch != null)
+                nameStack.Children.Add(new TextBlock { Text = mismatch, FontSize = 11, Foreground = Brushes.Gray, TextWrapping = TextWrapping.Wrap });
             sp.Children.Add(nameStack);
 
             // UNINSTALL STANDS IN ONE COLUMN (the owner, 2026-11-02): straight after the name on every row, whatever else
@@ -904,7 +928,7 @@ namespace DesktopAICompanion.Wpf
             catch (Exception ex)
             {
                 DiscardStaged(stagedHere);
-                if (IsLoaded) _status.Text = "Couldn't update " + module.Name + ": " + PaneText.Short(ex.Message);
+                if (IsLoaded) _status.Text = "Couldn't update " + module.Name + ": " + (RuntimeReplacedReason(ex) ?? PaneText.Short(ex.Message));
             }
             finally
             {
@@ -996,6 +1020,39 @@ namespace DesktopAICompanion.Wpf
         /// A failure part-way deletes what this call staged (F366) and rethrows, so the caller's catch has
         /// nothing of this call's left to clean up.
         /// </summary>
+        /// <summary>What a module update says when .NET was replaced under the running app (N-host-module-update-runtime-01).</summary>
+        internal const string RuntimeReplacedText =
+            ".NET was updated while the app was running, so no module can be updated until the app restarts. Restart it, then update again.";
+
+        /// <summary>
+        /// Whether <paramref name="ex"/> (or an inner exception) is a framework assembly that could not be loaded: a
+        /// FileNotFoundException or FileLoadException naming a System.* or Microsoft.* assembly. Seen 2026-11-23: a .NET
+        /// servicing update installed a new runtime and removed the folder of the one the app was running on, and
+        /// ZipFile, loaded lazily on the first module update, could no longer be found, so each module's line read the raw
+        /// loader text and nothing named the cause. Pure.
+        /// </summary>
+        internal static bool IsFrameworkLoadFailure(Exception ex)
+        {
+            for (Exception e = ex; e != null; e = e.InnerException)
+            {
+                var missing = e as FileNotFoundException;
+                var refused = e as FileLoadException;
+                string name = missing != null ? missing.FileName : refused != null ? refused.FileName : null;
+                if (string.IsNullOrEmpty(name)) continue;
+                if (name.StartsWith("System.", StringComparison.Ordinal) || name.StartsWith("Microsoft.", StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>The words for an update that failed because the process's own runtime folder is gone, else null.</summary>
+        private string RuntimeReplacedReason(Exception ex)
+        {
+            if (!IsFrameworkLoadFailure(ex) || _seams.RuntimeFolderGone == null) return null;
+            bool gone;
+            try { gone = _seams.RuntimeFolderGone(); } catch { gone = false; }
+            return gone ? RuntimeReplacedText : null;
+        }
+
         private async Task<string> StageUpdateAsync(CatalogModule module, CancellationToken token)
         {
             string installDir = SafeModuleDir(module.Id);   // validates the id, and where it will land
@@ -1216,9 +1273,18 @@ namespace DesktopAICompanion.Wpf
                             }
                             catch (Exception ex)
                             {
-                                // This module's line, and the run goes on to the next one.
+                                // This module's line, and the run goes on to the next one -- unless .NET itself was replaced
+                                // under the app (N-host-module-update-runtime-01): then every module after it fails the same
+                                // way, so the run stops here and says what finishes it.
                                 DiscardStaged(stagedHere);
-                                lines[toFetch[n]] = "✗ Couldn't update " + module.Name + ": " + PaneText.Short(ex.Message);
+                                string replaced = RuntimeReplacedReason(ex);
+                                lines[toFetch[n]] = "✗ Couldn't update " + module.Name + ": " + (replaced ?? PaneText.Short(ex.Message));
+                                if (replaced != null)
+                                {
+                                    for (int rest = n + 1; rest < toFetch.Count; rest++)
+                                        lines[toFetch[rest]] = "✗ Stopped before updating " + offers[toFetch[rest]].Module.Name + ".";
+                                    break;
+                                }
                             }
                         }
                     }
@@ -1301,7 +1367,15 @@ namespace DesktopAICompanion.Wpf
                 // Through the save-then-restart gate (RA-248, RA-249): a marker write that throws (RA-296) never
                 // reaches the restart, and the catch below names the failure.
                 Program.TryRequestRestartAfterSave(
-                    delegate { DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id); return true; },
+                    delegate
+                    {
+                        // The folder AND the id the loader ADMITTED its module under, in one write (N-audit-1106-241; Codex
+                        // ff5c1ae9, point 3b: never a fresh read of Info, which a module can change): data and the sign-in
+                        // grant go only under that id; a module that was not loaded proves none, and keeps both.
+                        string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;
+                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, admitted ?? "");
+                        return true;
+                    },
                     RestartToApply);
             }
             catch (Exception ex) { _status.Text = "Couldn't uninstall " + displayName + ": " + PaneText.Short(ex.Message); }
@@ -1643,6 +1717,8 @@ namespace DesktopAICompanion.Wpf
         internal Func<string, bool> IsStaged;
         internal Func<string, bool> IsBeingRemoved;
         internal Func<string, ModuleInfo> LoadedInfo;
+        /// <summary>The id the loader admitted the module in a folder under (round 3, point 3b); null when none loaded.</summary>
+        internal Func<string, string> AdmittedIdOf;
         internal Func<CatalogModule, CancellationToken, Task<byte[]>> DownloadVerified;
         /// <summary>Forgetting a pending uninstall of a module just installed (F352): the shipped removal marker. Install's
         /// own call since N-audit-1106-031, so a probe's install never touches the data folder's marker.</summary>
@@ -1662,11 +1738,19 @@ namespace DesktopAICompanion.Wpf
         /// <summary>Why a module on disk did not load, or null (2026-11-02, so a Reinstall row can be laid out under
         /// --wpf-options-selftest): the running host's failures, shipped. Null in a probe that sets none: no module failed.</summary>
         internal Func<string, DesktopAICompanion.Plugins.ModuleLoadFailure> LoadFailure;
+        /// <summary>Whether the .NET runtime folder this process loaded from is gone (N-host-module-update-runtime-01): the
+        /// folder of the core library, shipped. Null in a probe that sets none: the runtime is where it was.</summary>
+        internal Func<bool> RuntimeFolderGone;
 
         internal static ModulesPaneSeams Live()
         {
             return new ModulesPaneSeams
             {
+                RuntimeFolderGone = delegate
+                {
+                    string folder = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+                    return !string.IsNullOrEmpty(folder) && !Directory.Exists(folder);
+                },
                 ModulesRoot = Path.Combine(AppContext.BaseDirectory, "modules"),
                 StagingRoot = DesktopAICompanion.Plugins.PendingModuleUpdates.DefaultStagingRoot,
                 MarkForUpdate = DesktopAICompanion.Plugins.PendingModuleUpdates.MarkForUpdate,
@@ -1674,9 +1758,12 @@ namespace DesktopAICompanion.Wpf
                 IsBeingRemoved = DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked,
                 UnmarkRemoval = DesktopAICompanion.Plugins.PendingModuleRemovals.Unmark,
                 LoadedInfo = ModulesPaneControl.LiveLoadedInfo,
+                AdmittedIdOf = ModulesPaneControl.LiveAdmittedId,
                 DownloadVerified = delegate (CatalogModule m, CancellationToken t)
                 {
-                    return RemoteCatalogClient.DownloadVerifiedAsync(m.Url, m.Sha256, RemoteCatalogClient.MaximumModuleBytes, t);
+                    // The host's own Install or Update: the proxy sign-in may go with it (N-audit-1106-387).
+                    return RemoteCatalogClient.DownloadVerifiedAsync(m.Url, m.Sha256, RemoteCatalogClient.MaximumModuleBytes,
+                        proxySignIn: true, cancellationToken: t);
                 },
                 AskYesNo = delegate (string text, string caption, MessageBoxImage icon)
                 {
@@ -1684,7 +1771,10 @@ namespace DesktopAICompanion.Wpf
                 },
                 CountsAsLoaded = false,
                 // Pressing Check is an explicit "check NOW": the shared copy is dropped and REFILLED (F286).
-                RefreshCatalog = delegate (CancellationToken token) { return RemoteCatalogClient.RefreshSharedAsync(token); },
+                RefreshCatalog = delegate (CancellationToken token)
+                {
+                    return RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: token);
+                },
                 CopyText = Clipboard.SetText,
                 SignInGranted = delegate (string id)
                 {

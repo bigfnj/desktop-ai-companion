@@ -541,9 +541,11 @@ Assert-True (
 # 2. A degenerate rect releases. Minimised windows report one, and pinning to it teleports the pet.
 # 3. hwndWindow is a PROPERTY that clears the grip. Nine sites drop that handle for their own reasons and a
 #    grip surviving one of them pins the pet to a window it is no longer tracking.
+# Since lane bl/d the re-read and the release test are one method, GripWindowLost (N-bd-int-w3-13 added the cloak to
+# it, N-audit-1106-228 the visible frame), called by the grip branch with the live handle: 1 is the call, 2 its body.
 Assert-True (
-    $formPetSource -match '(?s)windowGrip != WindowGrip\.None[\s\S]{0,600}?GetWindowRect\(new HandleRef\(this, hwndWindow\)' -and
-    $formPetSource -match '(?s)windowGrip != WindowGrip\.None[\s\S]{0,600}?gripRect\.Right <= gripRect\.Left' -and
+    $formPetSource -match '(?s)windowGrip != WindowGrip\.None[\s\S]{0,600}?if \(GripWindowLost\(hwndWindow, out gripRect\)\)' -and
+    $formPetSource -match '(?s)static bool GripWindowLost\(IntPtr window, out NativeMethods\.RECT rect\)[\s\S]{0,400}?!SurfaceRect\(window, out rect\) \|\|\s*rect\.Right <= rect\.Left \|\| rect\.Bottom <= rect\.Top;' -and
     # The CONDITION, not just the assignment. Asserting only that the property body mentions
     # `windowGrip = WindowGrip.None` passes a setter whose guard has been disabled -- the statement is
     # still there, just unreachable. Negative-tested: this is the version that fails when the guard goes.
@@ -2691,7 +2693,7 @@ $remoteCatalogCodeHost = Remove-LineComments (Get-Content -LiteralPath (Join-Pat
 $appVersionBody = Get-MethodBody $remoteCatalogCodeHost 'public static async Task<string> FetchAppVersionAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($appVersionBody.Length -gt 0) 'FetchAppVersionAsync was located'
 Assert-True (
-    $appVersionBody -cmatch 'FetchSharedBytesAsync\(cancellationToken\)' -and
+    $appVersionBody -cmatch 'FetchSharedBytesAsync\(false, cancellationToken\)' -and
     $appVersionBody -cnotmatch 'SecureDownload\.DownloadBytesAsync\(' -and
     $appVersionBody -cmatch 'ParseAppVersion\('
 ) 'the app-version check reads the shared catalog bytes and still parses only its own block'
@@ -2710,7 +2712,7 @@ Assert-True (
     $companionsCheckBody.Length -gt 0 -and $modulesCheckBody.Length -gt 0 -and $modulesLiveSeams.Length -gt 0 -and
     $companionsCheckBody -cmatch 'RemoteCatalogClient\.RefreshSharedAsync\(' -and $companionsCheckBody -cnotmatch 'InvalidateShared\(\)' -and
     $modulesCheckBody -cmatch '_lastCatalog = await _seams\.RefreshCatalog\(_netCts\.Token\);' -and $modulesCheckBody -cnotmatch 'InvalidateShared\(\)' -and
-    $modulesLiveSeams -cmatch 'RefreshCatalog = delegate \(CancellationToken token\) \{ return RemoteCatalogClient\.RefreshSharedAsync\(token\); \},' -and
+    $modulesLiveSeams -cmatch 'RefreshCatalog = delegate \(CancellationToken token\)\s*\{\s*return RemoteCatalogClient\.RefreshSharedAsync\(proxySignIn: (?:true|false), cancellationToken: token\);\s*\},' -and
     $modulesLiveSeams -cnotmatch 'InvalidateShared\(\)'
 ) "both panes' check-now buttons refill the shared catalog copy rather than dropping it for the next pane to fetch again"
 
@@ -4575,7 +4577,7 @@ Assert-True ($liveSeamsWiring.Length -gt 0 -and $updatePathBodies.Count -eq 5 -a
     @($updatePathBodies | Where-Object { $_.Length -eq 0 }).Count -eq 0) (
     'ModulesPaneSeams.Live and the five update-path methods of the Modules pane were located')
 Assert-True (
-    $liveSeamsWiring -cmatch 'RemoteCatalogClient\.DownloadVerifiedAsync\(m\.Url, m\.Sha256, RemoteCatalogClient\.MaximumModuleBytes, t\)' -and
+    $liveSeamsWiring -cmatch 'RemoteCatalogClient\.DownloadVerifiedAsync\(m\.Url, m\.Sha256, RemoteCatalogClient\.MaximumModuleBytes,\s*proxySignIn: (?:true|false), cancellationToken: t\)' -and
     $liveSeamsWiring -cmatch 'MessageBox\.Show\(text, caption, MessageBoxButton\.YesNo, icon\) == MessageBoxResult\.Yes' -and
     $liveSeamsWiring -cmatch 'MarkForUpdate = DesktopAICompanion\.Plugins\.PendingModuleUpdates\.MarkForUpdate,' -and
     $liveSeamsWiring -cmatch 'IsStaged = DesktopAICompanion\.Plugins\.PendingModuleUpdates\.IsStaged,' -and
@@ -4726,7 +4728,7 @@ function Remove-PsLineComments {
 }
 $insightCatalogCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\RemoteCatalog.cs') -Raw)
 $insightAppVersionBody = Get-MethodBody $insightCatalogCode 'public static async Task<string> FetchAppVersionAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
-$insightSharedBody = Get-MethodBody $insightCatalogCode 'public static async Task<RemoteCatalog> FetchSharedAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
+$insightSharedBody = Get-MethodBody $insightCatalogCode 'private static async Task<RemoteCatalog> FetchSharedAsync(bool proxySignIn, CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 $insightFetchBody = Get-MethodBody $insightCatalogCode 'public static async Task<RemoteCatalog> FetchAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($insightAppVersionBody.Length -gt 0 -and $insightSharedBody.Length -gt 0 -and $insightFetchBody.Length -gt 0) (
     'catalog-insight: FetchAppVersionAsync, FetchSharedAsync and FetchAsync were located')
@@ -4882,7 +4884,10 @@ $downloadBracketBody = Get-MethodBody $fortunesIndexCode 'private async Task<str
 $importBracketBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> ImportPacksAsync()' $indexStops
 Assert-True ($downloadBracketBody.Length -gt 0 -and $importBracketBody.Length -gt 0) 'DownloadPacksAsync and ImportPacksAsync exist and could be sliced out for their folder-write brackets'
 $dlTaken = $downloadBracketBody.IndexOf('IDisposable ownWrites = BeginOwnFolderWrites();', [StringComparison]::Ordinal)
-$dlWrite = $downloadBracketBody.IndexOf('await File.WriteAllBytesAsync(', [StringComparison]::Ordinal)
+# The FIRST write, whichever form it takes: the repair through the importer, the create-new write, or a plain write.
+$dlWrites = @(@('ReplaceKeepingRefusedCopy(', 'await WriteNewPackAsync(', 'File.WriteAllBytesAsync(') |
+    ForEach-Object { $downloadBracketBody.IndexOf($_, [StringComparison]::Ordinal) } | Where-Object { $_ -ge 0 } | Sort-Object)
+$dlWrite = if ($dlWrites.Count -gt 0) { $dlWrites[0] } else { -1 }
 $dlRebuild = $downloadBracketBody.IndexOf('await RebuildEngineAsync(IndexChange.Packs);', [StringComparison]::Ordinal)
 $dlReleased = $downloadBracketBody.IndexOf('ownWrites.Dispose()', [StringComparison]::Ordinal)
 Assert-True ($dlTaken -ge 0 -and $dlWrite -gt $dlTaken -and $dlRebuild -gt $dlWrite -and $dlReleased -gt $dlRebuild) (
@@ -5474,17 +5479,17 @@ Assert-True ($tqContracts -cmatch 'public interface ICatalogListing\s*\{\s*Syste
 $hfStops = @("`n        private ", "`n        internal ", "`n        public ")
 $hfSecureDownload = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\SecureDownload.cs') -Raw)
 $hfRemoteCatalog = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\RemoteCatalog.cs') -Raw)
-$hfCatalogEntry = Get-MethodBody $hfSecureDownload 'public static Task<byte[]> DownloadBytesAsync(Uri uri, int maximumBytes, CancellationToken ct)' $hfStops
-$hfCatalogFetch = Get-MethodBody $hfRemoteCatalog 'private static async Task<byte[]> FetchBytesAsync(CancellationToken cancellationToken)' $hfStops
+$hfCatalogEntry = Get-MethodBody $hfSecureDownload 'public static Task<byte[]> DownloadBytesAsync(Uri uri, int maximumBytes, bool proxySignIn, CancellationToken ct)' $hfStops
+$hfCatalogFetch = Get-MethodBody $hfRemoteCatalog 'private static async Task<byte[]> FetchBytesAsync(bool proxySignIn, CancellationToken cancellationToken)' $hfStops
 $hfAssetFetch = Get-MethodBody $hfRemoteCatalog 'internal static async Task<byte[]> DownloadVerifiedAsync(' $hfStops
 Assert-True ($hfCatalogEntry.Length -gt 0 -and $hfCatalogFetch.Length -gt 0 -and $hfAssetFetch.Length -gt 0) (
     'host-fixes: the catalog download entry, FetchBytesAsync and the asset DownloadVerifiedAsync were located')
-Assert-True ($hfCatalogEntry -cmatch 'return DownloadBytesAsync\(uri, maximumBytes, CatalogLimits, null, ct\);' -and
+Assert-True ($hfCatalogEntry -cmatch 'return DownloadBytesAsync\(uri, maximumBytes, CatalogLimits, null, proxySignIn, ct\);' -and
     $hfCatalogEntry -cnotmatch 'AssetLimits' -and
-    $hfCatalogFetch -cmatch 'SecureDownload\.DownloadBytesAsync\(\s*uri, MaximumCatalogBytes, cancellationToken\)' -and
+    $hfCatalogFetch -cmatch 'SecureDownload\.DownloadBytesAsync\(\s*uri, MaximumCatalogBytes, proxySignIn, cancellationToken\)' -and
     $hfCatalogFetch -cnotmatch 'AssetLimits') (
     'host-fixes: the catalog fetch goes through the entry that hands DownloadBytesAsync CatalogLimits, never AssetLimits')
-Assert-True ($hfAssetFetch -cmatch 'SecureDownload\.DownloadBytesAsync\(\s*uri, maximumBytes, SecureDownload\.AssetLimits, transport, cancellationToken\)' -and
+Assert-True ($hfAssetFetch -cmatch 'SecureDownload\.DownloadBytesAsync\(\s*uri, maximumBytes, SecureDownload\.AssetLimits, transport, proxySignIn, cancellationToken\)' -and
     $hfAssetFetch -cnotmatch 'CatalogLimits') (
     'host-fixes: a catalog asset download hands DownloadBytesAsync AssetLimits, never CatalogLimits')
 
@@ -8132,6 +8137,126 @@ Assert-True ($leRelLibrary -cmatch '\$env:GITHUB_ACTIONS -eq ''true''' -and $leR
 Assert-True ($leRelFaults.Count -eq 0) (
     'lane bl/e: the catalog generator and the freshness check take app.version from the newest published release, and CI gives gh its token' +
     $(if ($leRelFaults.Count) { ' -- ' + ($leRelFaults -join '; ') } else { '' }))
+
+# ---- lane bl/d ----
+# THE BRING-TO-FRONT OPTION IS GUARDED BY ITS PREDICATE, WITH THE STAGED PET EXCLUDED (N-bd-int-w3-12). FallDetect raises the
+# window a pet landed on only when the user's option is on and the pet is not a self-test's staged one; --hardening-selftest
+# asserts the predicate (RaisesLandedWindow) on every input, and this asserts the ARGUMENT at its one call site, which no
+# run can reach without raising a real window: flipping `!= null` or passing true would silently disable the option. On
+# comment-stripped FallDetect, ending at RiseDetect. WITNESS first: the body was found and holds the raise itself.
+$bldForm = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\FormCompanion.cs') -Raw)
+$bldFall = Get-MethodBody $bldForm 'private WindowTopHit FallDetect(double y)' @("`n        private WindowTopHit RiseDetect(")
+Assert-True ($bldFall.Length -gt 0 -and [regex]::Matches($bldFall, 'NativeMethods\.SetForegroundWindow\(').Count -eq 1) (
+    'lane bl/d: WITNESS FallDetect was found in comment-stripped FormCompanion.cs and raises a window exactly once')
+Assert-True ($bldFall -cmatch 'if \(RaisesLandedWindow\(EnumWindowsForSelfTest != null, \(\) => Program\.MyData\.GetWindowForeground\(\)\)\)\s*\{\s*NativeMethods\.ShowWindow\(window, 5\);\s*NativeMethods\.SetForegroundWindow\(window\);') (
+    'lane bl/d: FallDetect raises the landed-on window only under RaisesLandedWindow(EnumWindowsForSelfTest != null, the option) (N-bd-int-w3-12)')
+
+# THE WEEKLY COMPANION CHECK SHOWS ITS ANSWER (N-bd-w6-docs-1-04). --hardening-selftest asserts the balloon's words
+# (StartUp.PetUpdateBalloon); this asserts that RunPetUpdateCheckAsync asks for it with the check's own count, AFTER
+# that count exists, and hands both strings to the tray icon's balloon whose click opens Settings, Companions. On the
+# comment-stripped method, ending at the next private member. WITNESS first: the body and its stale list were found.
+$bldPetCheck = Get-MethodBody (Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\StartUp.cs') -Raw)) 'private async System.Threading.Tasks.Task RunPetUpdateCheckAsync()'
+$bldStaleAt = $bldPetCheck.IndexOf('List<string> stale = ', [StringComparison]::Ordinal)
+Assert-True ($bldPetCheck.Length -gt 0 -and $bldStaleAt -ge 0) (
+    'lane bl/d: WITNESS RunPetUpdateCheckAsync and its stale list were found in comment-stripped StartUp.cs')
+$bldBalloonAt = $bldPetCheck.IndexOf('string[] balloon = PetUpdateBalloon(stale.Count);', [StringComparison]::Ordinal)
+Assert-True ($bldBalloonAt -gt $bldStaleAt -and
+             $bldPetCheck -cmatch 'if \(balloon != null\)\s*PostToUi\(delegate\s*\{\s*if \(pi != null\)\s*pi\.ShowBalloon\(balloon\[0\], balloon\[1\], delegate \{ DesktopAICompanion\.Wpf\.OptionsShell\.Open\("Companions"\); \}\);') (
+    'lane bl/d: the weekly companion check shows its count in a balloon that opens Settings, Companions (N-bd-w6-docs-1-04)')
+
+# ---- lane bl/d round 2 ----
+# THE LEGACY DATA FOLDER IS NAMED, NEVER MOVED (N-audit-1106-233, revised 2026-11-28). Who owns a folder ids used to share
+# cannot be proved from one launch's admitted modules, so LoadFrom only names it, once, after every module is admitted and
+# before any Init, and nothing in the module host moves a data folder. --module-host-selftest asserts the note's outcome;
+# this asserts the call, its argument and its order, and that no Directory.Move is left in ModuleHost.cs. Comment-stripped.
+$bld2Host = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\ModuleHost.cs') -Raw)
+$bld2Loader = Get-MethodBody $bld2Host 'public int LoadFrom(string modulesRoot, IHost host, Action<string> log, IReadOnlyCollection<string> pendingRemoval)'
+$bld2Admit = $bld2Loader.IndexOf('admitted.Add(new Admitted {', [StringComparison]::Ordinal)
+$bld2Move = $bld2Loader.IndexOf('NoteLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);', [StringComparison]::Ordinal)
+$bld2Init = $bld2Loader.IndexOf('module.Init(host)', [StringComparison]::Ordinal)
+Assert-True ($bld2Loader.Length -gt 0 -and $bld2Admit -ge 0 -and $bld2Init -ge 0) (
+    'lane bl/d r2: WITNESS LoadFrom was found in comment-stripped ModuleHost.cs, with its admission and its Init')
+Assert-True ($bld2Move -gt $bld2Admit -and $bld2Init -gt $bld2Move -and [regex]::Matches($bld2Loader, 'NoteLegacyDataFolders\(').Count -eq 1 -and
+             $bld2Host.IndexOf('Directory.Move(', [StringComparison]::Ordinal) -lt 0) (
+    'lane bl/d r2: LoadFrom names legacy data folders once, after admitting every module and before any Init, and moves none (N-audit-1106-233)')
+
+# THE UNINSTALL AND THE IDENTITY ARE ONE WRITE (N-audit-1106-241, revised 2026-11-28). --module-host-selftest asserts what a
+# marker line with, without and with an unknown identity removes; this asserts the Modules pane writes the one line with the
+# id the loader ADMITTED its module under (Codex ff5c1ae9, point 3b: never a reread of Info; "" when none was loaded), and
+# that the shipped seam is the loader's snapshot. Comment-stripped ModulesPaneControl.cs.
+$bld2Pane = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\ModulesPaneControl.cs') -Raw)
+Assert-True ($bld2Pane -cmatch 'string admitted = _seams\.AdmittedIdOf != null \? _seams\.AdmittedIdOf\(id\) : null;\s*DesktopAICompanion\.Plugins\.PendingModuleRemovals\.MarkForRemovalWithIdentity\(id, admitted \?\? ""\);' -and
+             $bld2Pane -cmatch 'AdmittedIdOf = ModulesPaneControl\.LiveAdmittedId,' -and
+             $bld2Pane -cnotmatch 'PendingModuleRemovals\.MarkForRemoval\(id\)') (
+    'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared, in one write (N-audit-1106-241)')
+
+# PROXY SIGN-IN ONLY FROM THE HOST'S OWN BUTTONS (N-audit-1106-387, revised 2026-11-28). --security-selftest asserts the
+# handler (credentials only when a call opts in) and the words for a withheld sign-in; this asserts WHO opts in, which no
+# self-test reaches without pressing a real button: each pane's one Check fetch and one Install/Update download pass
+# proxySignIn: true, nothing else in src does (the launch checks, the module catalog verbs, the pane dispatcher that runs
+# module buttons), and no ambient mark exists (an AsyncLocal reached every module action and could outlive it). On
+# comment-stripped sources. WITNESS first: each pane's press paths were found.
+$bld2Pets = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\CompanionsPaneControl.cs') -Raw)
+$bld2Mods = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\ModulesPaneControl.cs') -Raw)
+Assert-True ([regex]::Matches($bld2Pets, 'RemoteCatalogClient\.RefreshSharedAsync\(').Count -eq 1 -and
+             [regex]::Matches($bld2Pets, 'RemoteCatalogClient\.DownloadVerifiedAsync\(').Count -eq 1 -and
+             [regex]::Matches($bld2Mods, 'RemoteCatalogClient\.RefreshSharedAsync\(').Count -eq 1 -and
+             [regex]::Matches($bld2Mods, 'RemoteCatalogClient\.DownloadVerifiedAsync\(').Count -eq 1) (
+    'lane bl/d r2: WITNESS the Companions and Modules panes each make one Check fetch and one Install/Update download')
+Assert-True ($bld2Pets -cmatch 'RemoteCatalogClient\.RefreshSharedAsync\(proxySignIn: true, cancellationToken: _netCts\.Token\)' -and
+             $bld2Pets -cmatch 'RemoteCatalogClient\.DownloadVerifiedAsync\(\s*pet\.Url, pet\.Sha256, CompanionXmlValidator\.MaximumXmlBytes, proxySignIn: true, ' -and
+             $bld2Mods -cmatch 'RemoteCatalogClient\.RefreshSharedAsync\(proxySignIn: true, cancellationToken: token\)' -and
+             $bld2Mods -cmatch 'RemoteCatalogClient\.DownloadVerifiedAsync\(m\.Url, m\.Sha256, RemoteCatalogClient\.MaximumModuleBytes,\s*proxySignIn: true, ') (
+    'lane bl/d r2: the host''s own Check, Install and Update opt in to the proxy sign-in (N-audit-1106-387)')
+$bld2OptIns = 0
+foreach ($bld2File in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src') -Recurse -Filter '*.cs') {
+    $bld2OptIns += [regex]::Matches((Remove-LineComments (Get-Content -LiteralPath $bld2File.FullName -Raw)), 'proxySignIn: true').Count
+}
+$bld2Secure = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\SecureDownload.cs') -Raw)
+Assert-True ($bld2OptIns -eq 4 -and $bld2Secure.IndexOf('AsyncLocal', [StringComparison]::Ordinal) -lt 0) (
+    'lane bl/d r2: nothing else in src opts in to the proxy sign-in, and no ambient mark exists (N-audit-1106-387)')
+
+# THE SESSIONS ROW IS FED THE TICK'S SCREEN READ (N-audit-1106-108). --module-selftest=agentflow asserts the row's words for
+# every combination (SessionsLine with a screen count or none); this asserts the WIRING no self-test tick reaches without a
+# real VS Code panel: the sweep's unpressed count is taken only when a panel was read and no card was unreadable, it is
+# handed to the UI thread and stored there BEFORE Apply builds the row, and Apply passes it. On comment-stripped
+# AgentFlowModule.cs. WITNESS first: the store and the Apply call were found.
+$bld2Flow = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'modules\AgentFlow\AgentFlowModule.cs') -Raw)
+$bld2Store = $bld2Flow.IndexOf('_screenPrompts = forScreenPrompts;', [StringComparison]::Ordinal)
+$bld2Apply = $bld2Flow.IndexOf('Apply(forApply, forWatchClaude, forWatchCodex);', [StringComparison]::Ordinal)
+Assert-True ($bld2Store -ge 0 -and $bld2Apply -ge 0) (
+    'lane bl/d r2: WITNESS the tick stores its screen count and calls Apply, in comment-stripped AgentFlowModule.cs')
+Assert-True ($bld2Flow -cmatch 'if \(sawPanel && !sawBlind\) screenPrompts = pass\.Unpressed\.Count;' -and
+             $bld2Store -lt $bld2Apply -and
+             $bld2Flow -cmatch '_sessionsLine = SessionsLine\(results, scannedClaude, scannedCodex, _screenPrompts\);') (
+    'lane bl/d r2: the sessions row is built from the tick''s screen read, stored before Apply (N-audit-1106-108)')
+
+# A PACK ON DISK THE LOADER REFUSED IS REPAIRED, NEVER OVERWRITTEN IN PLACE (N-audit-1106-216, owner decision (b); revised
+# 2026-11-28 for Codex bdd89f78 point 6). --module-selftest=fortunes asserts the pieces (RefusedOnDisk with each file's
+# SHA-256, DecidePackWrite, create-new, ReplaceKeepingRefusedCopy keeping the refused copy, the status clause); this asserts
+# their WIRING in the two pane paths no self-test drives (they need a live host's catalog): Download selected asks
+# DecidePackWrite against the files SHOWN, leaves what it must, repairs through the importer, and writes a new pack only
+# create-new; Available online labels the repair rows from what CacheMissingPacks recorded. Comment-stripped. WITNESS first.
+$bld2Fort = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'modules\Fortunes\FortunesModule.cs') -Raw)
+$bld2Download = Get-MethodBody $bld2Fort 'private async Task<string> DownloadPacksAsync()'
+$bld2Listing = Get-MethodBody $bld2Fort 'private IReadOnlyList<ListItem> LoadAvailablePackItems()'
+$bld2Cache = Get-MethodBody $bld2Fort 'private int CacheMissingPacks(IReadOnlyList<CatalogItem> items)'
+Assert-True ($bld2Download.Length -gt 0 -and $bld2Listing.Length -gt 0 -and $bld2Cache.Length -gt 0 -and
+             [regex]::Matches($bld2Download, 'DecidePackWrite\(').Count -eq 1) (
+    'lane bl/d r2: WITNESS DownloadPacksAsync, LoadAvailablePackItems and CacheMissingPacks were found, the download deciding in one place')
+Assert-True ($bld2Download -cmatch 'PackWrite write = DecidePackWrite\(item\.Id, directory, shown, out leftReason\);\s*if \(write == PackWrite\.Leave\)\s*\{[^}]*continue;\s*\}\s*if \(write == PackWrite\.Replace\)\s*\{\s*string listed = shown\[item\.Id\];\s*RepairResult repair = await Task\.Run\(delegate \{ return ReplaceKeepingRefusedCopy\(bytes, item\.Id, directory, listed, _shutdown\.Token\); \}\);\s*if \(!repair\.Replaced\)\s*\{[^}]*continue;\s*\}[^}]*\}\s*else\s*await WriteNewPackAsync\(destination, bytes, _shutdown\.Token\);' -and
+             $bld2Download.IndexOf('File.WriteAllBytesAsync(', [StringComparison]::Ordinal) -lt 0 -and
+             $bld2Listing -cmatch 'Detail = _refusedOnDisk\.ContainsKey\(pack\.Id\) \? RefusedOnDiskDetail : detail,' -and
+             $bld2Cache -cmatch 'foreach \(KeyValuePair<string, string> shown in RefusedOnDisk\(_availablePacks, FortunePaths\.FortunesDir\)\)\s*_refusedOnDisk\[shown\.Key\] = shown\.Value;') (
+    'lane bl/d r2: Download selected repairs a pack on disk through the importer and Available online labels it (N-audit-1106-216)')
+# ...and the digests it is bound to are the ones SHOWN when Download was pressed (Codex d4443cdc, point b): taken from the
+# live set by ShownDigestsOf before the method's first await, and the live set read nowhere else in it, so a Check online
+# that rebuilds it during the downloads cannot lend a later file's digest to the repair.
+$bld2FirstAwait = $bld2Download.IndexOf('await ', [StringComparison]::Ordinal)
+$bld2Snapshot = $bld2Download.IndexOf('Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);', [StringComparison]::Ordinal)
+Assert-True ($bld2Snapshot -ge 0 -and $bld2FirstAwait -gt $bld2Snapshot -and
+             [regex]::Matches($bld2Download, '_refusedOnDisk').Count -eq 1) (
+    'lane bl/d r2: Download selected binds each repair to the digest shown when it was pressed (N-audit-1106-216)')
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

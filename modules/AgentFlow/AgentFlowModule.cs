@@ -766,6 +766,10 @@ namespace DesktopAICompanion.AgentFlow
             else Log("no UI context at Init, so the first scan waits for the timer");
         }
 
+        /// <summary>Self-test: the guard removal Shutdown started on a worker (N-audit-1106-093), and the thread it ran on.</summary>
+        internal System.Threading.Tasks.Task ShutdownGuardRemovalForSelfTest;
+        internal int ShutdownGuardRemovalThreadForSelfTest;
+
         public void Shutdown()
         {
             BeginShutdown();
@@ -773,8 +777,16 @@ namespace DesktopAICompanion.AgentFlow
             // The standing focus guard leaves with the module (1.12.3): every panel's originals back exactly.
             if (_focusGuardOn)
             {
-                // Best effort; whatever this cannot reach, and any install still on its way, lapses with its lease.
-                CdpApprover.RemoveFocusGuard(CdpPort, 1000);
+                // Best effort; whatever this cannot reach, and any install still on its way, lapses with its lease. ON A
+                // WORKER (N-audit-1106-093), as OnTick's identical removal is: it is two HTTP GETs and a CDP session with
+                // its own deadlines, and Shutdown runs on the caller's thread, the UI thread at app exit. A process that
+                // ends before the worker finishes leaves the guard to its lease, the fallback it already had.
+                int guardPort = CdpPort;
+                ShutdownGuardRemovalForSelfTest = System.Threading.Tasks.Task.Run(delegate
+                {
+                    ShutdownGuardRemovalThreadForSelfTest = Environment.CurrentManagedThreadId;
+                    CdpApprover.RemoveFocusGuard(guardPort, 1000);
+                });
                 _focusGuardOn = false;
             }
             if (_timer != null)
@@ -1095,6 +1107,9 @@ namespace DesktopAICompanion.AgentFlow
                 // taken on the user's behalf, and several in one sweep are several actions.
                 List<string> pressNotes = null;
                 int? visibleCodexApprovalCount = null;
+                // The prompts this sweep read and left alone, for the Status card's sessions row (N-audit-1106-108): a count
+                // only when a panel was read and no card was unreadable, so the row falls back to the transcripts otherwise.
+                int? screenPrompts = null;
                 if (mayLook)
                 {
                     if (_resetPressBudget) { _resetPressBudget = false; _pressBudget.Reset(); }
@@ -1117,11 +1132,12 @@ namespace DesktopAICompanion.AgentFlow
                         // Every prompt the pass read and left alone: since 1.11.0 the sweep reads every panel
                         // whatever it pressed, so this is every unpressed prompt on screen.
                         found = ScreenPrompt.Combine(pass.Unpressed);
+                        if (sawPanel && !sawBlind) screenPrompts = pass.Unpressed.Count;
                         if (!sawBlind && pass.CodexPromptCountKnown) visibleCodexApprovalCount = pass.VisibleCodexApprovalCount;
                     }
                     catch (Exception)
                     {
-                        approvalNote = null; sawPanel = false; sawBlind = false; found = null;
+                        approvalNote = null; sawPanel = false; sawBlind = false; found = null; screenPrompts = null;
                     }
                     pressedThisTick = pass.PressedAny;
                     pressNotes = pass.PressNotes;
@@ -1189,6 +1205,7 @@ namespace DesktopAICompanion.AgentFlow
                     // toggle dropped the qualification from a scan that never read Codex.
                     bool forWatchClaude = watchClaude, forWatchCodex = watchCodex;
                     int? forCodexCount = visibleCodexApprovalCount;
+                    int? forScreenPrompts = screenPrompts;
                     DateTimeOffset forCodexObservedAt = DateTimeOffset.UtcNow;
                     PostToUi(() =>
                     {
@@ -1199,6 +1216,7 @@ namespace DesktopAICompanion.AgentFlow
                         PublishBrokerApprovalCount(forCodexCount, forCodexObservedAt);
                         _portAnswering = portUp;
                         _panelReadable = panelUp;
+                        _screenPrompts = forScreenPrompts;
                         // The Status card (1.7.0): when this tick reported, and no panel census once the port is gone.
                         _lastCheckedAt = DateTimeOffset.Now;
                         if (!portUp)
@@ -2089,7 +2107,7 @@ namespace DesktopAICompanion.AgentFlow
             _lastStoodDown = stoodDown;
             // The Status card's row (1.7.0), saying which agent the scan was told not to read (N-audit-1106-107), as the scan
             // was told it, never the switch as it stands now (N-cxr-w34-05).
-            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex);
+            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, _screenPrompts);
             // ...and its Codex usage row (1.10.0), from the same scan: the figures ride in the rollouts, so no port is needed.
             _codexLine = CodexStatusLine(results, scannedCodex, LimitClock(), PauseAtLimit, PauseAtPercent);
 
@@ -3260,6 +3278,10 @@ namespace DesktopAICompanion.AgentFlow
         /// reads a field.
         /// </summary>
         private volatile bool _portAnswering;
+
+        /// <summary>The prompts the last tick's screen read found and nothing pressed, or null when it read no panel
+        /// (N-audit-1106-108). Written and read on the UI thread, beside the sessions row it feeds.</summary>
+        private int? _screenPrompts;
 
         /// <summary>
         /// Whether the last sweep could actually SEE the conversation.

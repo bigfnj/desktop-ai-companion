@@ -114,24 +114,42 @@ namespace DesktopAICompanion.AgentFlow
         /// </summary>
         internal static string SessionsLine(List<Detection> results, bool watchClaude, bool watchCodex)
         {
+            return SessionsLine(results, watchClaude, watchCodex, null);
+        }
+
+        /// <summary>
+        /// As above, with the prompts this tick's screen read found on screen and nothing pressed, or null when the screen
+        /// was not read (N-audit-1106-108, owner decision (A) with (B)'s wording as the fallback). The detector never
+        /// returns Blocked for Claude outside its default mode or Codex under "never", so a count from the transcripts
+        /// alone said "None waiting on a prompt." beside a prompt the same tick read off the screen. With a screen read,
+        /// the sessions in a VS Code panel are counted from the screen and every other one from its transcript; without
+        /// one, "None" is not claimed for the sessions in an auto mode, which nothing judged.
+        /// </summary>
+        internal static string SessionsLine(List<Detection> results, bool watchClaude, bool watchCodex, int? screenPrompts)
+        {
             if (!watchClaude && !watchCodex) return "Not watched: Watch Claude Code and Watch Codex are both off.";
-            string line = CountedSessionsLine(results);
+            string line = CountedSessionsLine(results, screenPrompts);
             if (!watchClaude) line += " Claude Code not counted: Watch Claude Code is off.";
             if (!watchCodex) line += " Codex not counted: Watch Codex is off.";
             return line;
         }
 
-        private static string CountedSessionsLine(List<Detection> results)
+        private static string CountedSessionsLine(List<Detection> results, int? screenPrompts)
         {
             if (results == null || results.Count == 0)
                 return "None active in the last " + ((int)(ActiveWindowSeconds / 60)).ToString(CultureInfo.InvariantCulture) + " minutes.";
             var order = new List<string>();
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-            int waiting = 0;
+            // The screen is authoritative for the sessions it reads (N-audit-1106-108): their prompts are counted once, from
+            // the screen, and their transcripts neither add to it nor leave them unjudged.
+            int waiting = screenPrompts.HasValue ? Math.Max(0, screenPrompts.Value) : 0;
+            int unjudged = 0;
             foreach (Detection detection in results)
             {
                 if (detection == null) continue;
-                if (detection.Outcome == DetectionOutcome.Blocked) waiting++;
+                bool onScreen = screenPrompts.HasValue && AgentHosts.ScreenReads(detection.Session);
+                if (!onScreen && detection.Outcome == DetectionOutcome.Blocked) waiting++;
+                else if (!onScreen && detection.Outcome == DetectionOutcome.StoodDownAutoMode) unjudged++;
                 string app = detection.Session == null ? null : AgentHosts.NameOf(detection.Session);
                 if (app == null)
                     app = detection.Session != null && detection.Session.Agent == "codex" ? "Codex (app not named)" : "Claude Code (app not named)";
@@ -144,7 +162,19 @@ namespace DesktopAICompanion.AgentFlow
             return results.Count.ToString(CultureInfo.InvariantCulture) + " active in the last "
                    + ((int)(ActiveWindowSeconds / 60)).ToString(CultureInfo.InvariantCulture) + " minutes: "
                    + string.Join(", ", parts.ToArray()) + ". "
-                   + (waiting == 0 ? "None waiting on a prompt." : waiting.ToString(CultureInfo.InvariantCulture) + " waiting on a prompt.");
+                   + WaitingClause(waiting, unjudged, screenPrompts.HasValue);
+        }
+
+        /// <summary>"N waiting on a prompt.", "None waiting on a prompt." only when every session was judged, and otherwise
+        /// the "None" that names what was not (N-audit-1106-108). Pure.</summary>
+        internal static string WaitingClause(int waiting, int unjudged, bool screenRead)
+        {
+            if (waiting > 0) return waiting.ToString(CultureInfo.InvariantCulture) + " waiting on a prompt.";
+            if (unjudged <= 0) return "None waiting on a prompt.";
+            return (screenRead ? "None waiting on screen in VS Code or that the transcripts can show; "
+                               : "None waiting that the transcripts can show; ")
+                   + unjudged.ToString(CultureInfo.InvariantCulture) + " in an auto mode"
+                   + (screenRead ? " outside VS Code" : "") + (unjudged == 1 ? " is" : " are") + " not judged.";
         }
 
         /// <summary>The panels row, from the last panel read: Claude Code panels by state, and the Codex panels. Pure.</summary>

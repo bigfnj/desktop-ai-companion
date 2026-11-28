@@ -419,11 +419,15 @@ namespace DesktopAICompanion.ReminderModule
                 // unseen; the personal reminders and the join question are asked on the card by the clock
                 // (1.1.0), which needs no companion, and are gated below.
                 bool quiet = QuietHours.IsQuiet(now, _settings.Get("quietFrom", ""), _settings.Get("quietTo", ""));
-                bool hush = _settings.GetBool("hushPresenting", true) && PresentationState.ShouldHush();
+                string hushCause = _settings.GetBool("hushPresenting", true) ? CurrentHushCause() : null;
+                bool hush = hushCause != null;
                 bool nobody = !AnyCompanionOnScreen();
                 bool suppress = quiet || hush || nobody;
                 if (!nobody) NoteReleased();
                 else if (!quiet && !hush && HasSomethingDue(events, now)) NoteHeld();
+                // The hush's own hold, once per hold with its cause (N-audit-1106-294, owner decision (a)).
+                if (!hush) NoteHushEnded();
+                else if (!quiet && HasSomethingDue(events, now)) NoteHushed(hushCause);
                 if (!suppress)
                 {
                     bool chime = _settings.GetBool("chime", true);
@@ -543,6 +547,10 @@ namespace DesktopAICompanion.ReminderModule
             return BriefingDue(now, out todayKey);
         }
 
+        /// <summary>The hush switch's label (N-audit-1106-294, owner decision (a)): it covers any fullscreen app, which is
+        /// what Windows' commonest busy answer means, and no longer names Do Not Disturb, which Windows may not report.</summary>
+        internal const string HushLabel = "Stay quiet while presenting or while an app is fullscreen";
+
         // Whether a hold has been logged and not yet released, so each hold is one line in and one line out.
         private bool _holdLogged;
 
@@ -558,6 +566,33 @@ namespace DesktopAICompanion.ReminderModule
             if (!_holdLogged) return;
             _holdLogged = false;
             _host.Log(Id, "reminders resume: a companion is on screen");
+        }
+
+        /// <summary>--module-selftest's seam for the hush: the cause it answers instead of asking Windows. Null in production.</summary>
+        internal Func<string> HushCauseForSelfTest;
+
+        private string CurrentHushCause()
+        {
+            Func<string> seam = HushCauseForSelfTest;
+            return seam != null ? seam() : PresentationState.HushCause();
+        }
+
+        // The cause of the hush hold last logged, null when none is: one line when a hold starts or its cause changes, one
+        // when it ends (N-audit-1106-294). A reminder whose window passed under a fullscreen app was dropped in silence.
+        private string _hushLogged;
+
+        private void NoteHushed(string cause)
+        {
+            if (string.Equals(cause, _hushLogged, StringComparison.Ordinal)) return;
+            _hushLogged = cause;
+            _host.Log(Id, "reminders held: " + cause + "; they stay pending until it ends, and a reminder whose time passes meanwhile is not said");
+        }
+
+        private void NoteHushEnded()
+        {
+            if (_hushLogged == null) return;
+            _hushLogged = null;
+            _host.Log(Id, "reminders resume: Windows no longer says now is a bad time to interrupt");
         }
 
         // The last feed error written to the diagnostics log, "" for none. A slot in a steady error state --
@@ -882,7 +917,7 @@ namespace DesktopAICompanion.ReminderModule
             fields.Add(new SettingField { Id = "skipAllDay", Label = "Skip all-day events", Kind = SettingKind.Bool, Group = "Filtering" });
             fields.Add(new SettingField { Id = "quietFrom", Label = "Quiet hours start (HH:mm, 24h; blank = off)", Kind = SettingKind.Text, Group = "Quiet hours" });
             fields.Add(new SettingField { Id = "quietTo", Label = "Quiet hours end (HH:mm, 24h; blank = off)", Kind = SettingKind.Text, Group = "Quiet hours" });
-            fields.Add(new SettingField { Id = "hushPresenting", Label = "Stay quiet while presenting or in Do Not Disturb", Kind = SettingKind.Bool, Group = "Quiet hours" });
+            fields.Add(new SettingField { Id = "hushPresenting", Label = HushLabel, Kind = SettingKind.Bool, Group = "Quiet hours" });
             fields.Add(new SettingField { Id = "briefingOn", Label = "Read me the day's agenda each morning", Kind = SettingKind.Bool, Group = "Daily briefing" });
             fields.Add(new SettingField { Id = "briefingTime", Label = "Briefing time (HH:mm, 24h)", Kind = SettingKind.Text, Group = "Daily briefing" });
             fields.Add(new SettingField { Id = "reactOn", Label = "Make the companion react when a reminder fires", Kind = SettingKind.Bool, Group = "Companion reaction" });
@@ -1313,6 +1348,9 @@ namespace DesktopAICompanion.ReminderModule
         // keep an event until it ENDS (N-audit-1106-042), so an all-day event with a link in its location or body was
         // offered here all day whenever no timed meeting was near (N-bd-w2-reminder-1-02); the join question and
         // meeting.current skip it the same way. The clock is the module's (ReminderClock), so the self-test can set it.
+        // Nor a meeting the announce filter drops (N-bd-w6-reminder-1-01, owner decision): with "Skip meetings I've declined"
+        // on, a declined meeting with a link was still the tray's "Join: <title>" while CurrentMeeting and the join
+        // question skipped it; the setting reads as covering every offer.
         private CalendarEvent BestJoinable()
         {
             CalendarSnapshot snap = _lastSnapshot;
@@ -1323,6 +1361,7 @@ namespace DesktopAICompanion.ReminderModule
             foreach (CalendarEvent e in snap.Events)
             {
                 if (e == null || e.AllDay) continue;
+                if (!PassesFilter(e)) continue;
                 DateTimeOffset end = e.End ?? e.Start.AddMinutes(60);
                 if (now < e.Start.AddMinutes(-10) || now > end) continue;   // not ongoing/imminent
                 string url, kind;

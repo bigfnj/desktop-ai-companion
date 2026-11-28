@@ -247,15 +247,32 @@ namespace DesktopAICompanion.Plugins
                 }
                 ok &= Check(sb, "hotkey registrar registers a valid combo as a live registration, not the no-op (" + (refusal ?? "registered") + ")",
                     CompanionHost.IsLiveHotkey(held));
+                // ---- lane bl/d ----
+                // N-audit-1106-013 (owner decision A): the handle tells the module whether it registered and, if not, why.
+                IHotkeyRegistration heldSays = held as IHotkeyRegistration;
+                ok &= Check(sb, "hotkey registrar: a live handle says it registered, with no reason (" +
+                                (heldSays == null ? "no IHotkeyRegistration" : heldSays.Registered + ", " + (heldSays.Reason ?? "null")) + ")",
+                    heldSays != null && heldSays.Registered && heldSays.Reason == null);
                 int secondError;
                 string secondRefusal;
                 using (IDisposable second = host.RegisterHotkey(combo, delegate { }, out secondError, out secondRefusal))
+                {
                     ok &= Check(sb, "hotkey registrar refuses a second registration of a combo the first still holds, and says why ("
                                     + (secondRefusal ?? "it registered") + ")",
                         !CompanionHost.IsLiveHotkey(second) && secondError == Ai.HotkeyListener.ErrorHotkeyAlreadyRegistered
                         && secondRefusal != null && secondRefusal.Contains(combo));
+                    IHotkeyRegistration secondSays = second as IHotkeyRegistration;
+                    ok &= Check(sb, "hotkey registrar: a refused handle tells the module it did not register, with the log's own reason (" +
+                                    (secondSays == null ? "no IHotkeyRegistration" : secondSays.Registered + ", " + (secondSays.Reason ?? "null")) + ")",
+                        secondSays != null && !secondSays.Registered && secondSays.Reason != null && secondSays.Reason == secondRefusal);
+                }
             }
             finally { held.Dispose(); }
+            // ---- lane bl/d rework (R5) ---- disposed, the same handle no longer claims a hotkey that will fire.
+            IHotkeyRegistration releasedSays = held as IHotkeyRegistration;
+            ok &= Check(sb, "hotkey registrar: a live handle says it is no longer registered once disposed (" +
+                            (releasedSays == null ? "no IHotkeyRegistration" : releasedSays.Registered + ", " + (releasedSays.Reason ?? "null")) + ")",
+                releasedSays != null && !releasedSays.Registered && releasedSays.Reason == CompanionHost.ReleasedReason);
             int againError;
             string againRefusal;
             using (IDisposable again = host.RegisterHotkey(combo, delegate { }, out againError, out againRefusal))

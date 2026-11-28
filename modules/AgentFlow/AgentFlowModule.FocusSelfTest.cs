@@ -600,7 +600,16 @@ namespace DesktopAICompanion.AgentFlow
                     module._settings.Set(SettingFocusGuard, "true");
                     FocusSweep(server, true, module.FocusGuardWanted, out pass);
                     module._focusGuardOn = true;
+                    int shutdownCaller = Environment.CurrentManagedThreadId;
                     module.Shutdown();
+                    // ---- lane bl/d ---- N-audit-1106-093: the removal runs on a worker, not on Shutdown's caller's thread.
+                    System.Threading.Tasks.Task removal = module.ShutdownGuardRemovalForSelfTest;
+                    bool removalDone = removal != null && removal.Wait(TimeSpan.FromSeconds(20));
+                    int removalThread = module.ShutdownGuardRemovalThreadForSelfTest;
+                    probe.Check("(N-audit-1106-093) Shutdown hands the guard's removal to a worker, off its caller's thread (" +
+                                (removal == null ? "no worker" : (removalDone ? "finished" : "not finished") +
+                                 (removalThread != 0 && removalThread != shutdownCaller ? " on a worker" : " on the caller's thread")) + ")",
+                        removal != null && removalDone && removalThread != 0 && removalThread != shutdownCaller);
                     string shut = page.State();
                     probe.Check("WITNESS (1.12.3) Shutdown takes the standing guard out of every panel, exactly (" + FocusBrief(shut) + ")",
                         FocusBool(shut, "A", "exact") && FocusBool(shut, "B", "exact")

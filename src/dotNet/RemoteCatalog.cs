@@ -155,6 +155,18 @@ namespace DesktopAICompanion
     }
 
     /// <summary>
+    /// A proxy asked for the Windows sign-in on a download the app started on its own, which sends none
+    /// (N-audit-1106-387, owner decision (b)). Its own type, so a pane can name the button that sends it.
+    /// </summary>
+    internal sealed class ProxySignInWithheldException : System.Net.Http.HttpRequestException
+    {
+        internal ProxySignInWithheldException(System.Net.Http.HttpRequestException inner)
+            : base("A proxy on this network asks for a Windows sign-in, which this download does not send: the app sends it only from " +
+                   "its own Check, Install and Update buttons",
+                   inner, System.Net.HttpStatusCode.ProxyAuthenticationRequired) { }
+    }
+
+    /// <summary>
     /// What the app says about the catalog: a failed fetch in its two cases' own words, the entries a read
     /// refused, the log line, and the sanitiser every echo of catalog content goes through. One place, so the
     /// Modules pane, the Companions pane and the log cannot word the same failure three ways.
@@ -266,6 +278,12 @@ namespace DesktopAICompanion
                 return "✗ The catalog was reached at " + at + " but could not be read: " + Reason(ex) + ". " +
                        "This is a fault in the published catalog, not in your install; try “" + retryButton +
                        "” again later.";
+            // A PROXY ASKED FOR THE SIGN-IN a fetch the app started on its own does not send (N-audit-1106-387): the
+            // button sends it, so it is named; "try again in a few minutes" would never get past that proxy.
+            for (Exception e = ex; e != null; e = e.InnerException)
+                if (e is ProxySignInWithheldException)
+                    return "✗ Couldn't get the catalog at " + at + ": a proxy on this network asks for your Windows sign-in, " +
+                           "which the app sends only when you ask. Press “" + retryButton + "” to send it.";
             // THE SERVER ANSWERED with an error status (a 429 rate limit, a 5xx, a 404): the connection works,
             // so "check your connection" would be the wrong advice. HttpRequestException carries the status
             // whenever EnsureSuccessStatusCode raised it.
@@ -548,12 +566,12 @@ namespace DesktopAICompanion
 
         public static async Task<RemoteCatalog> FetchAsync(CancellationToken cancellationToken)
         {
-            byte[] bytes = await FetchBytesAsync(cancellationToken).ConfigureAwait(false);
+            byte[] bytes = await FetchBytesAsync(false, cancellationToken).ConfigureAwait(false);
             return ParseBytes(bytes);
         }
 
         /// <summary>One download of catalog.json, URL-validated, bounded, uncached.</summary>
-        private static async Task<byte[]> FetchBytesAsync(CancellationToken cancellationToken)
+        private static async Task<byte[]> FetchBytesAsync(bool proxySignIn, CancellationToken cancellationToken)
         {
             Uri uri;
             string urlError;
@@ -564,7 +582,7 @@ namespace DesktopAICompanion
             try
             {
                 return await SecureDownload.DownloadBytesAsync(
-                    uri, MaximumCatalogBytes, cancellationToken).ConfigureAwait(false);
+                    uri, MaximumCatalogBytes, proxySignIn, cancellationToken).ConfigureAwait(false);
             }
             // The size cap is the one InvalidDataException the download raises, and it means the catalog was
             // REACHED and is bigger than this app takes: a refusal in the catalog's words, not "couldn't reach".
@@ -600,7 +618,7 @@ namespace DesktopAICompanion
         /// Two callers arriving at once may both fetch; that is accepted rather than locked around the
         /// await, because holding a lock across a network call to save one redundant request is the
         /// worse trade.</summary>
-        private static async Task<byte[]> FetchSharedBytesAsync(CancellationToken cancellationToken)
+        private static async Task<byte[]> FetchSharedBytesAsync(bool proxySignIn, CancellationToken cancellationToken)
         {
             lock (SharedLock)
             {
@@ -608,7 +626,7 @@ namespace DesktopAICompanion
                     DateTimeOffset.UtcNow - sharedFetchedUtc < SharedLifetime)
                     return sharedBytes;
             }
-            byte[] fetched = await FetchBytesAsync(cancellationToken).ConfigureAwait(false);
+            byte[] fetched = await FetchBytesAsync(proxySignIn, cancellationToken).ConfigureAwait(false);
             lock (SharedLock)
             {
                 sharedBytes = fetched;
@@ -623,7 +641,13 @@ namespace DesktopAICompanion
         /// On a warm cache this returns from inside the lock with no await executed, and the panes are
         /// written for exactly that (they fetch from Loaded, never from a constructor).
         /// </summary>
-        public static async Task<RemoteCatalog> FetchSharedAsync(CancellationToken cancellationToken)
+        public static Task<RemoteCatalog> FetchSharedAsync(CancellationToken cancellationToken)
+        {
+            return FetchSharedAsync(false, cancellationToken);
+        }
+
+        /// <summary>As above; <paramref name="proxySignIn"/> is true only for the host's own Check button (N-audit-1106-387).</summary>
+        private static async Task<RemoteCatalog> FetchSharedAsync(bool proxySignIn, CancellationToken cancellationToken)
         {
             lock (SharedLock)
             {
@@ -631,7 +655,7 @@ namespace DesktopAICompanion
                     DateTimeOffset.UtcNow - sharedFetchedUtc < SharedLifetime)
                     return sharedCatalog;
             }
-            byte[] bytes = await FetchSharedBytesAsync(cancellationToken).ConfigureAwait(false);
+            byte[] bytes = await FetchSharedBytesAsync(proxySignIn, cancellationToken).ConfigureAwait(false);
             // A parse that THROWS is never kept: sharedCatalog stays null, so each caller in the window re-reads
             // the same bytes and gets the same refusal, and the next fetch after the window (or any "check now")
             // reads the catalog afresh. Nothing here stamps a check as done; the callers stamp, on success only.
@@ -653,10 +677,12 @@ namespace DesktopAICompanion
         /// other pane and the launch checks reuse the answer instead of fetching again (F286). Invalidating
         /// alone made the button honest and the next pane redundant.
         /// </summary>
-        public static async Task<RemoteCatalog> RefreshSharedAsync(CancellationToken cancellationToken)
+        /// <param name="proxySignIn">True only from the host's own Check buttons, which are the press that may send the
+        /// user's Windows sign-in to an authenticating proxy (N-audit-1106-387, revised).</param>
+        public static async Task<RemoteCatalog> RefreshSharedAsync(bool proxySignIn, CancellationToken cancellationToken)
         {
             InvalidateShared();
-            return await FetchSharedAsync(cancellationToken).ConfigureAwait(false);
+            return await FetchSharedAsync(proxySignIn, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>Drop the shared copy, so the next caller fetches. For a user-initiated "check now",
@@ -689,7 +715,7 @@ namespace DesktopAICompanion
             // whatever this returns as a completed weekly answer. Returning "" for a catalog published broken told
             // every launch in that window "nothing newer" for a week. An ABSENT app block is still "" and still
             // stamps: that is what an older catalog looks like, and it is an answer (feature/catalog-insight).
-            byte[] bytes = await FetchSharedBytesAsync(cancellationToken).ConfigureAwait(false);
+            byte[] bytes = await FetchSharedBytesAsync(false, cancellationToken).ConfigureAwait(false);
             return ParseAppVersion(SecureDownload.DecodeUtf8(bytes), true);
         }
 
@@ -764,7 +790,29 @@ namespace DesktopAICompanion
             int maximumBytes,
             CancellationToken cancellationToken)
         {
-            return DownloadVerifiedAsync(url, sha256, maximumBytes, null, cancellationToken);
+            return DownloadVerifiedAsync(url, sha256, maximumBytes, null, false, cancellationToken);
+        }
+
+        /// <summary>As above, for the host's own Install and Update buttons, which pass <paramref name="proxySignIn"/> true
+        /// (N-audit-1106-387, revised): the one asset download that may send the user's Windows sign-in to a proxy.</summary>
+        public static Task<byte[]> DownloadVerifiedAsync(
+            string url,
+            string sha256,
+            int maximumBytes,
+            bool proxySignIn,
+            CancellationToken cancellationToken)
+        {
+            return DownloadVerifiedAsync(url, sha256, maximumBytes, null, proxySignIn, cancellationToken);
+        }
+
+        internal static Task<byte[]> DownloadVerifiedAsync(
+            string url,
+            string sha256,
+            int maximumBytes,
+            System.Net.Http.HttpMessageHandler transport,
+            CancellationToken cancellationToken)
+        {
+            return DownloadVerifiedAsync(url, sha256, maximumBytes, transport, false, cancellationToken);
         }
 
         /// <summary>As above; <paramref name="transport"/> is null in production and a fake in
@@ -774,6 +822,7 @@ namespace DesktopAICompanion
             string sha256,
             int maximumBytes,
             System.Net.Http.HttpMessageHandler transport,
+            bool proxySignIn,
             CancellationToken cancellationToken)
         {
             Uri uri;
@@ -784,7 +833,7 @@ namespace DesktopAICompanion
 
             // An asset, not the catalog: the stall timeout and the size-scaled cap (N-catalog-insight-03).
             byte[] bytes = await SecureDownload.DownloadBytesAsync(
-                uri, maximumBytes, SecureDownload.AssetLimits, transport, cancellationToken).ConfigureAwait(false);
+                uri, maximumBytes, SecureDownload.AssetLimits, transport, proxySignIn, cancellationToken).ConfigureAwait(false);
             try
             {
                 SecureDownload.RequireSha256(bytes, sha256);
