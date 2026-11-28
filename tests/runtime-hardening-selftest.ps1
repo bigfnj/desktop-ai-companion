@@ -7871,20 +7871,56 @@ Assert-True ($bdcLicenceFaults.Count -eq 0) (
     $(if ($bdcLicenceFaults.Count) { ' -- ' + ($bdcLicenceFaults -join '; ') } else { '' }))
 
 # ---- lane bl/f ----
-# THE CAPTION READER ONLY LOOKS (N-remembrance-captions-01). TeamsCaptionSource reads Microsoft Teams' live captions from
-# its window through UI Automation while a meeting runs, and nothing it does may reach the meeting: no control pattern that
-# acts, no focus, no input, no window message. The module self-test reads a synthetic window through it, which proves what
-# it reads, not what it leaves alone; this proves the second half. The WITNESS shows the pattern finds such a call, and that
-# the file read is the reader (its one cache request).
-$blfReader = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'modules\Remembrance\Captions\TeamsCaptionSource.cs') -Raw)
-$blfActs = '\b(InvokePattern|TogglePattern|SelectionItemPattern|ScrollPattern|ScrollItemPattern|ValuePattern|ExpandCollapsePattern|WindowPattern|TransformPattern|LegacyIAccessiblePattern)\b|\.SetFocus\(|\bGetCurrentPattern\(|\bTryGetCurrentPattern\(|\bSendInput\b|\bPostMessage\b|\bSendMessage\b|\bkeybd_event\b|\bmouse_event\b|\bSetForegroundWindow\b'
-Assert-True ('element.SetFocus();' -cmatch $blfActs -and 'InvokePattern.Pattern' -cmatch $blfActs -and
-    $blfReader -cmatch 'container\.GetUpdatedCache\(RegionRequest\(\)\)') (
-    'lane bl/f: WITNESS the act pattern finds a focus call and an acting pattern, and the file read is the caption reader')
-$blfFound = @([regex]::Matches($blfReader, $blfActs) | ForEach-Object { $_.Value })
+# THE CAPTION READER ONLY LOOKS (N-remembrance-captions-01). Remembrance reads Microsoft Teams' live captions from its
+# window through UI Automation while a meeting runs, and nothing it does may reach the meeting: no control pattern, no
+# focus, no event handler, no input, no window message. The module self-test reads a synthetic window through the reader,
+# which proves what it reads, not what it leaves alone; this proves the second half, TRANSITIVELY (lane bl/f review): it
+# scans every production file under modules\Remembrance that names UI Automation's client (found by content, so a helper
+# file added later is scanned the day it exists), the captions partial that drives the reader, and the owner's probe
+# script. Patterns are the only way to act through UI Automation, so refusing every way to GET one covers every pattern
+# method a helper could reach. The self-test-only files are named, and must exist and name UI Automation, so the
+# exclusion cannot hide a production file. The WITNESS shows the pattern finds such calls and the scan found the reader.
+$blfActs = '\b(InvokePattern|TogglePattern|SelectionItemPattern|ScrollPattern|ScrollItemPattern|ValuePattern|ExpandCollapsePattern|WindowPattern|TransformPattern|LegacyIAccessiblePattern)\b|\.SetFocus\(|\b(GetCurrentPattern|TryGetCurrentPattern|GetCachedPattern|TryGetCachedPattern)\(|\bAdd\w*EventHandler\(|\bSendInput\b|\bPostMessage\b|\bSendMessage\b|\bkeybd_event\b|\bmouse_event\b|\bSetForegroundWindow\b|\bSendKeys\b|\bSendWait\b'
+$blfRemembrance = Join-Path $repoRoot 'modules\Remembrance'
+$blfSelfTestOnly = @('Captions\SyntheticCaptionsWindow.cs', 'Captions\CaptionSelfCheck.cs')
+$blfUia = @(Get-ChildItem -LiteralPath $blfRemembrance -Recurse -Filter '*.cs' -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' } |
+    ForEach-Object {
+        $blfCode = Remove-LineComments (Get-Content -LiteralPath $_.FullName -Raw)
+        if ($blfCode -cmatch '\bAutomationElement\b|\bCacheRequest\b|\bTreeWalker\b') {
+            [pscustomobject]@{ Rel = $_.FullName.Substring($blfRemembrance.Length + 1); Code = $blfCode }
+        }
+    })
+$blfScanned = @($blfUia | Where-Object { $blfSelfTestOnly -notcontains $_.Rel })
+$blfScanned += [pscustomobject]@{ Rel = 'RemembranceModule.Captions.cs'
+    Code = (Remove-LineComments (Get-Content -LiteralPath (Join-Path $blfRemembrance 'RemembranceModule.Captions.cs') -Raw)) }
+$blfProbePath = Join-Path $repoRoot 'tools\remembrance\Describe-TeamsCaptions.ps1'
+$blfProbe = Remove-PsLineComments (Get-Content -LiteralPath $blfProbePath -Raw)
+$blfScanned += [pscustomobject]@{ Rel = 'tools\remembrance\Describe-TeamsCaptions.ps1'; Code = $blfProbe }
+$blfExcludedSeen = @($blfSelfTestOnly | Where-Object { $r = $_; @($blfUia | Where-Object { $_.Rel -ceq $r }).Count -eq 1 })
+Assert-True ('element.SetFocus();' -cmatch $blfActs -and 'x.GetCachedPattern(p)' -cmatch $blfActs -and
+    'Automation.AddStructureChangedEventHandler(' -cmatch $blfActs -and 'InvokePattern.Pattern' -cmatch $blfActs -and
+    @($blfScanned | Where-Object { $_.Rel -ceq 'Captions\TeamsCaptionSource.cs' -and $_.Code -cmatch 'container\.GetUpdatedCache\(RegionRequest\(\)\)' }).Count -eq 1 -and
+    $blfExcludedSeen.Count -eq $blfSelfTestOnly.Count -and $blfProbe -cmatch '\$Window\.GetUpdatedCache\(\$request\)') (
+    'lane bl/f: WITNESS the act pattern finds focus, pattern and event calls, the scan found the reader and the probe, and each excluded self-test file exists and names UI Automation')
+$blfFound = @($blfScanned | ForEach-Object { $f = $_.Rel; [regex]::Matches($_.Code, $blfActs) | ForEach-Object { $f + ': ' + $_.Value } })
 Assert-True ($blfFound.Count -eq 0) (
-    'lane bl/f: the Teams caption reader only reads properties: no acting pattern, focus, input or window message' +
-    $(if ($blfFound.Count) { ' -- found ' + ($blfFound -join ', ') } else { '' }))
+    'lane bl/f: the Teams caption reader only reads properties: no acting pattern, focus, event handler, input or window message in any of ' +
+    $blfScanned.Count + ' files that touch UI Automation or drive the reader, the probe included' +
+    $(if ($blfFound.Count) { ' -- found ' + ($blfFound -join '; ') } else { '' }))
+# THE PROBE WITHHOLDS BEFORE IT MASKS, AND WRITES NOTHING. Its output is meant to leave the owner's machine, so an id or
+# class with a space, an "@" or past the bound is withheld whole BEFORE the digit and GUID masking, every printed id and
+# class goes through that function, a framework id through the known list, the warning to read it first is printed at
+# the top and the end, and the script writes no file.
+$blfMask = [regex]::Match($blfProbe, '(?s)function Get-MaskedIdentifier\(\[string\] \$Text\) \{.*?\n\}').Value
+$blfSpace = $blfMask.IndexOf("if (`$Text -match '\s') { return '<withheld", [StringComparison]::Ordinal)
+$blfBound = $blfMask.IndexOf('if ($Text.Length -gt $IdentifierBound) { return ''<withheld', [StringComparison]::Ordinal)
+$blfMasking = $blfMask.IndexOf('[regex]::Replace($Text,', [StringComparison]::Ordinal)
+Assert-True ($blfMask.Length -gt 0 -and $blfSpace -ge 0 -and $blfBound -ge 0 -and $blfMasking -gt $blfSpace -and $blfMasking -gt $blfBound -and
+    $blfProbe -cmatch 'Id = \(Get-MaskedIdentifier \$id\); Class = \(Get-MaskedIdentifier \$class\)' -and
+    $blfProbe -cmatch 'Framework = \(Get-KnownFramework ' -and
+    ([regex]::Matches($blfProbe, [regex]::Escape("Write-Host ('READ BEFORE SHARING: ' + `$ShareWarning)"))).Count -eq 2 -and
+    $blfProbe -cnotmatch '\b(Out-File|Set-Content|Add-Content|New-Item|Export-\w+)\b|\[(System\.)?IO\.File\]') (
+    'lane bl/f: the captions probe withholds an id or class with a space, an @ or past its bound before masking, warns twice to read it first, and writes no file')
 
 # BOTH STOP PATHS FINISH THE CAPTIONS WITH THE TRIM, BEFORE THE AUDIO SAVE (lane bl/f). StopRecording freezes the captions
 # session before it branches, and each branch writes the captions file, cut where the meeting-end trim cuts the audio

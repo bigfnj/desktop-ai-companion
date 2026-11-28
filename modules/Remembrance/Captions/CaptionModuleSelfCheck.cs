@@ -169,8 +169,8 @@ namespace DesktopAICompanion.RemembranceModule
                         tickAt(module, 4);
                         string closed = load(module)[CaptionsRowId];
                         check("captions in the module: a closed captions pane shows as not showing, with the time it closed",
-                            closed.StartsWith("Teams captions are not showing since ", StringComparison.Ordinal) &&
-                            module.StatusLineForSelfTest().Contains("  |  captions: not showing in Teams"));
+                            closed.StartsWith("Remembrance has found no captions in Teams since ", StringComparison.Ordinal) &&
+                            module.StatusLineForSelfTest().Contains("  |  captions: none found in Teams"));
                         tickAt(module, 6);
                         clock = TimeSpan.FromSeconds(8);
                         bool stopped = stop(module);
@@ -178,7 +178,7 @@ namespace DesktopAICompanion.RemembranceModule
                         check("captions in the module: the stop writes the captions beside the transcript, lines, gap and end",
                             file.StartsWith("Recording (live captions)", StringComparison.Ordinal) &&
                             file.Contains("] Avery: alpha " + CaptionMarker + " grows") && file.Contains("] Blake: beta line") &&
-                            file.Contains("] Casey: gamma line") && file.Contains("[00:00:03 to 00:00:06] Gap: live captions were not showing in Teams.") &&
+                            file.Contains("] Casey: gamma line") && file.Contains("[00:00:03 to 00:00:06] Gap: no captions could be found in Teams.") &&
                             file.Contains("3 lines read, 1 gap. Reading ended when the recording stopped, at 00:00:08.") &&
                             !File.Exists(paths.Captions + PartialSuffix));
                         string after = load(module)[CaptionsRowId];
@@ -187,7 +187,7 @@ namespace DesktopAICompanion.RemembranceModule
                         List<string> logged = host.LoggedLines;
                         check("captions in the module: the log says reading started, the outcomes and the counts, and never a caption",
                             logged.Any(l => l.Contains("captions: reading started")) && logged.Any(l => l.Contains("captions: reading (profile fake)")) &&
-                            logged.Any(l => l.Contains("captions: not showing in Teams")) && logged.Any(l => l.Contains("captions: saved 3 lines, 1 gap")) &&
+                            logged.Any(l => l.Contains("captions: none found in Teams")) && logged.Any(l => l.Contains("captions: saved 3 lines, 1 gap")) &&
                             !logged.Any(l => l.Contains(CaptionMarker) || l.Contains("beta line")));
                         try { module.Shutdown(); } catch { }
                     }
@@ -325,7 +325,7 @@ namespace DesktopAICompanion.RemembranceModule
                         int spoken = host.BroadcastLines.Count(l => l == CaptionsCantBeReadSpoken);
                         check("captions in the module: captions that cannot be read are said once, on the row, the Status line and aloud: " + spoken + " spoken",
                             spoken == 1 && load(module)[CaptionsRowId].StartsWith(NotReadableSentence(CaptionRead.LayoutWhy), StringComparison.Ordinal) &&
-                            module.StatusLineForSelfTest().Contains("  |  ⚠ captions: cannot be read (Teams has changed)") &&
+                            module.StatusLineForSelfTest().Contains("  |  ⚠ captions: not in a layout Remembrance knows") &&
                             host.LoggedLines.Any(l => l.Contains("captions: not readable (layout)")));
                         stop(module);
                         try { module.Shutdown(); } catch { }
@@ -363,6 +363,144 @@ namespace DesktopAICompanion.RemembranceModule
                         string file = File.Exists(paths.Captions) ? File.ReadAllText(paths.Captions) : "";
                         check("captions in the module: the app closing mid-recording writes the captions, ended, before Shutdown returns",
                             file.Contains("] Avery: said before the exit") && file.Contains("Reading ended when the recording stopped, at 00:00:03."));
+                    }
+
+                    // ---- an idle check Teams never answers: bounded, and the next recording calls it not answering ----
+                    {
+                        TimeSpan savedWait = CaptionCheckWait;
+                        CaptionCheckWait = TimeSpan.FromMilliseconds(200);
+                        var fake = new FakeCaptionSource().Then(Lines("Avery", "after the hold"));
+                        clock = TimeSpan.Zero;
+                        RemembranceModule module = start(true, fake, "heldcheck");
+                        OptionsPane pane = module._pane;
+                        PaneAction checkNow = PaneActionFor(pane, "Sources", CheckCaptionsLabel);
+                        var hold = new ManualResetEventSlim(false);
+                        fake.Hold = hold;
+                        Task<string> answer = checkNow.InvokeWithPendingAsync(pane.Load());
+                        bool bounded = answer.Wait(TimeSpan.FromSeconds(5));
+                        string second = checkNow.InvokeWithPendingAsync(pane.Load()).Result;
+                        module.StartRecordingForSelfTest();
+                        ui.Drain();
+                        CapturePaths paths = module.LastCaptureForSelfTest;
+                        tickAt(module, 1);
+                        string early = load(module)[CaptionsRowId];
+                        tickAt(module, 11);
+                        string late = load(module)[CaptionsRowId];
+                        check("captions in the module: a check Teams never answers is answered within its bound, and a recording started after it calls Teams not answering once the shared clock passes 10 s",
+                            bounded && answer.Result == NotReadableSentence(CaptionRead.StalledWhy) + " Nothing was saved." &&
+                            second == CaptionCheckBusy && early == "Reading Teams captions: starting." &&
+                            late == NotReadableSentence(CaptionRead.StalledWhy) + " The recording goes on.");
+                        fake.Hold = null;
+                        hold.Set();
+                        SpinWait.SpinUntil(delegate { return !module.CaptionGateHeldForSelfTest; }, TimeSpan.FromSeconds(20));
+                        tickAt(module, 12);
+                        clock = TimeSpan.FromSeconds(13);
+                        stop(module);
+                        string file = File.Exists(paths.Captions) ? File.ReadAllText(paths.Captions) : "";
+                        check("captions in the module: ...and once the held read returns, the recording reads again, the wait a gap in its file",
+                            file.Contains("[00:00:11 to 00:00:12] Gap: Remembrance could not read Teams' captions (Teams did not answer).") &&
+                            file.Contains("] Avery: after the hold"));
+                        CaptionCheckWait = savedWait;
+                        try { module.Shutdown(); } catch { }
+                    }
+
+                    // ---- a read held across a stop and the next recording: the new one is told, the old answer dropped ----
+                    {
+                        var fake = new FakeCaptionSource().Then(Lines("Avery", "first recording"), Lines("Avery", "from the old read"),
+                            Lines("Blake", "second recording"));
+                        clock = TimeSpan.Zero;
+                        RemembranceModule module = start(true, fake, "twosessions");
+                        module.StartRecordingForSelfTest();
+                        ui.Drain();
+                        CapturePaths firstPaths = module.LastCaptureForSelfTest;
+                        tickAt(module, 1);
+                        var hold = new ManualResetEventSlim(false);
+                        fake.Hold = hold;
+                        fake.Entered.Reset();
+                        clock = TimeSpan.FromSeconds(2);
+                        Task held = module.CaptionTickForSelfTest();
+                        bool entered = fake.Entered.Wait(TimeSpan.FromSeconds(20));
+                        clock = TimeSpan.FromSeconds(3);
+                        stop(module);
+                        module.StartRecordingForSelfTest();
+                        ui.Drain();
+                        CapturePaths secondPaths = module.LastCaptureForSelfTest;
+                        tickAt(module, 4);
+                        string early = load(module)[CaptionsRowId];
+                        tickAt(module, 13);
+                        string late = load(module)[CaptionsRowId];
+                        fake.Hold = null;
+                        hold.Set();
+                        if (held != null) held.Wait(TimeSpan.FromSeconds(20));
+                        tickAt(module, 14);
+                        clock = TimeSpan.FromSeconds(15);
+                        stop(module);
+                        string first = File.Exists(firstPaths.Captions) ? File.ReadAllText(firstPaths.Captions) : "";
+                        string next = File.Exists(secondPaths.Captions) ? File.ReadAllText(secondPaths.Captions) : "";
+                        check("captions in the module: a read the last recording left waiting makes the next one say Teams is not answering, and its late answer reaches neither file",
+                            entered && firstPaths.Captions != secondPaths.Captions && early == "Reading Teams captions: starting." &&
+                            late == NotReadableSentence(CaptionRead.StalledWhy) + " The recording goes on." &&
+                            first.Contains("] Avery: first recording") && !first.Contains("from the old read") &&
+                            next.Contains("(Teams did not answer)") && next.Contains("] Blake: second recording") && !next.Contains("from the old read"));
+                        try { module.Shutdown(); } catch { }
+                    }
+
+                    // ---- a read queued before the switch went off never calls into Teams ----
+                    {
+                        var queued = new List<Action>();
+                        var fake = new FakeCaptionSource().Then(Lines("Avery", "never read"));
+                        clock = TimeSpan.Zero;
+                        RemembranceModule module = start(true, fake, "queued");
+                        module.CaptionRunForDiagnostics = delegate(Action read) { lock (queued) queued.Add(read); return Task.CompletedTask; };
+                        module.StartRecordingForSelfTest();
+                        ui.Drain();
+                        clock = TimeSpan.FromSeconds(1);
+                        module.CaptionTickForSelfTest();
+                        bool gateTaken = module.CaptionGateHeldForSelfTest;
+                        setSwitch(module, false);
+                        Action pending;
+                        lock (queued) pending = queued.Count == 1 ? queued[0] : null;
+                        if (pending != null) pending();
+                        check("captions in the module: a read queued before the switch went off never calls into Teams, and frees the gate",
+                            gateTaken && pending != null && fake.Reads == 0 && !module.CaptionGateHeldForSelfTest);
+                        module.CaptionRunForDiagnostics = null;
+                        stop(module);
+                        try { module.Shutdown(); } catch { }
+                    }
+
+                    // ---- a captions file never reaches a summary, a follow-up or a prompt ----
+                    {
+                        RemembranceModule module = start(false, new FakeCaptionSource(), "boundary");
+                        QuestionsHost host = hosts[hosts.Count - 1];
+                        host.SettingsFor(Id).Set("summaryModel", "alpha:1b");
+                        // NOTHING MAY REACH A MODEL even if the refusal is mutated away: the local route points at a port
+                        // nothing answers, and the captions file is over the one-call limit, so a follow-up that read it would
+                        // stop at "too long" before any CLI is asked.
+                        host.SettingsFor(Id).Set("ollamaEndpoint", "http://127.0.0.1:7");
+                        string dir = Path.Combine(scratch, "boundary-files");
+                        Directory.CreateDirectory(dir);
+                        string captionsFile = Path.Combine(dir, "recording.captions.txt");
+                        File.WriteAllText(captionsFile, "Avery: synthetic caption " + CaptionMarker + "\r\n" +
+                            new string('x', (int)(SummaryRoute.MaximumTranscriptBytes + 1024)));
+                        host.PickedFiles = new List<string> { captionsFile };
+                        OptionsPane pane = module._pane;
+                        PaneAction summarize = PaneActionFor(pane, TryItCard, "Summarize a transcript…");
+                        string refused = summarize != null ? summarize.InvokeWithPendingAsync(pane.Load()).Result : "";
+                        check("captions in the module: \"Summarize a transcript…\" refuses a captions file before anything is read or sent: " + refused,
+                            refused == "✗ " + CaptureStore.CaptionsNeverSent &&
+                            !File.Exists(Path.Combine(dir, "recording.captions" + CaptureStore.SummarySuffix)) &&
+                            Directory.GetFiles(dir).Length == 1);
+                        string summaryFile = Path.Combine(dir, "recording.summary.md");
+                        string promptFile = Path.Combine(dir, "follow-up prompt.txt");
+                        File.WriteAllText(summaryFile, "synthetic summary body");
+                        File.WriteAllText(promptFile, "Synthetic follow-up prompt.");
+                        module.NotePickedTranscript(summaryFile, captionsFile);
+                        string followUp = module.RunFollowUpCoreAsync(new FollowUpCall { On = true, ReadsTranscript = true, PromptFile = promptFile },
+                            "Synthetic", summaryFile, FollowUp.PathFor(summaryFile)).Result;
+                        check("captions in the module: a follow-up that would send a captions file as the transcript refuses it: " + followUp,
+                            followUp == "the file beside the summary is a live captions file, which is never sent" &&
+                            !File.Exists(FollowUp.PathFor(summaryFile)));
+                        try { module.Shutdown(); } catch { }
                     }
 
                     // ---- the pane: the switch and the row in Sources, the check button's answers ----

@@ -76,6 +76,10 @@ namespace DesktopAICompanion.RemembranceModule
 
         public static CaptionRead NoClient() { return new CaptionRead(CaptionReadKind.NoClient, null, "", ""); }
 
+        /// <summary>No Teams window, with the reason: "" when no Teams process runs, <see cref="NoWindowWhy"/> when one runs
+        /// and owns no window UI Automation can see. The second is not "Teams is not running", and is never said as it.</summary>
+        public static CaptionRead NoClient(string why) { return new CaptionRead(CaptionReadKind.NoClient, null, why, ""); }
+
         /// <summary>A region that would not parse ("layout"), a read still running at its bound ("stalled"), a failure (the
         /// exception's type name), or no profile at all ("no profile").</summary>
         public static CaptionRead Unreadable(string why, string profile)
@@ -89,6 +93,8 @@ namespace DesktopAICompanion.RemembranceModule
         public const string NoProfileWhy = "no profile";
         /// <summary>The reason a region that would not parse gives.</summary>
         public const string LayoutWhy = "layout";
+        /// <summary>The reason a read gives when Teams runs and has no window UI Automation can see.</summary>
+        public const string NoWindowWhy = "no window";
     }
 
     /// <summary>The captions outcome the pane, the Status line and the captions file describe.</summary>
@@ -100,13 +106,17 @@ namespace DesktopAICompanion.RemembranceModule
         Reading,
         /// <summary>No captions region, and none has been seen in this recording yet: most likely captions are not on.</summary>
         Waiting,
-        /// <summary>No captions region after one was read: the captions pane was closed. A gap.</summary>
+        /// <summary>No captions region after one was read: most likely the captions pane was closed, though a missing
+        /// region cannot prove it. A gap.</summary>
         NotShowing,
         /// <summary>No Teams window. A gap.</summary>
         NoTeams,
         /// <summary>Teams is open but not holding the microphone, so not in a call. A gap.</summary>
         NotInCall,
-        /// <summary>The region is there and cannot be read (Teams has changed), or reads keep failing. A gap.</summary>
+        /// <summary>A Teams process runs and owns no window UI Automation can see. A gap.</summary>
+        NoWindow,
+        /// <summary>The region is there and does not match the layout Remembrance knows, there is no layout to match, or
+        /// reads keep failing; <see cref="CaptionRead.Why"/> says which, and each is worded for what it established. A gap.</summary>
         NotReadable,
         /// <summary>A read has been running past its bound: Teams is not answering. A gap.</summary>
         Stalled,

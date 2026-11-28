@@ -62,9 +62,14 @@ namespace DesktopAICompanion.RemembranceModule
         /// </summary>
         internal static void RunReader(Action<string, bool> check)
         {
-            check("captions reader: with no Teams window, a read is \"Teams not running\"",
+            check("captions reader: with no Teams window and no Teams process, a read is \"Teams not running\"",
                 ReadOnPool(new TeamsCaptionSource(delegate { return new System.Windows.Automation.AutomationElement[0]; },
-                    new[] { SyntheticCaptionsWindow.Profile() }, TimeSpan.Zero)) is CaptionRead none && none.Kind == CaptionReadKind.NoClient);
+                    new[] { SyntheticCaptionsWindow.Profile() }, TimeSpan.Zero, delegate { return false; })) is CaptionRead none &&
+                none.Kind == CaptionReadKind.NoClient && none.Why == "");
+            CaptionRead noWindow = ReadOnPool(new TeamsCaptionSource(delegate { return new System.Windows.Automation.AutomationElement[0]; },
+                new[] { SyntheticCaptionsWindow.Profile() }, TimeSpan.Zero, delegate { return true; }));
+            check("captions reader: a Teams process with no window to read is said as that, never as \"Teams not running\": " + Describe(noWindow),
+                noWindow != null && noWindow.Kind == CaptionReadKind.NoClient && noWindow.Why == CaptionRead.NoWindowWhy);
 
             string failure;
             using (SyntheticCaptionsWindow window = SyntheticCaptionsWindow.Open(out failure))
@@ -129,6 +134,13 @@ namespace DesktopAICompanion.RemembranceModule
                     grouped.Lines[3].Speaker == "Casey" && grouped.Lines[3].Text == "first point on the agenda" &&
                     grouped.Lines[4].Speaker == "Casey" && grouped.Lines[2].Speaker == "Avery");
 
+                CaptionRead uncached;
+                TeamsCaptionSource.ElementOnlyCacheForDiagnostics = true;
+                try { uncached = ReadOnPool(new TeamsCaptionSource(windows, new[] { SyntheticCaptionsWindow.Profile() }, TimeSpan.Zero)); }
+                finally { TeamsCaptionSource.ElementOnlyCacheForDiagnostics = false; }
+                check("captions reader: a cache that cannot hand over the region's children is \"not readable\", never an empty read: " + Describe(uncached),
+                    uncached != null && uncached.Kind == CaptionReadKind.Unreadable && uncached.Why == "InvalidOperationException");
+
                 window.Restructure();
                 CaptionRead changed = ReadOnPool(source);
                 check("captions reader: a region whose items no longer match the profile is \"not readable (layout)\", never empty lines: " +
@@ -179,6 +191,34 @@ namespace DesktopAICompanion.RemembranceModule
             DeletionReport report = aged.Purge();
             check("captions: the 72-hour purge takes a capture's audio and keeps its captions, as it keeps the transcript",
                 report.AudioFiles == 1 && !File.Exists(old.Audio) && File.Exists(old.Captions) && File.Exists(old.Transcript));
+
+            var byDatePartial = new CaptureStore(Path.Combine(scratch, "date-partial"), FolderLayout.ByDate);
+            CapturePaths staged = byDatePartial.NewCapture("Sync", at);
+            File.WriteAllText(staged.Captions + ".partial", "synthetic");
+            CapturePaths afterStaged = byDatePartial.NewCapture("Sync", at);
+            check("captions: by date, a captions staging copy left behind also keeps its name from the next capture",
+                afterStaged.BaseName == staged.BaseName + " (2)" && CaptureStore.CaptionsPartialSuffix == ".captions.txt.partial");
+
+            string blocked = Path.Combine(scratch, "blocked.captions.txt");
+            Directory.CreateDirectory(blocked);   // a folder where the file should go: the move over it fails
+            string failure = RemembranceModule.WriteCaptionsText(blocked, "synthetic");
+            check("captions: a captions write that fails removes its staging copy and says why by type: " + (failure ?? "(written)"),
+                failure != null && !File.Exists(blocked + ".partial"));
+
+            check("captions: the summary, follow-up and prompt boundary knows a captions file and its staging copy, in any case, and nothing else",
+                CaptureStore.IsCaptionsPath(@"c:\x\recording.captions.txt") && CaptureStore.IsCaptionsPath(@"c:\x\2026-11-25 14-08 Sync.CAPTIONS.TXT") &&
+                CaptureStore.IsCaptionsPath(@"c:\x\recording.captions.txt.partial") && !CaptureStore.IsCaptionsPath(@"c:\x\notes.txt") &&
+                !CaptureStore.IsCaptionsPath(@"c:\x\recording.transcript.txt") && !CaptureStore.IsCaptionsPath(@"c:\x\captions notes.txt"));
+            string captionsFile = Path.Combine(scratch, "prompt.captions.txt");
+            string notesFile = Path.Combine(scratch, "notes.txt");
+            File.WriteAllText(captionsFile, "synthetic caption text");
+            File.WriteAllText(notesFile, "synthetic prompt text");
+            string problem, notesProblem;
+            string asPrompt = SummaryPrompt.ReadPromptFile(captionsFile, out problem);
+            string notesPrompt = SummaryPrompt.ReadPromptFile(notesFile, out notesProblem);
+            check("captions: a captions file chosen as a prompt is refused, so the summary goes out on the built-in prompt; WITNESS an ordinary .txt is read: " + problem,
+                asPrompt == null && problem != null && problem.Contains("live captions file") && SummaryPrompt.ProblemWord(problem) == "captions" &&
+                notesPrompt == "synthetic prompt text" && notesProblem == null);
         }
 
         internal static void RunLog(Action<string, bool> check)
@@ -274,7 +314,7 @@ namespace DesktopAICompanion.RemembranceModule
             string gapped = log.Render("Synthetic", null, S(9));
             check("captions: a closed captions pane is a gap from its first read to the read that saw captions again",
                 during == CaptionState.NotShowing && log.GapCount == 1 &&
-                gapped.Contains("[00:00:04 to 00:00:08] Gap: live captions were not showing in Teams."));
+                gapped.Contains("[00:00:04 to 00:00:08] Gap: no captions could be found in Teams."));
             check("captions: lines Teams shows again when the pane comes back are not added twice",
                 Texts(log) == "before|after the pane came back" && !log.Entries.Any(e => e.Kind == CaptionLog.EntryKind.MissingMarker));
 
@@ -286,7 +326,19 @@ namespace DesktopAICompanion.RemembranceModule
             log.Apply(CaptionRead.Unreadable(CaptionRead.LayoutWhy, "synthetic"), S(4), true);
             check("captions: a region that will not parse is \"not readable\" after three reads, from the first of them",
                 notYet && log.State == CaptionState.NotReadable && log.LastWhy == CaptionRead.LayoutWhy &&
-                log.Render("Synthetic", null, S(5)).Contains("[00:00:02 to 00:00:05, still going] Gap: Remembrance could not read Teams' captions (Teams has changed how its window is built)."));
+                log.Render("Synthetic", null, S(5)).Contains("[00:00:02 to 00:00:05, still going] Gap: Teams' captions were not in a layout Remembrance knows (Teams may have changed how its window is built)."));
+
+            log = new CaptionLog();
+            for (int i = 1; i <= 3; i++) log.Apply(CaptionRead.Unreadable("COMException", ""), S(i), true);
+            string failedRead = log.Render("x", null, S(4));
+            log = new CaptionLog();
+            log.Apply(CaptionRead.NoClient(CaptionRead.NoWindowWhy), S(1), true);
+            log.Apply(CaptionRead.NoClient(CaptionRead.NoWindowWhy), S(2), true);
+            string noWindowGap = log.Render("x", null, S(3));
+            check("captions: each gap says only what the read established: a failed read is a failed read, and no window is not \"not running\"",
+                failedRead.Contains("Gap: Remembrance could not read Teams' captions (the read failed: COMException).") &&
+                !failedRead.Contains("changed") && log.State == CaptionState.NoWindow &&
+                noWindowGap.Contains("Gap: Teams was running, but Remembrance found no Teams window to read.") && !noWindowGap.Contains("not running"));
 
             log = new CaptionLog();
             for (int i = 1; i <= 3; i++) log.Apply(CaptionRead.Unreadable(CaptionRead.NoProfileWhy, ""), S(i), true);
@@ -330,7 +382,7 @@ namespace DesktopAICompanion.RemembranceModule
             log.End(S(60));
             string empty = log.Render("Synthetic", null, S(60));
             check("captions: a recording with no caption ever read still says why, and is never an empty file",
-                empty.Contains("[00:00:01 to 00:01:00] Gap: live captions were not showing in Teams.") &&
+                empty.Contains("[00:00:01 to 00:01:00] Gap: no captions could be found in Teams.") &&
                 empty.Contains("No caption lines were read during this recording; the lines above say why.") &&
                 empty.Contains("0 lines read, 1 gap. Reading ended when the recording stopped, at 00:01:00."));
 
@@ -358,6 +410,16 @@ namespace DesktopAICompanion.RemembranceModule
             check("captions: the meeting-end trim cuts the captions where it cuts the audio, and says so",
                 Texts(log) == "inside the meeting" && cut.Contains("[00:00:20 to 00:00:30] Gap:") &&
                 cut.Contains("[00:00:30] The recording's audio was cut here") && cut.Contains("stopped, at 00:00:30."));
+
+            log = new CaptionLog();
+            log.Apply(Show(K("k1", "Avery", "kept before the cut")), S(1), true);
+            log.Apply(Show(K("k1", "Avery", "kept before the cut"), K("k2", "Blake", "first words")), S(2), true);
+            log.Apply(Show(K("k1", "Avery", "kept before the cut"), K("k2", "Casey Later", "first words corrected after the cut")), S(5), true);
+            log.Cut(S(3));
+            string revisedCut = log.Render("Synthetic", null, S(6));
+            check("captions: a line corrected after the meeting-end cut is dropped whole, its later words and speaker with it",
+                Texts(log) == "kept before the cut" && !revisedCut.Contains("Casey Later") && !revisedCut.Contains("corrected after the cut") &&
+                !revisedCut.Contains("first words") && revisedCut.Contains("] Avery: kept before the cut"));
 
             // ---- the file's own words ----
             log = new CaptionLog();

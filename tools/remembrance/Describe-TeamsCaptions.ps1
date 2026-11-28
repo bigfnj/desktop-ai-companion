@@ -15,9 +15,11 @@
 #     it is off screen, and the LENGTH of its name, never the name itself;
 #   - whether its name, AutomationId or class mentions "caption" (one yes/no, not the text);
 #   - whether its name's length changed, or it appeared, between the two reads (caption text changes as people talk).
-# Every Name, Value and HelpText is withheld. In an AutomationId or class name, a run of six or more digits becomes "#",
-# a GUID becomes "{guid}", and anything containing "@" is withheld whole. No window title is read (titles carry the
-# meeting's name).
+# Every Name, Value and HelpText is withheld. An AutomationId or class name is withheld whole when it holds a space, an
+# "@" or more than 64 characters (a person's name, a title or an address usually does; a structural id usually does not);
+# in the rest a run of six or more digits becomes "#" and a GUID "{guid}". A framework id outside the known list is
+# withheld. No window title is read (titles carry the meeting's name). WHAT IS LEFT STILL COMES FROM TEAMS, so the
+# output must be read on this computer before it is shared: the script says so at the top and at the end.
 #
 # HOW TO USE IT (the owner's step; see lanes\f's report for the full list):
 #   1. Join a meeting in the Teams desktop app (new Teams) and turn on live captions; let people talk.
@@ -53,14 +55,32 @@ $AE = [System.Windows.Automation.AutomationElement]
 
 # Masks the parts of an identifier that could carry something about a person or a meeting (a long number, a GUID, an
 # address); keeps the rest, which is what a selector needs.
+# The longest identifier printed at all: structural ids and class tokens are short; names, titles and sentences are not.
+$IdentifierBound = 64
+
 function Get-MaskedIdentifier([string] $Text) {
     if ([string]::IsNullOrEmpty($Text)) { return '' }
+    # WITHHELD WHOLE first: a space (names and titles have them), an address, or anything past the bound.
+    if ($Text -match '\s') { return '<withheld: has spaces, ' + $Text.Length + ' chars>' }
     if ($Text.IndexOf('@') -ge 0) { return '<withheld: contains @>' }
+    if ($Text.Length -gt $IdentifierBound) { return '<withheld: ' + $Text.Length + ' chars>' }
     $masked = [regex]::Replace($Text, '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}', '{guid}')
     $masked = [regex]::Replace($masked, '\d{6,}', '#')
-    if ($masked.Length -gt 120) { $masked = $masked.Substring(0, 120) + '...' }
     return $masked
 }
+
+# The framework ids UI Automation reports for the kinds of window Teams and Windows draw; anything else is withheld.
+$KnownFrameworks = @('Chrome', 'DirectUI', 'InternetExplorer', 'Win32', 'WinForm', 'WPF', 'XAML')
+
+function Get-KnownFramework([string] $Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    if ($KnownFrameworks -ccontains $Text) { return $Text }
+    return '<other>'
+}
+
+$ShareWarning = 'The ids and class names below come from Teams itself and are printed as Teams set them, apart from those ' +
+                'withheld. Read this output on this computer before you share it, and delete any line that holds a ' +
+                "person's name, a meeting's title or anything else from the meeting."
 
 function Test-MentionsCaption([string] $Text) {
     return (-not [string]::IsNullOrEmpty($Text)) -and ($Text.IndexOf('caption', [StringComparison]::OrdinalIgnoreCase) -ge 0)
@@ -109,7 +129,7 @@ function Read-Window($Window) {
         $records.Add([pscustomobject]@{
             Depth = $depth; Path = $path; Key = $key; Type = $typeName
             Id = (Get-MaskedIdentifier $id); Class = (Get-MaskedIdentifier $class)
-            Framework = [string](Get-Cached $element $AE::FrameworkIdProperty)
+            Framework = (Get-KnownFramework ([string](Get-Cached $element $AE::FrameworkIdProperty)))
             Live = $(if ($null -ne $live) { [string]$live } else { '' })
             Offscreen = [bool](Get-Cached $element $AE::IsOffscreenProperty)
             Kids = $children.Count; NameLength = $name.Length
@@ -145,6 +165,7 @@ if ($windows.Count -eq 0) {
     exit 2
 }
 
+Write-Host ('READ BEFORE SHARING: ' + $ShareWarning)
 Write-Host ($ProcessName + ' top-level windows: ' + $windows.Count + '. View: ' + $(if ($RawView) { 'raw' } else { 'control' }) +
             '. Reading each twice, ' + $Seconds + ' s apart. Names are never printed, only their length.')
 $first = @{}
@@ -204,5 +225,7 @@ for ($w = 0; $w -lt $windows.Count; $w++) {
         Write-Host $line
     }
 }
+Write-Host ''
+Write-Host ('READ BEFORE SHARING: ' + $ShareWarning)
 if ($failed -eq $windows.Count) { exit 4 }
 exit 0

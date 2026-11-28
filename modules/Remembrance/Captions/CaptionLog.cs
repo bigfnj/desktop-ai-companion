@@ -38,6 +38,9 @@ namespace DesktopAICompanion.RemembranceModule
             public EntryKind Kind;
             /// <summary>When it first appeared (a line), began (a gap) or happened (a marker), from the recording's start.</summary>
             public TimeSpan At;
+            /// <summary>A line's last revision (text or speaker), from the recording's start: the meeting-end trim drops a
+            /// line whose wording changed after the cut, so nothing said after it survives in an earlier line.</summary>
+            public TimeSpan LastChanged;
             /// <summary>A gap's end; null while it is still open.</summary>
             public TimeSpan? Until;
             public string Speaker = "";
@@ -99,7 +102,8 @@ namespace DesktopAICompanion.RemembranceModule
         internal static bool IsGap(CaptionState state)
         {
             return state == CaptionState.Waiting || state == CaptionState.NotShowing || state == CaptionState.NoTeams ||
-                   state == CaptionState.NotInCall || state == CaptionState.NotReadable || state == CaptionState.Stalled;
+                   state == CaptionState.NotInCall || state == CaptionState.NoWindow || state == CaptionState.NotReadable ||
+                   state == CaptionState.Stalled;
         }
 
         /// <summary>
@@ -112,7 +116,7 @@ namespace DesktopAICompanion.RemembranceModule
             switch (read.Kind)
             {
                 case CaptionReadKind.Lines: return CaptionState.Reading;
-                case CaptionReadKind.NoClient: return CaptionState.NoTeams;
+                case CaptionReadKind.NoClient: return read.Why == CaptionRead.NoWindowWhy ? CaptionState.NoWindow : CaptionState.NoTeams;
                 case CaptionReadKind.Unreadable:
                     return read.Why == CaptionRead.StalledWhy ? CaptionState.Stalled : CaptionState.NotReadable;
                 default:
@@ -237,7 +241,7 @@ namespace DesktopAICompanion.RemembranceModule
                 Entry e = mapped[i];
                 if (e == null)
                 {
-                    e = new Entry { Kind = EntryKind.Line, At = at, Speaker = line.Speaker, Text = line.Text, Key = line.Key };
+                    e = new Entry { Kind = EntryKind.Line, At = at, LastChanged = at, Speaker = line.Speaker, Text = line.Text, Key = line.Key };
                     _entries.Add(e);
                 }
                 else
@@ -246,12 +250,14 @@ namespace DesktopAICompanion.RemembranceModule
                     {
                         e.Text = line.Text;
                         e.Revisions++;
+                        e.LastChanged = at;
                         revised = true;
                     }
                     // A name Teams attaches after the text (or changes) is taken; a name it drops is kept.
                     if (line.Speaker.Length > 0 && !string.Equals(e.Speaker, line.Speaker, StringComparison.Ordinal))
                     {
                         e.Speaker = line.Speaker;
+                        e.LastChanged = at;
                         revised = true;
                     }
                 }
@@ -393,12 +399,13 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>
         /// The meeting-end trim (RemembranceModule.StopRecording's keepUntil): the recording's audio is cut at
-        /// <paramref name="keepUntil"/>, so the captions are too. Lines and markers from after it go, a gap running past it
-        /// ends there, and a marker says why the file stops.
+        /// <paramref name="keepUntil"/>, so the captions are too. Lines and markers from after it go, and so does a line that
+        /// first appeared before it and was corrected after it (CONSERVATIVE: its earlier wording is not kept, so neither the
+        /// later words nor a later speaker survive); a gap running past it ends there, and a marker says why the file stops.
         /// </summary>
         public void Cut(TimeSpan keepUntil)
         {
-            _entries.RemoveAll(e => e.At > keepUntil);
+            _entries.RemoveAll(e => e.At > keepUntil || (e.Kind == EntryKind.Line && e.LastChanged > keepUntil));
             foreach (Entry e in _entries)
                 if (e.Kind == EntryKind.Gap && (!e.Until.HasValue || e.Until.Value > keepUntil)) e.Until = keepUntil;
             _openGap = null;
@@ -481,13 +488,19 @@ namespace DesktopAICompanion.RemembranceModule
         {
             if (state == CaptionState.NotReadable && why == CaptionRead.NoProfileWhy)
                 return "Remembrance could not read Teams' captions (this version does not know how Teams lays them out yet)";
+            // EACH SAYS ONLY WHAT THE READ ESTABLISHED (lane bl/f review): no region found cannot prove captions were off, a
+            // region that does not parse cannot prove Teams changed, and a failed read is a failed read.
             switch (state)
             {
                 case CaptionState.NoTeams: return "Teams was not running";
                 case CaptionState.NotInCall: return "Teams was not in a call";
-                case CaptionState.NotReadable: return "Remembrance could not read Teams' captions (Teams has changed how its window is built)";
+                case CaptionState.NoWindow: return "Teams was running, but Remembrance found no Teams window to read";
+                case CaptionState.NotReadable:
+                    return why == CaptionRead.LayoutWhy
+                        ? "Teams' captions were not in a layout Remembrance knows (Teams may have changed how its window is built)"
+                        : "Remembrance could not read Teams' captions (the read failed" + (string.IsNullOrEmpty(why) ? "" : ": " + why) + ")";
                 case CaptionState.Stalled: return "Remembrance could not read Teams' captions (Teams did not answer)";
-                default: return "live captions were not showing in Teams";
+                default: return "no captions could be found in Teams";
             }
         }
 

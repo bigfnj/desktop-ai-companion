@@ -131,6 +131,8 @@ namespace DesktopAICompanion.RemembranceModule
         {
             problem = null;
             if (string.IsNullOrWhiteSpace(path)) { problem = "no prompt file is chosen"; return null; }
+            // A live captions file is never sent anywhere, as a prompt either (lane bl/f; PRIVACY.md).
+            if (CaptureStore.IsCaptionsPath(path)) { problem = "the prompt file is a live captions file, which is never sent"; return null; }
             try
             {
                 var info = new FileInfo(path);
@@ -163,6 +165,7 @@ namespace DesktopAICompanion.RemembranceModule
         internal static string ProblemWord(string problem)
         {
             string p = problem ?? "";
+            if (p.Contains("live captions file")) return "captions";
             if (p.Contains("missing")) return "missing";
             if (p.Contains("empty")) return "empty";
             if (p.Contains("too long")) return "too-long";

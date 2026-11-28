@@ -23,6 +23,15 @@ namespace DesktopAICompanion.RemembranceModule
     /// read that comes back late is dropped. A read still running at <see cref="CaptionStallAfter"/> is the "Teams is not
     /// answering" outcome, recorded by the next tick, which never starts a second read beside it.
     ///
+    /// ONE READ IN FLIGHT, AND IT CANNOT BE CANCELLED. The gate bounds how many UI Automation reads run (one per module:
+    /// a recording's ticks and "Check Teams captions now" share it), not how long one takes: UI Automation has no
+    /// cancellation, so a read Teams never answers holds the gate until UI Automation gives up on it. Nobody waits on it:
+    /// the time the read began is kept beside the gate (<see cref="CaptionReadHeldFor"/>), every consumer that finds the
+    /// gate held measures from that same moment, a recording calls it "Teams is not answering" once it reaches
+    /// <see cref="CaptionStallAfter"/> whoever started it (an idle check, an earlier recording), and the check waits at most
+    /// <see cref="CaptionCheckWait"/> for its own read before answering. A read that comes back late is dropped. A read
+    /// queued before a stop or a switch-off checks the generation again just before it calls into Teams, and does not.
+    ///
     /// WHAT REACHES THE LOG is metadata only: the outcome, counts, a reason code or an exception's type name, the layout
     /// profile's name. Never a caption, a speaker, a window title or the meeting's name (the self-test plants a marker in
     /// the fake captions and requires it absent from every log line).
@@ -54,6 +63,15 @@ namespace DesktopAICompanion.RemembranceModule
         // while captions have never been on during this recording.
         private CaptionSession _captions;
         private int _captionReadInFlight;
+        // When the read holding the gate began, in CaptionNow ticks; 0 while the gate is free.
+        private long _captionReadSince;
+        private readonly System.Diagnostics.Stopwatch _captionWatch = System.Diagnostics.Stopwatch.StartNew();
+        /// <summary>Test seam: how reads are started instead of Task.Run, so the self-test can hold one queued. Null in the
+        /// shipped module.</summary>
+        internal Func<Action, Task> CaptionRunForDiagnostics;
+        /// <summary>How long "Check Teams captions now" waits for its own read before it answers that Teams is not
+        /// answering. The self-test shortens it.</summary>
+        internal static TimeSpan CaptionCheckWait = TimeSpan.FromSeconds(10);
         private int _captionGeneration;
         private System.Windows.Forms.Timer _captionTimer;
         private EventHandler _captionHandler;
@@ -67,7 +85,6 @@ namespace DesktopAICompanion.RemembranceModule
             public CapturePaths Paths;
             public string MeetingName;
             public Func<TimeSpan> Elapsed;
-            public TimeSpan? ReadStartedAt;
             public bool StallApplied;
             public bool Frozen;
             public bool Off;
@@ -233,34 +250,69 @@ namespace DesktopAICompanion.RemembranceModule
         {
             CaptionSession s = _captions;
             if (s == null || s.Off) return null;
-            if (Interlocked.CompareExchange(ref _captionReadInFlight, 1, 0) != 0)
+            if (!TryTakeCaptionGate())
             {
                 NoteCaptionStall(s);
                 return null;
             }
             int generation = Volatile.Read(ref _captionGeneration);
-            lock (s.Lock)
-            {
-                s.ReadStartedAt = s.Elapsed();
-                s.StallApplied = false;
-            }
             ICaptionSource source = CaptionSource();
-            return Task.Run(delegate
+            return RunCaptionRead(delegate
             {
                 try
                 {
+                    // Again just before calling into Teams: a read queued before a stop or a switch-off must not start.
+                    if (generation != Volatile.Read(ref _captionGeneration)) return;
                     CaptionRead read;
                     try { read = source.Read() ?? CaptionRead.Unreadable("no answer", ""); }
                     catch (Exception ex) { read = CaptionRead.Unreadable(ex.GetType().Name, ""); }
                     ApplyCaptionRead(s, generation, read, TeamsInCall());
                 }
                 catch (Exception ex) { Log("captions: a read failed (" + ex.GetType().Name + ")"); }
-                finally { Interlocked.Exchange(ref _captionReadInFlight, 0); }
+                finally { ReleaseCaptionGate(); }
             });
+        }
+
+        private Task RunCaptionRead(Action read)
+        {
+            Func<Action, Task> run = CaptionRunForDiagnostics;
+            return run != null ? run(read) : Task.Run(read);
+        }
+
+        /// <summary>The module's clock for the gate: the self-test's when it stands one in, else a stopwatch.</summary>
+        private TimeSpan CaptionNow()
+        {
+            Func<TimeSpan> clock = CaptionClockForDiagnostics;
+            return clock != null ? clock() : _captionWatch.Elapsed;
+        }
+
+        /// <summary>Take the one read slot, and note when the read began, before anyone else can find it held.</summary>
+        private bool TryTakeCaptionGate()
+        {
+            if (Interlocked.CompareExchange(ref _captionReadInFlight, 1, 0) != 0) return false;
+            Interlocked.Exchange(ref _captionReadSince, Math.Max(1L, CaptionNow().Ticks));
+            return true;
+        }
+
+        private void ReleaseCaptionGate()
+        {
+            Interlocked.Exchange(ref _captionReadSince, 0);
+            Interlocked.Exchange(ref _captionReadInFlight, 0);
+        }
+
+        /// <summary>How long the read holding the gate has run, measured from when it began (the shared stall clock); null
+        /// while the gate is free.</summary>
+        private TimeSpan? CaptionReadHeldFor()
+        {
+            long since = Interlocked.Read(ref _captionReadSince);
+            if (Volatile.Read(ref _captionReadInFlight) == 0 || since == 0) return null;
+            TimeSpan held = CaptionNow() - new TimeSpan(since);
+            return held < TimeSpan.Zero ? TimeSpan.Zero : held;
         }
 
         internal Task CaptionTickForSelfTest() { return CaptionTick(); }
         internal bool CaptionTimerRunningForSelfTest { get { return _captionTimer != null; } }
+        internal bool CaptionGateHeldForSelfTest { get { return Volatile.Read(ref _captionReadInFlight) != 0; } }
 
         /// <summary>Whether Teams holds the microphone (the meeting-end watch's record): null when it cannot be read here.</summary>
         private bool? TeamsInCall()
@@ -283,8 +335,8 @@ namespace DesktopAICompanion.RemembranceModule
             bool announce = false;
             lock (s.Lock)
             {
-                s.ReadStartedAt = null;
                 if (generation != Volatile.Read(ref _captionGeneration) || s.Frozen || s.Off) return;
+                s.StallApplied = false;
                 before = s.Log.State;
                 TimeSpan now = s.Elapsed();
                 s.Log.Apply(read, now, teamsInCall);
@@ -307,9 +359,11 @@ namespace DesktopAICompanion.RemembranceModule
             CaptionState before, after;
             lock (s.Lock)
             {
-                if (s.Frozen || s.Off || s.StallApplied || !s.ReadStartedAt.HasValue) return;
+                if (s.Frozen || s.Off || s.StallApplied) return;
+                // Whoever started the read holding the gate: this recording, an earlier one, or an idle check.
+                TimeSpan? held = CaptionReadHeldFor();
+                if (!held.HasValue || held.Value < CaptionStallAfter) return;
                 TimeSpan now = s.Elapsed();
-                if (now - s.ReadStartedAt.Value < CaptionStallAfter) return;
                 s.StallApplied = true;
                 before = s.Log.State;
                 s.Log.Apply(CaptionRead.Unreadable(CaptionRead.StalledWhy, ""), now, null);
@@ -329,9 +383,10 @@ namespace DesktopAICompanion.RemembranceModule
             switch (state)
             {
                 case CaptionState.Reading: return "reading" + (string.IsNullOrEmpty(profile) ? "" : " (profile " + profile + ")");
-                case CaptionState.Waiting: return "none showing in Teams yet";
-                case CaptionState.NotShowing: return "not showing in Teams";
+                case CaptionState.Waiting: return "none found in Teams yet";
+                case CaptionState.NotShowing: return "none found in Teams";
                 case CaptionState.NoTeams: return "Teams is not running";
+                case CaptionState.NoWindow: return "Teams has no window to read";
                 case CaptionState.NotInCall: return "Teams is not in a call";
                 case CaptionState.NotReadable: return "not readable (" + (string.IsNullOrEmpty(why) ? "unknown" : why) + ")";
                 case CaptionState.Stalled: return "Teams is not answering";
@@ -382,12 +437,17 @@ namespace DesktopAICompanion.RemembranceModule
         {
             try
             {
-                string partial = path + PartialSuffix;
-                File.WriteAllText(partial, text, new UTF8Encoding(false));
-                File.Move(partial, path, true);
+                File.WriteAllText(path + PartialSuffix, text, new UTF8Encoding(false));
+                File.Move(path + PartialSuffix, path, true);
                 return null;
             }
-            catch (Exception ex) { return ex.GetType().Name; }
+            catch (Exception ex)
+            {
+                // A write that fails takes its staging copy with it where it can (lane bl/f review): the captions left
+                // beside the recording are the last ones written whole, never a stray copy of newer text.
+                try { File.Delete(path + PartialSuffix); } catch { }
+                return ex.GetType().Name;
+            }
         };
 
         // ---- the pane ----
@@ -396,23 +456,43 @@ namespace DesktopAICompanion.RemembranceModule
         /// gate, so it never runs beside a recording's read.</summary>
         private Task<string> CheckCaptionsNowAsync(System.Collections.Generic.IReadOnlyDictionary<string, string> pending)
         {
-            if (Interlocked.CompareExchange(ref _captionReadInFlight, 1, 0) != 0)
-                return Task.FromResult("Remembrance is reading Teams' captions for the recording right now; the Captions row says what it finds.");
+            if (!TryTakeCaptionGate())
+            {
+                // An earlier read is still out (a recording's, or an earlier press's that Teams never answered): said at once.
+                TimeSpan? held = CaptionReadHeldFor();
+                return Task.FromResult(held.HasValue && held.Value >= CaptionStallAfter
+                    ? NotReadableSentence(CaptionRead.StalledWhy) + " Nothing was saved."
+                    : CaptionCheckBusy);
+            }
             ICaptionSource source = CaptionSource();
-            return Task.Run(delegate
+            var answered = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RunCaptionRead(delegate
             {
                 try
                 {
                     CaptionRead read;
                     try { read = source.Read() ?? CaptionRead.Unreadable("no answer", ""); }
                     catch (Exception ex) { read = CaptionRead.Unreadable(ex.GetType().Name, ""); }
-                    string answer = DescribeCaptionCheck(read, TeamsInCall());
-                    Log("captions: checked now: " + CaptionLogPhrase(CaptionLog.Classify(read, TeamsInCall(), true), read.Why, read.Profile));
-                    return answer;
+                    bool? inCall = TeamsInCall();
+                    Log("captions: checked now: " + CaptionLogPhrase(CaptionLog.Classify(read, inCall, true), read.Why, read.Profile));
+                    answered.TrySetResult(DescribeCaptionCheck(read, inCall));
                 }
-                finally { Interlocked.Exchange(ref _captionReadInFlight, 0); }
+                catch (Exception ex) { answered.TrySetResult(NotReadableSentence(ex.GetType().Name) + " Nothing was saved."); }
+                finally { ReleaseCaptionGate(); }
             });
+            return BoundedCheckAnswer(answered.Task);
         }
+
+        /// <summary>The press waits at most <see cref="CaptionCheckWait"/>: a read Teams never answers keeps the gate until it
+        /// returns (and is then dropped), but the press is answered now.</summary>
+        private static async Task<string> BoundedCheckAnswer(Task<string> answer)
+        {
+            Task first = await Task.WhenAny(answer, Task.Delay(CaptionCheckWait)).ConfigureAwait(false);
+            return first == answer ? answer.Result : NotReadableSentence(CaptionRead.StalledWhy) + " Nothing was saved.";
+        }
+
+        internal const string CaptionCheckBusy =
+            "An earlier read of Teams' captions is still running. Press this again in a moment. Nothing was saved.";
 
         internal static string DescribeCaptionCheck(CaptionRead read, bool? teamsInCall)
         {
@@ -431,11 +511,15 @@ namespace DesktopAICompanion.RemembranceModule
                         : "Found Teams captions: " + Plural(lines, "line") + " on screen, " + named.ToString(CultureInfo.InvariantCulture) +
                           " with a speaker's name. Nothing was saved.";
                 case CaptionReadKind.NoClient:
-                    return "Teams is not running.";
+                    return read.Why == CaptionRead.NoWindowWhy
+                        ? "Teams is running, but Remembrance finds no Teams window to read."
+                        : "Teams is not running.";
                 case CaptionReadKind.NoneShowing:
+                    // A region not found cannot prove captions are off (lane bl/f review): both causes are named.
                     return teamsInCall == false
                         ? "Teams is open but not in a call, so there are no captions to read."
-                        : "Teams is running, but no captions are showing. Turn on live captions in a meeting and press this again.";
+                        : "Teams is running, but Remembrance finds no captions in it. Turn on live captions in a meeting and press " +
+                          "this again; if they are on, Teams may have changed how its window is built.";
                 default:
                     return NotReadableSentence(read.Why) + " Nothing was saved.";
             }
@@ -449,8 +533,12 @@ namespace DesktopAICompanion.RemembranceModule
                        "A Remembrance update will add it.";
             if (why == CaptionRead.StalledWhy)
                 return "⚠ Teams is not answering, so its captions cannot be read right now.";
-            return "⚠ Teams shows captions, but Remembrance cannot read them: Teams has changed how its window is built. " +
-                   "A Remembrance update is needed to read them again.";
+            // ONLY WHAT THE READ ESTABLISHED (lane bl/f review): a region that did not parse may mean Teams changed; a read
+            // that failed (an exception's type) says only that it failed.
+            if (why == CaptionRead.LayoutWhy)
+                return "⚠ Teams' captions are not in a layout Remembrance knows: Teams may have changed how its window is built. " +
+                       "A Remembrance update is needed to read them.";
+            return "⚠ Remembrance could not read Teams' captions: the read failed" + (string.IsNullOrEmpty(why) ? "." : " (" + why + ").");
         }
 
         internal const string CaptionsOffLine =
@@ -491,8 +579,10 @@ namespace DesktopAICompanion.RemembranceModule
                     return "No captions showing in Teams yet. Turn on live captions in the meeting. If they are on and this stays, " +
                            "Teams has changed how its window is built and Remembrance needs an update.";
                 case CaptionState.NotShowing:
-                    return "Teams captions are not showing since " + LocalTimeOf(s.Paths, since) +
-                           "; the captions file marks the gap. Turn live captions back on in the meeting to go on.";
+                    return "Remembrance has found no captions in Teams since " + LocalTimeOf(s.Paths, since) +
+                           "; the captions file marks the gap. If live captions were turned off, turn them back on in the meeting.";
+                case CaptionState.NoWindow:
+                    return "Teams is running, but Remembrance finds no Teams window to read. The recording goes on.";
                 case CaptionState.NoTeams: return "Teams is not running, so there are no captions to read. The recording goes on.";
                 case CaptionState.NotInCall: return "Teams is open but not in a call, so there are no captions to read. The recording goes on.";
                 case CaptionState.Stalled: return NotReadableSentence(CaptionRead.StalledWhy) + " The recording goes on.";
@@ -527,14 +617,17 @@ namespace DesktopAICompanion.RemembranceModule
                 case CaptionState.Starting: return "  |  captions: starting";
                 case CaptionState.Reading: return "  |  captions: reading Teams (" + Plural(lines, "line") + ")";
                 case CaptionState.Waiting:
-                case CaptionState.NotShowing: return "  |  captions: not showing in Teams";
+                case CaptionState.NotShowing: return "  |  captions: none found in Teams";
+                case CaptionState.NoWindow: return "  |  captions: no Teams window found";
                 case CaptionState.NoTeams: return "  |  captions: Teams not running";
                 case CaptionState.NotInCall: return "  |  captions: Teams not in a call";
                 case CaptionState.Stalled: return "  |  ⚠ captions: Teams is not answering";
                 case CaptionState.NotReadable:
                     return why == CaptionRead.NoProfileWhy
                         ? "  |  ⚠ captions: cannot be read yet (this version does not know Teams' layout)"
-                        : "  |  ⚠ captions: cannot be read (Teams has changed)";
+                        : why == CaptionRead.LayoutWhy
+                            ? "  |  ⚠ captions: not in a layout Remembrance knows"
+                            : "  |  ⚠ captions: the read failed";
                 default: return "  |  captions: turned off for this recording";
             }
         }

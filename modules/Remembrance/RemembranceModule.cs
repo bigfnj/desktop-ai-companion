@@ -3660,6 +3660,8 @@ namespace DesktopAICompanion.RemembranceModule
                 IReadOnlyList<string> picked = _host.PickFilesToOpen("Choose a transcript to summarize", "Transcript", new[] { "txt" });
                 if (picked == null || picked.Count == 0) return "Unchanged.";
                 string transcriptPath = picked[0];
+                // Never a live captions file, whatever engine is chosen (lane bl/f; PRIVACY.md): refused before anything is read.
+                if (CaptureStore.IsCaptionsPath(transcriptPath)) return "✗ " + CaptureStore.CaptionsNeverSent;
                 string name = System.IO.Path.GetFileNameWithoutExtension(transcriptPath);
                 if (name.EndsWith(".transcript", StringComparison.OrdinalIgnoreCase))
                     name = name.Substring(0, name.Length - ".transcript".Length);

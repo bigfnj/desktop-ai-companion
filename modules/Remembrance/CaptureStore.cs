@@ -287,6 +287,23 @@ namespace DesktopAICompanion.RemembranceModule
         /// <summary>The live captions beside a recording (N-remembrance-captions-01, lane bl/f): a written record, kept like
         /// the transcript, never purged with the media.</summary>
         internal const string CaptionsSuffix = ".captions.txt";
+        /// <summary>The captions file's staging copy while it is replaced (RemembranceModule.WriteCaptionsText). A write that
+        /// fails removes it; one a crash leaves is reserved with the rest of the capture's names.</summary>
+        internal const string CaptionsPartialSuffix = CaptionsSuffix + ".partial";
+
+        /// <summary>Is this a live captions file Remembrance wrote, or its staging copy? Captions never go to a summary, a
+        /// follow-up or a prompt (PRIVACY.md), so every place that reads a file for one refuses these (lane bl/f).</summary>
+        internal static bool IsCaptionsPath(string path)
+        {
+            return !string.IsNullOrEmpty(path) &&
+                   (path.EndsWith(CaptionsSuffix, StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(CaptionsPartialSuffix, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>What a pick of a captions file for a summary or a follow-up is answered with.</summary>
+        internal const string CaptionsNeverSent =
+            "That is a live captions file (.captions.txt). Remembrance keeps captions on this computer and never sends them to a " +
+            "summary, a follow-up or a prompt; pick the transcript (.transcript.txt) beside it instead.";
         internal static readonly string[] SummarySuffixes = { SummarySuffix, LegacySummarySuffix };
 
         /// <summary>Whether a path is a summary's, either ending, any case.</summary>
@@ -296,7 +313,7 @@ namespace DesktopAICompanion.RemembranceModule
         // Everything one capture writes under its base name in a day folder; each must be free for the name to be.
         private static readonly string[] FlatSuffixes =
             { ".wav", ".transcript.txt", SummarySuffix, LegacySummarySuffix, AudioRecorder.SystemScratchSuffix, AudioRecorder.MicScratchSuffix,
-              CaptionsSuffix };
+              CaptionsSuffix, CaptionsPartialSuffix };
 
         /// <summary>
         /// <paramref name="baseName"/> when nothing in <paramref name="folder"/> uses it, otherwise the first of

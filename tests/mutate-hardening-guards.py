@@ -6857,6 +6857,22 @@ CASES = (
      b"                FinishCaptions(captions, keepUntil);\n",
      b"",
      "lane bl/f: both stop paths finish the captions with the trim, before the audio save"),
+    # The review round: the read-only check covers every file that touches UI Automation and the probe, not one file.
+    ("lane bl/f: the captions partial reaches for a UI Automation pattern",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b"            ICaptionSource source = _captionSource;\n",
+     b"            System.Windows.Automation.AutomationElement.FocusedElement.GetCurrentPattern(null); ICaptionSource source = _captionSource;\n",
+     "lane bl/f: the Teams caption reader only reads properties"),
+    ("lane bl/f: the captions probe focuses each Teams window it reads",
+     os.path.join(REPO, "tools", "remembrance", "Describe-TeamsCaptions.ps1"),
+     b"    $root = $Window.GetUpdatedCache($request)\n",
+     b"    $Window.SetFocus(); $root = $Window.GetUpdatedCache($request)\n",
+     "lane bl/f: the Teams caption reader only reads properties"),
+    ("lane bl/f: the captions probe prints an id with spaces",
+     os.path.join(REPO, "tools", "remembrance", "Describe-TeamsCaptions.ps1"),
+     b"    if ($Text -match '\\s') { return '<withheld: has spaces, ' + $Text.Length + ' chars>' }\n",
+     b"",
+     "lane bl/f: the captions probe withholds an id or class with a space"),
 )
 
 

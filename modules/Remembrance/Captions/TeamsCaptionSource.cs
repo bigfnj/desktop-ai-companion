@@ -69,6 +69,7 @@ namespace DesktopAICompanion.RemembranceModule
         internal static readonly Profile[] Profiles = new Profile[0];
 
         private readonly Func<IReadOnlyList<AutomationElement>> _windows;
+        private readonly Func<bool> _teamsRunning;
         private readonly IReadOnlyList<Profile> _profiles;
         private readonly TimeSpan _locateEvery;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -76,13 +77,19 @@ namespace DesktopAICompanion.RemembranceModule
         private Profile _containerProfile;
         private TimeSpan? _lastLocate;
 
-        public TeamsCaptionSource() : this(TeamsWindows, Profiles, LocateEvery) { }
+        public TeamsCaptionSource() : this(TeamsWindows, Profiles, LocateEvery, TeamsRunning) { }
 
         /// <summary>For the self-test: the windows to look in instead of Teams', the profiles to look for, and how soon a
         /// search may run again after one that found nothing.</summary>
         internal TeamsCaptionSource(Func<IReadOnlyList<AutomationElement>> windows, IReadOnlyList<Profile> profiles, TimeSpan locateEvery)
+            : this(windows, profiles, locateEvery, delegate { return false; }) { }
+
+        /// <summary>The same, with whether a Teams process runs at all, which tells "no window" from "not running".</summary>
+        internal TeamsCaptionSource(Func<IReadOnlyList<AutomationElement>> windows, IReadOnlyList<Profile> profiles, TimeSpan locateEvery,
+            Func<bool> teamsRunning)
         {
             _windows = windows ?? TeamsWindows;
+            _teamsRunning = teamsRunning ?? TeamsRunning;
             _profiles = profiles ?? Profiles;
             _locateEvery = locateEvery;
         }
@@ -98,7 +105,8 @@ namespace DesktopAICompanion.RemembranceModule
                     _container = null;
                     _containerProfile = null;
                     _lastLocate = null;
-                    return CaptionRead.NoClient();
+                    // A Teams process with no window UI Automation can see is not "Teams is not running" (lane bl/f review).
+                    return CaptionRead.NoClient(_teamsRunning() ? CaptionRead.NoWindowWhy : "");
                 }
                 if (_profiles.Count == 0) return CaptionRead.Unreadable(CaptionRead.NoProfileWhy, "");
                 if (_container != null)
@@ -140,6 +148,14 @@ namespace DesktopAICompanion.RemembranceModule
         }
 
         /// <summary>The top-level windows of every ms-teams process, through UI Automation's root.</summary>
+        /// <summary>Whether any ms-teams process runs.</summary>
+        internal static bool TeamsRunning()
+        {
+            Process[] processes = Process.GetProcessesByName(TeamsProcessName);
+            foreach (Process process in processes) process.Dispose();
+            return processes.Length > 0;
+        }
+
         internal static IReadOnlyList<AutomationElement> TeamsWindows()
         {
             var windows = new List<AutomationElement>();
@@ -177,9 +193,13 @@ namespace DesktopAICompanion.RemembranceModule
             return null;
         }
 
+        /// <summary>Test seam: a cache request for the region's own element only, so reading its children fails as a cache
+        /// that cannot answer does. False in the shipped module.</summary>
+        internal static bool ElementOnlyCacheForDiagnostics;
+
         private static CacheRequest RegionRequest()
         {
-            var request = new CacheRequest { TreeScope = TreeScope.Element | TreeScope.Descendants };
+            var request = new CacheRequest { TreeScope = ElementOnlyCacheForDiagnostics ? TreeScope.Element : TreeScope.Element | TreeScope.Descendants };
             request.Add(AutomationElement.NameProperty);
             request.Add(AutomationElement.ControlTypeProperty);
             request.Add(AutomationElement.AutomationIdProperty);
@@ -276,8 +296,9 @@ namespace DesktopAICompanion.RemembranceModule
         {
             var list = new List<AutomationElement>();
             AutomationElementCollection children;
-            try { children = element.CachedChildren; }
-            catch (InvalidOperationException) { return list; }
+            // NO CATCH (lane bl/f review): a cache that cannot hand over its children has established nothing, and an empty
+            // list here read as "captions on, nobody talking". The failure reaches Read, which makes it "not readable".
+            children = element.CachedChildren;
             if (children == null) return list;
             foreach (AutomationElement child in children) list.Add(child);
             return list;
