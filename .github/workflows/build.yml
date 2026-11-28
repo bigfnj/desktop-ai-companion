@@ -261,7 +261,7 @@ jobs:
         # Windows OCR. Needs full history, hence fetch-depth: 0 on the checkout above.
         # Test-ModulePublishFreshnessRules.ps1 runs the freshness rules' synthetic controls first, so a blind
         # reader is reported before the verdict it would make vacuous, and a stale payload cannot hide it.
-        # GH_TOKEN: check 2 reads the PUBLISHED releases with gh release list, and in CI a gh that cannot answer
+        # GH_TOKEN: check 2 reads the PUBLISHED releases with gh api, every page, and in CI a gh that cannot answer
         # fails the check rather than falling back to tags (N-bd-w2-packaging-ci-1-01). Read-only: the job's
         # permissions stay contents: read.
         shell: pwsh

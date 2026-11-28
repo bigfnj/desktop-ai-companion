@@ -10,8 +10,8 @@
     update exists, so packaging\Test-ModulePublishFreshness.ps1 (check 2) and packaging\New-ContentCatalog.ps1 both
     take the newest release from Get-NewestPublishedRelease:
 
-      - gh release list, published releases only (drafts and pre-releases excluded), whenever gh can answer;
-      - the whole list is read (gh api --paginate); a list that is only partly read is refused as RELEASE_LIST_INCOMPLETE;
+      - the Releases list read with gh api --paginate, every page, published releases only (drafts and pre-releases
+        excluded), whenever gh can answer; a list that is only partly read is refused as RELEASE_LIST_INCOMPLETE;
       - a list gh DID read in full that holds no published v<version> release is refused, NO_PUBLISHED_APP_RELEASE, in CI
         and locally: that is the server's answer, and a local tag must not stand in for it;
       - in CI (GITHUB_ACTIONS=true) a gh that cannot answer is a FAILURE, PUBLISHED_RELEASES_UNREADABLE: CI must
