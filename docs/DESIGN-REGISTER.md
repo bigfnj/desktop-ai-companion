@@ -8211,6 +8211,14 @@ Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader co
   and gains none: Companion Studio is the only module that writes pack members, one at a time on its UI thread, so the
   check in Studio is the precondition for a replace. A second writer of pack members would need a host-side
   precondition or shared serialization.
+- The host's create-new install and whole listing are an optional interface, `ICompanionInstallNew` (added after
+  1.12.0; Codex's third look at N-audit-1106-309, P1 3), not new `ICompanionManager` members, which ModuleKit's double
+  and every module's own doubles implement, and not a change to `InstalledTypes`: that frozen member stays best effort
+  and never null, because modules iterate it bare. `InstalledTypesFrom` and `TryInstalledTypes` report a root that
+  exists but cannot be listed as a failure, never a shorter list; a root that does not exist is an empty library. The
+  256-type cap stays, so no list proves an id free: `InstallNewType` does, refusing an id installed in any form (the
+  built-in id, a bundled folder, a library folder with or without an animations.xml) and creating the file by a rename
+  that never replaces.
 - A string parameter read that is not a String (N-bd-host-mute-1-02, decided after the burn-down's pause) goes to
   `TickWorld.NonStringRead`, a hook and not an observer event, once per (type, parameter); the host logs that one line
   and the read goes on with the display text, as before. Not `ReportFault`: that adds an engine fault event to every

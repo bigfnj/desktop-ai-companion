@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace DesktopAICompanion.Shimeji
@@ -188,6 +189,8 @@ namespace DesktopAICompanion.Shimeji
             }
 
             CheckPackCatalog(check, scratch);
+            // ---- lane bl/b ----
+            CheckInstallNew(check, scratch);
             CheckEggPreference(check, scratch);
             CheckPackStaging(check);
             CheckPackPreview(check, log);
@@ -1011,6 +1014,103 @@ namespace DesktopAICompanion.Shimeji
             check(classicType != null && classicType.PackId == null && classicType.PackMember == null && classicType.PackRole == null && !classicType.PackHidden
                   && builtIn != null && builtIn.PackId == null && !builtIn.PackHidden,
                 "packs: InstalledTypes gives a classic companion and the built-in default no pack facts");
+        }
+
+        /// <summary>
+        /// Codex's third look at N-audit-1106-309 (message b3048427, P1 3): no list proves an id free. The host's create-new
+        /// install (ICompanionInstallNew.InstallNewType, through CompanionManagerBridge.CreateTypeFile) refuses an id installed
+        /// in any form, the 257th that every list leaves out included, and creates a new one; and a pet root that exists but
+        /// cannot be listed fails the listing (InstalledTypesFrom answers null) instead of shortening it.
+        /// </summary>
+        private static void CheckInstallNew(Action<bool, string> check, string scratch)
+        {
+            string library = Path.Combine(scratch, "new-library"), bundled = Path.Combine(scratch, "new-bundled");
+            const string doc = "<?xml version=\"1.0\" encoding=\"utf-8\"?><animations><header><petname>n</petname></header><image/></animations>";
+            Action<string, string> write = (root, id) =>
+            {
+                Directory.CreateDirectory(Path.Combine(root, id));
+                File.WriteAllText(Path.Combine(root, id, "animations.xml"), doc + "<!-- " + id + " -->", new UTF8Encoding(false));
+            };
+            for (int i = 0; i < 257; i++) write(library, "np-" + i.ToString("D3", System.Globalization.CultureInfo.InvariantCulture));
+            write(bundled, "np-bundled");
+            Directory.CreateDirectory(Path.Combine(library, "np-empty"));
+            byte[] fresh = new UTF8Encoding(false).GetBytes(doc);
+
+            IReadOnlyList<DesktopAICompanion.Modules.CompanionTypeInfo> listed = DesktopAICompanion.Plugins.CompanionManagerBridge.InstalledTypesFrom(bundled, library);
+            bool absent = listed != null && !listed.Any(t => t.TypeId == "np-256") && listed.Any(t => t.TypeId == "np-000");
+            check(absent, "WITNESS install-new: the 257th installed id is absent from the installed list ("
+                + (listed == null ? "no list" : listed.Count + " listed") + ")");
+
+            string last = Path.Combine(library, "np-256", "animations.xml");
+            byte[] lastBefore = File.ReadAllBytes(last);
+            string error;
+            bool overwrote = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-256", fresh, out error);
+            check(!overwrote && File.ReadAllBytes(last).SequenceEqual(lastBefore) && error != null && error.IndexOf("installed already", StringComparison.Ordinal) >= 0,
+                "install-new: a 257th installed id absent from every list is refused and not overwritten: " + error);
+
+            string emptyError, bundledError, builtInError;
+            bool intoEmpty = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-empty", fresh, out emptyError);
+            bool overBundled = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-bundled", fresh, out bundledError);
+            bool overBuiltIn = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, CompanionCatalog.BuiltInPetId, fresh, out builtInError);
+            check(!intoEmpty && !File.Exists(Path.Combine(library, "np-empty", "animations.xml")) && !overBundled
+                  && !Directory.Exists(Path.Combine(library, "np-bundled")) && !overBuiltIn,
+                "install-new: a library folder with no animations.xml, a bundled id and the built-in id are each refused (" + emptyError + ")");
+
+            string newError;
+            bool created = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-new", fresh, out newError);
+            string[] newFolder = Directory.Exists(Path.Combine(library, "np-new")) ? Directory.GetFileSystemEntries(Path.Combine(library, "np-new")) : new string[0];
+            check(created && newError == null && newFolder.Length == 1 && Path.GetFileName(newFolder[0]) == "animations.xml"
+                  && File.ReadAllBytes(newFolder[0]).SequenceEqual(fresh),
+                "WITNESS install-new: a new id is created, holding its animations.xml and nothing else (" + newFolder.Length + " entries)");
+
+            // A pet root this account may not list: denied ListDirectory on the root itself, so it still EXISTS (its
+            // attributes read) and the failure is the listing, which is the case a missing root must not be confused with.
+            string blocked = Path.Combine(scratch, "blocked-library");
+            write(blocked, "bp-one");
+            var blockedInfo = new DirectoryInfo(blocked);
+            var listDeny = new System.Security.AccessControl.FileSystemAccessRule(
+                System.Security.Principal.WindowsIdentity.GetCurrent().User,
+                System.Security.AccessControl.FileSystemRights.ListDirectory,
+                System.Security.AccessControl.InheritanceFlags.None,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Deny);
+            bool denied = false, existsWhileDenied = false, enumerationThrew = false;
+            IReadOnlyList<DesktopAICompanion.Modules.CompanionTypeInfo> whileDenied = null;
+            string deniedError = null, aclFailure = null;
+            try
+            {
+                System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(blockedInfo);
+                acl.AddAccessRule(listDeny);
+                FileSystemAclExtensions.SetAccessControl(blockedInfo, acl);
+                denied = true;
+                existsWhileDenied = Directory.Exists(blocked);
+                try { Directory.EnumerateDirectories(blocked).GetEnumerator().MoveNext(); } catch (Exception) { enumerationThrew = true; }
+                whileDenied = DesktopAICompanion.Plugins.CompanionManagerBridge.InstalledTypesFrom(bundled, blocked, out deniedError);
+            }
+            catch (Exception aclException)
+            {
+                if (denied) throw;
+                aclFailure = aclException.GetType().Name;
+            }
+            finally
+            {
+                if (denied)
+                {
+                    System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(blockedInfo);
+                    acl.RemoveAccessRule(listDeny);
+                    FileSystemAclExtensions.SetAccessControl(blockedInfo, acl);
+                }
+            }
+            check(denied && existsWhileDenied && enumerationThrew,
+                "WITNESS install-new: the unreadable root exists and its listing throws while denied"
+                + (aclFailure == null ? "" : " (the deny could not be applied: " + aclFailure + ")"));
+            check(denied && whileDenied == null && deniedError == "The companion library could not be listed.",
+                "install-new: a pet root that exists but cannot be listed fails the listing, never a shorter list: " + deniedError);
+            string againError;
+            IReadOnlyList<DesktopAICompanion.Modules.CompanionTypeInfo> again = DesktopAICompanion.Plugins.CompanionManagerBridge.InstalledTypesFrom(bundled, blocked, out againError);
+            IReadOnlyList<DesktopAICompanion.Modules.CompanionTypeInfo> missing = DesktopAICompanion.Plugins.CompanionManagerBridge.InstalledTypesFrom(bundled, Path.Combine(scratch, "no-such-library"));
+            check(again != null && againError == null && again.Any(t => t.TypeId == "bp-one") && missing != null,
+                "WITNESS install-new: the same root readable again lists its pet, and a root that does not exist is an empty library, not a failure");
         }
 
         /// <summary>A pack member stages through the app's real path (validator, feature gate, compile): 'packs' is a

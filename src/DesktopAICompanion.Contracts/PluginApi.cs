@@ -789,6 +789,34 @@ namespace DesktopAICompanion.Modules
         ICompanionPreview SpawnPackPreview(IReadOnlyDictionary<string, string> memberXmlByKey, string mainKey, out string error);
     }
 
+    // ---- a create-new install and a whole listing (added after host 1.12.0) ----
+    // InstallType writes over whatever its id holds, and InstalledTypes is a best-effort list: a pet folder that cannot be
+    // listed is left out of it, and it stops at 256 types. So no list can prove an id FREE, which a module that allocates new
+    // ids needs: a 257th installed id, or one under a root that could not be listed, is absent from every list, and
+    // InstallType then replaced its animations.xml (Companion Studio's Install pack; Codex's third look at N-audit-1106-309).
+    // This answers both questions where the folders are, in the host.
+    //
+    // A separate interface, for the reason ICompanionPackPreview gives: ModuleKit's DenyingCompanionManager and every
+    // module's own test doubles implement ICompanionManager. The host's ICompanionManager implements this too, the refusing
+    // one included, so a module without the permission reads the reason rather than a null cast. A module asks with
+    // `pets as ICompanionInstallNew` and needs NO MinHostVersion for it if it names the type only inside a method it calls
+    // under a catch of TypeLoadException, and no type of its own implements it: against an older host's Contracts.dll that
+    // method fails to compile, the catch reads "not offered", and the module keeps the calls it made before (Companion
+    // Studio's HostLibrary). A type that implemented it would fail the module's whole assembly there, which the loader
+    // refuses. ModuleKit carries none.
+    public interface ICompanionInstallNew
+    {
+        // Every installed type, as InstalledTypes lists them, or false with a reason when a pet root that exists could not be
+        // listed (a folder this account may not read, a disk error) or the walk failed: a failure, never a shorter list. The
+        // 256-type cap still applies, so a complete answer does not prove an id free; InstallNewType does.
+        bool TryInstalledTypes(out IReadOnlyList<CompanionTypeInfo> types, out string error);
+        // InstallType for an id that must be NEW: validated and then written as InstallType writes it, but refused (false,
+        // with the reason, nothing written) when the id is installed already in any form: the built-in default's id, a folder
+        // of that name beside the exe, or a library folder of that name with or without an animations.xml. The file is
+        // created, never replaced.
+        bool InstallNewType(string typeId, string animationsXml, out string error);
+    }
+
     /// <summary>A module's settings pane. Declarative schema (host-rendered) is the default; secrets are
     /// write-only and never read back into the UI.</summary>
     public sealed class OptionsPane

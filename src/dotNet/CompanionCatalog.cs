@@ -335,13 +335,26 @@ namespace DesktopAICompanion
         internal static List<CompanionInfo> EnumerateFrom(
             string bundledRoot, string libraryRoot, bool readDisplayNames)
         {
+            string unlisted;
+            return EnumerateFrom(bundledRoot, libraryRoot, readDisplayNames, out unlisted);
+        }
+
+        /// <summary>As <see cref="EnumerateFrom(string, string, bool)"/>, naming in <paramref name="unlisted"/> the first root
+        /// that exists but could not be listed ("bundled" or "library"), or null when both were. The list is the same either
+        /// way, so the gallery and the tray keep showing what could be read; a caller that must know the list is whole
+        /// (ICompanionInstallNew.TryInstalledTypes) reads the name. A root that does not exist is an empty root, not a failure:
+        /// a fresh install has no library folder yet.</summary>
+        internal static List<CompanionInfo> EnumerateFrom(
+            string bundledRoot, string libraryRoot, bool readDisplayNames, out string unlisted)
+        {
             var list = new List<CompanionInfo>
             {
                 new CompanionInfo { Id = null, DisplayName = "eSheep (default)", IsBuiltIn = true }
             };
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            AddFrom(bundledRoot, list, seen, readDisplayNames);   // read-only, beside the exe
-            AddFrom(libraryRoot, list, seen, readDisplayNames);   // writable, downloaded pets
+            unlisted = null;
+            if (!AddFrom(bundledRoot, list, seen, readDisplayNames)) unlisted = "bundled";   // read-only, beside the exe
+            if (!AddFrom(libraryRoot, list, seen, readDisplayNames) && unlisted == null) unlisted = "library";   // writable, downloaded pets
             return list;
         }
 
@@ -377,13 +390,15 @@ namespace DesktopAICompanion
             return EnumerateIdsFrom(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory);
         }
 
-        private static void AddFrom(string root, List<CompanionInfo> list, HashSet<string> seen,
+        /// <summary>Add every safe pet folder under <paramref name="root"/>; false when the root exists and could not be
+        /// listed.</summary>
+        private static bool AddFrom(string root, List<CompanionInfo> list, HashSet<string> seen,
                                     bool readDisplayNames)
         {
-            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return;
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return true;
             List<string> directories;
             try { directories = new List<string>(Directory.EnumerateDirectories(root)); }
-            catch { return; }
+            catch { return false; }
             directories.Sort(StringComparer.OrdinalIgnoreCase);
 
             const int maxPets = 256;
@@ -406,6 +421,7 @@ namespace DesktopAICompanion
                     IsBuiltIn = false,
                 });
             }
+            return true;
         }
 
         /// <summary>
