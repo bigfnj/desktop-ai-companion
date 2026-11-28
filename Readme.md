@@ -528,8 +528,9 @@ second, through Windows UI Automation, the interface screen readers use. It only
 types into Teams, and never reads a window's title. The captions are kept as `recording.captions.txt`
 (`<name>.captions.txt` with a folder by date) beside the transcript. They are captions, not a transcript: the file
 holds only what Teams showed from the moment reading began, each line as Teams last corrected it, with the speaker
-Teams named and the time the line first appeared, and it marks every gap (no captions found in Teams, Teams not
-running, not in a call or with no window to read, captions that could not be read) with its time span, so it is never
+Teams named and the time the line first appeared, and it marks every gap (no captions found in Teams, with or without
+Teams using the microphone; Teams not running, or with no window to read; captions that could not be read) with its
+time span, so it is never
 silently empty. The 72-hour purge keeps it, as it keeps the transcript; the summary and the follow-up refuse it, even
 picked by hand, and nothing is sent anywhere. Turning the switch off
 stops reading at once, during a recording too, and **Check Teams captions now** makes one read and says what it found,

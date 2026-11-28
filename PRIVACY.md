@@ -344,8 +344,10 @@ default (**Save Teams live captions beside each recording**, on the **Sources** 
 - **What is read.** While a recording runs and the switch is on, once a second: the captions region of the Microsoft
   Teams desktop app's own windows (new Teams, `ms-teams`), through Windows UI Automation, the interface screen readers
   use, meaning each caption line's text and the speaker's name Teams shows beside it. Properties only: Remembrance
-  never clicks, focuses or types into Teams, and never reads a window's title. Whether Teams holds the microphone, from
-  the record described above, tells "not in a call" from "captions off". Turning the switch off stops reading at once,
+  never clicks, focuses or types into Teams, and never reads a window's title. When no captions are found, whether Teams
+  holds the microphone, from the record described above, is said beside it ("Teams is not using the microphone"); it is
+  not taken to mean Teams is out of a call, since a listener can be in one without Teams holding the microphone. Turning
+  the switch off stops reading at once,
   during a recording too. **Check Teams captions now** makes one read and keeps nothing, and answers within 10 seconds
   even when Teams does not answer. Only one read runs at a time; one that Teams never answers cannot be cancelled and
   is left to end on its own, and what it returns is thrown away if its recording has stopped, the switch has gone off
@@ -353,7 +355,11 @@ default (**Save Teams live captions beside each recording**, on the **Sources** 
 - **What is kept.** `recording.captions.txt` (`<name>.captions.txt` with a folder by date) beside the transcript in the
   storage folder: each caption line as Teams last corrected it, its speaker, and the time it first appeared; wording
   Teams replaced is not kept. While the file is replaced, a `.captions.txt.partial` file sits beside it for a moment; a
-  write that fails deletes it, and one left by a crash holds a copy of the same captions. Both are kept like the
+  write that fails tries to delete it (best effort: a file Windows will not let go of stays), and one left behind holds
+  a copy of the same captions. When the meeting-end watch cuts a recording and the cut captions cannot be written even
+  after a second try, the captions file written earlier may still hold words from after the cut: the **Captions** row
+  names that file and says to delete it or its lines after the cut, and the log says so by the recording's start time.
+  Both files are kept like the
   transcript: the 72-hour
   purge never deletes them, and they stay until you delete them. A storage folder inside OneDrive uploads them, as it
   uploads the transcript.

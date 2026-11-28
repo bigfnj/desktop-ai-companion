@@ -8240,7 +8240,27 @@ Added in the review round (Codex REWORK on cd19c17c, 2026-11-25; the coordinator
   `modules/Remembrance` that names UI Automation's client (found by content, so a new helper is covered the day it
   exists), the captions partial and the probe, and refuses every way to get a pattern (the only way to act through UI
   Automation), event handlers, focus and Win32 input. The self-test-only files are named, and must exist and name UI
-  Automation.
+  Automation. (Superseded by the second review's audited boundary, below.)
+
+Added in the second review (Codex REWORK on 87628fe2, 2026-11-27; the coordinator's decisions):
+
+- The trimmed save at the stop is RETRIED ONCE. When it still fails and a periodic write after the cut had already put
+  later words on disk, the Captions row names that file and says to delete it or its lines after the cut, and the log
+  says the same by the recording's start time. The log does not name the file because capture file and folder names
+  carry the meeting's title, which the log never holds (the delete-logging rule). Nothing deletes the user's file for
+  them. Deleting a failed write's `.partial` is best effort, and PRIVACY.md says so.
+- A missing captions region is said as that: "Remembrance finds no captions in Teams". It is never "Teams has
+  changed", which only a region found and not parsed suggests, and then only as "may". When Teams is not holding the
+  microphone, that is said beside it as the evidence it is. It is never "not in a call": a listener can be in a meeting
+  without Teams holding the microphone. The state keeps its internal name, NotInCall; only what is said about it
+  changed.
+- The read-only check is an AUDITED BOUNDARY, not a selection of the files that name a UI Automation type. Every C#
+  source Remembrance compiles, its own and the ones `Remembrance.csproj` links in, is read. The reader's closure over the
+  types those sources declare, and every file that names the reader or its seam, must be on the audited list:
+  TeamsCaptionSource, CaptionModel, CaptionLog, the captions partial and the linked MeetingAppMicrophone. Anything else
+  fails by name until it has been read and added. No compiled source, self-test code included, and not the probe, may
+  hold an acting call. A two-file fixture proves the check fails both ways naming the helper, and the probe's own
+  withholding function is run on synthetic identifiers, an address among them.
 
 ## Known ABI gaps
 
