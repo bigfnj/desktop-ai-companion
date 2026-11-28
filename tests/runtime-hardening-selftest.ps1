@@ -8094,8 +8094,8 @@ Assert-True ($leKitRead -eq 2 -and $leKitFaults.Count -eq 0) (
     "lane bl/e: Contracts and ModuleKit each set EmbedUntrackedSources and EmbedAllSources false exactly once (WITNESS: $leKitRead of 2 projects read)" +
     $(if ($leKitFaults.Count) { ' -- ' + ($leKitFaults -join ', ') } else { '' }))
 Assert-True ($leRelLibrary -cmatch '\$env:GITHUB_ACTIONS -eq ''true''' -and $leRelLibrary -cmatch 'api --paginate \(' -and
-             $leRelLibrary -cmatch 'select\(\.draft == false and \.prerelease == false\)') (
-    'lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh and decides the CI refusal by GITHUB_ACTIONS')
+             $leRelLibrary -cmatch 'select\(\.draft == false and \.prerelease == false\)' -and $leRelLibrary -cmatch '--jq ''\[length\], ') (
+    'lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh, counting each page read, and decides the CI refusal by GITHUB_ACTIONS')
 Assert-True ($leRelFaults.Count -eq 0) (
     'lane bl/e: the catalog generator and the freshness check take app.version from the newest published release, and CI gives gh its token' +
     $(if ($leRelFaults.Count) { ' -- ' + ($leRelFaults -join '; ') } else { '' }))

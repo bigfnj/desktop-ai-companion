@@ -11,13 +11,14 @@
     take the newest release from Get-NewestPublishedRelease:
 
       - the Releases list read with gh api --paginate, every page, published releases only (drafts and pre-releases
-        excluded), whenever gh can answer; a list that is only partly read is refused as RELEASE_LIST_INCOMPLETE;
+        excluded), whenever gh can answer; a list gh stopped reading after at least one page is refused as
+        RELEASE_LIST_INCOMPLETE, in CI and locally, with no tag standing in;
       - a list gh DID read in full that holds no published v<version> release is refused, NO_PUBLISHED_APP_RELEASE, in CI
         and locally: that is the server's answer, and a local tag must not stand in for it;
       - in CI (GITHUB_ACTIONS=true) a gh that cannot answer is a FAILURE, PUBLISHED_RELEASES_UNREADABLE: CI must
         read releases, and its step gives gh a token (GH_TOKEN in build.yml);
-      - on a local run, a gh that is missing or cannot answer is DEGRADED: said on a warning line and in the
-        result's Source, and the newest local v* tag stands in, which is what both scripts read before this.
+      - on a local run, a gh that is missing or cannot read even the first page is DEGRADED: said on a warning line and
+        in the result's Source, and the newest local v* tag stands in, which is what both scripts read before this.
 
     The two list readers are parameters so tests\Test-ModulePublishFreshnessRules.ps1 can hand in synthetic ones;
     the defaults run gh and git. Windows PowerShell 5.1 and PowerShell 7.
@@ -38,28 +39,51 @@ function Get-ReleasePageUrl { return ('https://github.com/' + $script:ReleaseRep
 # filter keeps published releases only (no drafts, no pre-releases) and prints one tag per line, so no JSON is parsed here
 # (Windows PowerShell 5.1's ConvertFrom-Json once read the whole list as one joined value). Complete is true only when gh
 # exited 0 having followed every page; a reader that cannot say so is taken as incomplete by Get-NewestPublishedRelease.
-function Read-PublishedReleaseTags([string]$Repository) {
-    $gh = @(Get-Command gh -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
-    if ($null -eq $gh) { return [pscustomobject]@{ Ok = $false; Complete = $false; Reason = 'gh is not on PATH'; Tags = @() } }
+# PAGES ARE COUNTED (Codex's round-3 review, 4ff79e4a): gh applies the jq filter to each page as it arrives, and the filter
+# first prints [<items on the page>], a line no tag can be (a git ref name cannot hold a bracket), so a page whose releases
+# are all drafts or pre-releases still counts as read. gh that fails AFTER a page was read leaves that page's lines on
+# stdout: the list is then partly read (Ok, not Complete), never "unreadable", so no local tag stands in for it. Only a gh
+# that is missing or reads no page at all is unreadable. -GhPath is for the self-test's stand-in gh; the default finds gh.
+function Read-PublishedReleaseTags([string]$Repository, [string]$GhPath = '') {
+    if ([string]::IsNullOrEmpty($GhPath)) {
+        $gh = @(Get-Command gh -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
+        if ($null -eq $gh) { return [pscustomobject]@{ Ok = $false; Complete = $false; Pages = 0; Reason = 'gh is not on PATH'; Tags = @() } }
+        $GhPath = $gh.Source
+    }
     $previousPreference = $ErrorActionPreference
     try {
         # Continue for the native call: under Windows PowerShell 5.1 a gh stderr line is otherwise a terminating error.
         $ErrorActionPreference = 'Continue'
-        $text = (@(& $gh.Source api --paginate ('repos/' + $Repository + '/releases?per_page=100') --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' 2>$null) -join "`n")
+        $text = (@(& $GhPath api --paginate ('repos/' + $Repository + '/releases?per_page=100') --jq '[length], (.[] | select(.draft == false and .prerelease == false) | .tag_name)' 2>$null) -join "`n")
         $exit = $LASTEXITCODE
     }
-    catch { return [pscustomobject]@{ Ok = $false; Complete = $false; Reason = ('gh api could not run: ' + $_.Exception.GetType().Name); Tags = @() } }
+    catch { return [pscustomobject]@{ Ok = $false; Complete = $false; Pages = 0; Reason = ('gh api could not run: ' + $_.Exception.GetType().Name); Tags = @() } }
     finally { $ErrorActionPreference = $previousPreference }
-    if ($exit -ne 0) { return [pscustomobject]@{ Ok = $false; Complete = $false; Reason = "gh api releases failed (exit $exit)"; Tags = @() } }
-    return [pscustomobject]@{ Ok = $true; Complete = $true; Reason = ''; Tags = @(ConvertFrom-ReleaseTagLines $text) }
+    $read = ConvertFrom-ReleasePageLines $text
+    if ($exit -eq 0 -and $read.Pages -gt 0) {
+        return [pscustomobject]@{ Ok = $true; Complete = $true; Pages = $read.Pages; Reason = ''; Tags = @($read.Tags) }
+    }
+    if ($read.Pages -gt 0) {
+        return [pscustomobject]@{ Ok = $true; Complete = $false; Pages = $read.Pages
+            Reason = ('gh api stopped after ' + $read.Pages + ' page(s) (exit ' + $exit + ')'); Tags = @($read.Tags) }
+    }
+    if ($exit -eq 0) {
+        return [pscustomobject]@{ Ok = $true; Complete = $false; Pages = 0; Reason = 'gh api exited 0 but reported no page'; Tags = @($read.Tags) }
+    }
+    return [pscustomobject]@{ Ok = $false; Complete = $false; Pages = 0; Reason = "gh api releases failed before any page (exit $exit)"; Tags = @() }
 }
 
-# gh's --jq answer, one tag per line, as tag names: CR and blank lines dropped.
-function ConvertFrom-ReleaseTagLines([string]$Text) {
+# gh's --jq answer as pages and tag names: each [<count>] line is one page read, every other line one tag; CR and blank
+# lines dropped.
+function ConvertFrom-ReleasePageLines([string]$Text) {
+    $pages = 0
+    $tags = New-Object 'Collections.Generic.List[string]'
     foreach ($line in ($Text -split "`n")) {
-        $tag = $line.Trim()
-        if ($tag.Length -gt 0) { $tag }
+        $item = $line.Trim()
+        if ($item.Length -eq 0) { continue }
+        if ($item -cmatch '^\[\d+\]$') { $pages++ } else { $tags.Add($item) }
     }
+    return [pscustomobject]@{ Pages = $pages; Tags = @($tags.ToArray()) }
 }
 
 function Read-LocalVersionTags([string]$RepoRoot) {

@@ -7035,13 +7035,20 @@ CASES = (
     # Re-pointed by lane bl/e round 3 (Codex c85e1e74): the reader pages with gh api; the mutant drops the published filter.
     ("lane-e-release: the release reader no longer excludes drafts and pre-releases",
      os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
-     b"--jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'",
-     b"--jq '.[] | .tag_name'",
+     b"--jq '[length], (.[] | select(.draft == false and .prerelease == false) | .tag_name)'",
+     b"--jq '[length], (.[] | .tag_name)'",
      "lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh"),
     ("lane-e-release: the release reader stops paging",
      os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
-     b"& $gh.Source api --paginate (",
-     b"& $gh.Source api (",
+     b"& $GhPath api --paginate (",
+     b"& $GhPath api (",
+     "lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh"),
+    # Codex's round-3 review (4ff79e4a): the reader stops marking each page, so a page whose releases were all filtered out
+    # and a failure after it can no longer be told from a gh that read nothing.
+    ("lane-e-release: the release reader stops counting pages",
+     os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
+     b"--jq '[length], (.[] | select(.draft == false and .prerelease == false) | .tag_name)'",
+     b"--jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'",
      "lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh"),
 )
 

@@ -1174,10 +1174,11 @@ Invoke-Case 'RV_NOTHING_READABLE_REFUSES' 'a local run with no readable releases
     $m = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $false -ListReleases $rvNoGh -ListTags $rvNoTags 3>$null }
     $null -ne $m -and $m.StartsWith('Coverage narrowed silently: ', [StringComparison]::Ordinal)
 }
-Invoke-Case 'RV_GH_LINES_READ_PER_TAG' 'gh''s paged answer, one tag per line, reads as one tag per line under this PowerShell, blank lines and CRLF dropped' {
-    $tags = @(ConvertFrom-ReleaseTagLines "v1.12.0`r`nv1.11.2`n`nv1.11.1`n")
-    $one = @(ConvertFrom-ReleaseTagLines 'v1.12.0')
-    ($tags -join '|') -ceq 'v1.12.0|v1.11.2|v1.11.1' -and ($one -join '|') -ceq 'v1.12.0' -and (Select-NewestVersionTag $tags) -eq [version]'1.12.0'
+Invoke-Case 'RV_GH_LINES_READ_PER_TAG' 'gh''s paged answer reads as one page per [count] line and one tag per other line under this PowerShell, blank lines and CRLF dropped' {
+    $read = ConvertFrom-ReleasePageLines "[2]`r`nv1.12.0`r`nv1.11.2`n`n[1]`nv1.11.1`n"
+    $one = ConvertFrom-ReleasePageLines 'v1.12.0'
+    $read.Pages -eq 2 -and (@($read.Tags) -join '|') -ceq 'v1.12.0|v1.11.2|v1.11.1' -and $one.Pages -eq 0 -and
+        (@($one.Tags) -join '|') -ceq 'v1.12.0' -and (Select-NewestVersionTag @($read.Tags)) -eq [version]'1.12.0'
 }
 # Codex's round-2 review (c85e1e74): the list is read to exhaustion, and a list a reader says is INCOMPLETE is said to be so,
 # never answered with "publish a release" (an older app release may sit past the part that was read) nor trusted for the
@@ -1207,6 +1208,55 @@ Invoke-Case 'RV_CI_DECIDED_BY_ENVIRONMENT' 'with no explicit choice, GITHUB_ACTI
     }
     finally { if ($null -eq $saved) { Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue } else { $env:GITHUB_ACTIONS = $saved } }
     $null -ne $ci -and $ci.StartsWith('PUBLISHED_RELEASES_UNREADABLE: ', [StringComparison]::Ordinal) -and $local.Degraded
+}
+# THE NATIVE READER, PAGE BY PAGE (Codex's round-3 review, 4ff79e4a). Read-PublishedReleaseTags runs its own native call
+# against a stand-in gh, a .cmd under TEMP that prints what gh's paged jq answer prints ([<items>] per page, then that page's
+# published tags) and exits with a chosen code. Page 1 read and page 2 failed was taken as "unreadable" and, locally, a
+# local tag stood in; it is a partly read list, RELEASE_LIST_INCOMPLETE in CI and locally. A page whose releases are all
+# drafts or pre-releases still counts as read. Only a gh that reads no page at all keeps the documented local fallback.
+$script:rvFakeRoot = Join-Path ([IO.Path]::GetTempPath()) ('dai-rv-gh-' + [guid]::NewGuid().ToString('N'))
+function New-RvFakeGh([string]$Name, [string[]]$Lines, [int]$Exit) {
+    $dir = Join-Path $script:rvFakeRoot $Name
+    [void][IO.Directory]::CreateDirectory($dir)
+    $path = Join-Path $dir 'gh.cmd'
+    $body = @('@echo off') + @($Lines | ForEach-Object { 'echo ' + $_ }) + @('exit /b ' + $Exit)
+    [IO.File]::WriteAllText($path, (($body -join "`r`n") + "`r`n"), (New-Object Text.ASCIIEncoding))
+    return $path
+}
+try {
+    $rvLaterFails = New-RvFakeGh 'later-page-fails' @('[100]', 'v1.12.0', 'notes') 1
+    $rvFilteredThenFails = New-RvFakeGh 'filtered-page-then-fails' @('[100]') 1
+    $rvFilteredThenEnds = New-RvFakeGh 'filtered-page-then-ends' @('[100]', '[3]', 'v1.12.0') 0
+    $rvNoPage = New-RvFakeGh 'no-page' @() 1
+    Invoke-Case 'RV_NATIVE_LATER_PAGE_FAILS' 'gh that read page 1 and failed on page 2 is a partly read list: RELEASE_LIST_INCOMPLETE in CI and locally, no local tag standing in' {
+        $read = Read-PublishedReleaseTags 'synthetic/repo' -GhPath $rvLaterFails
+        $reader = { param($repo) Read-PublishedReleaseTags $repo -GhPath $rvLaterFails }
+        $local = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $false -ListReleases $reader -ListTags $rvTags 3>$null }
+        $ci = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $true -ListReleases $reader -ListTags $rvTags }
+        $read.Ok -and -not $read.Complete -and $read.Pages -eq 1 -and (@($read.Tags) -join '|') -ceq 'v1.12.0|notes' -and
+            $null -ne $local -and $local.StartsWith('RELEASE_LIST_INCOMPLETE: ', [StringComparison]::Ordinal) -and $local.Contains('after 1 page(s) (exit 1)') -and
+            $null -ne $ci -and $ci.StartsWith('RELEASE_LIST_INCOMPLETE: ', [StringComparison]::Ordinal)
+    }
+    Invoke-Case 'RV_NATIVE_FILTERED_PAGE_COUNTS' 'a page whose releases were all filtered out still counts as read: then a failure is incomplete, and a full read names the newest' {
+        $partial = Read-PublishedReleaseTags 'synthetic/repo' -GhPath $rvFilteredThenFails
+        $local = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $false -ListTags $rvTags -ListReleases {
+            param($repo) Read-PublishedReleaseTags $repo -GhPath $rvFilteredThenFails } 3>$null }
+        $whole = Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $true -ListTags $rvTags -ListReleases {
+            param($repo) Read-PublishedReleaseTags $repo -GhPath $rvFilteredThenEnds }
+        $partial.Ok -and -not $partial.Complete -and $partial.Pages -eq 1 -and @($partial.Tags).Count -eq 0 -and
+            $null -ne $local -and $local.StartsWith('RELEASE_LIST_INCOMPLETE: ', [StringComparison]::Ordinal) -and
+            $whole.Version -eq [version]'1.12.0' -and -not $whole.Degraded
+    }
+    Invoke-Case 'RV_NATIVE_NO_PAGE_IS_UNREADABLE' 'gh that read no page keeps the documented fallback: DEGRADED to the newest local tag locally, PUBLISHED_RELEASES_UNREADABLE in CI' {
+        $reader = { param($repo) Read-PublishedReleaseTags $repo -GhPath $rvNoPage }
+        $local = Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $false -ListReleases $reader -ListTags $rvTags 3>$null
+        $ci = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $true -ListReleases $reader -ListTags $rvTags }
+        $local.Degraded -and $local.Version -eq [version]'1.13.0' -and $local.Source.Contains('before any page (exit 1)') -and
+            $null -ne $ci -and $ci.StartsWith('PUBLISHED_RELEASES_UNREADABLE: ', [StringComparison]::Ordinal)
+    }
+}
+finally {
+    if ([IO.Directory]::Exists($script:rvFakeRoot)) { [IO.Directory]::Delete($script:rvFakeRoot, $true) }
 }
 
 Write-Output ('SUMMARY: Test-ModulePublishFreshnessRules passed ' + $script:checks + ' checks under PowerShell ' + $PSVersionTable.PSVersion + '; synthetic repository removed.')
