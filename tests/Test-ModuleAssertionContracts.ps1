@@ -348,13 +348,52 @@ try {
     . ([scriptblock]::Create((Assignment 'evidenceVariable')))
     # The module ids this run ran (Codex's round-2 review, c85e1e74): the names copied are built from these, never matched
     # by a pattern, so a marker of a module that did not run here (dp-module-fictional-selftest.txt below) stays behind.
+    # Codex's round-3 review (4ff79e4a): a real-input record is a name only for the module that declares one
+    # ($realInputModules, Blinking LED today), so a Remembrance-only run does not offer dp-module-remembrance-realinput.txt.
+    . ([scriptblock]::Create((Assignment 'realInputModules')))
     $script:ModuleIdsRun = New-Object 'Collections.Generic.List[string]'
     $script:ModuleIdsRun.Add('remembrance')
-    # ...and the runner fills that list: Invoke-ModuleSelfTest records its id as its first statement, before any return.
+    $script:ModuleIdsRun.Add('blinkingled')
+    $evidenceNames = @(Get-RunEvidenceNames) -join '|'
+    Check ($evidenceNames -ceq 'dp-module-remembrance-selftest.txt|dp-module-blinkingled-selftest.txt|dp-module-blinkingled-realinput.txt|environment.txt') (
+        'MODULE_EVIDENCE_REALINPUT_NAMED_ONLY_FOR_ITS_PRODUCER ' + $evidenceNames)
+    # ...and the runner records an id only after its stale files are cleared AND its process has started (Codex's round-3
+    # review): the ACTUAL Invoke-ModuleSelfTest, with $env:TEMP on the fixture. A marker, or a real-input record, it cannot
+    # delete (held open here) returns STALEMARKER and records nothing, so that earlier run's file is never offered as this
+    # run's evidence; a run whose process started (a stand-in Start-Process that exits at once, writing no marker) is
+    # recorded, NOMARKER and all.
     $invokeFunction = @($syntax.FindAll({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Invoke-ModuleSelfTest' }, $true))
-    Check ($invokeFunction.Count -eq 1 -and @($invokeFunction[0].Body.EndBlock.Statements).Count -gt 0 -and
-           $invokeFunction[0].Body.EndBlock.Statements[0].Extent.Text -ceq '$script:ModuleIdsRun.Add($Id)') 'MODULE_EVIDENCE_EVERY_MODULE_RUN_IS_RECORDED_FIRST'
+    Check ($invokeFunction.Count -eq 1) 'MODULE_EVIDENCE_RUNNER_FUNCTION_SINGLE'
+    . ([scriptblock]::Create($invokeFunction[0].Extent.Text))
+    function Get-ModuleTimeoutSeconds([string]$Id) { return 1 }
+    function Start-Process { [pscustomobject]@{} | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($Milliseconds) $true } -PassThru }
+    $moduleTimings = [ordered]@{}
+    $exe = 'synthetic-host.exe'
+    $staleTemp = Join-Path $fixture 'stale-temp'
+    [void][IO.Directory]::CreateDirectory($staleTemp)
+    $savedTemp = $env:TEMP
+    $script:ModuleIdsRun = New-Object 'Collections.Generic.List[string]'
+    $staleResults = @()
+    try {
+        $env:TEMP = $staleTemp
+        foreach ($held in @(@('stalemarker', 'dp-module-stalemarker-selftest.txt'), @('stalerecord', 'dp-module-stalerecord-realinput.txt'))) {
+            $heldPath = Join-Path $staleTemp $held[1]
+            [IO.File]::WriteAllText($heldPath, "an earlier run`n")
+            $lock = [IO.File]::Open($heldPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            try { $staleResults += @(Invoke-ModuleSelfTest $held[0]) } finally { $lock.Dispose() }
+        }
+        $startedResult = Invoke-ModuleSelfTest 'started'
+    }
+    finally { $env:TEMP = $savedTemp }
+    Check (@($staleResults | Where-Object { $_.Result -ceq 'STALEMARKER' }).Count -eq 2 -and
+           $script:ModuleIdsRun -notcontains 'stalemarker' -and $script:ModuleIdsRun -notcontains 'stalerecord') (
+        'MODULE_EVIDENCE_STALE_RUN_NOT_RECORDED ' + (@($script:ModuleIdsRun) -join '|'))
+    Check ($startedResult.Result -ceq 'NOMARKER' -and (@($script:ModuleIdsRun) -join '|') -ceq 'started') (
+        'MODULE_EVIDENCE_STARTED_RUN_RECORDED ' + (@($script:ModuleIdsRun) -join '|'))
+    $script:ModuleIdsRun = New-Object 'Collections.Generic.List[string]'
+    $script:ModuleIdsRun.Add('remembrance')
+    $script:ModuleIdsRun.Add('blinkingled')
     Check ($evidenceVariable -ceq 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE') 'MODULE_EVIDENCE_VARIABLE_IS_THE_ONE_THE_WORKFLOWS_SET'
     $keptBranches = @($syntax.FindAll({ param($node)
         $node -is [Management.Automation.Language.IfStatementAst] -and
@@ -367,6 +406,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $kept 'dp-module-remembrance-selftest.txt'), "FAIL: synthetic check; trace: synthetic`nRESULT=FAIL`n")
         [IO.File]::WriteAllText((Join-Path $kept 'environment.txt'), "written: synthetic`n")
         [IO.File]::WriteAllText((Join-Path $kept 'dp-module-remembrance-realinput.txt'), "SENT=0`n")
+        [IO.File]::WriteAllText((Join-Path $kept 'dp-module-blinkingled-realinput.txt'), "realKeypresses=0 withheld=2 started=2 shutDown=2`n")
         # Codex's review of lane E (14ca9b52): an unrelated top-level text file the uploader must NOT take.
         [IO.File]::WriteAllText((Join-Path $kept 'notes.txt'), "an unrelated synthetic note`n")
         [IO.File]::WriteAllText((Join-Path $kept 'dp-module-fictional-selftest.txt'), "RESULT=PASS`n")
@@ -381,7 +421,8 @@ try {
         $runTemp = New-KeptRun 'kept-red'; $problems = @('remembrance : synthetic'); $runFinished = $true
         $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
         $copied = @(if ([IO.Directory]::Exists($evidence)) { Get-ChildItem -LiteralPath $evidence -Force -Recurse | ForEach-Object { $_.Name } | Sort-Object })
-        Check (($copied -join '|') -ceq 'dp-module-remembrance-realinput.txt|dp-module-remembrance-selftest.txt|environment.txt') ('MODULE_EVIDENCE_RED_RUN_COPIES_THE_MARKERS ' + ($copied -join '|'))
+        Check (($copied -join '|') -ceq 'dp-module-blinkingled-realinput.txt|dp-module-remembrance-selftest.txt|environment.txt') ('MODULE_EVIDENCE_RED_RUN_COPIES_THE_MARKERS ' + ($copied -join '|'))
+        Check ($copied -notcontains 'dp-module-remembrance-realinput.txt' -and [IO.File]::Exists((Join-Path $runTemp 'dp-module-remembrance-realinput.txt'))) 'MODULE_EVIDENCE_NONAPPLICABLE_REALINPUT_NOT_COPIED'
         Check ($copied -notcontains 'notes.txt' -and [IO.File]::Exists((Join-Path $runTemp 'notes.txt'))) 'MODULE_EVIDENCE_UNRELATED_TEXT_NOT_COPIED'
         Check ($copied -notcontains 'dp-module-fictional-selftest.txt' -and [IO.File]::Exists((Join-Path $runTemp 'dp-module-fictional-selftest.txt'))) 'MODULE_EVIDENCE_MARKER_OF_A_MODULE_NOT_RUN_NOT_COPIED'
         Check ([IO.File]::ReadAllText((Join-Path $evidence 'dp-module-remembrance-selftest.txt')) -ceq "FAIL: synthetic check; trace: synthetic`nRESULT=FAIL`n") 'MODULE_EVIDENCE_MARKER_COPIED_WHOLE'

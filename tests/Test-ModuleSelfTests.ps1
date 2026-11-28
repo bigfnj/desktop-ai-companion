@@ -251,7 +251,6 @@ function Assert-ModuleArtifactsUnchanged($Before, $After) {
 $moduleTimings = [ordered]@{}
 
 function Invoke-ModuleSelfTest([string]$Id) {
-    $script:ModuleIdsRun.Add($Id)
     # $env:TEMP is this run's private directory by the time this runs (see below), and the child
     # inherits it, so the exe's Path.GetTempPath() and this path agree.
     $marker = Join-Path $env:TEMP "dp-module-$Id-selftest.txt"
@@ -281,6 +280,10 @@ function Invoke-ModuleSelfTest([string]$Id) {
     $limit = Get-ModuleTimeoutSeconds $Id
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath $exe -ArgumentList "--module-selftest=$Id" -PassThru -WindowStyle Hidden
+    # Recorded for the CI evidence only now (Codex's round-3 review, 4ff79e4a): its stale marker and record are gone and its
+    # process has started, so the files under its names are this run's. A run refused as STALEMARKER above never started,
+    # and the stale file it could not delete is not offered as evidence.
+    $script:ModuleIdsRun.Add($Id)
     $exited = $process.WaitForExit($limit * 1000)
     $watch.Stop()
     $moduleTimings[$Id] = [pscustomobject]@{ Seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 1); Limit = $limit; Exited = $exited }
@@ -457,13 +460,15 @@ function Save-RunEnvironment([string]$Directory, [string]$OriginalTemp, [string[
 $evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE'
 # The module ids this run handed to the exe, in order (Invoke-ModuleSelfTest adds each one).
 $script:ModuleIdsRun = New-Object 'Collections.Generic.List[string]'
-# The EXACT names this script writes for the modules it ran (Codex's reviews of lane E, 14ca9b52 and c85e1e74): each
-# module's marker and real-input record (Invoke-ModuleSelfTest) and environment.txt (Save-RunEnvironment). Built from the ids
-# run, never matched by a pattern, so a marker another module or a tool left in the run's TEMP is not published.
+# The EXACT names this script writes for the modules it ran (Codex's reviews of lane E, 14ca9b52, c85e1e74 and 4ff79e4a):
+# each module's marker, its real-input record only when it is a module that writes one ($realInputModules), and
+# environment.txt (Save-RunEnvironment). Built from the ids run, never matched by a pattern, so a marker another module or a
+# tool left in the run's TEMP is not published.
 function Get-RunEvidenceNames {
     $names = New-Object 'Collections.Generic.List[string]'
     foreach ($id in $script:ModuleIdsRun) {
-        foreach ($name in @("dp-module-$id-selftest.txt", "dp-module-$id-realinput.txt")) { if (-not $names.Contains($name)) { $names.Add($name) } }
+        $own = @("dp-module-$id-selftest.txt") + @(if ($realInputModules.ContainsKey($id)) { "dp-module-$id-realinput.txt" })
+        foreach ($name in $own) { if (-not $names.Contains($name)) { $names.Add($name) } }
     }
     $names.Add('environment.txt')
     return $names.ToArray()
