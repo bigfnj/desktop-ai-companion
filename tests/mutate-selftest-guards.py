@@ -7926,14 +7926,15 @@ CASES = (
 
     # The host floor the primitives need: an older host would fail at the missing setters inside Init.
     # (Re-pointed by lane feature/fullscreen-per-monitor: the floor was 1.5.0, for ICompanionStandDown; re-pointed again
-    # at the campaign's 1.7.0 version step: the floor is 1.7.0, for PaneAction.EnabledWhen.)
-    ("layout-aibrain: the module's host floor drops below 1.8.0, the IHostCredentials host",
+    # at the campaign's 1.7.0 version step: the floor is 1.7.0, for PaneAction.EnabledWhen; re-pointed at the 1.13.0
+    # version step: the floor is 1.13.0, for IHotkeyRegistration, which the Triggers card reads.)
+    ("layout-aibrain: the module's host floor drops below 1.13.0, the IHotkeyRegistration host",
      AIBRAIN_MODULE,
-     b'            MinHostVersion = "1.8.0",\n',
-     b'            MinHostVersion = "1.7.1",\n',
+     b'            MinHostVersion = "1.13.0",\n',
+     b'            MinHostVersion = "1.12.0",\n',
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "the module asks for host 1.8.0"),
+     "the module asks for host 1.13.0"),
 
     # An existing file through the pane: Load hands Save something other than what the file holds.
     ("layout-aibrain: the pane shows the fullscreen stand-down on whatever the file says",

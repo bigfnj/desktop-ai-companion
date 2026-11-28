@@ -400,10 +400,11 @@ CASES = [
      "                                lines[toFetch[n]] = \"✓ \" + module.Name + \" v\" + module.Version + \" is ready to apply.\";",
      "                                lines[toFetch[n]] = null;",
      "wpf", "the result names each module, then says once"),
+    # Re-pointed at the 2026-11-28 backlog burn-down: cf3ec084 stops the run only when .NET was replaced under the
+    # app; a break after the failure line would now be unreachable code, so the mutant makes that stop unconditional.
     ("feature/modules-update-all: one failed download stops the rest of the run", MODULESPANE,
-     "                                lines[toFetch[n]] = \"✗ Couldn't update \" + module.Name + \": \" + PaneText.Short(ex.Message);\n",
-     "                                lines[toFetch[n]] = \"✗ Couldn't update \" + module.Name + \": \" + PaneText.Short(ex.Message);\n"
-     "                                break;\n",
+     "                                if (replaced != null)\n",
+     "                                if (replaced != null || ex != null)\n",
      "wpf", "a download that fails its check stages the others"),
     ("feature/modules-update-all: a run that staged nothing still asks to restart", MODULESPANE,
      "                    delegate { return staged.Count > 0; },",
@@ -433,9 +434,10 @@ CASES = [
      "                    if (offer.Offerable && !offer.BeingRemoved)\n",
      "                    if (offer.Offerable)\n",
      "wpf", "a module set to be uninstalled is left out"),
+    # Re-pointed at the 2026-11-28 backlog burn-down: 63f160d6 made the query read each marker entry's folder.
     ("feature/modules-update-all: the pending-uninstall query never finds the id", PENDING_REMOVALS,
-     "                if (string.Equals(id, wanted, StringComparison.OrdinalIgnoreCase)) return true;\n",
-     "                if (string.Equals(id, wanted, StringComparison.OrdinalIgnoreCase)) return false;\n",
+     "                if (string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase)) return true;\n",
+     "                if (string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase)) return false;\n",
      "wpf", "a module set to be uninstalled is left out"),
     ("feature/modules-update-all: a staged update is offered again", MODULESPANE,
      "            if (_seams.IsStaged(id)) return new UpdateOffer { Installed = info, Staged = true };",
