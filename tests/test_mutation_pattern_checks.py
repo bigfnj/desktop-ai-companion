@@ -167,9 +167,62 @@ class GuardsModuleGrade(ScratchCase):
         self.assertEqual((outcome, labels), ("FIRED", ["[agentbroker] FAIL: EXPECTED"]))
 
     def test_GUARDS_GRADE_UNRELATED_BEFORE_EXPECTED_COLLATERAL(self):
-        outcome, labels = self.grade("  [agentbroker] FAIL: UNRELATED\n  [agentbroker] FAIL: EXPECTED\nRESULT=FAIL\n", 1)
+        # Owner-delegated decision N-fulltier-1123-05: an extra label from the expected label's OWN group no longer grades
+        # COLLATERAL; an extra from another group still does (the original shape of this test, now across two modules).
+        outcome, labels = self.grade("  [other] FAIL: UNRELATED\n  [agentbroker] FAIL: EXPECTED\nRESULT=FAIL\n", 1)
         self.assertTrue(outcome.startswith("COLLATERAL (1 other"), outcome)
+        self.assertEqual(labels, ["[other] FAIL: UNRELATED", "[agentbroker] FAIL: EXPECTED"])
+
+    # ---- lane bl/e ----
+    # N-fulltier-1123-05, both sides of the one rule: extras in the expected label's own group grade FIRED-IN-GROUP and are
+    # listed in the outcome; any extra outside it keeps the case COLLATERAL; an ambiguous fragment stays COLLATERAL.
+    def test_GUARDS_GRADE_IN_GROUP_EXTRA_FIRED_IN_GROUP_AND_LISTED(self):
+        outcome, labels = self.grade("  [agentbroker] FAIL: UNRELATED\n  [agentbroker] FAIL: EXPECTED\nRESULT=FAIL\n", 1)
+        self.assertEqual(outcome, "FIRED-IN-GROUP (1 extra label(s) in the expected label's own group [agentbroker]: "
+                                  "[agentbroker] FAIL: UNRELATED)")
         self.assertEqual(labels, ["[agentbroker] FAIL: UNRELATED", "[agentbroker] FAIL: EXPECTED"])
+
+    def test_GUARDS_GRADE_HOST_PREFIX_GROUP(self):
+        report = "FAIL: host-a11y: settings: one\nFAIL: host-a11y: settings: EXPECTED\nRESULT=FAIL\n"
+        outcome, _ = self.grade(report, 1)
+        self.assertTrue(outcome.startswith("FIRED-IN-GROUP (1 extra label(s) in the expected label's own group host-a11y:"), outcome)
+        # WITNESS: a sibling host group (another prefix) beside it is outside the group.
+        outcome, _ = self.grade("FAIL: parity run: one\nFAIL: parity policy: EXPECTED\nRESULT=FAIL\n", 1)
+        self.assertTrue(outcome.startswith("COLLATERAL (1 other"), outcome)
+
+    def test_GUARDS_GRADE_MIXED_EXTRAS_STAY_COLLATERAL(self):
+        report = "  [m] FAIL: same\n  [n] FAIL: other\n  [m] FAIL: EXPECTED\nRESULT=FAIL\n"
+        outcome, _ = self.grade(report, 1)
+        self.assertTrue(outcome.startswith("COLLATERAL (2 other"), outcome)
+
+    def test_GUARDS_GRADE_UNGROUPED_EXTRA_STAYS_COLLATERAL(self):
+        # A label with no group of its own (no module tag, SelfTest class or "prefix:" form) is never in anyone's group.
+        outcome, _ = self.grade("FAIL: a bare failure\n  [m] FAIL: EXPECTED\nRESULT=FAIL\n", 1)
+        self.assertTrue(outcome.startswith("COLLATERAL (1 other"), outcome)
+
+    def test_GUARDS_GRADE_IN_GROUP_STILL_NEEDS_EVERY_CHANNEL(self):
+        # FIRED-IN-GROUP is FIRED's rule with in-group extras allowed, nothing else: exit 0 is still WRONG.
+        outcome, _ = self.grade("  [m] FAIL: same\n  [m] FAIL: EXPECTED\nRESULT=FAIL\n", 0)
+        self.assertTrue(outcome.startswith("WRONG (expected FAIL line but exit 0"), outcome)
+
+    def test_GUARDS_LABEL_GROUPS(self):
+        group = self.guards.label_group
+        self.assertEqual(group("[remembrance] FAIL: x"), "[remembrance]")
+        self.assertEqual(group("FAIL TickPackEmitterSelfTest/case: x"), "TickPackEmitterSelfTest")
+        self.assertEqual(group("FAIL: host-a11y: settings: x"), "host-a11y:")
+        self.assertIsNone(group("FAIL: a bare failure"))
+
+    def test_GUARDS_NOT_RUN_REAL_INPUT_OUTCOME(self):
+        # N-fulltier-1123-04: the two real-keypress cases grade NOT RUN, with the reason, when real input is withheld; they
+        # are never graded, so never WRONG; with input allowed, and for every other case, there is no such outcome.
+        withheld = {self.guards.NO_REAL_INPUT_VARIABLE: "1"}
+        for name in self.guards.NEEDS_REAL_INPUT:
+            outcome = self.guards.real_input_outcome(name, withheld)
+            self.assertTrue(outcome.startswith("NOT RUN (it tests the real Scroll Lock press, which "
+                                               "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1 withholds"), outcome)
+        self.assertIsNone(self.guards.real_input_outcome(self.guards.NEEDS_REAL_INPUT[0], {}))
+        self.assertIsNone(self.guards.real_input_outcome("some other case", withheld))
+        self.assertEqual(len(self.guards.NEEDS_REAL_INPUT), 2)
 
     def test_GUARDS_GRADE_EXPECTED_WITH_SKIP_NOT_FIRED(self):
         outcome, _ = self.grade("  [agentbroker] FAIL: EXPECTED\nSKIP: unexecuted guard\nRESULT=FAIL\n", 1)

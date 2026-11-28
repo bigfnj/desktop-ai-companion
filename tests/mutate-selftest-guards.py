@@ -23,7 +23,11 @@ whose bool is not folded into ok), printed as one and never counted as a firing,
 gate that reads the exit code would stay green on it. A run with no verdict is BROKEN, never
 SURVIVED. Since round 6 (lane T, DECISIONS 98) FIRED also needs the failing labels to be
 exactly the case's own: another failure beside it is COLLATERAL, and so is an EXC or SKIP
-line (grade()).
+line (grade()). Since the owner-delegated decision N-fulltier-1123-05, extra failures that all
+sit in the expected label's own group (label_group()) grade FIRED-IN-GROUP, count as fired and
+are listed in the outcome line; one outside the group is still COLLATERAL. The two cases that
+press a real key grade NOT RUN while real input is withheld (real_input_outcome(),
+N-fulltier-1123-04).
 
 Every child runs with a private TEMP (one directory per harness run), because the marker
 names are fixed by the flag and the exe writes them under Path.GetTempPath(): two same-user
@@ -30384,6 +30388,29 @@ CASES = (
      b"    catch [ArgumentException] { return $Value }\n",
      None, None, PRIVACY, None,
      "a configured identifier or user name holding a lone surrogate was not refused"),
+    # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
+    # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
+    # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.
+    ("lane-e-grader: in-group extras grade COLLATERAL again (N-fulltier-1123-05)",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b"    in_group = bool(extra) and all(label_group(label) in groups for label in extra)\n",
+     b"    in_group = False\n",
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_GUARDS_GRADE_IN_GROUP_EXTRA_FIRED_IN_GROUP_AND_LISTED", "test_GUARDS_GRADE_HOST_PREFIX_GROUP",
+      "test_GUARDS_GRADE_IN_GROUP_STILL_NEEDS_EVERY_CHANNEL")),
+    ("lane-e-grader: every extra label counts as in-group (N-fulltier-1123-05)",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b"    in_group = bool(extra) and all(label_group(label) in groups for label in extra)\n",
+     b"    in_group = bool(extra)\n",
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_GUARDS_GRADE_UNRELATED_BEFORE_EXPECTED_COLLATERAL", "test_GUARDS_GRADE_HOST_PREFIX_GROUP",
+      "test_GUARDS_GRADE_MIXED_EXTRAS_STAY_COLLATERAL", "test_GUARDS_GRADE_UNGROUPED_EXTRA_STAYS_COLLATERAL")),
+    ("lane-e-grader: the real-keypress cases lose their NOT RUN outcome (N-fulltier-1123-04)",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b"    if name in NEEDS_REAL_INPUT and real_input_withheld(environ):\n",
+     b"    if False:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_GUARDS_NOT_RUN_REAL_INPUT_OUTCOME"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
@@ -30424,6 +30451,16 @@ for _name in NEEDS_REAL_INPUT:
 def real_input_withheld(environ):
     """Whether this run asked for no real input: the variable reads 1, spaces around it allowed, as the module reads it."""
     return (environ.get(NO_REAL_INPUT_VARIABLE) or "").strip() == "1"
+
+
+def real_input_outcome(name, environ):
+    """The third outcome of the two real-keypress cases (owner-delegated decision N-fulltier-1123-04): NOT RUN, with its
+    reason, when real input is withheld. Such a case is never built or graded, so it can never read WRONG; it runs only
+    in an attended run the owner schedules. None for every other case, and for these two when real input is allowed."""
+    if name in NEEDS_REAL_INPUT and real_input_withheld(environ):
+        return ("NOT RUN (it tests the real Scroll Lock press, which %s=1 withholds, so it cannot fire)"
+                % NO_REAL_INPUT_VARIABLE)
+    return None
 
 
 def real_input_notice(environ):
@@ -31308,6 +31345,31 @@ def verdict_record(report):
     return _verdict_lines(report, ("FAIL", "EXC", "SKIP:", "RESULT="))
 
 
+# A FAILING LABEL'S GROUP (owner-delegated decision N-fulltier-1123-05). Assertions of one self-test group share a fixture
+# and fail together, so one mutant breaking several of them is not a second guard firing. The group is read from the label's
+# own shape, the three the step 15 full tier's triage used (fulltier/triage-evidence/triage_coll.py): a module tag
+# "[<id>] FAIL: ...", a host SelfTest class "FAIL <Name>SelfTest/...", or a host label's leading "prefix:" ("FAIL: host-a11y:
+# settings: ..." is group "host-a11y:"). A label with none of them has NO group (None) and is never inside another's: the
+# triage's catch-all "host" bucket is not carried over, because it would call any two bare host failures one group.
+_MODULE_TAG = re.compile(r"^\[([^\]]+)\]")
+_SELFTEST_CLASS = re.compile(r"^FAIL (\w+SelfTest)/")
+_HOST_PREFIX = re.compile(r"^FAIL: ([A-Za-z][\w .-]{0,40}?):")
+
+
+def label_group(label):
+    text = label.strip()
+    match = _MODULE_TAG.match(text)
+    if match:
+        return "[" + match.group(1) + "]"
+    match = _SELFTEST_CLASS.match(text)
+    if match:
+        return match.group(1)
+    match = _HOST_PREFIX.match(text)
+    if match:
+        return match.group(1) + ":"
+    return None
+
+
 def grade(report, code, expect):
     """(outcome, failing labels) for one mutant's report, strict since round 6 (DECISIONS 98).
 
@@ -31337,7 +31399,11 @@ def grade(report, code, expect):
         return "WRONG -- expected label(s) absent: %s" % "; ".join(missing), labels
     extra = [label for label in labels if not any(fragment in label for fragment in fragments)]
     ambiguous = [fragment for fragment in fragments if len(owners[fragment]) > 1]
-    if extra or ambiguous:
+    # N-fulltier-1123-05: extras ALL inside the expected labels' own group(s) are allowed and listed in the outcome
+    # (FIRED-IN-GROUP below); one extra outside them, an ungrouped one, or an ambiguous fragment keeps the case COLLATERAL.
+    groups = set(label_group(label) for fragment in fragments for label in owners[fragment]) - {None}
+    in_group = bool(extra) and all(label_group(label) in groups for label in extra)
+    if ambiguous or (extra and not in_group):
         return "COLLATERAL (%d other failing label(s), %d ambiguous fragment(s))" % (len(extra), len(ambiguous)), labels
     if aborted:
         return "COLLATERAL (EXC/SKIP beside the expected failure: %s)" % aborted[0][:80], labels
@@ -31345,6 +31411,9 @@ def grade(report, code, expect):
         return "WRONG (expected FAIL line but exit 0: the gate would stay green)", labels
     if not any(line.startswith("RESULT=FAIL") for line in report.splitlines()):
         return "BROKEN (expected FAIL line but no column-0 RESULT=FAIL)", labels
+    if extra:
+        return ("FIRED-IN-GROUP (%d extra label(s) in the expected label's own group %s: %s)"
+                % (len(extra), ", ".join(sorted(groups)), " | ".join(extra))), labels
     return "FIRED", labels
 
 
@@ -31589,10 +31658,10 @@ def score(plan):
     restore_stopped = False
     try:
         for index, (name, path, old, new, csproj, artifact, flag, marker, expect) in case_order(plan):
-            if withheld and name in NEEDS_REAL_INPUT:
+            not_run_outcome = real_input_outcome(name, os.environ)
+            if not_run_outcome is not None:
                 not_run += 1
-                print("  %-52s NOT RUN (it tests the real Scroll Lock press, which %s=1 withholds, so it cannot fire)"
-                      % (name, NO_REAL_INPUT_VARIABLE))
+                print("  %-52s %s" % (name, not_run_outcome))
                 continue
             base = read(path)
             old_v, new_v = line_ending_variant(base, old, new)
@@ -31676,7 +31745,7 @@ def score(plan):
             # Module lines arrive as '  [<id>] FAIL: ...', which failure_lines() reads through the '[<id>] ' prefix; a
             # label containing the word 'failed' is a PASS line and never counts.
             outcome, labels = grade(report, code, expect)
-            if outcome == "FIRED":
+            if outcome == "FIRED" or outcome.startswith("FIRED-IN-GROUP ("):
                 fired += 1
             print("  %-52s %s" % (name, outcome))
             if proof is not None:
