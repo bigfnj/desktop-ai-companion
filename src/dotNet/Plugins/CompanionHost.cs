@@ -504,13 +504,16 @@ namespace DesktopAICompanion.Plugins
             return handle is LiveHotkey;
         }
 
-        /// <summary>A hotkey Windows accepted: disposing it unregisters it (IHotkeyRegistration, N-audit-1106-013).</summary>
+        /// <summary>A hotkey Windows accepted: disposing it unregisters it (IHotkeyRegistration, N-audit-1106-013), and from
+        /// then on it says so: Registered was a constant true, so a disposed handle still claimed a hotkey that would fire
+        /// (Codex review of lane bl/d, R5).</summary>
+        internal const string ReleasedReason = "the hotkey was released: its handle was disposed";
         private sealed class LiveHotkey : IDisposable, IHotkeyRegistration
         {
-            private Action _a;
+            private volatile Action _a;
             public LiveHotkey(Action a) { _a = a; }
-            public bool Registered { get { return true; } }
-            public string Reason { get { return null; } }
+            public bool Registered { get { return _a != null; } }
+            public string Reason { get { return _a != null ? null : ReleasedReason; } }
             public void Dispose() { Action a = _a; _a = null; if (a != null) a(); }
         }
 

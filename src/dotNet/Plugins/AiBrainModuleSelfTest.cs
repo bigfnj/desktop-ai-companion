@@ -268,6 +268,11 @@ namespace DesktopAICompanion.Plugins
                 }
             }
             finally { held.Dispose(); }
+            // ---- lane bl/d rework (R5) ---- disposed, the same handle no longer claims a hotkey that will fire.
+            IHotkeyRegistration releasedSays = held as IHotkeyRegistration;
+            ok &= Check(sb, "hotkey registrar: a live handle says it is no longer registered once disposed (" +
+                            (releasedSays == null ? "no IHotkeyRegistration" : releasedSays.Registered + ", " + (releasedSays.Reason ?? "null")) + ")",
+                releasedSays != null && !releasedSays.Registered && releasedSays.Reason == CompanionHost.ReleasedReason);
             int againError;
             string againRefusal;
             using (IDisposable again = host.RegisterHotkey(combo, delegate { }, out againError, out againRefusal))

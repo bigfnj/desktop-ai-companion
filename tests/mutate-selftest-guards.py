@@ -30654,6 +30654,15 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "stand: a pet standing on a window that becomes HIDDEN leaves it"),
+    # ---- lane bl/d round-1 rework (Codex be87a372) ----
+    # R5: a disposed hotkey handle claims it is still registered.
+    ("lane bl/d rework: a disposed hotkey handle still says it is registered (R5, N-audit-1106-013)",
+     HOST,
+     b'            public bool Registered { get { return _a != null; } }\n',
+     b'            public bool Registered { get { return true; } }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--aibrain-selftest", "dp-aibrain-selftest.txt",
+     "hotkey registrar: a live handle says it is no longer registered once disposed"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

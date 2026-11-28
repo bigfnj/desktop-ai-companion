@@ -1226,7 +1226,8 @@ namespace DesktopAICompanion.Modules
     // member, for the reason ICompanionStandDown gives above.
     public interface IHotkeyRegistration
     {
-        // True when the hotkey will fire.
+        // True while the hotkey will fire: false when Windows refused it, and false once the handle is disposed, which
+        // unregisters it. Read it when you need to know, not once at registration.
         bool Registered { get; }
         // Why it will not, in words a pane can show, e.g. "the hotkey 'Ctrl+Alt+A' will never fire: it is already held by
         // another application or another hotkey (Win32 error 1409)". Null when Registered, and for an empty combo, which
