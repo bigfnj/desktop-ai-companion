@@ -346,15 +346,21 @@ default (**Save Teams live captions beside each recording**, on the **Sources** 
   use, meaning each caption line's text and the speaker's name Teams shows beside it. Properties only: Remembrance
   never clicks, focuses or types into Teams, and never reads a window's title. Whether Teams holds the microphone, from
   the record described above, tells "not in a call" from "captions off". Turning the switch off stops reading at once,
-  during a recording too. **Check Teams captions now** makes one read and keeps nothing.
+  during a recording too. **Check Teams captions now** makes one read and keeps nothing, and answers within 10 seconds
+  even when Teams does not answer. Only one read runs at a time; one that Teams never answers cannot be cancelled and
+  is left to end on its own, and what it returns is thrown away if its recording has stopped, the switch has gone off
+  or the check has already answered by then.
 - **What is kept.** `recording.captions.txt` (`<name>.captions.txt` with a folder by date) beside the transcript in the
   storage folder: each caption line as Teams last corrected it, its speaker, and the time it first appeared; wording
-  Teams replaced is not kept. While the file is replaced, a `.captions.txt.partial` file sits beside it for a moment,
-  and one left by a crash holds an older copy of the same captions. Both are kept like the transcript: the 72-hour
+  Teams replaced is not kept. While the file is replaced, a `.captions.txt.partial` file sits beside it for a moment; a
+  write that fails deletes it, and one left by a crash holds a copy of the same captions. Both are kept like the
+  transcript: the 72-hour
   purge never deletes them, and they stay until you delete them. A storage folder inside OneDrive uploads them, as it
   uploads the transcript.
-- **What is not done.** Nothing leaves the computer, and the summary and the follow-up never read the captions. The
-  diagnostic log records only the outcome (reading, not showing, not readable and why, by reason code or error type),
+- **What is not done.** Nothing leaves the computer, and the summary and the follow-up never read the captions, not
+  even by hand: **Summarize a transcript…** refuses a captions file, a follow-up refuses one as its transcript, and a
+  captions file chosen as a prompt file is not used. The
+  diagnostic log records only the outcome (reading, none found, not readable and why, by reason code or error type),
   counts, and the name of the captions layout it matched; never a caption, a speaker or a meeting's name.
 - **The other people in the meeting.** Teams itself keeps no captions ("Teams doesn't save captions", Microsoft's
   support article on live captions); this keeps them on your computer, which is a record the other participants may

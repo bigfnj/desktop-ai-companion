@@ -8211,6 +8211,37 @@ Decisions a later reader could take for defects:
   native API's configurable timeouts are covered by the single-flight gate and the "Teams is not answering" state, and
   declaring its interfaces by hand was not worth it.
 
+Added in the review round (Codex REWORK on cd19c17c, 2026-11-25; the coordinator's decisions):
+
+- THE GATE BOUNDS HOW MANY READS RUN, NOT HOW LONG ONE TAKES. One UI Automation read runs per module, shared by a
+  recording's ticks and "Check Teams captions now", and a read Teams never answers cannot be cancelled: it holds the gate
+  until UI Automation gives up, and its answer is then dropped. Nobody waits on it. The time it began is kept beside the
+  gate, every consumer measures from that one moment, so a recording started after a stuck check (or after an earlier
+  recording's stuck read) says "Teams is not answering" once it reaches 10 seconds; the check itself answers within 10
+  seconds; and a read queued before a stop or a switch-off checks the generation again just before it calls into Teams.
+- The meeting-end trim drops a line corrected after the cut WHOLE, though it first appeared before it: its earlier
+  wording is not kept, and keeping the later one would keep words and a speaker from after the cut. Conservative by
+  decision.
+- Each outcome says only what the read established. No captions region found is "no captions found in Teams", not
+  "captions closed"; a region that does not parse "may" mean Teams changed; a read that throws is "the read failed" with
+  its type; a cache that cannot hand over the region's children is "not readable", never an empty read; and a Teams
+  process with no window UI Automation can see is its own outcome, never "Teams is not running".
+- Captions never reach a summary, a follow-up or a prompt, by hand either: the files are refused BY NAME
+  (`CaptureStore.IsCaptionsPath`: `.captions.txt` and its `.partial`) at "Summarize a transcript…", at the follow-up's
+  transcript and at both prompt files. An ordinary `notes.txt` is unaffected. There is no manual export in this version.
+- A failed captions write deletes its `.partial`, and the by-date layout reserves the `.partial` name with the rest of a
+  capture's names, so one left by a crash is never taken over by the next capture in the same minute.
+- The probe (`tools/remembrance/Describe-TeamsCaptions.ps1`) withholds WHOLE any id or class name with a space, an "@" or
+  more than 64 characters, before it masks digits and GUIDs, prints only known framework ids, and warns at the top and
+  the end that what is left comes from Teams and must be read before it is shared. The cost is known: Chromium's class
+  names are space-separated lists, so the probe gives no class tokens, and a profile leans on AutomationIds, control
+  types and structure.
+- `tests/runtime-hardening-selftest.ps1`'s read-only check is TRANSITIVE: it scans every production file under
+  `modules/Remembrance` that names UI Automation's client (found by content, so a new helper is covered the day it
+  exists), the captions partial and the probe, and refuses every way to get a pattern (the only way to act through UI
+  Automation), event handlers, focus and Win32 input. The self-test-only files are named, and must exist and name UI
+  Automation.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of
