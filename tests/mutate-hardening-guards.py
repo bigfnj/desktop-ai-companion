@@ -6939,6 +6939,18 @@ CASES = (
      b"releases = (Get-ReleasePageUrl) }",
      b"releases = \"https://github.com/bigfnj/desktop-ai-companion/releases\" }",
      "-- New-ContentCatalog.ps1 does not take app.releases from Get-ReleasePageUrl alone"),
+    # N-fulltier-1123-06: a plain build of ModuleKit or Contracts embeds untracked or all sources again.
+    # "lane-e-kitbytes:" for one --only.
+    ("lane-e-kitbytes: ModuleKit stops setting EmbedUntrackedSources false",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "DesktopAICompanion.ModuleKit.csproj"),
+     b"    <EmbedUntrackedSources>false</EmbedUntrackedSources>\n",
+     b"",
+     "-- DesktopAICompanion.ModuleKit EmbedUntrackedSources"),
+    ("lane-e-kitbytes: Contracts embeds all sources again",
+     os.path.join(REPO, "src", "DesktopAICompanion.Contracts", "DesktopAICompanion.Contracts.csproj"),
+     b"    <EmbedAllSources>false</EmbedAllSources>\n",
+     b"    <EmbedAllSources>true</EmbedAllSources>\n",
+     "-- DesktopAICompanion.Contracts EmbedAllSources"),
     ("lane-e-release: the release reader no longer excludes drafts and pre-releases",
      os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
      b"release list --repo $Repository --exclude-drafts --exclude-pre-releases --limit 100",

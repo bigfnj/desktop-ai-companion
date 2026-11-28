@@ -7961,6 +7961,23 @@ $leRelFreshnessStep = @(& $leSteps 'build.yml' | Where-Object { $_ -cmatch '(?m)
 if ($leRelFreshnessStep.Count -ne 1 -or $leRelFreshnessStep[0] -cnotmatch '(?m)^        env:\r?\n          GH_TOKEN: \$\{\{ github\.token \}\}\r?$') {
     $leRelFaults += ('build.yml''s freshness step (' + $leRelFreshnessStep.Count + ' found) does not give gh GH_TOKEN')
 }
+# ANY BUILD OF CONTRACTS OR MODULEKIT EQUALS THE SHIPPED BYTES (N-fulltier-1123-06): each project sets EmbedUntrackedSources
+# and EmbedAllSources false itself, as every shipping route passed on its command line, so a plain dotnet build -c Release
+# no longer embeds the two generated obj sources (measured 2026-11-27: plain and shipping builds then hash equal, and the
+# shipping bytes are unchanged). XML comments stripped, so a commented-out property does not count. WITNESS: both read.
+$leKitFaults = @()
+$leKitRead = 0
+foreach ($leKit in @('DesktopAICompanion.Contracts', 'DesktopAICompanion.ModuleKit')) {
+    $leKitText = [regex]::Replace((Get-Content -LiteralPath (Join-Path $repoRoot ('src\' + $leKit + '\' + $leKit + '.csproj')) -Raw), '(?s)<!--.*?-->', '')
+    if ($leKitText -cmatch '<EnableSourceLink>false</EnableSourceLink>') { $leKitRead++ }
+    foreach ($leKitProperty in @('EmbedUntrackedSources', 'EmbedAllSources')) {
+        if (([regex]::Matches($leKitText, '<' + $leKitProperty + '>\s*false\s*</' + $leKitProperty + '>')).Count -ne 1 -or
+            ([regex]::Matches($leKitText, '<' + $leKitProperty + '\b')).Count -ne 1) { $leKitFaults += ($leKit + ' ' + $leKitProperty) }
+    }
+}
+Assert-True ($leKitRead -eq 2 -and $leKitFaults.Count -eq 0) (
+    "lane bl/e: Contracts and ModuleKit each set EmbedUntrackedSources and EmbedAllSources false exactly once (WITNESS: $leKitRead of 2 projects read)" +
+    $(if ($leKitFaults.Count) { ' -- ' + ($leKitFaults -join ', ') } else { '' }))
 Assert-True ($leRelLibrary -cmatch '\$env:GITHUB_ACTIONS -eq ''true''' -and $leRelLibrary -cmatch "release list --repo \`$Repository --exclude-drafts --exclude-pre-releases") (
     'lane bl/e: WITNESS ReleaseVersions.ps1 reads published releases with gh and decides the CI refusal by GITHUB_ACTIONS')
 Assert-True ($leRelFaults.Count -eq 0) (
