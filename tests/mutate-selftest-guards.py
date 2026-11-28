@@ -30181,7 +30181,10 @@ CASES = (
      b'                                        return false;\n',
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
-     "ride: POSITIVE CONTROL a visible, uncloaked, titled window over the ridden window's top edge covers it ("),
+     # A documented two-label owner since lane bl/d (round 2): occlusion off also takes the cover check's character
+     # window off its surface (N-audit-1106-230), which needs a covering window to be reported.
+     ("ride: POSITIVE CONTROL a visible, uncloaked, titled window over the ridden window's top edge covers it (",
+      "cover: a window over a padded pet's CHARACTER covers its surface")),
     # The seam is dead: CheckTopWindow walks the live desktop whatever the self-test set. The positive control's "without
     # it" leg leaves its shown cover probe out of the list, and the live walk finds it anyway: the probe is a tool window
     # raised to HWND_TOP while the never-shown ridden window sits near the bottom of the z-order (measured 2026-11-14, cloak
@@ -30195,7 +30198,10 @@ CASES = (
      b'                IntPtr[] walk = null;\n',
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
-     "ride: POSITIVE CONTROL a visible, uncloaked, titled window over the ridden window's top edge covers it ("),
+     # A documented two-label owner since lane bl/d (round 2): the cover check (N-audit-1106-230) walks the same
+     # fixed list, so a dead seam walks the live desktop for it too.
+     ("ride: POSITIVE CONTROL a visible, uncloaked, titled window over the ridden window's top edge covers it (",
+      "cover: a window over a padded pet's CHARACTER covers its surface")),
     # N-bd-int-w3-02: FallDetect's and RiseDetect's candidate filters kept CLOAKED windows, so a falling pet could land on,
     # and a rising pet hang from, a surface nobody can see. Graded by the land: and hang: checks of --hardening-selftest's
     # ride group, which offer one shown, titled probe through the staged pet's candidate list (EnumWindowsForSelfTest),
@@ -30235,7 +30241,10 @@ CASES = (
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
-     "hang: POSITIVE CONTROL a rising pet hangs from the same window once its cloak is lifted ("),
+     # A documented two-label owner since lane bl/d (round 2): the visible-frame check (N-audit-1106-228) hangs a
+     # pet through RiseDetect too.
+     ("hang: POSITIVE CONTROL a rising pet hangs from the same window once its cloak is lifted (",
+      "frame: a classic pet hangs from a sizable window's VISIBLE underside")),
 
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.
