@@ -6855,12 +6855,24 @@ CASES = (
      b'                    PostToUi(delegate\n',
      'lane bl/d: the weekly companion check shows its count in a balloon'),
     # ---- lane bl/d round 2 ----
-    # N-audit-1106-233: LoadFrom no longer moves legacy data folders (the call gone), which no in-repo module can show.
+    # N-audit-1106-233 (revised 2026-11-28): LoadFrom no longer names the legacy folders, or a move comes back.
     ('lane bl/d r2: LoadFrom never moves a legacy data folder (N-audit-1106-233)',
      os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHost.cs"),
-     b'            MoveLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);\n',
+     b'            NoteLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);\n',
      b'',
-     'lane bl/d r2: LoadFrom moves legacy data folders once'),
+     'lane bl/d r2: LoadFrom names legacy data folders once'),
+    ('lane bl/d rw2 point 3: a Directory.Move comes back into the module host (N-audit-1106-233)',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHost.cs"),
+     b'                if (!Directory.Exists(Path.Combine(dataRoot, legacy))) continue;\n',
+     b'                if (!Directory.Exists(Path.Combine(dataRoot, legacy))) continue;\n'
+     b'                Directory.Move(Path.Combine(dataRoot, legacy), Path.Combine(dataRoot, own));\n',
+     'lane bl/d r2: LoadFrom names legacy data folders once'),
+    # N-audit-1106-241 (revised): the pane marks the removal without the identity its loaded module declared.
+    ('lane bl/d rw2 point 3: the pane marks an uninstall without its identity (N-audit-1106-241)',
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, uninstalled != null ? uninstalled.Id : "");\n',
+     b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id);\n',
+     'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared'),
     # N-audit-1106-387: the Modules pane's Check no longer marks its fetch as a press, and a launch check takes the mark.
     ('lane bl/d r2: the Modules pane Check fetches without the press mark (N-audit-1106-387)',
      os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),

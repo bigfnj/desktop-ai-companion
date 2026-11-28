@@ -1357,10 +1357,10 @@ namespace DesktopAICompanion.Wpf
                 Program.TryRequestRestartAfterSave(
                     delegate
                     {
-                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id);
-                        // The id it declared, when its folder is named otherwise, so its data and grant go too (N-audit-1106-241).
+                        // The folder AND the id its loaded module declared, in one write (N-audit-1106-241, revised): data and
+                        // the sign-in grant go only under that id; a module that is not loaded proves none, and keeps both.
                         ModuleInfo uninstalled = LoadedInfo(id);
-                        if (uninstalled != null) DesktopAICompanion.Plugins.PendingModuleRemovals.RecordDeclaredId(id, uninstalled.Id);
+                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, uninstalled != null ? uninstalled.Id : "");
                         return true;
                     },
                     RestartToApply);

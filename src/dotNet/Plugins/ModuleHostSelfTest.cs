@@ -1098,24 +1098,29 @@ namespace DesktopAICompanion.Plugins
                 string modulesRoot = Path.Combine(root, "modules");
                 string dataRoot = Path.Combine(root, "data", "modules");
                 string marker = Path.Combine(root, "pending-module-removals.txt");
-                foreach (string dir in new[] { Path.Combine(modulesRoot, "renamed"), Path.Combine(modulesRoot, "plain"),
+                foreach (string dir in new[] { Path.Combine(modulesRoot, "renamed"), Path.Combine(modulesRoot, "plain"), Path.Combine(modulesRoot, "unloaded"),
                                                Path.Combine(dataRoot, "renamed"), Path.Combine(dataRoot, "declared-mod"),
-                                               Path.Combine(dataRoot, "plain-declared"), Path.Combine(dataRoot, "other-mod") })
+                                               Path.Combine(dataRoot, "plain-declared"), Path.Combine(dataRoot, "other-mod"), Path.Combine(dataRoot, "unloaded") })
                     Directory.CreateDirectory(dir);
-                PendingModuleRemovals.MarkForRemoval("renamed", marker);
-                PendingModuleRemovals.RecordDeclaredId("renamed", "declared-mod", marker);
-                PendingModuleRemovals.MarkForRemoval("plain", marker);   // marked with no record, as an older app marks it
+                // The folder "renamed" declared "declared-mod"; ANOTHER module may declare "renamed" from a folder of its own, so
+                // the data under "renamed" is not this removal's to take (revised 2026-11-28).
+                PendingModuleRemovals.MarkForRemoval("renamed", "declared-mod", marker);
+                bool oneWrite = File.ReadAllText(marker).Contains("renamed\tdeclared-mod") && !File.Exists(marker + ".ids");
+                PendingModuleRemovals.MarkForRemoval("plain", marker);   // the folder is the id, as every older app wrote it
+                PendingModuleRemovals.MarkForRemoval("unloaded", "", marker);   // not loaded: no identity proved
                 var removed = new List<string>();
                 PendingModuleRemovals.ProcessPending(modulesRoot, marker, dataRoot, Path.Combine(root, "staging"), delegate { }, removed);
-                string got = "declared data " + (Directory.Exists(Path.Combine(dataRoot, "declared-mod")) ? "kept" : "gone") +
-                             ", removed [" + string.Join(",", removed.ToArray()) + "], other " + (Directory.Exists(Path.Combine(dataRoot, "other-mod")) ? "kept" : "gone") +
-                             ", record " + (File.Exists(PendingModuleRemovals.DeclaredIdsPath(marker)) ? "left" : "gone");
-                ok &= Check(sb, "removal: an uninstalled module's data and grant go under the id it declared as well as its folder's (" +
-                                "declared data gone, removed [renamed,declared-mod,plain], other kept, record gone expected; got " + got + ")",
-                    got == "declared data gone, removed [renamed,declared-mod,plain], other kept, record gone");
-                ok &= Check(sb, "removal: WITNESS a module marked with no declared-id record removes only its folder's data, as before (plain-declared " +
-                                (Directory.Exists(Path.Combine(dataRoot, "plain-declared")) ? "kept" : "gone") + ")",
-                    Directory.Exists(Path.Combine(dataRoot, "plain-declared")) && !Directory.Exists(Path.Combine(dataRoot, "plain")));
+                Func<string, string> dataOf = delegate (string name) { return Directory.Exists(Path.Combine(dataRoot, name)) ? "kept" : "gone"; };
+                string got = "declared " + dataOf("declared-mod") + ", folder-named " + dataOf("renamed") + ", unloaded " + dataOf("unloaded") +
+                             " (install " + (Directory.Exists(Path.Combine(modulesRoot, "unloaded")) ? "kept" : "gone") + ")" +
+                             ", removed [" + string.Join(",", removed.ToArray()) + "], other " + dataOf("other-mod") + ", one write " + oneWrite;
+                ok &= Check(sb, "removal: an uninstalled module's data and grant go only under the identity its removal proved, recorded in " +
+                                "the same write (declared gone, folder-named kept, unloaded kept (install gone), removed [declared-mod,plain], " +
+                                "other kept, one write True expected; got " + got + ")",
+                    got == "declared gone, folder-named kept, unloaded kept (install gone), removed [declared-mod,plain], other kept, one write True");
+                ok &= Check(sb, "removal: WITNESS a module marked by its folder alone (the folder is its id) removes that folder's data, as before (plain " +
+                                dataOf("plain") + ", plain-declared " + dataOf("plain-declared") + ")",
+                    !Directory.Exists(Path.Combine(dataRoot, "plain")) && Directory.Exists(Path.Combine(dataRoot, "plain-declared")));
             }
             catch (Exception ex)
             {
@@ -1132,9 +1137,9 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>
-        /// ---- lane bl/d round 2 ---- N-audit-1106-233 (owner decision (a)): an id outside [A-Za-z0-9_-] gets a folder of its
-        /// own; a plain id keeps its folder; and the one-time move of the old shared folder happens only when exactly one
-        /// module maps to it and no module owns that name.
+        /// ---- lane bl/d round 2 ---- N-audit-1106-233 (owner decision (a), revised 2026-11-28): an id outside [A-Za-z0-9_-]
+        /// gets a folder of its own, whose name no plain id can have; a plain id keeps its folder; and the old shared folder is
+        /// never moved, only named in the log.
         /// </summary>
         private static bool DataFolderPerId(StringBuilder sb)
         {
@@ -1143,36 +1148,32 @@ namespace DesktopAICompanion.Plugins
             ok &= Check(sb, "data folder: a plain id keeps its folder, and two ids the old mapping merged get folders of their own (" +
                             CompanionHost.SafeId("aibrain") + ", " + dotted + ", " + underscored + ")",
                 CompanionHost.SafeId("aibrain") == "aibrain" && CompanionHost.SafeId("my-mod_2") == "my-mod_2" &&
-                dotted.StartsWith("com_example_x-", StringComparison.Ordinal) && dotted.Length == "com_example_x-".Length + 8 &&
-                underscored.StartsWith("com_example_x-", StringComparison.Ordinal) && dotted != underscored &&
+                dotted.StartsWith("com_example_x.", StringComparison.Ordinal) && dotted.Length == "com_example_x.".Length + 8 &&
+                underscored.StartsWith("com_example_x.", StringComparison.Ordinal) && dotted != underscored &&
                 CompanionHost.LegacySafeId("com.example.x") == "com_example_x" &&
                 string.Equals(CompanionHost.SafeId("COM.example.x"), dotted, StringComparison.OrdinalIgnoreCase));
+            // A hashed name is never a plain id's folder: the plain id that spells the old '-' form is its own folder, and the
+            // new name holds a '.', which LegacySafeId maps away, so no id can claim it as its plain folder.
+            string lookalike = "com_example_x-" + (dotted.Length > "com_example_x.".Length ? dotted.Substring("com_example_x.".Length) : "");
+            ok &= Check(sb, "data folder: a hashed folder name holds a separator no plain id has, so it is never another module's own folder (" +
+                            dotted + " vs " + CompanionHost.SafeId(lookalike) + ")",
+                CompanionHost.SafeId(lookalike) == lookalike && CompanionHost.LegacySafeId(dotted) != dotted &&
+                !string.Equals(CompanionHost.SafeId(lookalike), dotted, StringComparison.OrdinalIgnoreCase));
             string root = SelfTestScratch.Create("module-data-per-id");
             try
             {
-                Func<string, string, string> stage = delegate (string folder, string file)
-                {
-                    string dir = Path.Combine(root, folder);
-                    Directory.CreateDirectory(dir);
-                    File.WriteAllText(Path.Combine(dir, file), "kept");
-                    return dir;
-                };
+                string legacyDir = Path.Combine(root, "com_example_x");
+                Directory.CreateDirectory(legacyDir);
+                File.WriteAllText(Path.Combine(legacyDir, "settings.json"), "kept");
                 var lines = new List<string>();
-                stage("com_example_x", "settings.json");
-                ModuleHost.MoveLegacyDataFolders(new[] { "com.example.x", "aibrain" }, root, delegate (string l) { lines.Add(l); });
-                bool moved = File.Exists(Path.Combine(root, dotted, "settings.json")) && !Directory.Exists(Path.Combine(root, "com_example_x"));
-                Directory.Delete(Path.Combine(root, dotted), true);
-                stage("com_example_x", "settings.json");
-                ModuleHost.MoveLegacyDataFolders(new[] { "com.example.x", "com_example.x" }, root, delegate (string l) { lines.Add(l); });
-                bool sharedKept = Directory.Exists(Path.Combine(root, "com_example_x")) && !Directory.Exists(Path.Combine(root, dotted)) &&
-                                  !Directory.Exists(Path.Combine(root, underscored));
-                ModuleHost.MoveLegacyDataFolders(new[] { "com.example.x", "com_example_x" }, root, delegate (string l) { lines.Add(l); });
-                bool ownedKept = Directory.Exists(Path.Combine(root, "com_example_x")) && !Directory.Exists(Path.Combine(root, dotted));
-                string got = "alone " + (moved ? "moved" : "not moved") + ", shared " + (sharedKept ? "kept" : "moved") +
-                             ", owned " + (ownedKept ? "kept" : "moved") + ", " + lines.Count + " lines";
-                ok &= Check(sb, "data folder: the old shared folder moves to the one module that maps to it, and stays when two map to it " +
-                                "or a module owns its name (alone moved, shared kept, owned kept, 3 lines expected; got " + got + ")",
-                    got == "alone moved, shared kept, owned kept, 3 lines");
+                // Even with exactly one admitted id mapping to it (the case the dropped move took), the folder stays: a module
+                // skipped this launch may own it.
+                ModuleHost.NoteLegacyDataFolders(new[] { "com.example.x", "aibrain" }, root, delegate (string l) { lines.Add(l); });
+                string got = "legacy " + (File.Exists(Path.Combine(legacyDir, "settings.json")) ? "kept" : "gone") +
+                             ", own " + (Directory.Exists(Path.Combine(root, dotted)) ? "made" : "not made") + ", " + lines.Count + " line(s)";
+                ok &= Check(sb, "data folder: the old shared folder is never moved, and the log names it for the id that starts fresh " +
+                                "(legacy kept, own not made, 1 line(s) expected; got " + got + "; " + string.Join(" | ", lines.ToArray()) + ")",
+                    got == "legacy kept, own not made, 1 line(s)" && lines[0].Contains("'com_example_x'") && lines[0].Contains("'" + dotted + "'"));
             }
             catch (Exception ex)
             {

@@ -185,7 +185,7 @@ namespace DesktopAICompanion.Plugins
                 }
             }
 
-            MoveLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);
+            NoteLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);
 
             foreach (Admitted a in admitted)
             {
@@ -260,51 +260,27 @@ namespace DesktopAICompanion.Plugins
             public IModule Module; public ModuleLoadContext Alc; public string Dir; public string Folder; public string Id; public string Requirement;
         }
 
-        /// <summary>--module-host-selftest: the data root the legacy move works in; null for the app's own.</summary>
+        /// <summary>--module-host-selftest: the data root the legacy note looks in; null for the app's own.</summary>
         internal string DataRootForSelfTest { get; set; }
 
         /// <summary>
-        /// The one-time move of a module's data out of the folder ids used to share (N-audit-1106-233, owner decision (a)):
-        /// an id with characters outside letters, digits, '-' and '_' now has a folder of its own (CompanionHost.SafeId), and
-        /// its old one (LegacySafeId) moves there when exactly one admitted module maps to that old folder, no module owns it
-        /// as its own folder, and the new folder does not exist yet. Anything else leaves both where they are, and says so.
+        /// The folder ids used to share, NAMED and never moved (N-audit-1106-233, revised 2026-11-28). An id with characters
+        /// outside letters, digits, '-' and '_' has a folder of its own (CompanionHost.SafeId) and starts with a fresh one;
+        /// its old folder (LegacySafeId) may hold its data from before, or another module's, and who owns it cannot be proved
+        /// from one launch's admitted modules (a module skipped this launch, for its MinHostVersion say, may own it). So it
+        /// stays where it is, nothing reads it, and the log says where it is. Pure but for the existence probes and the log.
         /// </summary>
-        internal static void MoveLegacyDataFolders(IList<string> ids, string dataRoot, Action<string> log)
+        internal static void NoteLegacyDataFolders(IList<string> ids, string dataRoot, Action<string> log)
         {
-            if (ids == null || string.IsNullOrEmpty(dataRoot)) return;
-            var mapping = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-            var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (ids == null || string.IsNullOrEmpty(dataRoot) || log == null) return;
             foreach (string id in ids)
             {
                 if (string.IsNullOrWhiteSpace(id)) continue;
-                owned.Add(CompanionHost.SafeId(id));
-                string legacy = CompanionHost.LegacySafeId(id);
-                if (string.Equals(legacy, CompanionHost.SafeId(id), StringComparison.OrdinalIgnoreCase)) continue;
-                List<string> mapped;
-                if (!mapping.TryGetValue(legacy, out mapped)) mapping[legacy] = mapped = new List<string>();
-                mapped.Add(id);
-            }
-            foreach (KeyValuePair<string, List<string>> entry in mapping)
-            {
-                string from = Path.Combine(dataRoot, entry.Key);
-                if (!Directory.Exists(from)) continue;
-                if (entry.Value.Count != 1 || owned.Contains(entry.Key))
-                {
-                    if (log != null) log("module data: the folder '" + entry.Key + "' is shared by " + entry.Value.Count + " module id(s)" +
-                        (owned.Contains(entry.Key) ? " and is a module's own" : "") + ", so it stays where it is and each id starts with a folder of its own");
-                    continue;
-                }
-                string to = Path.Combine(dataRoot, CompanionHost.SafeId(entry.Value[0]));
-                if (Directory.Exists(to)) continue;
-                try
-                {
-                    Directory.Move(from, to);
-                    if (log != null) log("module data: '" + entry.Value[0] + "' moved from the shared folder '" + entry.Key + "' to its own");
-                }
-                catch (Exception ex)
-                {
-                    if (log != null) log("module data: '" + entry.Value[0] + "' could not move from '" + entry.Key + "' (" + ex.GetType().Name + "); it starts with a folder of its own");
-                }
+                string legacy = CompanionHost.LegacySafeId(id), own = CompanionHost.SafeId(id);
+                if (string.Equals(legacy, own, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!Directory.Exists(Path.Combine(dataRoot, legacy))) continue;
+                log("module data: '" + id + "' keeps its data in a folder of its own, '" + own + "'; the folder '" + legacy +
+                    "' that ids like it shared before is left where it is and is not read (move what is yours from it by hand)");
             }
         }
 

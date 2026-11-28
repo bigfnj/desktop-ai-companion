@@ -7899,18 +7899,28 @@ Assert-True ($bldBalloonAt -gt $bldStaleAt -and
     'lane bl/d: the weekly companion check shows its count in a balloon that opens Settings, Companions (N-bd-w6-docs-1-04)')
 
 # ---- lane bl/d round 2 ----
-# THE LEGACY DATA MOVE HAPPENS AFTER EVERY MODULE IS ADMITTED AND BEFORE ANY INIT (N-audit-1106-233). The move needs every
-# admitted id ("exactly one module maps to it"), and a module that ran Init first would already have made its new, empty
-# folder. --module-host-selftest asserts the move itself; this asserts its ORDER and ARGUMENT in LoadFrom, which no
-# in-repo module can reach (all their ids are plain). Comment-stripped LoadFrom, the four-argument overload.
-$bld2Loader = Get-MethodBody (Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\ModuleHost.cs') -Raw)) 'public int LoadFrom(string modulesRoot, IHost host, Action<string> log, IReadOnlyCollection<string> pendingRemoval)'
+# THE LEGACY DATA FOLDER IS NAMED, NEVER MOVED (N-audit-1106-233, revised 2026-11-28). Who owns a folder ids used to share
+# cannot be proved from one launch's admitted modules, so LoadFrom only names it, once, after every module is admitted and
+# before any Init, and nothing in the module host moves a data folder. --module-host-selftest asserts the note's outcome;
+# this asserts the call, its argument and its order, and that no Directory.Move is left in ModuleHost.cs. Comment-stripped.
+$bld2Host = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\ModuleHost.cs') -Raw)
+$bld2Loader = Get-MethodBody $bld2Host 'public int LoadFrom(string modulesRoot, IHost host, Action<string> log, IReadOnlyCollection<string> pendingRemoval)'
 $bld2Admit = $bld2Loader.IndexOf('admitted.Add(new Admitted {', [StringComparison]::Ordinal)
-$bld2Move = $bld2Loader.IndexOf('MoveLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);', [StringComparison]::Ordinal)
+$bld2Move = $bld2Loader.IndexOf('NoteLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);', [StringComparison]::Ordinal)
 $bld2Init = $bld2Loader.IndexOf('module.Init(host)', [StringComparison]::Ordinal)
 Assert-True ($bld2Loader.Length -gt 0 -and $bld2Admit -ge 0 -and $bld2Init -ge 0) (
     'lane bl/d r2: WITNESS LoadFrom was found in comment-stripped ModuleHost.cs, with its admission and its Init')
-Assert-True ($bld2Move -gt $bld2Admit -and $bld2Init -gt $bld2Move -and [regex]::Matches($bld2Loader, 'MoveLegacyDataFolders\(').Count -eq 1) (
-    'lane bl/d r2: LoadFrom moves legacy data folders once, after admitting every module and before any Init (N-audit-1106-233)')
+Assert-True ($bld2Move -gt $bld2Admit -and $bld2Init -gt $bld2Move -and [regex]::Matches($bld2Loader, 'NoteLegacyDataFolders\(').Count -eq 1 -and
+             $bld2Host.IndexOf('Directory.Move(', [StringComparison]::Ordinal) -lt 0) (
+    'lane bl/d r2: LoadFrom names legacy data folders once, after admitting every module and before any Init, and moves none (N-audit-1106-233)')
+
+# THE UNINSTALL AND THE IDENTITY ARE ONE WRITE (N-audit-1106-241, revised 2026-11-28). --module-host-selftest asserts what a
+# marker line with, without and with an unknown identity removes; this asserts the Modules pane writes the one line with the
+# id its loaded module declared ("" when it is not loaded), never the folder alone. Comment-stripped ModulesPaneControl.cs.
+$bld2Pane = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\ModulesPaneControl.cs') -Raw)
+Assert-True ($bld2Pane -cmatch 'ModuleInfo uninstalled = LoadedInfo\(id\);\s*DesktopAICompanion\.Plugins\.PendingModuleRemovals\.MarkForRemovalWithIdentity\(id, uninstalled != null \? uninstalled\.Id : ""\);' -and
+             $bld2Pane -cnotmatch 'PendingModuleRemovals\.MarkForRemoval\(id\)') (
+    'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared, in one write (N-audit-1106-241)')
 
 # PROXY SIGN-IN ONLY ON A DOWNLOAD THE USER STARTS (N-audit-1106-387, owner decision (b)). --security-selftest asserts the
 # handler (credentials inside SecureDownload.UserStarted() and in what it awaits, none outside) and the panel's words for a
