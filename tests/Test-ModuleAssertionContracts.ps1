@@ -339,12 +339,22 @@ try {
     # ACTUAL kept-run branch of the runner's finally, executed on a synthetic kept directory: a red run with the variable set
     # copies exactly the known names (each module's marker and real-input record, environment.txt) and no other text file
     # (WITNESS: an unrelated notes.txt stays behind), a red run without it copies nothing, and a green run never copies.
-    $copyFunction = @($syntax.FindAll({ param($node)
-        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Copy-RunEvidence' }, $true))
-    Check ($copyFunction.Count -eq 1) 'MODULE_EVIDENCE_COPY_FUNCTION_SINGLE'
-    . ([scriptblock]::Create($copyFunction[0].Extent.Text))
+    foreach ($evidenceFunctionName in @('Copy-RunEvidence', 'Get-RunEvidenceNames')) {
+        $copyFunction = @($syntax.FindAll({ param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $evidenceFunctionName }, $true))
+        Check ($copyFunction.Count -eq 1) ('MODULE_EVIDENCE_COPY_FUNCTION_SINGLE ' + $evidenceFunctionName)
+        . ([scriptblock]::Create($copyFunction[0].Extent.Text))
+    }
     . ([scriptblock]::Create((Assignment 'evidenceVariable')))
-    . ([scriptblock]::Create((Assignment 'script:EvidenceNamePattern')))
+    # The module ids this run ran (Codex's round-2 review, c85e1e74): the names copied are built from these, never matched
+    # by a pattern, so a marker of a module that did not run here (dp-module-fictional-selftest.txt below) stays behind.
+    $script:ModuleIdsRun = New-Object 'Collections.Generic.List[string]'
+    $script:ModuleIdsRun.Add('remembrance')
+    # ...and the runner fills that list: Invoke-ModuleSelfTest records its id as its first statement, before any return.
+    $invokeFunction = @($syntax.FindAll({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Invoke-ModuleSelfTest' }, $true))
+    Check ($invokeFunction.Count -eq 1 -and @($invokeFunction[0].Body.EndBlock.Statements).Count -gt 0 -and
+           $invokeFunction[0].Body.EndBlock.Statements[0].Extent.Text -ceq '$script:ModuleIdsRun.Add($Id)') 'MODULE_EVIDENCE_EVERY_MODULE_RUN_IS_RECORDED_FIRST'
     Check ($evidenceVariable -ceq 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE') 'MODULE_EVIDENCE_VARIABLE_IS_THE_ONE_THE_WORKFLOWS_SET'
     $keptBranches = @($syntax.FindAll({ param($node)
         $node -is [Management.Automation.Language.IfStatementAst] -and
@@ -359,6 +369,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $kept 'dp-module-remembrance-realinput.txt'), "SENT=0`n")
         # Codex's review of lane E (14ca9b52): an unrelated top-level text file the uploader must NOT take.
         [IO.File]::WriteAllText((Join-Path $kept 'notes.txt'), "an unrelated synthetic note`n")
+        [IO.File]::WriteAllText((Join-Path $kept 'dp-module-fictional-selftest.txt'), "RESULT=PASS`n")
         [IO.File]::WriteAllBytes((Join-Path $kept 'staged\Remembrance.dll'), [Text.Encoding]::ASCII.GetBytes('synthetic-module'))
         [IO.File]::WriteAllBytes((Join-Path $kept 'leftover.bin'), [Text.Encoding]::ASCII.GetBytes('synthetic-bytes'))
         return $kept
@@ -372,6 +383,7 @@ try {
         $copied = @(if ([IO.Directory]::Exists($evidence)) { Get-ChildItem -LiteralPath $evidence -Force -Recurse | ForEach-Object { $_.Name } | Sort-Object })
         Check (($copied -join '|') -ceq 'dp-module-remembrance-realinput.txt|dp-module-remembrance-selftest.txt|environment.txt') ('MODULE_EVIDENCE_RED_RUN_COPIES_THE_MARKERS ' + ($copied -join '|'))
         Check ($copied -notcontains 'notes.txt' -and [IO.File]::Exists((Join-Path $runTemp 'notes.txt'))) 'MODULE_EVIDENCE_UNRELATED_TEXT_NOT_COPIED'
+        Check ($copied -notcontains 'dp-module-fictional-selftest.txt' -and [IO.File]::Exists((Join-Path $runTemp 'dp-module-fictional-selftest.txt'))) 'MODULE_EVIDENCE_MARKER_OF_A_MODULE_NOT_RUN_NOT_COPIED'
         Check ([IO.File]::ReadAllText((Join-Path $evidence 'dp-module-remembrance-selftest.txt')) -ceq "FAIL: synthetic check; trace: synthetic`nRESULT=FAIL`n") 'MODULE_EVIDENCE_MARKER_COPIED_WHOLE'
         $evidence = Join-Path $fixture 'evidence-unfinished'
         [Environment]::SetEnvironmentVariable($evidenceVariable, $evidence, 'Process')
@@ -389,7 +401,7 @@ try {
         $before = @(Get-ChildItem -LiteralPath $fixture -Force -Recurse | ForEach-Object { $_.FullName }) -join '|'
         $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
         $after = @(Get-ChildItem -LiteralPath $fixture -Force -Recurse | ForEach-Object { $_.FullName }) -join '|'
-        Check ($before -ceq $after -and (Copy-RunEvidence $runTemp '') -eq 0) 'MODULE_EVIDENCE_UNSET_VARIABLE_COPIES_NOTHING'
+        Check ($before -ceq $after -and (Copy-RunEvidence $runTemp '' @(Get-RunEvidenceNames)) -eq 0) 'MODULE_EVIDENCE_UNSET_VARIABLE_COPIES_NOTHING'
     }
     finally { [Environment]::SetEnvironmentVariable($evidenceVariable, $savedEvidence, 'Process') }
 }

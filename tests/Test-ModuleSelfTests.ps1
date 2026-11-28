@@ -251,6 +251,7 @@ function Assert-ModuleArtifactsUnchanged($Before, $After) {
 $moduleTimings = [ordered]@{}
 
 function Invoke-ModuleSelfTest([string]$Id) {
+    $script:ModuleIdsRun.Add($Id)
     # $env:TEMP is this run's private directory by the time this runs (see below), and the child
     # inherits it, so the exe's Path.GetTempPath() and this path agree.
     $marker = Join-Path $env:TEMP "dp-module-$Id-selftest.txt"
@@ -454,18 +455,29 @@ function Save-RunEnvironment([string]$Directory, [string]$OriginalTemp, [string[
 # variable and upload that directory when this step fails. Best-effort like Save-RunEnvironment: a failure to copy is
 # said, and never replaces the run's own verdict. Returns the number of files copied.
 $evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE'
-$script:EvidenceNamePattern = '^(dp-module-[a-z0-9]+-(selftest|realinput)\.txt|environment\.txt)$'
-function Copy-RunEvidence([string]$Directory, [string]$Destination) {
+# The module ids this run handed to the exe, in order (Invoke-ModuleSelfTest adds each one).
+$script:ModuleIdsRun = New-Object 'Collections.Generic.List[string]'
+# The EXACT names this script writes for the modules it ran (Codex's reviews of lane E, 14ca9b52 and c85e1e74): each
+# module's marker and real-input record (Invoke-ModuleSelfTest) and environment.txt (Save-RunEnvironment). Built from the ids
+# run, never matched by a pattern, so a marker another module or a tool left in the run's TEMP is not published.
+function Get-RunEvidenceNames {
+    $names = New-Object 'Collections.Generic.List[string]'
+    foreach ($id in $script:ModuleIdsRun) {
+        foreach ($name in @("dp-module-$id-selftest.txt", "dp-module-$id-realinput.txt")) { if (-not $names.Contains($name)) { $names.Add($name) } }
+    }
+    $names.Add('environment.txt')
+    return $names.ToArray()
+}
+function Copy-RunEvidence([string]$Directory, [string]$Destination, [string[]]$Names) {
     if ([string]::IsNullOrWhiteSpace($Destination)) { return 0 }
     try {
         $null = [IO.Directory]::CreateDirectory($Destination)
         $copied = 0
-        foreach ($file in @(Get-ChildItem -LiteralPath $Directory -File -Force -ErrorAction Stop)) {
-            # ONLY the names this script writes (Codex's review of lane E, 14ca9b52): each module's marker and real-input
-            # record (Invoke-ModuleSelfTest) and environment.txt (Save-RunEnvironment). Any other text a module or a tool
-            # left in the run's TEMP is not this script's to publish, so it stays behind.
-            if ($file.Name -cnotmatch $script:EvidenceNamePattern) { continue }
-            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $Destination $file.Name) -Force -ErrorAction Stop
+        foreach ($name in @($Names)) {
+            # A real-input record is written only where it applies, so a name with no file is not a failure.
+            $source = Join-Path $Directory $name
+            if (-not [IO.File]::Exists($source)) { continue }
+            Copy-Item -LiteralPath $source -Destination (Join-Path $Destination $name) -Force -ErrorAction Stop
             $copied++
         }
         Write-Host ("  $copied marker and environment file(s) copied for the CI artifact: " + $Destination)
@@ -903,7 +915,7 @@ finally {
         # throw below, so a red run keeps its directory and names it. Invoke-SelfTests.ps1 does the same.
         Write-Host ("  markers kept for inspection: " + $runTemp)
         Save-RunEnvironment $runTemp $previousTemp $problems
-        $null = Copy-RunEvidence $runTemp ([Environment]::GetEnvironmentVariable($evidenceVariable))
+        $null = Copy-RunEvidence $runTemp ([Environment]::GetEnvironmentVariable($evidenceVariable)) @(Get-RunEvidenceNames)
     }
     else {
         # Best-effort: every child has exited, so nothing maps the staged module copies any more. A
