@@ -94,6 +94,7 @@ namespace DesktopAICompanion.RemembranceModule
             public TimeSpan LastWrite;
             public bool WriteFailureLogged;
             public bool Announced;
+            public string LastWriteFailure;
         }
 
         // ---- start, switch, stop ----
@@ -190,19 +191,43 @@ namespace DesktopAICompanion.RemembranceModule
             try
             {
                 int lines, gaps;
-                bool written;
+                bool written, staleAfterCut;
+                TimeSpan cutAt = TimeSpan.Zero;
+                string failure;
                 lock (s.Lock)
                 {
-                    if (keepUntil.HasValue && keepUntil.Value < s.StoppedAt) s.Log.Cut(keepUntil.Value);
+                    bool cut = keepUntil.HasValue && keepUntil.Value < s.StoppedAt;
+                    if (cut) { cutAt = keepUntil.Value; s.Log.Cut(cutAt); }
                     s.Log.End(s.StoppedAt);
                     written = WriteCaptionsFile(s, s.StoppedAt);
+                    // ONE RETRY AT THE STOP (lane bl/f review): the last write is the one that applies the trim, so a single
+                    // failed attempt is not left to stand when a second may get through.
+                    if (!written) written = WriteCaptionsFile(s, s.StoppedAt);
+                    // AN EARLIER WRITE MAY HOLD WHAT THE TRIM CUT: a periodic write after the cut put those words on disk, and
+                    // only the trimmed write could have replaced them. When it cannot, the user is told which file and what
+                    // to do; nothing deletes the user's file for them.
+                    staleAfterCut = !written && cut && s.HasWritten && s.LastWrite > cutAt;
+                    failure = s.LastWriteFailure;
                     lines = s.Log.LineCount;
                     gaps = s.Log.GapCount;
                 }
                 Log("captions: " + (written ? "saved " : "could not save ") + Plural(lines, "line") + ", " + Plural(gaps, "gap"));
-                _lastCaptionsLine = written
-                    ? "Last recording: " + Plural(lines, "line") + " saved, " + Plural(gaps, "gap") + ", in \"" + Path.GetFileName(s.Paths.Captions) + "\"."
-                    : "⚠ Last recording: the captions file could not be written.";
+                if (staleAfterCut)
+                {
+                    // The log names the recording by its start (its file and folder names carry the meeting's title, which
+                    // the log never holds); the pane, which already shows the storage folder, names the file.
+                    Log("captions: the trimmed captions could not be written after a retry (" + (failure ?? "unknown") +
+                        "); the captions file of the recording started " +
+                        s.Paths.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH-mm", CultureInfo.InvariantCulture) +
+                        " may still hold words from after the meeting-end cut at " + CaptionLog.Stamp(cutAt) + ": delete it, or the lines after the cut");
+                    _lastCaptionsLine = "⚠ Last recording: the trimmed captions could not be written, so \"" + s.Paths.Captions +
+                        "\" may still hold words from after the meeting-end cut at " + CaptionLog.Stamp(cutAt) +
+                        ". Delete it, or delete its lines after " + CaptionLog.Stamp(cutAt) + " by hand.";
+                }
+                else
+                    _lastCaptionsLine = written
+                        ? "Last recording: " + Plural(lines, "line") + " saved, " + Plural(gaps, "gap") + ", in \"" + Path.GetFileName(s.Paths.Captions) + "\"."
+                        : "⚠ Last recording: the captions file could not be written.";
                 NotifyInfoChanged();
             }
             catch (Exception ex)
@@ -387,7 +412,7 @@ namespace DesktopAICompanion.RemembranceModule
                 case CaptionState.NotShowing: return "none found in Teams";
                 case CaptionState.NoTeams: return "Teams is not running";
                 case CaptionState.NoWindow: return "Teams has no window to read";
-                case CaptionState.NotInCall: return "Teams is not in a call";
+                case CaptionState.NotInCall: return "none found in Teams; Teams not using the microphone";
                 case CaptionState.NotReadable: return "not readable (" + (string.IsNullOrEmpty(why) ? "unknown" : why) + ")";
                 case CaptionState.Stalled: return "Teams is not answering";
                 default: return state.ToString().ToLowerInvariant();
@@ -416,6 +441,7 @@ namespace DesktopAICompanion.RemembranceModule
                 s.HasWritten = true;
                 return true;
             }
+            s.LastWriteFailure = failure;
             if (!s.WriteFailureLogged)
             {
                 s.WriteFailureLogged = true;
@@ -517,9 +543,8 @@ namespace DesktopAICompanion.RemembranceModule
                 case CaptionReadKind.NoneShowing:
                     // A region not found cannot prove captions are off (lane bl/f review): both causes are named.
                     return teamsInCall == false
-                        ? "Teams is open but not in a call, so there are no captions to read."
-                        : "Teams is running, but Remembrance finds no captions in it. Turn on live captions in a meeting and press " +
-                          "this again; if they are on, Teams may have changed how its window is built.";
+                        ? CaptionsMicIdleCheck
+                        : CaptionsNoneFoundCheck;
                 default:
                     return NotReadableSentence(read.Why) + " Nothing was saved.";
             }
@@ -540,6 +565,20 @@ namespace DesktopAICompanion.RemembranceModule
                        "A Remembrance update is needed to read them.";
             return "⚠ Remembrance could not read Teams' captions: the read failed" + (string.IsNullOrEmpty(why) ? "." : " (" + why + ").");
         }
+
+        // WHAT A MISSING REGION ESTABLISHES (lane bl/f review): Remembrance did not find the captions where it looks. Not that
+        // Teams changed, and not, from the microphone record alone, that Teams is out of a call: a listener can be in a meeting
+        // without Teams holding the microphone. The microphone is reported beside the finding, as the evidence it is.
+        internal const string CaptionsWaitingLine =
+            "Remembrance finds no captions in Teams yet. Turn on live captions in the meeting; if they are on and this stays, " +
+            "Remembrance cannot find them in this Teams window and may need an update.";
+        internal const string CaptionsMicIdleLine =
+            "Remembrance finds no captions in Teams, and Teams is not using the microphone. The recording goes on.";
+        internal const string CaptionsNoneFoundCheck =
+            "Teams is running, but Remembrance finds no captions in it. Turn on live captions in a meeting and press this again; " +
+            "if they are on, Remembrance cannot find them in this Teams window and may need an update.";
+        internal const string CaptionsMicIdleCheck =
+            "Remembrance finds no captions in Teams, and Teams is not using the microphone.";
 
         internal const string CaptionsOffLine =
             "Off. When on, Remembrance reads the live captions Teams shows on this computer while a recording runs, and saves " +
@@ -575,16 +614,14 @@ namespace DesktopAICompanion.RemembranceModule
             {
                 case CaptionState.Starting: return "Reading Teams captions: starting.";
                 case CaptionState.Reading: return "Reading Teams captions: " + Plural(lines, "line") + " so far.";
-                case CaptionState.Waiting:
-                    return "No captions showing in Teams yet. Turn on live captions in the meeting. If they are on and this stays, " +
-                           "Teams has changed how its window is built and Remembrance needs an update.";
+                case CaptionState.Waiting: return CaptionsWaitingLine;
                 case CaptionState.NotShowing:
                     return "Remembrance has found no captions in Teams since " + LocalTimeOf(s.Paths, since) +
                            "; the captions file marks the gap. If live captions were turned off, turn them back on in the meeting.";
                 case CaptionState.NoWindow:
                     return "Teams is running, but Remembrance finds no Teams window to read. The recording goes on.";
                 case CaptionState.NoTeams: return "Teams is not running, so there are no captions to read. The recording goes on.";
-                case CaptionState.NotInCall: return "Teams is open but not in a call, so there are no captions to read. The recording goes on.";
+                case CaptionState.NotInCall: return CaptionsMicIdleLine;
                 case CaptionState.Stalled: return NotReadableSentence(CaptionRead.StalledWhy) + " The recording goes on.";
                 case CaptionState.NotReadable:
                     return NotReadableSentence(why) + " The recording goes on without captions, and the captions file says from when.";
@@ -620,7 +657,7 @@ namespace DesktopAICompanion.RemembranceModule
                 case CaptionState.NotShowing: return "  |  captions: none found in Teams";
                 case CaptionState.NoWindow: return "  |  captions: no Teams window found";
                 case CaptionState.NoTeams: return "  |  captions: Teams not running";
-                case CaptionState.NotInCall: return "  |  captions: Teams not in a call";
+                case CaptionState.NotInCall: return "  |  captions: none found in Teams (Teams not using the microphone)";
                 case CaptionState.Stalled: return "  |  ⚠ captions: Teams is not answering";
                 case CaptionState.NotReadable:
                     return why == CaptionRead.NoProfileWhy

@@ -349,6 +349,61 @@ namespace DesktopAICompanion.RemembranceModule
                         try { module.Shutdown(); } catch { }
                     }
 
+                    // ---- the meeting-end trim when its write fails: one retry, then the user is told which file holds what ----
+                    {
+                        var fake = new FakeCaptionSource().Then(Lines("Avery", "said before the cut"),
+                            Lines("Avery", "said before the cut", "Blake", "said after the cut " + CaptionMarker));
+                        clock = TimeSpan.Zero;
+                        RemembranceModule module = start(true, fake, "trimfail");
+                        QuestionsHost host = hosts[hosts.Count - 1];
+                        module.StartRecordingForSelfTest();
+                        ui.Drain();
+                        CapturePaths paths = module.LastCaptureForSelfTest;
+                        tickAt(module, 1);
+                        tickAt(module, 20);   // 19 s after the first write: the periodic write puts the later line on disk
+                        bool flushed = File.Exists(paths.Captions) && File.ReadAllText(paths.Captions).Contains("said after the cut");
+                        int attempts = 0;
+                        WriteCaptionsText = delegate { Interlocked.Increment(ref attempts); return "IOException"; };
+                        clock = TimeSpan.FromSeconds(25);
+                        module.StopRecording(false, TimeSpan.FromSeconds(10), "synthetic trim");
+                        pumpUntil(delegate { return !module.IsRecordingForSelfTest && module.PendingSavesForSelfTest.All(t => t.IsCompleted); });
+                        WriteCaptionsText = savedWrite;
+                        string row = load(module)[CaptionsRowId];
+                        List<string> logged = host.LoggedLines;
+                        check("captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, and the log names no words: " + attempts + " attempts",
+                            flushed && attempts == 2 &&
+                            row.Contains("⚠ Last recording: the trimmed captions could not be written, so \"" + paths.Captions + "\" may still hold words from after the meeting-end cut at 00:00:10.") &&
+                            logged.Any(l => l.Contains("captions: the trimmed captions could not be written after a retry (IOException)") && l.Contains("may still hold words from after the meeting-end cut at 00:00:10")) &&
+                            !logged.Any(l => l.Contains("said after the cut") || l.Contains(CaptionMarker)));
+                        try { module.Shutdown(); } catch { }
+                    }
+                    {
+                        var fake = new FakeCaptionSource().Then(Lines("Avery", "said before the cut"),
+                            Lines("Avery", "said before the cut", "Blake", "said after the cut"));
+                        clock = TimeSpan.Zero;
+                        RemembranceModule module = start(true, fake, "trimretry");
+                        module.StartRecordingForSelfTest();
+                        ui.Drain();
+                        CapturePaths paths = module.LastCaptureForSelfTest;
+                        tickAt(module, 1);
+                        tickAt(module, 20);
+                        int attempts = 0;
+                        WriteCaptionsText = delegate(string path, string text)
+                        {
+                            return Interlocked.Increment(ref attempts) == 1 ? "IOException" : savedWrite(path, text);
+                        };
+                        clock = TimeSpan.FromSeconds(25);
+                        module.StopRecording(false, TimeSpan.FromSeconds(10), "synthetic trim");
+                        pumpUntil(delegate { return !module.IsRecordingForSelfTest && module.PendingSavesForSelfTest.All(t => t.IsCompleted); });
+                        WriteCaptionsText = savedWrite;
+                        string file = File.Exists(paths.Captions) ? File.ReadAllText(paths.Captions) : "";
+                        check("captions in the module: a trimmed save that fails once is retried, and the file then holds nothing from after the cut",
+                            attempts == 2 && file.Contains("] Avery: said before the cut") && !file.Contains("said after the cut") &&
+                            file.Contains("The recording's audio was cut here") &&
+                            load(module)[CaptionsRowId].EndsWith("Last recording: 1 line saved, 0 gaps, in \"recording.captions.txt\".", StringComparison.Ordinal));
+                        try { module.Shutdown(); } catch { }
+                    }
+
                     // ---- the app closing mid-recording writes the captions before it returns ----
                     {
                         var fake = new FakeCaptionSource().Then(Lines("Avery", "said before the exit"));

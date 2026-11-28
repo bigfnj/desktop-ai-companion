@@ -111,7 +111,8 @@ namespace DesktopAICompanion.RemembranceModule
         NotShowing,
         /// <summary>No Teams window. A gap.</summary>
         NoTeams,
-        /// <summary>Teams is open but not holding the microphone, so not in a call. A gap.</summary>
+        /// <summary>No captions region, and Teams is not holding the microphone. Reported as both findings, never as "not in
+        /// a call": a listener can be in a meeting without Teams holding the microphone. A gap.</summary>
         NotInCall,
         /// <summary>A Teams process runs and owns no window UI Automation can see. A gap.</summary>
         NoWindow,

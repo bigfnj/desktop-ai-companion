@@ -6873,6 +6873,27 @@ CASES = (
      b"    if ($Text -match '\\s') { return '<withheld: has spaces, ' + $Text.Length + ' chars>' }\n",
      b"",
      "lane bl/f: the captions probe withholds an id or class with a space"),
+    # The second review: an audited boundary over the reader's reach, a scan of every compiled source, a behavioural "@".
+    ("lane bl/f: the caption reader reaches a helper nobody audited",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b'        internal const string TeamsProcessName = "ms-teams";\n',
+     b'        internal const string TeamsProcessName = "ms-teams"; internal static readonly int Unaudited = SummaryPrompt.MaximumCharacters;\n',
+     "lane bl/f: the caption reader's audited boundary"),
+    ("lane bl/f: a file nobody audited holds the reader's seam",
+     os.path.join(REPO, "modules", "Remembrance", "CaptureStore.cs"),
+     b'        internal const string CaptionsSuffix = ".captions.txt";\n',
+     b'        internal const string CaptionsSuffix = ".captions.txt"; internal static ICaptionSource Unaudited;\n',
+     "lane bl/f: the caption reader's audited boundary"),
+    ("lane bl/f: a compiled source off the reader's path focuses an element",
+     os.path.join(REPO, "modules", "Remembrance", "FollowUp.cs"),
+     b'        internal const string FileSuffix = " - follow-up.md";\n',
+     b'        internal const string FileSuffix = " - follow-up.md"; static void Touch(System.Windows.Automation.AutomationElement e) { e.SetFocus(); }\n',
+     "lane bl/f: the Teams caption reader only reads properties"),
+    ("lane bl/f: the captions probe prints an id holding an address",
+     os.path.join(REPO, "tools", "remembrance", "Describe-TeamsCaptions.ps1"),
+     b"    if ($Text.IndexOf('@') -ge 0) { return '<withheld: contains @>' }\n",
+     b"",
+     "lane bl/f: the captions probe withholds an id or class with a space"),
 )
 
 

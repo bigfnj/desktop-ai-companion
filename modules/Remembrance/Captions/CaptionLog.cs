@@ -108,8 +108,9 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>
         /// What one read means. <paramref name="teamsInCall"/> is Windows' record of whether Teams holds the microphone
-        /// (shared/MeetingApps), the meeting-end watch's signal: false says "not in a call" rather than "captions off"; null
-        /// when the record cannot be read here, and then no region is "not showing".
+        /// (shared/MeetingApps), the meeting-end watch's signal: false is reported beside a missing region ("Teams is not
+        /// using the microphone"), never as "not in a call", which the microphone alone cannot show (lane bl/f review); null
+        /// when the record cannot be read here.
         /// </summary>
         internal static CaptionState Classify(CaptionRead read, bool? teamsInCall, bool everRead)
         {
@@ -493,7 +494,7 @@ namespace DesktopAICompanion.RemembranceModule
             switch (state)
             {
                 case CaptionState.NoTeams: return "Teams was not running";
-                case CaptionState.NotInCall: return "Teams was not in a call";
+                case CaptionState.NotInCall: return "no captions could be found in Teams, and Teams was not using the microphone";
                 case CaptionState.NoWindow: return "Teams was running, but Remembrance found no Teams window to read";
                 case CaptionState.NotReadable:
                     return why == CaptionRead.LayoutWhy

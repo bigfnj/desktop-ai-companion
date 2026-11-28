@@ -372,8 +372,19 @@ namespace DesktopAICompanion.RemembranceModule
             var waiting = new CaptionLog();
             waiting.Apply(CaptionRead.NoneShowing(), S(1), null);
             waiting.Apply(CaptionRead.NoneShowing(), S(2), null);
-            check("captions: no captions while Teams is not holding the microphone is \"not in a call\"; with that record unreadable it is waiting",
-                log.State == CaptionState.NotInCall && log.Render("x", null, S(3)).Contains("Gap: Teams was not in a call.") &&
+            string micIdle = log.Render("x", null, S(3));
+            string[] saidForMissingRegion =
+            {
+                micIdle, RemembranceModule.CaptionsWaitingLine, RemembranceModule.CaptionsMicIdleLine,
+                RemembranceModule.DescribeCaptionCheck(CaptionRead.NoneShowing(), false),
+                RemembranceModule.DescribeCaptionCheck(CaptionRead.NoneShowing(), true),
+                RemembranceModule.CaptionLogPhrase(CaptionState.NotInCall, "", ""),
+            };
+            check("captions: a missing region with Teams off the microphone is said as both findings, never as \"not in a call\" or \"Teams has changed\"; with that record unreadable it is waiting",
+                log.State == CaptionState.NotInCall &&
+                micIdle.Contains("Gap: no captions could be found in Teams, and Teams was not using the microphone.") &&
+                RemembranceModule.DescribeCaptionCheck(CaptionRead.NoneShowing(), false).Contains("Teams is not using the microphone") &&
+                saidForMissingRegion.All(t => !t.Contains("not in a call") && !t.Contains("has changed") && !t.Contains("may have changed")) &&
                 waiting.State == CaptionState.Waiting);
 
             log = new CaptionLog();
