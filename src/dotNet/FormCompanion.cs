@@ -2692,11 +2692,11 @@ namespace DesktopAICompanion
                     {
                         return true;
                     }
-                    // A stood-on window that has become CLOAKED is no longer a surface (N-bd-int-w3-13): a suspended UWP app,
-                    // a window moved to another virtual desktop. Its rect does not change, and the walk below asks only what
-                    // covers it, so a pet stood on a surface nobody could see. Not IsWindowVisible: the self-test rides a
-                    // window it never shows, and a hidden window was never tested here; the grip release asks both.
-                    if (DesktopWindows.IsCloaked(hwndWindow))
+                    // A stood-on window that has become CLOAKED or HIDDEN is no longer a surface: a suspended UWP app, a
+                    // window moved to another virtual desktop (N-bd-int-w3-13), or one hidden without closing, such as an app
+                    // that hides to the tray (N-bd-d-hidden-window). Its rect does not change, and the walk below asks only
+                    // what covers it, so a pet stood on a surface nobody could see. The grip release asks the same two.
+                    if (DesktopWindows.IsCloaked(hwndWindow) || !NativeMethods.IsWindowVisible(hwndWindow))
                     {
                         return true;
                     }

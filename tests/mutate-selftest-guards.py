@@ -30363,11 +30363,8 @@ CASES = (
     # N-bd-int-w3-13: a stood-on window that becomes cloaked no longer drops the pet.
     ("lane bl/d: CheckTopWindow keeps a pet on a stood-on window that became cloaked (N-bd-int-w3-13)",
      FORMCOMPANION_CS,
-     b'                    if (DesktopWindows.IsCloaked(hwndWindow))\n'
-     b'                    {\n'
-     b'                        return true;\n'
-     b'                    }\n',
-     b'',
+     b'                    if (DesktopWindows.IsCloaked(hwndWindow) || !NativeMethods.IsWindowVisible(hwndWindow))\n',
+     b'                    if (!NativeMethods.IsWindowVisible(hwndWindow))\n',
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "stand: a pet standing on a window that becomes CLOAKED leaves it"),
@@ -30639,6 +30636,15 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "Update all: WITNESS with the runtime folder present the same failures read as the loader's own words"),
+    # ---- lane bl/d round 2 ----
+    # N-bd-d-hidden-window: a stood-on window that becomes hidden holds the pet again.
+    ("lane bl/d r2: CheckTopWindow keeps a pet on a stood-on window that became hidden (N-bd-d-hidden-window)",
+     FORMCOMPANION_CS,
+     b'                    if (DesktopWindows.IsCloaked(hwndWindow) || !NativeMethods.IsWindowVisible(hwndWindow))\n',
+     b'                    if (DesktopWindows.IsCloaked(hwndWindow))\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "stand: a pet standing on a window that becomes HIDDEN leaves it"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

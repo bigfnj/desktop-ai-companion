@@ -1082,7 +1082,7 @@ namespace DesktopAICompanion
                     rideAnimations.SheepAnimations[2] = sitting("sit", 2, -6, -6);
                     // HERMETIC Z-ORDER. The ride's last step is a still one, and a standing pet's still step asks
                     // CheckTopWindow whether anything covers its window's top edge. That walk runs from the top of the live
-                    // desktop down to the ridden window, and this never-shown form sits near the bottom of it (measured z 668
+                    // desktop down to the ridden window, and this form (never shown until lane bl/d round 2) sits near the bottom of it (measured z 668
                     // of 686), where any window on the desktop can count as covering it; a z-order raise does not move it
                     // (measured, hidden and shown). So each staged pet walks a fixed list (ZOrderWalkForSelfTest): the
                     // ridden window alone, or a probe above it. A cloaked window counted there is what made both rides
@@ -1095,6 +1095,16 @@ namespace DesktopAICompanion
                         return new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.FixedToolWindow,
                             ShowInTaskbar = false, Text = title, Opacity = 0, Bounds = new Rectangle(380, 440, 200, 100) };
                     };
+                    // The ridden window, SHOWN (lane bl/d round 2): a stood-on window that is hidden now drops its pet
+                    // (N-bd-d-hidden-window), so a ridden window the self-test never showed would drop every rider. Borderless
+                    // and Opacity 0, so it draws nothing, and shown without activation, as the probes are.
+                    Func<Rectangle, Form> riddenForm = delegate (Rectangle bounds)
+                    {
+                        var form = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
+                            ShowInTaskbar = false, Opacity = 0, Bounds = bounds };
+                        NativeMethods.SetWindowPos(form.Handle, IntPtr.Zero, 0, 0, 0, 0, probeShowFlags);
+                        return form;
+                    };
                     Func<IntPtr, string> probeState = delegate (IntPtr probe)
                     {
                         var title = new StringBuilder(64);
@@ -1104,8 +1114,7 @@ namespace DesktopAICompanion
                     };
                     Func<int, double, double, bool, string> rideWith = delegate (int animationId, double atX, double atY, bool cloakedAbove)
                     {
-                        using (var ridden = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
-                                   ShowInTaskbar = false, Bounds = new Rectangle(300, 400, 600, 300) })
+                        using (var ridden = riddenForm(new Rectangle(300, 400, 600, 300)))
                         using (var cloaker = probeForm("ride cloak probe"))
                         using (var rider = new FormCompanion(rideAnimations, rideXml))
                         {
@@ -1157,8 +1166,7 @@ namespace DesktopAICompanion
                     // out of the list while it is still shown above the ridden window on the live desktop, so it also proves
                     // the walk read the list.
                     string coverControl;
-                    using (var ridden = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
-                               ShowInTaskbar = false, Bounds = new Rectangle(340, 480, 600, 300) })
+                    using (var ridden = riddenForm(new Rectangle(340, 480, 600, 300)))
                     using (var cover = probeForm("ride cover probe"))
                     using (var rider = new FormCompanion(rideAnimations, rideXml))
                     {
@@ -1254,8 +1262,7 @@ namespace DesktopAICompanion
                     // its rect does not change and it stays IsWindowVisible. Each leg cloaks the window the pet holds and then
                     // lifts the cloak, so the cloak is the only thing that differs between the two answers.
                     string standCloaked;
-                    using (var ridden = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
-                               ShowInTaskbar = false, Bounds = new Rectangle(340, 480, 600, 300) })
+                    using (var ridden = riddenForm(new Rectangle(340, 480, 600, 300)))
                     using (var rider = new FormCompanion(rideAnimations, rideXml))
                     {
                         rider.StandOnWindowForSelfTest(ridden.Handle, 2, 440, 480 - 32);
@@ -1271,6 +1278,23 @@ namespace DesktopAICompanion
                     Check("stand: a pet standing on a window that becomes CLOAKED leaves it, and stays once the cloak is lifted " +
                           "(cloaked True, uncloaked False [hr=0/0] expected; got " + standCloaked + ")",
                           standCloaked == "cloaked True, uncloaked False [hr=0/0]");
+                    // ---- lane bl/d round 2 ---- N-bd-d-hidden-window: a stood-on window that becomes HIDDEN (not closed,
+                    // not cloaked) drops the pet too, and showing it again keeps it, so the hide is the only difference.
+                    string standHidden;
+                    using (var ridden = riddenForm(new Rectangle(340, 480, 600, 300)))
+                    using (var rider = new FormCompanion(rideAnimations, rideXml))
+                    {
+                        rider.StandOnWindowForSelfTest(ridden.Handle, 2, 440, 480 - 32);
+                        rider.ZOrderWalkForSelfTest = new[] { ridden.Handle };
+                        NativeMethods.ShowWindow(ridden.Handle, 0);            // SW_HIDE
+                        bool leavesHidden = rider.CheckTopWindowForSelfTest();
+                        NativeMethods.ShowWindow(ridden.Handle, 4);            // SW_SHOWNOACTIVATE
+                        bool leavesShown = rider.CheckTopWindowForSelfTest();
+                        standHidden = "hidden " + leavesHidden + ", shown again " + leavesShown;
+                    }
+                    Check("stand: a pet standing on a window that becomes HIDDEN leaves it, and stays once it is shown again " +
+                          "(hidden True, shown again False expected; got " + standHidden + ")",
+                          standHidden == "hidden True, shown again False");
                     string gripCloaked;
                     using (var gripProbe = probeForm("grip cloak probe"))
                     {
@@ -1307,8 +1331,7 @@ namespace DesktopAICompanion
                         still.End.Opacity = 1.0;
                         still.Gravity = true;
                         paddedAnimations.SheepAnimations[2] = still;
-                        using (var ridden = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
-                                   ShowInTaskbar = false, Bounds = new Rectangle(340, 480, 600, 300) })
+                        using (var ridden = riddenForm(new Rectangle(340, 480, 600, 300)))
                         using (var stripProbe = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.FixedToolWindow,
                                    ShowInTaskbar = false, Text = "strip probe", Opacity = 0, Bounds = new Rectangle(380, 440, 200, 100) })
                         using (var characterProbe = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.FixedToolWindow,
