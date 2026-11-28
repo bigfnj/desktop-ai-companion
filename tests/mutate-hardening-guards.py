@@ -6939,6 +6939,48 @@ CASES = (
      b"releases = (Get-ReleasePageUrl) }",
      b"releases = \"https://github.com/bigfnj/desktop-ai-companion/releases\" }",
      "-- New-ContentCatalog.ps1 does not take app.releases from Get-ReleasePageUrl alone"),
+    # N-bd-coordinator-02, the four gaps of the coordinator licence block: a second copy or link setting in another case,
+    # an Import, an item under a Target, a rooted literal Remove against a $(...) Include, and PetStudio's libwebp notice
+    # losing its copy. "lane-e-licence:" for one --only.
+    ("lane-e-licence: a second, lowercase copy setting to Never beside a licence item's",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n"
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n",
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n"
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n"
+     b"      <copytooutputdirectory>Never</copytooutputdirectory>\n",
+     "-- Reminder ICALNET_LICENSE.txt: 2 CopyToOutputDirectory settings"),
+    ("lane-e-licence: a second, lowercase link beside a licence item's",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n",
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n"
+     b"      <link>elsewhere.txt</link>\n",
+     "-- Reminder ICALNET_LICENSE.txt: 2 Link settings"),
+    ("lane-e-licence: the licence project imports a file the check does not read",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     b'  <ItemGroup>\n    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n',
+     b'  <Import Project="extra.targets" />\n  <ItemGroup>\n    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n',
+     "-- Reminder: imports extra.targets"),
+    ("lane-e-licence: the licence items move under a Target that never runs",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     re.compile(rb'(?s)(  <ItemGroup>\r?\n    <None Include="\.\.\\\.\.\\packaging\\licenses\\ICALNET_LICENSE\.txt">.*?\r?\n  </ItemGroup>\r?\n)'),
+     lambda match: b'  <Target Name="NeverRuns">\n' + match.group(1) + b'  </Target>\n',
+     "-- Reminder ICALNET_LICENSE.txt: inside a Target"),
+    ("lane-e-licence: a rooted literal Remove names Fortunes' referenced ONNX Runtime licence",
+     os.path.join(REPO, "modules", "Fortunes", "Fortunes.csproj"),
+     b"</Project>\n",
+     b'  <ItemGroup>\n    <None Remove="C:\\pkgs\\microsoft.ml.onnxruntime\\LICENSE" />\n  </ItemGroup>\n</Project>\n',
+     "-- Fortunes ONNXRUNTIME_LICENSE.txt: a None Remove can take it out again (C:\\pkgs"),
+    ("lane-e-licence: PetStudio's libwebp notice is no longer copied",
+     os.path.join(REPO, "modules", "PetStudio", "PetStudio.csproj"),
+     b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n'
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n",
+     b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n',
+     "lane bl/e: PetStudio ships native\\NOTICE-libwebp.txt as one copied item with no Condition, and the notices name it -- copy settings"),
     # N-fulltier-1123-06: a plain build of ModuleKit or Contracts embeds untracked or all sources again.
     # "lane-e-kitbytes:" for one --only.
     ("lane-e-kitbytes: ModuleKit stops setting EmbedUntrackedSources false",
