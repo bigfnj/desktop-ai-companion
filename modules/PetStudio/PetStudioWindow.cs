@@ -1274,9 +1274,6 @@ namespace DesktopAICompanion.PetStudioModule
         // another; assigned in the constructor because PickSkin needs this window as the dialog's owner.
         private readonly Func<IReadOnlyList<DetectedSkin>, DetectedSkin> _skinPicker;
 
-        /// <summary>The modal list of the skins an archive holds, by name: Convert takes the highlighted one,
-        /// Cancel (or closing the dialog) takes nothing. Built in code like the rest of the window. A skin that
-        /// ships no conf says so, since it converts with the bundled behaviour set.</summary>
         /// <summary>The explicit choice of an earlier version (PackImport.InstallPackAsked): every candidate on its own line, by
         /// pack id and member ids, none selected, so Enter chooses nothing; Replace takes the highlighted one, Cancel (or
         /// closing) answers -1.</summary>
@@ -1310,6 +1307,9 @@ namespace DesktopAICompanion.PetStudioModule
             return dialog.ShowDialog() == true ? chosen : -1;
         }
 
+        /// <summary>The modal list of the skins an archive holds, by name: Convert takes the highlighted one,
+        /// Cancel (or closing the dialog) takes nothing. Built in code like the rest of the window. A skin that
+        /// ships no conf says so, since it converts with the bundled behaviour set.</summary>
         private DetectedSkin PickSkin(IReadOnlyList<DetectedSkin> skins)
         {
             var list = new ListBox { MinWidth = 320, MaxHeight = 320, Margin = new Thickness(0, 6, 0, 6) };

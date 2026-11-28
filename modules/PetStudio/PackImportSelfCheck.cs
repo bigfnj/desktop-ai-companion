@@ -787,10 +787,6 @@ namespace DesktopAICompanion.PetStudioModule
                 && twin.Installs.Count == 0);
         }
 
-        /// <summary>
-        /// Codex's re-review of 309 (message ba2424f7, P1 3): each write checks its own target immediately before it, and a
-        /// listing that cannot be read writes nothing. The order is .Helper, Egg (2), then Alpha.
-        /// </summary>
         /// <summary>Settings held in memory: the approved replace map's store in a self-check.</summary>
         private sealed class MemorySettings : IModuleSettings
         {
@@ -866,6 +862,10 @@ namespace DesktopAICompanion.PetStudioModule
                 && unrecorded.Installs.Count == before && !declined.Complete);
         }
 
+        /// <summary>
+        /// Codex's re-review of 309 (message ba2424f7, P1 3): each write checks its own target immediately before it, and a
+        /// listing that cannot be read writes nothing. The order is .Helper, Egg (2), then Alpha.
+        /// </summary>
         private static void CheckPerWriteOwners(SelfTestProbe probe, PackConversionResult accepted)
         {
             // The main member changes pack AFTER the first helper was written: the earlier writes stand, Alpha is not written,
