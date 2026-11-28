@@ -30794,6 +30794,14 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "data folder: the old shared folder moves to the one module that maps to it"),
+    # R3 (N-audit-1106-389): over the one-call limit the destination is the Ollama address the summary falls back to.
+    ("lane bl/d rework R3/R4: over the one-call limit the cloud route is compared, not the Ollama address it falls back to (R3, N-audit-1106-389)",
+     REMEMBRANCE_MODULE,
+     b'            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);\n',
+     b'            if (cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance summary route: over the one-call limit, a changed Ollama address holds the summary"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

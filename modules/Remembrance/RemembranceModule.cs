@@ -1087,12 +1087,15 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>Where a summary goes, as one comparable string: "off", the CLI, the cloud provider and its host, or the
         /// local Ollama's host. Two reads that differ here send the transcript to different places. Pure.</summary>
-        private static string SummaryVendorOf(bool on, CodingAgentKind cli, CloudCall cloud, string endpoint)
+        /// <param name="fitsOneCall">Whether this transcript fits one call: when it does not, a CLI or cloud route falls back
+        /// to the local map-reduce, so the local address is where it goes (R3). The local address is compared whole, scheme,
+        /// host and port: another port is another server.</param>
+        private static string SummaryVendorOf(bool on, CodingAgentKind cli, CloudCall cloud, string endpoint, bool fitsOneCall)
         {
             if (!on) return "off";
-            if (cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);
-            if (cli != CodingAgentKind.None) return "cli " + cli;
-            return "local at " + CloudProviders.HostOf(OllamaSummarizer.NormalizeEndpoint(endpoint));
+            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);
+            if (fitsOneCall && cli != CodingAgentKind.None) return "cli " + cli;
+            return "local at " + OllamaSummarizer.NormalizeEndpoint(endpoint).ToLowerInvariant();
         }
 
         /// <summary>Why a summary read as <paramref name="atStop"/> must not go now that the settings read as
@@ -1106,14 +1109,14 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>The summary's destination as the SAVED settings say now, read on the UI thread (the settings are one
         /// unsynchronised dictionary the pane's Apply writes there; see PersistOnUi); null when they cannot be read.</summary>
-        private string CurrentSummaryVendor()
+        private string CurrentSummaryVendor(bool fitsOneCall)
         {
             return ReadOnUi(delegate
             {
                 string route = _settings.Get(SummaryRoute.SettingKey, SummaryRoute.LocalId);
                 return SummaryVendorOf(_settings.GetBool("summaryOn", false), SummaryRoute.AgentOf(route),
                     SummaryRoute.IsCloud(route) ? CloudCallFrom(_settings) : null,
-                    _settings.Get("ollamaEndpoint", OllamaSummarizer.DefaultEndpoint));
+                    _settings.Get("ollamaEndpoint", OllamaSummarizer.DefaultEndpoint), fitsOneCall);
             }, null);
         }
 
@@ -1367,15 +1370,18 @@ namespace DesktopAICompanion.RemembranceModule
                     // chose another engine, in that window still had this recording's transcript sent where the stop said.
                     // It goes now only if the summary is still on and to the same place; otherwise no summary is written and
                     // the Status line says why. A call already under way is not cancelled (option (c), not chosen).
+                    // Compared as the destination THIS transcript would go to (Codex review of lane bl/d, R3): over the one-call
+                    // limit a CLI or cloud route falls back to the local map-reduce at the Ollama address, so that address is
+                    // the destination there, and a change to it alone must hold the summary too.
+                    bool fitsOneCall = SummaryRoute.FitsOneCall(SummaryRoute.Utf8Bytes(transcript));
                     string heldBack = did && summaryOn
-                        ? SummaryHeldBack(SummaryVendorOf(true, summaryCli, summaryCloud, summaryEndpoint), CurrentSummaryVendor())
+                        ? SummaryHeldBack(SummaryVendorOf(true, summaryCli, summaryCloud, summaryEndpoint, fitsOneCall), CurrentSummaryVendor(fitsOneCall))
                         : null;
                     if (heldBack != null)
                     {
                         summaryOn = false;
                         Log("summary not sent: " + heldBack);
                     }
-                    bool fitsOneCall = SummaryRoute.FitsOneCall(SummaryRoute.Utf8Bytes(transcript));
                     bool viaCli = did && summaryOn && summaryCli != CodingAgentKind.None && fitsOneCall;
                     // On a cloud provider (2.2.0) the same ONE call when it fits. remembrance.busy is cleared for a remote
                     // provider, as for a CLI, and kept (moved to summarizing) for one on THIS computer, which runs a local
@@ -9735,6 +9741,38 @@ namespace DesktopAICompanion.RemembranceModule
                     check("remembrance cloud: a transcript over the one-call limit is summarized by the local map-reduce instead",
                         localRan && provider.ChatCount == chatsBefore);
                     pumpUntil(delegate { return BusyNow(host) == ""; });
+                    // ---- lane bl/d round-1 rework (R3) ---- over the limit the Ollama address IS the destination: changing it
+                    // alone while the recording transcribes holds the summary, the cloud choice unchanged; WITNESS the same
+                    // address rewritten sends it.
+                    TranscribeFile overLimitTranscribe = TranscribeWav;
+                    Func<string, string> overLimitWith = delegate(string endpointDuring)
+                    {
+                        s.Set("ollamaEndpoint", "https://ollama.example.invalid");
+                        TranscribeWav = delegate(string wav, string transcriptPath, string whisperExe, string modelPath,
+                            string meeting, IReadOnlyList<string> attendees, DateTimeOffset? recordedAt, out bool didIt)
+                        {
+                            s.Set("ollamaEndpoint", endpointDuring);
+                            return overLimitTranscribe(wav, transcriptPath, whisperExe, modelPath, meeting, attendees, recordedAt, out didIt);
+                        };
+                        int localBefore = localSummaries;
+                        Thread.Sleep(1100);
+                        module.StartRecordingForSelfTest();
+                        Thread.Sleep(80);
+                        module.StopRecordingForSelfTest();
+                        pumpUntil(delegate { return module.StatusLine().StartsWith("Transcript", StringComparison.Ordinal); });
+                        pumpUntil(delegate { return BusyNow(host) == ""; });
+                        TranscribeWav = overLimitTranscribe;
+                        string line = module.StatusLine().Split(new[] { "  |  " }, StringSplitOptions.None)[0];
+                        int named = line.LastIndexOf(": ", StringComparison.Ordinal);
+                        return (named >= 0 ? line.Substring(0, named) : line) + ": local " + (localSummaries - localBefore);
+                    };
+                    string fallbackMoved = overLimitWith("http://127.0.0.1:11434");
+                    string fallbackSame = overLimitWith("https://ollama.example.invalid");
+                    s.Set("ollamaEndpoint", OllamaSummarizer.DefaultEndpoint);
+                    check("remembrance summary route: over the one-call limit, a changed Ollama address holds the summary though the cloud " +
+                          "choice is the same, and the same address sends it (held, then sent expected; got " + fallbackMoved + " / " + fallbackSame + ")",
+                        fallbackMoved == "Transcript (summary not sent: where the summary runs changed after the recording stopped): local 0" &&
+                        fallbackSame == "Transcript + summary: local 1");
                     transcriptToGive = "Alice: we agreed to ship on Friday.\nBob: I will write the release notes.";
 
                     // ---- a provider on THIS computer keeps remembrance.busy up: it runs a local model ----
