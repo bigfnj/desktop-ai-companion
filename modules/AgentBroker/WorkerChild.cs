@@ -9,6 +9,9 @@ internal interface IWorkerChild : IDisposable
 {
     int Id { get; }
     bool IsAlive { get; }
+    // The exit code of a child that has exited, read from the retained handle; null while it runs or when Windows does not
+    // give it. The worker's exit code 73 is its only signal that it stopped on its own durable failure (N-audit-1106-077).
+    int? ExitCode { get; }
     Task WaitForExitAsync(CancellationToken token);
     void StopForcefully();
 }
@@ -49,6 +52,9 @@ internal sealed class WorkerChildLauncher : IWorkerChildLauncher
             258 => true,
             _ => throw new Win32Exception(Marshal.GetLastWin32Error())
         };
+        // Only once the handle is signalled: GetExitCodeProcess answers STILL_ACTIVE (259) for a running process, which is
+        // also a code a process may exit with.
+        public int? ExitCode => WaitForSingleObject(handle, 0) == 0 && GetExitCodeProcess(handle, out uint code) ? unchecked((int)code) : null;
         public Task WaitForExitAsync(CancellationToken token) => process.WaitForExitAsync(token);
         public void StopForcefully()
         {

@@ -8309,6 +8309,18 @@ reader could take for defects:
 - **Shutdown's focus-guard removal may not finish before the process ends (N-audit-1106-093).** It runs on a worker, as
   the tick's does; what it does not reach lapses with the guard's lease, the fallback the module already had.
 
+#### lane/1108-n
+
+Lane N of the 2026-11-28 AgentBroker campaign (native delivery and worker core, AgentBroker 1.10.8). Decisions a later
+reader could take for defects:
+
+- **Status names the worker's exit code only from the exit until the next launch (N-audit-1106-077).** The supervisor
+  reads the owned child's exit code from its retained handle and carries it on `worker_exited` and the `restart_backoff`
+  after it; every launch attempt clears it, so "Starting" and a later failed start say nothing about the earlier child.
+  Exit 73 is the worker's one code for a startup or storage failure (`startup_or_storage_unavailable`) and for a durable
+  failure while running (`durable_state_unavailable`), so the text names both; the stderr line that tells them apart is
+  not read, because the supervisor redirects no output and a pipe it must drain would be a new way to hang a launch.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of
