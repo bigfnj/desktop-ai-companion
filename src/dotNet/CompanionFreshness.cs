@@ -29,6 +29,12 @@ namespace DesktopAICompanion
         /// <summary>A library copy of this entry's pack that the catalog did not install (Companion Studio's, or a hand
         /// copy) holds one of its members, so the app may run that copy instead. Updating asks before replacing it.</summary>
         Shadowed,
+        /// <summary>The record of what the catalog installed for this entry is damaged or cannot be read, so the app cannot
+        /// tell which files it wrote and changes nothing until the user sets the record aside (Codex's re-review, 2026-11-27).
+        /// Never read as "no record".</summary>
+        RecordDamaged,
+        /// <summary>One of the entry's files could not be read (locked, denied), so whether it is current is unknown.</summary>
+        Unreadable,
     }
 
     /// <summary>
@@ -123,7 +129,9 @@ namespace DesktopAICompanion
                    freshness == CompanionFreshness.LocallyModified ||
                    freshness == CompanionFreshness.UnknownProvenance ||
                    freshness == CompanionFreshness.Incomplete ||
-                   freshness == CompanionFreshness.Shadowed;
+                   freshness == CompanionFreshness.Shadowed ||
+                   freshness == CompanionFreshness.RecordDamaged ||
+                   freshness == CompanionFreshness.Unreadable;
         }
 
         /// <summary>One line explaining the state, so the pane and the tests read the same wording.</summary>
@@ -137,7 +145,11 @@ namespace DesktopAICompanion
                 case CompanionFreshness.Incomplete:
                     return "An earlier install or update of this companion did not finish. Updating finishes it, and asks before replacing anything you changed.";
                 case CompanionFreshness.Shadowed:
-                    return "Another copy of this companion's pack, installed outside the catalog, would run instead of this one. Updating asks before replacing it.";
+                    return "Another copy of this companion's pack, installed outside the catalog, may run instead of this one. Updating asks before replacing it.";
+                case CompanionFreshness.RecordDamaged:
+                    return "The record of what the catalog installed for this companion is damaged, so nothing is changed until it is set aside. Updating asks first.";
+                case CompanionFreshness.Unreadable:
+                    return "One of this companion's files could not be read, so whether it is current is unknown. Updating says which file and why.";
                 case CompanionFreshness.LocallyModified:
                     return "A newer version is available, but this pet has been edited since you installed it — updating replaces your changes.";
                 default:

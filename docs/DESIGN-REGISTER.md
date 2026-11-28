@@ -8198,37 +8198,49 @@ Decisions a later reader could take for defects:
   format's pack-id rule. That rule is the validator's (`ShimejiFormatValidator.IsPackKey`, private, in a file Companion
   Studio links, so making it visible would mark Studio's payload stale), and the install holds every downloaded
   member's validated header to the catalog's id exactly, so an id the format refuses can never be installed.
-- OWNERSHIP IS A RECORD, NOT A HEADER (rework after Codex's review, 2026-11-25, message 0b68db70). Each entry keeps
-  `catalog.pack.json` in its main member's folder: the pack id and every member's key, id and installed SHA-256, and,
-  while an install, update or removal runs, the open transaction. The catalog install overwrites or deletes only a
-  folder the record names whose bytes are still what it wrote. The first version claimed every folder declaring the
-  pack, so a download could overwrite a Companion Studio import, an update could delete an edited or duplicate folder,
-  and a failed update lost its leftovers. A same-pack folder the record does not name is never touched: if it holds one
-  of the entry's (pack id, member key) the install refuses and the pane asks; only a yes to the named question
-  ("Replace that copy with the catalog's? Its folders are removed.") removes it. A file the record names whose bytes
-  changed is replaced or removed only on the user's yes too.
-- Ids: the MAIN member installs under the catalog id (the id a classic install already has, so the upgrade replaces it
-  in place). Another member keeps the id the record gives its key; a new one gets Companion Studio's slug of
-  "<catalog id> <member key>", unique against every library folder and bundled companion. Studio's PriorInstall reuse
-  of whatever library folder carries the key is deliberately NOT used: that folder may be the user's.
-- One transaction per install, update or member removal: the record is opened BEFORE anything is written, then the
-  other members, the main member last, then the removals (every id the record named that the new set does not write,
-  so a renamed pack, a dropped member or a return to the classic file leaves nothing behind), then the commit. A failure
-  leaves the record open: the entry reads as Incomplete, the pane's update or download card finishes it, and a retry
-  writes the same ids. Uninstall removes the members FIRST and the main member's folder (with the record) last, so a
-  hidden helper never outlives the card it would be uninstalled from; an entry with no record removes its own folder
-  only, as it always did.
-- Freshness compares the install with what THIS host would install, through the same plan: the main member as before,
-  each recorded member against its recorded hash (a missing member is an update), each recorded member the new set
-  drops (an update, or LocallyModified when edited), a different pack id (an update), an open record (Incomplete) and a
-  conflicting copy (Shadowed). A classic install on a host at the floor is therefore an update, which is how the upgrade
-  reaches someone who already has the companion; below the floor, with no record, the classic comparison is unchanged.
+- OWNERSHIP IS A RECORD, NOT A HEADER, AND NEVER BYTES ALONE (Codex's reviews, 2026-11-25 message 0b68db70 and
+  2026-11-27 message 49871561). Each entry keeps `catalog.pack.json` (schema 2) in its main member's folder: the entry
+  id, the committed pack id and members (key, id, full SHA-256), and while an operation runs, the open transaction with
+  what it writes and empties and every hash the catalog may have written since the last commit. The record is
+  validated WHOLE before use (entry id, schema, keys, ids, hashes, one main row, the transaction's shape); a missing,
+  invalid or unreadable record are three states, and damaged is a repair state shown on the card (RecordDamaged) in
+  which nothing runs until the user sets the record aside by name. The main member's provenance stamp also proves the
+  catalog wrote it (the classic install's proof). A folder holding the catalog's exact bytes that neither proves is
+  NOT adopted.
+- CONSENT IS BOUND TO THE FINAL PLAN. No question before the plan exists (the old generic "Update?" yes authorised
+  whatever the plan later held). `CatalogTickInstall.Decide` asks after the plan is made, naming every file it would
+  replace, empty or migrate that the catalog cannot prove it wrote, with what was observed in it (absent, unreadable,
+  or its hash); a yes covers exactly those observations, is never written to the record, and does not carry to a retry
+  or a restart. Every target is observed again right before it is written or emptied (the classic write too), and any
+  change stops the operation with the record open and a message.
+- REMOVAL DELETES ONLY PROVEN FILES: `animations.xml` when it still holds what was observed and that is the catalog's
+  (or agreed to), the catalog's own stamp, then the folder only if nothing else is in it. A sidecar the user added
+  stays, with its folder. A migrated other copy loses exactly the files the user was shown. Absent, unreadable and
+  hashed are kept apart (`CatalogTickInstall.Observe`); an unreadable or locked file blocks the plan with its reason
+  and the entry reads as Unreadable.
+- Ids: the MAIN member installs under the catalog id. Another member keeps the id the record gives its key; a new one
+  gets Companion Studio's slug of "<catalog id> <member key>", unique against every library folder and bundled
+  companion. Studio's PriorInstall reuse of whatever folder carries the key is deliberately NOT used.
+- One transaction per install, update, uninstall or cancel: the record opened BEFORE anything is written, then the other
+  members, the main member last, then the removals, then the commit. A failure leaves the record open (Incomplete), and
+  the next attempt, which plans again and asks again, writes the same ids. Opening an operation over an interrupted one
+  CARRIES every hash the catalog may already have written, so an interrupted update followed by an uninstall (or a
+  second update) does not mistake the catalog's own bytes for a user edit. Uninstall empties the members FIRST and the
+  pane removes the main folder last; a damaged record is named in the uninstall question and its members stay. A first
+  install interrupted before its main file has no card, so the pane lists it with "Remove what it left", which works
+  without the catalog.
+- Freshness compares the install with what THIS host would install, through the same plan, worst first: a damaged
+  record, an unreadable file, a file the user changed, no record of the main file, another copy of the pack (Shadowed:
+  it MAY run instead, since the index's winner depends on folder names), an unfinished operation, an update.
 - runtime-hardening-selftest.ps1's `$afterWrite` window (the Forget and reload checks after the classic write) is 1800
-  characters since this lane, up from 1200: the record's transaction now sits between the write and those calls in the
-  same method. The reload half gained a mutation case of its own.
+  characters since this lane, up from 1200: the record's transaction sits between the write and those calls in the
+  same method. The reload half has a mutation case of its own.
 - The pane's download and uninstall WIRING is a source-shape check (runtime-hardening-selftest.ps1, `bl/c:`), because
   the pane is WPF and reaches the network; the rules themselves run in `--catalog-selftest` on a scratch library with a
-  synthetic two-member pack, with failures injected on the last write, on cleanup and part way through an uninstall.
+  synthetic two-member pack, with failures injected on the last write, on cleanup and part way through an uninstall, and
+  the question flow driven through `Decide` with a scripted asker (the pane passes a message box): a dropped edited
+  member, an edit between the question and the write, a sidecar, a damaged record, a row without its hash, an
+  interrupted update then an uninstall, and an interrupted first install then a local cancel.
 - packaging/CompanionTickVariant.ps1 reads a member's header with one `Read` per step and nothing else that moves the
   cursor (the first version's `ReadElementContentAsString` skipped a `<pack>` written straight after `</features>`);
   Test-ContentCatalogIntegrity.ps1 checks a compact, an indented and a reordered header on every run.

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace DesktopAICompanion
 {
@@ -183,9 +184,12 @@ namespace DesktopAICompanion
                 return;
             }
             var utf8 = new UTF8Encoding(false);
-            byte[] main = utf8.GetBytes(Doc(classic, MainKey, "main", PackId));
-            byte[] helper = utf8.GetBytes(Doc(classic, HelperKey, "helper", PackId));
+            Func<string, string, string, byte[]> doc = delegate (string member, string role, string pack) { return utf8.GetBytes(Doc(classic, member, role, pack)); };
+            byte[] main = doc(MainKey, "main", PackId);
+            byte[] helper = doc(HelperKey, "helper", PackId);
+            byte[] helper2 = utf8.GetBytes(Doc(classic, HelperKey, "helper", PackId) + "\n<!-- release 2 -->");
             byte[] edited = utf8.GetBytes(Doc(classic, HelperKey, "helper", PackId) + "\n<!-- edited -->");
+            byte[] editedAgain = utf8.GetBytes(Doc(classic, HelperKey, "helper", PackId) + "\n<!-- edited again -->");
             var members = new List<KeyValuePair<string, byte[]>>
             {
                 new KeyValuePair<string, byte[]>(MainKey, main), new KeyValuePair<string, byte[]>(HelperKey, helper),
@@ -208,21 +212,25 @@ namespace DesktopAICompanion
                     Sha256 = new string('d', 64), Bytes = 9, Tick = variant };
                 Dictionary<string, byte[]> bytes = BytesOf(members);
                 Func<CatalogTickVariant, TickInstallPlan> plan = delegate (CatalogTickVariant v) { return CatalogTickInstall.PlanVariant(pet, v, library, bundled); };
+                Func<TickInstallPlan, Dictionary<string, byte[]>, Action<string>, TickInstallOutcome> run = delegate (TickInstallPlan p, Dictionary<string, byte[]> b, Action<string> fault)
+                { return CatalogTickInstall.Install(p, b, TickConsent.None, library, null, fault); };
                 Action clear = delegate { foreach (string d in Directory.GetDirectories(library)) Directory.Delete(d, true); };
                 // Every leg below starts from a known library (clear, or a fresh complete install), so a leg's failure
                 // cannot reach the next one and a mutation names only the legs it breaks.
-                Action reset = delegate
-                {
-                    clear();
-                    CatalogTickInstall.Install(plan(variant), bytes, false, false, library, null, null);
-                };
-                Func<string, string, string, byte[]> other = delegate (string member, string role, string pack)
-                { return utf8.GetBytes(Doc(classic, member, role, pack)); };
+                Action reset = delegate { clear(); run(plan(variant), bytes, null); };
                 Action<string, byte[]> place = delegate (string id, byte[] data)
                 {
                     Directory.CreateDirectory(Path.Combine(library, id));
                     File.WriteAllBytes(Path.Combine(library, id, "animations.xml"), data);
                 };
+                string helperDir = Path.Combine(library, "dp-tickpet-helper-b");
+                string helperFile = Path.Combine(helperDir, "animations.xml");
+                string recordFile = Path.Combine(library, "dp-tickpet", CatalogTickInstall.RecordFileName);
+                var mainOnly = new List<KeyValuePair<string, byte[]>> { new KeyValuePair<string, byte[]>(MainKey, main) };
+                CatalogTickVariant dropped = VariantOf("1.13.0", PackId, mainOnly);
+                var release2 = new List<KeyValuePair<string, byte[]>>
+                { new KeyValuePair<string, byte[]>(MainKey, main), new KeyValuePair<string, byte[]>(HelperKey, helper2) };
+                CatalogTickVariant second = VariantOf("1.13.0", PackId, release2);
 
                 // Ids: the main member is the catalog id; another member gets Studio's slug, unique against every folder
                 // in the library and the bundled companions.
@@ -233,24 +241,24 @@ namespace DesktopAICompanion
                 check("tick variant: the main member takes the catalog id and another member Studio's slug, unique against bundled ids (" +
                       fresh.IdOf(HelperKey) + "; " + shadowed.IdOf(HelperKey) + ")",
                       fresh.IdOf(MainKey) == "dp-tickpet" && fresh.IdOf(HelperKey) == "dp-tickpet-helper-b" &&
-                      shadowed.IdOf(HelperKey) == "dp-tickpet-helper-b-2" && fresh.Conflicts.Count == 0 && fresh.Edited.Count == 0);
+                      shadowed.IdOf(HelperKey) == "dp-tickpet-helper-b-2" && fresh.Conflicts.Count == 0 && fresh.ConsentItems.Count == 0);
 
                 // Checks on the downloaded bytes, before anything is written.
                 check("tick variant: WITNESS the synthetic pack passes the member checks (" +
                       (CatalogTickInstall.CheckMembers(variant, bytes) ?? "accepted") + ")",
                       CatalogTickInstall.CheckMembers(variant, bytes) == null);
                 var swapped = new Dictionary<string, byte[]>(bytes);
-                swapped[HelperKey] = other("Helper_C", "helper", PackId);
+                swapped[HelperKey] = doc("Helper_C", "helper", PackId);
                 string swappedSaid = CatalogTickInstall.CheckMembers(variant, swapped);
                 check("tick variant: a file listed under another member's key is refused (" + swappedSaid + ")",
                       swappedSaid != null && swappedSaid.IndexOf("is member 'Helper_C'", StringComparison.Ordinal) >= 0);
-                var foreign = new Dictionary<string, byte[]>(bytes);
-                foreign[HelperKey] = other(HelperKey, "helper", "another-pack");
-                string foreignSaid = CatalogTickInstall.CheckMembers(variant, foreign);
+                var foreignPack = new Dictionary<string, byte[]>(bytes);
+                foreignPack[HelperKey] = doc(HelperKey, "helper", "another-pack");
+                string foreignSaid = CatalogTickInstall.CheckMembers(variant, foreignPack);
                 check("tick variant: a member of another pack is refused (" + foreignSaid + ")",
                       foreignSaid != null && foreignSaid.IndexOf("is in pack 'another-pack'", StringComparison.Ordinal) >= 0);
                 var demoted = new Dictionary<string, byte[]>(bytes);
-                demoted[MainKey] = other(MainKey, "form", PackId);
+                demoted[MainKey] = doc(MainKey, "form", PackId);
                 string demotedSaid = CatalogTickInstall.CheckMembers(variant, demoted);
                 check("tick variant: a main member whose header is not the pack's main is refused (" + demotedSaid + ")",
                       demotedSaid != null && demotedSaid.IndexOf("its header says role 'form'", StringComparison.Ordinal) >= 0);
@@ -264,7 +272,7 @@ namespace DesktopAICompanion
                       brokenSaid != null && brokenSaid.StartsWith("member 'Helper_B' failed validation", StringComparison.Ordinal) &&
                       missingSaid == "member 'Helper_B' was not downloaded");
 
-                // A classic install first: what someone who already has the companion holds.
+                // A classic install first: what someone who already has the companion holds (its stamp is the catalog's proof).
                 byte[] classicBytes = utf8.GetBytes(Properties.Resources.animations);
                 string classicDir = Path.Combine(library, "dp-tickpet");
                 place("dp-tickpet", classicBytes);
@@ -278,18 +286,20 @@ namespace DesktopAICompanion
                       State(atFloor) + "; " + State(belowFloor) + ")",
                       atFloor.Count == 1 && atFloor["dp-tickpet"] == CompanionFreshness.UpdateAvailable && belowFloor.Count == 0);
 
-                // The install over it: the record opened first, the other member, the main member last, each with its stamp,
-                // then the record committed with what was written.
-                TickInstallOutcome first = CatalogTickInstall.Install(plan(variant), bytes, false, false, library, null, null);
-                CatalogPackRecord record = CatalogTickInstall.ReadRecord("dp-tickpet", library);
+                // The install over it: record opened first, the other member, the main member last, then the commit.
+                TickInstallPlan over = plan(variant);
+                TickInstallOutcome first = run(over, bytes, null);
+                CatalogRecordRead record = CatalogTickInstall.ReadRecord("dp-tickpet", library);
                 check("tick variant: the other members are written first and the main member last (" +
-                      string.Join(", ", first.Written.ToArray()) + (first.Error != null ? "; " + first.Error : "") + ")",
-                      first.Complete && first.Written.Count == 2 && first.Written[0] == "dp-tickpet-helper-b" && first.Written[1] == "dp-tickpet");
+                      string.Join(", ", first.Written.ToArray()) + (first.Error != null ? "; " + first.Error : "") + (first.Refusal != null ? "; " + first.Refusal : "") + ")",
+                      over.ConsentItems.Count == 0 && first.Complete && first.Written.Count == 2 &&
+                      first.Written[0] == "dp-tickpet-helper-b" && first.Written[1] == "dp-tickpet");
                 check("tick variant: each member is written byte for byte with its stamp, and the record holds what was written",
                       Hash(library, "dp-tickpet") == variant.Members[0].Sha256 && Hash(library, "dp-tickpet-helper-b") == variant.Members[1].Sha256 &&
-                      CompanionProvenance.ReadStamp(Path.Combine(library, "dp-tickpet-helper-b")) == variant.Members[1].Sha256 &&
-                      record != null && record.Pending == null && record.Pack == PackId && record.Members.Count == 2 &&
-                      record.Members[1].Id == "dp-tickpet-helper-b" && record.Members[1].Sha256 == variant.Members[1].Sha256);
+                      CompanionProvenance.ReadStamp(helperDir) == variant.Members[1].Sha256 &&
+                      record.Status == CatalogRecordStatus.Valid && record.Record.Pending == null && record.Record.Pack == PackId &&
+                      record.Record.Members.Count == 2 && record.Record.Members[1].Id == "dp-tickpet-helper-b" &&
+                      record.Record.Members[1].Sha256 == variant.Members[1].Sha256);
                 CompanionPackIndex index = CompanionCatalog.PackIndexFrom(library, bundled);
                 check("tick variant: the host's pack index resolves every member to the ids this install wrote",
                       index.Find(PackId, MainKey) != null && index.Find(PackId, MainKey).TypeId == "dp-tickpet" &&
@@ -302,11 +312,7 @@ namespace DesktopAICompanion
 
                 // Each member counts toward the entry's freshness, the worst state winning.
                 reset();
-                string helperSha = variant.Members[1].Sha256;
-                variant.Members[1].Sha256 = new string('e', 64);
-                CompanionFreshness movedOn = CatalogTickInstall.Freshness(plan(variant), library);
-                variant.Members[1].Sha256 = helperSha;
-                string helperFile = Path.Combine(library, "dp-tickpet-helper-b", "animations.xml");
+                CompanionFreshness movedOn = CatalogTickInstall.Freshness(plan(second), library);
                 File.WriteAllBytes(helperFile, edited);
                 CompanionFreshness changed = CatalogTickInstall.Freshness(plan(variant), library);
                 File.Delete(helperFile);
@@ -316,152 +322,296 @@ namespace DesktopAICompanion
                       movedOn == CompanionFreshness.UpdateAvailable && changed == CompanionFreshness.LocallyModified &&
                       gone == CompanionFreshness.UpdateAvailable);
 
-                // An update of the same pack over a complete install writes every member again under the id the record
-                // gives it and removes none.
+                // The same release again over a complete install: every member kept under its id, nothing removed.
                 reset();
-                TickInstallOutcome again = CatalogTickInstall.Install(plan(variant), bytes, false, false, library, null, null);
-                check("tick variant: an update to the same pack writes every member again under its id and removes none (" +
-                      string.Join(", ", again.Written.ToArray()) + "; removed " + again.Removed.Count + ")",
-                      again.Complete && again.Written.Count == 2 && again.Removed.Count == 0 && again.Written.Contains("dp-tickpet-helper-b") &&
-                      File.Exists(helperFile) && CatalogTickInstall.Freshness(plan(variant), library) == CompanionFreshness.UpToDate);
+                TickInstallOutcome again = run(plan(variant), bytes, null);
+                check("tick variant: the same release over a complete install keeps every member and removes none (" +
+                      "written " + again.Written.Count + "; removed " + again.Removed.Count + ")",
+                      again.Complete && again.Written.Count == 0 && again.Removed.Count == 0 && File.Exists(helperFile) &&
+                      CatalogTickInstall.Freshness(plan(variant), library) == CompanionFreshness.UpToDate);
 
-                // A release that only drops a member: the left-over member is an update, and the update removes it.
-                var mainOnly = new List<KeyValuePair<string, byte[]>> { new KeyValuePair<string, byte[]>(MainKey, main) };
-                CatalogTickVariant dropped = VariantOf("1.13.0", PackId, mainOnly);
+                // A release that only drops a member: an update, and it empties the member's folder of the catalog's files.
                 reset();
                 CompanionFreshness leftOver = CatalogTickInstall.Freshness(plan(dropped), library);
-                TickInstallOutcome pruned = CatalogTickInstall.Install(plan(dropped), BytesOf(mainOnly), false, false, library, null, null);
+                TickInstallOutcome pruned = run(plan(dropped), BytesOf(mainOnly), null);
                 check("tick variant: a release that drops a member is an update, and it removes the member this entry installed (" +
                       leftOver + "; removed " + string.Join(", ", pruned.Removed.ToArray()) + ")",
                       leftOver == CompanionFreshness.UpdateAvailable && pruned.Complete && pruned.Removed.Count == 1 &&
-                      !Directory.Exists(Path.Combine(library, "dp-tickpet-helper-b")) &&
-                      CatalogTickInstall.Freshness(plan(dropped), library) == CompanionFreshness.UpToDate);
+                      !Directory.Exists(helperDir) && CatalogTickInstall.Freshness(plan(dropped), library) == CompanionFreshness.UpToDate);
 
-                // ...but an EDITED member it drops is the user's: kept unless they agree, and the entry reads as edited.
+                // ...removing only the catalog's own files: a sidecar the user put in that folder stays, and so does the folder.
+                reset();
+                File.WriteAllText(Path.Combine(helperDir, "notes.txt"), "mine");
+                TickInstallOutcome sidecar = run(plan(dropped), BytesOf(mainOnly), null);
+                check("tick variant: removing a dropped member deletes only the catalog's files, so a sidecar and its folder stay (" +
+                      string.Join(", ", Directory.Exists(helperDir) ? Directory.GetFiles(helperDir) : new string[0]) + ")",
+                      sidecar.Complete && !File.Exists(helperFile) && !File.Exists(Path.Combine(helperDir, "catalog.sha256")) &&
+                      File.Exists(Path.Combine(helperDir, "notes.txt")) && Directory.Exists(helperDir));
+
+                // A dropped EDITED member, through the question flow the pane's update uses: the question names it and what
+                // was seen in it; no keeps it and changes nothing; yes removes exactly that observation.
                 reset();
                 File.WriteAllBytes(helperFile, edited);
-                TickInstallPlan editedPlan = plan(dropped);
-                TickInstallOutcome kept = CatalogTickInstall.Install(editedPlan, BytesOf(mainOnly), false, false, library, null, null);
-                check("tick variant: an edited member a release drops is kept without consent, and the entry reads as edited (" +
-                      string.Join(", ", editedPlan.Edited.ToArray()) + "; " + CatalogTickInstall.Freshness(editedPlan, library) + "; " +
-                      (kept.Refusal ?? "no refusal") + ")",
-                      editedPlan.Edited.Count == 1 && editedPlan.Edited[0] == "dp-tickpet-helper-b" && kept.Refusal != null &&
-                      kept.Written.Count == 0 && CompanionProvenance.HashFile(helperFile) == CompanionProvenance.HashBytes(edited) &&
-                      CatalogTickInstall.Freshness(editedPlan, library) == CompanionFreshness.LocallyModified);
-                TickInstallOutcome agreed = CatalogTickInstall.Install(plan(dropped), BytesOf(mainOnly), true, false, library, null, null);
-                check("tick variant: WITNESS with the user's consent the edited member is removed",
-                      agreed.Complete && !Directory.Exists(Path.Combine(library, "dp-tickpet-helper-b")));
+                var asked = new List<string>();
+                TickInstallPlan droppedEdited = plan(dropped);
+                var declined = new TickInstallOutcome();
+                TickConsent no = CatalogTickInstall.Decide(ref droppedEdited, delegate { return plan(dropped); }, library, "Tick pet",
+                    delegate (string q) { asked.Add(q); return false; }, declined);
+                check("tick variant: a dropped edited member is named in the update's question, and no keeps it and changes nothing (" +
+                      (asked.Count == 1 ? asked[0].Replace("\n", " ") : asked.Count + " questions") + ")",
+                      no == null && declined.Refusal != null && asked.Count == 1 &&
+                      asked[0].IndexOf("dp-tickpet-helper-b\\animations.xml: remove (sha256 " + CompanionProvenance.HashBytes(edited).Substring(0, 12), StringComparison.Ordinal) >= 0 &&
+                      CompanionProvenance.HashFile(helperFile) == CompanionProvenance.HashBytes(edited) &&
+                      CatalogTickInstall.Freshness(droppedEdited, library) == CompanionFreshness.LocallyModified);
+                TickInstallPlan droppedYes = plan(dropped);
+                TickConsent yes = CatalogTickInstall.Decide(ref droppedYes, delegate { return plan(dropped); }, library, "Tick pet",
+                    delegate (string q) { return true; }, new TickInstallOutcome());
+                TickInstallOutcome agreed = CatalogTickInstall.Install(droppedYes, BytesOf(mainOnly), yes, library, null, null);
+                check("tick variant: WITNESS with the user's yes to that observation the edited member is removed",
+                      yes != null && yes.Count == 1 && agreed.Complete && !File.Exists(helperFile));
+                // A yes covers the observation it was given for, not the folder: the same file with other bytes needs a new one.
+                reset();
+                File.WriteAllBytes(helperFile, edited);
+                TickInstallPlan seenOnce = plan(dropped);
+                TickConsent once = CatalogTickInstall.Decide(ref seenOnce, delegate { return plan(dropped); }, library, "Tick pet",
+                    delegate (string q) { return true; }, new TickInstallOutcome());
+                File.WriteAllBytes(helperFile, editedAgain);
+                TickInstallOutcome reused = CatalogTickInstall.Install(plan(dropped), BytesOf(mainOnly), once, library, null, null);
+                check("tick variant: a yes covers the bytes it was given for, so a later plan over other bytes is refused (" +
+                      (reused.Refusal ?? "no refusal") + ")",
+                      once != null && reused.Refusal != null && reused.Refusal.IndexOf("not agreed to", StringComparison.Ordinal) >= 0 &&
+                      CompanionProvenance.HashFile(helperFile) == CompanionProvenance.HashBytes(editedAgain));
 
-                // A member edited AFTER the plan was made is still kept by the removal itself.
+                // An edit BETWEEN the question and the write: the file is observed again right before it is replaced, and the
+                // change stops the update with the record open; the user's newest bytes survive.
+                reset();
+                File.WriteAllBytes(helperFile, edited);
+                TickInstallPlan racing = plan(second);
+                TickConsent raced = CatalogTickInstall.Decide(ref racing, delegate { return plan(second); }, library, "Tick pet",
+                    delegate (string q) { File.WriteAllBytes(helperFile, editedAgain); return true; }, new TickInstallOutcome());
+                TickInstallOutcome stopped = CatalogTickInstall.Install(racing, BytesOf(release2), raced, library, null, null);
+                check("tick variant: an edit between the question and the write stops the update and keeps the newest bytes (" +
+                      (stopped.Error ?? stopped.Refusal ?? "no stop") + ")",
+                      raced != null && !stopped.Complete && stopped.Error != null && stopped.Error.IndexOf("changed since the plan was made", StringComparison.Ordinal) >= 0 &&
+                      CompanionProvenance.HashFile(helperFile) == CompanionProvenance.HashBytes(editedAgain) &&
+                      CatalogTickInstall.HasPending("dp-tickpet", library));
+
+                // A DAMAGED record: a repair state, never "no record"; nothing runs; the user may set it aside, and what the
+                // catalog can then no longer prove it wrote is named before it is touched.
+                reset();
+                File.WriteAllText(recordFile, "{ not json");
+                TickInstallPlan damaged = plan(variant);
+                TickInstallOutcome refusedDamaged = run(damaged, bytes, null);
+                string mainBefore = Hash(library, "dp-tickpet"), helperBefore = Hash(library, "dp-tickpet-helper-b");
+                var repairAsked = new List<string>();
+                TickInstallPlan repairing = plan(variant);
+                TickConsent repaired = CatalogTickInstall.Decide(ref repairing, delegate { return plan(variant); }, library, "Tick pet",
+                    delegate (string q) { repairAsked.Add(q); return true; }, new TickInstallOutcome());
+                check("tick variant: a damaged record is a repair state that changes nothing until it is set aside, then names what it can no longer prove (" +
+                      CatalogTickInstall.Freshness(damaged, library) + "; " + (refusedDamaged.Refusal ?? "no refusal") + "; " + repairAsked.Count + " questions)",
+                      damaged.RecordProblem != null && CatalogTickInstall.Freshness(damaged, library) == CompanionFreshness.RecordDamaged &&
+                      refusedDamaged.Refusal != null && refusedDamaged.Written.Count == 0 &&
+                      Hash(library, "dp-tickpet") == mainBefore && Hash(library, "dp-tickpet-helper-b") == helperBefore &&
+                      repairAsked.Count == 2 && repairAsked[0].IndexOf("is damaged", StringComparison.Ordinal) >= 0 &&
+                      repairAsked[1].IndexOf("dp-tickpet-helper-b: remove another copy of this pack", StringComparison.Ordinal) >= 0 &&
+                      File.Exists(recordFile + ".damaged") && repaired != null);
+
+                // A hash MISSING from a row is a damaged record too, for an update and for an uninstall alike.
+                reset();
+                JsonObject rowed = (JsonObject)JsonNode.Parse(File.ReadAllText(recordFile));
+                ((JsonObject)((JsonArray)rowed["members"])[1]).Remove("sha256");
+                File.WriteAllText(recordFile, rowed.ToJsonString());
+                CatalogRecordRead missingHash = CatalogTickInstall.ReadRecord("dp-tickpet", library);
+                TickInstallPlan missingUninstall = CatalogTickInstall.PlanUninstall("dp-tickpet", library, false);
+                check("tick variant: a row without its hash makes the record damaged, for an update and an uninstall (" + missingHash.Reason + ")",
+                      missingHash.Status == CatalogRecordStatus.Invalid && missingHash.Reason.IndexOf("sha256", StringComparison.Ordinal) >= 0 &&
+                      plan(variant).RecordProblem != null && missingUninstall.RecordProblem != null && missingUninstall.Removals.Count == 0 &&
+                      CatalogTickInstall.RemovePartners(missingUninstall, TickConsent.To(missingUninstall), library, null, null).Refusal != null);
+
+                // A record that names another entry is damaged too: it is not this entry's proof.
+                reset();
+                JsonObject named = (JsonObject)JsonNode.Parse(File.ReadAllText(recordFile));
+                named["entry"] = "someone-else";
+                File.WriteAllText(recordFile, named.ToJsonString());
+                CatalogRecordRead otherEntry = CatalogTickInstall.ReadRecord("dp-tickpet", library);
+                check("tick variant: a record naming another entry is damaged (" + otherEntry.Reason + ")",
+                      otherEntry.Status == CatalogRecordStatus.Invalid && otherEntry.Reason.IndexOf("someone-else", StringComparison.Ordinal) >= 0);
+
+                // A member edited AFTER the plan was made, with nothing asked (it was the catalog's then): the removal observes
+                // it again, keeps it, and leaves the operation open.
                 reset();
                 TickInstallPlan stale = plan(dropped);
                 File.WriteAllBytes(helperFile, edited);
-                TickInstallOutcome late = CatalogTickInstall.Install(stale, BytesOf(mainOnly), false, false, library, null, null);
-                check("tick variant: a member edited after the plan was made is kept by the removal and the install stays open (" +
+                TickInstallOutcome late = run(stale, BytesOf(mainOnly), null);
+                check("tick variant: a member edited after the plan was made is kept by the removal and the operation stays open (" +
                       (late.Error ?? "no error") + ")",
-                      !late.Complete && late.Error != null && File.Exists(helperFile) &&
+                      stale.ConsentItems.Count == 0 && !late.Complete && late.Error != null &&
                       CompanionProvenance.HashFile(helperFile) == CompanionProvenance.HashBytes(edited) &&
                       CatalogTickInstall.HasPending("dp-tickpet", library));
 
-                // A new download beside the same pack installed by Companion Studio, one copy sorting before the catalog id
-                // and one after, the latter edited: refused and left byte for byte, unless the user chooses to migrate.
+                // A new download beside the same pack imported by Companion Studio, one copy sorting before the catalog id
+                // and one after, the latter edited: refused and left byte for byte without a yes; with one, exactly the files
+                // shown go and the index resolves to this install.
                 clear();
                 place("aa-studio-main", main);
                 place("zz-studio-helper", edited);
+                File.WriteAllText(Path.Combine(library, "zz-studio-helper", "studio-notes.txt"), "studio");
                 TickInstallPlan beside = plan(variant);
-                TickInstallOutcome refusedBeside = CatalogTickInstall.Install(beside, bytes, false, false, library, null, null);
+                TickInstallOutcome refusedBeside = run(beside, bytes, null);
+                var studioAsked = new List<string>();
+                TickInstallPlan besideNo = plan(variant);
+                TickConsent studioNo = CatalogTickInstall.Decide(ref besideNo, delegate { return plan(variant); }, library, "Tick pet",
+                    delegate (string q) { studioAsked.Add(q); return false; }, new TickInstallOutcome());
                 check("tick variant: a new download beside a Companion Studio install of the pack is refused and touches nothing (" +
-                      string.Join(", ", beside.Conflicts.ToArray()) + "; " + (refusedBeside.Refusal ?? "no refusal") + ")",
-                      beside.Conflicts.Count == 2 && beside.Conflicts.Contains("aa-studio-main") && beside.Conflicts.Contains("zz-studio-helper") &&
-                      refusedBeside.Refusal != null && !Directory.Exists(Path.Combine(library, "dp-tickpet")) &&
+                      string.Join(", ", beside.Conflicts.ConvertAll(c => c.Id).ToArray()) + "; " + (refusedBeside.Refusal ?? "no refusal") + ")",
+                      beside.Conflicts.Count == 2 && refusedBeside.Refusal != null && studioNo == null && studioAsked.Count == 1 &&
+                      studioAsked[0].IndexOf("zz-studio-helper: remove another copy of this pack, 2 file(s)", StringComparison.Ordinal) >= 0 &&
+                      !Directory.Exists(Path.Combine(library, "dp-tickpet")) &&
                       Hash(library, "aa-studio-main") == CompanionProvenance.HashBytes(main) &&
                       Hash(library, "zz-studio-helper") == CompanionProvenance.HashBytes(edited));
-                TickInstallOutcome migrated = CatalogTickInstall.Install(plan(variant), bytes, false, true, library, null, null);
+                TickInstallPlan besideYes = plan(variant);
+                TickConsent studioYes = CatalogTickInstall.Decide(ref besideYes, delegate { return plan(variant); }, library, "Tick pet",
+                    delegate (string q) { return true; }, new TickInstallOutcome());
+                TickInstallOutcome migrated = CatalogTickInstall.Install(besideYes, bytes, studioYes, library, null, null);
                 CompanionPackIndex after = CompanionCatalog.PackIndexFrom(library, bundled);
-                check("tick variant: WITNESS when the user chooses to migrate, the Studio copies go and the index resolves to this install",
+                check("tick variant: WITNESS with the user's yes the files shown are removed and the index resolves to this install",
                       migrated.Complete && !Directory.Exists(Path.Combine(library, "aa-studio-main")) &&
                       !Directory.Exists(Path.Combine(library, "zz-studio-helper")) &&
                       after.Find(PackId, MainKey).TypeId == "dp-tickpet" && after.Find(PackId, HelperKey).TypeId == "dp-tickpet-helper-b");
 
-                // An unrelated duplicate of a member appearing beside an installed entry: the update refuses and keeps it.
+                // An unrelated duplicate of a member beside an installed entry: the update refuses and keeps it.
                 reset();
                 place("copy-of-helper", helper);
                 TickInstallPlan duplicate = plan(variant);
-                TickInstallOutcome refusedDuplicate = CatalogTickInstall.Install(duplicate, bytes, false, false, library, null, null);
+                TickInstallOutcome refusedDuplicate = run(duplicate, bytes, null);
                 check("tick variant: an update beside an unrelated duplicate of a member is refused, keeps it, and reads as shadowed (" +
-                      string.Join(", ", duplicate.Conflicts.ToArray()) + "; " + CatalogTickInstall.Freshness(duplicate, library) + ")",
-                      duplicate.Conflicts.Count == 1 && duplicate.Conflicts[0] == "copy-of-helper" && refusedDuplicate.Refusal != null &&
+                      string.Join(", ", duplicate.Conflicts.ConvertAll(c => c.Id).ToArray()) + "; " + CatalogTickInstall.Freshness(duplicate, library) + ")",
+                      duplicate.Conflicts.Count == 1 && duplicate.Conflicts[0].Id == "copy-of-helper" && refusedDuplicate.Refusal != null &&
                       File.Exists(Path.Combine(library, "copy-of-helper", "animations.xml")) &&
                       CatalogTickInstall.Freshness(duplicate, library) == CompanionFreshness.Shadowed);
+
+                // Bytes alone adopt nothing: the catalog's exact main file in the catalog id's folder, written by someone else
+                // (no record, no stamp), is still a file the catalog cannot prove it wrote.
+                clear();
+                place("dp-tickpet", main);
+                TickInstallPlan identical = plan(variant);
+                check("tick variant: identical bytes the catalog did not write are not adopted (" + identical.ConsentItems.Count + " to agree to)",
+                      identical.ConsentItems.Count == 1 && identical.ConsentItems[0].Id == "dp-tickpet" &&
+                      run(identical, bytes, null).Refusal != null);
+
+                // An unreadable file stops the plan with its reason, and the entry reads as unreadable.
+                reset();
+                using (new FileStream(helperFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    TickInstallPlan locked = plan(dropped);
+                    TickInstallOutcome lockedOut = run(locked, BytesOf(mainOnly), null);
+                    check("tick variant: an unreadable file stops the plan with its reason (" + (lockedOut.Refusal ?? "no refusal") + ")",
+                          locked.Blocked.Count == 1 && lockedOut.Refusal != null && lockedOut.Refusal.IndexOf("could not be read", StringComparison.Ordinal) >= 0 &&
+                          CatalogTickInstall.Freshness(locked, library) == CompanionFreshness.Unreadable);
+                }
 
                 // A failure on the LAST write (the main member): the record stays open, the entry reads as incomplete, and a
                 // retry writes the same ids and finishes.
                 clear();
-                TickInstallOutcome failedMain = CatalogTickInstall.Install(plan(variant), bytes, false, false, library, null,
-                    delegate (string step) { if (step == "write:dp-tickpet") throw new IOException("injected failure"); });
+                TickInstallOutcome failedMain = run(plan(variant), bytes, delegate (string step) { if (step == "write:dp-tickpet") throw new IOException("injected failure"); });
                 CompanionFreshness afterFailure = CatalogTickInstall.Freshness(plan(variant), library);
-                TickInstallOutcome retried = CatalogTickInstall.Install(plan(variant), bytes, false, false, library, null, null);
+                TickInstallOutcome retried = run(plan(variant), bytes, null);
                 check("tick variant: a failure on the last write leaves the install open, and a retry writes the same ids and finishes (" +
                       afterFailure + "; " + string.Join(", ", retried.Written.ToArray()) + ")",
                       !failedMain.Complete && afterFailure == CompanionFreshness.Incomplete && retried.Complete &&
-                      retried.Written.Count == 2 && retried.Written[0] == "dp-tickpet-helper-b" &&
-                      !Directory.Exists(Path.Combine(library, "dp-tickpet-helper-b-2")) &&
-                      !CatalogTickInstall.HasPending("dp-tickpet", library) &&
+                      retried.Written.Count == 1 && retried.Written[0] == "dp-tickpet" &&
+                      !Directory.Exists(Path.Combine(library, "dp-tickpet-helper-b-2")) && !CatalogTickInstall.HasPending("dp-tickpet", library) &&
                       CatalogTickInstall.Freshness(plan(variant), library) == CompanionFreshness.UpToDate);
+
+                // The first install interrupted, then CANCELLED locally, with no catalog: the files its record proves it wrote
+                // go, then the record and the folder.
+                clear();
+                run(plan(variant), bytes, delegate (string step) { if (step == "write:dp-tickpet") throw new IOException("injected failure"); });
+                List<string> unfinished = CatalogTickInstall.UnfinishedInstalls(library);
+                TickInstallPlan cancel = CatalogTickInstall.PlanUninstall("dp-tickpet", library, true);
+                TickInstallOutcome cancelled = CatalogTickInstall.RemovePartners(cancel, TickConsent.None, library, null, null);
+                check("tick variant: an interrupted first install is listed locally and cancelled without the catalog (" +
+                      string.Join(", ", unfinished.ToArray()) + "; removed " + string.Join(", ", cancelled.Removed.ToArray()) + ")",
+                      unfinished.Count == 1 && unfinished[0] == "dp-tickpet" && cancelled.Complete && cancelled.Removed.Count == 1 &&
+                      !Directory.Exists(helperDir) && !Directory.Exists(Path.Combine(library, "dp-tickpet")) &&
+                      CatalogTickInstall.UnfinishedInstalls(library).Count == 0);
+
+                // An update interrupted after it rewrote a member (at its commit), then UNINSTALLED: the update's own bytes are
+                // the catalog's, so nothing is asked and the member goes.
+                reset();
+                TickInstallOutcome interrupted = run(plan(second), BytesOf(release2), delegate (string step) { if (step == "commit") throw new IOException("injected failure"); });
+                bool interruptedAfterWrite = !interrupted.Complete && Hash(library, "dp-tickpet-helper-b") == CompanionProvenance.HashBytes(helper2);
+                TickInstallPlan switched = CatalogTickInstall.PlanUninstall("dp-tickpet", library, false);
+                TickInstallOutcome switchedOut = CatalogTickInstall.RemovePartners(switched, TickConsent.None, library, null, null);
+                check("tick variant: an interrupted update then an uninstall removes the update's own member without asking (" +
+                      switched.ConsentItems.Count + " to agree to; removed " + string.Join(", ", switchedOut.Removed.ToArray()) + ")",
+                      interruptedAfterWrite && switched.ConsentItems.Count == 0 && switchedOut.Complete &&
+                      switchedOut.Removed.Count == 1 && !File.Exists(helperFile));
+
+                // Two interrupted updates in a row: the second must still know the first one's writes, so the third attempt
+                // asks nothing about the catalog's own bytes.
+                reset();
+                var release3 = new List<KeyValuePair<string, byte[]>>
+                { new KeyValuePair<string, byte[]>(MainKey, main), new KeyValuePair<string, byte[]>(HelperKey, editedAgain) };
+                CatalogTickVariant third = VariantOf("1.13.0", PackId, release3);
+                TickInstallOutcome firstStop = run(plan(second), BytesOf(release2), delegate (string step) { if (step == "commit") throw new IOException("injected failure"); });
+                TickInstallOutcome secondStop = run(plan(third), BytesOf(release3), delegate (string step) { if (step == "write:dp-tickpet-helper-b") throw new IOException("injected failure"); });
+                TickInstallPlan thirdTry = plan(third);
+                TickInstallOutcome thirdOut = run(thirdTry, BytesOf(release3), null);
+                check("tick variant: an operation opened over an interrupted one keeps every hash the catalog wrote (" +
+                      thirdTry.ConsentItems.Count + " to agree to; " + (thirdOut.Refusal ?? thirdOut.Error ?? "finished") + ")",
+                      !firstStop.Complete && !secondStop.Complete && thirdTry.ConsentItems.Count == 0 && thirdOut.Complete &&
+                      Hash(library, "dp-tickpet-helper-b") == CompanionProvenance.HashBytes(editedAgain));
 
                 // A failure on CLEANUP after a renamed pack's new main is written: the old member stays named in the open
                 // record, so the retry removes it, although the main member's header no longer names the old pack.
                 reset();
                 var renamedMembers = new List<KeyValuePair<string, byte[]>>
                 {
-                    new KeyValuePair<string, byte[]>(MainKey, other(MainKey, "main", "synthetic-pack-02")),
-                    new KeyValuePair<string, byte[]>("Helper_C", other("Helper_C", "helper", "synthetic-pack-02")),
+                    new KeyValuePair<string, byte[]>(MainKey, doc(MainKey, "main", "synthetic-pack-02")),
+                    new KeyValuePair<string, byte[]>("Helper_C", doc("Helper_C", "helper", "synthetic-pack-02")),
                 };
                 CatalogTickVariant renamed = VariantOf("1.13.0", "synthetic-pack-02", renamedMembers);
-                var removedSeen = new List<string>();
-                TickInstallOutcome failedCleanup = CatalogTickInstall.Install(plan(renamed), BytesOf(renamedMembers), false, false, library,
-                    delegate (string id) { removedSeen.Add(id); },
+                TickInstallOutcome failedCleanup = run(plan(renamed), BytesOf(renamedMembers),
                     delegate (string step) { if (step == "remove:dp-tickpet-helper-b") throw new IOException("injected failure"); });
                 CompanionFreshness openCleanup = CatalogTickInstall.Freshness(plan(renamed), library);
-                TickInstallOutcome finished = CatalogTickInstall.Install(plan(renamed), BytesOf(renamedMembers), false, false, library,
-                    delegate (string id) { removedSeen.Add(id); }, null);
+                TickInstallOutcome finished = run(plan(renamed), BytesOf(renamedMembers), null);
                 check("tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it (" +
                       openCleanup + "; removed " + string.Join(", ", finished.Removed.ToArray()) + ")",
                       !failedCleanup.Complete && openCleanup == CompanionFreshness.Incomplete && finished.Complete &&
-                      finished.Removed.Count == 1 && finished.Removed[0] == "dp-tickpet-helper-b" && removedSeen.Count == 1 &&
-                      !Directory.Exists(Path.Combine(library, "dp-tickpet-helper-b")) &&
+                      finished.Removed.Count == 1 && finished.Removed[0] == "dp-tickpet-helper-b" && !Directory.Exists(helperDir) &&
                       File.Exists(Path.Combine(library, "dp-tickpet-helper-c", "animations.xml")) &&
                       CatalogTickInstall.Freshness(plan(renamed), library) == CompanionFreshness.UpToDate);
 
                 // Uninstall: only what the record names, the members first; a failure part way leaves the main member and its
                 // record, and the next attempt finishes. A same-pack folder the entry did not install is never named.
                 reset();
-                place("aa-foreign-copy", other("Spare", "helper", PackId));
-                TickInstallPlan uninstall = CatalogTickInstall.PlanUninstall("dp-tickpet", library);
-                TickInstallOutcome halfway = CatalogTickInstall.RemovePartners(uninstall, library, null,
+                place("aa-foreign-copy", doc("Spare", "helper", PackId));
+                TickInstallPlan uninstall = CatalogTickInstall.PlanUninstall("dp-tickpet", library, false);
+                TickInstallOutcome halfway = CatalogTickInstall.RemovePartners(uninstall, TickConsent.None, library, null,
                     delegate (string step) { if (step == "remove:dp-tickpet-helper-b") throw new IOException("injected failure"); });
                 bool afterHalfway = File.Exists(Path.Combine(library, "dp-tickpet", "animations.xml")) && File.Exists(helperFile) &&
-                    CatalogTickInstall.PlanUninstall("dp-tickpet", library).Removals.Count == 1;
-                TickInstallOutcome rest = CatalogTickInstall.RemovePartners(CatalogTickInstall.PlanUninstall("dp-tickpet", library), library, null, null);
+                    CatalogTickInstall.PlanUninstall("dp-tickpet", library, false).Removals.Count == 1;
+                TickInstallOutcome rest = CatalogTickInstall.RemovePartners(CatalogTickInstall.PlanUninstall("dp-tickpet", library, false), TickConsent.None, library, null, null);
                 check("tick variant: an uninstall removes only the members the record names, and one that fails part way is finished by the next (" +
                       string.Join(", ", uninstall.Removals.ConvertAll(f => f.Id).ToArray()) + "; removed " + string.Join(", ", rest.Removed.ToArray()) + ")",
                       uninstall.Removals.Count == 1 && uninstall.Removals[0].Id == "dp-tickpet-helper-b" && !halfway.Complete && afterHalfway &&
                       rest.Complete && rest.Removed.Count == 1 && !File.Exists(helperFile) &&
-                      File.Exists(Path.Combine(library, "aa-foreign-copy", "animations.xml")) &&
-                      !File.Exists(Path.Combine(library, "dp-tickpet", CatalogTickInstall.RecordFileName)));
+                      File.Exists(Path.Combine(library, "aa-foreign-copy", "animations.xml")) && !File.Exists(recordFile));
 
-                // Back to the classic file: the record's other members go after the classic write, and the record with them.
+                // Back to the classic file: the main file observed again before it is replaced; the record's other members go
+                // after the write, and the record with them.
                 reset();
                 TickInstallPlan toClassic = CatalogTickInstall.PlanClassic(pet, library, bundled);
-                CatalogTickInstall.Open(toClassic, false, false, library);
-                File.WriteAllBytes(Path.Combine(classicDir, "animations.xml"), classicBytes);
                 var back = new TickInstallOutcome();
-                CatalogTickInstall.Finish(toClassic, false, library, null, null, back);
+                CatalogTickInstall.Open(toClassic, library);
+                string classicChange = CatalogTickInstall.Unchanged(toClassic.Writes[0], library);
+                File.WriteAllBytes(Path.Combine(classicDir, "animations.xml"), classicBytes);
+                CatalogTickInstall.Finish(toClassic, TickConsent.None, library, null, null, back);
                 check("tick variant: going back to the classic file removes the members the record names, and the record (" +
                       string.Join(", ", back.Removed.ToArray()) + ")",
-                      back.Complete && back.Removed.Count == 1 && back.Removed[0] == "dp-tickpet-helper-b" && !File.Exists(helperFile) &&
-                      !File.Exists(Path.Combine(classicDir, CatalogTickInstall.RecordFileName)) &&
-                      File.Exists(Path.Combine(classicDir, "animations.xml")));
+                      classicChange == null && back.Complete && back.Removed.Count == 1 && back.Removed[0] == "dp-tickpet-helper-b" &&
+                      !File.Exists(helperFile) && !File.Exists(recordFile) && File.Exists(Path.Combine(classicDir, "animations.xml")));
             }
             finally
             {

@@ -1,15 +1,42 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using DesktopAICompanion.Plugins;
 
 namespace DesktopAICompanion
 {
-    /// <summary>One file a catalog entry installed, or is installing or removing: its member key ("" for a classic
-    /// file), its library id and the SHA-256 of the bytes written. An empty hash on a removal means the user consented
-    /// to removing whatever is there (a named migration, or an edit they agreed to discard).</summary>
+    /// <summary>What is at a path when it is looked at: nothing, something that could not be read (with the reason), or
+    /// bytes with their SHA-256. The three are kept apart on purpose: an unreadable or locked file is not an absent one,
+    /// and neither is a file whose hash is "".</summary>
+    internal enum CatalogFileState { Absent, Unreadable, Hashed }
+
+    internal sealed class CatalogFileObservation
+    {
+        public CatalogFileState State;
+        public string Hash = "";
+        public string Reason = "";
+
+        public bool SameAs(CatalogFileObservation other)
+        {
+            return other != null && State == other.State && string.Equals(Hash, other.Hash, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public override string ToString()
+        {
+            switch (State)
+            {
+                case CatalogFileState.Absent: return "absent";
+                case CatalogFileState.Unreadable: return "unreadable (" + Reason + ")";
+                default: return "sha256 " + (Hash.Length > 12 ? Hash.Substring(0, 12) : Hash) + "...";
+            }
+        }
+    }
+
+    /// <summary>One file a catalog entry installed, is installing, or may have written: its member key ("" for a classic
+    /// file), its library id and the SHA-256 of the bytes. Every row in a valid record carries a full hash.</summary>
     internal sealed class CatalogPackFile
     {
         public string Key = "";
@@ -19,32 +46,85 @@ namespace DesktopAICompanion
 
     /// <summary>
     /// What a catalog entry installed, kept in its main folder as <see cref="CatalogTickInstall.RecordFileName"/>
-    /// (N-shipped-shimeji-tick-01): the pack id and every member's id and hash, and, while an install, update or removal
-    /// is under way, the transaction it is completing. OWNERSHIP IS THIS RECORD: the catalog install only ever overwrites
-    /// or deletes a folder the record names and whose bytes are still what it wrote, so a same-pack folder installed by
-    /// Companion Studio, copied by hand or edited since is never touched without the user's explicit choice.
+    /// (N-shipped-shimeji-tick-01): the committed pack id and members, and, while an operation is under way, the open
+    /// transaction with every hash the catalog may have written since the last commit. OWNERSHIP IS THIS RECORD.
     /// </summary>
     internal sealed class CatalogPackRecord
     {
         public string Pack = "";
         public readonly List<CatalogPackFile> Members = new List<CatalogPackFile>();
-        /// <summary>Null when no transaction is open. A failure or a restart leaves it here, and the entry then reads as
-        /// <see cref="CompanionFreshness.Incomplete"/> until a retry finishes it.</summary>
         public CatalogPackPending Pending;
     }
 
     internal sealed class CatalogPackPending
     {
+        /// <summary>install, classic, uninstall or cancel.</summary>
+        public string Operation = "";
         public string Pack = "";
+        /// <summary>What the entry holds once this operation commits.</summary>
         public readonly List<CatalogPackFile> Members = new List<CatalogPackFile>();
+        /// <summary>Folders this operation empties of the catalog's files, each with a hash the catalog wrote there.</summary>
         public readonly List<CatalogPackFile> Remove = new List<CatalogPackFile>();
+        /// <summary>Every (id, hash) the catalog may have written since the last commit, carried from one operation to the
+        /// next, so switching from an interrupted update to an uninstall still recognises the update's own writes.</summary>
+        public readonly List<CatalogPackFile> Written = new List<CatalogPackFile>();
+    }
+
+    internal enum CatalogRecordStatus { Absent, Valid, Invalid, Unreadable }
+
+    /// <summary>A record as read: absent, valid, or damaged with the reason. Damaged is never read as "no record".</summary>
+    internal sealed class CatalogRecordRead
+    {
+        public CatalogRecordStatus Status;
+        public CatalogPackRecord Record;
+        public string Reason = "";
+        public bool Damaged { get { return Status == CatalogRecordStatus.Invalid || Status == CatalogRecordStatus.Unreadable; } }
+    }
+
+    internal enum TickAction { Create, Replace, Keep, Remove, Migrate }
+
+    /// <summary>One thing a plan would do to one library folder, with what was observed there when the plan was made.</summary>
+    internal sealed class TickPlanItem
+    {
+        public TickAction Action;
+        public string Key = "";
+        public string Id = "";
+        /// <summary>For a write: the SHA-256 of the bytes to write.</summary>
+        public string NewSha = "";
+        /// <summary>animations.xml as observed when the plan was made (a migration observes every file instead).</summary>
+        public CatalogFileObservation Observed;
+        /// <summary>Whether the record (or, for the main member, its provenance stamp) proves the catalog wrote the observed
+        /// bytes. A replace or removal of bytes it did not write needs the user's yes to this item.</summary>
+        public bool Owned;
+        /// <summary>A hash the record proves the catalog wrote to this id, kept on a removal row.</summary>
+        public string OwnedSha = "";
+        /// <summary>For a migration: every file in the other copy's folder, by relative path, as observed.</summary>
+        public readonly SortedDictionary<string, CatalogFileObservation> Files =
+            new SortedDictionary<string, CatalogFileObservation>(StringComparer.OrdinalIgnoreCase);
+
+        public bool NeedsConsent
+        {
+            get { return Action == TickAction.Migrate || ((Action == TickAction.Replace || Action == TickAction.Remove) && !Owned); }
+        }
+
+        /// <summary>What the user is agreeing to, exactly: the action, the folder and what was observed in it.</summary>
+        public string Signature
+        {
+            get
+            {
+                var sb = new StringBuilder();
+                sb.Append(Action).Append('|').Append(Id.ToLowerInvariant()).Append('|').Append(Observed == null ? "" : Observed.ToString())
+                  .Append('|').Append(Observed == null ? "" : Observed.Hash);
+                foreach (KeyValuePair<string, CatalogFileObservation> f in Files)
+                    sb.Append('|').Append(f.Key.ToLowerInvariant()).Append('=').Append(f.Value.Hash);
+                return sb.ToString();
+            }
+        }
     }
 
     /// <summary>
-    /// Everything an install, update or uninstall of one catalog entry would do, decided before anything is written: the
-    /// files to write (and under which ids), the folders to remove, the folders whose bytes are not what this entry
-    /// installed (which only the user's consent lets the install replace or remove), and the library folders OUTSIDE this
-    /// entry that hold one of its (pack id, member key) and so would share, or win, the host's pack index lookup.
+    /// Everything an install, update, uninstall or cancel of one catalog entry would do, decided before anything is
+    /// written, with what it observed in each folder.
     /// </summary>
     internal sealed class TickInstallPlan
     {
@@ -52,18 +132,63 @@ namespace DesktopAICompanion
         /// <summary>"" for the classic file.</summary>
         public string Pack = "";
         public string MainKey = "";
-        public readonly List<CatalogPackFile> Writes = new List<CatalogPackFile>();
-        public readonly List<CatalogPackFile> Removals = new List<CatalogPackFile>();
-        public readonly List<string> Edited = new List<string>();
-        public readonly List<string> Conflicts = new List<string>();
-        public CatalogPackRecord Record;
+        public string Operation = "install";
+        public CatalogRecordRead Record = new CatalogRecordRead { Status = CatalogRecordStatus.Absent };
+        public readonly List<TickPlanItem> Items = new List<TickPlanItem>();
+        /// <summary>Why the plan cannot run at all: a folder it must look at could not be read.</summary>
+        public readonly List<string> Blocked = new List<string>();
+
+        public string RecordProblem { get { return Record.Damaged ? Record.Reason : null; } }
+
+        public List<TickPlanItem> Of(params TickAction[] actions)
+        {
+            var found = new List<TickPlanItem>();
+            foreach (TickPlanItem i in Items) if (Array.IndexOf(actions, i.Action) >= 0) found.Add(i);
+            return found;
+        }
+
+        public List<TickPlanItem> Writes { get { return Of(TickAction.Create, TickAction.Replace, TickAction.Keep); } }
+        public List<TickPlanItem> Removals { get { return Of(TickAction.Remove); } }
+        public List<TickPlanItem> Conflicts { get { return Of(TickAction.Migrate); } }
+
+        public List<TickPlanItem> ConsentItems
+        {
+            get
+            {
+                var found = new List<TickPlanItem>();
+                foreach (TickPlanItem i in Items) if (i.NeedsConsent) found.Add(i);
+                return found;
+            }
+        }
 
         /// <summary>Member key to planned id.</summary>
         public string IdOf(string key)
         {
-            foreach (CatalogPackFile f in Writes) if (string.Equals(f.Key, key, StringComparison.Ordinal)) return f.Id;
+            foreach (TickPlanItem w in Writes) if (string.Equals(w.Key, key, StringComparison.Ordinal)) return w.Id;
             return null;
         }
+
+        public CatalogPackRecord ValidRecord { get { return Record.Status == CatalogRecordStatus.Valid ? Record.Record : null; } }
+    }
+
+    /// <summary>The user's yes to one plan's consent items, by their exact signature (action, folder, observed bytes). It
+    /// lives only as long as the answer it records: it is never written to the record, so a retry or a restart asks
+    /// again, and a folder that changed since the question no longer matches it.</summary>
+    internal sealed class TickConsent
+    {
+        private readonly HashSet<string> _signatures = new HashSet<string>(StringComparer.Ordinal);
+
+        internal static readonly TickConsent None = new TickConsent();
+
+        internal static TickConsent To(TickInstallPlan plan)
+        {
+            var consent = new TickConsent();
+            foreach (TickPlanItem item in plan.ConsentItems) consent._signatures.Add(item.Signature);
+            return consent;
+        }
+
+        internal bool Covers(TickPlanItem item) { return _signatures.Contains(item.Signature); }
+        internal int Count { get { return _signatures.Count; } }
     }
 
     /// <summary>What an install, update or removal did: the ids written and removed, whether it finished, and why not.</summary>
@@ -72,7 +197,7 @@ namespace DesktopAICompanion
         public bool Complete;
         public readonly List<string> Written = new List<string>();
         public readonly List<string> Removed = new List<string>();
-        /// <summary>Set when nothing was written because the plan needs a choice the caller did not give.</summary>
+        /// <summary>Set when nothing was written because the plan needs a choice the caller did not give, or cannot run.</summary>
         public string Refusal;
         public string Error;
     }
@@ -80,22 +205,24 @@ namespace DesktopAICompanion
     /// <summary>
     /// The host half of a catalog companion's tick variant (N-shipped-shimeji-tick-01): which file set this host installs
     /// for an entry, under which ids, how that install compares with the catalog, and what goes with it when it is
-    /// replaced or uninstalled. The Companions pane downloads and calls these; the weekly check and the pane's update list
-    /// read freshness through <see cref="CompanionProvenance"/>, which asks <see cref="Choose"/> first. Every method takes
-    /// the library root, so --catalog-selftest drives the whole rule on a scratch library.
+    /// replaced, uninstalled or cancelled. Every method takes the library root, so --catalog-selftest drives the whole rule
+    /// on a scratch library; the Companions pane drives the same <see cref="Decide"/>, <see cref="Install"/> and
+    /// <see cref="RemovePartners"/>, with a message box as the asker.
     ///
-    /// Ownership is the entry's record (<see cref="CatalogPackRecord"/>), never a header: Codex's review of the first
-    /// version (2026-11-25, message 0b68db70) found that claiming every folder that declares the pack let a catalog
-    /// download overwrite a Companion Studio import, delete an edited or duplicate folder, and lose a half-finished
-    /// update's leftovers. Ids follow Companion Studio's slug rule (modules/PetStudio/PackImport.cs SafeId and FitId); a
-    /// member keeps the id the record gives it. The MAIN member is installed under the catalog id, the id a classic
-    /// install already has.
+    /// Rules, after two Codex reviews (2026-11-25 message 0b68db70, 2026-11-27 message 49871561):
+    /// - Ownership is the entry's record (validated whole before use; damaged is a repair state, never "no record"), or,
+    ///   for the main member, its provenance stamp. Matching bytes alone prove nothing.
+    /// - Consent is bound to the final plan's items (action, folder, observed bytes), asked after the plan is made,
+    ///   never stored, and every folder is observed again right before it is written or emptied: a change stops it.
+    /// - Removal deletes only the files the catalog wrote (animations.xml it can prove, its own stamp), then the folder only
+    ///   if empty. An unreadable file stops the plan with its reason.
+    /// - Every hash the catalog may have written since the last commit is carried across operations.
     /// </summary>
     internal static class CatalogTickInstall
     {
-        /// <summary>The entry's ownership record, beside the main member's animations.xml. Not a companion file:
-        /// CompanionCatalog scans for animations.xml, so an extra file in the folder is inert.</summary>
+        /// <summary>The entry's ownership record, beside the main member's animations.xml.</summary>
         internal const string RecordFileName = "catalog.pack.json";
+        internal const string FileName = "animations.xml";
 
         /// <summary>The running app's version, as the module floor gate reads it. "" when it cannot be read, which no
         /// floor is met by, so such a host installs the classic file.</summary>
@@ -126,9 +253,7 @@ namespace DesktopAICompanion
             return ModuleHostRequirement.TryParseVersion(text, out floor);
         }
 
-        /// <summary>Whether a host reporting <paramref name="hostVersion"/> is at or above <paramref name="floor"/>. The host
-        /// version is read as the module gate reads it (a build suffix such as "+abc" is ignored); a host version that does
-        /// not read as one meets no floor.</summary>
+        /// <summary>Whether a host reporting <paramref name="hostVersion"/> is at or above <paramref name="floor"/>.</summary>
         internal static bool MeetsFloor(string hostVersion, string floor)
         {
             Version minimum;
@@ -138,60 +263,162 @@ namespace DesktopAICompanion
             return minimum <= current;
         }
 
-        /// <summary>The variant this host installs for <paramref name="pet"/>, or null for the classic file: no variant, or
-        /// a floor this host is below.</summary>
+        /// <summary>The variant this host installs for <paramref name="pet"/>, or null for the classic file.</summary>
         internal static CatalogTickVariant Choose(CatalogCompanion pet, string hostVersion)
         {
             if (pet == null || pet.Tick == null) return null;
             return MeetsFloor(hostVersion, pet.Tick.MinHostVersion) ? pet.Tick : null;
         }
 
-        // ---- the record ----------------------------------------------------------------------------------------------
+        // ---- looking at files ---------------------------------------------------------------------------------------
+
+        /// <summary>What is at <paramref name="path"/> now: absent, unreadable (locked, denied, damaged) with the reason, or
+        /// hashed.</summary>
+        internal static CatalogFileObservation Observe(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return new CatalogFileObservation { State = CatalogFileState.Absent };
+                using (SHA256 sha = SHA256.Create())
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var sb = new StringBuilder(64);
+                    foreach (byte b in sha.ComputeHash(stream)) sb.Append(b.ToString("x2"));
+                    return new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = sb.ToString() };
+                }
+            }
+            catch (Exception ex)
+            {
+                return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = ex.Message };
+            }
+        }
+
+        private static CatalogFileObservation ObserveMember(string libraryRoot, string id)
+        {
+            return Observe(Path.Combine(libraryRoot, id, FileName));
+        }
+
+        // ---- the record -----------------------------------------------------------------------------------------------
 
         internal static string RecordPath(string entryId, string libraryRoot)
         {
             return Path.Combine(CompanionProvenance.SafeLibraryDirectory(entryId, libraryRoot), RecordFileName);
         }
 
-        /// <summary>The entry's record, or null when it has none or it cannot be read. An unreadable record proves no
-        /// ownership, so nothing it might have named is touched: the safe reading of a damaged file.</summary>
-        internal static CatalogPackRecord ReadRecord(string entryId, string libraryRoot)
+        private static bool IsSha(string value)
         {
-            try
-            {
-                string path = RecordPath(entryId, libraryRoot);
-                if (!File.Exists(path)) return null;
-                JsonObject root = JsonNode.Parse(File.ReadAllText(path, Encoding.UTF8)) as JsonObject;
-                if (root == null || JsonRead.IntOrNull(root["schema"]) != 1) return null;
-                var record = new CatalogPackRecord { Pack = JsonRead.Str(root["pack"]) };
-                ReadFiles(root["members"], record.Members);
-                JsonObject pending = root["pending"] as JsonObject;
-                if (pending != null)
-                {
-                    record.Pending = new CatalogPackPending { Pack = JsonRead.Str(pending["pack"]) };
-                    ReadFiles(pending["members"], record.Pending.Members);
-                    ReadFiles(pending["remove"], record.Pending.Remove);
-                }
-                return record;
-            }
-            catch (Exception) { return null; }
+            if (value == null || value.Length != 64) return false;
+            foreach (char c in value) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            return true;
         }
 
-        private static void ReadFiles(JsonNode node, List<CatalogPackFile> into)
+        /// <summary>
+        /// The entry's record, validated WHOLE: schema, the entry id it names, the pack, every row's key, id and full
+        /// SHA-256, one main row, unique ids and keys, and the transaction's shape. Anything else is Invalid with the reason;
+        /// a file that cannot be read is Unreadable. Neither is ever treated as "no record": the caller shows a repair state
+        /// and changes nothing until the user chooses.
+        /// </summary>
+        internal static CatalogRecordRead ReadRecord(string entryId, string libraryRoot)
         {
+            string path;
+            try { path = RecordPath(entryId, libraryRoot); }
+            catch (Exception ex) { return new CatalogRecordRead { Status = CatalogRecordStatus.Unreadable, Reason = ex.Message }; }
+            if (!File.Exists(path)) return new CatalogRecordRead { Status = CatalogRecordStatus.Absent };
+            string text;
+            try { text = File.ReadAllText(path, new UTF8Encoding(false, true)); }
+            catch (Exception ex) { return new CatalogRecordRead { Status = CatalogRecordStatus.Unreadable, Reason = ex.Message }; }
+            string reason;
+            CatalogPackRecord record = Validate(text, entryId, out reason);
+            return record != null
+                ? new CatalogRecordRead { Status = CatalogRecordStatus.Valid, Record = record }
+                : new CatalogRecordRead { Status = CatalogRecordStatus.Invalid, Reason = reason };
+        }
+
+        private static CatalogPackRecord Validate(string text, string entryId, out string reason)
+        {
+            reason = null;
+            JsonObject root;
+            try { root = JsonNode.Parse(text) as JsonObject; }
+            catch (Exception ex) { reason = "it is not JSON (" + ex.Message + ")"; return null; }
+            if (root == null) { reason = "it is not a JSON object"; return null; }
+            if (JsonRead.IntOrNull(root["schema"]) != 2) { reason = "its schema is not 2"; return null; }
+            if (!string.Equals(Text(root["entry"]), entryId, StringComparison.OrdinalIgnoreCase))
+            { reason = "it names entry '" + CatalogText.Echo(Text(root["entry"]), 64) + "', not '" + entryId + "'"; return null; }
+            string pack = Text(root["pack"]);
+            if (pack == null) { reason = "it has no pack"; return null; }
+            var record = new CatalogPackRecord { Pack = pack };
+            if (!ReadRows(root["members"], record.Members, "members", true, out reason)) return null;
+            if (!MemberSetRule(record.Members, entryId, pack.Length > 0, "members", out reason)) return null;
+            JsonNode pendingNode = root["pending"];
+            if (pendingNode != null)
+            {
+                JsonObject pending = pendingNode as JsonObject;
+                if (pending == null) { reason = "its pending transaction is not an object"; return null; }
+                string operation = Text(pending["operation"]);
+                if (operation != "install" && operation != "classic" && operation != "uninstall" && operation != "cancel")
+                { reason = "its pending operation '" + CatalogText.Echo(operation, 32) + "' is not install, classic, uninstall or cancel"; return null; }
+                string pendingPack = Text(pending["pack"]);
+                if (pendingPack == null) { reason = "its pending transaction has no pack"; return null; }
+                record.Pending = new CatalogPackPending { Operation = operation, Pack = pendingPack };
+                if (!ReadRows(pending["members"], record.Pending.Members, "pending members", true, out reason)) return null;
+                bool writes = operation == "install" || operation == "classic";
+                if (writes && !MemberSetRule(record.Pending.Members, entryId, true, "pending members", out reason)) return null;
+                if (!writes && record.Pending.Members.Count > 0) { reason = "its pending " + operation + " lists members to write"; return null; }
+                if (!ReadRows(pending["remove"], record.Pending.Remove, "pending removals", false, out reason)) return null;
+                if (!ReadRows(pending["written"], record.Pending.Written, "pending writes", false, out reason)) return null;
+                foreach (CatalogPackFile r in record.Pending.Remove)
+                    if (string.Equals(r.Id, entryId, StringComparison.OrdinalIgnoreCase))
+                    { reason = "its pending removals name the main member's folder"; return null; }
+            }
+            return record;
+        }
+
+        private static string Text(JsonNode node)
+        {
+            JsonValue value = node as JsonValue;
+            string text;
+            return value != null && value.TryGetValue(out text) ? text : null;
+        }
+
+        private static bool ReadRows(JsonNode node, List<CatalogPackFile> into, string what, bool uniqueKeys, out string reason)
+        {
+            reason = null;
             JsonArray list = node as JsonArray;
-            if (list == null) return;
-            foreach (JsonNode item in list)
+            if (list == null) { reason = "its " + what + " list is missing"; return false; }
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < list.Count; i++)
             {
-                JsonObject o = item as JsonObject;
-                if (o == null) continue;
-                string id = JsonRead.Str(o["id"]);
-                if (!SecureDownload.IsSafeId(id)) continue;
-                into.Add(new CatalogPackFile { Key = JsonRead.Str(o["key"]), Id = id, Sha256 = JsonRead.Str(o["sha256"]) });
+                JsonObject o = list[i] as JsonObject;
+                string where = what + " row " + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (o == null) { reason = where + " is not an object"; return false; }
+                string key = Text(o["key"]), id = Text(o["id"]), sha = Text(o["sha256"]);
+                if (key == null) { reason = where + " has no key"; return false; }
+                if (id == null || !SecureDownload.IsSafeId(id)) { reason = where + " has no valid id"; return false; }
+                if (!IsSha(sha)) { reason = where + " has no valid sha256"; return false; }
+                if (uniqueKeys && (!ids.Add(id) || !keys.Add(key))) { reason = where + " repeats an id or a key"; return false; }
+                into.Add(new CatalogPackFile { Key = key, Id = id, Sha256 = sha });
             }
+            return true;
         }
 
-        private static JsonArray FilesNode(IEnumerable<CatalogPackFile> files)
+        /// <summary>A member set's shape: with a pack, exactly one row in the entry's own folder (the main member); with
+        /// none, nothing (a classic install keeps no committed record).</summary>
+        private static bool MemberSetRule(List<CatalogPackFile> rows, string entryId, bool hasPackOrWrites, string what, out string reason)
+        {
+            reason = null;
+            int mains = 0;
+            foreach (CatalogPackFile r in rows) if (string.Equals(r.Id, entryId, StringComparison.OrdinalIgnoreCase)) mains++;
+            if (!hasPackOrWrites)
+            {
+                if (rows.Count > 0) { reason = "its " + what + " list rows but names no pack"; return false; }
+                return true;
+            }
+            if (mains != 1) { reason = "its " + what + " have " + mains + " rows in the main member's folder, not 1"; return false; }
+            return true;
+        }
+
+        private static JsonArray RowsNode(IEnumerable<CatalogPackFile> files)
         {
             var list = new JsonArray();
             foreach (CatalogPackFile f in files)
@@ -203,8 +430,7 @@ namespace DesktopAICompanion
         internal static void WriteRecord(string entryId, string libraryRoot, CatalogPackRecord record)
         {
             string path = RecordPath(entryId, libraryRoot);
-            bool classicOnly = record.Pending == null && string.IsNullOrEmpty(record.Pack) &&
-                (record.Members.Count == 0 || (record.Members.Count == 1 && string.Equals(record.Members[0].Id, entryId, StringComparison.OrdinalIgnoreCase)));
+            bool classicOnly = record.Pending == null && string.IsNullOrEmpty(record.Pack);
             if (classicOnly)
             {
                 if (File.Exists(path)) File.Delete(path);
@@ -212,33 +438,72 @@ namespace DesktopAICompanion
             }
             var root = new JsonObject
             {
-                ["schema"] = 1,
+                ["schema"] = 2,
                 ["entry"] = entryId,
                 ["pack"] = record.Pack ?? "",
-                ["members"] = FilesNode(record.Members),
+                ["members"] = RowsNode(string.IsNullOrEmpty(record.Pack) ? new List<CatalogPackFile>() : record.Members),
             };
             if (record.Pending != null)
                 root["pending"] = new JsonObject
                 {
+                    ["operation"] = record.Pending.Operation,
                     ["pack"] = record.Pending.Pack ?? "",
-                    ["members"] = FilesNode(record.Pending.Members),
-                    ["remove"] = FilesNode(record.Pending.Remove),
+                    ["members"] = RowsNode(record.Pending.Members),
+                    ["remove"] = RowsNode(record.Pending.Remove),
+                    ["written"] = RowsNode(record.Pending.Written),
                 };
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             SecureDownload.WriteAllBytesAtomic(path, new UTF8Encoding(false).GetBytes(root.ToJsonString()));
         }
 
-        /// <summary>Whether the entry has a transaction still open (an install, update or removal that did not finish).</summary>
+        /// <summary>Set a damaged record aside, keeping it beside the folder as catalog.pack.json.damaged (or -2, -3...), on
+        /// the user's explicit choice. Every file stays where it is.</summary>
+        internal static bool SetRecordAside(string entryId, string libraryRoot, out string kept, out string error)
+        {
+            kept = null;
+            error = null;
+            try
+            {
+                string path = RecordPath(entryId, libraryRoot);
+                string target = path + ".damaged";
+                for (int n = 2; File.Exists(target); n++) target = path + ".damaged-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                File.Move(path, target);
+                kept = Path.GetFileName(target);
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        /// <summary>Whether the entry's record needs the user: an operation that did not finish, or a damaged record.</summary>
         internal static bool HasPending(string entryId, string libraryRoot)
         {
-            CatalogPackRecord record = ReadRecord(entryId, libraryRoot);
-            return record != null && record.Pending != null;
+            CatalogRecordRead read = ReadRecord(entryId, libraryRoot);
+            return read.Damaged || (read.Status == CatalogRecordStatus.Valid && read.Record.Pending != null);
+        }
+
+        /// <summary>Entries whose first install did not finish: a folder holding a record and no animations.xml. What the
+        /// pane lists with a local "remove what it left" action, which needs no catalog.</summary>
+        internal static List<string> UnfinishedInstalls(string libraryRoot)
+        {
+            var found = new List<string>();
+            if (string.IsNullOrEmpty(libraryRoot) || !Directory.Exists(libraryRoot)) return found;
+            List<string> directories;
+            try { directories = new List<string>(Directory.EnumerateDirectories(libraryRoot)); }
+            catch (Exception) { return found; }
+            directories.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (string directory in directories)
+            {
+                string id = Path.GetFileName(directory);
+                if (SecureDownload.IsSafeId(id) && File.Exists(Path.Combine(directory, RecordFileName)) && !File.Exists(Path.Combine(directory, FileName)))
+                    found.Add(id);
+            }
+            return found;
         }
 
         // ---- the plan -------------------------------------------------------------------------------------------------
 
         /// <summary>Every library type that declares <paramref name="packId"/>, as (type id, its pack facts), in the order the
-        /// host's pack index takes a folder (ordinal ignoring case), duplicates included.</summary>
+        /// host's pack index takes a folder, duplicates included.</summary>
         internal static List<PackIndexEntry> LibraryMembersOf(string packId, string libraryRoot)
         {
             var found = new List<PackIndexEntry>();
@@ -251,63 +516,42 @@ namespace DesktopAICompanion
             {
                 string id = Path.GetFileName(directory);
                 if (!SecureDownload.IsSafeId(id)) continue;
-                PackHeaderFacts facts = CompanionCatalog.ReadPackFacts(Path.Combine(directory, "animations.xml"));
+                PackHeaderFacts facts = CompanionCatalog.ReadPackFacts(Path.Combine(directory, FileName));
                 if (facts != null && string.Equals(facts.PackId, packId, StringComparison.Ordinal))
                     found.Add(new PackIndexEntry { TypeId = id, FromLibrary = true, Facts = facts });
             }
             return found;
         }
 
-        private static string HashOf(string libraryRoot, string id)
-        {
-            return CompanionProvenance.HashFile(Path.Combine(libraryRoot, id, "animations.xml"));
-        }
-
-        private static bool Contains(IEnumerable<CatalogPackFile> files, string id)
-        {
-            foreach (CatalogPackFile f in files) if (string.Equals(f.Id, id, StringComparison.OrdinalIgnoreCase)) return true;
-            return false;
-        }
-
-        /// <summary>The hashes this entry wrote to <paramref name="id"/>, committed or pending: any of them proves the folder
-        /// still holds what this entry put there.</summary>
-        private static HashSet<string> OwnedHashes(CatalogPackRecord record, string id)
+        /// <summary>Every hash the record proves the catalog may have written to <paramref name="id"/>: the committed row,
+        /// the open transaction's writes and removals, and what earlier interrupted operations wrote.</summary>
+        internal static HashSet<string> OwnedHashes(CatalogPackRecord record, string id)
         {
             var hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (record == null) return hashes;
             var lists = new List<List<CatalogPackFile>> { record.Members };
-            if (record.Pending != null) { lists.Add(record.Pending.Members); lists.Add(record.Pending.Remove); }
+            if (record.Pending != null) { lists.Add(record.Pending.Members); lists.Add(record.Pending.Remove); lists.Add(record.Pending.Written); }
             foreach (List<CatalogPackFile> list in lists)
                 foreach (CatalogPackFile f in list)
-                    if (string.Equals(f.Id, id, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(f.Sha256)) hashes.Add(f.Sha256);
+                    if (string.Equals(f.Id, id, StringComparison.OrdinalIgnoreCase)) hashes.Add(f.Sha256);
             return hashes;
         }
 
         /// <summary>
         /// Plan writing <paramref name="members"/> (member key and the SHA-256 of the bytes to write, main first) for the
-        /// catalog entry <paramref name="entryId"/>, as pack <paramref name="packId"/> ("" for the classic file).
+        /// catalog entry <paramref name="entryId"/> as pack <paramref name="packId"/> ("" for the classic file), or, with
+        /// <paramref name="operation"/> uninstall or cancel and no members, emptying the record's other folders.
         ///
-        /// Ids: the main member is the catalog id; another member keeps the id the record gives its key (pending first,
-        /// then committed), else Studio's slug of "&lt;entry id&gt; &lt;key&gt;", cut to 64 and made unique against every folder
-        /// in the library and every bundled companion and every id already planned or recorded, with "-2", "-3"...
-        ///
-        /// Removals: every id the record names (committed, pending or pending removal) that the new set does not write,
-        /// so an update that drops a member, renames the pack, or goes back to the classic file leaves nothing behind,
-        /// even across a failure that replaced the main member's header first.
-        ///
-        /// Edited: a folder to be written or removed whose bytes are neither absent nor any hash this entry wrote there
-        /// (for the main member, its provenance stamp also counts). Only consent lets the install touch it.
-        ///
-        /// Conflicts: library folders this entry does not own that declare its pack id and one of its member keys. The
-        /// host's pack index keeps one holder per (pack id, member key), library first and then by id, so with such a
-        /// folder either it or this install would silently not run; the install refuses unless the user chooses to
-        /// migrate (the folders are then removed, by name).
+        /// A damaged record stops here: the plan carries the reason and no item, and nothing runs until the user sets it
+        /// aside. Ids: the main member is the catalog id; another member keeps the id the record gives its key, else
+        /// Studio's slug, unique against every library folder and bundled companion. Each item records what it observed.
         /// </summary>
         internal static TickInstallPlan Plan(string entryId, string packId, IList<KeyValuePair<string, string>> members,
-            string libraryRoot, string bundledRoot)
+            string libraryRoot, string bundledRoot, string operation)
         {
-            var plan = new TickInstallPlan { Entry = entryId, Pack = packId ?? "", Record = ReadRecord(entryId, libraryRoot) };
-            CatalogPackRecord record = plan.Record;
+            var plan = new TickInstallPlan { Entry = entryId, Pack = packId ?? "", Operation = operation, Record = ReadRecord(entryId, libraryRoot) };
+            if (plan.Record.Damaged) return plan;
+            CatalogPackRecord record = plan.ValidRecord;
             plan.MainKey = members.Count > 0 ? members[0].Key : "";
 
             var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -318,80 +562,116 @@ namespace DesktopAICompanion
                 catch (Exception) { }
             }
             var recordedByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+            var recordedIds = new List<CatalogPackFile>();
             if (record != null)
             {
                 var lists = new List<List<CatalogPackFile>>();
                 if (record.Pending != null) lists.Add(record.Pending.Members);
                 lists.Add(record.Members);
+                if (record.Pending != null) { lists.Add(record.Pending.Written); lists.Add(record.Pending.Remove); }
                 foreach (List<CatalogPackFile> list in lists)
                     foreach (CatalogPackFile f in list)
-                        if (!recordedByKey.ContainsKey(f.Key) && !string.Equals(f.Id, entryId, StringComparison.OrdinalIgnoreCase))
-                            recordedByKey.Add(f.Key, f.Id);
-                foreach (string id in recordedByKey.Values) taken.Add(id);
+                    {
+                        if (string.Equals(f.Id, entryId, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!recordedByKey.ContainsKey(f.Key) && f.Key.Length > 0) recordedByKey.Add(f.Key, f.Id);
+                        bool seen = false;
+                        foreach (CatalogPackFile r in recordedIds) if (string.Equals(r.Id, f.Id, StringComparison.OrdinalIgnoreCase)) { seen = true; break; }
+                        if (!seen) recordedIds.Add(f);
+                        taken.Add(f.Id);
+                    }
             }
 
+            // Writes.
             for (int i = 0; i < members.Count; i++)
             {
                 string key = members[i].Key ?? "";
                 string id;
                 if (i == 0) id = entryId;
-                else if (!recordedByKey.TryGetValue(key, out id) || Contains(plan.Writes, id))
+                else if (!recordedByKey.TryGetValue(key, out id) || plan.IdOf(key) != null || WritesId(plan, id))
                 {
                     string slug = SafeId(entryId + " " + key);
                     id = FitId(slug, "");
-                    for (int n = 2; taken.Contains(id) || Contains(plan.Writes, id) || !SecureDownload.IsSafeId(id); n++)
+                    for (int n = 2; taken.Contains(id) || WritesId(plan, id) || !SecureDownload.IsSafeId(id); n++)
                         id = FitId(slug, "-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     taken.Add(id);
                 }
-                plan.Writes.Add(new CatalogPackFile { Key = key, Id = id, Sha256 = members[i].Value ?? "" });
-            }
-
-            // What the record names that the new set does not write: every one goes, verified below.
-            if (record != null)
-            {
-                var named = new List<CatalogPackFile>(record.Members);
-                if (record.Pending != null) { named.AddRange(record.Pending.Members); named.AddRange(record.Pending.Remove); }
-                foreach (CatalogPackFile f in named)
+                var item = new TickPlanItem { Key = key, Id = id, NewSha = members[i].Value ?? "", Observed = ObserveMember(libraryRoot, id) };
+                HashSet<string> owned = OwnedHashes(record, id);
+                if (i == 0)
                 {
-                    if (string.Equals(f.Id, entryId, StringComparison.OrdinalIgnoreCase) || Contains(plan.Writes, f.Id) ||
-                        Contains(plan.Removals, f.Id))
-                        continue;
-                    bool consented = record.Pending != null && record.Pending.Remove.Exists(r =>
-                        string.Equals(r.Id, f.Id, StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(r.Sha256));
-                    plan.Removals.Add(new CatalogPackFile { Key = f.Key, Id = f.Id, Sha256 = consented ? "" : f.Sha256 });
-                }
-            }
-
-            // Edited: anything this plan would overwrite or remove whose bytes this entry did not write.
-            foreach (CatalogPackFile w in plan.Writes)
-            {
-                string current = HashOf(libraryRoot, w.Id);
-                if (current.Length == 0 || string.Equals(current, w.Sha256, StringComparison.OrdinalIgnoreCase)) continue;
-                HashSet<string> owned = OwnedHashes(record, w.Id);
-                if (string.Equals(w.Id, entryId, StringComparison.OrdinalIgnoreCase))
-                {
-                    string stamp = CompanionProvenance.ReadStamp(Path.Combine(libraryRoot, w.Id));
+                    string stamp = CompanionProvenance.ReadStamp(Path.Combine(libraryRoot, id));
                     if (stamp.Length > 0) owned.Add(stamp);
                 }
-                if (!owned.Contains(current)) plan.Edited.Add(w.Id);
+                switch (item.Observed.State)
+                {
+                    case CatalogFileState.Absent: item.Action = TickAction.Create; item.Owned = true; break;
+                    case CatalogFileState.Unreadable:
+                        plan.Blocked.Add(id + "\\" + FileName + " could not be read (" + item.Observed.Reason + ")");
+                        item.Action = TickAction.Replace;
+                        break;
+                    default:
+                        item.Owned = owned.Contains(item.Observed.Hash);
+                        item.Action = item.Owned && string.Equals(item.Observed.Hash, item.NewSha, StringComparison.OrdinalIgnoreCase)
+                            ? TickAction.Keep : TickAction.Replace;
+                        break;
+                }
+                plan.Items.Add(item);
             }
-            foreach (CatalogPackFile r in plan.Removals)
+
+            // Removals: every id the record names that this plan does not write, the main member's folder excepted.
+            foreach (CatalogPackFile f in recordedIds)
             {
-                string current = HashOf(libraryRoot, r.Id);
-                if (current.Length == 0 || r.Sha256.Length == 0) continue;
-                if (!OwnedHashes(record, r.Id).Contains(current)) plan.Edited.Add(r.Id);
+                if (WritesId(plan, f.Id)) continue;
+                HashSet<string> owned = OwnedHashes(record, f.Id);
+                var item = new TickPlanItem { Action = TickAction.Remove, Key = f.Key, Id = f.Id, Observed = ObserveMember(libraryRoot, f.Id), OwnedSha = f.Sha256 };
+                switch (item.Observed.State)
+                {
+                    case CatalogFileState.Absent: item.Owned = true; break;
+                    case CatalogFileState.Unreadable:
+                        plan.Blocked.Add(f.Id + "\\" + FileName + " could not be read (" + item.Observed.Reason + ")");
+                        break;
+                    default: item.Owned = owned.Contains(item.Observed.Hash); break;
+                }
+                plan.Items.Add(item);
             }
 
             // Conflicts: another library holder of one of this pack's (pack id, member key).
             if (plan.Pack.Length > 0)
                 foreach (PackIndexEntry holder in LibraryMembersOf(plan.Pack, libraryRoot))
                 {
-                    if (Contains(plan.Writes, holder.TypeId) || Contains(plan.Removals, holder.TypeId)) continue;
-                    foreach (CatalogPackFile w in plan.Writes)
-                        if (string.Equals(holder.Facts.Member, w.Key, StringComparison.Ordinal) && !plan.Conflicts.Contains(holder.TypeId))
-                            plan.Conflicts.Add(holder.TypeId);
+                    if (WritesId(plan, holder.TypeId) || RemovesId(plan, holder.TypeId)) continue;
+                    bool clash = false;
+                    foreach (TickPlanItem w in plan.Writes) if (string.Equals(holder.Facts.Member, w.Key, StringComparison.Ordinal)) clash = true;
+                    if (!clash) continue;
+                    var item = new TickPlanItem { Action = TickAction.Migrate, Key = holder.Facts.Member, Id = holder.TypeId,
+                        Observed = ObserveMember(libraryRoot, holder.TypeId) };
+                    string folder = Path.Combine(libraryRoot, holder.TypeId);
+                    try
+                    {
+                        foreach (string file in Directory.GetFiles(folder, "*", SearchOption.AllDirectories))
+                        {
+                            CatalogFileObservation seen = Observe(file);
+                            if (seen.State == CatalogFileState.Unreadable)
+                                plan.Blocked.Add(holder.TypeId + "\\" + file.Substring(folder.Length + 1) + " could not be read (" + seen.Reason + ")");
+                            item.Files[file.Substring(folder.Length + 1)] = seen;
+                        }
+                    }
+                    catch (Exception ex) { plan.Blocked.Add(holder.TypeId + " could not be listed (" + ex.Message + ")"); }
+                    plan.Items.Add(item);
                 }
             return plan;
+        }
+
+        private static bool WritesId(TickInstallPlan plan, string id)
+        {
+            foreach (TickPlanItem w in plan.Writes) if (string.Equals(w.Id, id, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        private static bool RemovesId(TickInstallPlan plan, string id)
+        {
+            foreach (TickPlanItem r in plan.Removals) if (string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
 
         /// <summary>The plan for a variant: its members' keys and hashes, main first.</summary>
@@ -400,51 +680,192 @@ namespace DesktopAICompanion
             var members = new List<KeyValuePair<string, string>> { new KeyValuePair<string, string>(variant.MainKey, variant.Main.Sha256) };
             foreach (CatalogTickMember m in variant.Members)
                 if (!string.Equals(m.Key, variant.MainKey, StringComparison.Ordinal)) members.Add(new KeyValuePair<string, string>(m.Key, m.Sha256));
-            return Plan(pet.Id, variant.PackId, members, libraryRoot, bundledRoot);
+            return Plan(pet.Id, variant.PackId, members, libraryRoot, bundledRoot, "install");
         }
 
         /// <summary>The plan for the classic file: one member, no pack. With no record this is the classic install as it
-        /// always was; with one, the tick members it names are removed (a host below a raised floor, a variant withdrawn).</summary>
+        /// always was, plus the observation that binds any question to the bytes on disk.</summary>
         internal static TickInstallPlan PlanClassic(CatalogCompanion pet, string libraryRoot, string bundledRoot)
         {
             return Plan(pet.Id, "", new List<KeyValuePair<string, string>> { new KeyValuePair<string, string>("", pet.Sha256) },
-                libraryRoot, bundledRoot);
+                libraryRoot, bundledRoot, "classic");
         }
 
-        /// <summary>The plan for uninstalling the entry: every member its record names, other than the main member, is
-        /// removed first (verified as above); the caller deletes the main member's folder, and the record with it, last.
-        /// An entry with no record names nothing: uninstalling it removes its own folder only, as it always did.</summary>
-        internal static TickInstallPlan PlanUninstall(string entryId, string libraryRoot)
+        /// <summary>The plan for uninstalling the entry (or cancelling an unfinished first install): every folder the record
+        /// names other than the main member's is emptied of the catalog's files first; the caller removes the main member
+        /// last. An entry with no record names nothing.</summary>
+        internal static TickInstallPlan PlanUninstall(string entryId, string libraryRoot, bool cancel)
         {
-            return Plan(entryId, "", new List<KeyValuePair<string, string>> { new KeyValuePair<string, string>("", "") }, libraryRoot, null);
+            return Plan(entryId, "", new List<KeyValuePair<string, string>>(), libraryRoot, null, cancel ? "cancel" : "uninstall");
+        }
+
+        // ---- deciding -------------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// The questions only the user can answer, asked AFTER the final plan is made and naming exactly its items: a
+        /// damaged record (set it aside?), then every folder the plan would replace, empty or migrate that the catalog
+        /// cannot prove it wrote. Returns the consent to those items (with <paramref name="plan"/> replaced by the plan
+        /// made again after a record was set aside), or null with the refusal in <paramref name="outcome"/>. The pane's
+        /// download, update and uninstall call this with a message box as <paramref name="ask"/>; the self-test calls it
+        /// with a scripted one. <paramref name="replan"/> makes the plan again from the same inputs.
+        /// </summary>
+        internal static TickConsent Decide(ref TickInstallPlan plan, Func<TickInstallPlan> replan, string libraryRoot, string display,
+            Func<string, bool> ask, TickInstallOutcome outcome)
+        {
+            if (plan.RecordProblem != null)
+            {
+                if (!ask(DamagedQuestion(plan, display)))
+                {
+                    outcome.Refusal = "the record of what the catalog installed for " + display + " is damaged (" + plan.RecordProblem + ")";
+                    return null;
+                }
+                string kept, error;
+                if (!SetRecordAside(plan.Entry, libraryRoot, out kept, out error))
+                {
+                    outcome.Error = "the damaged record could not be set aside (" + error + ")";
+                    return null;
+                }
+                plan = replan();
+                if (plan.RecordProblem != null) { outcome.Refusal = plan.RecordProblem; return null; }
+            }
+            if (plan.Blocked.Count > 0)
+            {
+                outcome.Refusal = string.Join("; ", plan.Blocked.ToArray());
+                return null;
+            }
+            List<TickPlanItem> items = plan.ConsentItems;
+            if (items.Count == 0) return TickConsent.None;
+            if (!ask(ConsentQuestion(plan, display)))
+            {
+                outcome.Refusal = Describe(items) + " kept";
+                return null;
+            }
+            return TickConsent.To(plan);
+        }
+
+        internal static string DamagedQuestion(TickInstallPlan plan, string display)
+        {
+            return "The record of what the catalog installed for “" + display + "” is damaged: " + plan.RecordProblem + ". The app " +
+                "cannot tell which of its files the catalog wrote, so it changes nothing while that record is in use.\n\n" +
+                "Set the record aside (it is kept beside the files as " + RecordFileName + ".damaged) and go on? Every file stays " +
+                "where it is; any the catalog can no longer prove it wrote is named before it is touched.";
+        }
+
+        internal static string ConsentQuestion(TickInstallPlan plan, string display)
+        {
+            var sb = new StringBuilder();
+            sb.Append("This would change files of “").Append(display).Append("” that the catalog cannot prove it wrote, or that changed since it wrote them:\n\n");
+            foreach (TickPlanItem item in plan.ConsentItems) sb.Append("- ").Append(Line(item)).Append('\n');
+            sb.Append("\nGo ahead? Only these files are touched, and if any of them changes before it is touched, nothing more is changed.");
+            return sb.ToString();
+        }
+
+        private static string Line(TickPlanItem item)
+        {
+            switch (item.Action)
+            {
+                case TickAction.Replace: return item.Id + "\\" + FileName + ": replace (" + item.Observed + ")";
+                case TickAction.Remove: return item.Id + "\\" + FileName + ": remove (" + item.Observed + ")";
+                default:
+                    var files = new List<string>();
+                    foreach (KeyValuePair<string, CatalogFileObservation> f in item.Files) files.Add(f.Key + " (" + f.Value + ")");
+                    return item.Id + ": remove another copy of this pack, " + item.Files.Count + " file(s): " + string.Join(", ", files.ToArray());
+            }
+        }
+
+        private static string Describe(List<TickPlanItem> items)
+        {
+            var ids = new List<string>();
+            foreach (TickPlanItem i in items) ids.Add(i.Id);
+            return string.Join(", ", ids.ToArray()) + (items.Count == 1 ? " was" : " were");
         }
 
         // ---- carrying it out ------------------------------------------------------------------------------------------
 
+        /// <summary>Whether the plan may run with <paramref name="consent"/>: no damaged record, nothing unreadable, and every
+        /// item that needs the user's yes covered by it, exactly.</summary>
+        internal static bool Admit(TickInstallPlan plan, TickConsent consent, TickInstallOutcome outcome)
+        {
+            if (plan.RecordProblem != null) { outcome.Refusal = "the record of what the catalog installed is damaged (" + plan.RecordProblem + ")"; return false; }
+            if (plan.Blocked.Count > 0) { outcome.Refusal = string.Join("; ", plan.Blocked.ToArray()); return false; }
+            var missing = new List<TickPlanItem>();
+            foreach (TickPlanItem item in plan.ConsentItems) if (consent == null || !consent.Covers(item)) missing.Add(item);
+            if (missing.Count > 0)
+            {
+                outcome.Refusal = Describe(missing) + " not agreed to";
+                return false;
+            }
+            return true;
+        }
+
         /// <summary>
-        /// Write a checked variant into the library as <paramref name="plan"/> says, as one transaction: the record is
-        /// opened (pending: the members and the removals) BEFORE anything is written, then the other members, then the
-        /// main member LAST (Studio's order), each with its stamp, then the removals, and only then the record is
-        /// committed. A failure anywhere leaves the record open, so the entry reads as Incomplete and a retry, which plans
-        /// from the same record, writes the same ids and finishes the same removals. Refuses, writing nothing, while the
-        /// plan has conflicts the user has not chosen to migrate or edits they have not agreed to discard.
-        /// <paramref name="fault"/> is null in production; the self-test throws from it at a named step.
+        /// Open the transaction BEFORE anything is written: the record with what this operation writes and empties, and
+        /// every hash an earlier interrupted operation may have written (its writes, removals and carried writes), so
+        /// nothing the catalog wrote is forgotten when the user switches from one operation to another. Consent is not
+        /// written: a retry asks again.
         /// </summary>
-        internal static TickInstallOutcome Install(TickInstallPlan plan, IDictionary<string, byte[]> bytesByKey, bool consentEdited,
-            bool migrate, string libraryRoot, Action<string> beforeRemove, Action<string> fault)
+        internal static void Open(TickInstallPlan plan, string libraryRoot)
+        {
+            CatalogPackRecord record = plan.ValidRecord ?? new CatalogPackRecord();
+            var pending = new CatalogPackPending { Operation = plan.Operation, Pack = plan.Pack };
+            if (record.Pending != null)
+            {
+                Carry(pending.Written, record.Pending.Written);
+                Carry(pending.Written, record.Pending.Members);
+                Carry(pending.Written, record.Pending.Remove);
+            }
+            foreach (TickPlanItem w in plan.Writes) pending.Members.Add(new CatalogPackFile { Key = w.Key, Id = w.Id, Sha256 = w.NewSha });
+            foreach (TickPlanItem r in plan.Removals)
+                pending.Remove.Add(new CatalogPackFile { Key = r.Key, Id = r.Id, Sha256 = r.OwnedSha });
+            record.Pending = pending;
+            plan.Record = new CatalogRecordRead { Status = CatalogRecordStatus.Valid, Record = record };
+            WriteRecord(plan.Entry, libraryRoot, record);
+        }
+
+        private static void Carry(List<CatalogPackFile> into, List<CatalogPackFile> from)
+        {
+            foreach (CatalogPackFile f in from)
+            {
+                bool seen = false;
+                foreach (CatalogPackFile g in into)
+                    if (string.Equals(g.Id, f.Id, StringComparison.OrdinalIgnoreCase) && string.Equals(g.Sha256, f.Sha256, StringComparison.OrdinalIgnoreCase)) { seen = true; break; }
+                if (!seen) into.Add(new CatalogPackFile { Key = f.Key, Id = f.Id, Sha256 = f.Sha256 });
+            }
+        }
+
+        /// <summary>Whether the folder an item names still holds exactly what the plan observed there; the reason otherwise.</summary>
+        internal static string Unchanged(TickPlanItem item, string libraryRoot)
+        {
+            CatalogFileObservation now = ObserveMember(libraryRoot, item.Id);
+            if (!now.SameAs(item.Observed))
+                return item.Id + "\\" + FileName + " changed since the plan was made (" + item.Observed + ", now " + now + "), so nothing more was changed";
+            return null;
+        }
+
+        /// <summary>
+        /// Write a checked variant as <paramref name="plan"/> says, as one transaction: the record opened first, then the
+        /// other members, the main member LAST, each target observed again right before it is written, then the removals,
+        /// then the commit. A failure or a change leaves the record open, so the entry reads as Incomplete and the next
+        /// attempt (asking again) finishes it. <paramref name="fault"/> is null in production; the self-test throws from it.
+        /// </summary>
+        internal static TickInstallOutcome Install(TickInstallPlan plan, IDictionary<string, byte[]> bytesByKey, TickConsent consent,
+            string libraryRoot, Action<string> beforeRemove, Action<string> fault)
         {
             var outcome = new TickInstallOutcome();
-            if (!Admit(plan, consentEdited, migrate, outcome)) return outcome;
+            if (!Admit(plan, consent, outcome)) return outcome;
             try
             {
-                Open(plan, consentEdited, migrate, libraryRoot);
+                Open(plan, libraryRoot);
                 Step(fault, "open");
-                var order = new List<CatalogPackFile>();
-                foreach (CatalogPackFile w in plan.Writes) if (!string.Equals(w.Id, plan.Entry, StringComparison.OrdinalIgnoreCase)) order.Add(w);
-                foreach (CatalogPackFile w in plan.Writes) if (string.Equals(w.Id, plan.Entry, StringComparison.OrdinalIgnoreCase)) order.Add(w);
-                foreach (CatalogPackFile w in order)
+                var order = new List<TickPlanItem>();
+                foreach (TickPlanItem w in plan.Writes) if (!string.Equals(w.Id, plan.Entry, StringComparison.OrdinalIgnoreCase)) order.Add(w);
+                foreach (TickPlanItem w in plan.Writes) if (string.Equals(w.Id, plan.Entry, StringComparison.OrdinalIgnoreCase)) order.Add(w);
+                foreach (TickPlanItem w in order)
                 {
+                    if (w.Action == TickAction.Keep) continue;
                     Step(fault, "write:" + w.Id);
+                    string changed = Unchanged(w, libraryRoot);
+                    if (changed != null) { outcome.Error = changed; return outcome; }
                     byte[] bytes = bytesByKey[w.Key];
                     string directory = CompanionProvenance.SafeLibraryDirectory(w.Id, libraryRoot);
                     Directory.CreateDirectory(directory);
@@ -452,74 +873,64 @@ namespace DesktopAICompanion
                     CompanionProvenance.WriteStamp(directory, CompanionProvenance.HashBytes(bytes));
                     outcome.Written.Add(w.Id);
                 }
-                Finish(plan, consentEdited, libraryRoot, beforeRemove, fault, outcome);
+                Finish(plan, consent, libraryRoot, beforeRemove, fault, outcome);
             }
             catch (Exception ex) { outcome.Error = ex.Message; }
             return outcome;
         }
 
-        /// <summary>Whether the plan may run as asked; the refusal, naming what needs the user's choice, otherwise.</summary>
-        internal static bool Admit(TickInstallPlan plan, bool consentEdited, bool migrate, TickInstallOutcome outcome)
-        {
-            if (plan.Conflicts.Count > 0 && !migrate)
-            {
-                outcome.Refusal = "this pack is already installed outside the catalog as " + string.Join(", ", plan.Conflicts.ToArray()) +
-                    ", and the app runs one copy of each pack member";
-                return false;
-            }
-            if (plan.Edited.Count > 0 && !consentEdited)
-            {
-                outcome.Refusal = string.Join(", ", plan.Edited.ToArray()) + " changed since the catalog installed " +
-                    (plan.Edited.Count == 1 ? "it" : "them");
-                return false;
-            }
-            return true;
-        }
-
-        /// <summary>Open the transaction: the record, with the writes and every removal (a migrated conflict or a consented
-        /// edit recorded with no hash, which is the consent), written before any member is.</summary>
-        internal static void Open(TickInstallPlan plan, bool consentEdited, bool migrate, string libraryRoot)
-        {
-            CatalogPackRecord record = plan.Record ?? new CatalogPackRecord();
-            var pending = new CatalogPackPending { Pack = plan.Pack };
-            pending.Members.AddRange(plan.Writes);
-            foreach (CatalogPackFile r in plan.Removals)
-                pending.Remove.Add(new CatalogPackFile { Key = r.Key, Id = r.Id,
-                    Sha256 = consentEdited && plan.Edited.Contains(r.Id) ? "" : r.Sha256 });
-            if (migrate)
-                foreach (string id in plan.Conflicts)
-                    if (!Contains(pending.Remove, id)) pending.Remove.Add(new CatalogPackFile { Id = id, Sha256 = "" });
-            record.Pending = pending;
-            plan.Record = record;
-            WriteRecord(plan.Entry, libraryRoot, record);
-        }
-
         /// <summary>
-        /// The removals, then the commit. A folder is removed only when it still holds what this entry wrote there, or the
-        /// removal carries the user's consent (no hash); anything else stays, the record stays open, and the outcome says
-        /// so. Each folder's companions are taken off the screen first (<paramref name="beforeRemove"/>).
+        /// The removals and migrations, then the commit. A folder is emptied only of animations.xml (when it still holds
+        /// what was observed, and that is either the catalog's or agreed to) and of the catalog's own stamp, and removed
+        /// only if nothing else is left in it; a migrated copy loses exactly the files the user was shown. A change since
+        /// the plan stops here with the record open.
         /// </summary>
-        internal static void Finish(TickInstallPlan plan, bool consentEdited, string libraryRoot, Action<string> beforeRemove,
+        internal static void Finish(TickInstallPlan plan, TickConsent consent, string libraryRoot, Action<string> beforeRemove,
             Action<string> fault, TickInstallOutcome outcome)
         {
-            CatalogPackRecord record = plan.Record;
-            foreach (CatalogPackFile r in new List<CatalogPackFile>(record.Pending.Remove))
+            CatalogPackRecord record = plan.ValidRecord;
+            foreach (TickPlanItem r in plan.Removals)
             {
                 string directory = CompanionProvenance.SafeLibraryDirectory(r.Id, libraryRoot);
-                if (Directory.Exists(directory))
+                if (!Directory.Exists(directory)) continue;
+                string changed = Unchanged(r, libraryRoot);
+                if (changed != null) { outcome.Error = changed; return; }
+                if (r.NeedsConsent && (consent == null || !consent.Covers(r))) { outcome.Error = r.Id + " was not agreed to, so it was kept"; return; }
+                Step(fault, "remove:" + r.Id);
+                if (beforeRemove != null) { try { beforeRemove(r.Id); } catch (Exception) { } }
+                string file = Path.Combine(directory, FileName);
+                if (r.Observed.State == CatalogFileState.Hashed) File.Delete(file);
+                string stamp = CompanionProvenance.StampPath(directory);
+                if (File.Exists(stamp))
                 {
-                    string current = HashOf(libraryRoot, r.Id);
-                    bool mayRemove = r.Sha256.Length == 0 || current.Length == 0 || OwnedHashes(record, r.Id).Contains(current);
-                    if (!mayRemove)
-                    {
-                        outcome.Error = r.Id + " changed since the catalog installed it, so it was kept";
-                        return;
-                    }
-                    Step(fault, "remove:" + r.Id);
-                    if (beforeRemove != null) { try { beforeRemove(r.Id); } catch (Exception) { } }
-                    Directory.Delete(directory, true);
-                    outcome.Removed.Add(r.Id);
+                    string stamped = CompanionProvenance.ReadStamp(directory);
+                    if (OwnedHashes(record, r.Id).Contains(stamped) || string.Equals(stamped, r.Observed.Hash, StringComparison.OrdinalIgnoreCase))
+                        File.Delete(stamp);
                 }
+                RemoveIfEmpty(directory);
+                outcome.Removed.Add(r.Id);
+            }
+            foreach (TickPlanItem m in plan.Conflicts)
+            {
+                if (consent == null || !consent.Covers(m)) { outcome.Error = m.Id + " was not agreed to, so it was kept"; return; }
+                string directory = CompanionProvenance.SafeLibraryDirectory(m.Id, libraryRoot);
+                var now = new SortedDictionary<string, CatalogFileObservation>(StringComparer.OrdinalIgnoreCase);
+                if (Directory.Exists(directory))
+                    foreach (string file in Directory.GetFiles(directory, "*", SearchOption.AllDirectories))
+                        now[file.Substring(directory.Length + 1)] = Observe(file);
+                bool same = now.Count == m.Files.Count;
+                foreach (KeyValuePair<string, CatalogFileObservation> f in m.Files)
+                {
+                    CatalogFileObservation seen;
+                    if (!now.TryGetValue(f.Key, out seen) || !seen.SameAs(f.Value)) same = false;
+                }
+                if (!same) { outcome.Error = m.Id + " changed since you were asked, so it was kept and nothing more was changed"; return; }
+                Step(fault, "migrate:" + m.Id);
+                if (beforeRemove != null) { try { beforeRemove(m.Id); } catch (Exception) { } }
+                foreach (KeyValuePair<string, CatalogFileObservation> f in m.Files) File.Delete(Path.Combine(directory, f.Key));
+                foreach (string sub in SubdirectoriesDeepestFirst(directory)) RemoveIfEmpty(sub);
+                RemoveIfEmpty(directory);
+                outcome.Removed.Add(m.Id);
             }
             Step(fault, "commit");
             record.Pack = record.Pending.Pack;
@@ -530,22 +941,37 @@ namespace DesktopAICompanion
             outcome.Complete = true;
         }
 
+        private static List<string> SubdirectoriesDeepestFirst(string directory)
+        {
+            var subs = new List<string>(Directory.Exists(directory) ? Directory.GetDirectories(directory, "*", SearchOption.AllDirectories) : new string[0]);
+            subs.Sort(delegate (string a, string b) { return b.Length.CompareTo(a.Length); });
+            return subs;
+        }
+
+        private static void RemoveIfEmpty(string directory)
+        {
+            if (Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).GetEnumerator().MoveNext())
+                Directory.Delete(directory, false);
+        }
+
         /// <summary>
-        /// Uninstall's first half: every member the record names other than the main member is removed (each off the
-        /// screen first), before the caller deletes the main member's folder and the record with it. Run under the same
-        /// transaction as an install, so a failure part way leaves the main member, its card and its record in place, and
-        /// Uninstall again finishes the rest. The user's yes to the uninstall question, which names the members and the
-        /// edited ones, is the consent to remove edited members.
+        /// Uninstall's first half, and the whole of cancelling an unfinished first install: every folder the record names
+        /// other than the main member's is emptied of the catalog's files under the same transaction, before the caller
+        /// removes the main member. A failure part way leaves the main member and its record to try again from. For a
+        /// cancel, the record goes at the commit and the main folder too when nothing else is left in it.
         /// </summary>
-        internal static TickInstallOutcome RemovePartners(TickInstallPlan plan, string libraryRoot, Action<string> beforeRemove,
-            Action<string> fault)
+        internal static TickInstallOutcome RemovePartners(TickInstallPlan plan, TickConsent consent, string libraryRoot,
+            Action<string> beforeRemove, Action<string> fault)
         {
             var outcome = new TickInstallOutcome();
-            if (plan.Record == null) { outcome.Complete = true; return outcome; }
+            if (plan.ValidRecord == null && plan.RecordProblem == null) { outcome.Complete = true; return outcome; }
+            if (!Admit(plan, consent, outcome)) return outcome;
             try
             {
-                Open(plan, true, false, libraryRoot);
-                Finish(plan, true, libraryRoot, beforeRemove, fault, outcome);
+                Open(plan, libraryRoot);
+                Finish(plan, consent, libraryRoot, beforeRemove, fault, outcome);
+                if (outcome.Complete && plan.Operation == "cancel")
+                    RemoveIfEmpty(CompanionProvenance.SafeLibraryDirectory(plan.Entry, libraryRoot));
             }
             catch (Exception ex) { outcome.Error = ex.Message; }
             return outcome;
@@ -559,42 +985,41 @@ namespace DesktopAICompanion
         // ---- freshness ------------------------------------------------------------------------------------------------
 
         /// <summary>
-        /// How the entry's installed files compare with <paramref name="plan"/> (what this host would install now). The
-        /// worst wins, in the order the pane warns: a file the user changed, no record of the main file, another copy of
-        /// the pack the app would run instead, an install that did not finish, then an update. Each recorded member is
-        /// classified against its recorded hash; a member the plan writes that the record does not hold is missing; a
-        /// member the record holds that the plan does not write is left over; a different pack id is an update.
+        /// How the entry's installed files compare with <paramref name="plan"/>, worst first: a damaged record, an
+        /// unreadable file, a file the user changed, no record of the main file, another copy of the pack, an unfinished
+        /// operation, then an update. Owned means proven by the record (or the main member's stamp), never by bytes alone.
         /// </summary>
         internal static CompanionFreshness Freshness(TickInstallPlan plan, string libraryRoot)
         {
-            CatalogPackRecord record = plan.Record;
-            CatalogPackFile main = plan.Writes.Count > 0 ? plan.Writes[0] : null;
-            if (main == null) return CompanionFreshness.NotInstalled;
-            string mainHash = HashOf(libraryRoot, main.Id);
-            string mainStamp = CompanionProvenance.ReadStamp(Path.Combine(libraryRoot, main.Id));
-            if (mainHash.Length == 0 && record == null) return CompanionFreshness.NotInstalled;
+            if (plan.RecordProblem != null) return CompanionFreshness.RecordDamaged;
+            CatalogPackRecord record = plan.ValidRecord;
+            List<TickPlanItem> writes = plan.Writes;
+            if (writes.Count == 0) return CompanionFreshness.NotInstalled;
+            TickPlanItem main = writes[0];
+            if (main.Observed.State == CatalogFileState.Absent && record == null) return CompanionFreshness.NotInstalled;
             CompanionFreshness worst = CompanionFreshness.UpToDate;
-            if (mainHash.Length == 0) worst = CompanionFreshness.UpdateAvailable;
-            else
+            if (plan.Blocked.Count > 0) worst = Worse(worst, CompanionFreshness.Unreadable);
+            if (main.Observed.State == CatalogFileState.Absent) worst = Worse(worst, CompanionFreshness.UpdateAvailable);
+            else if (main.Observed.State == CatalogFileState.Hashed)
             {
-                HashSet<string> owned = OwnedHashes(record, main.Id);
-                string recorded = owned.Contains(mainHash) ? mainHash : mainStamp;
-                worst = CompanionProvenance.Classify(mainHash, main.Sha256, recorded);
+                if (string.Equals(main.Observed.Hash, main.NewSha, StringComparison.OrdinalIgnoreCase)) { }
+                else if (main.Owned) worst = Worse(worst, CompanionFreshness.UpdateAvailable);
+                else if (record != null || CompanionProvenance.ReadStamp(Path.Combine(libraryRoot, main.Id)).Length > 0)
+                    worst = Worse(worst, CompanionFreshness.LocallyModified);
+                else worst = Worse(worst, CompanionFreshness.UnknownProvenance);
             }
-            for (int i = 1; i < plan.Writes.Count; i++)
+            for (int i = 1; i < writes.Count; i++)
             {
-                CatalogPackFile w = plan.Writes[i];
-                string current = HashOf(libraryRoot, w.Id);
+                TickPlanItem w = writes[i];
                 CompanionFreshness state;
-                HashSet<string> owned = OwnedHashes(record, w.Id);
-                if (owned.Count == 0 || current.Length == 0) state = CompanionFreshness.UpdateAvailable;
-                else if (string.Equals(current, w.Sha256, StringComparison.OrdinalIgnoreCase)) state = CompanionFreshness.UpToDate;
-                else state = owned.Contains(current) ? CompanionFreshness.UpdateAvailable : CompanionFreshness.LocallyModified;
+                if (w.Action == TickAction.Keep) state = CompanionFreshness.UpToDate;
+                else if (w.Action == TickAction.Create) state = CompanionFreshness.UpdateAvailable;
+                else state = w.Owned ? CompanionFreshness.UpdateAvailable : CompanionFreshness.LocallyModified;
                 worst = Worse(worst, state);
             }
-            foreach (CatalogPackFile r in plan.Removals)
-                if (HashOf(libraryRoot, r.Id).Length > 0)
-                    worst = Worse(worst, plan.Edited.Contains(r.Id) ? CompanionFreshness.LocallyModified : CompanionFreshness.UpdateAvailable);
+            foreach (TickPlanItem r in plan.Removals)
+                if (r.Observed.State == CatalogFileState.Hashed)
+                    worst = Worse(worst, r.Owned ? CompanionFreshness.UpdateAvailable : CompanionFreshness.LocallyModified);
             if (record != null && !string.Equals(record.Pack, plan.Pack, StringComparison.Ordinal))
                 worst = Worse(worst, CompanionFreshness.UpdateAvailable);
             if (record != null && record.Pending != null) worst = Worse(worst, CompanionFreshness.Incomplete);
@@ -611,11 +1036,13 @@ namespace DesktopAICompanion
         {
             switch (state)
             {
-                case CompanionFreshness.LocallyModified: return 5;
-                case CompanionFreshness.UnknownProvenance: return 4;
-                case CompanionFreshness.Shadowed: return 3;
-                case CompanionFreshness.Incomplete: return 2;
-                case CompanionFreshness.UpdateAvailable: return 1;
+                case CompanionFreshness.RecordDamaged: return 8;
+                case CompanionFreshness.Unreadable: return 7;
+                case CompanionFreshness.LocallyModified: return 6;
+                case CompanionFreshness.UnknownProvenance: return 5;
+                case CompanionFreshness.Shadowed: return 4;
+                case CompanionFreshness.Incomplete: return 3;
+                case CompanionFreshness.UpdateAvailable: return 2;
                 default: return 0;
             }
         }
@@ -649,8 +1076,8 @@ namespace DesktopAICompanion
         /// <summary>
         /// Check every downloaded member before anything is written: each one valid on its own (the validator every
         /// install uses), its header declaring the catalog's pack id and its own key, the main member the pack's main and
-        /// no other member claiming that role, and the set valid as one pack (PackValidator). The catalog can only say
-        /// what the files should be; this is where the files are held to it. Null when the set may be installed.
+        /// no other member claiming that role, and the set valid as one pack (PackValidator). Null when the set may be
+        /// installed.
         /// </summary>
         internal static string CheckMembers(CatalogTickVariant variant, IDictionary<string, byte[]> bytesByKey)
         {

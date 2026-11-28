@@ -7878,48 +7878,58 @@ Assert-True ($bdcLicenceFaults.Count -eq 0) (
 
 # ---- lane bl/c ----
 # A catalog companion's tick variant (N-shipped-shimeji-tick-01). --catalog-selftest drives the rules themselves on a
-# scratch library; the pane's download and uninstall are WPF and reach the network, so their WIRING is pinned here.
-# ORDER in FetchPetAsync: the file set chosen, every tick member checked and a refusal returning, the plan made, then the
-# two questions only the user can answer (another copy of the pack; files changed since the catalog wrote them), each
-# returning when declined, and only then the install; the classic file is written inside the record's transaction.
-# ORDER in UninstallPet (Codex's review, 2026-11-25): the entry's recorded members read before the question and named in
-# it, removed FIRST, and a failure returning before the main member's folder goes, so a hidden helper never outlives
-# the card it would be uninstalled from.
+# scratch library, including CatalogTickInstall.Decide, the question flow this pane's download, update and uninstall use;
+# the pane is WPF and reaches the network, so its WIRING is pinned here (Codex's reviews, 2026-11-25 and 2026-11-27).
+# ORDER in FetchPetAsync: the file set chosen, every member checked and a refusal returning, the plan made, the questions
+# asked through Decide (after the plan, so a yes names its items), then the install; the classic file is written inside
+# the record's transaction and observed again first. ABSENCE: no question before the plan exists (the old generic
+# "Update?" yes authorised whatever the plan later held); WITNESS: UninstallPet's own question matches the same pattern.
+# ORDER in UninstallPet: the record's members read and named, removed FIRST under the yes to exactly those items, and a
+# failure returning before the main member's folder goes. The unfinished-download removal works without the catalog.
 $blcFetch = Get-MethodBody $companionsPaneCodeHost 'private async Task FetchPetAsync(CatalogCompanion pet, Button trigger, bool isUpdate)' `
     @("`n        private ", "`n        internal ", "`n        public ")
 $blcUninstall = Get-MethodBody $companionsPaneCodeHost 'private void UninstallPet(string id, string name)' `
     @("`n        private ", "`n        internal ", "`n        public ")
-Assert-True ($blcFetch.Length -gt 0 -and $blcUninstall.Length -gt 0) 'bl/c: FetchPetAsync and UninstallPet were located'
+$blcReload = Get-MethodBody $companionsPaneCodeHost 'private void Reload()' @("`n        private ", "`n        internal ", "`n        public ", "`n        //")
+$blcUnfinished = Get-MethodBody $companionsPaneCodeHost 'private void RemoveUnfinished(string entryId)' @("`n        private ", "`n        internal ", "`n        public ", "`n        //")
+Assert-True ($blcFetch.Length -gt 0 -and $blcUninstall.Length -gt 0 -and $blcReload.Length -gt 0 -and $blcUnfinished.Length -gt 0) (
+    'bl/c: FetchPetAsync, UninstallPet, Reload and RemoveUnfinished were located')
 $blcAt = { param($body, $text) $body.IndexOf($text, [StringComparison]::Ordinal) }
 $blcReturnsBetween = { param($body, $from, $to) $from -ge 0 -and $to -gt $from -and $body.Substring($from, $to - $from) -cmatch '(?s)\{[^{}]*\breturn;\s*\}' }
 $blcChoose = & $blcAt $blcFetch 'CatalogTickInstall.Choose(pet, CatalogTickInstall.RunningHostVersion)'
 $blcCheck = & $blcAt $blcFetch 'CatalogTickInstall.CheckMembers(variant, memberBytes)'
 $blcRefusal = & $blcAt $blcFetch 'if (refusal != null)'
 $blcPlan = & $blcAt $blcFetch 'plan = CatalogTickInstall.PlanVariant(pet, variant, libraryRoot, bundledRoot);'
-$blcConflicts = & $blcAt $blcFetch 'if (plan.Conflicts.Count > 0)'
-$blcMigrate = & $blcAt $blcFetch 'migrate = true;'
-$blcEdited = & $blcAt $blcFetch 'if (plan.Edited.Count > 0 && !askedEdits)'
-$blcConsent = & $blcAt $blcFetch 'consentEdited = true;'
-$blcInstall = & $blcAt $blcFetch 'CatalogTickInstall.Install(plan, memberBytes, consentEdited, migrate, libraryRoot, RemoveFromScreen, null)'
-$blcOpen = & $blcAt $blcFetch 'CatalogTickInstall.Open(plan, consentEdited, migrate, libraryRoot);'
+$blcDecide = & $blcAt $blcFetch 'TickConsent consent = CatalogTickInstall.Decide(ref plan, replan, libraryRoot, display,'
+$blcInstall = & $blcAt $blcFetch 'CatalogTickInstall.Install(plan, memberBytes, consent, libraryRoot, RemoveFromScreen, null)'
+$blcAdmit = & $blcAt $blcFetch 'if (CatalogTickInstall.Admit(plan, consent, installed))'
+$blcOpen = & $blcAt $blcFetch 'CatalogTickInstall.Open(plan, libraryRoot);'
+$blcRecheck = & $blcAt $blcFetch 'string changed = CatalogTickInstall.Unchanged(plan.Writes[0], libraryRoot);'
 $blcClassic = & $blcAt $blcFetch 'SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);'
-$blcFinish = & $blcAt $blcFetch 'CatalogTickInstall.Finish(plan, consentEdited, libraryRoot, RemoveFromScreen, null, installed);'
+$blcFinish = & $blcAt $blcFetch 'CatalogTickInstall.Finish(plan, consent, libraryRoot, RemoveFromScreen, null, installed);'
 $blcOrdered = $blcChoose -ge 0 -and $blcCheck -gt $blcChoose -and (& $blcReturnsBetween $blcFetch $blcRefusal $blcPlan) -and
-    $blcConflicts -gt $blcPlan -and (& $blcReturnsBetween $blcFetch $blcConflicts $blcMigrate) -and
-    $blcEdited -gt $blcMigrate -and (& $blcReturnsBetween $blcFetch $blcEdited $blcConsent) -and
-    $blcInstall -gt $blcConsent -and $blcOpen -gt $blcConsent -and $blcClassic -gt $blcOpen -and $blcFinish -gt $blcClassic
+    $blcDecide -gt $blcPlan -and $blcInstall -gt $blcDecide -and $blcAdmit -gt $blcDecide -and $blcOpen -gt $blcAdmit -and
+    $blcRecheck -gt $blcOpen -and $blcClassic -gt $blcRecheck -and $blcFinish -gt $blcClassic
 Assert-True $blcOrdered (
-    "bl/c: the catalog download checks every member, plans, asks about another copy and changed files (each returning when declined), and only then installs " +
-    "(choose $blcChoose, check $blcCheck, plan $blcPlan, conflicts $blcConflicts, edited $blcEdited, install $blcInstall, open $blcOpen, classic write $blcClassic, finish $blcFinish)")
-$blcUPlan = & $blcAt $blcUninstall 'TickInstallPlan owned = CatalogTickInstall.PlanUninstall(id, AppPaths.LibraryPetsDirectory);'
+    "bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs, the classic file observed again first " +
+    "(choose $blcChoose, check $blcCheck, plan $blcPlan, decide $blcDecide, install $blcInstall, open $blcOpen, recheck $blcRecheck, classic write $blcClassic, finish $blcFinish)")
+$blcQuestion = 'MessageBox\.Show\('
+Assert-True ($blcFetch -cnotmatch $blcQuestion -and $blcUninstall -cmatch $blcQuestion) (
+    "bl/c: the catalog download asks no question of its own before the plan exists, only through Decide (WITNESS: UninstallPet's question matches)")
+$blcUPlan = & $blcAt $blcUninstall 'TickInstallPlan owned = CatalogTickInstall.PlanUninstall(id, AppPaths.LibraryPetsDirectory, false);'
 $blcUAsk = & $blcAt $blcUninstall '? This deletes it from your companion library." + alsoRemoved,'
-$blcUPartners = & $blcAt $blcUninstall 'CatalogTickInstall.RemovePartners(owned, AppPaths.LibraryPetsDirectory, RemoveFromScreen, null);'
+$blcUPartners = & $blcAt $blcUninstall 'CatalogTickInstall.RemovePartners(owned, TickConsent.To(owned), AppPaths.LibraryPetsDirectory, RemoveFromScreen, null);'
 $blcUFailed = & $blcAt $blcUninstall 'if (!partnersOut.Complete)'
 $blcUDelete = & $blcAt $blcUninstall 'Directory.Delete(dir, true);'
 Assert-True ($blcUPlan -ge 0 -and $blcUAsk -gt $blcUPlan -and $blcUPartners -gt $blcUAsk -and $blcUFailed -gt $blcUPartners -and
     (& $blcReturnsBetween $blcUninstall $blcUFailed $blcUDelete) -and $blcUDelete -gt $blcUFailed) (
-    "bl/c: uninstalling a catalog entry names its recorded members, removes them first, and returns on a failure before its own folder goes " +
+    "bl/c: uninstalling a catalog entry names its recorded members, removes them first under that yes, and returns on a failure before its own folder goes " +
     "(plan $blcUPlan, question $blcUAsk, members $blcUPartners, failure check $blcUFailed, delete $blcUDelete)")
+Assert-True ($blcReload -cmatch 'CatalogTickInstall\.UnfinishedInstalls\(AppPaths\.LibraryPetsDirectory\)' -and
+    $blcUnfinished -cmatch 'CatalogTickInstall\.PlanUninstall\(entryId, library, true\)' -and
+    $blcUnfinished -cmatch 'CatalogTickInstall\.RemovePartners\(plan, consent, library, RemoveFromScreen, null\)' -and
+    $blcUnfinished -cnotmatch '_lastCatalog|RemoteCatalogClient' -and $blcFetch -cmatch 'RemoteCatalogClient') (
+    "bl/c: an unfinished first download is listed with the installed companions and removed without the catalog (WITNESS: the download itself reads it)")
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

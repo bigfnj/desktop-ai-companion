@@ -6841,44 +6841,57 @@ CASES = (
      HARDENING, b"    $ErrorActionPreference = 'Continue'\n", b'',
      'WITNESS (S-016)'),
     # ---- lane bl/c ----
-    # A catalog companion's tick variant (N-shipped-shimeji-tick-01): the pane's download and uninstall wiring, and the
-    # --catalog-parse-file verdict counting a refused variant, pinned in runtime-hardening-selftest.ps1. Re-pointed after
-    # Codex's review (message 0b68db70): the questions that must return when declined, and the uninstall that must stop
-    # before the main member's folder when a member's removal fails. Generated from the live source bytes.
+    # A catalog companion's tick variant (N-shipped-shimeji-tick-01): the pane's download, uninstall and unfinished-download
+    # wiring and the --catalog-parse-file verdict, pinned in runtime-hardening-selftest.ps1, after Codex's reviews (messages
+    # 0b68db70 and 49871561). Generated from the live source bytes (lanes/c/rework2/gen_hardening2.py).
     (
         'bl/c: the catalog download installs tick members it never checked',
         PETSPANE,
         b'string refusal = await Task.Run(delegate { return CatalogTickInstall.CheckMembers(variant, memberBytes); })',
         b'string refusal = await Task.Run(delegate { return (string)null; })',
-        'bl/c: the catalog download checks every member, plans, asks about another copy and changed files',
+        'bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs',
     ),
     (
         'bl/c: a refused tick pack is installed anyway',
         PETSPANE,
         b'                        _status.Text = display + " failed validation: " + PaneText.Short(refusal);\n                        return;\n',
         b'                        _status.Text = display + " failed validation: " + PaneText.Short(refusal);\n',
-        'bl/c: the catalog download checks every member, plans, asks about another copy and changed files',
+        'bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs',
     ),
     (
-        'bl/c: declining to replace another copy of the pack installs anyway (Codex 1)',
+        'bl/c: the download asks a generic question before the plan exists again (re-review 1)',
         PETSPANE,
-        b'                            copies + ") was kept.";\n                        return;\n',
-        b'                            copies + ") was kept.";\n',
-        'bl/c: the catalog download checks every member, plans, asks about another copy and changed files',
+        b"            // No question before the download (Codex's re-review, 2026-11-27): a yes given before the final plan exists\n",
+        b'            // No question before the download (Codex\'s re-review, 2026-11-27): a yes given before the final plan exists\n            if (isUpdate && MessageBox.Show("Update?", "Update companion", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;\n',
+        'bl/c: the catalog download asks no question of its own before the plan exists',
     ),
     (
-        'bl/c: declining to discard changed files installs anyway (Codex 2)',
+        'bl/c: the classic file is written without being observed again (re-review 1)',
         PETSPANE,
-        b'                            (plan.Edited.Count == 1 ? "was" : "were") + " kept.";\n                        return;\n',
-        b'                            (plan.Edited.Count == 1 ? "was" : "were") + " kept.";\n',
-        'bl/c: the catalog download checks every member, plans, asks about another copy and changed files',
+        b'                            string changed = CatalogTickInstall.Unchanged(plan.Writes[0], libraryRoot);\n                            if (changed != null) installed.Error = changed;\n                            else\n',
+        b'                            string changed = null;\n                            if (changed != null) installed.Error = changed;\n                            else\n',
+        'bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs',
     ),
     (
-        "bl/c: a failed member removal still deletes the main member's folder (Codex 3)",
+        "bl/c: a failed member removal still deletes the main member's folder (review 3)",
         PETSPANE,
         b'                        " is still installed; Uninstall again to finish.";\n                    Reload();\n                    return;\n',
         b'                        " is still installed; Uninstall again to finish.";\n                    Reload();\n',
-        'bl/c: uninstalling a catalog entry names its recorded members, removes them first',
+        'bl/c: uninstalling a catalog entry names its recorded members, removes them first under that yes',
+    ),
+    (
+        'bl/c: the unfinished-download removal reaches for the catalog (re-review 4)',
+        PETSPANE,
+        b'            string library = AppPaths.LibraryPetsDirectory;\n            var outcome = new TickInstallOutcome();\n',
+        b'            string library = AppPaths.LibraryPetsDirectory;\n            var outcome = new TickInstallOutcome();\n            _lastCatalog = null;\n',
+        'bl/c: an unfinished first download is listed with the installed companions and removed without the catalog',
+    ),
+    (
+        'bl/c: an unfinished first download is no longer listed (re-review 4)',
+        PETSPANE,
+        b'                foreach (string unfinished in CatalogTickInstall.UnfinishedInstalls(AppPaths.LibraryPetsDirectory))\n                    _grid.Children.Add(BuildUnfinishedCard(unfinished));\n',
+        b'',
+        'bl/c: an unfinished first download is listed with the installed companions and removed without the catalog',
     ),
     (
         'bl/c: --catalog-parse-file passes a catalog with a tick variant refused',
