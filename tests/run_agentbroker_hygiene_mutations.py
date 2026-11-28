@@ -2097,7 +2097,9 @@ EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", 
 # N-audit-1106-049: StopReconnectAsync cancelling without awaiting the loop. It passed the old RECONNECT_SHUTDOWN_JOINED,
 # read after the whole node was disposed, 3 of 3; read as federation shutdown returns, that check failed it 5 of 5, by a
 # race; RECONNECT_SHUTDOWN_WAITS_FOR_PASS, which runs first, holds the pass and fails it by construction.
-# Count measured on the lane's healthy runs: paired reconnect 38 -> 48.
+# N-audit-1106-333: a late publisher appending each abandoned directory lookup's sessions to the returned list. It passed
+# while the fake released abandoned lookups with an empty directory for Guid.Empty.
+# Counts measured on the lane's healthy runs: paired reconnect 38 -> 48, runtime lifecycle 121 -> 122.
 NETWORK_POLICY = "tools/AgentBroker.Worker/Security/NetworkPolicy.cs"
 F1108_RECONNECT_GROUP = ("--paired-reconnect-only",)
 F1108_POLICY = "NETWORK_POLICY_{0}: an endpoint that breaks only this clause is refused and its twin accepted: {1}"
@@ -2135,9 +2137,15 @@ LANE_1108_F_WITNESSES = (
             (("        try { if (reconnect is not null) await reconnect; }\n",
               "        try { if (reconnect is not null) await Task.CompletedTask; }\n", 1),),
             "RECONNECT_SHUTDOWN_WAITS_FOR_PASS: federation shutdown returns only after the reconnect pass it interrupted has ended"),
+    Witness("f1108-directory-late-published", "tools/AgentBroker.Worker/BrokerRuntime.cs", "worker", ("--runtime-lifecycle-only",),
+            (("var remote = await federation.GetDirectoryAsync(peer, peerToken).WaitAsync(peerToken);",
+              "var lookup = federation.GetDirectoryAsync(peer, peerToken); _ = lookup.ContinueWith(late => { if (peerToken.IsCancellationRequested && "
+              "late.IsCompletedSuccessfully) lock (result) result.AddRange(late.Result.Sessions); }, TaskContinuationOptions.ExecuteSynchronously); "
+              "var remote = await lookup.WaitAsync(peerToken);", 1),),
+            "RUNTIME_DIRECTORY_LATE_IMMUTABLE: late peer completions do not alter the already published directory"),
 )
 WITNESSES = WITNESSES + LANE_1108_F_WITNESSES
-EXPECTED_COUNTS.update({("network", F1108_RECONNECT_GROUP): 48})
+EXPECTED_COUNTS.update({("network", F1108_RECONNECT_GROUP): 48, ("worker", ("--runtime-lifecycle-only",)): 122})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

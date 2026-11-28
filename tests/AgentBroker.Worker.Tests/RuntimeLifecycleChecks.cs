@@ -37,7 +37,15 @@ internal static partial class RuntimeLifecycleChecks
             try { await Within(runtime.DirectoryAsync(false, cancelled.Token), "RUNTIME_DIRECTORY_CANCELLATION"); throw new InvalidOperationException("Caller cancellation was swallowed."); }
             catch (OperationCanceledException) { check(true, "directory caller cancellation remains observable instead of returning a success-shaped partial result"); }
             string published = System.Text.Json.JsonSerializer.Serialize(directory);
-            federation.ReleasePending();
+            // Lane 1108-f (N-audit-1106-333): each abandoned lookup now completes late with a session its own peer could list
+            // (it used to complete with an empty directory for Guid.Empty, so a late publication had nothing to add and a
+            // mutant appending abandoned lookups' sessions to the returned list stayed green). The witness proves the late
+            // answers would pass the listing's own shape policy.
+            var released = federation.ReleasePending();
+            check(released.Count > 0 && released.All(late => AgentBroker.Worker.Federation.PeerDirectoryPolicy.HasValidShape(late, late.BrokerId,
+                    AgentBroker.Worker.Federation.PeerDirectoryPolicy.ListingMaximumSessions) && late.Sessions.Count == 1 &&
+                    late.Sessions[0].Address.BrokerId == late.BrokerId && !late.Sessions[0].IsPrivate && late.Sessions[0].LeaseUntil > DateTimeOffset.UtcNow),
+                "RUNTIME_DIRECTORY_LATE_WITNESS: every abandoned lookup completes late with a live public session of its own peer");
             await federation.DrainAsync();
             check(federation.Active == 0, "late transport completions drain");
             check(System.Text.Json.JsonSerializer.Serialize(directory) == published,
@@ -1471,7 +1479,8 @@ internal static partial class RuntimeLifecycleChecks
 
     private sealed class SlowDirectoryFederation(Guid readyPeer) : IPeerFederation
     {
-        private readonly ConcurrentBag<TaskCompletionSource<PeerDirectory>> pending = [];
+        private readonly ConcurrentBag<(Guid Peer, TaskCompletionSource<PeerDirectory> Completion)> pending = [];
+        private readonly ConcurrentBag<Task<PeerDirectory>> lookups = [];
         private int active, calls, peak;
         internal int Calls => Volatile.Read(ref calls);
         internal int Active => Volatile.Read(ref active);
@@ -1488,7 +1497,13 @@ internal static partial class RuntimeLifecycleChecks
         public Task ApprovePairAsync(Guid requestId, CancellationToken token) => throw new NotSupportedException();
         public void RejectPair(Guid requestId) { }
         public void RevokePeer(Guid brokerId) { }
-        public async Task<PeerDirectory> GetDirectoryAsync(PeerTrust peer, CancellationToken token)
+        public Task<PeerDirectory> GetDirectoryAsync(PeerTrust peer, CancellationToken token)
+        {
+            var lookup = LookupAsync(peer, token);
+            lookups.Add(lookup);
+            return lookup;
+        }
+        private async Task<PeerDirectory> LookupAsync(PeerTrust peer, CancellationToken token)
         {
             Interlocked.Increment(ref calls);
             int count = Interlocked.Increment(ref active), old;
@@ -1508,19 +1523,34 @@ internal static partial class RuntimeLifecycleChecks
                 if (UnavailablePeersReturnEmpty) return new(peer.BrokerId, []);
                 // Intentionally ignores cancellation to exercise the public directory's hard wait bound.
                 var completion = new TaskCompletionSource<PeerDirectory>(TaskCreationOptions.RunContinuationsAsynchronously);
-                pending.Add(completion);
+                pending.Add((peer.BrokerId, completion));
                 return await completion.Task;
             }
             finally { Interlocked.Decrement(ref active); }
         }
         public Task<MessageReceipt> SubmitAsync(PeerTrust peer, BrokerMessage message, CancellationToken token) => throw new NotSupportedException();
         public Task<MessageReceipt?> GetReceiptAsync(PeerTrust peer, Guid messageId, CancellationToken token) => Task.FromResult<MessageReceipt?>(null);
-        internal void ReleasePending()
-        { foreach (var completion in pending) completion.TrySetResult(new(Guid.Empty, [])); }
+        // Each abandoned lookup completes with what its peer would have answered in time: one live public session of its own.
+        internal IReadOnlyList<PeerDirectory> ReleasePending()
+        {
+            var released = new List<PeerDirectory>();
+            foreach (var (peer, completion) in pending)
+            {
+                var late = new PeerDirectory(peer, [new BrokerSession(new(peer, "synthetic-late", Guid.NewGuid()), "Late peer", "fake",
+                    SessionCapabilities.Receive, SessionActivity.Idle, DateTimeOffset.UtcNow.AddMinutes(1))]);
+                if (completion.TrySetResult(late)) released.Add(late);
+            }
+            return released;
+        }
+        // Waits for the lookup tasks themselves, not only the counter their bodies decrement before they complete. The
+        // continuation here is synchronous and registered after any the runtime attached when it started the lookup, so
+        // the runtime's synchronous ones (ContinueWith ExecuteSynchronously, an await) have run before it does.
         internal async Task DrainAsync()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             while (Active != 0) await Task.Delay(10, deadline.Token);
+            await Task.WhenAll(lookups.Select(lookup => lookup.ContinueWith(_ => { }, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default))).WaitAsync(deadline.Token);
         }
         public async ValueTask DisposeAsync() { ReleasePending(); await DrainAsync(); }
     }

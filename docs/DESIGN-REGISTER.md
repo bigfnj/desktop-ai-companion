@@ -8318,6 +8318,10 @@ could take for defects:
   stop that does not await the loop is seen by construction. `RECONNECT_SHUTDOWN_JOINED` now reads the task as federation
   shutdown returns; on an in-flight probe the same defect is a race there (it failed the mutant 5 of 5, and passed it
   3 of 3 when it was read after the whole node). The deterministic one runs first, so the registered witness names it.
+- **The late-directory check catches a late publisher that runs as the lookup completes (N-audit-1106-333).** The fake
+  now answers each abandoned lookup late with a live public session of its own peer, and the drain waits for the lookup
+  tasks with a synchronous continuation registered after the runtime's own. A publisher the runtime ran synchronously
+  or through an await has run by then; one it queued to the thread pool could still race the read.
 
 ## Known ABI gaps
 
