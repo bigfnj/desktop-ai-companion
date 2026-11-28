@@ -190,7 +190,12 @@ namespace DesktopAICompanion.AgentFlow
         {
             Id = "agentflow",
             Name = "AgentFlow",
-            Version = "1.12.5",  // 1.12.5: "Just keep a log" now keeps only a log (N-audit-1106-006, -007). Log mode no
+            Version = "1.12.6",  // 1.12.6: Shutdown hands the focus guard's removal to a worker, as the tick already
+                                 //        does, so closing the app never waits on it (N-audit-1106-093). The Status
+                                 //        card counts a prompt read on screen in VS Code as waiting, and no longer
+                                 //        claims None for sessions in an auto mode that nothing judged
+                                 //        (N-audit-1106-108).
+                                 // 1.12.5: "Just keep a log" now keeps only a log (N-audit-1106-006, -007). Log mode no
                                  //        longer plays the notification sound or the animation for a waiting prompt, and
                                  //        the session-limit watch no longer types pause messages into Claude Code panels
                                  //        in Log mode; the pane already greyed all three there. It still reads the panels

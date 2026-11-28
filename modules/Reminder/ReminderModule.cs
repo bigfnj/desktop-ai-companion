@@ -65,7 +65,11 @@ namespace DesktopAICompanion.ReminderModule
         {
             Id = Id,
             Name = "Reminder",
-            Version = "1.3.1",  // 1.3.1: burn-down wave 2 (lane w2-reminder-1). The Outlook and Zoom feeds keep a meeting
+            Version = "1.3.2",  // 1.3.2: the tray's Join never offers a meeting you declined while "Skip meetings
+                                //        I've declined" is on (N-bd-w6-reminder-1-01). A hush hold is logged once
+                                //        with its cause and once when it ends, and the switch reads "Stay quiet while
+                                //        presenting or while an app is fullscreen" (N-audit-1106-294).
+                                // 1.3.1: burn-down wave 2 (lane w2-reminder-1). The Outlook and Zoom feeds keep a meeting
                                 //        until it ENDS, as the .ics feed already did, so meeting.current, the Join entry
                                 //        and Remembrance's record offer no longer go blank two minutes into it; an
                                 //        all-day event is never meeting.current (N-audit-1106-042). A Zoom slot mark a

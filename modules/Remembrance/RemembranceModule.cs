@@ -87,7 +87,20 @@ namespace DesktopAICompanion.RemembranceModule
         {
             Id = Id,
             Name = "Remembrance",
-            Version = "2.10.1",  // 2.10.1: from the 2026-11-06 audit. "Transcribe a WAV file..." that fails on a
+            Version = "2.11.0",  // 2.11.0: the cloud provider's API key and its proof are one sealed record. Only
+                                 //        Validate proves a key, against the provider origin on screen (scheme, host
+                                 //        and port, IPv6 included); Refresh never sends an unproved key; a key saved
+                                 //        by an earlier version goes to no summary until Validate succeeds once
+                                 //        (N-audit-1106-278). A summary is sent only if, just before the transcript
+                                 //        leaves, it is still on and still bound for the same destination, the Ollama
+                                 //        fallback of an oversized transcript included, and the follow-up re-reads
+                                 //        its switch, scope and CLI at dispatch (N-audit-1106-389). Whisper setup
+                                 //        checks the downloaded model and zip against the SHA-256 the publisher
+                                 //        states before they get their names, says plainly what was and was not
+                                 //        verified, and rechecks a model already on disk against the record of its
+                                 //        verified download (N-audit-1106-390). The pull-shutdown self-check no
+                                 //        longer fails under load (N-remembrance-pull-shutdown-flake-01).
+                                 // 2.10.1: from the 2026-11-06 audit. "Transcribe a WAV file..." that fails on a
                                  //        capture's own recording no longer overwrites the transcript beside it with a
                                  //        stub, and the Status line gives the reason and says the earlier one is kept
                                  //        (N-audit-1106-040). whisper-cli runs in a job that ends it with the app, and a

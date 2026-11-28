@@ -185,7 +185,12 @@ namespace DesktopAICompanion.AiBrainModule
         {
             Id = "aibrain",
             Name = "AI Brain",
-            Version = "1.7.1",   // 1.7.1: from the 2026-11-06 audit (BACKLOG N-audit-1106-009..012, -122..-126, -128, -129).
+            Version = "1.8.0",   // 1.8.0: needs host 1.13.0. The Triggers card says whether the Ask hotkey registered
+                                 //        and, when Windows refused it, why (IHotkeyRegistration, N-audit-1106-013).
+                                 //        "Allow cloud data sharing" moves, under the same setting key, to the AI
+                                 //        brain card, which no engine choice greys, and every refusal that needs it
+                                 //        names that card (N-audit-1106-121).
+                                 // 1.7.1: from the 2026-11-06 audit (BACKLOG N-audit-1106-009..012, -122..-126, -128, -129).
                                  //        Refresh local models and Refresh cloud models list against the provider,
                                  //        base URL, key and local endpoint on screen, applied or not. A switch to the
                                  //        custom provider keeps a base URL typed in the same Apply. A connection
@@ -720,7 +725,10 @@ namespace DesktopAICompanion.AiBrainModule
             // shared assembly, so on an older host the interface type itself is missing and the method naming it fails
             // to compile at its first call; the floor makes that host refuse the module with a legible reason instead.
             // Publish only after app 1.5.0 has shipped.
-            MinHostVersion = "1.8.0",
+            // Raised to 1.13.0 on 2026-11-28 (backlog burn-down lane D, N-audit-1106-013): the Triggers card reads
+            // IHotkeyRegistration, which host 1.13.0 introduced in Contracts; on an older host the interface type is
+            // missing and the method naming it fails at its first call. Publish only after app 1.13.0 has shipped.
+            MinHostVersion = "1.13.0",
             // LaunchProcess: this module starts `ollama serve` (engine\OllamaClient.TryStartServer) and runs
             // tesseract.exe as a child for OCR (engine\AiBrain.RunOcrAsync), and no flag had ever said so on
             // the consent screen (F226: the flag shipped in host 1.2.5 naming this module as a holder, and no

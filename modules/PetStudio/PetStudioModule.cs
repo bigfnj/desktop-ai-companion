@@ -26,7 +26,20 @@ namespace DesktopAICompanion.PetStudioModule
         {
             Id = "petstudio",
             Name = "Companion Studio",
-            Version = "1.5.1",   // 1.5.1: the shared loader (source-linked Xml.cs, host 1.12.0) also lets go of each further
+            Version = "1.6.0",   // 1.6.0: Install pack never writes another pack's folders: an updated pack (a new
+                                 //        pack id) installs beside the earlier copy under fresh ids and says how to
+                                 //        remove the earlier one, a same-pack reinstall still asks before replacing,
+                                 //        and on host 1.13.0 fresh folders are created with the host's create-new
+                                 //        install, so an id that appears meanwhile is refused rather than overwritten
+                                 //        (N-audit-1106-309). One skin laid out as a pack offers the pack import,
+                                 //        with Convert as the default (N-audit-1106-313). Sprite thumbnails cut every
+                                 //        page of a paged sheet, and an edited page is decoded again
+                                 //        (N-shimeji-pages-thumbnails-01). From the shared validator and the
+                                 //        converter: an image anchor outside -4096..4096 is refused by name
+                                 //        (N-audit-1106-147); Import with recovery drops an attribute no source code
+                                 //        reads and names it (N-shimeji-corpus-refusals-01); WAV headers are read
+                                 //        before any sample buffer is allocated (N-shimeji-import-memory-01).
+                                 // 1.5.1: the shared loader (source-linked Xml.cs, host 1.12.0) also lets go of each further
                                  //        sheet page's base64 and proven bytes once its frames are staged; nothing a
                                  //        user sees changes. A version of its own because 1.5.0's payload was already
                                  //        on the catalog when this landed, and an install of it is offered an update

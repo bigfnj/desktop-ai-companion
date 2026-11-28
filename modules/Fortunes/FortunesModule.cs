@@ -129,7 +129,18 @@ namespace DesktopAICompanion.FortunesModule
         {
             Id = "fortunes",
             Name = "Fortunes",
-            Version = "1.2.2",   // 1.2.2: the smart index's embedding session runs on one intra-op thread with no
+            Version = "1.2.3",   // 1.2.3: a pack on disk that the loader refused is offered in Available online as a
+                                 //        repair, and Download selected replaces it only while it is still the file
+                                 //        that was shown: the refused file is held under a private name and hashed
+                                 //        against the digest shown at the press, the new pack is published without
+                                 //        replacing anything, and the refused copy is kept as <id>.refused, which the
+                                 //        loader never reads; a failure puts the listed copy back, or says where it
+                                 //        is kept and why (N-audit-1106-216). Every new pack is staged privately and
+                                 //        published create-new, so a file that appears meanwhile is never overwritten
+                                 //        and a cancelled download leaves nothing. On host 1.13.0 Check online and
+                                 //        Download selected no longer send the Windows sign-in to an authenticating
+                                 //        proxy, and a request that meets one says why (N-audit-1106-387).
+                                 // 1.2.2: the smart index's embedding session runs on one intra-op thread with no
                                  //        inter-op pool and no spinning, so a cold warm holds one core instead of
                                  //        every core (N-audit-1106-018). The vector cache refuses a file that
                                  //        claims more entries than the cache may hold instead of loading it cut
