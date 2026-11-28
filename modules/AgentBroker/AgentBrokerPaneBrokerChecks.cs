@@ -444,6 +444,74 @@ public sealed partial class AgentBrokerModule
         finally { module.Shutdown(); Pump(() => module.pending.IsCompleted, dispatcher); }
     }
 
+    // Lane 1108-u (N-broker-pane-pairing-01): the "This broker" row under Broker name shows this broker as the other
+    // workstation's Brokers list shows it, live, and claims no identity while no worker reports one. Each label has one
+    // killing mutation in tests/mutate-selftest-guards.py ("broker-pane: identity: ...").
+    private static void RunBrokerIdentityChecks(Action<bool, string> check, TestDispatcher dispatcher)
+    {
+        // A name with a zero-width space (Unicode Format) and an ampersand, both of which a peer's row removes.
+        var view = new BrokerSnapshot(Guid.NewGuid(), "Same name & co\u200B", "http://127.0.0.1:7432", "https://192.0.2.10:7433/",
+            [], [], [], [], new Dictionary<string, string>(), new string('A', 64));
+        string expected = view.BrokerId.ToString("N")[..8] + " Same name  co, as other workstations list it.";
+        var host = new TestHost();
+        host.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), "agentbroker-identity-synthetic")));
+        host.SettingsFor(Id).Set("enabled", "true");
+        // The saved setting differs from the name the worker advertises: the row shows the advertised one.
+        host.SettingsFor(Id).Set("name", "Saved name");
+        var module = new AgentBrokerModule(new PaneControl(), new StatusSupervisor(view)) { ClientSetup = new(new TestClientCommand()) };
+        // The other workstation: this broker discovered there, rendered by its own Brokers list.
+        var otherHost = new TestHost();
+        otherHost.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), "agentbroker-identity-other-synthetic")));
+        otherHost.SettingsFor(Id).Set("enabled", "true");
+        var asPeer = new PeerView(view.BrokerId, view.Name, "https://192.0.2.10:7433/", new string('A', 64));
+        var otherView = new BrokerSnapshot(Guid.NewGuid(), "Other", "http://127.0.0.1:7432", "https://192.0.2.20:7433/",
+            [asPeer], [], [], [], new Dictionary<string, string>(), new string('B', 64));
+        var other = new AgentBrokerModule(new PaneControl(), new StatusSupervisor(otherView)) { ClientSetup = new(new TestClientCommand()) };
+        try
+        {
+            module.Init(host); Pump(() => module.snapshot is not null, dispatcher);
+            other.Init(otherHost); Pump(() => other.snapshot is not null, dispatcher);
+            OptionsPane pane = host.OptionsPanes.Single();
+            var schema = pane.Schema.ToList();
+            int name = schema.FindIndex(field => field.Id == "name");
+            check(name >= 0 && schema.FindIndex(field => field.Id == "brokerIdentity") == name + 1 &&
+                schema[name + 1] is { Kind: SettingKind.Info, Group: "Connections", Label: BrokerIdentityLabel },
+                "BROKER_SELF_IDENTITY_ROW: the This broker row is the Info row directly under Broker name in Connections");
+
+            string shown = pane.Load()["brokerIdentity"];
+            string otherRow = otherHost.OptionsPanes.Single().Lists!.Single().LoadItems()
+                .SingleOrDefault(item => item.Group == DiscoveredGroup)?.Label ?? "(no Discovered row)";
+            check(shown == expected && shown == otherRow + ", as other workstations list it.",
+                "BROKER_SELF_IDENTITY_TEXT: This broker shows its short ID and sanitized name exactly as the other workstation's Discovered row: " + shown);
+
+            // Live: a rename reaches an open pane through InfoChanged, without a pane rebuild.
+            int notifications = 0;
+            pane.InfoChanged += () => notifications++;
+            var renamed = view with { Name = "Renamed" };
+            module.ApplyStatus(new(true, true, "running", renamed));
+            // The ID's own presence is BROKER_SELF_IDENTITY_TEXT's; this check owns only that the change is notified.
+            check(notifications > 0 && pane.Load()["brokerIdentity"].EndsWith("Renamed, as other workstations list it.", StringComparison.Ordinal),
+                "BROKER_SELF_IDENTITY_LIVE: a renamed broker's identity reaches an open pane without a rebuild");
+
+            // No worker status: no identity is claimed, neither the last one seen nor the saved setting.
+            string renamedShown = pane.Load()["brokerIdentity"];
+            check(shown.Length != 0 && shown != BrokerIdentityUnavailable && renamedShown.Length != 0 && renamedShown != BrokerIdentityUnavailable,
+                "WITNESS: BROKER_SELF_IDENTITY_UNAVAILABLE's fixture showed an identity while its worker reported one");
+            module.ApplyStatus(new(false, false, "worker_unresponsive"));
+            string lost = pane.Load()["brokerIdentity"];
+            module.SaveOptions(new Dictionary<string, string> { ["enabled"] = "false" });
+            string disabled = pane.Load()["brokerIdentity"];
+            check(lost == BrokerIdentityUnavailable && disabled == BrokerIdentityUnavailable &&
+                !lost.Contains(view.BrokerId.ToString("N")[..8], StringComparison.Ordinal),
+                "BROKER_SELF_IDENTITY_UNAVAILABLE: without a reporting worker, or with AgentBroker off, the row claims no identity: " + lost + " / " + disabled);
+        }
+        finally
+        {
+            module.Shutdown(); Pump(() => module.pending.IsCompleted, dispatcher);
+            other.Shutdown(); Pump(() => other.pending.IsCompleted, dispatcher);
+        }
+    }
+
     // Replaces the removed offer-question checks (withdrawn and late questions): a stale rendered row never approves a
     // replacement offer, only an explicit press on the freshly rendered row sends its exact request, and a restart clears
     // ticks and bindings so nothing old can be confirmed after it.

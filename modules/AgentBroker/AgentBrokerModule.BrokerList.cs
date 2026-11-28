@@ -89,6 +89,16 @@ public sealed partial class AgentBrokerModule
         ? "\u26A0 " + SafeBrokerName(peer) + ", " + CertificateDiffersHint
         : SafeBrokerName(peer);
 
+    // N-broker-pane-pairing-01 (lane 1108-u): this broker as the other workstation's Brokers list shows it, by the same
+    // BrokerRowLabel, in the row directly under the Broker name setting. Without it the short ID that tells two same-named
+    // brokers apart on one workstation could not be matched to a machine from the other one, and nothing in the pane said
+    // where the name is set. It is the name the running worker advertises, so an unapplied edit of Broker name never shows.
+    internal const string BrokerIdentityLabel = "This broker";
+    internal const string BrokerIdentityUnavailable = "Shown while the broker is running.";
+    private string BrokerIdentityText() => !shutDown && settings.Enabled && snapshot is { } view
+        ? BrokerRowLabel(new PeerView(view.BrokerId, view.Name, "", "")) + ", as other workstations list it."
+        : BrokerIdentityUnavailable;
+
     // The same broker in prose (result lines and the Pairing row): "<name> (<first 8 hex of the broker ID>)".
     private static string BrokerRowName(PeerView peer) => SafeBrokerName(peer) + " (" + ShortBrokerId(peer.BrokerId) + ")";
 

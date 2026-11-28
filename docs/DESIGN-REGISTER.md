@@ -8303,6 +8303,17 @@ reader could take for defects:
 - **Shutdown's focus-guard removal may not finish before the process ends (N-audit-1106-093).** It runs on a worker, as
   the tick's does; what it does not reach lapses with the guard's lease, the fallback the module already had.
 
+#### lane/1108-u
+
+Lane U of the AgentBroker 1.10.8 campaign (the owner's pane requests of 2026-11-11). Decisions a later reader could take
+for defects:
+
+- **"This broker" shows the name the running worker advertises, not the Broker name box (N-broker-pane-pairing-01).**
+  The row is there so the owner can match a short ID seen on the other workstation's Brokers list to this machine, so it
+  renders exactly what that list renders (`BrokerRowLabel` over the worker's own ID and name). An edited but unapplied
+  name never shows, and after Apply the row reads "Shown while the broker is running." until the restarted worker's first
+  status, because until then no other workstation can see the new name either.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

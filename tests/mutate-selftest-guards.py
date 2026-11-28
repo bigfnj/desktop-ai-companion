@@ -31860,6 +31860,47 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "whisper digest: the download is hashed BEFORE it gets the model's name"),
+    # ---- lane 1108-u (AgentBroker 1.10.8, the owner's pane requests) ----
+    # N-broker-pane-pairing-01: the "This broker" row under Broker name, graded through --module-selftest=agentbroker
+    # (AgentBrokerPaneBrokerChecks.cs, RunBrokerIdentityChecks). Named "broker-pane: identity: ..." so
+    # --only="broker-pane: identity" runs the set.
+    ('broker-pane: identity: the This broker row leaves Broker name',
+     AGENTBROKER_MODULE,
+     b'            new() { Id = "brokerIdentity", Label = BrokerIdentityLabel, Kind = SettingKind.Info, Group = "Connections" },\n'
+     b'            new() { Id = "loopbackPort", Label = "Local port", Kind = SettingKind.Int, Min = 1, Max = 65535, Group = "Connections" },\n',
+     b'            new() { Id = "loopbackPort", Label = "Local port", Kind = SettingKind.Int, Min = 1, Max = 65535, Group = "Connections" },\n'
+     b'            new() { Id = "brokerIdentity", Label = BrokerIdentityLabel, Kind = SettingKind.Info, Group = "Connections" },\n',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'BROKER_SELF_IDENTITY_ROW'),
+    ('broker-pane: identity: This broker shows the name without the short ID',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
+     b'        ? BrokerRowLabel(new PeerView(view.BrokerId, view.Name, "", "")) + ", as other workstations list it."\n',
+     b'        ? SafeBrokerName(new PeerView(view.BrokerId, view.Name, "", "")) + ", as other workstations list it."\n',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'BROKER_SELF_IDENTITY_TEXT'),
+    ('broker-pane: identity: This broker shows the raw advertised name',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
+     b'        ? BrokerRowLabel(new PeerView(view.BrokerId, view.Name, "", "")) + ", as other workstations list it."\n',
+     b'        ? ShortBrokerId(view.BrokerId) + " " + view.Name + ", as other workstations list it."\n',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'BROKER_SELF_IDENTITY_TEXT'),
+    ('broker-pane: identity: This broker is not in the notified Info set',
+     AGENTBROKER_MODULE,
+     b'        BrokerIdentityText(),\n',
+     b'',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'BROKER_SELF_IDENTITY_LIVE'),
+    ('broker-pane: identity: a broker that is not running shows the saved name',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
+     b'        : BrokerIdentityUnavailable;\n',
+     b'        : Safe(settings.Name, 48);\n',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'BROKER_SELF_IDENTITY_UNAVAILABLE'),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
