@@ -1097,17 +1097,27 @@ namespace DesktopAICompanion.RemembranceModule
             return now.Agent == atStop.Agent ? null : FollowUpMoved;
         }
 
-        /// <summary>Where a summary goes, as one comparable string: "off", the CLI, the cloud provider and its host, or the
-        /// local Ollama's host. Two reads that differ here send the transcript to different places. Pure.</summary>
+        /// <summary>Where a summary goes, as one comparable string: "off", the CLI, the cloud provider and its endpoint, or the
+        /// local Ollama's endpoint. Two reads that differ here send the transcript to different places. Pure.</summary>
         /// <param name="fitsOneCall">Whether this transcript fits one call: when it does not, a CLI or cloud route falls back
-        /// to the local map-reduce, so the local address is where it goes (R3). The local address is compared whole, scheme,
-        /// host and port: another port is another server.</param>
+        /// to the local map-reduce, so the local address is where it goes (R3).</param>
+        /// <remarks>Each endpoint is compared as <see cref="CloudProviders.EndpointIdentity"/> (Codex review of lane bl/d round
+        /// 2, point 2): scheme, host and effective port, and the base path with its case, since another port is another
+        /// service and a server may route paths that differ only in case to different back ends.</remarks>
         private static string SummaryVendorOf(bool on, CodingAgentKind cli, CloudCall cloud, string endpoint, bool fitsOneCall)
         {
             if (!on) return "off";
-            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);
+            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.EndpointIdentity(cloud.Url);
             if (fitsOneCall && cli != CodingAgentKind.None) return "cli " + cli;
-            return "local at " + OllamaSummarizer.NormalizeEndpoint(endpoint).ToLowerInvariant();
+            return "local at " + CloudProviders.EndpointIdentity(OllamaSummarizer.NormalizeEndpoint(endpoint));
+        }
+
+        /// <summary>--module-selftest: <see cref="SummaryVendorOf"/> for a cloud route at <paramref name="cloudUrl"/> (or none) and
+        /// the local address <paramref name="endpoint"/>.</summary>
+        internal static string SummaryVendorForSelfTest(string cloudUrl, string endpoint, bool fitsOneCall)
+        {
+            return SummaryVendorOf(true, CodingAgentKind.None, cloudUrl == null ? null : new CloudCall { Provider = "custom", Url = cloudUrl },
+                endpoint, fitsOneCall);
         }
 
         /// <summary>Why a summary read as <paramref name="atStop"/> must not go now that the settings read as
@@ -2841,8 +2851,10 @@ namespace DesktopAICompanion.RemembranceModule
 
                     // The cloud card's three (2.2.0), all on the provider, base URL, key and model ON SCREEN, greyed with their
                     // card off the cloud and refusing in words if a press reaches them anyway. Each rebuilds the pane, which
-                    // empties the key's box (the host's Secret editor; BACKLOG N-cli-token-04), so a typed key that Refresh
-                    // or Validate PROVES is saved there and then, and one the provider refuses is not.
+                    // empties the key's box (the host's Secret editor; BACKLOG N-cli-token-04), so a typed key the provider
+                    // accepts is saved there and then, and one it refuses is not. Only Validate PROVES a key (Codex review of
+                    // lane bl/d round 2, point 1): a key Refresh used is saved unproved, and Refresh never sends a saved key no
+                    // Validate has proved.
                     new PaneAction { Label = "Refresh cloud models", Group = SummaryRoute.CloudCardGroup, ReloadPaneAfter = true,
                         InvokeWithPendingAsync = RefreshCloudModelsAsync },
                     new PaneAction { Label = "Validate", Group = SummaryRoute.CloudCardGroup, ReloadPaneAfter = true,
@@ -3960,21 +3972,21 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>The key a press uses: one typed on screen (checked, never saved here), else the saved one. Null words
         /// when there is a key or none is needed yet; otherwise why the press cannot go on.</summary>
-        private string KeyForPress(IReadOnlyDictionary<string, string> pending, string host, out string key, out bool typed, out string withheld)
-        {
-            bool provingSaved;
-            return KeyForPress(pending, host, out key, out typed, out withheld, out provingSaved);
-        }
-
+        /// <param name="mayProve">True for Validate, the one press that proves a key: a SAVED key no press has proved goes only
+        /// with it (Codex review of lane bl/d round 2, point 1); for Refresh it is withheld, and the answer says so.</param>
         /// <param name="provingSaved">True when the press sends a SAVED key no press has proved yet: the press is the check
         /// that proves it, and an answer records the host (Codex review of lane bl/d, R1).</param>
-        private string KeyForPress(IReadOnlyDictionary<string, string> pending, string host, out string key, out bool typed, out string withheld,
-            out bool provingSaved)
+        /// <param name="generation">The key store's generation when the press began, captured BEFORE the store is read: what
+        /// the press commits, it commits only while the store is unchanged (point 1).</param>
+        private string KeyForPress(IReadOnlyDictionary<string, string> pending, string host, bool mayProve, out string key, out bool typed,
+            out string withheld, out bool provingSaved, out long generation)
         {
             key = null;
             typed = false;
             withheld = "";
             provingSaved = false;
+            CloudKeyStore store = _cloudKeys;
+            generation = store != null ? store.Generation : 0;
             string onScreen;
             if (pending != null && pending.TryGetValue("cloudApiKey", out onScreen) && IsTypedCloudKey(onScreen))
             {
@@ -3988,9 +4000,11 @@ namespace DesktopAICompanion.RemembranceModule
             if (keys != null && keys.Read(out saved) == CloudKeyStore.State.Unreadable)
                 return "The saved API key cannot be read by this Windows account (it was saved by another user, or on another machine). Enter it again, or press Remove key.";
             if (saved == null) return null;
-            if (!saved.Proved)
+            if (!saved.Proved && !mayProve)
+                withheld = KeyUncheckedNote;
+            else if (!saved.Proved)
             {
-                // A press is how a saved key gets checked: it goes to the host on screen, and an answer proves it there.
+                // Validate is how a saved key gets checked: it goes to the host on screen, and an answer proves it there.
                 key = saved.Key;
                 provingSaved = true;
             }
@@ -4001,11 +4015,11 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>What a press adds once a saved key no press had proved has answered: the proof recorded with it, atomically,
         /// unless the key changed meanwhile.</summary>
-        private string ProveSavedKey(string key, string host)
+        private string ProveSavedKey(string key, string host, long generation)
         {
             CloudKeyStore keys = _cloudKeys;
             string error = "the module has no key store";
-            if (keys != null && keys.TryProve(key, host, out error))
+            if (keys != null && keys.TryProve(key, host, generation, out error))
             {
                 Log("cloud: saved api key proved");
                 return " The saved API key answered, so summaries now send it to " + host + ".";
@@ -4061,15 +4075,30 @@ namespace DesktopAICompanion.RemembranceModule
         /// <summary>Save a typed key a press has just PROVED (the provider answered with it): the press rebuilds the pane,
         /// which empties the key's box, so an Apply afterwards would have nothing to save (2.2.0; the CLI token's 1.3.3 rule).
         /// The sentence to append to the press's answer.</summary>
-        private string KeepProvenKey(string key, string host)
+        private string KeepProvenKey(string key, string host, long generation)
         {
             CloudKeyStore keys = _cloudKeys;
             string error = "the module has no key store";
-            // The key and the host it was proved on, in ONE atomic write (N-audit-1106-278, R2): both saved, or neither.
-            if (keys != null && keys.TrySet(key, host, out error))
+            // The key and the host it was proved on, in ONE atomic write (N-audit-1106-278, R2): both saved, or neither. And only
+            // while the store is as the press found it (round-2 rework, point 1): a Remove or another key meanwhile wins.
+            if (keys != null && keys.TrySetIfUnchanged(generation, key, host, out error))
             {
                 Log("cloud: api key saved");
                 return " The API key typed in this card answered, and it is now saved: no Apply needed.";
+            }
+            return " The API key typed in this card answered but could not be saved: " + error + ".";
+        }
+
+        /// <summary>Refresh's counterpart of <see cref="KeepProvenKey"/>: the typed key is saved so the rebuilt pane does not lose
+        /// it, but UNPROVED, since only Validate proves a key (round-2 rework, point 1); and only while the store is unchanged.</summary>
+        private string KeepUnprovedKey(string key, long generation)
+        {
+            CloudKeyStore keys = _cloudKeys;
+            string error = "the module has no key store";
+            if (keys != null && keys.TrySetIfUnchanged(generation, key, null, out error))
+            {
+                Log("cloud: api key saved unproved");
+                return " The API key typed in this card answered, and it is now saved; press Validate once so summaries send it.";
             }
             return " The API key typed in this card answered but could not be saved: " + error + ".";
         }
@@ -4094,7 +4123,8 @@ namespace DesktopAICompanion.RemembranceModule
             // Only to the host the key was proved on (N-audit-1106-278), read with the key from its one record above: a key no
             // press has proved goes nowhere, and elsewhere the call goes with no key, as to a local server that needs none;
             // a failure says why.
-            string summaryHost = CloudProviders.HostOf(call.Url);
+            // The ORIGIN, scheme, host and effective port (point 2): the host alone let another service on the host reach it.
+            string summaryHost = CloudProviders.OriginOf(call.Url);
             string withheld = "";
             if (!string.IsNullOrEmpty(key) && !(saved != null && saved.Proved && KeyGoesTo(saved.ProvedHost, summaryHost)))
             {
@@ -4150,7 +4180,9 @@ namespace DesktopAICompanion.RemembranceModule
             bool typed;
             string withheld;
             bool provingSaved;
-            string refusal = KeyForPress(pending, CloudProviders.HostOf(call.Url), out key, out typed, out withheld, out provingSaved);
+            long generation;
+            string refusal = KeyForPress(pending, CloudProviders.OriginOf(call.Url), false, out key, out typed, out withheld, out provingSaved,
+                out generation);
             if (refusal != null) return "✗ " + refusal;
             string error;
             using (CloudSummarizer cloud = CloudSummarizer.TryCreate(call.Url, key, CloudHandlerForDiagnostics, out error))
@@ -4160,7 +4192,7 @@ namespace DesktopAICompanion.RemembranceModule
                 Log("cloud: list " + (listed.Ok ? "ok count=" + listed.Models.Count.ToString(CultureInfo.InvariantCulture) : listed.Category) +
                     " provider=" + call.Provider);
                 if (!listed.Ok) return "✗ " + listed.Failure + "." + withheld;
-                string kept = (typed ? KeepProvenKey(key, cloud.Host) : provingSaved ? ProveSavedKey(key, cloud.Host) : "") + withheld;
+                string kept = (typed ? KeepUnprovedKey(key, generation) : "") + withheld;
                 if (listed.Models.Count == 0) return "⚠ " + cloud.Host + " answered but listed no models." + kept;
                 _settings.Set("cloudModelsCache", string.Join("|", listed.Models));
                 string notPersisted;
@@ -4180,7 +4212,9 @@ namespace DesktopAICompanion.RemembranceModule
             bool typed;
             string withheld;
             bool provingSaved;
-            string refusal = KeyForPress(pending, CloudProviders.HostOf(call.Url), out key, out typed, out withheld, out provingSaved);
+            long generation;
+            string refusal = KeyForPress(pending, CloudProviders.OriginOf(call.Url), true, out key, out typed, out withheld, out provingSaved,
+                out generation);
             if (refusal != null) return "✗ " + refusal;
             string modelRefusal = CloudSummarizer.CheckModel(call.Model);
             if (modelRefusal != null) return "✗ " + modelRefusal;
@@ -4199,7 +4233,8 @@ namespace DesktopAICompanion.RemembranceModule
                 NotifyInfoChanged();   // the cloud card's Status row (N-cli-model-effort-07)
                 if (!answered.Ok) return "✗ " + answered.Failure + "." + withheld;
                 return "✓ " + cloud.Host + " answered in " + seconds + " s on " + call.Model + "." +
-                       (typed ? KeepProvenKey(key, cloud.Host) : provingSaved ? ProveSavedKey(key, cloud.Host) : "") + withheld;
+                       (typed ? KeepProvenKey(key, CloudProviders.OriginOf(call.Url), generation)
+                              : provingSaved ? ProveSavedKey(key, CloudProviders.OriginOf(call.Url), generation) : "") + withheld;
             }
         }
 
@@ -9418,7 +9453,7 @@ namespace DesktopAICompanion.RemembranceModule
                 // Validate on a with B saved sends B, which proves it there, and only then does a summary carry B.
                 s.Set("cloudEndpoint", "https://a.example.invalid/v1");
                 string proveA;
-                bool provedA = module._cloudKeys.TrySet(KeyA, "a.example.invalid", out proveA);
+                bool provedA = module._cloudKeys.TrySet(KeyA, "https://a.example.invalid", out proveA);
                 string withA = summaryCarried();
                 Dictionary<string, string> typedB = shown();
                 typedB["cloudApiKey"] = KeyB;
@@ -9428,10 +9463,37 @@ namespace DesktopAICompanion.RemembranceModule
                 string afterValidate = summaryCarried();
                 string twoKeys = "A " + withA + ", after Apply B " + afterApplyB + ", after Validate " + afterValidate + " proved on " + ProvedHostOf(module);
                 check("remembrance cloud key record: a new key Applied over a proved one is unproved until a press proves it, and neither key " +
-                      "reaches the old host meanwhile (A " + KeyA + ", after Apply B no key, after Validate " + KeyB + " proved on a.example.invalid " +
+                      "reaches the old host meanwhile (A " + KeyA + ", after Apply B no key, after Validate " + KeyB + " proved on https://a.example.invalid " +
                       "expected; got " + twoKeys + "; " + pressed + ")",
-                    provedA && appliedB && twoKeys == "A " + KeyA + ", after Apply B no key, after Validate " + KeyB + " proved on a.example.invalid" &&
-                    pressed.Contains("The saved API key answered, so summaries now send it to a.example.invalid."));
+                    provedA && appliedB && twoKeys == "A " + KeyA + ", after Apply B no key, after Validate " + KeyB + " proved on https://a.example.invalid" &&
+                    pressed.Contains("The saved API key answered, so summaries now send it to https://a.example.invalid."));
+
+                // ---- lane bl/d round-2 rework (Codex bdd89f78, point 2) ---- the key is bound to an ORIGIN: B, proved on
+                // https://a.example.invalid, goes to the same origin written with an explicit default port and another case, and
+                // not to another port of the same host.
+                s.Set("cloudEndpoint", "https://A.Example.Invalid:443/v1");
+                string sameOrigin = summaryCarried();
+                s.Set("cloudEndpoint", "https://a.example.invalid:8443/v1");
+                string otherPort = summaryCarried();
+                s.Set("cloudEndpoint", "https://a.example.invalid/v1");
+                check("remembrance cloud key: the saved key is bound to an origin, scheme, host and effective port, so another port of the " +
+                      "same host gets no key (B, then no key expected; got " + (sameOrigin == KeyB ? "B" : sameOrigin) + ", " + otherPort + ")",
+                    sameOrigin == KeyB && otherPort == "no key");
+                // ...and a queued summary compares the endpoint it was stopped with by origin AND base path, the path's case kept:
+                // for the one-call cloud route, and for the local address an oversized transcript falls back to.
+                string cloudAt = SummaryVendorForSelfTest("https://a.example.invalid/v1", OllamaSummarizer.DefaultEndpoint, true);
+                string[] cloudSame = { SummaryVendorForSelfTest("HTTPS://A.EXAMPLE.invalid:443/v1/", OllamaSummarizer.DefaultEndpoint, true) };
+                string[] cloudOther = { SummaryVendorForSelfTest("https://a.example.invalid:8443/v1", OllamaSummarizer.DefaultEndpoint, true),
+                                        SummaryVendorForSelfTest("https://a.example.invalid/V1", OllamaSummarizer.DefaultEndpoint, true) };
+                string localAt = SummaryVendorForSelfTest(null, "http://127.0.0.1:11434/api", false);
+                string[] localSame = { SummaryVendorForSelfTest(null, "HTTP://127.0.0.1:11434/api/", false) };
+                string[] localOther = { SummaryVendorForSelfTest(null, "http://127.0.0.1:11435/api", false),
+                                        SummaryVendorForSelfTest(null, "http://127.0.0.1:11434/API", false) };
+                check("remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path with " +
+                      "its case, for the cloud route and the oversized fallback (" + cloudAt + " | " + string.Join(" | ", cloudOther) + " | " +
+                      localAt + " | " + string.Join(" | ", localOther) + ")",
+                    cloudSame[0] == cloudAt && localSame[0] == localAt &&
+                    Array.TrueForAll(cloudOther, v => v != cloudAt) && Array.TrueForAll(localOther, v => v != localAt));
 
                 // R2: a typed key that answers but whose record cannot be written is reported, never "saved", and after a restart
                 // nothing claims it. The record's path is made a folder, which no atomic replace can write over.
@@ -9454,14 +9516,106 @@ namespace DesktopAICompanion.RemembranceModule
                 // R2: a proof for a key that is no longer the saved one is not recorded: B is saved unproved, and a press that ran
                 // with A (replaced while it ran) reports A's answer; the record keeps B, unproved.
                 string bError;
+                long beforeB = module._cloudKeys.Generation;
                 module._cloudKeys.TrySet(KeyB, out bError);
                 string proveError;
-                bool provedStale = module._cloudKeys.TryProve(KeyA, "a.example.invalid", out proveError);
+                bool provedStale = module._cloudKeys.TryProve(KeyA, "https://a.example.invalid", beforeB, out proveError);
                 string kept;
                 module._cloudKeys.Read(out kept);
                 check("remembrance cloud key record: a proof for a key replaced while the press ran is not recorded, and the new key stays " +
                       "unproved (" + provedStale + ", " + proveError + ", " + (kept == KeyB ? "B kept" : "B lost") + ", proved on '" + ProvedHostOf(module) + "')",
                     !provedStale && kept == KeyB && ProvedHostOf(module) == "");
+
+                // ---- lane bl/d round-2 rework (Codex bdd89f78, point 1) ---- a press commits what it proved only while the key
+                // store is as the press found it: a Remove (even of nothing) or another key saved while the provider is answering
+                // wins over the late answer. The provider holds its chat answer until the interference is done.
+                Func<Dictionary<string, string>, Action, string> heldValidate = delegate(Dictionary<string, string> values, Action during)
+                {
+                    int chatsBefore = provider.ChatCount;
+                    provider.Hold = new TaskCompletionSource<bool>();
+                    PaneAction action = PaneActionFor(host.OptionsPanes[host.OptionsPanes.Count - 1], SummaryRoute.CloudCardGroup, "Validate");
+                    Task<string> pressed = action.InvokeWithPendingAsync(values);
+                    Stopwatch waited = Stopwatch.StartNew();
+                    while (provider.ChatCount == chatsBefore && !pressed.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(10))
+                    {
+                        ui.Drain();
+                        Thread.Sleep(5);
+                    }
+                    if (during != null) during();
+                    provider.Hold.TrySetResult(true);
+                    while (!pressed.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(20))
+                    {
+                        ui.Drain();
+                        Thread.Sleep(5);
+                    }
+                    ui.Drain();
+                    provider.Hold = null;
+                    return pressed.IsCompleted && !pressed.IsFaulted ? pressed.Result ?? "" : "(no answer)";
+                };
+                const string KeyC = "sk-test-record-c-5555555555";
+                Func<string> recordNow = delegate
+                {
+                    CloudKeyStore.Credential c;
+                    CloudKeyStore.State st = module._cloudKeys.Read(out c);
+                    return st != CloudKeyStore.State.Saved || c == null ? st.ToString()
+                        : (c.Key == KeyA ? "A" : c.Key == KeyB ? "B" : c.Key == KeyC ? "C" : "other") + (c.Proved ? " proved" : " unproved");
+                };
+                string ignoredWords, ignoredLog;
+                // A typed key whose answer arrives after a Remove of NOTHING: the store was empty, and stays empty.
+                module._cloudKeys.Remove(out ignoredWords, out ignoredLog);
+                Dictionary<string, string> typedC = shown();
+                typedC["cloudApiKey"] = KeyC;
+                string lateAfterRemove = heldValidate(typedC, delegate { module.RemoveCloudKeyAsync(null).GetAwaiter().GetResult(); });
+                string afterRemove = recordNow();
+                check("remembrance cloud key press: a typed key that answers after a Remove (of nothing) is not saved (None expected; got " +
+                      afterRemove + "; " + lateAfterRemove + ")",
+                    afterRemove == "None" && lateAfterRemove.Contains("could not be saved: " + CloudKeyStore.ChangedDuringPress));
+                // ...and after another key was saved meanwhile: that key stays, unproved.
+                typedC = shown();
+                typedC["cloudApiKey"] = KeyC;
+                string lateAfterReplace = heldValidate(typedC, delegate { string e; module._cloudKeys.TrySet(KeyB, out e); });
+                string afterReplace = recordNow();
+                check("remembrance cloud key press: a typed key that answers after another key was saved does not overwrite it (B unproved " +
+                      "expected; got " + afterReplace + "; " + lateAfterReplace + ")",
+                    afterReplace == "B unproved" && lateAfterReplace.Contains("could not be saved: " + CloudKeyStore.ChangedDuringPress));
+                // A saved key's proof, when the key was removed and saved again (the same text) while the press ran: not recorded.
+                module._cloudKeys.Remove(out ignoredWords, out ignoredLog);
+                string aError;
+                module._cloudKeys.TrySet(KeyA, out aError);
+                string lateReAdded = heldValidate(shown(), delegate
+                {
+                    module.RemoveCloudKeyAsync(null).GetAwaiter().GetResult();
+                    string e;
+                    module._cloudKeys.TrySet(KeyA, out e);
+                });
+                string afterReAdd = recordNow();
+                check("remembrance cloud key press: a saved key removed and saved again while Validate ran is not proved by that press (A " +
+                      "unproved expected; got " + afterReAdd + "; " + lateReAdded + ")",
+                    afterReAdd == "A unproved" && lateReAdded.Contains("could not be recorded (" + CloudKeyStore.ChangedDuringPress + ")"));
+                // WITNESS: an undisturbed Validate of a typed key saves it, proved.
+                module._cloudKeys.Remove(out ignoredWords, out ignoredLog);
+                typedC = shown();
+                typedC["cloudApiKey"] = KeyC;
+                string undisturbed = heldValidate(typedC, null);
+                check("remembrance cloud key press: WITNESS an undisturbed Validate saves the typed key, proved (C proved expected; got " +
+                      recordNow() + "; " + undisturbed + ")",
+                    recordNow() == "C proved" && undisturbed.Contains("it is now saved: no Apply needed"));
+                // Only Validate proves: Refresh with a saved key no press has proved sends no key and proves nothing.
+                module._cloudKeys.Remove(out ignoredWords, out ignoredLog);
+                module._cloudKeys.TrySet(KeyA, out aError);
+                int requestsBefore;
+                lock (provider.Requests) requestsBefore = provider.Requests.Count;
+                string refreshed = Press(PaneActionFor(host.OptionsPanes[host.OptionsPanes.Count - 1], SummaryRoute.CloudCardGroup,
+                    "Refresh cloud models"), shown(), ui, TimeSpan.FromSeconds(10)) ?? "(no answer)";
+                string listedWith;
+                lock (provider.Requests)
+                {
+                    string[] listing = provider.Requests.Count > requestsBefore ? provider.Requests[provider.Requests.Count - 1] : null;
+                    listedWith = listing == null ? "no call" : listing[2] == "" ? "no key" : listing[2].Replace("Bearer ", "");
+                }
+                check("remembrance cloud key press: Refresh never sends a saved key no Validate has proved, and proves nothing (no key, A " +
+                      "unproved expected; got " + listedWith + ", " + recordNow() + "; " + refreshed + ")",
+                    listedWith == "no key" && recordNow() == "A unproved" && refreshed.Contains(KeyUncheckedNote.Trim()));
             }
             catch (Exception ex)
             {
@@ -9645,11 +9799,12 @@ namespace DesktopAICompanion.RemembranceModule
                     Dictionary<string, string> typedKey = CopyOf(onCloud);
                     typedKey["cloudApiKey"] = Key;
                     string refreshed = Press(PaneActionFor(pane, SummaryRoute.CloudCardGroup, "Refresh cloud models"), typedKey, ui, TimeSpan.FromSeconds(10));
-                    check("remembrance cloud: Refresh lists the provider's models and keeps the typed key it proved: " + refreshed,
+                    // Kept, but unproved: only Validate proves a key (Codex review of lane bl/d round 2, point 1).
+                    check("remembrance cloud: Refresh lists the provider's models and keeps the typed key, unproved until Validate: " + refreshed,
                         refreshed != null && refreshed.StartsWith("✓ cloud.example.invalid lists 2 models.", StringComparison.Ordinal) &&
-                        refreshed.Contains("it is now saved: no Apply needed") &&
+                        refreshed.Contains("it is now saved; press Validate once so summaries send it") &&
                         module._cloudKeys.Read(out readKey) == CloudKeyStore.State.Saved && readKey == Key &&
-                        ProvedHostOf(module) == "cloud.example.invalid" &&   // proved where it answered, in the same record (R2)
+                        ProvedHostOf(module) == "" &&
                         s.Get("cloudModelsCache", "") == "a-model-first|gpt-test-small");
                     shown = pane.Load();
                     check("remembrance cloud: after Refresh the dropdown asks for a pick over the provider's list, and nothing is picked for the user",
@@ -9672,9 +9827,10 @@ namespace DesktopAICompanion.RemembranceModule
                     check("remembrance live info: a cloud Validate tells the open pane once its answer is kept for the card's Status row: " +
                           string.Join(" | ", cloudSeen),
                         cloudSeen.Exists(n => n.StartsWith("\u2713 answered at ", StringComparison.Ordinal)));
-                    check("remembrance cloud: Validate makes one tiny call on the model on screen with the saved key: " + validated,
+                    check("remembrance cloud: Validate makes one tiny call on the model on screen with the saved key, which proves it: " + validated,
                         validated != null && validated.StartsWith("✓ cloud.example.invalid answered in", StringComparison.Ordinal) &&
-                        validated.EndsWith("on gpt-test-small.", StringComparison.Ordinal) && provider.ChatCount == 1 &&
+                        validated.EndsWith("on gpt-test-small. The saved API key answered, so summaries now send it to https://cloud.example.invalid.",
+                            StringComparison.Ordinal) && provider.ChatCount == 1 &&
                         pane.Load()["cloudStatus"].StartsWith("✓ answered at ", StringComparison.Ordinal));
                     // ---- lane bl/d ----
                     // N-audit-1106-278 (owner decision (b)): the saved key goes only to the host it was proved on. The same
@@ -9689,8 +9845,8 @@ namespace DesktopAICompanion.RemembranceModule
                     check("remembrance cloud key: the saved key goes only to the host a press proved it on; another host on screen gets no key and " +
                           "the answer says so (bound the key, other no key expected; got " + sentTo + "; " + otherHost + ")",
                         sentTo == "bound the key, other no key" && otherHost.StartsWith("✗ other.example.invalid refused the API key", StringComparison.Ordinal) &&
-                        otherHost.Contains("The saved API key was not sent: it was proved on cloud.example.invalid, not other.example.invalid.") &&
-                        ProvedHostOf(module) == "cloud.example.invalid");
+                        otherHost.Contains("The saved API key was not sent: it was proved on https://cloud.example.invalid, not https://other.example.invalid.") &&
+                        ProvedHostOf(module) == "https://cloud.example.invalid");
                     // Applied WITH the key typed in its row, the case that could leak it: a mutant that sends the key row to
                     // settings.json stored only Load's "set" while this Apply carried none (17/18, 2026-10-07).
                     Dictionary<string, string> applyWithKey = CopyOf(picked);

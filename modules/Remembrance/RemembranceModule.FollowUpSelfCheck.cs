@@ -596,7 +596,7 @@ namespace DesktopAICompanion.RemembranceModule
                         string keyError;
                         // Proved on the host this summary goes to, as a Validate there records it (N-audit-1106-278): a key is
                         // sent only to the host it was proved on, recorded with the key.
-                        bool keySaved = module._cloudKeys != null && module._cloudKeys.TrySet(CloudKey, "cloud.example.invalid", out keyError);
+                        bool keySaved = module._cloudKeys != null && module._cloudKeys.TrySet(CloudKey, "https://cloud.example.invalid", out keyError);
                         Dictionary<string, string> cloudScreen = CopyOf(pane.Load());
                         cloudScreen[SummaryRoute.SettingKey] = SummaryRoute.CloudDisplay;
                         cloudScreen["cloudProvider"] = "custom";

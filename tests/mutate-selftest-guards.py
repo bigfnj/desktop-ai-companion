@@ -8458,11 +8458,11 @@ CASES = (
 
     ("2.2.0-cloud: Refresh drops a typed key it proved",
      REMEMBRANCE_MODULE,
-     b'                string kept = (typed ? KeepProvenKey(key, cloud.Host) : provingSaved ? ProveSavedKey(key, cloud.Host) : "") + withheld;\n',
-     b'                string kept = (provingSaved ? ProveSavedKey(key, cloud.Host) : "") + withheld;\n',
+     b'                string kept = (typed ? KeepUnprovedKey(key, generation) : "") + withheld;\n',
+     b'                string kept = withheld;\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "Refresh lists the provider's models and keeps the typed key it proved"),
+     "Refresh lists the provider's models and keeps the typed key, unproved until Validate"),
 
     ("2.2.0-cloud: Load's \"set\" hint is taken for a typed key",
      REMEMBRANCE_MODULE,
@@ -30605,24 +30605,24 @@ CASES = (
      "remembrance cloud key: the saved key goes only to the host a press proved it on"),
     ("lane bl/d: cloud key: a proved key does not record the host it was proved on (N-audit-1106-278)",
      REMEMBRANCE_MODULE,
-     b'            if (keys != null && keys.TrySet(key, host, out error))\n',
-     b'            if (keys != null && keys.TrySet(key, null, out error))\n',
+     b'            if (keys != null && keys.TrySetIfUnchanged(generation, key, host, out error))\n',
+     b'            if (keys != null && keys.TrySetIfUnchanged(generation, key, null, out error))\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      # A documented two-label owner: with no record of where the key was proved, the binding falls back to the saved
      # route's host, which the summary leg has just moved to 127.0.0.1, so both legs that read the binding fail.
      # Since the round-1 rework the key and its proof are one record, so a typed key saved unproved is caught where Refresh
-     # saves it. A documented two-label owner: the Validate after it then proves the unproved key and says so, which its
-     # check (an answer ending at the model) does not expect.
-     ("remembrance cloud: Refresh lists the provider's models and keeps the typed key it proved",
-      "remembrance cloud: Validate makes one tiny call on the model on screen with the saved key")),
+     # saves it. Since the round-2 rework only Validate proves a key, so the typed key a Validate saves is where it shows.
+     "remembrance cloud key press: WITNESS an undisturbed Validate saves the typed key, proved"),
     ("lane bl/d: cloud key: a recording's summary sends the saved key to any host again (N-audit-1106-278)",
      REMEMBRANCE_MODULE,
      b'            if (!string.IsNullOrEmpty(key) && !(saved != null && saved.Proved && KeyGoesTo(saved.ProvedHost, summaryHost)))\n',
      b'            if (!string.IsNullOrEmpty(key) && !(saved != null && saved.Proved))\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "remembrance cloud key: a recording's summary to a host the saved key was not proved on"),
+     # A documented two-label owner since the round-2 rework (point 2): the origin check reads the same summary binding.
+     ("remembrance cloud key: a recording's summary to a host the saved key was not proved on",
+      "remembrance cloud key: the saved key is bound to an origin, scheme, host and effective port")),
     # N-host-module-update-runtime-01, graded by --wpf-options-selftest. "lane bl/d: runtime" for one --only.
     ("lane bl/d: runtime: Update all reads a framework load failure as the loader's text again (N-host-module-update-runtime-01)",
      os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
@@ -30718,18 +30718,28 @@ CASES = (
      "remembrance cloud key record: a new key Applied over a proved one is unproved"),
     ("lane bl/d rework: a key whose record could not be written is said to be saved (R2, N-audit-1106-278)",
      REMEMBRANCE_MODULE,
+     b'                return " The API key typed in this card answered, and it is now saved: no Apply needed.";\n'
+     b'            }\n'
      b'            return " The API key typed in this card answered but could not be saved: " + error + ".";\n',
+     b'                return " The API key typed in this card answered, and it is now saved: no Apply needed.";\n'
+     b'            }\n'
      b'            return " The API key typed in this card answered, and it is now saved: no Apply needed.";\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "remembrance cloud key record: a key that answered but could not be recorded says so"),
+     # A documented three-label owner since the round-2 rework: the two late-answer checks read the same words.
+     ("remembrance cloud key record: a key that answered but could not be recorded says so",
+      "remembrance cloud key press: a typed key that answers after a Remove (of nothing) is not saved",
+      "remembrance cloud key press: a typed key that answers after another key was saved does not overwrite it")),
     ("lane bl/d rework: a proof lands on a key replaced while the press ran (R2, N-audit-1106-278)",
      os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
-     b'            if (Read(out current) != State.Saved || current == null || !string.Equals(current.Key, key, StringComparison.Ordinal))\n',
-     b'            if (Read(out current) != State.Saved || current == null || key == null)\n',
+     b'                if (_generation != generation || Read(out current) != State.Saved || current == null)\n',
+     b'                if (Read(out current) != State.Saved || current == null)\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "remembrance cloud key record: a proof for a key replaced while the press ran is not recorded"),
+     # A documented two-label owner since the round-2 rework: a key replaced, and a key removed and saved again, are both
+     # told apart by the generation alone.
+     ("remembrance cloud key record: a proof for a key replaced while the press ran is not recorded",
+      "remembrance cloud key press: a saved key removed and saved again while Validate ran is not proved by that press")),
     # ---- lane bl/d round 2 (host) ----
     # N-bd-host-policy-1-07: the last-chance handler, graded by --hardening-selftest's probe child.
     ("lane bl/d r2: last chance: Main never installs the handler (N-bd-host-policy-1-07)",
@@ -30797,8 +30807,8 @@ CASES = (
     # R3/R4 (N-audit-1106-389): the effective destination for this transcript's size, and the follow-up's scope and CLI.
     ("lane bl/d rework R3/R4: over the one-call limit the cloud route is compared, not the Ollama address it falls back to (R3, N-audit-1106-389)",
      REMEMBRANCE_MODULE,
-     b'            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);\n',
-     b'            if (cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);\n',
+     b'            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.EndpointIdentity(cloud.Url);\n',
+     b'            if (cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.EndpointIdentity(cloud.Url);\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "remembrance summary route: over the one-call limit, a changed Ollama address holds the summary"),
@@ -30900,6 +30910,72 @@ CASES = (
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
      "packs (N-audit-1106-216): the download's status names the kept copy"),
+    # ---- lane bl/d round-2 rework (Codex bdd89f78) ----
+    # Point 1: a press commits only while the key store is as it found it; only Validate proves a key.
+    ("lane bl/d rw2 point 1: a Remove of nothing does not invalidate a running press (N-audit-1106-278)",
+     os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
+     b'                _generation++;\n                return RemoveRecord(out words, out logLine);\n',
+     b'                return RemoveRecord(out words, out logLine);\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance cloud key press: a typed key that answers after a Remove (of nothing) is not saved"),
+    # A declared two-label owner: a commit that ignores the generation loses to neither the Remove nor the replacement.
+    ("lane bl/d rw2 point 1: a typed key's late answer is saved whatever happened meanwhile (N-audit-1106-278)",
+     os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
+     b'                if (_generation != generation)\n',
+     b'                if (_generation != generation && generation < 0)\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("remembrance cloud key press: a typed key that answers after a Remove (of nothing) is not saved",
+      "remembrance cloud key press: a typed key that answers after another key was saved does not overwrite it")),
+    ("lane bl/d rw2 point 1: Refresh sends a saved key no Validate has proved (N-audit-1106-278)",
+     REMEMBRANCE_MODULE,
+     b'            if (!saved.Proved && !mayProve)\n',
+     b'            if (!saved.Proved && !mayProve && saved.Key == null)\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance cloud key press: Refresh never sends a saved key no Validate has proved"),
+    ("lane bl/d rw2 point 1: Refresh proves the typed key it used (N-audit-1106-278)",
+     REMEMBRANCE_MODULE,
+     b'                string kept = (typed ? KeepUnprovedKey(key, generation) : "") + withheld;\n',
+     b'                string kept = (typed ? KeepProvenKey(key, CloudProviders.OriginOf(call.Url), generation) : "") + withheld;\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     # A declared two-label owner: a key Refresh proved is already proved when the next Validate runs, so that Validate no
+     # longer says it proved the saved key.
+     ("remembrance cloud: Refresh lists the provider's models and keeps the typed key, unproved until Validate",
+      "remembrance cloud: Validate makes one tiny call on the model on screen with the saved key, which proves it")),
+    # Point 2: the key is bound to an origin; a queued summary's endpoints are compared with their port and base path.
+    ("lane bl/d rw2 point 2: a summary endpoint is compared without its base path (N-audit-1106-389)",
+     os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
+     b'            return OriginOf(text) + path;\n',
+     b'            return OriginOf(text);\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path"),
+    # A declared two-label owner: the origin feeds both the key's binding and the endpoint comparison.
+    ("lane bl/d rw2 point 2: an origin is the host without its port (N-audit-1106-278)",
+     os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
+     b'                   (uri.IsDefaultPort ? "" : ":" + uri.Port.ToString(CultureInfo.InvariantCulture));\n',
+     b'                   "";\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("remembrance cloud key: the saved key is bound to an origin, scheme, host and effective port",
+      "remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path")),
+    ("lane bl/d rw2 point 2: the one-call cloud route is compared by host again (N-audit-1106-389)",
+     REMEMBRANCE_MODULE,
+     b'            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.EndpointIdentity(cloud.Url);\n',
+     b'            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path"),
+    ("lane bl/d rw2 point 2: the oversized fallback's address is lowercased whole again (N-audit-1106-389)",
+     REMEMBRANCE_MODULE,
+     b'            return "local at " + CloudProviders.EndpointIdentity(OllamaSummarizer.NormalizeEndpoint(endpoint));\n',
+     b'            return "local at " + OllamaSummarizer.NormalizeEndpoint(endpoint).ToLowerInvariant();\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
