@@ -615,6 +615,58 @@ namespace DesktopAICompanion.RemembranceModule
                             keySaved && cloudDone && chat != null && chat[3].Contains("SENTINEL-SCREEN-PROMPT-31cd") && chat[3].Contains("orchard harvest moves") &&
                             !chat[3].Contains("Topics: a part"));
 
+                        // ---- lane bl/d round-1 rework (R4) ---- (last in this block: it leaves the follow-up's CLI and scope SAVED,
+                        // which the earlier checks of a fresh, never-saved follow-up must not see) the follow-up's scope and CLI,
+                        // changed WHILE the summary is being
+                        // answered (the fake CLI applies the change as the summary call arrives), are read again at dispatch: a
+                        // narrower scope is honoured, another CLI holds it. WITNESS: with no change the transcript goes with it.
+                        Func<FakeCliCall, CancellationToken, Task<CliProcessResult>> answering = fake.Respond;
+                        Func<Action, string> duringSummary = delegate(Action change)
+                        {
+                            bool changed = false;
+                            fake.Respond = delegate(FakeCliCall call, CancellationToken token)
+                            {
+                                if (call.IsModelCall && !changed && !PromptOf(call).StartsWith("SENTINEL-FOLLOWUP-PROMPT", StringComparison.Ordinal))
+                                {
+                                    changed = true;
+                                    if (change != null) change();
+                                }
+                                return answering(call, token);
+                            };
+                            fake.Clear();
+                            recordOnce();
+                            pumpUntil(delegate
+                            {
+                                string now = module.StatusLine();
+                                return now.StartsWith("Transcript + summary + follow-up", StringComparison.Ordinal) ||
+                                       now.StartsWith("Transcript + summary (follow-up", StringComparison.Ordinal);
+                            });
+                            fake.Respond = answering;
+                            FakeCliCall follow = fake.Calls.Find(c => c.IsModelCall && PromptOf(c).StartsWith("SENTINEL-FOLLOWUP-PROMPT", StringComparison.Ordinal));
+                            // The Status line up to the recording's name, which starts with its date; a prompt note may follow the name.
+                            string line = module.StatusLine();
+                            System.Text.RegularExpressions.Match named = System.Text.RegularExpressions.Regex.Match(line, @"^(.*?): \d{4}-\d{2}-\d{2} ");
+                            return (named.Success ? named.Groups[1].Value : line) + ": " +
+                                   (follow == null ? "no follow-up" : PromptOf(follow).Contains("TRANSCRIPT:") ? "with the transcript" : "without the transcript");
+                        };
+                        s.Set(FollowUp.OnKey, "true");
+                        s.Set(FollowUp.CliKey, CodingAgents.CodexId);
+                        s.Set(FollowUp.InputKey, FollowUp.InputBothId);
+                        string scopeKept = duringSummary(null);
+                        string scopeNarrowed = duringSummary(delegate { s.Set(FollowUp.InputKey, FollowUp.InputSummaryId); });
+                        s.Set(FollowUp.InputKey, FollowUp.InputBothId);
+                        string cliMoved = duringSummary(delegate { s.Set(FollowUp.CliKey, CodingAgents.ClaudeId); });
+                        s.Set(FollowUp.CliKey, CodingAgents.CodexId);
+                        s.Set(FollowUp.InputKey, FollowUp.InputSummaryId);
+                        check("remembrance summary route: a follow-up narrowed to the summary while the summary runs leaves the transcript out (" +
+                              "with the transcript, then without it expected; got " + scopeKept + " / " + scopeNarrowed + ")",
+                            scopeKept == "Transcript + summary + follow-up: with the transcript" &&
+                            scopeNarrowed == "Transcript + summary + follow-up: without the transcript");
+                        check("remembrance summary route: a follow-up whose CLI changed while the summary runs is held, and the Status line says why (" +
+                              "Transcript + summary (follow-up not sent: the follow-up's CLI changed after the recording stopped): no follow-up expected; got " +
+                              cliMoved + ")",
+                            cliMoved == "Transcript + summary (follow-up not sent: the follow-up's CLI changed after the recording stopped): no follow-up");
+
                         everyLine.AddRange(host.LoggedLines);
                         check("remembrance 2.8.0 follow-up: no log line carries the prompts, the transcript, the summary or the follow-up's answer (" +
                               everyLine.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + " lines, N-audit-1106-285)",

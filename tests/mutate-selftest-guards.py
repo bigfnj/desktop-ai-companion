@@ -30457,8 +30457,8 @@ CASES = (
     # N-audit-1106-389: the follow-up's switch is not read again.
     ("lane bl/d: remembrance: a follow-up turned off after the stop still runs (N-audit-1106-389)",
      os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.cs"),
-     b'                    if (summaryWritten && followUp.On && !ReadOnUi(delegate { return FollowUpCallFrom(_settings).On; }, false))\n',
-     b'                    if (summaryWritten && followUp.On && !ReadOnUi(delegate { return true; }, false))\n',
+     b'            if (!now.On) return FollowUpTurnedOff;\n',
+     b'',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "remembrance summary route: a follow-up turned off while the recording transcribes is not sent"),
@@ -30794,7 +30794,7 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "data folder: the old shared folder moves to the one module that maps to it"),
-    # R3 (N-audit-1106-389): over the one-call limit the destination is the Ollama address the summary falls back to.
+    # R3/R4 (N-audit-1106-389): the effective destination for this transcript's size, and the follow-up's scope and CLI.
     ("lane bl/d rework R3/R4: over the one-call limit the cloud route is compared, not the Ollama address it falls back to (R3, N-audit-1106-389)",
      REMEMBRANCE_MODULE,
      b'            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.HostOf(cloud.Url);\n',
@@ -30802,6 +30802,20 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "remembrance summary route: over the one-call limit, a changed Ollama address holds the summary"),
+    ("lane bl/d rework R3/R4: a follow-up narrowed after the stop still sends the transcript (R4, N-audit-1106-389)",
+     REMEMBRANCE_MODULE,
+     b'                        if (followUpHeld == null && !nowFollowUp.ReadsTranscript) followUp.ReadsTranscript = false;\n',
+     b'',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance summary route: a follow-up narrowed to the summary while the summary runs leaves the transcript out"),
+    ("lane bl/d rework R3/R4: a follow-up whose CLI changed after the stop is sent anyway (R4, N-audit-1106-389)",
+     REMEMBRANCE_MODULE,
+     b'            return now.Agent == atStop.Agent ? null : FollowUpMoved;\n',
+     b'            return null;\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance summary route: a follow-up whose CLI changed while the summary runs is held"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

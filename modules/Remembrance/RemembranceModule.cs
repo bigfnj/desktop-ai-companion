@@ -1084,6 +1084,18 @@ namespace DesktopAICompanion.RemembranceModule
         internal const string SummaryMoved = "where the summary runs changed after the recording stopped";
         internal const string SummaryUnreadable = "the summary settings could not be read again";
         internal const string FollowUpTurnedOff = "it was turned off after the recording stopped";
+        internal const string FollowUpMoved = "the follow-up's CLI changed after the recording stopped";
+        internal const string FollowUpUnreadable = "the follow-up settings could not be read again";
+
+        /// <summary>Why a follow-up read as <paramref name="atStop"/> must not go now that its settings read as
+        /// <paramref name="now"/> (null: could not be read), or null when it may (R4). A narrower scope is not a reason to
+        /// hold: the caller sends the narrower one.</summary>
+        private static string FollowUpHeldBack(FollowUpCall atStop, FollowUpCall now)
+        {
+            if (now == null) return FollowUpUnreadable;
+            if (!now.On) return FollowUpTurnedOff;
+            return now.Agent == atStop.Agent ? null : FollowUpMoved;
+        }
 
         /// <summary>Where a summary goes, as one comparable string: "off", the CLI, the cloud provider and its host, or the
         /// local Ollama's host. Two reads that differ here send the transcript to different places. Pure.</summary>
@@ -1445,10 +1457,19 @@ namespace DesktopAICompanion.RemembranceModule
                     if (summaryWritten) _lastStatus += promptNote;
                     // The follow-up's switch is re-read too, as the summary's is above (N-audit-1106-389): it sends the summary,
                     // and with it perhaps the transcript, to a CLI.
-                    if (summaryWritten && followUp.On && !ReadOnUi(delegate { return FollowUpCallFrom(_settings).On; }, false))
+                    // Its scope and destination too, not only its switch (Codex review of lane bl/d, R4): a narrower scope set
+                    // since the stop is honoured (the transcript left out), and another CLI holds the follow-up with the reason.
+                    string followUpHeld = null;
+                    if (summaryWritten && followUp.On)
                     {
-                        Log("follow-up not sent: " + FollowUpTurnedOff);
-                        _lastStatus = "Transcript + summary (follow-up not sent: " + FollowUpTurnedOff + "): " + paths.BaseName + promptNote;
+                        FollowUpCall nowFollowUp = ReadOnUi<FollowUpCall>(delegate { return FollowUpCallFrom(_settings); }, null);
+                        followUpHeld = FollowUpHeldBack(followUp, nowFollowUp);
+                        if (followUpHeld == null && !nowFollowUp.ReadsTranscript) followUp.ReadsTranscript = false;
+                    }
+                    if (followUpHeld != null)
+                    {
+                        Log("follow-up not sent: " + followUpHeld);
+                        _lastStatus = "Transcript + summary (follow-up not sent: " + followUpHeld + "): " + paths.BaseName + promptNote;
                     }
                     // The follow-up (2.8.0): after a summary that was WRITTEN, whichever engine wrote it, when the step is on.
                     // remembrance.busy goes first: a follow-up runs on a CLI, and nothing of it runs on this machine's GPU.
