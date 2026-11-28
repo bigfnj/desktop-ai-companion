@@ -8303,6 +8303,13 @@ reader could take for defects:
 - **Shutdown's focus-guard removal may not finish before the process ends (N-audit-1106-093).** It runs on a worker, as
   the tick's does; what it does not reach lapses with the guard's lease, the fallback the module already had.
 
+#### lane/1108-p
+
+An attachment pull can have several callers. The pull owns its linked cancellation source and schedules its
+disposal once, after its task completes. A caller that abandons a retired pull continues to the inbox cleanup.
+That cleanup still consults the admission state before removing files. The lifecycle checks use controlled task
+completion to verify the ownership rules without relying on network timing.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of
