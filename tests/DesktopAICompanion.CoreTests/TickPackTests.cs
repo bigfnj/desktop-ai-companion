@@ -106,78 +106,26 @@ namespace DesktopAICompanion
                 "An empty name (the source's default) was reported or asked of the host.");
         }
 
-        private sealed class PackSwitchStore : ITickSwitchStore
-        {
-            public readonly Dictionary<string, bool> Values = new Dictionary<string, bool>(StringComparer.Ordinal);
-            public bool? Get(string typeId, string key) { bool v; return Values.TryGetValue(typeId + "|" + key, out v) ? v : (bool?)null; }
-        }
-
-        private static void TestTickPackSwitchesMerged()
-        {
-            // N-shimeji-host-02, owner-delegated decision (A): the main card shows the union of every member's rows, main
-            // first; a box is on only when every member using its key is on (each by its own row's default); a change is
-            // written to every member using the key, and to no other.
-            var mainRows = new List<TickSettingRow>
-            {
-                new TickSettingRow { Key = TickTypeSwitches.Transformation, Label = "Transformation", DefaultOn = true },
-                new TickSettingRow { Key = "toggle:Hop", Label = "Hops", DefaultOn = true },
-            };
-            var eggRows = new List<TickSettingRow> { new TickSettingRow { Key = TickTypeSwitches.Transformation, Label = "Transformation", DefaultOn = true } };
-            var helperRows = new List<TickSettingRow>
-            {
-                new TickSettingRow { Key = TickTypeSwitches.WindowActions, Label = "Let it move windows", DefaultOn = false },
-                new TickSettingRow { Key = "toggle:Hop", Label = "Hops", DefaultOn = false },
-            };
-            List<TickPackSwitch> merged = TickPackSwitches.Merge(new[]
-            {
-                new KeyValuePair<string, IList<TickSettingRow>>("p-main", mainRows),
-                new KeyValuePair<string, IList<TickSettingRow>>("p-egg", eggRows),
-                new KeyValuePair<string, IList<TickSettingRow>>("p-helper", helperRows),
-            });
-            string shape = string.Join(", ", merged.ConvertAll(s => s.Row.Key + "=" + string.Join("+", s.Members.ConvertAll(m => m.Key))));
-            AssertEqual("Transformation=p-main+p-egg, toggle:Hop=p-main+p-helper, WindowActions=p-helper", shape,
-                "The main card's switches were not the union of the members' rows, main first: " + shape);
-            var store = new PackSwitchStore();
-            TickPackSwitch transform = merged[0], hop = merged[1];
-            AssertTrue(TickPackSwitches.IsOn(store, transform) && !TickPackSwitches.IsOn(store, hop),
-                "A merged box did not read on only when every member using it is on, by each member's own default (Hops: main on, helper off).");
-            store.Values["p-egg|" + TickTypeSwitches.Transformation] = false;
-            AssertTrue(!TickPackSwitches.IsOn(store, transform),
-                "A merged box read on while a hidden member using the key had it off.");
-            TickPackSwitches.Set(transform, true, (id, key, on) => store.Values[id + "|" + key] = on);
-            AssertTrue(store.Values.Count == 2 && store.Values["p-main|" + TickTypeSwitches.Transformation] && store.Values["p-egg|" + TickTypeSwitches.Transformation]
-                       && TickPackSwitches.IsOn(store, transform),
-                "A click did not write the key to every member that uses it, and to no other: " + string.Join(", ", store.Values.Keys));
-        }
-
-        private static PackIndexEntry OwnerCandidate(string id, string pack, string member, string role)
+        private static PackIndexEntry FoundCandidate(string id, string pack, string member, string role)
         {
             return new PackIndexEntry { TypeId = id, FromLibrary = true, Facts = new PackHeaderFacts { PackId = pack, Member = member, Role = role } };
         }
 
-        private static void TestPackOwnedMembers()
+        private static void TestPackMembersFound()
         {
-            // Codex's review of N-shimeji-host-02 (P1): a main member owns its pack's other members only when exactly one
-            // installed copy declares each of the pack's keys; anything else is ambiguous and it owns itself alone.
-            bool ambiguous;
-            var one = new List<PackIndexEntry>
+            // N-shimeji-host-02, revised to decision (B): a main card lists every other folder whose header names its pack,
+            // by member key then id; two copies of one key are two rows; another pack's folder is not listed; a member that is
+            // no main member lists nothing. Nothing is inferred about which install a folder belongs to.
+            var library = new List<PackIndexEntry>
             {
-                OwnerCandidate("p-main", "P", "Main", "main"), OwnerCandidate("p-helper", "P", "Helper", "helper"),
-                OwnerCandidate("q-helper", "Q", "Helper", "helper"),
+                FoundCandidate("p-main", "P", "Main", "main"), FoundCandidate("p-helper", "P", "Helper", "helper"),
+                FoundCandidate("q-helper", "Q", "Helper", "helper"), FoundCandidate("p-egg", "P", "Egg", "egg"),
+                FoundCandidate("p-helper-copy", "P", "Helper", "helper"), FoundCandidate("p-main-2", "P", "Main", "main"),
             };
-            List<string> owned = CompanionPackIndex.OwnedMembers(one, "p-main", out ambiguous);
-            AssertEqual("p-main|p-helper", string.Join("|", owned) + (ambiguous ? " (ambiguous)" : ""),
-                "WITNESS one installed copy: the main member does not own exactly its own pack's members, main first.");
-            var two = new List<PackIndexEntry>(one) { OwnerCandidate("p-main-2", "P", "Main", "main"), OwnerCandidate("p-helper-2", "P", "Helper", "helper") };
-            owned = CompanionPackIndex.OwnedMembers(two, "p-main", out ambiguous);
-            AssertTrue(ambiguous && string.Join("|", owned) == "p-main",
-                "Two installed copies of one pack: a main member still fanned out to members another copy could own: " + string.Join("|", owned));
-            var twiceHelper = new List<PackIndexEntry>(one) { OwnerCandidate("p-helper-b", "P", "Helper", "helper") };
-            owned = CompanionPackIndex.OwnedMembers(twiceHelper, "p-main", out ambiguous);
-            AssertTrue(ambiguous && string.Join("|", owned) == "p-main",
-                "A helper installed twice under two ids: the main member still fanned out: " + string.Join("|", owned));
-            owned = CompanionPackIndex.OwnedMembers(one, "p-helper", out ambiguous);
-            AssertTrue(!ambiguous && string.Join("|", owned) == "p-helper", "A member that is no main member owned others: " + string.Join("|", owned));
+            string listed = string.Join("|", CompanionPackIndex.MembersFound(library, "p-main").ConvertAll(e => e.TypeId));
+            AssertEqual("p-egg|p-helper|p-helper-copy|p-main-2", listed,
+                "A main card did not list every other folder naming its pack, each its own row, both copies of a member included: " + listed);
+            AssertEqual(0, CompanionPackIndex.MembersFound(library, "p-helper").Count, "A member that is no main member listed others.");
         }
 
         private static void TestTickPacksReinstall()

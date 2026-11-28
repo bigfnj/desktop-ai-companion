@@ -396,19 +396,13 @@ namespace DesktopAICompanion.Wpf
             FrameworkElement monitorRow = BuildMonitorRow(addId, row.DisplayName ?? row.Id);
             if (monitorRow != null) sp.Children.Add(monitorRow);
             // Null for a classic companion: only a tick-clock one has switches, and only for what it uses.
-            // A pack's main member shows the switches of the whole pack (N-shimeji-host-02): its hidden members have no card.
             CompanionStats cardStats = GetStats(addId);
-            List<Shimeji.TickSettingRow> ownRows = cardStats.TickRows;
-            FrameworkElement switches = cardStats.PackSwitches != null
-                ? BuildPackSwitchRows(addId, row.DisplayName ?? row.Id, cardStats.PackSwitches,
-                    delegate (out bool ambiguous)
-                    {
-                        // Resolved again at the click, from the library as it is then (Codex's review, P1).
-                        return ResolvePackSwitches(addId, ownRows, CompanionCatalog.PackCandidatesLocal(), InstalledRowsOf, out ambiguous);
-                    })
-                : BuildTickSwitchRows(addId, row.DisplayName ?? row.Id, cardStats.TickRows);
+            FrameworkElement switches = BuildTickSwitchRows(addId, row.DisplayName ?? row.Id, cardStats.TickRows);
             if (switches != null) sp.Children.Add(switches);
-            if (switches != null && cardStats.PackAmbiguous) sp.Children.Add(BuildPackAmbiguityNote());
+            // A pack's main member lists every other member the library finds for its pack, each its own block headed by its
+            // name and id, writing only that id (N-shimeji-host-02, decision (B)): its hidden members have no card of their own.
+            FrameworkElement members = BuildPackMemberRows(cardStats.PackMembers);
+            if (members != null) sp.Children.Add(members);
             // Null unless this companion is a pack's main member that arrives as an egg.
             FrameworkElement egg = BuildEggArrivalRow(addId, row.DisplayName ?? row.Id, GetStats(addId).OffersEgg);
             if (egg != null) sp.Children.Add(egg);
@@ -507,100 +501,43 @@ namespace DesktopAICompanion.Wpf
             return panel;
         }
 
-        /// <summary>
-        /// The switches of a pack's main member's card (N-shimeji-host-02, owner-delegated decision (A), merged): its hidden
-        /// members (an egg stage, a helper) have no card of their own, so their switches could not be set and they ran on
-        /// their defaults. One box per key any member uses; it reads on only when every member using the key is on, and a
-        /// change is written to every one of them (storage stays per type id). Every other card keeps
-        /// <see cref="BuildTickSwitchRows"/>.
-        /// </summary>
-        /// <summary>The members a pack's main card writes to, resolved from the library as it is at the click; null with
-        /// <paramref name="ambiguous"/> true when more than one installed copy could own one of them.</summary>
-        internal delegate List<Shimeji.TickPackSwitch> PackSwitchResolver(out bool ambiguous);
-
-        /// <summary>Said under a pack's main card when more than one installed copy could own a member, so its switches are
-        /// its own (Codex's review of N-shimeji-host-02, P1).</summary>
-        internal const string PackAmbiguityNote =
-            "More than one copy of this pack is installed, so these switches are this companion's own: its pack's other members are left as they are.";
-
-        internal FrameworkElement BuildPackAmbiguityNote()
+        /// <summary>One member the library finds for a pack, as its main member's card lists it.</summary>
+        internal sealed class PackMemberBlock
         {
-            return new TextBlock
-            {
-                Text = PackAmbiguityNote, FontSize = 10, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0),
-                Foreground = Brushes.Gray, Tag = "packAmbiguity",
-            };
+            public string Id;
+            public string Name;
+            public List<Shimeji.TickSettingRow> Rows = new List<Shimeji.TickSettingRow>();
         }
 
-        internal FrameworkElement BuildPackSwitchRows(string addId, string displayName, IList<Shimeji.TickPackSwitch> switches,
-            PackSwitchResolver atClick)
+        /// <summary>The heading of a member's block: its name and its id, so two copies of one member read apart.</summary>
+        internal static string PackMemberHeading(PackMemberBlock m)
         {
-            if (switches == null || switches.Count == 0 || string.IsNullOrEmpty(addId)) return null;
-            var panel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
-            foreach (Shimeji.TickPackSwitch packSwitch in switches)
+            return (string.IsNullOrEmpty(m.Name) ? m.Id : m.Name) + " (" + m.Id + ")";
+        }
+
+        /// <summary>
+        /// The other members of a pack under its main member's card (N-shimeji-host-02, decision (B), explicit per-member
+        /// rows): one block per installed folder the library finds for the pack, headed by its name and id, with that id's
+        /// own switches (<see cref="BuildTickSwitchRows"/>), so every click writes exactly the id its block shows. Nothing is
+        /// merged and nothing is inferred about which install a folder belongs to; two copies are two blocks. Null when there
+        /// is none.
+        /// </summary>
+        internal FrameworkElement BuildPackMemberRows(IList<PackMemberBlock> members)
+        {
+            if (members == null || members.Count == 0) return null;
+            var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 0), Tag = "packMembers" };
+            panel.Children.Add(new TextBlock { Text = "Its pack's other members:", FontSize = 10, Foreground = Brushes.Gray, TextWrapping = TextWrapping.Wrap });
+            foreach (PackMemberBlock m in members)
             {
-                Shimeji.TickPackSwitch s = packSwitch;
-                Shimeji.TickSettingRow r = s.Row;
-                bool wholePack = s.Members.Count > 1;
-                var box = new CheckBox
+                string heading = PackMemberHeading(m);
+                panel.Children.Add(new TextBlock { Text = heading, FontSize = 10, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, 4, 0, 0), TextWrapping = TextWrapping.Wrap });
+                FrameworkElement rows = BuildTickSwitchRows(m.Id, heading, m.Rows);
+                if (rows != null)
                 {
-                    Content = new TextBlock { Text = r.Label, TextWrapping = TextWrapping.Wrap, FontSize = 10 },
-                    IsChecked = Shimeji.TickPackSwitches.IsOn(Shimeji.LocalDataSwitchStore.Instance, s),
-                    ToolTip = wholePack ? r.Tooltip + " (for every member of its pack that uses it)" : r.Tooltip,
-                    Margin = new Thickness(0, 1, 0, 0),
-                    Tag = r.Key,
-                };
-                System.Windows.Automation.AutomationProperties.SetName(box, r.Label + " for " + displayName);
-                // True while a failed write puts the box back on the stored value, so that change is not taken for a
-                // new choice and written again.
-                bool syncing = false;
-                RoutedEventHandler changed = delegate
-                {
-                    if (syncing) return;
-                    bool wanted = box.IsChecked == true;
-                    // Codex's review of N-shimeji-host-02 (P1): the members written are the clicked install's as the library
-                    // has them NOW, never the list the card was drawn from, which a helper rewritten, moved to another pack or
-                    // installed twice since makes wrong. Ambiguous, or the key no longer shared, only the clicked member.
-                    bool ambiguous = false;
-                    List<Shimeji.TickPackSwitch> now = null;
-                    try { now = atClick == null ? null : atClick(out ambiguous); }
-                    catch (Exception) { now = null; ambiguous = true; }
-                    Shimeji.TickPackSwitch target = ambiguous || now == null ? null : now.Find(x => x.Row.Key == r.Key);
-                    if (target == null)
-                    {
-                        target = new Shimeji.TickPackSwitch { Row = r };
-                        foreach (KeyValuePair<string, Shimeji.TickSettingRow> m in s.Members)
-                            if (string.Equals(m.Key, addId, StringComparison.OrdinalIgnoreCase)) target.Members.Add(m);
-                    }
-                    Shimeji.TickPackSwitches.Set(target, wanted, delegate (string typeId, string key, bool on)
-                    {
-                        if (Program.MyData != null) Program.MyData.SetCompanionSwitch(typeId, key, on);
-                    });
-                    bool whole = target.Members.Count > 1;
-                    // Every member written must now hold the choice; the box then shows the state the store gives.
-                    bool everyMember = target.Members.TrueForAll(m => Shimeji.TickTypeSwitches.IsOn(Shimeji.LocalDataSwitchStore.Instance, m.Key, m.Value) == wanted);
-                    bool stored = target.Members.Count > 0 && Shimeji.TickPackSwitches.IsOn(Shimeji.LocalDataSwitchStore.Instance, target);
-                    if (target.Members.Count == 0 || !everyMember || stored != wanted)
-                    {
-                        _status.Text = target.Members.Count == 0
-                            ? "Couldn't save " + r.Label + " for " + displayName + "'s pack: its other members are no longer this install's alone, and this companion does not use it itself. Nothing was changed."
-                            : whole
-                            ? "Couldn't save " + r.Label + " for every member of " + displayName + "'s pack; the box shows what is saved."
-                            : "Couldn't save " + r.Label + " for " + displayName + "; it is unchanged.";
-                        syncing = true;
-                        try { box.IsChecked = stored; }
-                        finally { syncing = false; }
-                        return;
-                    }
-                    _status.Text = displayName + ": " + r.Label + (wanted ? " on" : " off")
-                        + (whole ? " for every member of its pack." : wholePack && ambiguous
-                            ? ". Its pack's other members were left as they are: more than one copy of the pack is installed."
-                            : wholePack ? ". Its pack's other members were left as they are: they are no longer this install's." : ".")
-                        + " Companions on screen follow it from their next move.";
-                };
-                box.Checked += changed;
-                box.Unchecked += changed;
-                panel.Children.Add(box);
+                    rows.Margin = new Thickness(8, 0, 0, 0);
+                    panel.Children.Add(rows);
+                }
+                else panel.Children.Add(new TextBlock { Text = "Nothing to set.", FontSize = 10, Foreground = Brushes.Gray, Margin = new Thickness(8, 0, 0, 0) });
             }
             return panel;
         }
@@ -1236,10 +1173,10 @@ namespace DesktopAICompanion.Wpf
         // TickRows: a tick-clock companion's own switches (TickPaneRows), decided from the same XML; empty for a classic one.
         // OffersEgg: a pack's main member whose startup member is an egg, so "Arrive as an egg" applies (StartUp.OffersEggArrival
         // reads the pack index, so it is asked once per companion here rather than once per card build).
-        // PackSwitches: for a pack's main member, its rows merged with every other member's (N-shimeji-host-02); null otherwise.
-        // PackMain/PackAmbiguous: a pack's main member, and whether more than one installed copy could own one of its members
-        // (then its card keeps its own rows and says why). A main member's entry is dropped on ANY catalog Forget (ForgetStats).
-        private sealed class CompanionStats { public int Animations; public int Sounds; public List<Shimeji.TickSettingRow> TickRows = new List<Shimeji.TickSettingRow>(); public bool OffersEgg; public List<Shimeji.TickPackSwitch> PackSwitches; public bool PackMain; public bool PackAmbiguous; }
+        // PackMain/PackMembers: a pack's main member, and every other member the library finds for its pack, each listed under
+        // its card (N-shimeji-host-02). A main member's entry is dropped on ANY catalog Forget (ForgetStats): its members'
+        // files are other ids.
+        private sealed class CompanionStats { public int Animations; public int Sounds; public List<Shimeji.TickSettingRow> TickRows = new List<Shimeji.TickSettingRow>(); public bool OffersEgg; public bool PackMain; public List<PackMemberBlock> PackMembers; }
         private static readonly Dictionary<string, CompanionStats> _statsCache = new Dictionary<string, CompanionStats>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
@@ -1288,30 +1225,23 @@ namespace DesktopAICompanion.Wpf
             // beside the old picture.
             lock (_iconCache) { _iconCache.Remove(id); }
         }
-        /// <summary>
-        /// For a pack's MAIN member, its rows merged with the rows of every member its install owns
-        /// (CompanionPackIndex.OwnedMembers, from live header facts), main first (N-shimeji-host-02); null when it owns no
-        /// other member that adds a row, so the card keeps its own rows. <paramref name="ambiguous"/>: more than one installed
-        /// copy could own one of its members, so it owns none beyond itself. <paramref name="rowsOf"/> reads a member's rows
-        /// (InstalledRowsOf in the app; a self-test hands its own). Run at the card's build and again at each click.
-        /// </summary>
-        internal static List<Shimeji.TickPackSwitch> ResolvePackSwitches(string mainId, IList<Shimeji.TickSettingRow> ownRows,
-            IEnumerable<PackIndexEntry> candidates, Func<string, IList<Shimeji.TickSettingRow>> rowsOf, out bool ambiguous)
+        /// <summary>The blocks a pack's main member <paramref name="mainId"/> lists: every other member the library finds for
+        /// its pack (CompanionPackIndex.MembersFound), each with its name and its own rows (<paramref name="rowsOf"/>).</summary>
+        internal static List<PackMemberBlock> PackMembersOf(string mainId, IEnumerable<PackIndexEntry> candidates,
+            Func<string, IList<Shimeji.TickSettingRow>> rowsOf, Func<string, string> nameOf)
         {
-            List<string> owned = CompanionPackIndex.OwnedMembers(candidates, mainId, out ambiguous);
-            var members = new List<KeyValuePair<string, IList<Shimeji.TickSettingRow>>>
+            var blocks = new List<PackMemberBlock>();
+            foreach (PackIndexEntry e in CompanionPackIndex.MembersFound(candidates, mainId))
             {
-                new KeyValuePair<string, IList<Shimeji.TickSettingRow>>(mainId, ownRows ?? new List<Shimeji.TickSettingRow>()),
-            };
-            bool othersAdd = false;
-            for (int i = 1; i < owned.Count; i++)
-            {
-                IList<Shimeji.TickSettingRow> rows = rowsOf == null ? null : rowsOf(owned[i]);
-                if (rows == null || rows.Count == 0) continue;
-                othersAdd = true;
-                members.Add(new KeyValuePair<string, IList<Shimeji.TickSettingRow>>(owned[i], rows));
+                IList<Shimeji.TickSettingRow> rows = rowsOf == null ? null : rowsOf(e.TypeId);
+                string name = nameOf == null ? null : nameOf(e.TypeId);
+                blocks.Add(new PackMemberBlock
+                {
+                    Id = e.TypeId, Name = string.IsNullOrEmpty(name) ? e.Facts.Member : name,
+                    Rows = rows == null ? new List<Shimeji.TickSettingRow>() : new List<Shimeji.TickSettingRow>(rows),
+                });
             }
-            return othersAdd ? Shimeji.TickPackSwitches.Merge(members) : null;
+            return blocks;
         }
 
         /// <summary>An installed companion's switch rows, read where the app stages it; empty when it cannot be read.</summary>
@@ -1339,7 +1269,7 @@ namespace DesktopAICompanion.Wpf
                     if (facts != null && facts.Role == Shimeji.TickPack.RoleMain && !string.IsNullOrEmpty(facts.PackId))
                     {
                         s.PackMain = true;
-                        s.PackSwitches = ResolvePackSwitches(id, s.TickRows, CompanionCatalog.PackCandidatesLocal(), InstalledRowsOf, out s.PackAmbiguous);
+                        s.PackMembers = PackMembersOf(id, CompanionCatalog.PackCandidatesLocal(), InstalledRowsOf, CompanionCatalog.DisplayNameForId);
                     }
                     // Only a document with a startup can offer it; the pack index is read only then.
                     if (xml.IndexOf("<startup", StringComparison.Ordinal) >= 0 && Program.Mainthread != null)

@@ -110,45 +110,29 @@ namespace DesktopAICompanion
         }
 
         /// <summary>
-        /// The installed members the clicked main member <paramref name="mainId"/> owns, for the Pets pane's merged switches
-        /// (N-shimeji-host-02, and Codex's review of it, P1), decided from live facts only: each candidate's header pack id
-        /// and member key, as <paramref name="candidates"/> lists every installed folder that declares a pack (library
-        /// copies first, one per id, CompanionCatalog.PackCandidatesFrom). The main member first, then each other key's
-        /// one installed copy, by member key. Conservative: when more than one installed copy could own any key of the
-        /// pack (the main's included, so two copies of one pack, or a helper installed twice under two ids), or the clicked
-        /// id is no installed main member, it owns nothing beyond itself and <paramref name="ambiguous"/> says so for the
-        /// first case. No ownership record is read or presumed: a folder's place in the pack is its header's word, and two
-        /// headers claiming one key are two copies, whatever installed them.
+        /// Every OTHER installed folder that declares the pack of the main member <paramref name="mainId"/>, by member key
+        /// then id: what the Pets pane lists under that main member's card, one row block per id (N-shimeji-host-02,
+        /// revised to the owner-delegated decision (B), explicit per-member rows). Nothing is inferred about which install a
+        /// folder belongs to: a folder is listed because its header names the pack, two copies of one key are two rows, and
+        /// each row writes only its own id. Empty when <paramref name="mainId"/> is no installed main member.
         /// </summary>
-        public static List<string> OwnedMembers(IEnumerable<PackIndexEntry> candidates, string mainId, out bool ambiguous)
+        public static List<PackIndexEntry> MembersFound(IEnumerable<PackIndexEntry> candidates, string mainId)
         {
-            ambiguous = false;
-            var owned = new List<string>();
-            if (string.IsNullOrEmpty(mainId)) return owned;
-            owned.Add(mainId);
+            var found = new List<PackIndexEntry>();
+            if (string.IsNullOrEmpty(mainId) || candidates == null) return found;
             var all = new List<PackIndexEntry>();
-            if (candidates != null)
-                foreach (PackIndexEntry c in candidates)
-                    if (c != null && c.Facts != null && !string.IsNullOrEmpty(c.TypeId)) all.Add(c);
+            foreach (PackIndexEntry c in candidates)
+                if (c != null && c.Facts != null && !string.IsNullOrEmpty(c.TypeId)) all.Add(c);
             PackIndexEntry main = all.Find(c => string.Equals(c.TypeId, mainId, StringComparison.OrdinalIgnoreCase));
-            if (main == null || main.Facts.Role != "main" || string.IsNullOrEmpty(main.Facts.PackId)) return owned;
-            var byKey = new SortedDictionary<string, List<PackIndexEntry>>(StringComparer.Ordinal);
+            if (main == null || main.Facts.Role != "main" || string.IsNullOrEmpty(main.Facts.PackId)) return found;
             foreach (PackIndexEntry c in all)
+                if (!ReferenceEquals(c, main) && string.Equals(c.Facts.PackId, main.Facts.PackId, StringComparison.Ordinal)) found.Add(c);
+            found.Sort((a, b) =>
             {
-                if (!string.Equals(c.Facts.PackId, main.Facts.PackId, StringComparison.Ordinal) || c.Facts.Member == null) continue;
-                List<PackIndexEntry> copies;
-                if (!byKey.TryGetValue(c.Facts.Member, out copies)) byKey[c.Facts.Member] = copies = new List<PackIndexEntry>();
-                copies.Add(c);
-            }
-            foreach (List<PackIndexEntry> copies in byKey.Values)
-                if (copies.Count > 1)
-                {
-                    ambiguous = true;
-                    return owned;
-                }
-            foreach (KeyValuePair<string, List<PackIndexEntry>> k in byKey)
-                if (!string.Equals(k.Value[0].TypeId, mainId, StringComparison.OrdinalIgnoreCase)) owned.Add(k.Value[0].TypeId);
-            return owned;
+                int byKey = string.CompareOrdinal(a.Facts.Member ?? "", b.Facts.Member ?? "");
+                return byKey != 0 ? byKey : StringComparer.OrdinalIgnoreCase.Compare(a.TypeId, b.TypeId);
+            });
+            return found;
         }
 
         /// <summary>Build from every installed companion that declares a pack, in any order: the precedence is applied

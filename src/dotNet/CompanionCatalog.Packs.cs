@@ -54,7 +54,7 @@ namespace DesktopAICompanion
         }
 
         /// <summary>Every installed companion that declares a pack, each id read where TryReadPetXml reads it (library first),
-        /// before the index picks a winner per key: what CompanionPackIndex.OwnedMembers judges ownership from.</summary>
+        /// before the index picks a winner per key: what CompanionPackIndex.MembersFound lists a main card's members from.</summary>
         internal static List<PackIndexEntry> PackCandidatesFrom(string libraryRoot, string bundledRoot)
         {
             var candidates = new List<PackIndexEntry>();
