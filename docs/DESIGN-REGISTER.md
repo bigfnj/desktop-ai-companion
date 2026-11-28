@@ -8245,7 +8245,9 @@ Added in the review round (Codex REWORK on cd19c17c, 2026-11-25; the coordinator
 Added in the second review (Codex REWORK on 87628fe2, 2026-11-27; the coordinator's decisions):
 
 - The trimmed save at the stop is RETRIED ONCE. When it still fails and a periodic write after the cut had already put
-  later words on disk, the Captions row names that file and says to delete it or its lines after the cut, and the log
+  later words on disk, the Captions row names that file and says to delete it whole, with its `.partial` if there is
+  one (third review: a line first seen before the cut and corrected after it keeps its earlier time in the file, so
+  deleting the lines after the cut would keep later words and a later speaker), and the log
   says the same by the recording's start time. The log does not name the file because capture file and folder names
   carry the meeting's title, which the log never holds (the delete-logging rule). Nothing deletes the user's file for
   them. Deleting a failed write's `.partial` is best effort, and PRIVACY.md says so.

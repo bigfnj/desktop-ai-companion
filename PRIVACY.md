@@ -358,7 +358,9 @@ default (**Save Teams live captions beside each recording**, on the **Sources** 
   write that fails tries to delete it (best effort: a file Windows will not let go of stays), and one left behind holds
   a copy of the same captions. When the meeting-end watch cuts a recording and the cut captions cannot be written even
   after a second try, the captions file written earlier may still hold words from after the cut: the **Captions** row
-  names that file and says to delete it or its lines after the cut, and the log says so by the recording's start time.
+  names that file and says to delete it whole, with its `.partial` if one is there (a line first seen before the cut
+  and corrected after it keeps its earlier time, so removing only the later lines is not enough), and the log says so
+  by the recording's start time.
   Both files are kept like the
   transcript: the 72-hour
   purge never deletes them, and they stay until you delete them. A storage folder inside OneDrive uploads them, as it
