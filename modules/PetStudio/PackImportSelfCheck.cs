@@ -772,6 +772,7 @@ namespace DesktopAICompanion.PetStudioModule
                 kept.Complete && kept.Replaced);
 
             CheckPerWriteOwners(probe, accepted);
+            CheckTwoCandidateRetry(probe, accepted);
 
             // 3. "Demo!" installed, "Demo+" importing: the ids read the same, so it is a POSSIBLE match, named by pack id.
             RecordingCompanionManager twin = OlderInstall(accepted, "Demo!", "pack-of-demo-bang");
@@ -790,6 +791,81 @@ namespace DesktopAICompanion.PetStudioModule
         /// Codex's re-review of 309 (message ba2424f7, P1 3): each write checks its own target immediately before it, and a
         /// listing that cannot be read writes nothing. The order is .Helper, Egg (2), then Alpha.
         /// </summary>
+        /// <summary>Settings held in memory: the approved replace map's store in a self-check.</summary>
+        private sealed class MemorySettings : IModuleSettings
+        {
+            public readonly Dictionary<string, string> Values = new Dictionary<string, string>(StringComparer.Ordinal);
+            public string Get(string key, string fallback) { string v; return Values.TryGetValue(key, out v) ? v : fallback; }
+            public int GetInt(string key, int fallback) { return fallback; }
+            public bool GetBool(string key, bool fallback) { return fallback; }
+            public void Set(string key, string value) { Values[key] = value; }
+            public bool Save() { return true; }
+        }
+
+        /// <summary>Two possible earlier versions of <paramref name="accepted"/> under one title: old-a with the base ids,
+        /// old-b with the "-2" ids.</summary>
+        private static RecordingCompanionManager TwoCandidates(PackConversionResult accepted)
+        {
+            var host = new RecordingCompanionManager();
+            foreach (string pack in new[] { "old-a", "old-b" })
+                foreach (string key in new[] { "Alpha", ".Helper" })
+                {
+                    string id = PackImport.PackInstallIds("Synthetic Pack", new[] { key }, new string[0])[key] + (pack == "old-b" ? "-2" : "");
+                    host.InstalledInfo.Add(new CompanionTypeInfo
+                    {
+                        TypeId = id, DisplayName = key, PackId = pack, PackMember = key, PackRole = key == "Alpha" ? "main" : "helper", PackHidden = key != "Alpha",
+                    });
+                }
+            return host;
+        }
+
+        /// <summary>
+        /// Codex's re-review of 309 (message ba2424f7, P1 2): with two candidates, a replace of old-a that stops at its main
+        /// member is retried under the map the author approved and nothing else, and old-b is left exactly as it was; with
+        /// no approved map kept, the retry asks an explicit choice that names both, and a cancel writes nothing.
+        /// </summary>
+        private static void CheckTwoCandidateRetry(SelfTestProbe probe, PackConversionResult accepted)
+        {
+            Func<RecordingCompanionManager, string> state = h => string.Join(", ", h.InstalledTypes().OrderBy(t => t.TypeId, StringComparer.Ordinal)
+                .Select(t => t.TypeId + "@" + (t.PackId == accepted.PackId ? "new" : t.PackId)));
+            RecordingCompanionManager host = TwoCandidates(accepted);
+            var plans = new MemorySettings();
+            string firstQuestion = null;
+            host.FailId = "synthetic-pack-alpha";
+            PackInstallOutcome stopped = PackImport.InstallPackAsked(accepted, "Synthetic Pack", host,
+                delegate (string q) { firstQuestion = q; return true; }, delegate { return accepted; }, plans, null);
+            host.FailId = null;
+            int asked = 0;
+            PackInstallOutcome retried = PackImport.InstallPackAsked(accepted, "Synthetic Pack", host,
+                delegate { return true; }, delegate { return accepted; }, plans, delegate { asked++; return -1; });
+            string after = state(host);
+            probe.Check("re-review 309-2: two candidates, a stopped replace of old-a is retried under the approved map only, and old-b is untouched ("
+                        + after + "): " + retried.Message,
+                firstQuestion != null && firstQuestion.IndexOf("pack old-a,", StringComparison.Ordinal) >= 0
+                && !stopped.Complete && retried.Complete && asked == 0
+                && after == "synthetic-pack-alpha@new, synthetic-pack-alpha-2@old-b, synthetic-pack-egg-2@new, synthetic-pack-helper@new, synthetic-pack-helper-2@old-b"
+                && PackImport.LoadPlan(plans, accepted.PackId) == null);
+
+            // No approved map: the retry names both candidates and asks; a cancel writes nothing.
+            RecordingCompanionManager unrecorded = TwoCandidates(accepted);
+            unrecorded.FailId = "synthetic-pack-alpha";
+            PackImport.InstallPackAsked(accepted, "Synthetic Pack", unrecorded, delegate { return true; }, delegate { return accepted; }, null, null);
+            unrecorded.FailId = null;
+            int before = unrecorded.Installs.Count;
+            string choiceQuestion = null;
+            IReadOnlyList<string> offered = null;
+            PackInstallOutcome declined = PackImport.InstallPackAsked(accepted, "Synthetic Pack", unrecorded,
+                delegate { return true; }, delegate { return accepted; }, null,
+                delegate (string q, IReadOnlyList<string> lines) { choiceQuestion = q; offered = lines; return -1; });
+            string named = offered == null ? "none" : string.Join(" | ", offered);
+            probe.Check("re-review 309-2: with no approved map and two candidates the retry asks an explicit choice naming both, and a cancel writes nothing ("
+                        + named + "): " + declined.Message,
+                choiceQuestion != null && offered != null && offered.Count == 2
+                && offered.Any(l => l.StartsWith("pack old-a: 'Alpha' as 'synthetic-pack-alpha'", StringComparison.Ordinal))
+                && offered.Any(l => l.StartsWith("pack old-b: ", StringComparison.Ordinal) && l.IndexOf("'synthetic-pack-alpha-2'", StringComparison.Ordinal) >= 0)
+                && unrecorded.Installs.Count == before && !declined.Complete);
+        }
+
         private static void CheckPerWriteOwners(SelfTestProbe probe, PackConversionResult accepted)
         {
             // The main member changes pack AFTER the first helper was written: the earlier writes stand, Alpha is not written,

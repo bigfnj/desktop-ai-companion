@@ -391,6 +391,31 @@ namespace DesktopAICompanion.PetStudioModule
         internal static Dictionary<string, string> EarlierVersion(ICompanionManager pets, PackConversionResult pack, string packTitle,
             out string candidatePackId, out int candidates)
         {
+            return EarlierVersion(pets, pack, packTitle, null, out candidatePackId, out candidates);
+        }
+
+        /// <summary>One installed pack that qualifies as a possible earlier version: its pack id and its members by key.</summary>
+        internal sealed class EarlierCandidate
+        {
+            public string PackId;
+            public Dictionary<string, string> Members;
+            public int Shared;
+        }
+
+        /// <summary>Every installed pack that qualifies as a possible earlier version, best first (most members shared with
+        /// this pack, then the smallest pack id): what an explicit choice lists (Codex's re-review of 309, P1 2).</summary>
+        internal static List<EarlierCandidate> EarlierCandidates(ICompanionManager pets, PackConversionResult pack, string packTitle)
+        {
+            var all = new List<EarlierCandidate>();
+            string ignored;
+            int count;
+            EarlierVersion(pets, pack, packTitle, all, out ignored, out count);
+            return all.OrderByDescending(c => c.Shared).ThenBy(c => c.PackId, StringComparer.Ordinal).ToList();
+        }
+
+        private static Dictionary<string, string> EarlierVersion(ICompanionManager pets, PackConversionResult pack, string packTitle,
+            List<EarlierCandidate> all, out string candidatePackId, out int candidates)
+        {
             candidatePackId = null;
             candidates = 0;
             var none = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -418,6 +443,7 @@ namespace DesktopAICompanion.PetStudioModule
                 if (!fromTitle || !members.ContainsKey(pack.MainMember)) continue;
                 candidates++;
                 int shared = members.Keys.Count(keys.Contains);
+                if (all != null) all.Add(new EarlierCandidate { PackId = group.Key, Members = members, Shared = shared });
                 if (shared > bestShared || (shared == bestShared && string.CompareOrdinal(group.Key, bestId) < 0))
                 {
                     best = members;
@@ -513,6 +539,81 @@ namespace DesktopAICompanion.PetStudioModule
             return installed;
         }
 
+        /// <summary>
+        /// The target map an author approved for a replace of a possible earlier version, kept in Companion Studio's settings
+        /// under the NEW pack's id until that install completes (Codex's re-review of 309, P1 2): the candidate pack id and
+        /// the id each member key is written under. A retry uses this map and only it, so writing the first members of one
+        /// candidate can never make the retry choose another (the ranking counts shared members, which those writes change).
+        /// </summary>
+        internal sealed class ReplacePlan
+        {
+            public string Candidate;
+            public Dictionary<string, string> Members = new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+
+        internal static string PlanKey(string packId) { return "packReplacePlan:" + (packId ?? ""); }
+
+        /// <summary>The approved map for <paramref name="packId"/>, or null (none, cleared, or unreadable).</summary>
+        internal static ReplacePlan LoadPlan(IModuleSettings plans, string packId)
+        {
+            if (plans == null || string.IsNullOrEmpty(packId)) return null;
+            string text;
+            try { text = plans.Get(PlanKey(packId), ""); }
+            catch (Exception) { return null; }
+            if (string.IsNullOrEmpty(text)) return null;
+            try
+            {
+                var root = System.Text.Json.Nodes.JsonNode.Parse(text) as System.Text.Json.Nodes.JsonObject;
+                var members = root == null ? null : root["members"] as System.Text.Json.Nodes.JsonObject;
+                string candidate = root == null ? null : (string)root["candidate"];
+                if (members == null || string.IsNullOrEmpty(candidate)) return null;
+                var plan = new ReplacePlan { Candidate = candidate };
+                foreach (KeyValuePair<string, System.Text.Json.Nodes.JsonNode> m in members)
+                {
+                    string id = m.Value == null ? null : (string)m.Value;
+                    if (!string.IsNullOrEmpty(id)) plan.Members[m.Key] = id;
+                }
+                return plan.Members.Count > 0 ? plan : null;
+            }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>Keep (or, with null, clear) the approved map; true when the settings saved it.</summary>
+        internal static bool SavePlan(IModuleSettings plans, string packId, ReplacePlan plan)
+        {
+            if (plans == null || string.IsNullOrEmpty(packId)) return false;
+            try
+            {
+                string text = "";
+                if (plan != null)
+                {
+                    var members = new System.Text.Json.Nodes.JsonObject();
+                    foreach (KeyValuePair<string, string> m in plan.Members.OrderBy(p => p.Key, StringComparer.Ordinal)) members[m.Key] = m.Value;
+                    text = new System.Text.Json.Nodes.JsonObject { ["candidate"] = plan.Candidate, ["members"] = members }.ToJsonString();
+                }
+                plans.Set(PlanKey(packId), text);
+                return plans.Save();
+            }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>The explicit choice asked when part of this pack is installed, no approved map is kept, and more than one
+        /// installed pack could hold the rest: every candidate is named, none is chosen for the author. Pure.</summary>
+        internal static string ChooseEarlierQuestion(string packTitle, IReadOnlyDictionary<string, string> prior)
+        {
+            return "The pack '" + packTitle + "' is installed in part: " + string.Join(", ",
+                prior.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => "'" + p.Key + "' as '" + p.Value + "'")) + ". More than one " +
+                "installed pack could be the earlier version a replace was finishing, and Companion Studio kept no record of which " +
+                "one you chose. Choose the one to replace, or cancel to install nothing:";
+        }
+
+        /// <summary>One line per candidate for the explicit choice: its pack id and every member id. Pure.</summary>
+        internal static string CandidateLine(EarlierCandidate c)
+        {
+            return "pack " + c.PackId + ": " + string.Join(", ",
+                c.Members.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => "'" + p.Key + "' as '" + p.Value + "'"));
+        }
+
         /// <summary>What "Install pack" says when the installed companions cannot be listed.</summary>
         internal const string ListingUnavailable =
             "Nothing was installed: the installed companions could not be listed, so Companion Studio cannot tell which ids are free or who holds them.";
@@ -536,6 +637,17 @@ namespace DesktopAICompanion.PetStudioModule
         internal static PackInstallOutcome InstallPackAsked(PackConversionResult pack, string packTitle, ICompanionManager pets,
             Func<string, bool> confirmReplace, Func<PackConversionResult> shownAfter)
         {
+            return InstallPackAsked(pack, packTitle, pets, confirmReplace, shownAfter, null, null);
+        }
+
+        /// <param name="plans">Where an approved replace map is kept until its install completes (Companion Studio's
+        /// settings); null keeps none, so an ambiguous resume always asks <paramref name="chooseCandidate"/>.</param>
+        /// <param name="chooseCandidate">The explicit choice (question, one line per candidate) answering the chosen index, or
+        /// -1 to cancel; null cancels.</param>
+        internal static PackInstallOutcome InstallPackAsked(PackConversionResult pack, string packTitle, ICompanionManager pets,
+            Func<string, bool> confirmReplace, Func<PackConversionResult> shownAfter, IModuleSettings plans,
+            Func<string, IReadOnlyList<string>, int> chooseCandidate)
+        {
             if (!CanInstall(pack, pets != null))
                 return new PackInstallOutcome { Message = "Nothing was installed: the converter did not accept the whole pack." };
             Dictionary<string, string> prior = PriorInstall(pets, pack.PackId);
@@ -544,9 +656,37 @@ namespace DesktopAICompanion.PetStudioModule
             // stopped part way (the main member is written last, so the earlier version still holds it) then resumes under
             // the ids it was replacing; asked only when this pack had no install, the retry gave the still-old members new
             // "-2" ids and left two main members in Add a companion.
+            //
+            // Codex's re-review (P1 2): the ranking counts shared members, and the first writes of a replace change it, so
+            // a retry re-ranking from the library could pick ANOTHER candidate and call it the rest of the first. A retry
+            // uses the map the author approved (ReplacePlan) and only it; with none kept and more than one candidate, the
+            // author chooses explicitly from every candidate, named by pack id and member ids.
             string candidate;
             int candidates;
-            Dictionary<string, string> earlier = EarlierVersion(pets, pack, packTitle, out candidate, out candidates);
+            bool chosen = false;
+            Dictionary<string, string> earlier;
+            ReplacePlan approved = LoadPlan(plans, pack.PackId);
+            if (approved != null)
+            {
+                earlier = approved.Members;
+                candidate = approved.Candidate;
+                candidates = 1;
+            }
+            else
+            {
+                earlier = EarlierVersion(pets, pack, packTitle, out candidate, out candidates);
+                if (prior.Count > 0 && candidates > 1)
+                {
+                    List<EarlierCandidate> every = EarlierCandidates(pets, pack, packTitle);
+                    int pick = chooseCandidate == null ? -1 : chooseCandidate(ChooseEarlierQuestion(packTitle, prior), every.Select(CandidateLine).ToList());
+                    if (pick < 0 || pick >= every.Count)
+                        return new PackInstallOutcome { Message = "Install pack cancelled: no earlier version was chosen, and nothing was installed." };
+                    earlier = every[pick].Members;
+                    candidate = every[pick].PackId;
+                    candidates = 1;
+                    chosen = true;
+                }
+            }
             var rest = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (KeyValuePair<string, string> e in earlier)
                 if (!prior.ContainsKey(e.Key) && !prior.Values.Contains(e.Value, StringComparer.OrdinalIgnoreCase)) rest.Add(e.Key, e.Value);
@@ -563,14 +703,21 @@ namespace DesktopAICompanion.PetStudioModule
                 // cannot be read refuses before the question: nothing it shows could be checked.
                 occupants = Occupants(pets, replace.Values);
                 if (occupants == null) return new PackInstallOutcome { Message = ListingUnavailable };
-                if (confirmReplace == null || !confirmReplace(question))
+                // An explicit choice is the author's answer already; a second question would ask it again.
+                if (!chosen && (confirmReplace == null || !confirmReplace(question)))
                     return new PackInstallOutcome { Message = fromEarlier
                         ? "Install pack cancelled: the possible earlier version stays installed as it was, and nothing was installed."
                         : "Install pack cancelled: the pack installed before is unchanged, and nothing was installed." };
                 if (shownAfter == null || !ReferenceEquals(shownAfter(), pack))
                     return new PackInstallOutcome { Message = PackChangedUnderQuestion };
+                // The approved target map, kept until this install completes, when an earlier version is part of it.
+                if (candidate != null && rest.Count > 0)
+                    SavePlan(plans, pack.PackId, new ReplacePlan { Candidate = candidate, Members = new Dictionary<string, string>(replace, StringComparer.Ordinal) });
             }
-            return InstallPack(pack, packTitle, pets, replace.Count > 0 ? replace : null, occupants);
+            PackInstallOutcome outcome = InstallPack(pack, packTitle, pets, replace.Count > 0 ? replace : null, occupants);
+            // Done: the approved map is cleared, so a later Install pack of this pack starts afresh.
+            if (outcome.Complete && (approved != null || (candidate != null && rest.Count > 0))) SavePlan(plans, pack.PackId, null);
+            return outcome;
         }
 
         /// <summary>The question "Install pack" asks before replacing an earlier install of the same pack. Pure.</summary>
