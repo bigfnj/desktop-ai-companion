@@ -30459,6 +30459,34 @@ CASES = (
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', ('audit-1106-309: an earlier version of the pack is offered for replace',
       'review 309-3: two titles whose ids read the same are a possible match')),
+    ('bl/b: a main member fans out although another installed copy could own a member (Codex review host-02-1)',
+     os.path.join(REPO, "src", "dotNet", "CompanionPackIndex.cs"),
+     b'            foreach (List<PackIndexEntry> copies in byKey.Values)\n'
+     b'                if (copies.Count > 1)\n',
+     b'            foreach (List<PackIndexEntry> copies in byKey.Values)\n'
+     b'                if (copies.Count > 99)\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL,
+     CORETESTS, None, 'Two installed copies of one pack: a main member still fanned out'),
+    # A documented two-label owner: both click legs fail when the click stops resolving the members again.
+    ('bl/b: the click writes the members the card was drawn with (Codex review host-02-1)',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'                    Shimeji.TickPackSwitch target = ambiguous || now == null ? null : now.Find(x => x.Row.Key == r.Key);\n',
+     b'                    Shimeji.TickPackSwitch target = s;\n',
+     HOST_CSPROJ, HOST_DLL,
+     '--wpf-options-selftest', 'dp-wpf-options-selftest.txt', ('pack ownership: a helper that moved to another pack between the card',
+      'pack ownership: with two copies of the pack installed the click writes the clicked member only')),
+    ("bl/b: a helper's Forget leaves its main member's card cached (Codex review host-02-1)",
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'                foreach (string main in mains) _statsCache.Remove(main);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     '--wpf-options-selftest', 'dp-wpf-options-selftest.txt', "pack ownership: a helper's Forget drops its main member's cached card"),
+    ('bl/b: a main card drawn with two copies installed does not say why (Codex review host-02-1)',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            if (switches != null && cardStats.PackAmbiguous) sp.Children.Add(BuildPackAmbiguityNote());\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     '--wpf-options-selftest', 'dp-wpf-options-selftest.txt', 'pack ownership: a main card drawn with two copies of its pack installed says its switches are its own'),
     # ---- end lane bl/b ----
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.

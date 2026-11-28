@@ -150,6 +150,36 @@ namespace DesktopAICompanion
                 "A click did not write the key to every member that uses it, and to no other: " + string.Join(", ", store.Values.Keys));
         }
 
+        private static PackIndexEntry OwnerCandidate(string id, string pack, string member, string role)
+        {
+            return new PackIndexEntry { TypeId = id, FromLibrary = true, Facts = new PackHeaderFacts { PackId = pack, Member = member, Role = role } };
+        }
+
+        private static void TestPackOwnedMembers()
+        {
+            // Codex's review of N-shimeji-host-02 (P1): a main member owns its pack's other members only when exactly one
+            // installed copy declares each of the pack's keys; anything else is ambiguous and it owns itself alone.
+            bool ambiguous;
+            var one = new List<PackIndexEntry>
+            {
+                OwnerCandidate("p-main", "P", "Main", "main"), OwnerCandidate("p-helper", "P", "Helper", "helper"),
+                OwnerCandidate("q-helper", "Q", "Helper", "helper"),
+            };
+            List<string> owned = CompanionPackIndex.OwnedMembers(one, "p-main", out ambiguous);
+            AssertEqual("p-main|p-helper", string.Join("|", owned) + (ambiguous ? " (ambiguous)" : ""),
+                "WITNESS one installed copy: the main member does not own exactly its own pack's members, main first.");
+            var two = new List<PackIndexEntry>(one) { OwnerCandidate("p-main-2", "P", "Main", "main"), OwnerCandidate("p-helper-2", "P", "Helper", "helper") };
+            owned = CompanionPackIndex.OwnedMembers(two, "p-main", out ambiguous);
+            AssertTrue(ambiguous && string.Join("|", owned) == "p-main",
+                "Two installed copies of one pack: a main member still fanned out to members another copy could own: " + string.Join("|", owned));
+            var twiceHelper = new List<PackIndexEntry>(one) { OwnerCandidate("p-helper-b", "P", "Helper", "helper") };
+            owned = CompanionPackIndex.OwnedMembers(twiceHelper, "p-main", out ambiguous);
+            AssertTrue(ambiguous && string.Join("|", owned) == "p-main",
+                "A helper installed twice under two ids: the main member still fanned out: " + string.Join("|", owned));
+            owned = CompanionPackIndex.OwnedMembers(one, "p-helper", out ambiguous);
+            AssertTrue(!ambiguous && string.Join("|", owned) == "p-helper", "A member that is no main member owned others: " + string.Join("|", owned));
+        }
+
         private static void TestTickPacksReinstall()
         {
             // N-bd-w14-review-10: Alpha names Ball while Ball is not installed, so the reference fails and is remembered (the

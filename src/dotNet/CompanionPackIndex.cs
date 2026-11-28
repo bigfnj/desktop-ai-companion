@@ -109,16 +109,46 @@ namespace DesktopAICompanion
             return packId != null && member != null && _byKey.TryGetValue(Key(packId, member), out e) ? e : null;
         }
 
-        /// <summary>Every member indexed for <paramref name="packId"/> (the one that won each key), by member key, ordinal:
-        /// what the Pets pane merges onto the pack's main card (N-shimeji-host-02). Empty for a null or unknown id.</summary>
-        public List<PackIndexEntry> MembersOf(string packId)
+        /// <summary>
+        /// The installed members the clicked main member <paramref name="mainId"/> owns, for the Pets pane's merged switches
+        /// (N-shimeji-host-02, and Codex's review of it, P1), decided from live facts only: each candidate's header pack id
+        /// and member key, as <paramref name="candidates"/> lists every installed folder that declares a pack (library
+        /// copies first, one per id, CompanionCatalog.PackCandidatesFrom). The main member first, then each other key's
+        /// one installed copy, by member key. Conservative: when more than one installed copy could own any key of the
+        /// pack (the main's included, so two copies of one pack, or a helper installed twice under two ids), or the clicked
+        /// id is no installed main member, it owns nothing beyond itself and <paramref name="ambiguous"/> says so for the
+        /// first case. No ownership record is read or presumed: a folder's place in the pack is its header's word, and two
+        /// headers claiming one key are two copies, whatever installed them.
+        /// </summary>
+        public static List<string> OwnedMembers(IEnumerable<PackIndexEntry> candidates, string mainId, out bool ambiguous)
         {
-            var members = new List<PackIndexEntry>();
-            if (packId == null) return members;
-            foreach (PackIndexEntry e in _byKey.Values)
-                if (string.Equals(e.Facts.PackId, packId, StringComparison.Ordinal)) members.Add(e);
-            members.Sort((a, b) => string.CompareOrdinal(a.Facts.Member, b.Facts.Member));
-            return members;
+            ambiguous = false;
+            var owned = new List<string>();
+            if (string.IsNullOrEmpty(mainId)) return owned;
+            owned.Add(mainId);
+            var all = new List<PackIndexEntry>();
+            if (candidates != null)
+                foreach (PackIndexEntry c in candidates)
+                    if (c != null && c.Facts != null && !string.IsNullOrEmpty(c.TypeId)) all.Add(c);
+            PackIndexEntry main = all.Find(c => string.Equals(c.TypeId, mainId, StringComparison.OrdinalIgnoreCase));
+            if (main == null || main.Facts.Role != "main" || string.IsNullOrEmpty(main.Facts.PackId)) return owned;
+            var byKey = new SortedDictionary<string, List<PackIndexEntry>>(StringComparer.Ordinal);
+            foreach (PackIndexEntry c in all)
+            {
+                if (!string.Equals(c.Facts.PackId, main.Facts.PackId, StringComparison.Ordinal) || c.Facts.Member == null) continue;
+                List<PackIndexEntry> copies;
+                if (!byKey.TryGetValue(c.Facts.Member, out copies)) byKey[c.Facts.Member] = copies = new List<PackIndexEntry>();
+                copies.Add(c);
+            }
+            foreach (List<PackIndexEntry> copies in byKey.Values)
+                if (copies.Count > 1)
+                {
+                    ambiguous = true;
+                    return owned;
+                }
+            foreach (KeyValuePair<string, List<PackIndexEntry>> k in byKey)
+                if (!string.Equals(k.Value[0].TypeId, mainId, StringComparison.OrdinalIgnoreCase)) owned.Add(k.Value[0].TypeId);
+            return owned;
         }
 
         /// <summary>Build from every installed companion that declares a pack, in any order: the precedence is applied

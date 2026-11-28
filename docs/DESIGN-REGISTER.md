@@ -8188,6 +8188,13 @@ Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader co
 - The Pets pane merges a pack's switches onto its main member's card only (N-shimeji-host-02, owner-delegated (A)).
   A visible form member keeps its own card and its own switches, so its box on the main card can read off while its
   own card reads on for another key: the main card's box is on only when EVERY member using the key is on.
+- Which members a main card writes to is decided from live header facts at the click
+  (`CompanionPackIndex.OwnedMembers`, Codex's review, P1): exactly one installed copy must declare each of the pack's
+  keys. Two copies of one pack (same content, so the same pack id) or a helper installed twice make the main card
+  write the clicked member only, and the card says more than one copy is installed. No ownership record is read
+  (lane C's catalog record covers catalog installs only, and a Studio install has none), and the absence of one proves
+  nothing either way. A pack's main card is dropped from the pane's cache on ANY catalog Forget, since its members'
+  files are other ids.
 - `tests/test_shimeji_parity_policy.py` `isolation_fault` accepts a private folder under the shared per-user temp
   folder as a lane TEMP (N-bd-host-policy-1-02): only the shared folder itself is refused. What the exe writes to TEMP
   lands in that private folder alone. Its `scenario_fault` checks root-field presence and three kinds only, by design
