@@ -130,8 +130,10 @@ public sealed partial class AgentBrokerModule
 
     // PANE-TEXT (1.10.5): one state per line of evidence. Token names the state in the pane's summary line; Action is a short
     // pane-only next step for a warning whose tray line has no room for one. A plain string converts to a state with no
-    // token, which notes, the engine report and the last setup result use.
-    private readonly record struct ClientState(string? Token, string Line, string? Action = null, bool NoAction = false)
+    // token, which notes, the engine report and the last setup result use. Pane (lane 1108-u, N-broker-pane-text-01) is the
+    // pane's own short form of a state whose tray sentence goes on to explain itself: the fact and the next step only. The
+    // tray keeps Line whole, and the guide carries the explanation.
+    private readonly record struct ClientState(string? Token, string Line, string? Action = null, bool NoAction = false, string? Pane = null)
     {
         internal bool Ok => Line.StartsWith('\u2713');
         internal bool NeedsAttention => !NoAction && (Token is not null ? !Ok :
@@ -148,7 +150,7 @@ public sealed partial class AgentBrokerModule
         var states = ClientStates(client).ToList();
         string tokens = string.Join(" \u00B7 ", states.Where(state => state.Token is not null).Select(state => state.Line[..1] + " " + state.Token));
         var lines = new List<string> { ClientName(client) + ": " + ClientHeadline(client) + (tokens.Length == 0 ? "" : " " + tokens) };
-        lines.AddRange(states.Where(state => !state.Ok).Select(state => state.Action is null ? state.Line : state.Line + " " + state.Action));
+        lines.AddRange(states.Where(state => !state.Ok).Select(state => (state.Pane ?? state.Line) + (state.Action is null ? "" : " " + state.Action)));
         return string.Join("\n", lines);
     }
 
@@ -237,7 +239,7 @@ public sealed partial class AgentBrokerModule
                 (inspection.Transport == "http" ? "local HTTP" : "stdio bridge") + ". Checked " + Age(inspection.CheckedUtc, McpNow()) + ".",
             ClientConfiguration.Cancelled => "\u26A0 Configuration: the check was cancelled.",
             _ => "\u26A0 Configuration: the check did not complete (" + exit + "). Try again."
-        });
+        }, Pane: inspection is null ? ConfigNotCheckedPane : null);
 
         // Endpoint: the worker's own listener readiness, plus Claude's own connection check when it ran one.
         var mcp = snapshot?.Mcp;
@@ -270,10 +272,10 @@ public sealed partial class AgentBrokerModule
         else if (inbox.Unattributed > 0)
             yield return new ClientState(inboxToken, "\u26A0 Inbox: none identified as " + name + ". " + Count(inbox.Unattributed) + " MCP inbox" + (inbox.Unattributed == 1 ? " here carries" : "es here carry") +
                 " no client identity (" + Count(inbox.UnattributedPresent) + " present, " + Count(inbox.Unattributed - inbox.UnattributedPresent) + " away).");
-        else yield return new ClientState(inboxToken, "\u2717 Inbox: none registered. An agent registers with register_agent; an MCP connection alone is not an inbox.");
+        else yield return new ClientState(inboxToken, "\u2717 Inbox: none registered. An agent registers with register_agent; an MCP connection alone is not an inbox.", Pane: InboxNonePane);
 
         // Native receive and wake support.
-        yield return NativeState(client);
+        yield return NativeState(client) with { Pane = NativePane(client) };
         // A note about some sessions (lane broker-163: elevated Claude Code sessions), beside the healthy line, not instead.
         // The pane keeps each note whole within the worker's description bound; the tray uses bounded continuation items.
         string adapter = client == "claude" ? "claude-native" : "codex-native";
@@ -313,6 +315,11 @@ public sealed partial class AgentBrokerModule
         "disabled" => "that the entry is disabled",
         _ => "an unrecognized state"
     };
+
+    // Pane only (lane 1108-u, N-broker-pane-text-01): the two fixed short forms. Their tray sentences go on to say that the
+    // check runs the client's read-only mcp get for this entry only, and that an MCP connection alone is not an inbox.
+    internal const string ConfigNotCheckedPane = "\u26A0 Configuration: not checked. Choose Check client setup.";
+    internal const string InboxNonePane = "\u2717 Inbox: none registered. An agent registers with register_agent.";
 
     // Pane only: the short reconnect step; the guide carries the full client connection instructions.
     internal static string ReconnectAction(string client) => client == "claude"
@@ -376,21 +383,39 @@ public sealed partial class AgentBrokerModule
         return native.Length == 0 ? new(token, line, NoAction: true) : new(token, line);
     }
 
-    private string NativeLine(string client)
+    private string NativeLine(string client) => NativeLine(client, out _);
+
+    // The pane's short form of the two owner-chosen native states (lane 1108-u); null where the tray line is the pane's line.
+    private string? NativePane(string client)
     {
+        NativeLine(client, out string? pane);
+        return pane;
+    }
+
+    private string NativeLine(string client, out string? pane)
+    {
+        pane = null;
         bool claude = client == "claude";
         bool discovery = claude ? settings.ClaudeDiscovery : settings.CodexDiscovery;
         bool wake = claude ? settings.ClaudePeerCredentials : settings.CodexPeerMessages;
         string adapter = claude ? "claude-native" : "codex-native", name = claude ? "Claude" : "Codex";
-        if (!discovery) return "\u26A0 Native: discovery of open " + name + " sessions is off; MCP agents still wait or poll.";
+        if (!discovery)
+        {
+            string off = "\u26A0 Native: discovery of open " + name + " sessions is off";
+            pane = off + ".";
+            return off + "; MCP agents still wait or poll.";
+        }
         if (snapshot is null) return "\u26A0 Native: unknown until the broker reports.";
         if (snapshot.AdapterErrors.TryGetValue(adapter, out string? error))
             return "\u2717 Native: the " + name + " adapter reports " + Safe(error, 160) + ".";
         var native = snapshot.Sessions.Where(session => session?.Adapter == adapter).ToArray();
         int wakeable = native.Count(session => session.CanWake);
         if (!wake)
-            return "\u26A0 Native wake off: " + Count(native.Length) + " open " + name + " session" + (native.Length == 1 ? "" : "s") +
-                " discovered; MCP agents still wait or poll. Turn on Wake existing " + name + " sessions for automatic delivery.";
+        {
+            string wakeOff = "\u26A0 Native wake off: " + Count(native.Length) + " open " + name + " session" + (native.Length == 1 ? "" : "s") + " discovered";
+            pane = wakeOff + ". Turn on Wake existing " + name + " sessions to wake them.";
+            return wakeOff + "; MCP agents still wait or poll. Turn on Wake existing " + name + " sessions for automatic delivery.";
+        }
         return native.Length == 0 ? "\u26A0 Native wake on; no open " + name + " session is discovered yet."
             : "\u2713 Native wake on: " + Count(wakeable) + " of " + Count(native.Length) + " discovered " + name + " sessions can be woken.";
     }

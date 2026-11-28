@@ -8313,6 +8313,14 @@ for defects:
   renders exactly what that list renders (`BrokerRowLabel` over the worker's own ID and name). An edited but unapplied
   name never shows, and after Apply the row reads "Shown while the broker is running." until the restarted worker's first
   status, because until then no other workstation can see the new name either.
+- **The pane says less than the tray for four client states (N-broker-pane-text-01).** Configuration not checked, no
+  registered inbox, native discovery off and native wake off show in the pane as the state and the next step only
+  (`ClientState.Pane`); the tray keeps the whole sentence (`ClientState.Line`), and the guide and docs/agentbroker.md keep
+  the explanation the pane drops (that the check runs only the client's read-only `mcp get`, that an MCP connection alone
+  is not an inbox, that MCP agents still wait or poll without wake). These four are the states seen in ordinary use: every
+  worker start until Check client setup is pressed, every native-only setup, and the owner's own switch choices. Other
+  states keep their whole sentence in the pane: they are rarer, and several carry their action or live counts in the
+  second sentence (Absent, managed policy, an unverified HTTP entry, an inbox without a client identity).
 
 ## Known ABI gaps
 
