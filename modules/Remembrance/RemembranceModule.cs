@@ -10991,6 +10991,9 @@ namespace DesktopAICompanion.RemembranceModule
                 Func<string, string, string> savedVerify = WhisperInstaller.VerifyForSelfTest;
                 bool withRecord = presentModel != null && presentModel.EndsWith("+record", StringComparison.Ordinal);
                 if (withRecord) presentModel = presentModel.Substring(0, presentModel.Length - "+record".Length);
+                // "+stale": a record whose SHA-256 is not the model's bytes, of the same length (round 3, point 5).
+                bool staleRecord = presentModel != null && presentModel.EndsWith("+stale", StringComparison.Ordinal);
+                if (staleRecord) presentModel = presentModel.Substring(0, presentModel.Length - "+stale".Length);
                 try
                 {
                     System.IO.Directory.CreateDirectory(root);
@@ -11006,9 +11009,9 @@ namespace DesktopAICompanion.RemembranceModule
                         System.IO.Directory.CreateDirectory(System.IO.Path.Combine(root, "models"));
                         using (var f = new System.IO.FileStream(System.IO.Path.Combine(root, "models", presentModel), System.IO.FileMode.Create))
                             f.SetLength(length);
-                        if (withRecord)
+                        if (withRecord || staleRecord)
                             System.IO.File.WriteAllText(WhisperInstaller.VerificationRecordPath(System.IO.Path.Combine(root, "models", presentModel)),
-                                zerosSha + "\n" + length.ToString(CultureInfo.InvariantCulture) + "\n");
+                                (staleRecord ? otherSha : zerosSha) + "\n" + length.ToString(CultureInfo.InvariantCulture) + "\n");
                     }
                     WhisperInstaller.HandlerForSelfTest = delegate { return hub; };
                     WhisperInstaller.VerifyForSelfTest = delegate { return "the stand-in was not run"; };
@@ -11083,6 +11086,12 @@ namespace DesktopAICompanion.RemembranceModule
                     StringComparison.Ordinal) &&
                 cached.Contains(" Not verified: " + Model + " was already here, with no record of a verified download.>") &&
                 cachedVerified.StartsWith("progress [] model kept", StringComparison.Ordinal) && !cachedVerified.Contains("Not verified"));
+            // ---- round 3 (Codex ff5c1ae9, point 5) ---- the record is checked against the bytes, not only their length.
+            string cachedStale = install(new WhisperHub { ModelLength = length }, true, Model + "+stale");
+            check("whisper digest: a model already here whose record names other bytes of the same length is said to be not verified (" +
+                  cachedStale + ")",
+                cachedStale.StartsWith("progress [not verified: " + Model + " was already here, with no record of a verified download] model kept",
+                    StringComparison.Ordinal));
 
             byte[] zip;
             using (var buffer = new System.IO.MemoryStream())
@@ -11092,6 +11101,11 @@ namespace DesktopAICompanion.RemembranceModule
                     entry.Write("not a program");
                 zip = buffer.ToArray();
             }
+            string zipInvalid = install(new WhisperHub { Zip = zip, ZipDigest = "sha256:" + new string('c', 40), ModelLength = length }, false,
+                Model + "+record");
+            check("whisper digest: a release zip whose published digest is not a SHA-256 says so, not that none was published (" + zipInvalid + ")",
+                zipInvalid.StartsWith("progress [not verified: the digest published for whisper-bin-x64.zip is not a SHA-256]", StringComparison.Ordinal) &&
+                zipInvalid.Contains(" Not verified: the digest published for whisper-bin-x64.zip is not a SHA-256.>"));
             string zipNoDigest = install(new WhisperHub { Zip = zip, ZipDigest = null, ModelLength = length }, false, Model + "+record");
             check("whisper digest: a release zip with no published digest is said to be not verified, in the progress and the result (" +
                   zipNoDigest + ")",

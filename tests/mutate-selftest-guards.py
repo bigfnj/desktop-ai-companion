@@ -30862,11 +30862,14 @@ CASES = (
       "whisper digest: a published digest that is not a SHA-256 is told apart from none")),
     ("lane bl/d r2: whisper digest: a release zip with no published digest is extracted silently (N-audit-1106-390)",
      WHISPER_INSTALLER,
-     b'                            string note = NotVerifiedNote(assetName);\n                            say(note);\n                            notVerified.Add(note);\n',
-     b'                            string note = NotVerifiedNote(assetName);\n',
+     b'                            string note = string.IsNullOrWhiteSpace(asset.Digest) ? NotVerifiedNote(assetName) : NotVerifiedInvalidNote(assetName);\n'
+     b'                            say(note);\n                            notVerified.Add(note);\n',
+     b'                            string note = string.IsNullOrWhiteSpace(asset.Digest) ? NotVerifiedNote(assetName) : NotVerifiedInvalidNote(assetName);\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "whisper digest: a release zip with no published digest is said to be not verified"),
+     # A documented two-label owner since round 3: the zip's absent and invalid digests share the one note line.
+     ("whisper digest: a release zip with no published digest is said to be not verified",
+      "whisper digest: a release zip whose published digest is not a SHA-256 says so")),
     # A declared two-label owner: with X-Linked-Etag unread the stand-in publishes nothing, so the matching model is "not
     # verified" and the differing one is kept; both legs read the same header.
     ("lane bl/d r2: whisper digest: X-Linked-Etag is not read (N-audit-1106-390)",
@@ -31004,6 +31007,22 @@ CASES = (
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      ("remembrance summary route: an IPv6 endpoint's identity keeps its host and port apart",
       "remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path")),
+    # Point 5: a cached model's record is checked against the bytes; the zip's invalid digest is worded as such.
+    ("lane bl/d r3 point 5: a cached model's record is checked by length alone (N-audit-1106-390)",
+     WHISPER_INSTALLER,
+     b'                       length == new FileInfo(modelPath).Length &&\n'
+     b'                       string.Equals(Sha256File(modelPath), recorded, StringComparison.OrdinalIgnoreCase);\n',
+     b'                       length == new FileInfo(modelPath).Length;\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "whisper digest: a model already here whose record names other bytes of the same length is said to be not verified"),
+    ("lane bl/d r3 point 5: a release zip's invalid digest is reported as none (N-audit-1106-390)",
+     WHISPER_INSTALLER,
+     b'                            string note = string.IsNullOrWhiteSpace(asset.Digest) ? NotVerifiedNote(assetName) : NotVerifiedInvalidNote(assetName);\n',
+     b'                            string note = NotVerifiedNote(assetName);\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "whisper digest: a release zip whose published digest is not a SHA-256 says so"),
     # ---- lane bl/d round-2 rework (Codex bdd89f78) ----
     # Point 1: a press commits only while the key store is as it found it; only Validate proves a key.
     ("lane bl/d rw2 point 1: a Remove of nothing does not invalidate a running press (N-audit-1106-278)",

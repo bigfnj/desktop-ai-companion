@@ -455,7 +455,8 @@ namespace DesktopAICompanion.RemembranceModule
                         }
                         if (expected == null)
                         {
-                            string note = NotVerifiedNote(assetName);
+                            // A digest published but not a SHA-256 is told apart from none (Codex ff5c1ae9, point 5).
+                            string note = string.IsNullOrWhiteSpace(asset.Digest) ? NotVerifiedNote(assetName) : NotVerifiedInvalidNote(assetName);
                             say(note);
                             notVerified.Add(note);
                         }
@@ -605,16 +606,20 @@ namespace DesktopAICompanion.RemembranceModule
             catch { }
         }
 
-        /// <summary>Whether a download recorded this model as verified, for the file of the length it has now.</summary>
+        /// <summary>Whether a download recorded this model as verified AND its bytes now hash to the recorded SHA-256 (Codex
+        /// ff5c1ae9, point 5: other bytes of the same length read as verified when only the length was compared). The length
+        /// is checked first, so a model plainly not the recorded one is not hashed.</summary>
         internal static bool HasVerificationRecord(string modelPath)
         {
             try
             {
                 string[] lines = File.ReadAllLines(VerificationRecordPath(modelPath));
                 long length;
-                return lines.Length >= 2 && NormalizeSha256(lines[0]) != null &&
+                string recorded = lines.Length >= 2 ? NormalizeSha256(lines[0]) : null;
+                return recorded != null &&
                        long.TryParse(lines[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out length) &&
-                       length == new FileInfo(modelPath).Length;
+                       length == new FileInfo(modelPath).Length &&
+                       string.Equals(Sha256File(modelPath), recorded, StringComparison.OrdinalIgnoreCase);
             }
             catch { return false; }
         }
