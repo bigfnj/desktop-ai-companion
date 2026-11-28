@@ -441,21 +441,19 @@ namespace DesktopAICompanion.RemembranceModule
 
                         string zipPath = Path.Combine(root, assetName);
                         say("downloading " + assetName + "...");
-                        await DownloadAsync(http, asset.Url, zipPath, say, cancellationToken).ConfigureAwait(false);
-
                         string expected = ParseSha256(asset.Digest);
-                        if (expected != null)
+                        try
                         {
-                            say("verifying " + assetName + "...");
-                            string actual = Sha256File(zipPath);
-                            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-                            {
-                                TryDelete(zipPath);
-                                result.Message = "The downloaded " + assetName + " failed SHA-256 verification; it was deleted.";
-                                return result;
-                            }
+                            // Hashed under its .part name BEFORE it gets its own (Codex review of lane bl/d round 2, point 5).
+                            await DownloadAsync(http, asset.Url, zipPath, say, cancellationToken, expected,
+                                "verifying " + assetName + "...").ConfigureAwait(false);
                         }
-                        else
+                        catch (DigestMismatchException mismatch)
+                        {
+                            result.Message = "The downloaded " + assetName + " failed SHA-256 verification; " + mismatch.Disposal + ".";
+                            return result;
+                        }
+                        if (expected == null)
                         {
                             string note = NotVerifiedNote(assetName);
                             say(note);
@@ -481,33 +479,46 @@ namespace DesktopAICompanion.RemembranceModule
                     long minimum = MinimumModelBytes(model);
                     if (File.Exists(modelPath) && new FileInfo(modelPath).Length >= minimum)
                     {
-                        say(model + " already present, keeping it");
+                        // A model already here was verified only if a download recorded it (round-2 rework, point 5).
+                        if (HasVerificationRecord(modelPath))
+                            say(model + " already present, keeping it (verified when it was downloaded)");
+                        else
+                        {
+                            say(model + " already present, keeping it");
+                            string note = NotVerifiedCachedNote(model);
+                            say(note);
+                            notVerified.Add(note);
+                        }
                     }
                     else
                     {
                         say("downloading " + model + " (this is the large one)...");
-                        string published = await DownloadModelAsync(firstHop, http, ModelUrl(model), modelPath, say, cancellationToken).ConfigureAwait(false);
+                        // Against the SHA-256 Hugging Face published for it in the same download (N-audit-1106-390, owner
+                        // decision (d)), hashed under the .part name BEFORE the file gets its own, so an interrupted or
+                        // mismatched download is never a model a retry or detection would take (point 5). None published is
+                        // said, never refused, since a refusal would break every install.
+                        PublishedDigest published;
+                        try
+                        {
+                            published = await DownloadModelAsync(firstHop, http, ModelUrl(model), modelPath, say, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (DigestMismatchException mismatch)
+                        {
+                            result.Message = "The " + model + " download does not match the SHA-256 Hugging Face published for it; " + mismatch.Disposal + ".";
+                            return result;
+                        }
                         if (!File.Exists(modelPath) || new FileInfo(modelPath).Length < minimum)
                         {
                             TryDelete(modelPath);
                             result.Message = "The " + model + " download finished but the file is too small to be that model.";
                             return result;
                         }
-                        // Against the SHA-256 Hugging Face published for it in the same download (N-audit-1106-390, owner
-                        // decision (d)); none published is said, never refused, since a refusal would break every install.
-                        if (published != null)
-                        {
-                            say("verifying " + model + " against the SHA-256 Hugging Face published...");
-                            if (!string.Equals(Sha256File(modelPath), published, StringComparison.OrdinalIgnoreCase))
-                            {
-                                TryDelete(modelPath);
-                                result.Message = "The " + model + " download does not match the SHA-256 Hugging Face published for it; it was deleted.";
-                                return result;
-                            }
-                        }
+                        if (published.Sha256 != null)
+                            WriteVerificationRecord(modelPath, published.Sha256);
                         else
                         {
-                            string note = NotVerifiedNote(model);
+                            TryDelete(VerificationRecordPath(modelPath));
+                            string note = published.HeaderPresent ? NotVerifiedInvalidNote(model) : NotVerifiedNote(model);
                             say(note);
                             notVerified.Add(note);
                         }
@@ -566,6 +577,78 @@ namespace DesktopAICompanion.RemembranceModule
             return "not verified: no digest published for " + file;
         }
 
+        /// <summary>...for a file whose published digest is not a SHA-256 (a git SHA-1, say): told apart from none (point 5).</summary>
+        internal static string NotVerifiedInvalidNote(string file)
+        {
+            return "not verified: the digest published for " + file + " is not a SHA-256";
+        }
+
+        /// <summary>...for a model already here that no download recorded as verified (point 5).</summary>
+        internal static string NotVerifiedCachedNote(string file)
+        {
+            return "not verified: " + file + " was already here, with no record of a verified download";
+        }
+
+        /// <summary>A model's verification record: written beside it when its download matched the published SHA-256.</summary>
+        internal static string VerificationRecordPath(string modelPath)
+        {
+            return modelPath + ".verified";
+        }
+
+        private static void WriteVerificationRecord(string modelPath, string sha256)
+        {
+            try
+            {
+                File.WriteAllText(VerificationRecordPath(modelPath), sha256 + "\n" +
+                    new FileInfo(modelPath).Length.ToString(CultureInfo.InvariantCulture) + "\n");
+            }
+            catch { }
+        }
+
+        /// <summary>Whether a download recorded this model as verified, for the file of the length it has now.</summary>
+        internal static bool HasVerificationRecord(string modelPath)
+        {
+            try
+            {
+                string[] lines = File.ReadAllLines(VerificationRecordPath(modelPath));
+                long length;
+                return lines.Length >= 2 && NormalizeSha256(lines[0]) != null &&
+                       long.TryParse(lines[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out length) &&
+                       length == new FileInfo(modelPath).Length;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>A download whose staged copy did not match the SHA-256 published for it. <see cref="Disposal"/> says
+        /// truthfully what became of the copy ("it was deleted", or that it could not be and where it is).</summary>
+        internal sealed class DigestMismatchException : IOException
+        {
+            internal readonly string Disposal;
+            internal DigestMismatchException(string label, string disposal) : base(label + " does not match its published SHA-256")
+            {
+                Disposal = disposal;
+            }
+        }
+
+        /// <summary>--module-selftest's stand-in for deleting a refused staged copy: true when it is gone. Null in production.</summary>
+        internal static Func<string, bool> DeleteForSelfTest;
+
+        /// <summary>Delete <paramref name="path"/>, answering whether it is gone (never claiming a deletion that failed).</summary>
+        private static bool TryDeleteChecked(string path)
+        {
+            Func<string, bool> seam = DeleteForSelfTest;
+            if (seam != null) return seam(path);
+            TryDelete(path);
+            try { return !File.Exists(path); } catch { return false; }
+        }
+
+        /// <summary>The digest a Hugging Face response published, and whether it published any digest header at all.</summary>
+        internal struct PublishedDigest
+        {
+            internal string Sha256;
+            internal bool HeaderPresent;
+        }
+
         /// <summary>" Not verified: ..." for the result, or "" when everything was verified.</summary>
         internal static string NotVerifiedSentence(List<string> notes)
         {
@@ -582,12 +665,27 @@ namespace DesktopAICompanion.RemembranceModule
         /// </summary>
         internal static string PublishedSha256(HttpResponseMessage response)
         {
-            if (response == null) return null;
-            string value = null;
-            IEnumerable<string> linked;
-            if (response.Headers.TryGetValues("X-Linked-Etag", out linked)) value = linked.FirstOrDefault();
-            if (string.IsNullOrWhiteSpace(value) && response.Headers.ETag != null) value = response.Headers.ETag.Tag;
-            return NormalizeSha256(value);
+            return DigestOf(response).Sha256;
+        }
+
+        /// <summary>
+        /// X-Linked-Etag when it holds a SHA-256, else ETag when IT does (an unusable linked value falls through, point 5),
+        /// and whether either header was there at all, so "none published" and "published, not a SHA-256" are told apart.
+        /// </summary>
+        internal static PublishedDigest DigestOf(HttpResponseMessage response)
+        {
+            var digest = new PublishedDigest();
+            if (response == null) return digest;
+            string linked = HeaderValue(response, "X-Linked-Etag"), etag = HeaderValue(response, "ETag");
+            digest.HeaderPresent = !string.IsNullOrWhiteSpace(linked) || !string.IsNullOrWhiteSpace(etag);
+            digest.Sha256 = NormalizeSha256(linked) ?? NormalizeSha256(etag);
+            return digest;
+        }
+
+        private static string HeaderValue(HttpResponseMessage response, string name)
+        {
+            IEnumerable<string> values;
+            return response.Headers.TryGetValues(name, out values) ? values.FirstOrDefault() : null;
         }
 
         /// <summary>An ETag-shaped value as a lowercase 64-character hex SHA-256 (a weak "W/" prefix and the quotes
@@ -606,12 +704,13 @@ namespace DesktopAICompanion.RemembranceModule
         /// <summary>
         /// The model's download, its first hop asked with redirects NOT followed so Hugging Face's own response (the one
         /// that carries X-Linked-Etag) is read, then the file fetched from where it points (or from the same URL when it
-        /// answered directly). Returns the published SHA-256, or null when none was published.
+        /// answered directly). The file is hashed against the published SHA-256 under its .part name and promoted only on a
+        /// match (point 5); a mismatch throws <see cref="DigestMismatchException"/>. Returns what was published.
         /// </summary>
-        internal static async Task<string> DownloadModelAsync(HttpClient firstHop, HttpClient http, string url, string destination,
+        internal static async Task<PublishedDigest> DownloadModelAsync(HttpClient firstHop, HttpClient http, string url, string destination,
             Action<string> report, CancellationToken cancellationToken)
         {
-            string published;
+            PublishedDigest published;
             string from = url;
             using (CancellationTokenSource idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
@@ -621,7 +720,7 @@ namespace DesktopAICompanion.RemembranceModule
                     using (HttpResponseMessage first = await firstHop
                         .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, idle.Token).ConfigureAwait(false))
                     {
-                        published = PublishedSha256(first);
+                        published = DigestOf(first);
                         int code = (int)first.StatusCode;
                         if (code >= 300 && code < 400 && first.Headers.Location != null)
                             from = first.Headers.Location.IsAbsoluteUri ? first.Headers.Location.AbsoluteUri
@@ -637,7 +736,8 @@ namespace DesktopAICompanion.RemembranceModule
                         ChooseFilesByHand + ".");
                 }
             }
-            await DownloadAsync(http, from, destination, report, cancellationToken).ConfigureAwait(false);
+            await DownloadAsync(http, from, destination, report, cancellationToken, published.Sha256,
+                "verifying " + Path.GetFileName(destination) + " against the SHA-256 Hugging Face published...").ConfigureAwait(false);
             return published;
         }
 
@@ -992,8 +1092,18 @@ namespace DesktopAICompanion.RemembranceModule
         /// becomes the destination only once every byte has arrived. Internal so the self-test can drive it
         /// against a scripted handler; the two callers are InstallAsync's CLI and model steps.
         /// </summary>
-        internal static async Task DownloadAsync(HttpClient http, string url, string destination,
+        internal static Task DownloadAsync(HttpClient http, string url, string destination,
             Action<string> report, CancellationToken cancellationToken)
+        {
+            return DownloadAsync(http, url, destination, report, cancellationToken, null, null);
+        }
+
+        /// <param name="expectedSha256">When given, the .part is hashed against it BEFORE it gets the destination's name
+        /// (Codex review of lane bl/d round 2, point 5), and a mismatch throws <see cref="DigestMismatchException"/> with
+        /// the .part deleted, or named where it stays when it could not be.</param>
+        /// <param name="verifying">The progress line said before that hash.</param>
+        internal static async Task DownloadAsync(HttpClient http, string url, string destination,
+            Action<string> report, CancellationToken cancellationToken, string expectedSha256, string verifying)
         {
             string temporary = destination + ".part";
             TryDelete(temporary);
@@ -1053,6 +1163,17 @@ namespace DesktopAICompanion.RemembranceModule
                             LookupBound.TotalSeconds.ToString(CultureInfo.InvariantCulture) + " s, or no data for " +
                             ReadIdleBound.TotalSeconds.ToString(CultureInfo.InvariantCulture) + " s. Try again, or " +
                             "fetch it in a browser and " + ChooseFilesByHand + ".");
+                    }
+                }
+                if (expectedSha256 != null)
+                {
+                    if (verifying != null) report(verifying);
+                    if (!string.Equals(Sha256File(temporary), expectedSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        completed = true;   // the disposal below is the one that counts, and it is reported
+                        bool gone = TryDeleteChecked(temporary);
+                        throw new DigestMismatchException(label, gone ? "it was deleted"
+                            : "it could not be deleted and stays at " + temporary + ", under a name nothing uses");
                     }
                 }
                 TryDelete(destination);

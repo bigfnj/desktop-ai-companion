@@ -10882,6 +10882,7 @@ namespace DesktopAICompanion.RemembranceModule
         {
             internal string ZipDigest;          // the release asset's "digest", or null for none
             internal string ModelHeader;        // X-Linked-Etag's raw value, or null to send none
+            internal string ModelETag;          // ETag's raw value on the same response, or null to send none
             internal long ModelLength;
             internal byte[] Zip;
             internal readonly List<string> Asked = new List<string>();
@@ -10908,6 +10909,7 @@ namespace DesktopAICompanion.RemembranceModule
                     response.StatusCode = System.Net.HttpStatusCode.Found;
                     response.Headers.Location = new Uri("https://cdn.example.invalid/" + System.IO.Path.GetFileName(request.RequestUri.AbsolutePath));
                     if (ModelHeader != null) response.Headers.TryAddWithoutValidation("X-Linked-Etag", ModelHeader);
+                    if (ModelETag != null) response.Headers.TryAddWithoutValidation("ETag", ModelETag);
                     response.Content = new System.Net.Http.ByteArrayContent(new byte[0]);
                 }
                 else
@@ -10961,11 +10963,15 @@ namespace DesktopAICompanion.RemembranceModule
                 WhisperInstaller.NormalizeSha256("\"" + new string('b', 40) + "\"") == null &&
                 WhisperInstaller.NormalizeSha256("sha256:" + zerosSha) == null && WhisperInstaller.NormalizeSha256("") == null);
 
+            // presentModel: a model already in place ("<name>" with no record, "<name>+record" with a verified download's
+            // record beside it). The answer adds what is left in the models folder after the install (point 5).
             Func<WhisperHub, bool, string, string> install = delegate(WhisperHub hub, bool withExe, string presentModel)
             {
                 string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dp-remembrance-digest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
                 Func<System.Net.Http.HttpMessageHandler> saved = WhisperInstaller.HandlerForSelfTest;
                 Func<string, string, string> savedVerify = WhisperInstaller.VerifyForSelfTest;
+                bool withRecord = presentModel != null && presentModel.EndsWith("+record", StringComparison.Ordinal);
+                if (withRecord) presentModel = presentModel.Substring(0, presentModel.Length - "+record".Length);
                 try
                 {
                     System.IO.Directory.CreateDirectory(root);
@@ -10981,6 +10987,9 @@ namespace DesktopAICompanion.RemembranceModule
                         System.IO.Directory.CreateDirectory(System.IO.Path.Combine(root, "models"));
                         using (var f = new System.IO.FileStream(System.IO.Path.Combine(root, "models", presentModel), System.IO.FileMode.Create))
                             f.SetLength(length);
+                        if (withRecord)
+                            System.IO.File.WriteAllText(WhisperInstaller.VerificationRecordPath(System.IO.Path.Combine(root, "models", presentModel)),
+                                zerosSha + "\n" + length.ToString(CultureInfo.InvariantCulture) + "\n");
                     }
                     WhisperInstaller.HandlerForSelfTest = delegate { return hub; };
                     WhisperInstaller.VerifyForSelfTest = delegate { return "the stand-in was not run"; };
@@ -10992,10 +11001,14 @@ namespace DesktopAICompanion.RemembranceModule
                     if (!running.Wait(TimeSpan.FromSeconds(90))) return "setup did not finish within 90 s";
                     WhisperInstaller.InstallResult result = running.Result;
                     bool modelKept = System.IO.File.Exists(System.IO.Path.Combine(root, "models", Model));
+                    var left = new List<string>();
+                    foreach (string file in System.IO.Directory.GetFiles(System.IO.Path.Combine(root, "models")))
+                        left.Add(System.IO.Path.GetFileName(file));
+                    left.Sort(StringComparer.Ordinal);
                     lock (progress)
                         return "progress [" + string.Join(" | ", progress.FindAll(l => l.StartsWith("verifying", StringComparison.Ordinal) ||
                                    l.StartsWith("not verified", StringComparison.Ordinal))) + "] model " + (modelKept ? "kept" : "gone") +
-                               " result <" + (result.Message ?? "") + ">";
+                               " result <" + (result.Message ?? "") + "> files {" + string.Join(",", left) + "}";
                 }
                 finally
                 {
@@ -11011,13 +11024,46 @@ namespace DesktopAICompanion.RemembranceModule
                 !matched.Contains("Not verified"));
             string differs = install(new WhisperHub { ModelHeader = "\"" + otherSha + "\"", ModelLength = length }, true, null);
             check("whisper digest: a model that does not match the published SHA-256 is deleted and the setup says why (" + differs + ")",
-                differs.EndsWith("model gone result <The " + Model + " download does not match the SHA-256 Hugging Face published for it; it was deleted.>",
-                    StringComparison.Ordinal));
-            string unpublished = install(new WhisperHub { ModelHeader = "\"" + new string('b', 40) + "\"", ModelLength = length }, true, null);
+                differs.Contains("model gone result <The " + Model + " download does not match the SHA-256 Hugging Face published for it; it was deleted.>"));
+            // ---- lane bl/d round-2 rework (Codex bdd89f78, point 5) ----
+            check("whisper digest: the download is hashed BEFORE it gets the model's name, so a mismatch leaves no model and no part file, and a " +
+                  "verified one leaves its record (" + matched + " / " + differs + ")",
+                differs.EndsWith("files {}", StringComparison.Ordinal) &&
+                matched.EndsWith("files {" + Model + "," + Model + ".verified}", StringComparison.Ordinal));
+            Func<string, bool> savedDelete = WhisperInstaller.DeleteForSelfTest;
+            string undeleted;
+            try
+            {
+                WhisperInstaller.DeleteForSelfTest = delegate { return false; };
+                undeleted = install(new WhisperHub { ModelHeader = "\"" + otherSha + "\"", ModelLength = length }, true, null);
+            }
+            finally { WhisperInstaller.DeleteForSelfTest = savedDelete; }
+            check("whisper digest: a mismatched download that could not be deleted is never said to be deleted, and keeps a name nothing uses (" +
+                  undeleted + ")",
+                undeleted.Contains("download does not match the SHA-256 Hugging Face published for it; it could not be deleted and stays at ") &&
+                undeleted.Contains(Model + ".part, under a name nothing uses.>") && !undeleted.Contains("it was deleted"));
+            string unpublished = install(new WhisperHub { ModelLength = length }, true, null);
             check("whisper digest: a model with no published SHA-256 is kept and said to be not verified, in the progress and the result (" +
                   unpublished + ")",
                 unpublished.StartsWith("progress [not verified: no digest published for " + Model + "] model kept", StringComparison.Ordinal) &&
-                unpublished.EndsWith(" Not verified: no digest published for " + Model + ".>", StringComparison.Ordinal));
+                unpublished.Contains(" Not verified: no digest published for " + Model + ".>"));
+            string invalid = install(new WhisperHub { ModelHeader = "\"" + new string('b', 40) + "\"", ModelLength = length }, true, null);
+            check("whisper digest: a published digest that is not a SHA-256 is told apart from none (" + invalid + ")",
+                invalid.StartsWith("progress [not verified: the digest published for " + Model + " is not a SHA-256] model kept", StringComparison.Ordinal) &&
+                invalid.Contains(" Not verified: the digest published for " + Model + " is not a SHA-256.>"));
+            string fellThrough = install(new WhisperHub { ModelHeader = "\"" + new string('b', 40) + "\"", ModelETag = "\"" + zerosSha + "\"",
+                ModelLength = length }, true, null);
+            check("whisper digest: an X-Linked-Etag that is not a SHA-256 falls through to the ETag, which verifies the model (" + fellThrough + ")",
+                fellThrough.StartsWith("progress [verifying " + Model + " against the SHA-256 Hugging Face published...] model kept", StringComparison.Ordinal) &&
+                !fellThrough.Contains("Not verified"));
+            string cached = install(new WhisperHub { ModelLength = length }, true, Model);
+            string cachedVerified = install(new WhisperHub { ModelLength = length }, true, Model + "+record");
+            check("whisper digest: a model already here with no record of a verified download is said to be not verified; one with a record " +
+                  "is not (" + cached + " / " + cachedVerified + ")",
+                cached.StartsWith("progress [not verified: " + Model + " was already here, with no record of a verified download] model kept",
+                    StringComparison.Ordinal) &&
+                cached.Contains(" Not verified: " + Model + " was already here, with no record of a verified download.>") &&
+                cachedVerified.StartsWith("progress [] model kept", StringComparison.Ordinal) && !cachedVerified.Contains("Not verified"));
 
             byte[] zip;
             using (var buffer = new System.IO.MemoryStream())
@@ -11027,11 +11073,11 @@ namespace DesktopAICompanion.RemembranceModule
                     entry.Write("not a program");
                 zip = buffer.ToArray();
             }
-            string zipNoDigest = install(new WhisperHub { Zip = zip, ZipDigest = null, ModelLength = length }, false, Model);
+            string zipNoDigest = install(new WhisperHub { Zip = zip, ZipDigest = null, ModelLength = length }, false, Model + "+record");
             check("whisper digest: a release zip with no published digest is said to be not verified, in the progress and the result (" +
                   zipNoDigest + ")",
                 zipNoDigest.StartsWith("progress [not verified: no digest published for whisper-bin-x64.zip]", StringComparison.Ordinal) &&
-                zipNoDigest.EndsWith(" Not verified: no digest published for whisper-bin-x64.zip.>", StringComparison.Ordinal));
+                zipNoDigest.Contains(" Not verified: no digest published for whisper-bin-x64.zip.>"));
         }
 
         /// <summary>An HttpMessageHandler that answers 200 with <paramref name="body"/> as the content and
