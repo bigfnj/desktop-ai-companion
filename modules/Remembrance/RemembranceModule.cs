@@ -5490,6 +5490,7 @@ namespace DesktopAICompanion.RemembranceModule
             SelfCheckLookupBound(check);
             SelfCheckDownloadCleanup(check);
             SelfCheckDownloadBounds(check);
+            SelfCheckWhisperDigests(check);
             SelfCheckCloudKeyRecord(check);
             SelfCheckPullBounds(check);
             SelfCheckPullGate(check);
@@ -10715,6 +10716,166 @@ namespace DesktopAICompanion.RemembranceModule
                 SynchronizationContext.SetSynchronizationContext(previous);
                 try { if (System.IO.Directory.Exists(scratch)) System.IO.Directory.Delete(scratch, true); } catch { }
             }
+        }
+
+        // ---- lane bl/d round 2: what Whisper setup verified (N-audit-1106-390, owner decision (b) and (d)) ----
+
+        /// <summary>A stand-in for GitHub's release list, the release zip, Hugging Face's resolve URL (a 302 carrying, or not,
+        /// the published SHA-256) and the CDN the 302 points at, which serves <see cref="ModelLength"/> zero bytes.</summary>
+        private sealed class WhisperHub : System.Net.Http.HttpMessageHandler
+        {
+            internal string ZipDigest;          // the release asset's "digest", or null for none
+            internal string ModelHeader;        // X-Linked-Etag's raw value, or null to send none
+            internal long ModelLength;
+            internal byte[] Zip;
+            internal readonly List<string> Asked = new List<string>();
+
+            protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,
+                CancellationToken cancellationToken)
+            {
+                string url = request.RequestUri.AbsoluteUri;
+                lock (Asked) Asked.Add(url);
+                var response = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK);
+                if (url.StartsWith("https://api.github.com/", StringComparison.Ordinal))
+                {
+                    string digest = ZipDigest == null ? "" : ",\"digest\":\"" + ZipDigest + "\"";
+                    response.Content = new System.Net.Http.StringContent("[{\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"whisper-bin-x64.zip\"," +
+                        "\"browser_download_url\":\"https://github.example.invalid/whisper-bin-x64.zip\"" + digest + "}]}]");
+                }
+                else if (url.EndsWith(".zip", StringComparison.Ordinal))
+                {
+                    response.Content = new System.Net.Http.ByteArrayContent(Zip);
+                    response.Content.Headers.ContentLength = Zip.Length;
+                }
+                else if (url.StartsWith("https://huggingface.co/", StringComparison.Ordinal))
+                {
+                    response.StatusCode = System.Net.HttpStatusCode.Found;
+                    response.Headers.Location = new Uri("https://cdn.example.invalid/" + System.IO.Path.GetFileName(request.RequestUri.AbsolutePath));
+                    if (ModelHeader != null) response.Headers.TryAddWithoutValidation("X-Linked-Etag", ModelHeader);
+                    response.Content = new System.Net.Http.ByteArrayContent(new byte[0]);
+                }
+                else
+                {
+                    response.Content = new System.Net.Http.StreamContent(new ZeroStream(ModelLength));
+                    response.Content.Headers.ContentLength = ModelLength;
+                }
+                return Task.FromResult(response);
+            }
+        }
+
+        /// <summary>A readable stream of <c>length</c> zero bytes, so a model-sized download costs no memory.</summary>
+        private sealed class ZeroStream : System.IO.Stream
+        {
+            private readonly long _length;
+            private long _position;
+            internal ZeroStream(long length) { _length = length; }
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                int n = (int)Math.Min(count, _length - _position);
+                if (n <= 0) return 0;
+                Array.Clear(buffer, offset, n);
+                _position += n;
+                return n;
+            }
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return _length; } }
+            public override long Position { get { return _position; } set { throw new NotSupportedException(); } }
+            public override void Flush() { }
+            public override long Seek(long offset, System.IO.SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        }
+
+        private static void SelfCheckWhisperDigests(Action<string, bool> check)
+        {
+            const string Model = "ggml-tiny.en.bin";
+            long length = WhisperInstaller.MinimumModelBytes(Model) + 17;
+            string zerosSha;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var zeros = new ZeroStream(length))
+                zerosSha = BitConverter.ToString(sha.ComputeHash(zeros)).Replace("-", "").ToLowerInvariant();
+            string otherSha = new string('a', 64);
+
+            check("whisper digest: Hugging Face's ETag shape reads as a SHA-256 only when it is 64 hex characters (quoted " +
+                  "and weak forms too); a git SHA-1 or anything else is none",
+                WhisperInstaller.NormalizeSha256("\"" + zerosSha + "\"") == zerosSha &&
+                WhisperInstaller.NormalizeSha256("W/\"" + zerosSha.ToUpperInvariant() + "\"") == zerosSha &&
+                WhisperInstaller.NormalizeSha256("\"" + new string('b', 40) + "\"") == null &&
+                WhisperInstaller.NormalizeSha256("sha256:" + zerosSha) == null && WhisperInstaller.NormalizeSha256("") == null);
+
+            Func<WhisperHub, bool, string, string> install = delegate(WhisperHub hub, bool withExe, string presentModel)
+            {
+                string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dp-remembrance-digest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                Func<System.Net.Http.HttpMessageHandler> saved = WhisperInstaller.HandlerForSelfTest;
+                Func<string, string, string> savedVerify = WhisperInstaller.VerifyForSelfTest;
+                try
+                {
+                    System.IO.Directory.CreateDirectory(root);
+                    string knownExe = null;
+                    if (withExe)
+                    {
+                        knownExe = System.IO.Path.Combine(root, "stand-in", "whisper-cli.exe");
+                        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(knownExe));
+                        System.IO.File.WriteAllText(knownExe, "not a program");
+                    }
+                    if (presentModel != null)
+                    {
+                        System.IO.Directory.CreateDirectory(System.IO.Path.Combine(root, "models"));
+                        using (var f = new System.IO.FileStream(System.IO.Path.Combine(root, "models", presentModel), System.IO.FileMode.Create))
+                            f.SetLength(length);
+                    }
+                    WhisperInstaller.HandlerForSelfTest = delegate { return hub; };
+                    WhisperInstaller.VerifyForSelfTest = delegate { return "the stand-in was not run"; };
+                    var progress = new List<string>();
+                    // On a pool thread, with a bound: no caller's synchronization context can hold a continuation, and a
+                    // setup that never ends fails this leg instead of the whole self-test.
+                    Task<WhisperInstaller.InstallResult> running = Task.Run(() => WhisperInstaller.InstallAsync(root, Model,
+                        delegate(string line) { lock (progress) progress.Add(line); }, CancellationToken.None, knownExe));
+                    if (!running.Wait(TimeSpan.FromSeconds(90))) return "setup did not finish within 90 s";
+                    WhisperInstaller.InstallResult result = running.Result;
+                    bool modelKept = System.IO.File.Exists(System.IO.Path.Combine(root, "models", Model));
+                    lock (progress)
+                        return "progress [" + string.Join(" | ", progress.FindAll(l => l.StartsWith("verifying", StringComparison.Ordinal) ||
+                                   l.StartsWith("not verified", StringComparison.Ordinal))) + "] model " + (modelKept ? "kept" : "gone") +
+                               " result <" + (result.Message ?? "") + ">";
+                }
+                finally
+                {
+                    WhisperInstaller.HandlerForSelfTest = saved;
+                    WhisperInstaller.VerifyForSelfTest = savedVerify;
+                    try { System.IO.Directory.Delete(root, true); } catch { }
+                }
+            };
+
+            string matched = install(new WhisperHub { ModelHeader = "\"" + zerosSha + "\"", ModelLength = length }, true, null);
+            check("whisper digest: a model matching the SHA-256 Hugging Face published in its response is verified and kept (" + matched + ")",
+                matched.StartsWith("progress [verifying " + Model + " against the SHA-256 Hugging Face published...] model kept", StringComparison.Ordinal) &&
+                !matched.Contains("Not verified"));
+            string differs = install(new WhisperHub { ModelHeader = "\"" + otherSha + "\"", ModelLength = length }, true, null);
+            check("whisper digest: a model that does not match the published SHA-256 is deleted and the setup says why (" + differs + ")",
+                differs.EndsWith("model gone result <The " + Model + " download does not match the SHA-256 Hugging Face published for it; it was deleted.>",
+                    StringComparison.Ordinal));
+            string unpublished = install(new WhisperHub { ModelHeader = "\"" + new string('b', 40) + "\"", ModelLength = length }, true, null);
+            check("whisper digest: a model with no published SHA-256 is kept and said to be not verified, in the progress and the result (" +
+                  unpublished + ")",
+                unpublished.StartsWith("progress [not verified: no digest published for " + Model + "] model kept", StringComparison.Ordinal) &&
+                unpublished.EndsWith(" Not verified: no digest published for " + Model + ".>", StringComparison.Ordinal));
+
+            byte[] zip;
+            using (var buffer = new System.IO.MemoryStream())
+            {
+                using (var archive = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, true))
+                using (var entry = new System.IO.StreamWriter(archive.CreateEntry("whisper-cli.exe").Open()))
+                    entry.Write("not a program");
+                zip = buffer.ToArray();
+            }
+            string zipNoDigest = install(new WhisperHub { Zip = zip, ZipDigest = null, ModelLength = length }, false, Model);
+            check("whisper digest: a release zip with no published digest is said to be not verified, in the progress and the result (" +
+                  zipNoDigest + ")",
+                zipNoDigest.StartsWith("progress [not verified: no digest published for whisper-bin-x64.zip]", StringComparison.Ordinal) &&
+                zipNoDigest.EndsWith(" Not verified: no digest published for whisper-bin-x64.zip.>", StringComparison.Ordinal));
         }
 
         /// <summary>An HttpMessageHandler that answers 200 with <paramref name="body"/> as the content and
