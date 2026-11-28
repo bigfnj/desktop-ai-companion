@@ -709,6 +709,75 @@ namespace DesktopAICompanion.PetStudioModule
             return host;
         }
 
+        /// <summary>An installed possible earlier version of <paramref name="accepted"/>: Alpha and .Helper under the ids the
+        /// title gives them, in another pack id.</summary>
+        private static RecordingCompanionManager OlderInstall(PackConversionResult accepted, string title, string olderPackId)
+        {
+            var host = new RecordingCompanionManager();
+            foreach (string key in new[] { "Alpha", ".Helper" })
+                host.InstalledInfo.Add(new CompanionTypeInfo
+                {
+                    TypeId = PackImport.PackInstallIds(title, new[] { key }, new string[0])[key], DisplayName = key,
+                    PackId = olderPackId, PackMember = key, PackRole = key == "Alpha" ? "main" : "helper", PackHidden = key != "Alpha",
+                });
+            return host;
+        }
+
+        /// <summary>
+        /// Codex's review of N-audit-1106-309 (message e4a12d9c), three P1 findings, through InstallPackAsked:
+        /// a replace of an earlier version that stops part way resumes under the ids it was replacing; an occupant that
+        /// changed while the question was open is not overwritten; and two titles whose ids read the same are named a
+        /// POSSIBLE match, with the candidate told apart by its pack id and member ids.
+        /// </summary>
+        private static void CheckEarlierVersionReview(SelfTestProbe probe, PackConversionResult accepted)
+        {
+            // 1. Interrupted, then retried. The order is .Helper, Egg (2), then Alpha (the main member last); Alpha fails.
+            RecordingCompanionManager torn = OlderInstall(accepted, "Synthetic Pack", accepted.PackId + "-older");
+            torn.FailId = "synthetic-pack-alpha";
+            PackInstallOutcome stopped = PackImport.InstallPackAsked(accepted, "Synthetic Pack", torn, delegate { return true; }, delegate { return accepted; });
+            torn.FailId = null;
+            string retryQuestion = null;
+            PackInstallOutcome retried = PackImport.InstallPackAsked(accepted, "Synthetic Pack", torn,
+                delegate (string q) { retryQuestion = q; return true; }, delegate { return accepted; });
+            List<CompanionTypeInfo> mains = torn.InstalledTypes().Where(t => t.PackMember == "Alpha").ToList();
+            string allIds = string.Join(", ", torn.InstalledTypes().Select(t => t.TypeId + "@" + t.PackId));
+            probe.Check("review 309-2: a replace of an earlier version that stopped at its main member resumes under the ids it was replacing, one main member, no -2 copy ("
+                        + allIds + ")",
+                !stopped.Complete && retried.Complete && mains.Count == 1 && mains[0].TypeId == "synthetic-pack-alpha"
+                && mains[0].PackId == accepted.PackId && !torn.InstalledTypes().Any(t => t.TypeId == "synthetic-pack-alpha-2")
+                && retryQuestion != null && retryQuestion.IndexOf("'Alpha' as 'synthetic-pack-alpha'", StringComparison.Ordinal) >= 0);
+
+            // 2. The target main member changes pack while the question is open: nothing is written.
+            RecordingCompanionManager moved = OlderInstall(accepted, "Synthetic Pack", accepted.PackId + "-older");
+            PackInstallOutcome refused = PackImport.InstallPackAsked(accepted, "Synthetic Pack", moved,
+                delegate
+                {
+                    CompanionTypeInfo main = moved.InstalledInfo.First(t => t.TypeId == "synthetic-pack-alpha");
+                    main.PackId = "someone-else";
+                    return true;
+                }, delegate { return accepted; });
+            probe.Check("review 309-3: an occupant that changed while the replace question was open is not overwritten (installs "
+                        + moved.Installs.Count + "): " + refused.Message,
+                moved.Installs.Count == 0 && !refused.Complete
+                && (refused.Message ?? "").StartsWith("Nothing was installed: 'synthetic-pack-alpha' changed while the replace question was open", StringComparison.Ordinal));
+            RecordingCompanionManager steady = OlderInstall(accepted, "Synthetic Pack", accepted.PackId + "-older");
+            PackInstallOutcome kept = PackImport.InstallPackAsked(accepted, "Synthetic Pack", steady, delegate { return true; }, delegate { return accepted; });
+            probe.Check("WITNESS review 309-3: with every occupant unchanged the replace goes ahead: " + kept.Message,
+                kept.Complete && kept.Replaced);
+
+            // 3. "Demo!" installed, "Demo+" importing: the ids read the same, so it is a POSSIBLE match, named by pack id.
+            RecordingCompanionManager twin = OlderInstall(accepted, "Demo!", "pack-of-demo-bang");
+            string twinQuestion = null;
+            PackImport.InstallPackAsked(accepted, "Demo+", twin, delegate (string q) { twinQuestion = q; return false; }, delegate { return accepted; });
+            string bangMain = PackImport.PackInstallIds("Demo!", new[] { "Alpha" }, new string[0])["Alpha"];
+            probe.Check("review 309-3: two titles whose ids read the same are a possible match, told apart by the candidate's pack id and ids ("
+                        + bangMain + "): " + twinQuestion,
+                bangMain == PackImport.PackInstallIds("Demo+", new[] { "Alpha" }, new string[0])["Alpha"] && twinQuestion != null
+                && twinQuestion.StartsWith("A possible earlier version of the pack 'Demo+' is installed: pack pack-of-demo-bang, with ", StringComparison.Ordinal)
+                && twinQuestion.IndexOf("'Alpha' as '" + bangMain + "'", StringComparison.Ordinal) >= 0
+                && twin.Installs.Count == 0);
+        }
+
         private static void CheckAudit1106(SelfTestProbe probe, PackConversionResult accepted, string scratch)
         {
             // N-audit-1106-047: a pack import lands under the modal replace question. The window's click captured the pack
@@ -753,7 +822,7 @@ namespace DesktopAICompanion.PetStudioModule
             string updatedIds = string.Join(", ", older.Installs.Select(i => i.Key));
             probe.Check("audit-1106-309: an earlier version of the pack is offered for replace, named an earlier version, and the dropped member is named: "
                         + updatedIds + " / " + updated.Message,
-                earlierQuestion != null && earlierQuestion.StartsWith("An earlier version of the pack 'Synthetic Pack' is installed: ", StringComparison.Ordinal)
+                earlierQuestion != null && earlierQuestion.StartsWith("A possible earlier version of the pack 'Synthetic Pack' is installed: pack " + accepted.PackId + "-older, with ", StringComparison.Ordinal)
                 && updated.Complete && updated.Replaced
                 && updatedIds == "synthetic-pack-helper, synthetic-pack-egg-2, synthetic-pack-alpha"
                 && (updated.Message ?? "").IndexOf("Still installed from before, and no longer in this pack: 'Gone' as 'synthetic-pack-gone'.", StringComparison.Ordinal) >= 0);
@@ -768,6 +837,7 @@ namespace DesktopAICompanion.PetStudioModule
             probe.Check("WITNESS audit-1106-309: a pack installed under another title's ids is not taken for an earlier version (asked "
                         + strangerAsked + "): " + fresh.Message,
                 strangerAsked == 0 && fresh.Complete && !fresh.Replaced);
+            CheckEarlierVersionReview(probe, accepted);
 
             // N-audit-1106-310: a REPLACE that stops part way. Order is .Helper, Egg (2), then the main member; the egg fails.
             var stopping = EarlierInstall(accepted);

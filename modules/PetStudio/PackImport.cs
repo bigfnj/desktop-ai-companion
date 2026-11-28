@@ -380,6 +380,19 @@ namespace DesktopAICompanion.PetStudioModule
         /// </summary>
         internal static Dictionary<string, string> EarlierVersion(ICompanionManager pets, PackConversionResult pack, string packTitle)
         {
+            string candidate;
+            int candidates;
+            return EarlierVersion(pets, pack, packTitle, out candidate, out candidates);
+        }
+
+        /// <summary><see cref="EarlierVersion(ICompanionManager, PackConversionResult, string)"/>, also naming the installed
+        /// pack it chose (<paramref name="candidatePackId"/>, null for none) and how many installed packs qualified, so the
+        /// question can tell the author which install it means (Codex's review of 309, P1).</summary>
+        internal static Dictionary<string, string> EarlierVersion(ICompanionManager pets, PackConversionResult pack, string packTitle,
+            out string candidatePackId, out int candidates)
+        {
+            candidatePackId = null;
+            candidates = 0;
             var none = new Dictionary<string, string>(StringComparer.Ordinal);
             if (pets == null || pack == null || string.IsNullOrEmpty(pack.MainMember)) return none;
             IReadOnlyList<CompanionTypeInfo> installed;
@@ -403,6 +416,7 @@ namespace DesktopAICompanion.PetStudioModule
                     if (!members.ContainsKey(t.PackMember)) members.Add(t.PackMember, t.TypeId);
                 }
                 if (!fromTitle || !members.ContainsKey(pack.MainMember)) continue;
+                candidates++;
                 int shared = members.Keys.Count(keys.Contains);
                 if (shared > bestShared || (shared == bestShared && string.CompareOrdinal(group.Key, bestId) < 0))
                 {
@@ -411,6 +425,7 @@ namespace DesktopAICompanion.PetStudioModule
                     bestShared = shared;
                 }
             }
+            candidatePackId = bestId;
             return best;
         }
 
@@ -428,16 +443,65 @@ namespace DesktopAICompanion.PetStudioModule
                 && n >= 2 && string.Equals(id, FitId(slug, "-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture)), StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>The question "Install pack" asks before replacing an EARLIER VERSION of the pack
-        /// (<see cref="EarlierVersion"/>). Pure.</summary>
-        internal static string EarlierVersionQuestion(string packTitle, IReadOnlyDictionary<string, string> earlier)
+        /// <summary>The question "Install pack" asks before replacing a POSSIBLE earlier version of the pack
+        /// (<see cref="EarlierVersion"/>). The match is by the ids this title gives and the main member's key, never by
+        /// content, so two titles whose ids read the same ("Demo!" and "Demo+" both give "demo-...", or titles that differ
+        /// only past the id's length limit) match each other: the question says so and names the installed pack it means by
+        /// its pack id and member ids, and how many others matched too (Codex's review of 309, P1). Pure.</summary>
+        internal static string EarlierVersionQuestion(string packTitle, IReadOnlyDictionary<string, string> earlier,
+            string candidatePackId, int candidates)
         {
             var parts = earlier.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => "'" + p.Key + "' as '" + p.Value + "'");
-            return "An earlier version of the pack '" + packTitle + "' is installed: " + string.Join(", ", parts) + ".\n\n" +
-                "Replace it with this version? Every member it shares with this version is written again under the id it " +
-                "already has, so the companions you added keep working; a member new to this version gets a new id, and a " +
-                "member this version no longer has stays installed. No: nothing is installed. To keep both versions, cancel " +
-                "and give this pack another title.";
+            string others = candidates > 1
+                ? " " + (candidates - 1) + (candidates == 2 ? " other installed pack matches" : " other installed packs match")
+                  + " the same way; this is the one sharing the most members with this pack."
+                : "";
+            return "A possible earlier version of the pack '" + packTitle + "' is installed: pack " + (candidatePackId ?? "(no id)")
+                + ", with " + string.Join(", ", parts) + "." + others + "\n\n" +
+                "It matches because its ids are the ones this title gives its members and it has this pack's main member, not " +
+                "because its content is related: another pack whose title gives the same ids (such as 'Demo!' and 'Demo+') " +
+                "matches too. Replace it with this version? Every member it shares with this version is written again under " +
+                "the id it already has, so the companions you added keep working; a member new to this version gets a new id, " +
+                "and a member this version no longer has stays installed. No: nothing is installed. To keep both, cancel and " +
+                "give this pack another title.";
+        }
+
+        /// <summary>The question when part of THIS pack is installed and a possible earlier version holds the rest: a
+        /// replace that stopped part way (Codex's review of 309, P1). Both are replaced under the ids they have. Pure.</summary>
+        internal static string ResumeQuestion(string packTitle, IReadOnlyDictionary<string, string> prior,
+            IReadOnlyDictionary<string, string> rest, string candidatePackId)
+        {
+            Func<IReadOnlyDictionary<string, string>, string> list = d => string.Join(", ",
+                d.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => "'" + p.Key + "' as '" + p.Value + "'"));
+            return "The pack '" + packTitle + "' is installed in part: " + list(prior) + ". The rest is still a possible " +
+                "earlier version of it (pack " + (candidatePackId ?? "(no id)") + "): " + list(rest) + ", as a replace that " +
+                "stopped part way leaves it.\n\nFinish the replace? Every member is written again under the id it already " +
+                "has, so the companions you added keep working; a member not installed yet gets a new id.";
+        }
+
+        /// <summary>The identity of each id's current occupant (its pack id and member key, "" when the id is not
+        /// installed), read when the replace question is asked, so the write can tell that an occupant changed while the
+        /// question was open (Codex's review of 309, P1).</summary>
+        internal static Dictionary<string, string> Occupants(ICompanionManager pets, IEnumerable<string> ids)
+        {
+            var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                IReadOnlyList<CompanionTypeInfo> types = pets == null ? null : pets.InstalledTypes();
+                if (types != null)
+                    foreach (CompanionTypeInfo t in types)
+                        if (t != null && !string.IsNullOrEmpty(t.TypeId) && !installed.ContainsKey(t.TypeId))
+                            installed.Add(t.TypeId, (t.PackId ?? "") + " member " + (t.PackMember ?? ""));
+            }
+            catch (Exception) { }
+            var occupants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string id in ids)
+            {
+                if (string.IsNullOrEmpty(id) || occupants.ContainsKey(id)) continue;
+                string who;
+                occupants.Add(id, installed.TryGetValue(id, out who) ? who : "");
+            }
+            return occupants;
         }
 
         /// <summary>What "Install pack" says when the pack on screen changed while its replace question was open.</summary>
@@ -462,23 +526,36 @@ namespace DesktopAICompanion.PetStudioModule
             if (!CanInstall(pack, pets != null))
                 return new PackInstallOutcome { Message = "Nothing was installed: the converter did not accept the whole pack." };
             Dictionary<string, string> prior = PriorInstall(pets, pack.PackId);
-            // N-audit-1106-309: no install of this very pack, so an earlier version of it is asked about instead.
-            bool earlier = false;
-            if (prior.Count == 0)
+            // N-audit-1106-309, and Codex's review of it (P1): a possible earlier version is looked for whether or not part
+            // of this pack is installed already, and its members fill the keys this pack's own install lacks. A replace that
+            // stopped part way (the main member is written last, so the earlier version still holds it) then resumes under
+            // the ids it was replacing; asked only when this pack had no install, the retry gave the still-old members new
+            // "-2" ids and left two main members in Add a companion.
+            string candidate;
+            int candidates;
+            Dictionary<string, string> earlier = EarlierVersion(pets, pack, packTitle, out candidate, out candidates);
+            var rest = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, string> e in earlier)
+                if (!prior.ContainsKey(e.Key) && !prior.Values.Contains(e.Value, StringComparer.OrdinalIgnoreCase)) rest.Add(e.Key, e.Value);
+            var replace = new Dictionary<string, string>(prior, StringComparer.Ordinal);
+            foreach (KeyValuePair<string, string> r in rest) replace.Add(r.Key, r.Value);
+            Dictionary<string, string> occupants = null;
+            if (replace.Count > 0)
             {
-                prior = EarlierVersion(pets, pack, packTitle);
-                earlier = prior.Count > 0;
-            }
-            if (prior.Count > 0)
-            {
-                if (confirmReplace == null || !confirmReplace(earlier ? EarlierVersionQuestion(packTitle, prior) : ReplaceQuestion(packTitle, prior)))
-                    return new PackInstallOutcome { Message = earlier
-                        ? "Install pack cancelled: the earlier version stays installed as it was, and nothing was installed."
+                bool fromEarlier = prior.Count == 0;
+                string question = fromEarlier ? EarlierVersionQuestion(packTitle, rest, candidate, candidates)
+                    : rest.Count > 0 ? ResumeQuestion(packTitle, prior, rest, candidate)
+                    : ReplaceQuestion(packTitle, prior);
+                // Who holds each id NOW, as the question shows it; the write compares again (InstallPack).
+                occupants = Occupants(pets, replace.Values);
+                if (confirmReplace == null || !confirmReplace(question))
+                    return new PackInstallOutcome { Message = fromEarlier
+                        ? "Install pack cancelled: the possible earlier version stays installed as it was, and nothing was installed."
                         : "Install pack cancelled: the pack installed before is unchanged, and nothing was installed." };
                 if (shownAfter == null || !ReferenceEquals(shownAfter(), pack))
                     return new PackInstallOutcome { Message = PackChangedUnderQuestion };
             }
-            return InstallPack(pack, packTitle, pets, prior.Count > 0 ? prior : null);
+            return InstallPack(pack, packTitle, pets, replace.Count > 0 ? replace : null, occupants);
         }
 
         /// <summary>The question "Install pack" asks before replacing an earlier install of the same pack. Pure.</summary>
@@ -502,6 +579,15 @@ namespace DesktopAICompanion.PetStudioModule
         internal static PackInstallOutcome InstallPack(PackConversionResult result, string packTitle, ICompanionManager pets,
             IReadOnlyDictionary<string, string> replace)
         {
+            return InstallPack(result, packTitle, pets, replace, null);
+        }
+
+        /// <param name="occupants">Who held each replaced id when the replace question was asked (<see cref="Occupants"/>), or
+        /// null: before anything is written each id must still be held by the same pack and member, or nothing is installed
+        /// and the outcome names the id (Codex's review of 309, P1: the consent was to replace THAT install).</param>
+        internal static PackInstallOutcome InstallPack(PackConversionResult result, string packTitle, ICompanionManager pets,
+            IReadOnlyDictionary<string, string> replace, IReadOnlyDictionary<string, string> occupants)
+        {
             var outcome = new PackInstallOutcome();
             if (result == null || !result.Accepted)
             {
@@ -523,6 +609,20 @@ namespace DesktopAICompanion.PetStudioModule
                         if (t != null && !string.IsNullOrEmpty(t.TypeId)) taken.Add(t.TypeId);
             }
             catch (Exception) { }
+            if (occupants != null && occupants.Count > 0)
+            {
+                Dictionary<string, string> now = Occupants(pets, occupants.Keys);
+                foreach (KeyValuePair<string, string> was in occupants.OrderBy(o => o.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    string current;
+                    now.TryGetValue(was.Key, out current);
+                    if (string.Equals(current ?? "", was.Value, StringComparison.Ordinal)) continue;
+                    outcome.Message = "Nothing was installed: '" + was.Key + "' changed while the replace question was open (it was "
+                        + Described(was.Value) + ", it is now " + Described(current) + "), so the replace you agreed to no longer "
+                        + "names what is installed. Install pack again to be asked about the install as it is now.";
+                    return outcome;
+                }
+            }
 
             List<PackMemberConversionResult> order = result.Members
                 .Where(m => !string.Equals(m.SourceKey, result.MainMember, StringComparison.Ordinal))
@@ -588,6 +688,11 @@ namespace DesktopAICompanion.PetStudioModule
                 text += " Still installed from before, and no longer in this pack: " + string.Join(", ", left) + ".";
             outcome.Message = text;
             return outcome;
+        }
+
+        private static string Described(string occupant)
+        {
+            return string.IsNullOrEmpty(occupant) ? "not installed" : "pack " + occupant;
         }
 
         /// <summary>Every prepared member's document by its exact key: what "Preview pack" hands the host. Pure.</summary>

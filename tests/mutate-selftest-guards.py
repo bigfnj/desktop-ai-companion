@@ -30439,6 +30439,26 @@ CASES = (
      b'                if (decoded[i].Length != (pages[i].PngBase64 ?? "").Length) return false;\n',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', 'an edited page of the same encoded length is decoded again'),
+    ('bl/b: a stopped earlier-version replace is not resumed under its ids (Codex review 309-2)',
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                if (!prior.ContainsKey(e.Key) && !prior.Values.Contains(e.Value, StringComparer.OrdinalIgnoreCase)) rest.Add(e.Key, e.Value);\n',
+     b'                if (prior.Count == 0 && !prior.ContainsKey(e.Key) && !prior.Values.Contains(e.Value, StringComparer.OrdinalIgnoreCase)) rest.Add(e.Key, e.Value);\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', 'review 309-2: a replace of an earlier version that stopped at its main member resumes'),
+    ('bl/b: a replace overwrites an occupant that changed under the question (Codex review 309-3)',
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                    if (string.Equals(current ?? "", was.Value, StringComparison.Ordinal)) continue;\n',
+     b'                    if (current != null || was.Value != null) continue;\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', 'review 309-3: an occupant that changed while the replace question was open is not overwritten'),
+    # A documented two-label owner: both checks read the question's first sentence, which names the candidate.
+    ("bl/b: the earlier-version question no longer names the candidate's pack id (Codex review 309-3)",
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'            return "A possible earlier version of the pack \'" + packTitle + "\' is installed: pack " + (candidatePackId ?? "(no id)")\n',
+     b'            return "A possible earlier version of the pack \'" + packTitle + "\' is installed: pack " + "(no id)"\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', ('audit-1106-309: an earlier version of the pack is offered for replace',
+      'review 309-3: two titles whose ids read the same are a possible match')),
     # ---- end lane bl/b ----
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.
