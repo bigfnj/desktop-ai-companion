@@ -68,6 +68,7 @@ public sealed class AttachmentStore
     private readonly Dictionary<(Guid Peer, Guid Message), long> reservations = new();
     private long outboxBytes;
     private int inboxFiles;
+    private volatile bool diskSnapshotUnavailable;
     private long? lastSweep;
     private long publishedFiles, publishedBytes;
 
@@ -201,9 +202,14 @@ public sealed class AttachmentStore
                     throw new BrokerException("message_id_collision", "That message ID already carries other attachments.");
                 DeleteFolder(folder);
             }
+            RefreshRestoredQuota();
             lock (gate)
+            {
+                if (RestoredQuotaNeedsRecount)
+                    throw new BrokerException(AttachmentCodes.StorageUnavailable, "The attachment could not be staged.");
                 if (outboxBytes + total > Limits.OutboxBytes)
                     throw new BrokerException(AttachmentCodes.OutboxFull, "The attachment outbox is full.");
+            }
             var created = new List<string>();
             try
             {
@@ -377,9 +383,11 @@ public sealed class AttachmentStore
     internal ReserveResult Reserve(Guid senderBroker, Guid messageId, long bytes)
     {
         var key = (senderBroker, messageId);
+        RefreshRestoredQuota();
         lock (gate)
         {
             if (reservations.ContainsKey(key)) return ReserveResult.Reserved;
+            if (RestoredQuotaNeedsRecount) return ReserveResult.Defer;
             long admitted = 0, admittedPeer = 0, orphan = 0, orphanPeer = 0;
             foreach (var (folder, size) in inboxFolderBytes)
             {
@@ -652,6 +660,17 @@ public sealed class AttachmentStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or BrokerException) { }
     }
 
+    private bool PlainQuotaRoot => Directory.Exists(Root) && !RootIsReparsePoint();
+    private bool RestoredQuotaNeedsRecount => diskSnapshotUnavailable && PlainQuotaRoot;
+
+    private void RefreshRestoredQuota()
+    {
+        if (!RestoredQuotaNeedsRecount) return;
+        // Serialize recovery with staging. Only a skipped snapshot needs this work before a quota decision.
+        lock (stagingGate)
+            if (RestoredQuotaNeedsRecount) TryRecount();
+    }
+
     private void Recount()
     {
         if (RecountFault?.Invoke() is { } fault) throw fault;
@@ -660,7 +679,8 @@ public sealed class AttachmentStore
         long outbox = 0;
         int files = 0;
         // Publish an empty disk snapshot when the managed root points elsewhere. Reservations track live pulls separately.
-        if (!RootIsReparsePoint())
+        bool plainRoot = PlainQuotaRoot;
+        if (plainRoot)
         {
             foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot))
                 foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName))
@@ -673,7 +693,14 @@ public sealed class AttachmentStore
             foreach (var (_, folder) in GuidFolders(OutboxRoot))
                 foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) outbox += file.Length;
         }
-        lock (gate) { inboxFolderBytes = folders; admittedFolders = admitted; inboxFiles = files; outboxBytes = outbox; }
+        lock (gate)
+        {
+            inboxFolderBytes = folders;
+            admittedFolders = admitted;
+            inboxFiles = files;
+            outboxBytes = outbox;
+            diskSnapshotUnavailable = !plainRoot;
+        }
     }
 
     // Round 5 (DECISIONS 96, item 15): only a stored attachment, "<index>-<name>" as AttachmentEnvelope.StoredFileName writes

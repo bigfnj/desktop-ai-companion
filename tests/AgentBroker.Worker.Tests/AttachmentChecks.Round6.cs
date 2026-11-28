@@ -191,9 +191,12 @@ internal static partial class AttachmentChecks
         Directory.Move(root, original);
         HandoffClientChecks.CreateJunction(root, original);
         (int, long, long) restarted, swept;
+        AttachmentStore forReservation, forStaging;
         try
         {
-            restarted = Totals(new AttachmentStore(data, fixture.Store, false));
+            forReservation = new AttachmentStore(data, fixture.Store, false);
+            forStaging = new AttachmentStore(data, fixture.Store, false);
+            restarted = Totals(forReservation);
             active.Sweep();
             swept = Totals(active);
         }
@@ -208,6 +211,33 @@ internal static partial class AttachmentChecks
         if (!matches) Console.WriteLine($"OBSERVED: ATTACHMENT_RECOUNT_ROOT_JUNCTION ordinary={before} restarted={restarted} swept={swept} restored={restored}");
         check(matches,
             "ATTACHMENT_RECOUNT_ROOT_JUNCTION: restart and sweep report zero through a junction and count both folders under the restored plain root");
+
+        // Both stores last observed the junction. Their first quota decision must recover the ordinary files independently.
+        Guid peer = Guid.NewGuid(), id = Guid.NewGuid();
+        forReservation.RecountFault = () => new IOException("Synthetic quota read failure.");
+        var waiting = forReservation.Reserve(peer, id, 1);
+        forReservation.RecountFault = null;
+        var reserved = forReservation.Reserve(peer, id, 1);
+        check(waiting == ReserveResult.Defer && reserved == ReserveResult.Reserved && Totals(forReservation) == before,
+            "ATTACHMENT_RESERVE_REFRESHES_RESTORED_ROOT: a reservation waits for a readable disk snapshot and includes restored files before the next sweep");
+        forReservation.Release(peer, id);
+
+        string source = Source(fixture.Root, "new.txt", [6]);
+        forStaging.RecountFault = () => new IOException("Synthetic quota read failure.");
+        bool waited = false;
+        try { forStaging.Stage(id, "quota", [source], out var undo); undo(); }
+        catch (BrokerException error) when (error.Code == AttachmentCodes.StorageUnavailable) { waited = true; }
+        forStaging.RecountFault = null;
+        bool included = false;
+        try
+        {
+            forStaging.Stage(id, "quota", [source], out var discard);
+            try { included = Totals(forStaging) == (1, 3, 6); }
+            finally { discard(); }
+        }
+        catch (BrokerException error) when (error.Code == AttachmentCodes.StorageUnavailable) { }
+        check(waited && included,
+            "ATTACHMENT_STAGE_REFRESHES_RESTORED_ROOT: staging waits for a readable disk snapshot and includes earlier staged bytes before the next sweep");
     }
 
     // Item 18 (DECISIONS 122): a refusal's deletion of a received folder (DeleteInbox, behind every Abandon) never goes through

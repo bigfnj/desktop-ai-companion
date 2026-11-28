@@ -2021,11 +2021,23 @@ WITNESSES += ATTACHMENT_LIFECYCLE_WITNESSES
 
 # Lane 1108-P: startup and refresh see the same quota snapshot.
 _QUOTA_ROOT_LABEL = "ATTACHMENT_RECOUNT_ROOT_JUNCTION: restart and sweep report zero through a junction and count both folders under the restored plain root"
+_RESERVE_RESTORE_LABEL = "ATTACHMENT_RESERVE_REFRESHES_RESTORED_ROOT: a reservation waits for a readable disk snapshot and includes restored files before the next sweep"
+_STAGE_RESTORE_LABEL = "ATTACHMENT_STAGE_REFRESHES_RESTORED_ROOT: staging waits for a readable disk snapshot and includes earlier staged bytes before the next sweep"
 WITNESSES += (
     Witness("attachment-recount-root-junction", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
-            (("        if (!RootIsReparsePoint())\n        {\n            foreach (var (senderBroker, brokerFolder)",
-              "        if (Directory.Exists(Root))\n        {\n            foreach (var (senderBroker, brokerFolder)", 1),),
+            (("bool plainRoot = PlainQuotaRoot;", "bool plainRoot = Directory.Exists(Root);", 1),),
             _QUOTA_ROOT_LABEL),
+    Witness("attachment-reserve-refresh-restored-root", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("var key = (senderBroker, messageId);\n        RefreshRestoredQuota();",
+              "var key = (senderBroker, messageId);", 1),), _RESERVE_RESTORE_LABEL),
+    Witness("attachment-stage-refresh-restored-root", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("            RefreshRestoredQuota();\n            lock (gate)", "            lock (gate)", 1),),
+            _STAGE_RESTORE_LABEL),
+    Witness("attachment-reserve-quota-refresh-fault", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("            if (RestoredQuotaNeedsRecount) return ReserveResult.Defer;\n", "", 1),), _RESERVE_RESTORE_LABEL),
+    Witness("attachment-stage-quota-refresh-fault", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("                if (RestoredQuotaNeedsRecount)\n                    throw new BrokerException(AttachmentCodes.StorageUnavailable, \"The attachment could not be staged.\");\n",
+              "", 1),), _STAGE_RESTORE_LABEL),
     Witness("attachment-sweep-refresh-quota", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
             (("        SweepFolders();\n        Recount();",
               "        SweepFolders();\n        if (!RootIsReparsePoint()) Recount();", 1),),
@@ -2112,7 +2124,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # S-013b); measured 69 and 63 by the campaign-6 baselines (lanes/F/round6). F round 7 (DECISIONS 127):
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 70,
+                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 72,
                    ("network", ("--attachments-only",)): 68,
                    ("network", ATTACHMENT_LIFECYCLE_GROUP): 4}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy

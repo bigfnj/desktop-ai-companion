@@ -8311,8 +8311,9 @@ That cleanup still consults the admission state before removing files. The lifec
 completion to verify the ownership rules without relying on network timing.
 
 Quota accounting covers stored files under an ordinary attachments directory. When that directory is a reparse point,
-startup and the next sweep report zero inbox files, inbox bytes and outbox bytes. Restoring the ordinary directory lets
-the next sweep count it again. In-flight reservations retain their own lifetime.
+startup and the next sweep report zero inbox files, inbox bytes and outbox bytes. When the ordinary directory returns,
+the next sweep, incoming reservation or outbound staging decision refreshes the disk totals. A failed refresh defers
+a new reservation and reports storage unavailable for staging. In-flight reservations retain their own lifetime.
 
 ## Known ABI gaps
 
