@@ -370,6 +370,7 @@ namespace DesktopAICompanion
         public static void ValidateTickDocument(XmlData.RootNode root, int tileCount, int cellWidth, int cellHeight,
             HashSet<string> declared, Func<string, bool> runsClass, Size[] pageCells = null)
         {
+            ValidateImageAnchor(root.Image);
             XmlData.AnimationNode[] animations = root.Animations.Animation;
             var actByName = new Dictionary<string, XmlData.AnimationNode>(StringComparer.Ordinal);
             var behaviourByName = new Dictionary<string, XmlData.AnimationNode>(StringComparer.Ordinal);
@@ -391,7 +392,9 @@ namespace DesktopAICompanion
                     throw new InvalidDataException(where + " must be exactly one of <act>, <behaviour> or <route> in a tick-clock companion.");
                 if (a.Sequence != null && a.Sequence.Frame != null && a.Sequence.Frame.Length > 0)
                     throw new InvalidDataException(where + " has classic frames; a tick-clock node plays poses inside <act>.");
-                if (a.Sequence != null && !string.IsNullOrWhiteSpace(a.Sequence.Action))
+                // Every <action> written, not the first alone (N-bd-w7-contracts-1-01): the DTO keeps them all since
+                // fab27568, and a non-blank one after a blank first was accepted though tick mode runs none of them.
+                if (a.Sequence != null && a.Sequence.Actions != null && Array.Exists(a.Sequence.Actions, s => !string.IsNullOrWhiteSpace(s)))
                     throw new InvalidDataException(where + " has a classic sequence action.");
                 if (a.Act != null)
                 {
@@ -646,6 +649,24 @@ namespace DesktopAICompanion
             if ((p.AnchorXSpecified && (p.AnchorX < -MaximumPoseAnchor || p.AnchorX > MaximumPoseAnchor))
                 || (p.AnchorYSpecified && (p.AnchorY < -MaximumPoseAnchor || p.AnchorY > MaximumPoseAnchor)))
                 throw new InvalidDataException(where + " has a pose whose anchor (ax, ay) is outside -" + MaximumPoseAnchor + ".." + MaximumPoseAnchor + ".");
+        }
+
+        /// <summary>
+        /// The type's anchor (image/anchorx, anchory) is held to the pose bound (N-audit-1106-147, owner-delegated decision
+        /// A): every pose without its own ax, ay takes it (TickType.Compile), so unbounded it put the window that far from
+        /// its contact point past the rule a pose's own anchor obeys. Refused by name rather than clamped at load, so the two
+        /// anchor rules agree and an author is told which field is wrong. No converted document reaches it: the converter
+        /// refuses any frame anchor past the bound.
+        /// </summary>
+        private static void ValidateImageAnchor(XmlData.ImageNode image)
+        {
+            if (image == null) return;
+            if (image.AnchorXSpecified && (image.AnchorX < -MaximumPoseAnchor || image.AnchorX > MaximumPoseAnchor))
+                throw new InvalidDataException("image/anchorx " + image.AnchorX + " is outside -" + MaximumPoseAnchor + ".." + MaximumPoseAnchor
+                    + ", the bound a pose's own anchor is held to.");
+            if (image.AnchorYSpecified && (image.AnchorY < -MaximumPoseAnchor || image.AnchorY > MaximumPoseAnchor))
+                throw new InvalidDataException("image/anchory " + image.AnchorY + " is outside -" + MaximumPoseAnchor + ".." + MaximumPoseAnchor
+                    + ", the bound a pose's own anchor is held to.");
         }
 
         private static void ValidateAct(XmlData.AnimationNode a, XmlData.ActNode act, string where, int tileCount,

@@ -1175,7 +1175,9 @@ namespace DesktopAICompanion.Shimeji
 
                     // The next-reference half (round 6). The host's NextNode carries no binds, so a source next-list entry
                     // that binds Sound (a BehaviorReference inside a NextBehaviorList, Action= naming what it runs; the writer
-                    // keys it /NextBehaviorList[1]/BehaviorReference[n], n its place among them) arrives as an
+                    // keys a direct entry /NextBehaviorList[1]/BehaviorReference[n], n its place among them, and one wrapped
+                    // in a Condition .../NextBehaviorList[1]/Condition[1]/BehaviorReference[n]; this fixture's entries are
+                    // direct) arrives as an
                     // off-route behaviour node with its own binds, named like the root behaviour whose list it continues into
                     // (the validator requires that name). The engine builds a chosen edge from the edge's own target
                     // (BuildNextBehaviour), never from its name, so the entry's bind is Hush's incoming definition. Go (10)
@@ -1694,14 +1696,16 @@ namespace DesktopAICompanion.Shimeji
             // command and left an empty trace; a missing settings ran to a complete trace and a missing mascots to an error
             // footer, neither of which any comparison can use. Each line names what fails: "" when every run is refused.
             // Codex Q3: a leg whose refusal is a K5 line anchors on its exact prefix, the token, one space, the detail and
-            // colon-space, then the old line from its start ("refused <path>: ..."), as the policy legs do. It looks at each
-            // whole log line, since a run's log may carry the loaded-engine line first. A substring match passed with the
-            // token missing or its detail wrong. Legs with a null detail write no K5 line and keep their substring match.
+            // colon-space, then the old line from its start ("refused <path>: ..."), as the policy legs do. A substring match
+            // passed with the token missing or its detail wrong. Legs with a null detail write no K5 line and keep their
+            // substring match. N-bd-int-w3-09: and in the place the policy legs' helper requires, the line right after the
+            // loaded-engine line the core run logs first; looking at every line passed a run that wrote other output ahead
+            // of the refusal.
             Func<string, string, string, bool> k5Line = (logText, detail, line) =>
             {
-                foreach (string logLine in logText.Split('\n'))
-                    if (logLine.StartsWith(ParityRun.ScenarioInputUnreadable + " " + detail + ": " + line, StringComparison.Ordinal)) return true;
-                return false;
+                string[] logLines = logText.Replace("\r\n", "\n").Split('\n');
+                return logLines.Length > 1 && logLines[0].StartsWith(ParityRunLog.LoadedEngine + " ", StringComparison.Ordinal)
+                    && logLines[1].StartsWith(ParityRun.ScenarioInputUnreadable + " " + detail + ": " + line, StringComparison.Ordinal);
             };
             Func<string, Func<string, string>, string, string, string> refusedBy = (what, edit, reason, k5Detail) =>
             {
@@ -1965,6 +1969,18 @@ namespace DesktopAICompanion.Shimeji
             check(freshRunExit == 0 && File.Exists(freshRun) && freshCommandExit == 0 && File.Exists(freshCommand),
                 "parity run: WITNESS the occupied legs' complete input set runs to a new trace at a fresh path (run exit " + freshRunExit
                 + ", command exit " + freshCommandExit + ")");
+            // N-bd-host-policy-1-06: the command's optional fifth argument asks for CONTRACT section 5's trace-off run, whose
+            // footer carries the withheld totals and eventSequenceSha256 and counts no events; the same command without it
+            // (freshCommand, just above) writes an ordinary footer with neither.
+            string offCommand = Path.Combine(root, "trace-fresh-command-off.jsonl");
+            int offExit = ParityRunCommand.Execute(new[] { ParityRunCommand.Flag, goodScenario, goodPets, offCommand, codeless, ParityRunCommand.TraceOffFlag },
+                0, new StringWriter(), stampedBuild, true);
+            string offFooter = File.Exists(offCommand) ? LastLine(File.ReadAllText(offCommand)) : "";
+            string onFooter = File.Exists(freshCommand) ? LastLine(File.ReadAllText(freshCommand)) : "";
+            check(offExit == 0 && offFooter.Contains("\"eventSequenceSha256\":\"") && offFooter.Contains("\"events\":0,")
+                  && onFooter.Contains("\"type\":\"footer\"") && !onFooter.Contains("eventSequenceSha256"),
+                "parity run: the command's " + ParityRunCommand.TraceOffFlag + " argument writes a trace-off run, its footer carrying eventSequenceSha256 (exit "
+                + offExit + ", footer " + offFooter + ")");
 
             // The claim's other half, kept as defence in depth for NEW files only: a trace path inside an input folder is
             // refused by name with exit 2 and nothing is written there. One check per folder kind, each through the run and,
@@ -2093,6 +2109,15 @@ namespace DesktopAICompanion.Shimeji
                     check(longPet.Length > 260 && pastMaxPath.Length == 0,
                         "parity run: a new trace path in the folder a junction pet folder past 260 characters leads to is refused by name, with no DEGRADED note (exit 2, "
                         + longPet.Length + " characters, " + (pastMaxPath.Length == 0 ? "run and command" : pastMaxPath.Trim()) + ")");
+                    // N-bd-w14-shimeji-host-1-01: LongPathForm's \\.\ branch past 260 characters. The device legs above spell a
+                    // short path, which CreateFileW opens as it is, so handing a \\.\ path over unchanged survived them. Here a
+                    // new trace in the long pets folder spelled in the \\.\ form is inside it only as resolved, so it is refused
+                    // with no DEGRADED note only when the long form opened it.
+                    string longDevice = @"\\.\" + Path.Combine(Path.GetFullPath(longPets), "new-trace-device-long.jsonl");
+                    string longDeviceLeg = fresh(longPets, longDevice, null, "refused " + longDevice + ": the trace path is inside the pets folder " + longPets + intoInputs);
+                    check(longDevice.Length > 260 && longDeviceLeg.Length == 0,
+                        @"parity run: a new trace path in a pets folder past 260 characters spelled in the \\.\ form is refused by name, with no DEGRADED note (exit 2, "
+                        + longDevice.Length + " characters, " + (longDeviceLeg.Length == 0 ? "refused" : OneLine(longDeviceLeg)) + ")");
                     string longWitness = Path.Combine(root, "trace-long-witness.jsonl");
                     int longWitnessExit = ParityRun.Run(goodScenario, longPets, longWitness, build, new StringWriter());
                     check(longWitnessExit == 0 && File.Exists(longWitness),
@@ -2329,6 +2354,13 @@ namespace DesktopAICompanion.Shimeji
         private static string OneLine(string text)
         {
             return text.Trim().Replace("\r\n", " | ").Replace("\n", " | ");
+        }
+
+        /// <summary>A trace's last non-empty line (its footer), or "" for none.</summary>
+        private static string LastLine(string text)
+        {
+            string[] lines = text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+            return lines.Length == 0 ? "" : lines[lines.Length - 1];
         }
 
         /// <summary>A tape of <paramref name="values"/> values, each 0.25 (any value in [0, 1) serves the directed pet).</summary>

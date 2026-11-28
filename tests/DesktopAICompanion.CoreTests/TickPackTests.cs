@@ -106,6 +106,61 @@ namespace DesktopAICompanion
                 "An empty name (the source's default) was reported or asked of the host.");
         }
 
+        private static PackIndexEntry FoundCandidate(string id, string pack, string member, string role)
+        {
+            return new PackIndexEntry { TypeId = id, FromLibrary = true, Facts = new PackHeaderFacts { PackId = pack, Member = member, Role = role } };
+        }
+
+        private static void TestPackMembersFound()
+        {
+            // N-shimeji-host-02, revised to decision (B): a main card lists every other folder whose header names its pack,
+            // by member key then id; two copies of one key are two rows; another pack's folder is not listed; a member that is
+            // no main member lists nothing. Nothing is inferred about which install a folder belongs to.
+            var library = new List<PackIndexEntry>
+            {
+                FoundCandidate("p-main", "P", "Main", "main"), FoundCandidate("p-helper", "P", "Helper", "helper"),
+                FoundCandidate("q-helper", "Q", "Helper", "helper"), FoundCandidate("p-egg", "P", "Egg", "egg"),
+                FoundCandidate("p-helper-copy", "P", "Helper", "helper"), FoundCandidate("p-main-2", "P", "Main", "main"),
+            };
+            string listed = string.Join("|", CompanionPackIndex.MembersFound(library, "p-main").ConvertAll(e => e.TypeId));
+            AssertEqual("p-egg|p-helper|p-helper-copy|p-main-2", listed,
+                "A main card did not list every other folder naming its pack, each its own row, both copies of a member included: " + listed);
+            AssertEqual(0, CompanionPackIndex.MembersFound(library, "p-helper").Count, "A member that is no main member listed others.");
+        }
+
+        private static void TestTickPacksReinstall()
+        {
+            // N-bd-w14-review-10: Alpha names Ball while Ball is not installed, so the reference fails and is remembered (the
+            // host is not asked again). Ball is then installed; the app tells the world (ForgetUnresolved, on every install,
+            // rewrite or uninstall), and the next reference asks the host again and resolves, though Alpha never left the world.
+            TickType alpha = PackGrown("p-alpha", "p", "Alpha", "Ball");
+            TickType ball = TickType.Compile("p-ball", PackDoc("p", "Ball", "helper", null,
+                TRoute(TEdge(10, 1)), TBeh(10, "Stand", "Stand", 1, null),
+                TAct(30, "Stand", "Stay", null, new[] { TParam("Duration", "50") }, TPose(3, 1))));
+            var diag = new PackDiagnostics();
+            bool installed = false;
+            int asked = 0;
+            TickWorld w = TickWorldOf(new TickLog(), null, alpha);
+            diag.Attach(w);
+            w.TypeResolver = (from, name) =>
+            {
+                asked++;
+                if (!installed) return null;
+                w.AddType(ball);
+                return ball;
+            };
+            AssertTrue(ReferenceEquals(w.ResolveReference(alpha, "Ball"), alpha) && asked == 1,
+                "WITNESS a member that is not installed did not fall back to the current type.");
+            installed = true;
+            AssertTrue(ReferenceEquals(w.ResolveReference(alpha, "Ball"), alpha) && asked == 1,
+                "WITNESS a failed reference was asked of the host again before the installed companions changed.");
+            w.ForgetUnresolved();
+            TickType after = w.ResolveReference(alpha, "Ball");
+            AssertTrue(ReferenceEquals(after, ball) && asked == 2,
+                "After a reinstall a reference that failed while the member was uninstalled still fell back (asked " + asked + ", got " + after.Name + ").");
+            AssertEqual(1, diag.Unresolved.Count, "The reinstalled member was reported missing again: " + string.Join("; ", diag.Unresolved));
+        }
+
         private static void TestTickPacksResolver()
         {
             // Alpha breeds Ball, which the world does not have: the host stages it once, and every later birth finds it.

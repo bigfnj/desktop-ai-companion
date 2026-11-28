@@ -110,6 +110,7 @@ namespace DesktopAICompanion
                 Run("Tick engine: a start companion whose first behaviour cannot be built is reported and never joins", TestTickStartCannotBuild);
                 Run("Tick engine: behaviours that cannot start hand on a bounded number of times, then end the companion", TestTickHandOffBound);
                 Run("Tick literals: a hexadecimal floating literal reads as Double.parseDouble reads it", TestTickHexLiterals);
+                Run("Tick literals: a literal is trimmed as Java's trim() trims it, and nothing else", TestTickLiteralJavaTrim);
                 Run("Tick clock: the host steps on the source's 40 ms wall clock, whatever its timer's period", TestTickClockPacer);
                 Run("Tick instant Look and Offset apply at initialisation", TestTickLookAndOffset);
                 Run("Tick instant Mute and BringToFront", TestTickMuteAndFront);
@@ -176,6 +177,7 @@ namespace DesktopAICompanion
                 Run("Tick sound apply: the current type's Sounds setting gates it; a transformed companion plays its applied pose's clip", TestTickSoundSettingAndTransform);
                 Run("Tick sound Mute: a named Sound stops the initiator's running clips by prefix, at any volume, wherever they play", TestTickSoundMuteNamed);
                 Run("Tick sound Mute: no Sound stops every clip of every type, only while the initiator's sounds are on", TestTickSoundMuteAll);
+                Run("Tick engine: a string parameter read as a Number is told once per (type, parameter), outside the observer", TestTickNonStringRead);
                 Run("Tick Mute read: selection is the incoming definition object, never the own one", TestTickMuteReadIncoming);
                 Run("Tick Mute read: the activation is the Mute action, owned by the holding type in the retained state", TestTickMuteReadActivation);
                 Run("Tick Mute read: a local is reported Local, not absent", TestTickMuteReadLocal);
@@ -202,6 +204,8 @@ namespace DesktopAICompanion
                 Run("Tick packs resolution: a member key resolves inside its own pack, never another pack's", TestTickPacksResolveInScope);
                 Run("Tick packs fallback: a missing member keeps the current type, one diagnostic per (type, reference)", TestTickPacksFallback);
                 Run("Tick packs resolver: the host stages an unknown member once, from the asker's pack only", TestTickPacksResolver);
+                Run("Tick packs reinstall: a reference that failed while its member was uninstalled resolves once the installed companions change", TestTickPacksReinstall);
+                Run("Pack members: a main card lists every other folder naming its pack, two copies as two rows", TestPackMembersFound);
                 Run("Tick packs conflict: a second type claiming a held member key never replaces the first, and is reported once", TestTickPacksReferenceConflict);
                 Run("Tick packs startup: the startup member and behaviour, and the egg preference only for an egg", TestTickPacksStartPlan);
                 Run("Tick packs index: library first, then folder order; a duplicate is reported and never wins", TestTickPacksIndex);

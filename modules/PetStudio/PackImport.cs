@@ -347,15 +347,28 @@ namespace DesktopAICompanion.PetStudioModule
         /// Read from the host's per-type pack facts (CompanionTypeInfo.PackId and PackMember, host 1.10.0), never guessed
         /// from ids. When two installed types claim one key (a second copy installed before 1.3.0 could replace), the first
         /// by id ignoring case is the one replaced, the same order the host's index takes within a folder. Empty when the
-        /// pack has no id, nothing carries it, or the host cannot list its types.
+        /// pack has no id, nothing carries it, or the host cannot list its types (the install then lists again and
+        /// refuses, <see cref="InstallPack(PackConversionResult, string, ICompanionManager, IReadOnlyDictionary{string, string})"/>).
+        ///
+        /// Only THIS pack's own install, by its pack id (N-audit-1106-309, revised by the owner to option (c) on
+        /// 2026-11-28). An updated pack has a new pack id, so nothing here matches it and it installs beside the earlier
+        /// copy under fresh ids, which the outcome says (<see cref="EarlierCopyNote"/>). Install pack does not offer another
+        /// pack's folders for replace: three reviews found overwrite paths in the earlier-version replace and its resume,
+        /// a multi-folder write inside a module the host gives no transaction, and it was withdrawn whole. What it does
+        /// write is not conditional on the host's side; see <see cref="InstallPack(PackConversionResult, string, ICompanionManager, IReadOnlyDictionary{string, string})"/>.
         /// </summary>
         internal static Dictionary<string, string> PriorInstall(ICompanionManager pets, string packId)
         {
+            return PriorInstall(pets, packId, HostLibrary.Of(pets));
+        }
+
+        /// <summary><see cref="PriorInstall(ICompanionManager, string)"/> over the listing <see cref="Listing"/> reads: the
+        /// host's whole listing when <paramref name="library"/> offers it.</summary>
+        internal static Dictionary<string, string> PriorInstall(ICompanionManager pets, string packId, HostLibrary library)
+        {
             var prior = new Dictionary<string, string>(StringComparer.Ordinal);
             if (pets == null || string.IsNullOrEmpty(packId)) return prior;
-            IReadOnlyList<CompanionTypeInfo> installed;
-            try { installed = pets.InstalledTypes(); }
-            catch (Exception) { return prior; }
+            IReadOnlyList<CompanionTypeInfo> installed = Listing(pets, library);
             if (installed == null) return prior;
             foreach (CompanionTypeInfo t in installed
                 .Where(t => t != null && !t.IsBuiltIn && !string.IsNullOrEmpty(t.TypeId) && !string.IsNullOrEmpty(t.PackMember)
@@ -366,6 +379,159 @@ namespace DesktopAICompanion.PetStudioModule
             }
             return prior;
         }
+
+        /// <summary>Whether <paramref name="id"/> is an id a first install of <paramref name="packTitle"/> gives the member
+        /// <paramref name="key"/> (<see cref="PackInstallIds"/>): the base id, or it with a "-n" suffix (n of 2 or more),
+        /// ignoring case as the host's ids do. Pure.</summary>
+        internal static bool IsInstallIdOf(string id, string packTitle, string key)
+        {
+            if (string.IsNullOrEmpty(id) || key == null) return false;
+            string slug = SafeId((packTitle ?? "") + " " + key);
+            if (string.Equals(id, FitId(slug, ""), StringComparison.OrdinalIgnoreCase)) return true;
+            int dash = id.LastIndexOf('-');
+            int n;
+            return dash > 0 && int.TryParse(id.Substring(dash + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out n)
+                && n >= 2 && string.Equals(id, FitId(slug, "-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture)), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// What a complete FRESH install adds about another installed pack whose main member sits under an id this title gives
+        /// this pack's main member (<see cref="IsInstallIdOf"/>): most often an earlier copy of the same pack, which a changed
+        /// source gives a new pack id. It is named, said to stay installed (this pack went in beside it, under ids the
+        /// listing showed free), and how to remove it is said: its visible members have an Uninstall button in Options, Companions; its
+        /// hidden members have no card there, so their folders are named for deleting by hand. "" when there is none. The
+        /// match is by ids, not content, so the text says "may be". Pure.
+        /// </summary>
+        internal static string EarlierCopyNote(IReadOnlyList<CompanionTypeInfo> installed, PackConversionResult pack, string packTitle,
+            string libraryDirectory)
+        {
+            if (installed == null || pack == null || string.IsNullOrEmpty(pack.MainMember)) return "";
+            List<string> others = installed
+                .Where(t => t != null && !t.IsBuiltIn && !string.IsNullOrEmpty(t.PackId) && !string.Equals(t.PackId, pack.PackId, StringComparison.Ordinal)
+                            && string.Equals(t.PackMember, pack.MainMember, StringComparison.Ordinal) && IsInstallIdOf(t.TypeId, packTitle, t.PackMember))
+                .Select(t => t.PackId).Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal).ToList();
+            if (others.Count == 0) return "";
+            var text = new List<string>();
+            foreach (string other in others)
+            {
+                List<CompanionTypeInfo> members = installed
+                    .Where(t => t != null && !string.IsNullOrEmpty(t.TypeId) && string.Equals(t.PackId, other, StringComparison.Ordinal))
+                    .OrderBy(t => t.TypeId, StringComparer.OrdinalIgnoreCase).ToList();
+                string listed = string.Join(", ", members.Select(t => "'" + t.PackMember + "' as '" + t.TypeId + "'"));
+                List<string> visible = members.Where(t => !t.PackHidden).Select(t => "'" + t.TypeId + "'").ToList();
+                List<string> hidden = members.Where(t => t.PackHidden).Select(t => "'" + t.TypeId + "'").ToList();
+                string remove = "To remove it, uninstall " + string.Join(", ", visible) + " in Options, Companions";
+                if (hidden.Count > 0)
+                    remove += ", and delete the folder" + (hidden.Count == 1 ? " " : "s ") + string.Join(", ", hidden) + " of its hidden "
+                        + (hidden.Count == 1 ? "member, which has" : "members, which have") + " no card there, from "
+                        + (string.IsNullOrEmpty(libraryDirectory) ? "the companion library folder" : libraryDirectory);
+                text.Add("An earlier copy of this pack may be installed: pack " + other + ", with " + listed + ". This pack went in "
+                    + "beside it, under other ids, so it stays installed as it was. " + remove + ".");
+            }
+            return " " + string.Join(" ", text);
+        }
+
+        /// <summary>The identity of each id's current occupant (its pack id and member key, "" when the id is not
+        /// installed), so a write can tell that an occupant changed since the question showed it (Codex's review of 309,
+        /// P1).</summary>
+        internal static Dictionary<string, string> Occupants(ICompanionManager pets, IEnumerable<string> ids, HostLibrary library = null)
+        {
+            // Codex's re-review (P1): a listing that fails or answers null says nothing about any id; it is null here, and
+            // every caller refuses rather than writing.
+            Dictionary<string, string> installed = InstalledOwners(pets, library);
+            if (installed == null) return null;
+            var occupants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string id in ids)
+            {
+                if (string.IsNullOrEmpty(id) || occupants.ContainsKey(id)) continue;
+                string who;
+                occupants.Add(id, installed.TryGetValue(id, out who) ? who : "");
+            }
+            return occupants;
+        }
+
+        /// <summary>Every installed id's owner (its pack id and member key), or null when the companion service cannot list
+        /// them (it threw, or answered null): fail closed. A listing that was read is still a best-effort picture, not proof
+        /// that an id is free (InstallPack).</summary>
+        internal static Dictionary<string, string> InstalledOwners(ICompanionManager pets, HostLibrary library = null)
+        {
+            IReadOnlyList<CompanionTypeInfo> types = Listing(pets, library);
+            return types == null ? null : OwnersOf(types);
+        }
+
+        /// <summary>The installed types, or null when they cannot be listed: the service threw or answered null, or, on a
+        /// host that offers the whole listing (<paramref name="library"/>), a pet root it could not read, which the plain
+        /// InstalledTypes leaves out of a shorter list (Codex's third look at 309, P1 3).</summary>
+        private static IReadOnlyList<CompanionTypeInfo> Listing(ICompanionManager pets, HostLibrary library)
+        {
+            if (library != null && library.List != null)
+            {
+                IReadOnlyList<CompanionTypeInfo> whole;
+                string error;
+                try { return library.List(out whole, out error) ? whole : null; }
+                catch (Exception) { return null; }
+            }
+            try { return pets == null ? null : pets.InstalledTypes(); }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>
+        /// The fresh ids for <paramref name="keys"/>, as <see cref="PackInstallIds"/> gives them against the listing, passing
+        /// over any the host knows by name though the listing leaves it out: every list stops at 256 types, and a host
+        /// before ICompanionInstallNew lists what it could read. Each candidate is asked of the host with TryReadTypeXml,
+        /// which resolves an id whose XML the host can read, on every host (Codex's third look at 309, P1 3); a probe that
+        /// throws counts as installed. This NARROWS the unlisted-id case and does not close it: TryReadTypeXml also answers
+        /// false for an installed id whose XML is unreadable or over the size limit, and an id can appear after the probe. A
+        /// host with ICompanionInstallNew refuses what is still taken at the write; on an older host the write replaces it
+        /// (N-studio-pack-conditional-write-01). Bounded: after <see cref="MaxUnlistedProbes"/> ids passed over the ids stand.
+        /// </summary>
+        internal static Dictionary<string, string> FreshIds(ICompanionManager pets, string packTitle, IList<string> keys, IEnumerable<string> listed)
+        {
+            var taken = new HashSet<string>(listed ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            var vacant = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> ids = PackInstallIds(packTitle, keys, taken);
+            for (int passed = 0; passed < MaxUnlistedProbes; passed++)
+            {
+                string known = null;
+                foreach (string id in ids.Values)
+                {
+                    if (vacant.Contains(id)) continue;
+                    if (KnownByName(pets, id)) { known = id; break; }
+                    vacant.Add(id);
+                }
+                if (known == null) break;
+                taken.Add(known);
+                ids = PackInstallIds(packTitle, keys, taken);
+            }
+            return ids;
+        }
+
+        /// <summary>How many ids the listing leaves out <see cref="FreshIds"/> passes over before it lets the write's
+        /// checks decide.</summary>
+        internal const int MaxUnlistedProbes = 32;
+
+        private static bool KnownByName(ICompanionManager pets, string id)
+        {
+            string xml, error;
+            try { return pets != null && pets.TryReadTypeXml(id, out xml, out error); }
+            catch (Exception) { return true; }
+        }
+
+        private static Dictionary<string, string> OwnersOf(IReadOnlyList<CompanionTypeInfo> types)
+        {
+            var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (CompanionTypeInfo t in types)
+                if (t != null && !string.IsNullOrEmpty(t.TypeId) && !installed.ContainsKey(t.TypeId))
+                    installed.Add(t.TypeId, OwnerOf(t.PackId, t.PackMember));
+            return installed;
+        }
+
+        /// <summary>An owner as <see cref="Occupants"/> reads it: the pack id and the member key.</summary>
+        private static string OwnerOf(string packId, string member) { return (packId ?? "") + " member " + (member ?? ""); }
+
+        /// <summary>What "Install pack" says when the installed companions cannot be listed.</summary>
+        internal const string ListingUnavailable =
+            "Nothing was installed: the installed companions could not be listed, so Companion Studio cannot tell which ids are free or who holds them.";
 
         /// <summary>What "Install pack" says when the pack on screen changed while its replace question was open.</summary>
         internal const string PackChangedUnderQuestion =
@@ -386,9 +552,19 @@ namespace DesktopAICompanion.PetStudioModule
         internal static PackInstallOutcome InstallPackAsked(PackConversionResult pack, string packTitle, ICompanionManager pets,
             Func<string, bool> confirmReplace, Func<PackConversionResult> shownAfter)
         {
+            return InstallPackAsked(pack, packTitle, pets, confirmReplace, shownAfter, HostLibrary.Of(pets));
+        }
+
+        /// <param name="library">The host's create-new install and whole listing (<see cref="HostLibrary.Of"/>), or null on
+        /// a host without them; a parameter so the self-check drives both.</param>
+        internal static PackInstallOutcome InstallPackAsked(PackConversionResult pack, string packTitle, ICompanionManager pets,
+            Func<string, bool> confirmReplace, Func<PackConversionResult> shownAfter, HostLibrary library)
+        {
             if (!CanInstall(pack, pets != null))
                 return new PackInstallOutcome { Message = "Nothing was installed: the converter did not accept the whole pack." };
-            Dictionary<string, string> prior = PriorInstall(pets, pack.PackId);
+            // Only this pack's own earlier install (its pack id) is offered for replace; the ids the question names are
+            // the ones the writes expect to find it under (InstallPack).
+            Dictionary<string, string> prior = PriorInstall(pets, pack.PackId, library);
             if (prior.Count > 0)
             {
                 if (confirmReplace == null || !confirmReplace(ReplaceQuestion(packTitle, prior)))
@@ -396,7 +572,7 @@ namespace DesktopAICompanion.PetStudioModule
                 if (shownAfter == null || !ReferenceEquals(shownAfter(), pack))
                     return new PackInstallOutcome { Message = PackChangedUnderQuestion };
             }
-            return InstallPack(pack, packTitle, pets, prior.Count > 0 ? prior : null);
+            return InstallPack(pack, packTitle, pets, prior.Count > 0 ? prior : null, library);
         }
 
         /// <summary>The question "Install pack" asks before replacing an earlier install of the same pack. Pure.</summary>
@@ -412,13 +588,32 @@ namespace DesktopAICompanion.PetStudioModule
 
         /// <summary>
         /// Install every member of an accepted pack, as <see cref="InstallPack(PackConversionResult, string, ICompanionManager)"/>
-        /// does, or REPLACE an earlier install of it: with <paramref name="replace"/> (member key to installed id, from
+        /// does, or REPLACE an earlier install of THIS pack: with <paramref name="replace"/> (member key to installed id, from
         /// <see cref="PriorInstall"/>) a member already installed is written again under its own id, so nothing gets a
-        /// "-2" copy the host's index would ignore, and only a member new to the pack gets a fresh id. A member the earlier
-        /// install had and this pack lacks is left installed, and the outcome names it: removing it is the user's call.
+        /// "-2" copy the host's index would ignore, and only a member new to the install gets a fresh id.
+        ///
+        /// Every id written is checked against the listing before ANY write and again immediately before its own: a replaced
+        /// id must still be listed as this pack's own member under that key (what the question named), and a fresh id must
+        /// not be listed. A mismatch stops the install before that write and names what went in (Codex's reviews of 309),
+        /// and a listing that cannot be read stops it too. These checks narrow the window; they do not make a write
+        /// conditional. A replaced id, and every fresh id on a host without ICompanionInstallNew, is written by InstallType,
+        /// which replaces whatever the id holds when it runs, and the listing reads the host's display cache, which a file
+        /// changed in place with the same length and write time does not refresh. Pre-existing since 1.3.0, filed as
+        /// N-studio-pack-conditional-write-01.
         /// </summary>
         internal static PackInstallOutcome InstallPack(PackConversionResult result, string packTitle, ICompanionManager pets,
             IReadOnlyDictionary<string, string> replace)
+        {
+            return InstallPack(result, packTitle, pets, replace, HostLibrary.Of(pets));
+        }
+
+        /// <param name="library">The host's whole listing and create-new install (<see cref="HostLibrary"/>), or null: the
+        /// listing is read through it, and a FRESH id is written through its create-new install, which refuses an id
+        /// installed in any form, the one a list leaves out included (Codex's third look at 309, P1 3). A host without it
+        /// keeps InstalledTypes and InstallType. A replaced id is this pack's own, and InstallType replaces it as asked.
+        /// Neither InstallType write is conditional on the host's side (N-studio-pack-conditional-write-01).</param>
+        internal static PackInstallOutcome InstallPack(PackConversionResult result, string packTitle, ICompanionManager pets,
+            IReadOnlyDictionary<string, string> replace, HostLibrary library)
         {
             var outcome = new PackInstallOutcome();
             if (result == null || !result.Accepted)
@@ -432,23 +627,37 @@ namespace DesktopAICompanion.PetStudioModule
                 return outcome;
             }
 
-            var taken = new List<string>();
-            try
+            // The listing the fresh ids are allocated from, read now, after any question (Codex's re-review, P1). One that
+            // cannot be read stops the install; one that can is a best-effort picture (see the summary).
+            IReadOnlyList<CompanionTypeInfo> types = Listing(pets, library);
+            if (types == null)
             {
-                IReadOnlyList<CompanionTypeInfo> installed = pets.InstalledTypes();
-                if (installed != null)
-                    foreach (CompanionTypeInfo t in installed)
-                        if (t != null && !string.IsNullOrEmpty(t.TypeId)) taken.Add(t.TypeId);
+                outcome.Message = ListingUnavailable;
+                return outcome;
             }
-            catch (Exception) { }
+            Dictionary<string, string> listed = OwnersOf(types);
+            bool replacing = replace != null && replace.Count > 0;
+            // A replaced id must hold what the question named: this pack's own member under that key. Checked for every one
+            // before anything is written, so a change while the question was open stops the install whole.
+            if (replacing)
+                foreach (KeyValuePair<string, string> was in replace.OrderBy(o => o.Value, StringComparer.OrdinalIgnoreCase))
+                {
+                    string current;
+                    listed.TryGetValue(was.Value, out current);
+                    string shown = OwnerOf(result.PackId, was.Key);
+                    if (string.Equals(current ?? "", shown, StringComparison.Ordinal)) continue;
+                    outcome.Message = "Nothing was installed: '" + was.Value + "' changed while the replace question was open (it was "
+                        + Described(shown) + ", it is now " + Described(current) + "), so the replace you agreed to no longer "
+                        + "names what is installed. Install pack again to be asked about the install as it is now.";
+                    return outcome;
+                }
 
             List<PackMemberConversionResult> order = result.Members
                 .Where(m => !string.Equals(m.SourceKey, result.MainMember, StringComparison.Ordinal))
                 .Concat(result.Members.Where(m => string.Equals(m.SourceKey, result.MainMember, StringComparison.Ordinal)))
                 .ToList();
-            // A replace keeps every installed member's own id; only a member new to the pack is given one, unique against
+            // A replace keeps every installed member's own id; only a member new to the install is given one, unique against
             // everything installed (the replaced ids included, which are in the installed list already).
-            bool replacing = replace != null && replace.Count > 0;
             var ids = new Dictionary<string, string>(StringComparer.Ordinal);
             if (replacing)
                 foreach (PackMemberConversionResult m in order)
@@ -456,13 +665,30 @@ namespace DesktopAICompanion.PetStudioModule
                     string keptId;
                     if (replace.TryGetValue(m.SourceKey, out keptId) && !string.IsNullOrEmpty(keptId)) ids[m.SourceKey] = keptId;
                 }
-            foreach (KeyValuePair<string, string> fresh in PackInstallIds(packTitle,
-                         order.Select(m => m.SourceKey).Where(k => !ids.ContainsKey(k)), taken))
+            foreach (KeyValuePair<string, string> fresh in FreshIds(pets, packTitle,
+                         order.Select(m => m.SourceKey).Where(k => !ids.ContainsKey(k)).ToList(), listed.Keys))
                 ids[fresh.Key] = fresh.Value;
+            // The owner each write expects: a replaced id's is this pack's member under its key, a fresh id's is none.
+            var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string> k in ids)
+                expected[k.Value] = replacing && replace.ContainsKey(k.Key) ? OwnerOf(result.PackId, k.Key) : "";
 
             foreach (PackMemberConversionResult member in order)
             {
                 string id = ids[member.SourceKey];
+                // Codex's re-review (P1): each write checks ITS OWN target against the listing immediately before it, so a
+                // later member's id that the listing shows changed owner (or taken, for a fresh id) after an earlier member
+                // was written stops the install. The check does not make the write conditional: InstallType takes no expected
+                // owner and replaces what the id holds when it runs, so a change the listing does not show, or one after
+                // this check, is written over (N-studio-pack-conditional-write-01). A listing that fails stops the install.
+                Dictionary<string, string> before = Occupants(pets, new[] { id }, library);
+                string shown = expected[id], found = before == null ? null : before[id];
+                if (before == null || !string.Equals(found, shown, StringComparison.Ordinal))
+                {
+                    outcome.FailedKey = member.SourceKey;
+                    outcome.Message = StoppedBeforeWrite(member.SourceKey, id, before == null ? null : Described(shown), before == null ? null : Described(found), outcome);
+                    return outcome;
+                }
                 string error;
                 bool ok;
                 if (member.Disposition != PackMemberDisposition.Prepared || string.IsNullOrEmpty(member.EmittedXml))
@@ -473,7 +699,14 @@ namespace DesktopAICompanion.PetStudioModule
                 }
                 else
                 {
-                    try { ok = pets.InstallType(id, member.EmittedXml, out error); }
+                    // A fresh id goes through the host's create-new install when it offers one; a replaced id is this pack's
+                    // own, and InstallType replaces it.
+                    try
+                    {
+                        ok = shown.Length == 0 && library != null && library.InstallNew != null
+                            ? library.InstallNew(id, member.EmittedXml, out error)
+                            : pets.InstallType(id, member.EmittedXml, out error);
+                    }
                     catch (Exception ex) { ok = false; error = ex.Message; }
                 }
                 if (!ok)
@@ -490,22 +723,44 @@ namespace DesktopAICompanion.PetStudioModule
             string mainId = ids[result.MainMember];
             if (!replacing)
             {
+                string directory;
+                try { directory = pets.CompanionsDirectory; }
+                catch (Exception) { directory = null; }
                 outcome.Message = "Installed the pack: " + outcome.InstalledKeys.Count + " member(s). Add '" + result.MainMember +
-                    "' (installed as '" + mainId + "') from Add a companion; its other members arrive through it.";
+                    "' (installed as '" + mainId + "') from Add a companion; its other members arrive through it."
+                    + EarlierCopyNote(types, result, packTitle, directory);
                 return outcome;
             }
+            // A same-pack replace: the pack id is a hash of every member's name and source, so the install it replaces has
+            // exactly these members. The "still installed, no longer in this pack" sentence that stood here could not be
+            // reached and went with option (c) (N-audit-1106-309).
             outcome.Replaced = true;
             int kept = outcome.InstalledKeys.Count(k => replace.ContainsKey(k));
             string text = "Replaced the installed pack: " + kept + " member(s) written again under the ids they had";
             int added = outcome.InstalledKeys.Count - kept;
             if (added > 0) text += ", " + added + " new member(s) added";
             text += ". '" + result.MainMember + "' is still '" + mainId + "' in Add a companion.";
-            var left = replace.Where(p => !ids.ContainsKey(p.Key)).OrderBy(p => p.Key, StringComparer.Ordinal)
-                .Select(p => "'" + p.Key + "' as '" + p.Value + "'").ToList();
-            if (left.Count > 0)
-                text += " Still installed from before, and no longer in this pack: " + string.Join(", ", left) + ".";
             outcome.Message = text;
             return outcome;
+        }
+
+        private static string Described(string occupant)
+        {
+            return string.IsNullOrEmpty(occupant) ? "not installed" : "pack " + occupant;
+        }
+
+        /// <summary>The stop before a write whose target changed (or could not be read), naming exactly the writes that went
+        /// in before it and the ones that did not. Pure.</summary>
+        internal static string StoppedBeforeWrite(string key, string id, string shown, string found, PackInstallOutcome written)
+        {
+            string why = shown == null
+                ? "the installed companions could not be listed, so its id could not be checked"
+                : "'" + id + "' is no longer what Install pack showed (it was " + shown + ", it is now " + found + ")";
+            var done = new List<string>();
+            for (int i = 0; i < written.InstalledKeys.Count; i++) done.Add("'" + written.InstalledKeys[i] + "' as '" + written.InstalledIds[i] + "'");
+            return "Stopped before writing '" + key + "' as '" + id + "': " + why + ". "
+                + (done.Count == 0 ? "Nothing was written." : "Written before the stop: " + string.Join(", ", done) + ".")
+                + " Not written: '" + key + "' and every member after it. Install pack again to be asked about the install as it is now.";
         }
 
         /// <summary>Every prepared member's document by its exact key: what "Preview pack" hands the host. Pure.</summary>

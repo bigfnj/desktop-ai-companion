@@ -18,7 +18,36 @@ namespace DesktopAICompanion.Shimeji
         public const string Flag = "--shimeji-window-selftest";
         public const string MarkerName = "dp-shimeji-window-selftest.txt";
 
-        public static bool Run(TextWriter output)
+        /// <summary>Beside <see cref="Flag"/>: keep the scratch folder when the run ends and print its path
+        /// (N-bd-host-mute-1-07), so a reviewer can read the parity legs' traces and maps without copying them out of a
+        /// live run.</summary>
+        public const string KeepScratchFlag = "--keep-scratch";
+
+        /// <summary>The run's end for its scratch folder: deleted, or with <paramref name="keep"/> left where it is, and the
+        /// line that says where (null when it was deleted).</summary>
+        internal static string EndScratch(string scratch, bool keep)
+        {
+            if (keep) return "LOG: scratch kept at " + scratch + " (" + KeepScratchFlag + ")";
+            try { Directory.Delete(scratch, true); } catch { }
+            return null;
+        }
+
+        /// <summary>N-bd-host-mute-1-07: <see cref="EndScratch"/> on a folder of the run's own scratch, kept and then not.</summary>
+        private static void CheckKeepScratch(Action<bool, string> check, string scratch)
+        {
+            string probe = Path.Combine(scratch, "keep-probe");
+            Directory.CreateDirectory(probe);
+            File.WriteAllText(Path.Combine(probe, "trace.jsonl"), "{}\n");
+            string keptLine = EndScratch(probe, true);
+            bool keptThere = File.Exists(Path.Combine(probe, "trace.jsonl"));
+            string goneLine = EndScratch(probe, false);
+            bool gone = !Directory.Exists(probe);
+            check(keptThere && keptLine != null && keptLine.Contains(probe) && gone && goneLine == null,
+                "window self-test: " + KeepScratchFlag + " keeps the scratch folder and names it; without it the folder goes (kept "
+                + keptThere + ", then gone " + gone + ")");
+        }
+
+        public static bool Run(TextWriter output, bool keepScratch = false)
         {
             var log = new StringBuilder();
             bool ok = true;
@@ -225,6 +254,7 @@ namespace DesktopAICompanion.Shimeji
                 CheckPagedSheet(check, log);
                 CheckHostStep(check, log);
                 CheckResourceChurnTickStep(check);
+                CheckKeepScratch(check, scratch);
             }
             catch (Exception e)
             {
@@ -235,7 +265,8 @@ namespace DesktopAICompanion.Shimeji
                 try { if (host != null) host.Dispose(); } catch (Exception e) { check(false, "the host closed cleanly: " + e.Message); }
                 Program.MyData = previousData;
                 SynchronizationContext.SetSynchronizationContext(previousContext);
-                try { Directory.Delete(scratch, true); } catch { }
+                string kept = EndScratch(scratch, keepScratch);
+                if (kept != null) log.AppendLine(kept);
             }
             log.AppendLine("RESULT=" + (ok ? "PASS" : "FAIL"));
             output.Write(log.ToString());

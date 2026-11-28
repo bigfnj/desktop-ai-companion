@@ -82,6 +82,18 @@ namespace DesktopAICompanion.PetStudioModule
         public int TilesY;
         public string TransparencyColor = "";
 
+        /// <summary>A paged sheet's further pages (feature 'pages'), in order: their tiles number on after the first
+        /// sheet's. Empty for a one-sheet pet.</summary>
+        public readonly List<SpritePage> SpritePages = new List<SpritePage>();
+
+        /// <summary>One further sheet page: a base64 PNG cut into its own TilesX×TilesY grid.</summary>
+        internal sealed class SpritePage
+        {
+            public string PngBase64 = "";
+            public int TilesX;
+            public int TilesY;
+        }
+
         public int AnimationCount;
         public int SpawnCount;
         public int ChildCount;
@@ -180,6 +192,10 @@ namespace DesktopAICompanion.PetStudioModule
                 report.TilesX = root.Image.TilesX;
                 report.TilesY = root.Image.TilesY;
                 report.TransparencyColor = root.Image.Transparency ?? "";
+                if (root.Image.Pages != null)
+                    foreach (var page in root.Image.Pages)
+                        if (page != null)
+                            report.SpritePages.Add(new PetReport.SpritePage { PngBase64 = page.Png ?? "", TilesX = page.TilesX, TilesY = page.TilesY });
             }
             if (root.Animations != null && root.Animations.Animation != null)
                 report.AnimationCount = root.Animations.Animation.Length;

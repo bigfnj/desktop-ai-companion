@@ -5147,6 +5147,17 @@ CASES = (
         b"        internal static Func<Process, IDisposable> AttachJob = p => null;\n",
         "remembrance-1: whisper-cli is put in its kill-on-close job",
     ),
+    # ---- lane bl/b ----
+    # Added by bl/b: the w3-studio-1 check reads the window's shownAfter delegate, and no case broke that half. The case
+    # puts back the defect it exists for, the delegate answering the pack captured at the click instead of the field.
+    # (Codex's third look, b3048427, took the settings and the chooser back out of the call, so it ends the call again.)
+    (
+        "bl/b: Install pack's question checks the captured pack against itself (N-audit-1106-047)",
+        os.path.join(REPO, "modules", "PetStudio", "PetStudioWindow.cs"),
+        b"                delegate { return _pack; });\n",
+        b"                delegate { return pack; });\n",
+        "w3-studio-1: Install pack installs the pack captured",
+    ),
     # ---- burndown/w3-studio-1 ----
     # N-audit-1106-047: Install pack no longer refuses while an import holds the window.
     (

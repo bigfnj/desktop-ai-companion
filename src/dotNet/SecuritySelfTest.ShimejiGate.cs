@@ -268,6 +268,11 @@ namespace DesktopAICompanion
                 "anchor (ax, ay) is outside", "a pose anchor x past +" + limit + " is refused", ref failures, output);
             ExpectRefused(classic, r => { pose(r).AnchorY = -limit - 1; pose(r).AnchorYSpecified = true; },
                 "anchor (ax, ay) is outside", "a pose anchor y past -" + limit + " is refused", ref failures, output);
+            // N-audit-1106-147: the type's anchor, every pose's default, is held to the same bound, refused by its own name.
+            ExpectRefused(classic, r => { r.Image.AnchorX = limit + 1; r.Image.AnchorXSpecified = true; },
+                "image/anchorx " + (limit + 1) + " is outside", "an image anchor x past +" + limit + " is refused by name", ref failures, output);
+            ExpectRefused(classic, r => { r.Image.AnchorY = -limit - 1; r.Image.AnchorYSpecified = true; },
+                "image/anchory " + (-limit - 1) + " is outside", "an image anchor y past -" + limit + " is refused by name", ref failures, output);
             ExpectRefused(classic, r =>
                 {
                     r.Header.Clock = null;
@@ -288,11 +293,13 @@ namespace DesktopAICompanion
                     p.RightHeight = cellHeight; p.RightHeightSpecified = true;
                     p.AnchorX = limit; p.AnchorXSpecified = true;
                     p.AnchorY = -limit; p.AnchorYSpecified = true;
+                    r.Image.AnchorX = -limit; r.Image.AnchorXSpecified = true;
+                    r.Image.AnchorY = limit; r.Image.AnchorYSpecified = true;
                 });
             XmlData.RootNode parsed;
             string error;
             Check(CompanionXmlValidator.TryParseWithFeatures(Serialize(edges), AllExtensionFeatures, out parsed, out error),
-                "extension gate: WITNESS a pose using all six geometry attributes at their edges validates" + FormatError(error),
+                "extension gate: WITNESS a pose using all six geometry attributes at their edges validates, with an image anchor at its edges" + FormatError(error),
                 ref failures, output);
             XmlData.PoseNode read = parsed == null ? null : parsed.Animations.Animation[2].Act.Variants.Variant[0].Pose[0];
             Check(read != null && read.Width == cellWidth && read.Height == 1 && read.RightWidth == 1 && read.RightHeight == cellHeight
@@ -307,6 +314,15 @@ namespace DesktopAICompanion
         /// </summary>
         private static void CheckUsageAndShapeRules(XmlData.RootNode classic, ref int failures, TextWriter output)
         {
+            // N-bd-w7-contracts-1-01: tick mode runs no sequence action, and every <action> written is read, not the first
+            // alone, so a non-blank one after a blank first is refused too.
+            ExpectRefused(classic, r => StandAnimation(r).Sequence.Actions = new[] { " ", "Bogus" },
+                "has a classic sequence action", "a tick node with a non-blank sequence action after a blank first is refused", ref failures, output);
+            XmlData.RootNode blankActions = With(TickFixture(classic), r => StandAnimation(r).Sequence.Actions = new[] { " ", "" });
+            XmlData.RootNode blankParsed;
+            string blankError;
+            Check(CompanionXmlValidator.TryParseWithFeatures(Serialize(blankActions), AllExtensionFeatures, out blankParsed, out blankError),
+                "extension gate: WITNESS a tick node whose sequence actions are all blank validates" + FormatError(blankError), ref failures, output);
             // A scripted binding is an expression, on a behaviour or on a composite child.
             ExpectRefused(classic, r =>
                 {
@@ -737,6 +753,11 @@ namespace DesktopAICompanion
         private static XmlData.ActNode StandAct(XmlData.RootNode r)
         {
             return r.Animations.Animation[2].Act;
+        }
+
+        private static XmlData.AnimationNode StandAnimation(XmlData.RootNode r)
+        {
+            return r.Animations.Animation[2];
         }
 
         /// <summary>A minimal tick-clock companion: one route, one behaviour, one Stay action of two poses, on the bundled

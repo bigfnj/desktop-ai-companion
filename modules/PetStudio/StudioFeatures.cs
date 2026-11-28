@@ -44,7 +44,7 @@ namespace DesktopAICompanion
             // like any other: Studio source-links the parser, and the host runs the scripts.
             supported.Add(Statements);
             // A paged sheet (feature 'pages') opens, previews and installs through the host, which stages every page.
-            // Studio's own sheet thumbnails (PetSprite) cut the first page's grid only.
+            // Studio's own sheet thumbnails (PetSprite) cut every page too, numbered on as the host numbers them.
             supported.Add(Pages);
         }
     }

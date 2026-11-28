@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace DesktopAICompanion.Shimeji
@@ -188,6 +189,8 @@ namespace DesktopAICompanion.Shimeji
             }
 
             CheckPackCatalog(check, scratch);
+            // ---- lane bl/b ----
+            CheckInstallNew(check, scratch);
             CheckEggPreference(check, scratch);
             CheckPackStaging(check);
             CheckPackPreview(check, log);
@@ -200,6 +203,8 @@ namespace DesktopAICompanion.Shimeji
             CheckUninstallPendingBirth(check, log, scratch);
             // ---- burndown/w14-host-1 ----
             CheckUninstallTransformedCompanion(check, log, scratch);
+            CheckReinstallReachesReferences(check, log, scratch);
+            CheckNonStringReadLogged(check, log);
         }
 
         /// <summary>
@@ -360,6 +365,102 @@ namespace DesktopAICompanion.Shimeji
         /// copy afresh, never take back the deleted library copy's entry, which the transformed companion still holds under
         /// the same id (review-05).
         /// </summary>
+        /// <summary>
+        /// N-bd-w14-review-10, through the app's pack binding (StartUp.BindTickPacks) and the real catalog event: Alpha names
+        /// Ball while Ball is not installed, so the reference falls back and is remembered. Ball is then installed (the
+        /// reader and the index find it) and CompanionCatalog.Forget is called for it, as every installer does; the next
+        /// reference stages Ball, though Alpha never left the world. WITNESS: before the Forget, the remembered failure
+        /// still answers, so the leg is the event and not the install alone.
+        /// </summary>
+        private static void CheckReinstallReachesReferences(Action<bool, string> check, StringBuilder log, string scratch)
+        {
+            var registry = new CompanionTypeRegistry();
+            var lines = new List<string>();
+            var docs = new Dictionary<string, string>(StringComparer.Ordinal) { { "sp-alpha", Serialize(AlphaShiftDoc(), Color.Red) } };
+            var sizes = new LocalData(new AppSettingsStore(Path.Combine(scratch, "reinstall-sizes.json"), null));
+            ActiveCompanionSource.PackReader read = delegate (string id, out string xml, out string error)
+            {
+                error = docs.ContainsKey(id) ? null : "not installed";
+                return docs.TryGetValue(id, out xml);
+            };
+            Func<string, CompanionTypeRegistry.Entry> stageType = id => StartUp.StageExtraType(registry, id, read, sizes, line => lines.Add(line));
+            CompanionPackIndex index = CompanionPackIndex.Build(new[] { IndexEntry("sp-alpha", "Alpha", "main", false) });
+            var tickEntries = new Dictionary<string, CompanionTypeRegistry.Entry>(StringComparer.Ordinal);
+            TickHost host = null;
+            try
+            {
+                host = new TickHost(t => null, form => form.Close(), message => lines.Add(message)) { RenderOpacity = 0.0 };
+                host.Environment.SearchesWindows = false;
+                TickPackBinding binding = StartUp.BindTickPacks(host, registry, stageType, () => index, id => false, tickEntries,
+                    line => lines.Add(line));
+                CompanionTypeRegistry.Entry alphaEntry = stageType("sp-alpha");
+                TickType alpha = TickStaging.Of(alphaEntry.Xml);
+                host.AddType(binding.Describe(alphaEntry, alpha));
+                TickType missing = host.World.ResolveReference(alpha, "Ball");
+                // Ball is installed: the reader and the pack index find it now.
+                docs["sp-ball"] = Serialize(BallLayDoc(), Color.Blue);
+                index = CompanionPackIndex.Build(new[] { IndexEntry("sp-alpha", "Alpha", "main", false), IndexEntry("sp-ball", "Ball", "helper", true) });
+                TickType remembered = host.World.ResolveReference(alpha, "Ball");
+                check(ReferenceEquals(missing, alpha) && ReferenceEquals(remembered, alpha),
+                    "reinstall: WITNESS a reference to a member that was not installed falls back, and the failure is remembered until the catalog says otherwise ("
+                    + missing.Name + ", then " + remembered.Name + ")");
+                CompanionCatalog.Forget("sp-ball");
+                TickType after = host.World.ResolveReference(alpha, "Ball");
+                check(after != null && after.Member == "Ball" && !ReferenceEquals(after, alpha),
+                    "reinstall: once an installer tells the catalog, a reference that failed while its member was uninstalled stages it ("
+                    + (after == null ? "none" : after.Name) + ")");
+            }
+            catch (Exception e)
+            {
+                check(false, "reinstall: the reference checks ran without an exception: " + e);
+            }
+            finally
+            {
+                if (host != null) host.Dispose();
+                registry.DisposeAll();
+                foreach (string l in lines) log.AppendLine("LOG: " + l);
+            }
+        }
+
+        /// <summary>
+        /// N-bd-host-mute-1-02, through the real tick host: a Mute whose literal Sound is 1 reads a Number where the source
+        /// reads a string (its eval cast would fail). The host's log says so in ONE line for the type and parameter, however
+        /// many companions read it; the read itself goes on as before. No window is opened: the Mute applies as each
+        /// companion is initialised, at its spawn.
+        /// </summary>
+        private static void CheckNonStringReadLogged(Action<bool, string> check, StringBuilder log)
+        {
+            var lines = new List<string>();
+            TickHost host = null;
+            try
+            {
+                TickType type = TickType.Compile("nonstring-alpha", PackMember("Alpha", "main", null, 1, new[]
+                {
+                    PackRoute(1), PackBehaviour(10, "Hush"),
+                    PackAct(20, "Hush", "Mute", new[] { PackParam("Sound", "1") }, new XmlData.PoseNode { Frame = 0, Ticks = 1 }),
+                }));
+                host = new TickHost(t => null, form => form.Close(), message => lines.Add(message)) { RenderOpacity = 0.0 };
+                host.Environment.SearchesWindows = false;
+                host.AddType(new TickHostType("nonstring-alpha", type, null));
+                Rectangle work = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                host.Spawn(type.Name, new TickPoint(work.Left + 100, work.Bottom), false, "Hush");
+                host.Spawn(type.Name, new TickPoint(work.Left + 200, work.Bottom), false, "Hush");
+                List<string> said = lines.FindAll(l => l.Contains("where the source reads a string"));
+                check(said.Count == 1 && said[0].Contains("nonstring-alpha") && said[0].Contains("'Sound'") && said[0].Contains("Number"),
+                    "non-string read: a string parameter that reads a Number is logged once per type and parameter, however many companions read it ("
+                    + said.Count + " lines" + (said.Count > 0 ? ": " + said[0] : "") + ")");
+            }
+            catch (Exception e)
+            {
+                check(false, "non-string read: the check ran without an exception: " + e);
+            }
+            finally
+            {
+                if (host != null) host.Dispose();
+                foreach (string l in lines) log.AppendLine("LOG: " + l);
+            }
+        }
+
         private static void CheckUninstallTransformedCompanion(Action<bool, string> check, StringBuilder log, string scratch)
         {
             var registry = new CompanionTypeRegistry();
@@ -475,6 +576,13 @@ namespace DesktopAICompanion.Shimeji
                 check(fallback != null && ofUninstalled == 0 && host.FormOf(fallback) == null,
                     "uninstall: a birth that falls back to the uninstalled type, from a kept companion that became it, gets no window (windows "
                     + ofUninstalled + ")");
+                // N-bd-w14-review-09: a later birth of the same retired type is removed too, without a second log line (a
+                // kept companion that breeds periodically wrote one per birth for the rest of the session).
+                TickMascot again = fallback == null ? null : host.World.CreateAtStart("x-review-09", ball, new TickPoint(work.Left + 40, work.Bottom), false, "Wait");
+                host.Step();
+                int refusedLines = lines.FindAll(l => l.Contains("its type was uninstalled, so it gets no window")).Count;
+                check(again != null && again.Disposing && host.FormOf(again) == null && refusedLines == 1,
+                    "uninstall: a second refused birth of the uninstalled type is removed without a second log line (lines " + refusedLines + ")");
 
                 // N-bd-w13-review-05: a second kept Alpha tosses a Ball. The id is still installed (the bundled copy), so the Toss
                 // stages it afresh; the deleted library copy's entry, still alive for the transformed companion, is not it.
@@ -906,6 +1014,121 @@ namespace DesktopAICompanion.Shimeji
             check(classicType != null && classicType.PackId == null && classicType.PackMember == null && classicType.PackRole == null && !classicType.PackHidden
                   && builtIn != null && builtIn.PackId == null && !builtIn.PackHidden,
                 "packs: InstalledTypes gives a classic companion and the built-in default no pack facts");
+        }
+
+        /// <summary>
+        /// Codex's third look at N-audit-1106-309 (message b3048427, P1 3): no list proves an id free. The host's create-new
+        /// install (ICompanionInstallNew.InstallNewType, through CompanionManagerBridge.CreateTypeFile) refuses an id installed
+        /// in any form, the 257th that every list leaves out included, and creates a new one; and a pet root that exists but
+        /// cannot be listed fails the listing (InstalledTypesFrom answers null) instead of shortening it.
+        /// </summary>
+        private static void CheckInstallNew(Action<bool, string> check, string scratch)
+        {
+            string library = Path.Combine(scratch, "new-library"), bundled = Path.Combine(scratch, "new-bundled");
+            const string doc = "<?xml version=\"1.0\" encoding=\"utf-8\"?><animations><header><petname>n</petname></header><image/></animations>";
+            Action<string, string> write = (root, id) =>
+            {
+                Directory.CreateDirectory(Path.Combine(root, id));
+                File.WriteAllText(Path.Combine(root, id, "animations.xml"), doc + "<!-- " + id + " -->", new UTF8Encoding(false));
+            };
+            for (int i = 0; i < 257; i++) write(library, "np-" + i.ToString("D3", System.Globalization.CultureInfo.InvariantCulture));
+            write(bundled, "np-bundled");
+            Directory.CreateDirectory(Path.Combine(library, "np-empty"));
+            byte[] fresh = new UTF8Encoding(false).GetBytes(doc);
+
+            IReadOnlyList<DesktopAICompanion.Modules.CompanionTypeInfo> listed = DesktopAICompanion.Plugins.CompanionManagerBridge.InstalledTypesFrom(bundled, library);
+            bool absent = listed != null && !listed.Any(t => t.TypeId == "np-256") && listed.Any(t => t.TypeId == "np-000");
+            check(absent, "WITNESS install-new: the 257th installed id is absent from the installed list ("
+                + (listed == null ? "no list" : listed.Count + " listed") + ")");
+
+            string last = Path.Combine(library, "np-256", "animations.xml");
+            byte[] lastBefore = File.ReadAllBytes(last);
+            string error;
+            bool overwrote = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-256", fresh, out error);
+            check(!overwrote && File.ReadAllBytes(last).SequenceEqual(lastBefore) && error != null && error.IndexOf("installed already", StringComparison.Ordinal) >= 0,
+                "install-new: a 257th installed id absent from every list is refused and not overwritten: " + error);
+
+            string emptyError, bundledError, builtInError;
+            bool intoEmpty = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-empty", fresh, out emptyError);
+            bool overBundled = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-bundled", fresh, out bundledError);
+            bool overBuiltIn = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, CompanionCatalog.BuiltInPetId, fresh, out builtInError);
+            check(!intoEmpty && !File.Exists(Path.Combine(library, "np-empty", "animations.xml")) && !overBundled
+                  && !Directory.Exists(Path.Combine(library, "np-bundled")) && !overBuiltIn,
+                "install-new: a library folder with no animations.xml, a bundled id and the built-in id are each refused (" + emptyError + ")");
+
+            // Codex's review b86f08aa: another writer creates the folder after the absence check and before publication. The
+            // publish refuses it, its folder and its file stay exactly as they were, and nothing staged is left.
+            string raceError;
+            string raceFolder = Path.Combine(library, "np-race");
+            bool raced = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-race", fresh,
+                final =>
+                {
+                    Directory.CreateDirectory(final);
+                    File.WriteAllText(Path.Combine(final, "other-writer.txt"), "the other writer's file", new UTF8Encoding(false));
+                }, out raceError);
+            string[] raceEntries = Directory.Exists(raceFolder) ? Directory.GetFileSystemEntries(raceFolder) : new string[0];
+            string[] raceStaged = Directory.GetDirectories(library, ".np-race.*");
+            check(!raced && raceError != null && raceError.IndexOf("installed already", StringComparison.Ordinal) >= 0
+                  && raceEntries.Length == 1 && Path.GetFileName(raceEntries[0]) == "other-writer.txt"
+                  && File.ReadAllText(raceEntries[0]) == "the other writer's file" && raceStaged.Length == 0,
+                "install-new: a folder another writer makes between preparation and publication is refused and left as it is ("
+                + raceEntries.Length + " entries, " + raceStaged.Length + " staged left): " + raceError);
+
+            string newError;
+            bool created = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-new", fresh, out newError);
+            string[] newFolder = Directory.Exists(Path.Combine(library, "np-new")) ? Directory.GetFileSystemEntries(Path.Combine(library, "np-new")) : new string[0];
+            check(created && newError == null && newFolder.Length == 1 && Path.GetFileName(newFolder[0]) == "animations.xml"
+                  && File.ReadAllBytes(newFolder[0]).SequenceEqual(fresh) && Directory.GetDirectories(library, ".np-new.*").Length == 0,
+                "WITNESS install-new: a new id is created, holding its animations.xml and nothing else, and no staging folder is left (" + newFolder.Length + " entries)");
+
+            // A pet root this account may not list: denied ListDirectory on the root itself, so it still EXISTS (its
+            // attributes read) and the failure is the listing, which is the case a missing root must not be confused with.
+            string blocked = Path.Combine(scratch, "blocked-library");
+            write(blocked, "bp-one");
+            var blockedInfo = new DirectoryInfo(blocked);
+            var listDeny = new System.Security.AccessControl.FileSystemAccessRule(
+                System.Security.Principal.WindowsIdentity.GetCurrent().User,
+                System.Security.AccessControl.FileSystemRights.ListDirectory,
+                System.Security.AccessControl.InheritanceFlags.None,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Deny);
+            bool denied = false, existsWhileDenied = false, enumerationThrew = false;
+            IReadOnlyList<DesktopAICompanion.Modules.CompanionTypeInfo> whileDenied = null;
+            string deniedError = null, aclFailure = null;
+            try
+            {
+                System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(blockedInfo);
+                acl.AddAccessRule(listDeny);
+                FileSystemAclExtensions.SetAccessControl(blockedInfo, acl);
+                denied = true;
+                existsWhileDenied = Directory.Exists(blocked);
+                try { Directory.EnumerateDirectories(blocked).GetEnumerator().MoveNext(); } catch (Exception) { enumerationThrew = true; }
+                whileDenied = DesktopAICompanion.Plugins.CompanionManagerBridge.InstalledTypesFrom(bundled, blocked, out deniedError);
+            }
+            catch (Exception aclException)
+            {
+                if (denied) throw;
+                aclFailure = aclException.GetType().Name;
+            }
+            finally
+            {
+                if (denied)
+                {
+                    System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(blockedInfo);
+                    acl.RemoveAccessRule(listDeny);
+                    FileSystemAclExtensions.SetAccessControl(blockedInfo, acl);
+                }
+            }
+            check(denied && existsWhileDenied && enumerationThrew,
+                "WITNESS install-new: the unreadable root exists and its listing throws while denied"
+                + (aclFailure == null ? "" : " (the deny could not be applied: " + aclFailure + ")"));
+            check(denied && whileDenied == null && deniedError == "The companion library could not be listed.",
+                "install-new: a pet root that exists but cannot be listed fails the listing, never a shorter list: " + deniedError);
+            string againError;
+            IReadOnlyList<DesktopAICompanion.Modules.CompanionTypeInfo> again = DesktopAICompanion.Plugins.CompanionManagerBridge.InstalledTypesFrom(bundled, blocked, out againError);
+            IReadOnlyList<DesktopAICompanion.Modules.CompanionTypeInfo> missing = DesktopAICompanion.Plugins.CompanionManagerBridge.InstalledTypesFrom(bundled, Path.Combine(scratch, "no-such-library"));
+            check(again != null && againError == null && again.Any(t => t.TypeId == "bp-one") && missing != null,
+                "WITNESS install-new: the same root readable again lists its pet, and a root that does not exist is an empty library, not a failure");
         }
 
         /// <summary>A pack member stages through the app's real path (validator, feature gate, compile): 'packs' is a

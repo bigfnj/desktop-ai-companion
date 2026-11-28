@@ -1828,6 +1828,15 @@ namespace DesktopAICompanion.Plugins
                 && noRuntimeError == "No pet runtime.");
             ok &= Check(sb, "pets: refuses to install and to uninstall",
                 !denied.InstallType("x", "<xml/>", out error) && !denied.UninstallType("x", out error));
+            // ---- lane bl/b ----
+            // The create-new install and the whole listing (ICompanionInstallNew, added after 1.12.0): refused with the
+            // reason too, so a module without the permission does not read a null cast as an older host.
+            ICompanionInstallNew deniedNew = denied as ICompanionInstallNew;
+            IReadOnlyList<CompanionTypeInfo> deniedTypes;
+            string listError;
+            ok &= Check(sb, "pets: refuses a create-new install and a whole listing, with a reason (bl/b, ICompanionInstallNew)",
+                deniedNew != null && !deniedNew.InstallNewType("x", "<xml/>", out error) && error != null && error.Contains("Companions permission")
+                && !deniedNew.TryInstalledTypes(out deniedTypes, out listError) && deniedTypes == null && listError != null && listError.Contains("Companions permission"));
             ok &= Check(sb, "pets: refuses to spawn or remove", !denied.SpawnOne("eSheep") && !denied.RemoveOne("eSheep"));
             ok &= Check(sb, "pets: enumerations come back empty rather than throwing",
                 denied.InstalledTypes().Count == 0 && denied.OnScreenMix().Count == 0);

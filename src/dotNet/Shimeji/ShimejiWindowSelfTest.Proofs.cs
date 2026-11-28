@@ -262,6 +262,31 @@ namespace DesktopAICompanion.Shimeji
                   && abortedFailed.EndsWith(" | " + incomplete, StringComparison.Ordinal)
                   && abortedClean == "exit 2, footer aborted, " + incomplete,
                 "parity proof: an abort after a reconciliation failure keeps the footer error, exit 2, and logs its incomplete coverage (" + abortedFailed + " || " + abortedClean + ")");
+
+            // N-bd-host-policy-1-01, the same hand-failed ledger on the run's own completed ending (ParityRun.EndCompleted): a
+            // run that went its course with a failed checkpoint ends with footer error and exit 1, never complete; with no
+            // failure (WITNESS) the same ending writes complete and exit 0. One tick, two checkpoints, so neither logs an
+            // incomplete count.
+            Func<bool, string> completed = fail =>
+            {
+                var endLog = new StringWriter();
+                var endTrace = new StringWriter();
+                var endWriter = new ParityTraceWriter(endTrace, new Dictionary<string, ParityMap>(StringComparer.Ordinal), false);
+                var l = new ParityRunLedger(false, endLog, "w");
+                l.Seed("s1");
+                l.StartupActivated();
+                l.Commit("{\"type\":\"state\",\"tick\":0,\"sid\":\"s1\",\"pending\":false}");
+                l.Checkpoint(0, new TickMembership(new[] { "s1" }, fail ? new[] { "x" } : new string[0]), default(ParityWindowState));
+                l.Commit("{\"type\":\"state\",\"tick\":1,\"sid\":\"s1\",\"pending\":false}");
+                l.Checkpoint(1, new TickMembership(new[] { "s1" }, new string[0]), default(ParityWindowState));
+                int endExit = ParityRun.EndCompleted(endWriter, l, 1, "complete", null, endLog);
+                string footer = endTrace.ToString().Contains("\"status\":\"error\"") ? "error" : endTrace.ToString().Contains("\"status\":\"complete\"") ? "complete" : "other";
+                return "exit " + endExit + ", footer " + footer;
+            };
+            string completedFailed = completed(true), completedClean = completed(false);
+            check(completedFailed == "exit 1, footer error" && completedClean == "exit 0, footer complete",
+                "parity proof: a run that went its course after a reconciliation failure ends with footer error and exit 1, never complete ("
+                + completedFailed + " || " + completedClean + ")");
         }
 
         /// <summary>

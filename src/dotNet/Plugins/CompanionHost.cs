@@ -1654,7 +1654,7 @@ namespace DesktopAICompanion.Plugins
     /// exposes the verbs, so the Pets capability can live in a module. Every call is best-effort and never
     /// throws into a module.
     /// </summary>
-    internal sealed class CompanionManagerBridge : ICompanionManager, ICompanionPackPreview
+    internal sealed class CompanionManagerBridge : ICompanionManager, ICompanionPackPreview, ICompanionInstallNew
     {
         private readonly StartUp _startUp;
         private readonly CompanionHost _host;
@@ -1670,21 +1670,49 @@ namespace DesktopAICompanion.Plugins
 
         public IReadOnlyList<CompanionTypeInfo> InstalledTypes()
         {
-            return InstalledTypesFrom(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory);
+            // Best effort, as this frozen member always was: what could be read, never null. A module that must know the list
+            // is whole asks TryInstalledTypes (ICompanionInstallNew).
+            string error;
+            return ListTypesFrom(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, out error);
+        }
+
+        public bool TryInstalledTypes(out IReadOnlyList<CompanionTypeInfo> types, out string error)
+        {
+            types = InstalledTypesFrom(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, out error);
+            return types != null;
         }
 
         /// <summary>
-        /// <see cref="InstalledTypes"/> over two given roots (the window self-test's scratch corpus). Each type carries its
-        /// own pack facts (1.10.0), read where staging would read its file (CompanionCatalog.InstalledPackFacts: library
-        /// first), through the same cached header read the pack index uses, so the answer cannot drift from what the index
-        /// holds. The built-in default declares no pack.
+        /// The installed types over two given roots (the window self-test's scratch corpus), or null when a root that exists
+        /// could not be listed or the walk failed: a failure, never a shorter list (Codex's third look at N-audit-1106-309,
+        /// P1 3, which found a partial list read as proof that an id was free). Each type carries its own pack facts
+        /// (1.10.0), read where staging would read its file (CompanionCatalog.InstalledPackFacts: library first), through
+        /// the same cached header read the pack index uses, so the answer cannot drift from what the index holds. The
+        /// built-in default declares no pack.
         /// </summary>
         internal static IReadOnlyList<CompanionTypeInfo> InstalledTypesFrom(string bundledRoot, string libraryRoot)
         {
+            string error;
+            return InstalledTypesFrom(bundledRoot, libraryRoot, out error);
+        }
+
+        /// <summary><see cref="InstalledTypesFrom(string, string)"/> with the reason for a null.</summary>
+        internal static IReadOnlyList<CompanionTypeInfo> InstalledTypesFrom(string bundledRoot, string libraryRoot, out string error)
+        {
+            List<CompanionTypeInfo> list = ListTypesFrom(bundledRoot, libraryRoot, out error);
+            return error == null ? list : null;
+        }
+
+        /// <summary>The walk: every type it could read, and in <paramref name="error"/> why the list is not whole (null when
+        /// it is). No path in the reason: a module may log it.</summary>
+        private static List<CompanionTypeInfo> ListTypesFrom(string bundledRoot, string libraryRoot, out string error)
+        {
             var list = new List<CompanionTypeInfo>();
+            error = null;
             try
             {
-                foreach (CompanionCatalog.CompanionInfo p in CompanionCatalog.EnumerateFrom(bundledRoot, libraryRoot, true))
+                string unlisted;
+                foreach (CompanionCatalog.CompanionInfo p in CompanionCatalog.EnumerateFrom(bundledRoot, libraryRoot, true, out unlisted))
                 {
                     PackHeaderFacts facts = p.IsBuiltIn ? null : CompanionCatalog.InstalledPackFacts(p.Id, libraryRoot, bundledRoot);
                     list.Add(new CompanionTypeInfo
@@ -1698,8 +1726,10 @@ namespace DesktopAICompanion.Plugins
                         PackHidden = facts != null && facts.Hidden,
                     });
                 }
+                if (unlisted != null)
+                    error = "The " + (unlisted == "bundled" ? "companions folder beside the app" : "companion library") + " could not be listed.";
             }
-            catch { }
+            catch (Exception ex) { error = "The installed companions could not be listed: " + ex.Message; }
             return list;
         }
 
@@ -1782,20 +1812,8 @@ namespace DesktopAICompanion.Plugins
             error = null;
             try
             {
-                if (string.IsNullOrWhiteSpace(typeId) || !SecureDownload.IsSafeId(typeId))
-                { error = "Unsafe pet id."; return false; }
-                if (string.IsNullOrWhiteSpace(animationsXml)) { error = "No pet data."; return false; }
-
-                // Strip a leading BOM/whitespace so an authored string and a decoded download behave the same.
-                string xml = animationsXml.TrimStart('﻿', ' ', '\t', '\r', '\n');
-                byte[] bytes = new UTF8Encoding(false).GetBytes(xml);
-                if (bytes.Length > CompanionXmlValidator.MaximumXmlBytes) { error = "Pet file too large."; return false; }
-
-                // Never trust the caller: validate structure before anything lands on disk.
-                XmlData.RootNode parsed;
-                string validationError;
-                if (!CompanionXmlValidator.TryParse(xml, out parsed, out validationError))
-                { error = validationError; return false; }
+                byte[] bytes = TypeBytes(typeId, animationsXml, out error);
+                if (bytes == null) return false;
 
                 string directory = CompanionProvenance.SafeLibraryDirectory(typeId);
                 Directory.CreateDirectory(directory);
@@ -1815,6 +1833,101 @@ namespace DesktopAICompanion.Plugins
                 return true;
             }
             catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        /// <summary>The id and document InstallType and InstallNewType both write: the bytes, or null with the reason.</summary>
+        private static byte[] TypeBytes(string typeId, string animationsXml, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(typeId) || !SecureDownload.IsSafeId(typeId))
+            { error = "Unsafe pet id."; return null; }
+            if (string.IsNullOrWhiteSpace(animationsXml)) { error = "No pet data."; return null; }
+
+            // Strip a leading BOM/whitespace so an authored string and a decoded download behave the same.
+            string xml = animationsXml.TrimStart('﻿', ' ', '\t', '\r', '\n');
+            byte[] bytes = new UTF8Encoding(false).GetBytes(xml);
+            if (bytes.Length > CompanionXmlValidator.MaximumXmlBytes) { error = "Pet file too large."; return null; }
+
+            // Never trust the caller: validate structure before anything lands on disk.
+            XmlData.RootNode parsed;
+            string validationError;
+            if (!CompanionXmlValidator.TryParse(xml, out parsed, out validationError))
+            { error = validationError; return null; }
+            return bytes;
+        }
+
+        public bool InstallNewType(string typeId, string animationsXml, out string error)
+        {
+            error = null;
+            try
+            {
+                byte[] bytes = TypeBytes(typeId, animationsXml, out error);
+                if (bytes == null) return false;
+                if (!CreateTypeFile(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, typeId, bytes, out error)) return false;
+                // As InstallType: Forget reaches the per-id caches, and a copy still on screen under this id (an uninstalled
+                // type's copies keep running until removed) is swapped onto the new definition.
+                CompanionCatalog.Forget(typeId);
+                if (_startUp != null)
+                {
+                    int swapped; string swapError;
+                    try { _startUp.ReloadPetType(typeId, out swapped, out swapError); } catch { }
+                }
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        /// <summary>
+        /// Create <paramref name="typeId"/>'s library folder and its animations.xml, refusing (false, with the reason, nothing
+        /// written) when the id is installed in any form: the built-in default's id, a folder of that name beside the exe, or
+        /// a library folder of that name, with or without an animations.xml. Over two given roots, so the window self-test
+        /// runs it on scratch folders (Codex's third look at N-audit-1106-309, P1 3).
+        ///
+        /// The folder is prepared under a private staging name beside the final one (a leading dot, which no listing takes
+        /// for an id) and published by ONE directory move, which fails when the destination exists. So a success proves this
+        /// call created the folder, and a folder another writer made at any point before the move, even after an absence
+        /// check, is refused and left exactly as it is: never written into and never removed. On any failure only the
+        /// staging folder is deleted. Until Codex's review b86f08aa this checked absence and then created the final folder
+        /// and wrote into it, and Directory.CreateDirectory succeeds on a folder that already exists.
+        /// </summary>
+        internal static bool CreateTypeFile(string bundledRoot, string libraryRoot, string typeId, byte[] bytes, out string error)
+        {
+            return CreateTypeFile(bundledRoot, libraryRoot, typeId, bytes, null, out error);
+        }
+
+        /// <param name="beforePublish">The window self-test's seam: called with the final folder's path after the staging
+        /// folder is ready and before the move, so another writer's folder can appear in between. Null in the product.</param>
+        internal static bool CreateTypeFile(string bundledRoot, string libraryRoot, string typeId, byte[] bytes,
+            Action<string> beforePublish, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(typeId) || !SecureDownload.IsSafeId(typeId)) { error = "Unsafe pet id."; return false; }
+            if (string.IsNullOrEmpty(libraryRoot)) { error = "There is no companion library to install into."; return false; }
+            string taken = "'" + typeId + "' is installed already, and a new install never writes over an installed companion.";
+            if (string.Equals(typeId, CompanionCatalog.BuiltInPetId, StringComparison.OrdinalIgnoreCase)) { error = taken; return false; }
+            string root = Path.GetFullPath(libraryRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string directory = Path.GetFullPath(Path.Combine(root, typeId));
+            if (!directory.StartsWith(root, StringComparison.OrdinalIgnoreCase)) { error = "Companion path escapes the library."; return false; }
+            if (!string.IsNullOrEmpty(bundledRoot) && Directory.Exists(Path.Combine(bundledRoot, typeId))) { error = taken; return false; }
+            Directory.CreateDirectory(root);
+            string staging = Path.Combine(root, "." + typeId + "." + Guid.NewGuid().ToString("N") + ".staging");
+            bool published = false;
+            try
+            {
+                Directory.CreateDirectory(staging);
+                byte[] content = bytes ?? new byte[0];
+                using (var file = new FileStream(Path.Combine(staging, "animations.xml"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    file.Write(content, 0, content.Length);
+                if (beforePublish != null) beforePublish(directory);
+                Directory.Move(staging, directory);   // no replace: an existing destination throws, and is left as it is
+                published = true;
+                return true;
+            }
+            catch (Exception ex) { error = Directory.Exists(directory) || File.Exists(directory) ? taken : ex.Message; return false; }
+            finally
+            {
+                if (!published) { try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { } }
+            }
         }
 
         public bool UninstallType(string typeId, out string error)
@@ -1837,7 +1950,7 @@ namespace DesktopAICompanion.Plugins
     }
 
     /// <summary>What a module without ModulePermissions.Companions gets: every verb refuses, nothing throws.</summary>
-    internal sealed class DenyingCompanionManager : ICompanionManager, ICompanionPackPreview
+    internal sealed class DenyingCompanionManager : ICompanionManager, ICompanionPackPreview, ICompanionInstallNew
     {
         // "Companions", not "Pets": the flag was renamed by the 1.0.0 rebase and this string is the
         // `out string error` the ABI promises as the REASON, so an author who reads it greps the enum
@@ -1865,6 +1978,9 @@ namespace DesktopAICompanion.Plugins
         public ICompanionPreview SpawnPackPreview(IReadOnlyDictionary<string, string> memberXmlByKey, string mainKey, out string error) { error = Denied; return null; }
         public bool InstallType(string typeId, string animationsXml, out string error) { error = Denied; return false; }
         public bool UninstallType(string typeId, out string error) { error = Denied; return false; }
+        // Implemented here too, for the reason SpawnPackPreview is (added after 1.12.0).
+        public bool TryInstalledTypes(out IReadOnlyList<CompanionTypeInfo> types, out string error) { types = null; error = Denied; return false; }
+        public bool InstallNewType(string typeId, string animationsXml, out string error) { error = Denied; return false; }
     }
 
     /// <summary>

@@ -18,12 +18,17 @@ namespace DesktopAICompanion.Shimeji
         public readonly ScriptValue Literal;
         public readonly ScriptProgram Program;
 
-        public TickParamDef(string name, TickCache cache, ScriptValue literal, ScriptProgram program)
+        /// <summary>A literal's text as written (null for a script): the Mute action stops clips by it when the literal
+        /// compiled to a number, whose display text can differ (N-bd-host-mute-1-01).</summary>
+        public readonly string Text;
+
+        public TickParamDef(string name, TickCache cache, ScriptValue literal, ScriptProgram program, string text = null)
         {
             Name = name;
             Cache = cache;
             Literal = literal;
             Program = program;
+            Text = text;
         }
     }
 
@@ -542,7 +547,7 @@ namespace DesktopAICompanion.Shimeji
         {
             TickCache kind = string.Equals(cache, "action", StringComparison.Ordinal) ? TickCache.Action
                 : string.Equals(cache, "frame", StringComparison.Ordinal) ? TickCache.Frame : TickCache.None;
-            if (kind == TickCache.None) return new TickParamDef(name, kind, ParseLiteral(value), null);
+            if (kind == TickCache.None) return new TickParamDef(name, kind, ParseLiteral(value), null, value);
             return new TickParamDef(name, kind, ScriptValue.Null, Parse(value));
         }
 
@@ -575,13 +580,24 @@ namespace DesktopAICompanion.Shimeji
             return ScriptValue.FromString(source);
         }
 
-        /// <summary>Java's Double.parseDouble: surrounding whitespace, a sign, NaN, Infinity, digits with an optional
-        /// fraction and exponent, or a hexadecimal floating literal (<see cref="TryParseJavaHex"/>), and an optional
-        /// f/F/d/D suffix.</summary>
+        /// <summary>Java's String.trim(), which Double.parseDouble applies first: every character at or below U+0020 off
+        /// both ends and nothing else (N-bd-host-mute-1-05). .NET's Trim also takes U+0085, U+00A0 and the other Unicode
+        /// space separators, so a literal padded with one compiled as a Number where the source keeps the String.</summary>
+        internal static string JavaTrim(string source)
+        {
+            int start = 0, end = source.Length;
+            while (start < end && source[start] <= ' ') start++;
+            while (end > start && source[end - 1] <= ' ') end--;
+            return start == 0 && end == source.Length ? source : source.Substring(start, end - start);
+        }
+
+        /// <summary>Java's Double.parseDouble: surrounding whitespace (Java's trim, <see cref="JavaTrim"/>), a sign, NaN,
+        /// Infinity, digits with an optional fraction and exponent, or a hexadecimal floating literal
+        /// (<see cref="TryParseJavaHex"/>), and an optional f/F/d/D suffix.</summary>
         public static bool TryParseJavaDouble(string source, out double value)
         {
             value = 0;
-            string s = source.Trim();
+            string s = JavaTrim(source);
             if (s.Length == 0) return false;
             string body = s;
             char last = s[s.Length - 1];

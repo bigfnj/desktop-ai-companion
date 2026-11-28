@@ -158,6 +158,11 @@ namespace DesktopAICompanion.Shimeji
         /// reinstall under the same id, which stages a new type, is not refused.</summary>
         public bool Retired { get; internal set; }
 
+        /// <summary>Set once Step has logged a refused birth of this retired type: the next ones are removed without a
+        /// line (N-bd-w14-review-09), since a kept companion that breeds periodically wrote one per birth for the rest of
+        /// the session.</summary>
+        internal bool RetiredBirthLogged;
+
         public TickHostType(string id, TickType type, Xml sprites, Animations animations = null)
         {
             Id = id;
@@ -205,6 +210,12 @@ namespace DesktopAICompanion.Shimeji
             WindowRecord = _environment.Interactive;
             _world = new TickWorld(_environment, new HostTickRandom(), new HostTickSettings(TypeIdOf), this);
             _world.Clips = new HostTickClips(HostTypeOf, delegate { return Audio; });
+            // N-bd-host-mute-1-02: once per type and parameter (the world's rule), on the product's log only.
+            _world.NonStringRead = delegate (TickMascot mascot, string parameter, ScriptValueKind kind)
+            {
+                _log("tick companion type " + mascot.Type.Name + ": parameter '" + parameter + "' read a " + kind
+                     + " where the source reads a string (its cast would fail there); its display text is used");
+            };
             AttachPacks();
             _world.Start();
             _timer = new Timer { Interval = TickPacer.PollMilliseconds };
@@ -373,7 +384,11 @@ namespace DesktopAICompanion.Shimeji
                     // of uninstalled ids that a reinstall under the same id must clear.
                     if (t.Retired)
                     {
-                        _log("tick companion " + m.Sid + " (" + m.Type.Name + "): its type was uninstalled, so it gets no window; removed");
+                        // Once per host type (N-bd-w14-review-09): the line says later births of it go the same way.
+                        if (!t.RetiredBirthLogged)
+                            _log("tick companion " + m.Sid + " (" + m.Type.Name + "): its type was uninstalled, so it gets no window; removed"
+                                 + " (later births of this type are removed without a line)");
+                        t.RetiredBirthLogged = true;
                         m.Dispose("type-removed");
                         continue;
                     }
@@ -527,6 +542,9 @@ namespace DesktopAICompanion.Shimeji
             _timer.Dispose();
             foreach (FormCompanion form in new List<FormCompanion>(_forms.Values)) _closeForm(form);
             _forms.Clear();
+            Action disposing = Disposing;
+            Disposing = null;
+            if (disposing != null) disposing();
         }
     }
 

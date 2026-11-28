@@ -396,8 +396,13 @@ namespace DesktopAICompanion.Wpf
             FrameworkElement monitorRow = BuildMonitorRow(addId, row.DisplayName ?? row.Id);
             if (monitorRow != null) sp.Children.Add(monitorRow);
             // Null for a classic companion: only a tick-clock one has switches, and only for what it uses.
-            FrameworkElement switches = BuildTickSwitchRows(addId, row.DisplayName ?? row.Id, GetStats(addId).TickRows);
+            CompanionStats cardStats = GetStats(addId);
+            FrameworkElement switches = BuildTickSwitchRows(addId, row.DisplayName ?? row.Id, cardStats.TickRows);
             if (switches != null) sp.Children.Add(switches);
+            // A pack's main member lists every other member the library finds for its pack, each its own block headed by its
+            // name and id, writing only that id (N-shimeji-host-02, decision (B)): its hidden members have no card of their own.
+            FrameworkElement members = BuildPackMemberRows(cardStats.PackMembers);
+            if (members != null) sp.Children.Add(members);
             // Null unless this companion is a pack's main member that arrives as an egg.
             FrameworkElement egg = BuildEggArrivalRow(addId, row.DisplayName ?? row.Id, GetStats(addId).OffersEgg);
             if (egg != null) sp.Children.Add(egg);
@@ -492,6 +497,47 @@ namespace DesktopAICompanion.Wpf
                 box.Checked += changed;
                 box.Unchecked += changed;
                 panel.Children.Add(box);
+            }
+            return panel;
+        }
+
+        /// <summary>One member the library finds for a pack, as its main member's card lists it.</summary>
+        internal sealed class PackMemberBlock
+        {
+            public string Id;
+            public string Name;
+            public List<Shimeji.TickSettingRow> Rows = new List<Shimeji.TickSettingRow>();
+        }
+
+        /// <summary>The heading of a member's block: its name and its id, so two copies of one member read apart.</summary>
+        internal static string PackMemberHeading(PackMemberBlock m)
+        {
+            return (string.IsNullOrEmpty(m.Name) ? m.Id : m.Name) + " (" + m.Id + ")";
+        }
+
+        /// <summary>
+        /// The other members of a pack under its main member's card (N-shimeji-host-02, decision (B), explicit per-member
+        /// rows): one block per installed folder the library finds for the pack, headed by its name and id, with that id's
+        /// own switches (<see cref="BuildTickSwitchRows"/>), so every click writes exactly the id its block shows. Nothing is
+        /// merged and nothing is inferred about which install a folder belongs to; two copies are two blocks. Null when there
+        /// is none.
+        /// </summary>
+        internal FrameworkElement BuildPackMemberRows(IList<PackMemberBlock> members)
+        {
+            if (members == null || members.Count == 0) return null;
+            var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 0), Tag = "packMembers" };
+            panel.Children.Add(new TextBlock { Text = "Its pack's other members:", FontSize = 10, Foreground = Brushes.Gray, TextWrapping = TextWrapping.Wrap });
+            foreach (PackMemberBlock m in members)
+            {
+                string heading = PackMemberHeading(m);
+                panel.Children.Add(new TextBlock { Text = heading, FontSize = 10, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, 4, 0, 0), TextWrapping = TextWrapping.Wrap });
+                FrameworkElement rows = BuildTickSwitchRows(m.Id, heading, m.Rows);
+                if (rows != null)
+                {
+                    rows.Margin = new Thickness(8, 0, 0, 0);
+                    panel.Children.Add(rows);
+                }
+                else panel.Children.Add(new TextBlock { Text = "Nothing to set.", FontSize = 10, Foreground = Brushes.Gray, Margin = new Thickness(8, 0, 0, 0) });
             }
             return panel;
         }
@@ -1127,7 +1173,10 @@ namespace DesktopAICompanion.Wpf
         // TickRows: a tick-clock companion's own switches (TickPaneRows), decided from the same XML; empty for a classic one.
         // OffersEgg: a pack's main member whose startup member is an egg, so "Arrive as an egg" applies (StartUp.OffersEggArrival
         // reads the pack index, so it is asked once per companion here rather than once per card build).
-        private sealed class CompanionStats { public int Animations; public int Sounds; public List<Shimeji.TickSettingRow> TickRows = new List<Shimeji.TickSettingRow>(); public bool OffersEgg; }
+        // PackMain/PackMembers: a pack's main member, and every other member the library finds for its pack, each listed under
+        // its card (N-shimeji-host-02). A main member's entry is dropped on ANY catalog Forget (ForgetStats): its members'
+        // files are other ids.
+        private sealed class CompanionStats { public int Animations; public int Sounds; public List<Shimeji.TickSettingRow> TickRows = new List<Shimeji.TickSettingRow>(); public bool OffersEgg; public bool PackMain; public List<PackMemberBlock> PackMembers; }
         private static readonly Dictionary<string, CompanionStats> _statsCache = new Dictionary<string, CompanionStats>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
@@ -1162,12 +1211,47 @@ namespace DesktopAICompanion.Wpf
         internal static void ForgetStats(string id)
         {
             if (string.IsNullOrEmpty(id)) return;
-            lock (_statsCache) { _statsCache.Remove(id); }
+            lock (_statsCache)
+            {
+                _statsCache.Remove(id);
+                // A pack's main card is drawn from its members' files too (Codex's review of N-shimeji-host-02, P1): a helper
+                // rewritten, removed or installed is another id's Forget, so every main member's entry goes with it.
+                var mains = new List<string>();
+                foreach (KeyValuePair<string, CompanionStats> e in _statsCache) if (e.Value.PackMain) mains.Add(e.Key);
+                foreach (string main in mains) _statsCache.Remove(main);
+            }
             // The icon comes out of the same rewritten animations.xml, so it goes stale at exactly the same
             // moment. Forgetting one without the other would leave the card showing the new name and counts
             // beside the old picture.
             lock (_iconCache) { _iconCache.Remove(id); }
         }
+        /// <summary>The blocks a pack's main member <paramref name="mainId"/> lists: every other member the library finds for
+        /// its pack (CompanionPackIndex.MembersFound), each with its name and its own rows (<paramref name="rowsOf"/>).</summary>
+        internal static List<PackMemberBlock> PackMembersOf(string mainId, IEnumerable<PackIndexEntry> candidates,
+            Func<string, IList<Shimeji.TickSettingRow>> rowsOf, Func<string, string> nameOf)
+        {
+            var blocks = new List<PackMemberBlock>();
+            foreach (PackIndexEntry e in CompanionPackIndex.MembersFound(candidates, mainId))
+            {
+                IList<Shimeji.TickSettingRow> rows = rowsOf == null ? null : rowsOf(e.TypeId);
+                string name = nameOf == null ? null : nameOf(e.TypeId);
+                blocks.Add(new PackMemberBlock
+                {
+                    Id = e.TypeId, Name = string.IsNullOrEmpty(name) ? e.Facts.Member : name,
+                    Rows = rows == null ? new List<Shimeji.TickSettingRow>() : new List<Shimeji.TickSettingRow>(rows),
+                });
+            }
+            return blocks;
+        }
+
+        /// <summary>An installed companion's switch rows, read where the app stages it; empty when it cannot be read.</summary>
+        private static IList<Shimeji.TickSettingRow> InstalledRowsOf(string id)
+        {
+            string xml, err;
+            if (!CompanionCatalog.TryReadPetXml(id, out xml, out err) || string.IsNullOrEmpty(xml)) return new List<Shimeji.TickSettingRow>();
+            return Shimeji.TickPaneRows.ForPetXml(xml);
+        }
+
         private static CompanionStats GetStats(string id)
         {
             lock (_statsCache) { CompanionStats hit; if (_statsCache.TryGetValue(id, out hit)) return hit; }
@@ -1180,6 +1264,13 @@ namespace DesktopAICompanion.Wpf
                     s.Animations = System.Text.RegularExpressions.Regex.Matches(xml, "<animation\\s").Count;
                     s.Sounds = System.Text.RegularExpressions.Regex.Matches(xml, "<sound\\b").Count;
                     s.TickRows = Shimeji.TickPaneRows.ForPetXml(xml);
+                    // Only a document that declares a pack can be a main member; the library's pack facts are read only then.
+                    PackHeaderFacts facts = xml.IndexOf("<pack", StringComparison.Ordinal) >= 0 ? PackHeaderFacts.FromHeaderText(xml) : null;
+                    if (facts != null && facts.Role == Shimeji.TickPack.RoleMain && !string.IsNullOrEmpty(facts.PackId))
+                    {
+                        s.PackMain = true;
+                        s.PackMembers = PackMembersOf(id, CompanionCatalog.PackCandidatesLocal(), InstalledRowsOf, CompanionCatalog.DisplayNameForId);
+                    }
                     // Only a document with a startup can offer it; the pack index is read only then.
                     if (xml.IndexOf("<startup", StringComparison.Ordinal) >= 0 && Program.Mainthread != null)
                         s.OffersEgg = Program.Mainthread.OffersEggArrival(id);

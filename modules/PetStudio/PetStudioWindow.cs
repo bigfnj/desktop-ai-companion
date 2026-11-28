@@ -101,7 +101,8 @@ namespace DesktopAICompanion.PetStudioModule
             "Previews the whole pack on your desktop: the main member arrives as the pack starts it (an egg hatches), and " +
             "its transforms and births reach the pack's other members, inside the preview only. Nothing is installed.";
         // Set by PickSkin when the author pressed "Import all as a pack"; read and cleared by the import core around
-        // SelectSkin, whose rule (one skin converts unasked) stays the one the self-test pins. UI thread only.
+        // SelectSkin, whose rule (one skin converts unasked unless it is laid out as a pack) is the one the self-test
+        // pins. UI thread only.
         private bool _pickedAsPack;
         // The name the author chose for this import: the folder's, or the zip's without ".zip". The pack title when
         // the pack is the import root itself, which on the zip path is this module's extraction tree. Cleared when the
@@ -166,6 +167,9 @@ namespace DesktopAICompanion.PetStudioModule
         private string _openedPath;
         private PetSprite _sprite;
         private string _spriteKey;
+        // The further pages' base64 text the current sprite was decoded from, compared exactly at the next analysis
+        // (SamePages): a key of their lengths missed an edit that kept a page's encoded length.
+        private readonly List<string> _spritePages = new List<string>();
         // Whether the graph on the map (the last accepted one) is a tick-clock companion's, for the detail pane's words
         // and the "Preview highlighted action" button.
         private bool _tickClock;
@@ -1198,13 +1202,15 @@ namespace DesktopAICompanion.PetStudioModule
                 // a cancel converts nothing) is SelectSkin's so the self-test can pin it; the picker itself is
                 // the modal list in PickSkin, on the dispatcher, where this continuation already is.
                 _pickedAsPack = false;
-                DetectedSkin skin = SelectSkin(skins, _skinPicker);
+                DetectedSkin skin = SelectSkin(skins, _skinPicker, s => PackImport.PackRootOf(s) != null);
                 bool asPack = _pickedAsPack;
                 _pickedAsPack = false;
                 if (skin == null)
                 {
                     HideImportLoss();
-                    SetStatus("Import cancelled: " + skins.Count + " skins were found and none was chosen.");
+                    SetStatus(skins.Count == 1
+                        ? "Import cancelled: nothing was converted."
+                        : "Import cancelled: " + skins.Count + " skins were found and none was chosen.");
                     return;
                 }
                 if (asPack)
@@ -1252,11 +1258,15 @@ namespace DesktopAICompanion.PetStudioModule
         /// <see cref="PickSkin"/>. Until 1.1.18 the first skin was converted with a note naming it, so a pack's
         /// other characters were unreachable from the import dialog (N-burn-tools-01).
         /// </summary>
+        /// <param name="packable">Whether a skin is laid out as a pack (PackImport.PackRootOf finds its root). One skin that
+        /// is goes to the picker too (N-audit-1106-313, owner-delegated decision (a)): the pack button lived only in the
+        /// picker, so a folder or zip holding exactly one character could never be imported for the Shimeji runtime. The
+        /// picker's default button is Convert, so Enter keeps the one-skin result it always had. Null: never.</param>
         internal static DetectedSkin SelectSkin(IReadOnlyList<DetectedSkin> skins,
-            Func<IReadOnlyList<DetectedSkin>, DetectedSkin> picker)
+            Func<IReadOnlyList<DetectedSkin>, DetectedSkin> picker, Func<DetectedSkin, bool> packable = null)
         {
             if (skins == null || skins.Count == 0) return null;
-            if (skins.Count == 1) return skins[0];
+            if (skins.Count == 1 && (picker == null || packable == null || !packable(skins[0]))) return skins[0];
             return picker == null ? null : picker(skins);
         }
 
@@ -1279,9 +1289,10 @@ namespace DesktopAICompanion.PetStudioModule
             list.SelectedIndex = 0;
 
             DetectedSkin chosen = null;
+            bool single = skins.Count == 1;
             var dialog = new Window
             {
-                Title = "Which skin?",
+                Title = single ? "Convert or import as a pack?" : "Which skin?",
                 Owner = this,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 SizeToContent = SizeToContent.WidthAndHeight,
@@ -1321,7 +1332,10 @@ namespace DesktopAICompanion.PetStudioModule
             var panel = new StackPanel { Margin = new Thickness(12) };
             panel.Children.Add(new TextBlock
             {
-                Text = "This archive holds " + skins.Count + " skins. Convert the highlighted one on its own, or import every image set as one pack with it as the main member:",
+                // A single skin reaches this list only when it is laid out as a pack (SelectSkin, N-audit-1106-313).
+                Text = single
+                    ? "This skin is laid out as a pack. Convert it on its own, or import every image set as one pack with it as the main member:"
+                    : "This archive holds " + skins.Count + " skins. Convert the highlighted one on its own, or import every image set as one pack with it as the main member:",
                 TextWrapping = TextWrapping.Wrap,
                 MaxWidth = 520,
             });
@@ -1990,10 +2004,12 @@ namespace DesktopAICompanion.PetStudioModule
             // and the sheet decode is by far the window's largest allocation, so re-decoding it on every
             // keystroke-settle would spike memory continuously for an image the edit never touched.
             string key = SpriteKey(report);
-            if (!string.Equals(key, _spriteKey, StringComparison.Ordinal))
+            if (!string.Equals(key, _spriteKey, StringComparison.Ordinal) || !SamePages(_spritePages, report.SpritePages))
             {
-                _sprite = PetSprite.TryDecode(report.SpritePngBase64, report.TilesX, report.TilesY, report.TransparencyColor);
+                _sprite = PetSprite.TryDecode(report.SpritePngBase64, report.TilesX, report.TilesY, report.TransparencyColor, report.SpritePages);
                 _spriteKey = key;
+                _spritePages.Clear();
+                foreach (PetReport.SpritePage p in report.SpritePages) _spritePages.Add(p.PngBase64 ?? "");
             }
 
             RenderReport(report);
@@ -2033,7 +2049,25 @@ namespace DesktopAICompanion.PetStudioModule
         {
             string b = r.SpritePngBase64 ?? "";
             string ends = b.Length > 64 ? b.Substring(0, 32) + b.Substring(b.Length - 32) : b;
-            return r.TilesX + "x" + r.TilesY + "|" + r.TransparencyColor + "|" + b.Length + "|" + ends;
+            // A paged sheet's further pages count too (N-shimeji-pages-thumbnails-01): their grids here, their content in
+            // SamePages.
+            var pages = new System.Text.StringBuilder();
+            foreach (PetReport.SpritePage p in r.SpritePages)
+                pages.Append('|').Append(p.TilesX).Append('x').Append(p.TilesY);
+            return r.TilesX + "x" + r.TilesY + "|" + r.TransparencyColor + "|" + b.Length + "|" + ends + pages;
+        }
+
+        /// <summary>Whether the further pages hold exactly the text the current sprite was decoded from: an ordinal
+        /// comparison of each page's base64, which a page edit that keeps the encoded length still changes (Codex's review
+        /// of the paged thumbnails, P2). Pages are compared, not fingerprinted, because a fingerprint of their head and
+        /// tail misses an edit in between, and an ordinal comparison of two strings costs no more than hashing one.</summary>
+        internal static bool SamePages(IList<string> decoded, IList<PetReport.SpritePage> pages)
+        {
+            int count = pages == null ? 0 : pages.Count;
+            if (decoded == null || decoded.Count != count) return false;
+            for (int i = 0; i < count; i++)
+                if (!string.Equals(decoded[i], pages[i].PngBase64 ?? "", StringComparison.Ordinal)) return false;
+            return true;
         }
 
         private void RenderReport(PetReport report)

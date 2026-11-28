@@ -15,16 +15,48 @@ namespace DesktopAICompanion.PetStudioModule
     /// </summary>
     internal sealed class PetSprite
     {
-        private readonly BitmapSource _sheet;
-        private readonly int _tileW, _tileH, _cols, _rows;
+        /// <summary>One sheet: the first, or a further page of a paged sheet (feature 'pages'), cut into its own grid.</summary>
+        private sealed class Sheet
+        {
+            public BitmapSource Bitmap;
+            public int TileW, TileH, Cols, Rows;
+            public int Count { get { return Cols * Rows; } }
+        }
+
+        // The first sheet, then each page in order: frame indices number on across them, as the host stages them
+        // (N-shimeji-pages-thumbnails-01). Until then only the first page was cut, so a member stored on several pages
+        // showed its first page's frames in the picker while preview and install drew every page.
+        private readonly List<Sheet> _sheets;
         private readonly Dictionary<int, bool> _blankCache = new Dictionary<int, bool>();
 
-        private PetSprite(BitmapSource sheet, int tileW, int tileH, int cols, int rows)
+        private PetSprite(List<Sheet> sheets)
         {
-            _sheet = sheet; _tileW = tileW; _tileH = tileH; _cols = cols; _rows = rows;
+            _sheets = sheets;
         }
 
         internal static PetSprite TryDecode(string base64Png, int tilesX, int tilesY, string transparency)
+        {
+            return TryDecode(base64Png, tilesX, tilesY, transparency, null);
+        }
+
+        /// <summary>The first sheet and every further page. A page that does not decode ends the sheet there: the frames
+        /// before it still show, the ones on it and after it are null ("no preview"), as an undecodable first sheet is.</summary>
+        internal static PetSprite TryDecode(string base64Png, int tilesX, int tilesY, string transparency, IList<PetReport.SpritePage> pages)
+        {
+            Sheet first = DecodeSheet(base64Png, tilesX, tilesY, transparency);
+            if (first == null) return null;
+            var sheets = new List<Sheet> { first };
+            if (pages != null)
+                foreach (PetReport.SpritePage page in pages)
+                {
+                    Sheet next = page == null ? null : DecodeSheet(page.PngBase64, page.TilesX, page.TilesY, transparency);
+                    if (next == null) break;
+                    sheets.Add(next);
+                }
+            return new PetSprite(sheets);
+        }
+
+        private static Sheet DecodeSheet(string base64Png, int tilesX, int tilesY, string transparency)
         {
             try
             {
@@ -44,7 +76,7 @@ namespace DesktopAICompanion.PetStudioModule
                 int tw = keyed.PixelWidth / tilesX;
                 int th = keyed.PixelHeight / tilesY;
                 if (tw <= 0 || th <= 0) return null;
-                return new PetSprite(keyed, tw, th, tilesX, tilesY);
+                return new Sheet { Bitmap = keyed, TileW = tw, TileH = th, Cols = tilesX, Rows = tilesY };
             }
             catch { return null; }
         }
@@ -109,16 +141,23 @@ namespace DesktopAICompanion.PetStudioModule
             return true;
         }
 
-        /// <summary>The tile at frame index i (row-major over the grid), or null when it falls outside it.</summary>
+        /// <summary>The tile at frame index i (row-major over the first sheet's grid, then each page's), or null when it
+        /// falls outside every sheet.</summary>
         internal BitmapSource Frame(int index)
         {
             if (index < 0) return null;
-            int col = index % _cols;
-            int row = index / _cols;
-            if (row >= _rows) return null;
+            Sheet sheet = null;
+            foreach (Sheet s in _sheets)
+            {
+                if (index < s.Count) { sheet = s; break; }
+                index -= s.Count;
+            }
+            if (sheet == null) return null;
+            int col = index % sheet.Cols;
+            int row = index / sheet.Cols;
             try
             {
-                var cropped = new CroppedBitmap(_sheet, new Int32Rect(col * _tileW, row * _tileH, _tileW, _tileH));
+                var cropped = new CroppedBitmap(sheet.Bitmap, new Int32Rect(col * sheet.TileW, row * sheet.TileH, sheet.TileW, sheet.TileH));
                 cropped.Freeze();
                 return cropped;
             }

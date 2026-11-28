@@ -109,6 +109,32 @@ namespace DesktopAICompanion
             return packId != null && member != null && _byKey.TryGetValue(Key(packId, member), out e) ? e : null;
         }
 
+        /// <summary>
+        /// Every OTHER installed folder that declares the pack of the main member <paramref name="mainId"/>, by member key
+        /// then id: what the Pets pane lists under that main member's card, one row block per id (N-shimeji-host-02,
+        /// revised to the owner-delegated decision (B), explicit per-member rows). Nothing is inferred about which install a
+        /// folder belongs to: a folder is listed because its header names the pack, two copies of one key are two rows, and
+        /// each row writes only its own id. Empty when <paramref name="mainId"/> is no installed main member.
+        /// </summary>
+        public static List<PackIndexEntry> MembersFound(IEnumerable<PackIndexEntry> candidates, string mainId)
+        {
+            var found = new List<PackIndexEntry>();
+            if (string.IsNullOrEmpty(mainId) || candidates == null) return found;
+            var all = new List<PackIndexEntry>();
+            foreach (PackIndexEntry c in candidates)
+                if (c != null && c.Facts != null && !string.IsNullOrEmpty(c.TypeId)) all.Add(c);
+            PackIndexEntry main = all.Find(c => string.Equals(c.TypeId, mainId, StringComparison.OrdinalIgnoreCase));
+            if (main == null || main.Facts.Role != "main" || string.IsNullOrEmpty(main.Facts.PackId)) return found;
+            foreach (PackIndexEntry c in all)
+                if (!ReferenceEquals(c, main) && string.Equals(c.Facts.PackId, main.Facts.PackId, StringComparison.Ordinal)) found.Add(c);
+            found.Sort((a, b) =>
+            {
+                int byKey = string.CompareOrdinal(a.Facts.Member ?? "", b.Facts.Member ?? "");
+                return byKey != 0 ? byKey : StringComparer.OrdinalIgnoreCase.Compare(a.TypeId, b.TypeId);
+            });
+            return found;
+        }
+
         /// <summary>Build from every installed companion that declares a pack, in any order: the precedence is applied
         /// here, so it is the same whoever enumerates.</summary>
         public static CompanionPackIndex Build(IEnumerable<PackIndexEntry> candidates)

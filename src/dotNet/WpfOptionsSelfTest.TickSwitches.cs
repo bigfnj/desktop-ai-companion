@@ -118,6 +118,8 @@ namespace DesktopAICompanion
                 ok &= Check(sb, "arrive as an egg: a main member that arrives as an egg has the row on its card (" + string.Join(", ", eggLabels) + ")",
                     eggLabels.Count == 1 && eggLabels[0] == "Arrive as an egg");
 
+                ok &= PackMemberRowLegs(sb, pane, id, rows);
+
                 // DRAWN, in both themes (N-shimeji-1106-15). The checks above read control properties, which cannot see a
                 // label coloured locally (black on the dark theme) or painted away by a template. Each switch row and the egg
                 // row is rendered as the settings window draws it, in the light and the dark theme, and every label must show
@@ -154,6 +156,65 @@ namespace DesktopAICompanion
                 Program.MyData = previous;
                 try { Directory.Delete(scratch, true); } catch { }
             }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-shimeji-host-02, revised to the owner-delegated decision (B), explicit per-member rows: under a pack main's card
+        /// each member the library finds for the pack is its own block headed by its name AND id, two copies are two blocks,
+        /// and every click writes exactly the id its block shows. A helper's Forget drops the main member's cached card.
+        /// </summary>
+        private static bool PackMemberRowLegs(StringBuilder sb, DesktopAICompanion.Wpf.CompanionsPaneControl pane, string mainId, List<TickSettingRow> rows)
+        {
+            bool ok = true;
+            const string helper = "tick-switch-member-helper", copy = "tick-switch-member-helper-2", egg = "tick-switch-member-egg";
+            var breeding = new List<TickSettingRow> { new TickSettingRow { Key = TickTypeSwitches.Breeding, Label = "Breeding", DefaultOn = true } };
+            var members = new List<DesktopAICompanion.Wpf.CompanionsPaneControl.PackMemberBlock>
+            {
+                new DesktopAICompanion.Wpf.CompanionsPaneControl.PackMemberBlock { Id = egg, Name = "Egg" },
+                new DesktopAICompanion.Wpf.CompanionsPaneControl.PackMemberBlock { Id = helper, Name = "Helper", Rows = breeding },
+                new DesktopAICompanion.Wpf.CompanionsPaneControl.PackMemberBlock { Id = copy, Name = "Helper", Rows = breeding },
+            };
+            FrameworkElement block = pane.BuildPackMemberRows(members);
+            List<string> text = TextOf(block);
+            ok &= Check(sb, "pack members: each member found is its own block headed by its name and id, two copies as two blocks ("
+                + string.Join(" / ", text) + ")",
+                text.Contains("Egg (" + egg + ")") && text.Contains("Helper (" + helper + ")") && text.Contains("Helper (" + copy + ")")
+                && text.Contains("Nothing to set."));
+            Program.MyData.SetCompanionSwitch(mainId, TickTypeSwitches.Breeding, false);
+            List<CheckBox> boxes = CheckBoxesIn(block);
+            if (boxes.Count == 2) boxes[1].IsChecked = false;   // the copy's Breeding, on by default, turned off
+            bool onlyCopy = Program.MyData.GetCompanionSwitch(copy, TickTypeSwitches.Breeding) == false
+                            && Program.MyData.GetCompanionSwitch(helper, TickTypeSwitches.Breeding) == null
+                            && Program.MyData.GetCompanionSwitch(mainId, TickTypeSwitches.Breeding) == false;
+            if (boxes.Count == 2) boxes[0].IsChecked = false;
+            bool thenHelper = Program.MyData.GetCompanionSwitch(helper, TickTypeSwitches.Breeding) == false;
+            ok &= Check(sb, "pack members: each member's row writes only the id its block shows (copy " + Program.MyData.GetCompanionSwitch(copy, TickTypeSwitches.Breeding)
+                + ", helper " + Program.MyData.GetCompanionSwitch(helper, TickTypeSwitches.Breeding) + ")",
+                boxes.Count == 2 && onlyCopy && thenHelper);
+
+            // A helper's Forget drops its main member's cached card, whose blocks are read from the helper's file.
+            Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
+            Type statsType = paneType.GetNestedType("CompanionStats", BindingFlags.NonPublic);
+            var cache = (IDictionary)paneType.GetField("_statsCache", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            object stats = Activator.CreateInstance(statsType, true);
+            statsType.GetField("TickRows").SetValue(stats, new List<TickSettingRow> { rows[0] });
+            statsType.GetField("PackMain").SetValue(stats, true);
+            statsType.GetField("PackMembers").SetValue(stats, members);
+            lock (cache) cache[mainId] = stats;
+            try
+            {
+                FrameworkElement card = (FrameworkElement)paneType.GetMethod("BuildCard", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(pane,
+                    new object[] { new DesktopAICompanion.Options.CompanionRow { Id = mainId, DisplayName = "Tick Pet" }, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) });
+                ok &= Check(sb, "pack members: a pack main's card carries its members' blocks under its own switches",
+                    TextOf(card).Contains("Helper (" + copy + ")"));
+                lock (cache) cache[mainId] = stats;
+                DesktopAICompanion.Wpf.CompanionsPaneControl.ForgetStats(helper);
+                bool dropped;
+                lock (cache) dropped = !cache.Contains(mainId);
+                ok &= Check(sb, "pack ownership: a helper's Forget drops its main member's cached card (dropped " + dropped + ")", dropped);
+            }
+            finally { DesktopAICompanion.Wpf.CompanionsPaneControl.ForgetStats(mainId); }
             return ok;
         }
 

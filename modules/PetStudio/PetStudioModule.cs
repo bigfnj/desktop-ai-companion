@@ -713,6 +713,7 @@ namespace DesktopAICompanion.PetStudioModule
                 SelfCheckSkinZip(probe);
                 // 1.3.0: the whole-pack import's rules, and the real converter on a synthetic pack (PackImportSelfCheck.cs).
                 PackImportSelfCheck.SelfCheckPackImport(probe);
+                SelfCheckPagedThumbnails(probe);
 
                 string fixture = EmbeddedResources.LoadText(typeof(PetStudioModule).Assembly, "selftest-companion.xml");
                 if (!probe.Check("the self-test companion is embedded (" + fixture.Length + " chars)", fixture.Length > 1000))
@@ -786,6 +787,22 @@ namespace DesktopAICompanion.PetStudioModule
                     ReferenceEquals(PetStudioWindow.SelectSkin(three, recordingPicker), three[1]) && asked == 1);
                 probe.Check("WITNESS a cancelled pick converts nothing",
                     PetStudioWindow.SelectSkin(three, delegate (IReadOnlyList<DetectedSkin> offered) { return null; }) == null);
+                // N-audit-1106-313 (owner-delegated decision (a)): one skin laid out as a pack is put to the picker, where the
+                // pack button lives, so a single character can reach the Shimeji runtime import; one that is not still
+                // converts unasked (WITNESS), and a cancel of the single pack-shaped skin converts nothing.
+                int soloAsked = 0;
+                Func<IReadOnlyList<DetectedSkin>, DetectedSkin> soloPicker = delegate (IReadOnlyList<DetectedSkin> offered)
+                {
+                    soloAsked++;
+                    return offered[0];
+                };
+                probe.Check("one skin laid out as a pack is put to the picker, which can import it as a pack (N-audit-1106-313)",
+                    ReferenceEquals(PetStudioWindow.SelectSkin(new[] { solo }, soloPicker, s => true), solo) && soloAsked == 1
+                    && PetStudioWindow.SelectSkin(new[] { solo }, delegate (IReadOnlyList<DetectedSkin> offered) { return null; }, s => true) == null);
+                int plainAsked = 0;
+                probe.Check("WITNESS one skin not laid out as a pack converts without asking",
+                    ReferenceEquals(PetStudioWindow.SelectSkin(new[] { solo }, delegate (IReadOnlyList<DetectedSkin> offered) { plainAsked++; return offered[0]; }, s => false), solo)
+                    && plainAsked == 0);
 
                 // F164: FindBundleRoot survives a folder it cannot list. Its two probes are injected, so no ACL
                 // games: the lister throws for one subfolder that sorts ahead of the bundle, as a denied folder
@@ -933,6 +950,73 @@ namespace DesktopAICompanion.PetStudioModule
                 if (held != null) held.Dispose();
                 try { System.IO.Directory.Delete(root, true); } catch { }
             }
+        }
+
+        /// <summary>
+        /// N-shimeji-pages-thumbnails-01: a paged sheet's frames number on across its pages, as the host stages them, and
+        /// Studio's thumbnails cut them from the right page. A first sheet of two red 4x4 tiles and one page of one blue
+        /// tile: frame 2 is the page's (blue), frame 3 is none. WITNESS: without its pages the same sheet has no frame 2.
+        /// </summary>
+        private static void SelfCheckPagedThumbnails(SelfTestProbe probe)
+        {
+            try
+            {
+                string first = SolidPngBase64(8, 4, 0xFF, 0x00, 0x00), page = SolidPngBase64(4, 4, 0x00, 0x00, 0xFF);
+                var pages = new List<PetReport.SpritePage> { new PetReport.SpritePage { PngBase64 = page, TilesX = 1, TilesY = 1 } };
+                PetSprite paged = PetSprite.TryDecode(first, 2, 1, "", pages), flat = PetSprite.TryDecode(first, 2, 1, "");
+                string second = paged == null ? "none" : PixelOf(paged.Frame(1)), third = paged == null ? "none" : PixelOf(paged.Frame(2));
+                probe.Check("a paged sheet's thumbnails cut every page, numbered on across them (frame 1 " + second + ", frame 2 " + third + ")",
+                    second == "FF0000" && third == "0000FF" && paged.Frame(3) == null);
+                probe.Check("WITNESS the same first sheet without its pages has no frame 2",
+                    flat != null && flat.Frame(1) != null && flat.Frame(2) == null);
+
+                // Codex's review, P2: the window's sheet cache must see an edit to a page that keeps its encoded length.
+                // Two analyses: the second page of the second report is the same length with a different pixel.
+                string green = SolidPngBase64(4, 4, 0x00, 0xFF, 0x00), other = SolidPngBase64(4, 4, 0x00, 0xFE, 0x00);
+                var decodedFrom = new List<string> { page, green };
+                var edited = new List<PetReport.SpritePage>
+                {
+                    new PetReport.SpritePage { PngBase64 = page, TilesX = 1, TilesY = 1 },
+                    new PetReport.SpritePage { PngBase64 = other, TilesX = 1, TilesY = 1 },
+                };
+                var same = new List<PetReport.SpritePage>
+                {
+                    new PetReport.SpritePage { PngBase64 = new string(page.ToCharArray()), TilesX = 1, TilesY = 1 },
+                    new PetReport.SpritePage { PngBase64 = new string(green.ToCharArray()), TilesX = 1, TilesY = 1 },
+                };
+                probe.Check("an edited page of the same encoded length is decoded again (lengths " + green.Length + " and " + other.Length + ")",
+                    green.Length == other.Length && green != other && !PetStudioWindow.SamePages(decodedFrom, edited));
+                probe.Check("WITNESS the same pages read again keep the decoded sheet",
+                    PetStudioWindow.SamePages(decodedFrom, same));
+            }
+            catch (System.Exception e)
+            {
+                probe.Check("the paged thumbnail checks ran without an exception: " + e.GetType().Name + ": " + e.Message, false);
+            }
+        }
+
+        /// <summary>A solid-colour PNG, base64, made in memory.</summary>
+        private static string SolidPngBase64(int width, int height, byte r, byte g, byte b)
+        {
+            var pixels = new byte[width * height * 4];
+            for (int i = 0; i < pixels.Length; i += 4) { pixels[i] = b; pixels[i + 1] = g; pixels[i + 2] = r; pixels[i + 3] = 0xFF; }
+            var bitmap = System.Windows.Media.Imaging.BitmapSource.Create(width, height, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, pixels, width * 4);
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+            using (var stream = new System.IO.MemoryStream())
+            {
+                encoder.Save(stream);
+                return System.Convert.ToBase64String(stream.ToArray());
+            }
+        }
+
+        /// <summary>A frame's top-left pixel as RRGGBB, or "none".</summary>
+        private static string PixelOf(System.Windows.Media.Imaging.BitmapSource frame)
+        {
+            if (frame == null) return "none";
+            var px = new byte[4];
+            frame.CopyPixels(new System.Windows.Int32Rect(0, 0, 1, 1), px, 4, 0);
+            return px[2].ToString("X2") + px[1].ToString("X2") + px[0].ToString("X2");
         }
 
         /// <summary>

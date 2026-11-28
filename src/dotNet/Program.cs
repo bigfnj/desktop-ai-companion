@@ -248,7 +248,8 @@ namespace DesktopAICompanion
             // outside an overridden test data root; it opens no window and reads no real input or display.
             if (args != null && Array.IndexOf(args, Shimeji.ShimejiWindowSelfTest.Flag) >= 0)
             {
-                Environment.Exit(Shimeji.ShimejiWindowSelfTest.Run(Console.Out) ? 0 : 1);
+                Environment.Exit(Shimeji.ShimejiWindowSelfTest.Run(Console.Out,
+                    Array.IndexOf(args, Shimeji.ShimejiWindowSelfTest.KeepScratchFlag) >= 0) ? 0 : 1);
             }
             int parityAt = args == null ? -1 : Array.IndexOf(args, Shimeji.ParityRunCommand.Flag);
             if (parityAt >= 0)

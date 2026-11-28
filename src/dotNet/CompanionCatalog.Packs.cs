@@ -50,11 +50,24 @@ namespace DesktopAICompanion
         /// read where TryReadPetXml reads it (library first). The precedence between members is the index's own.</summary>
         internal static CompanionPackIndex PackIndexFrom(string libraryRoot, string bundledRoot)
         {
+            return CompanionPackIndex.Build(PackCandidatesFrom(libraryRoot, bundledRoot));
+        }
+
+        /// <summary>Every installed companion that declares a pack, each id read where TryReadPetXml reads it (library first),
+        /// before the index picks a winner per key: what CompanionPackIndex.MembersFound lists a main card's members from.</summary>
+        internal static List<PackIndexEntry> PackCandidatesFrom(string libraryRoot, string bundledRoot)
+        {
             var candidates = new List<PackIndexEntry>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             AddPackCandidates(libraryRoot, true, candidates, seen);
             AddPackCandidates(bundledRoot, false, candidates, seen);
-            return CompanionPackIndex.Build(candidates);
+            return candidates;
+        }
+
+        /// <summary><see cref="PackCandidatesFrom"/> over the app's roots.</summary>
+        internal static List<PackIndexEntry> PackCandidatesLocal()
+        {
+            return PackCandidatesFrom(AppPaths.LibraryPetsDirectory, AppPaths.BundledPetsDirectory);
         }
 
         private static void AddPackCandidates(string root, bool library, List<PackIndexEntry> candidates, HashSet<string> seen)
