@@ -48,7 +48,120 @@ function Same-Value($Actual, $Expected) {
 }
 
 $gateAst = Parse-PublicScript (Join-Path $repo 'tests\Invoke-IsolatedGate.ps1')
-. ([scriptblock]::Create((Get-ActualFunctions $gateAst @('New-IsolatedGateEnvironment', 'ConvertTo-WindowsProcessArgument'))))
+. ([scriptblock]::Create((Get-ActualFunctions $gateAst @('Get-IsolatedGateTemp', 'Reserve-IsolatedGateRun', 'New-IsolatedGateEnvironment', 'ConvertTo-WindowsProcessArgument'))))
+# ---- lane bl/e ----
+# THE RUN'S TEMP IS OUTSIDE THE REPOSITORY (N-gate-isolated-temp-01): verify-source-ir.ps1 refuses a scratch root inside the
+# checkout, and the gate hands it TEMP. And the run is RESERVED FRESH (Codex's review of lane E, 14ca9b52): an eight-hex id
+# whose run root or TEMP already exists was reused, and a pass then deleted that TEMP recursively. The ACTUAL
+# Reserve-IsolatedGateRun runs on a fixture repository and a fixture base TEMP outside it with injected ids: an id whose run
+# root exists and one whose TEMP exists are both passed over, the third is created, the two folders it did not create keep
+# their files, and an id that always collides is refused by name. Then the wrapper's ACTUAL top-level statements run with the
+# reservation answered by a stand-in that records what it was asked, so the TEMP the children get is the one judged.
+# WITNESS: the outside base is not itself inside the repository, so the outside-TEMP check is not passing on a refusal.
+$outsideBase = [IO.Path]::GetTempPath()
+$repoPrefix = $repo.TrimEnd('\') + '\'
+Check (-not ([IO.Path]::GetFullPath($outsideBase).TrimEnd('\') + '\').StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) ('WITNESS the base TEMP of this test is outside the repository: ' + $outsideBase)
+$igFixtureId = [guid]::NewGuid().ToString('N').Substring(0, 12)
+$igRepo = Join-Path $repo ('artifacts\ig-reserve-' + $igFixtureId)
+$igBase = Join-Path $outsideBase ('ig-base-' + $igFixtureId)
+$igRepo2 = Join-Path $repo ('artifacts\ig-reserve2-' + $igFixtureId)
+if ([IO.Directory]::Exists($igRepo) -or [IO.Directory]::Exists($igBase) -or [IO.Directory]::Exists($igRepo2)) { throw 'reservation_fixture_already_exists' }
+try {
+    $takenRoot = Join-Path $igRepo 'artifacts\isolated-gate\aaaaaaaa'
+    $takenTemp = Join-Path $igBase 'dai-ig-bbbbbbbb'
+    foreach ($taken in @($takenRoot, $takenTemp)) {
+        [void][IO.Directory]::CreateDirectory($taken)
+        [IO.File]::WriteAllText((Join-Path $taken 'not-this-run.txt'), 'kept')
+    }
+    $igIds = New-Object 'Collections.Generic.Queue[string]'
+    foreach ($id in @('aaaaaaaa', 'bbbbbbbb', 'cccccccc')) { $igIds.Enqueue($id) }
+    $reserved = Reserve-IsolatedGateRun $igRepo $igBase { $igIds.Dequeue() }
+    Check ($reserved.Id -ceq 'cccccccc' -and $reserved.Root -ceq (Join-Path $igRepo 'artifacts\isolated-gate\cccccccc') -and
+           $reserved.Temp -ceq [IO.Path]::GetFullPath((Join-Path $igBase 'dai-ig-cccccccc'))) ('the reservation passes over an id whose run root or TEMP exists and takes the next: ' + $reserved.Id)
+    Check ([IO.Directory]::Exists($reserved.Root) -and [IO.Directory]::Exists($reserved.Temp) -and
+           @(Get-ChildItem -LiteralPath $reserved.Root -Force).Count -eq 0 -and @(Get-ChildItem -LiteralPath $reserved.Temp -Force).Count -eq 0) 'the reserved run root and TEMP are created fresh and empty'
+    Check ([IO.File]::Exists((Join-Path $takenRoot 'not-this-run.txt')) -and [IO.File]::Exists((Join-Path $takenTemp 'not-this-run.txt'))) 'the folders of the ids passed over keep their files'
+    $exhausted = ''
+    try { $null = Reserve-IsolatedGateRun $igRepo $igBase { 'aaaaaaaa' } } catch { $exhausted = $_.Exception.Message }
+    Check ($exhausted.StartsWith('ISOLATED_GATE_RUN_RESERVATION_FAILED: ', [StringComparison]::Ordinal)) ('an id that always collides is refused by name: ' + $exhausted)
+    # EXCLUSIVE (Codex's round-2 review, c85e1e74): a check for the folders and then CreateDirectory let two gates that drew the
+    # same id at once share one tree. A contender that has just claimed dddddddd (its claim file exists, its folders do not
+    # yet) keeps it: this reservation takes eeeeeeee and creates nothing under dddddddd. Two reservations drawing the same
+    # ids one after the other get different runs.
+    $contenderClaim = Join-Path $igRepo 'artifacts\isolated-gate\dddddddd.claim'
+    [IO.File]::WriteAllText($contenderClaim, 'another gate')
+    $igIds = New-Object 'Collections.Generic.Queue[string]'
+    foreach ($id in @('dddddddd', 'eeeeeeee')) { $igIds.Enqueue($id) }
+    $second = Reserve-IsolatedGateRun $igRepo $igBase { $igIds.Dequeue() }
+    Check ($second.Id -ceq 'eeeeeeee' -and -not [IO.Directory]::Exists((Join-Path $igRepo 'artifacts\isolated-gate\dddddddd')) -and
+           -not [IO.Directory]::Exists((Join-Path $igBase 'dai-ig-dddddddd')) -and [IO.File]::ReadAllText($contenderClaim) -ceq 'another gate') ('an id another gate has claimed is left to it: ' + $second.Id)
+    $sameA = Reserve-IsolatedGateRun $igRepo $igBase { 'ffffffff' }
+    $sameB = ''
+    try { $null = Reserve-IsolatedGateRun $igRepo $igBase { 'ffffffff' } } catch { $sameB = $_.Exception.Message }
+    Check ($sameA.Id -ceq 'ffffffff' -and $sameB.StartsWith('ISOLATED_GATE_RUN_RESERVATION_FAILED: ', [StringComparison]::Ordinal)) 'two reservations drawing the same id cannot both hold it'
+    # A FAILING reservation rolls back only what it created: the run root it made and its claim go, a sentinel in the
+    # base TEMP it never made stays.
+    $sentinel = Join-Path $igBase 'not-this-run.txt'
+    [IO.File]::WriteAllText($sentinel, 'kept')
+    $failed = ''
+    try {
+        $null = Reserve-IsolatedGateRun $igRepo $igBase { 'gggggggg' } {
+            param($path) if ($path -like '*dai-ig-gggggggg') { throw 'synthetic create failure' }; [void][IO.Directory]::CreateDirectory($path) }
+    } catch { $failed = $_.Exception.Message }
+    Check ($failed.StartsWith('ISOLATED_GATE_RUN_RESERVATION_FAILED: ', [StringComparison]::Ordinal) -and
+           -not [IO.Directory]::Exists((Join-Path $igRepo 'artifacts\isolated-gate\gggggggg')) -and
+           -not [IO.File]::Exists((Join-Path $igRepo 'artifacts\isolated-gate\gggggggg.claim')) -and
+           -not [IO.File]::Exists((Join-Path $igBase 'dai-ig-gggggggg.claim')) -and
+           [IO.File]::Exists($sentinel)) ('a failed reservation rolls back only its own creations: ' + $failed)
+    # TWO CHECKOUTS, ONE BASE TEMP (Codex's round-3 review, 4ff79e4a). The run root's claim is per checkout, but the run's
+    # TEMP is <base>\dai-ig-<id>, shared by every checkout started with that TEMP. A second checkout drawing the same id while
+    # the first is between its checks and its TEMP creation (the creation seam runs it there) must not get the same TEMP:
+    # it takes the next id, and keeps no claim for the one it gave up.
+    $script:igInner = $null
+    $outer = Reserve-IsolatedGateRun $igRepo $igBase { 'hhhhhhhh' } {
+        param($path)
+        if ($path -like '*dai-ig-hhhhhhhh' -and $null -eq $script:igInner) {
+            $innerIds = New-Object 'Collections.Generic.Queue[string]'
+            foreach ($id in @('hhhhhhhh', 'iiiiiiii')) { $innerIds.Enqueue($id) }
+            $script:igInner = Reserve-IsolatedGateRun $igRepo2 $igBase { $innerIds.Dequeue() }
+        }
+        [void][IO.Directory]::CreateDirectory($path)
+    }
+    Check ($outer.Id -ceq 'hhhhhhhh' -and $null -ne $script:igInner -and $script:igInner.Id -ceq 'iiiiiiii' -and $script:igInner.Temp -cne $outer.Temp -and
+           -not [IO.File]::Exists((Join-Path $igRepo2 'artifacts\isolated-gate\hhhhhhhh.claim')) -and [IO.Directory]::Exists($outer.Temp)) (
+        'two checkouts sharing one base TEMP cannot both hold one run TEMP: ' + $outer.Temp + ' and ' + $(if ($script:igInner) { $script:igInner.Temp } else { 'none' }))
+}
+finally {
+    # Only the three fixture roots this block created, by their exact paths.
+    foreach ($owned in @($igRepo, $igBase, $igRepo2)) { if ([IO.Directory]::Exists($owned)) { [IO.Directory]::Delete($owned, $true) } }
+}
+Check (-not [IO.Directory]::Exists($igRepo) -and -not [IO.Directory]::Exists($igBase) -and -not [IO.Directory]::Exists($igRepo2)) 'the reservation fixture roots are removed'
+$gateAssignments = @{}
+foreach ($assigned in @('run', 'runId', 'runRoot', 'runTemp', 'overrides')) {
+    $found = @($gateAst.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq ('$' + $assigned) })
+    Check ($found.Count -eq 1) ('one actual gate assignment: $' + $assigned)
+    $gateAssignments[$assigned] = $found[0].Extent.Text
+}
+$gateTempProbe = & {
+    $repoRoot = $repo
+    $script:igAsked = $null
+    function Reserve-IsolatedGateRun([string]$RepoRoot, [string]$BaseTemp, [scriptblock]$NewId) {
+        $script:igAsked = @($RepoRoot, $BaseTemp)
+        # Built here, not through Get-IsolatedGateTemp, so a wrong base reaches the checks below instead of that refusal.
+        return [pscustomobject]@{ Id = 'abcd1234'; Root = (Join-Path $RepoRoot 'artifacts\isolated-gate\abcd1234')
+            Temp = [IO.Path]::GetFullPath((Join-Path $BaseTemp 'dai-ig-abcd1234')) }
+    }
+    foreach ($assigned in @('run', 'runId', 'runRoot', 'runTemp', 'overrides')) { . ([scriptblock]::Create($gateAssignments[$assigned])) }
+    $overrides
+}
+Check (@($script:igAsked).Count -eq 2 -and $script:igAsked[0] -ceq $repo -and $script:igAsked[1] -ceq [IO.Path]::GetTempPath()) 'the wrapper reserves its run from the repository and the TEMP it was started with'
+$gateTemp = [IO.Path]::GetFullPath([string]$gateTempProbe.TEMP)
+Check (-not ($gateTemp.TrimEnd('\') + '\').StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase) -and
+       $gateTempProbe.TMP -ceq $gateTempProbe.TEMP -and [IO.Path]::GetFileName($gateTemp) -ceq 'dai-ig-abcd1234') ('the isolated gate TEMP is outside the repository, the run''s own folder: ' + $gateTemp)
+$insideRefusal = ''
+try { $null = Get-IsolatedGateTemp $repo (Join-Path $repo 'artifacts') 'abcd1234' } catch { $insideRefusal = $_.Exception.Message }
+Check ($insideRefusal.StartsWith('ISOLATED_GATE_TEMP_INSIDE_REPOSITORY: ', [StringComparison]::Ordinal)) ('a base TEMP inside the repository is refused by name: ' + $insideRefusal)
 # Retain the production environment setup and finally verbatim. Replace ONLY
 # the SDK/test dispatch switch with a child probe, so the healthy and negative
 # witnesses cannot reach dotnet, package installation, registry tests or input. The finally's
@@ -136,7 +249,8 @@ try {
             Set-ProcessValue 'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH' $seedGuard
             Set-ProcessValue 'DOTNET_CLI_HOME' $seedHome
             if ($Case -ne 'Controller') {
-                $overrides = New-IsolatedGateEnvironment (Join-Path $scratch ('gate-' + $seed + '-' + $outcome))
+                $gateRun = Join-Path $scratch ('gate-' + $seed + '-' + $outcome)
+                $overrides = New-IsolatedGateEnvironment $gateRun (Join-Path $gateRun 'tmp')
                 $previous = @{}; $record = @{}; $message = ''
                 $ProbeAction = {
                     $record.Child = Invoke-Probe $overrides.DOTNET_CLI_HOME $outcome

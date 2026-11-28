@@ -23,7 +23,11 @@ whose bool is not folded into ok), printed as one and never counted as a firing,
 gate that reads the exit code would stay green on it. A run with no verdict is BROKEN, never
 SURVIVED. Since round 6 (lane T, DECISIONS 98) FIRED also needs the failing labels to be
 exactly the case's own: another failure beside it is COLLATERAL, and so is an EXC or SKIP
-line (grade()).
+line (grade()). Since the owner-delegated decision N-fulltier-1123-05, extra failures that all
+sit in the expected label's own group (label_group()) grade FIRED-IN-GROUP, count as fired and
+are listed in the outcome line; one outside the group is still COLLATERAL. The two cases that
+press a real key grade NOT RUN while real input is withheld (real_input_outcome(),
+N-fulltier-1123-04).
 
 Every child runs with a private TEMP (one directory per harness run), because the marker
 names are fixed by the flag and the exe writes them under Path.GetTempPath(): two same-user
@@ -28334,9 +28338,10 @@ CASES = (
      b"",
      None, None, PRIVACY, None,
      "a composed spelling of a decomposed profile name"),
+    # Re-pointed by lane bl/e (N-bd-int-w3-18 composes configured needles through ConvertTo-ComposedPrivacyNeedle). Same intent.
     ("bd-w11-tests-scripts-1: the identifier needles drop the composed identifier (N-codex-1102-01)",
      PRIVACY_PS1,
-     b"foreach ($form in @($value, (ConvertTo-ComposedPrivacyText $value)))",
+     b"foreach ($form in @($value, (ConvertTo-ComposedPrivacyNeedle $value)))",
      b"foreach ($form in @($value))",
      None, None, PRIVACY, None,
      "a composed spelling of a decomposed identifier"),
@@ -28770,12 +28775,17 @@ CASES = (
     # N-bd-w12-review-05, graded through PRIVACY: during an unresolved merge the default mode skips the unmerged stages
     # again, reads a stage git grep -I calls binary, reads a stage of a protected path, or lists an unmerged protected
     # path once per stage again. "bd-w13-tests-scripts-1:" for one --only.
+    # Re-pointed by lane bl/e (N-bd-int-w3-27): emptying the stage loop also drops every symbolic link's stage (the wave
+    # 14 link fix reads links through the same loop), and the self-test stops at its first failure, the link check, so
+    # the expected label never printed and the case graded WRONG. The mutant now drops only the unmerged regular-file
+    # stages and leaves the links' entries, so the first failure is an unmerged-stage check: the first of them the
+    # self-test reaches, the stage-2-only file (measured: exactly that one failing label).
     ("bd-w13-tests-scripts-1: the default mode skips the unmerged stages again (N-bd-w12-review-05)",
      PRIVACY_PS1,
-     b"    foreach ($name in (Select-IndexedTextStages ([string[]]@($stages.Keys)) $Repository)) {\n",
-     b"    foreach ($name in @()) {\n",
+     b"        elseif ($entry[0].StartsWith('100') -and -not (Get-ProtectedPattern $path)) { $stages[':' + $entry[2] + ':' + $path] = @($path, $entry[1]) }\n",
+     b"        elseif ($false) { $stages[':' + $entry[2] + ':' + $path] = @($path, $entry[1]) }\n",
      None, None, PRIVACY, None,
-     "the unmerged text files were not each reported once from their stages"),
+     "an unmerged file whose identifier only ours (stage 2) carries was not reported"),
     ("bd-w13-tests-scripts-1: the unmerged stages are read binary or not (N-bd-w12-review-05)",
      PRIVACY_PS1,
      b"(@('grep', '--no-textconv', '-I', '-l', '-z', '-e', '', '--end-of-options') + $batch)",
@@ -28843,14 +28853,16 @@ CASES = (
     # in by the compiler's SourceLink property naming the synthetic map under tools\ShimejiConvert\fixtures\symbols,
     # so it fires in any copy of the repository. The two rooted-path cases below follow the test's new share-root
     # pattern (same intent, new bytes); the new legs are under burndown/w14-tests-core-1.
-    ("bd-w13-contracts-1: ModuleKit keeps the SDK's default Source Link record again (N-bd-w12-converter-1-01); bd-w14-tests-core-1: re-pointed at a record the build puts in directly (N-bd-w13-review-02)",
+    # Renamed by lane bl/e (N-bd-w14-review-16): the mutant no longer re-enables the SDK's default record; it keeps
+    # EnableSourceLink false and puts a synthetic fixture record in through the SourceLink property.
+    ("bd-w13-contracts-1: ModuleKit's shipped symbols carry a Source Link record again, a synthetic fixture map put in through the SourceLink property with EnableSourceLink still false (N-bd-w12-converter-1-01; re-pointed by bd-w14-tests-core-1, N-bd-w13-review-02)",
      MODULEKIT_CSPROJ,
      b"    <EnableSourceLink>false</EnableSourceLink>\n",
      b"    <EnableSourceLink>false</EnableSourceLink>\n"
      b"    <SourceLink>$(MSBuildThisFileDirectory)..\\..\\tools\\ShimejiConvert\\fixtures\\symbols\\sourcelink.json</SourceLink>\n",
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "ModuleKit: the shipped symbols carry a Source Link record"),
-    ("bd-w13-contracts-1: Contracts keeps the SDK's default Source Link record again (N-bd-w12-converter-1-01); bd-w14-tests-core-1: re-pointed at a record the build puts in directly (N-bd-w13-review-02)",
+    ("bd-w13-contracts-1: Contracts' shipped symbols carry a Source Link record again, a synthetic fixture map put in through the SourceLink property with EnableSourceLink still false (N-bd-w12-converter-1-01; re-pointed by bd-w14-tests-core-1, N-bd-w13-review-02)",
      os.path.join(REPO, "src", "DesktopAICompanion.Contracts", "DesktopAICompanion.Contracts.csproj"),
      b"    <EnableSourceLink>false</EnableSourceLink>\n",
      b"    <EnableSourceLink>false</EnableSourceLink>\n"
@@ -30396,13 +30408,18 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "host-a11y: settings: a failed-load handle merges its own keys over a file that reads healthy again"),
+    # A documented TWO-GROUP owner (lane bl/e, N-bd-int-w3-26): a Load that reads nothing back breaks every host-a11y
+    # settings check AND the burn-down's settings-damage WITNESS (its healthy file now loads as damaged), measured
+    # 2026-11-27: 12 failing labels, 11 in group host-a11y: and that one in settings damage:. Its second fragment names
+    # that WITNESS, so the in-group rule (N-fulltier-1123-05) grades it FIRED-IN-GROUP instead of COLLATERAL.
     ("host-a11y: module settings Load reads nothing back",
      COMPANION_HOST,
      b"                try { var parsed = Parse(json); state = FileState.Healthy; return parsed; }\n",
      b"                try { Parse(json); state = FileState.Healthy; return null; }\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "host-a11y: settings: WITNESS a healthy settings.json round-trips"),
+     ("host-a11y: settings: WITNESS a healthy settings.json round-trips",
+      "settings damage: WITNESS a healthy settings.json loads with no line")),
     # Round 2 (X1's audit H-r1; the lead's 003-H-round2.md), one case per finding.
     ("host-a11y: H-1 the guard is lifted whatever the write did",
      COMPANION_HOST,
@@ -30469,6 +30486,117 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'SELFTEST_GROUP_ABORTED: RunPaneBrokerChecks threw InvalidOperationException'),
+    # ---- lane bl/e ----
+    # N-remembrance-pull-shutdown-flake-01: the check whose stub now watches the token through a registration still kills a
+    # Shutdown that disposes the module's token without cancelling it. The pull is then never woken, and the check fails with
+    # its trace naming no cancelled pull. "lane-e-pull:" for one --only.
+    ("lane-e-pull: Shutdown disposes the install token without cancelling it (N-remembrance-pull-shutdown-flake-01)",
+     REMEMBRANCE_MODULE,
+     b"            if (install != null) { try { install.Cancel(); install.Dispose(); } catch { } }\n",
+     b"            if (install != null) { try { install.Dispose(); } catch { } }\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "Shutdown cancels a pull still in flight; trace: cancelled pulls 0"),
+    # N-bd-int-w3-18, graded through PRIVACY: a configured identifier or user name holding a lone surrogate is matched in
+    # its raw form again instead of refused. "lane-e-privacy:" for one --only.
+    ("lane-e-privacy: a malformed configured identifier is matched raw again (N-bd-int-w3-18)",
+     PRIVACY_PS1,
+     b"    catch [ArgumentException] { throw 'The privacy check cannot normalize malformed Unicode text.' }\n",
+     b"    catch [ArgumentException] { return $Value }\n",
+     None, None, PRIVACY, None,
+     "a configured identifier or user name holding a lone surrogate was not refused"),
+    # N-bd-int-w3-11: FallDetect and RiseDetect ignore the staged candidate list and enumerate the live desktop again. The
+    # new "without it" legs fail (the shown probe is found). Both land: and hang: labels are expected. "lane-e-landhang:".
+    ("lane-e-landhang: the candidate enumeration ignores the self-test's list (N-bd-int-w3-11)",
+     FORMCOMPANION_CS,
+     b"            IntPtr[] list = EnumWindowsForSelfTest;\n",
+     b"            IntPtr[] list = null;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("land: the candidates come from the staged list", "hang: the candidates come from the staged list")),
+    # N-bd-w13-contracts-1-02 and Codex's round-2 review (c85e1e74), graded through PRIVACY: the module zip scan loses one of
+    # its readers (decoded PDB document names, the UTF-8 view, the inflated PDB's views), its per-package coverage, or its
+    # reading of project names from the index. Each reader has a fixture only it reaches. "lane-e-zipscan:" for one --only.
+    ("lane-e-zipscan: the scan stops decoding PDB document names (a segmented profile path passes)",
+     PRIVACY_PS1,
+     b"    if (@($content.DocumentNames).Count -gt 0) { $texts.Add((@($content.DocumentNames) -join \"`n\")) }\n",
+     b"",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed"),
+    ("lane-e-zipscan: the scan stops reading UTF-8 (an accented namespace in the DLL passes)",
+     PRIVACY_PS1,
+     b"        $texts.Add([Text.Encoding]::UTF8.GetString($Blob))\n",
+     b"",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed"),
+    ("lane-e-zipscan: the scan stops reading the inflated PDB (a UTF-16 identifier in a record passes)",
+     PRIVACY_PS1,
+     b"    foreach ($pdb in @($content.Pdbs)) { & $addViews ([byte[]]$pdb) }\n",
+     b"",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed"),
+    ("lane-e-zipscan: per-package coverage stops naming a package that lacks its own assembly",
+     PRIVACY_PS1,
+     b"        if (@($Judged | Where-Object { $_ -ieq $required }).Count -eq 0) { $faults.Add(",
+     b"        if ($false) { $faults.Add(",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: per-package coverage"),
+    ("lane-e-zipscan: project names are read from the working tree again",
+     PRIVACY_PS1,
+     b"        $text = [Text.UTF8Encoding]::new($false, $true).GetString((Read-IndexedBlobBytes $fields[1] $Repository)).TrimStart([char]0xFEFF)\n",
+     b"        $text = [IO.File]::ReadAllText((Join-Path $Repository $path))\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: the project names were not read from the index"),
+    # Codex's round-3 review (4ff79e4a): the scan that read nothing passes again, or a package modules.json lists may be
+    # missing from modules-dist without being named.
+    ("lane-e-zipscan: a scan that read no zip passes again",
+     PRIVACY_PS1,
+     b"    if ($zips -eq 0 -or $judged -eq 0) {\n",
+     b"    if ($false) {\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: the package inventory did not pass a covered repository"),
+    ("lane-e-zipscan: a package modules.json lists may be missing without being named",
+     PRIVACY_PS1,
+     b"        if ($atPath.Count -eq 0) {\n",
+     b"        if ($false) {\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: the package inventory did not pass a covered repository"),
+    # Codex's review d6cc3f1d: a nested path, or an entry at a stage other than 0, satisfies the inventory again.
+    ("lane-e-zipscan: a nested zip with the package's name satisfies the inventory again",
+     PRIVACY_PS1,
+     b"        $atPath = @($zipRecords | Where-Object { $_.Path -ceq $expected })\n",
+     b"        $atPath = @($zipRecords | Where-Object { [IO.Path]::GetFileName($_.Path) -ceq ($id + '.zip') })\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: a nested or unmerged zip satisfied the inventory"),
+    ("lane-e-zipscan: an unmerged zip satisfies the inventory again",
+     PRIVACY_PS1,
+     b"        elseif ($atPath.Count -ne 1 -or $atPath[0].Stage -cne '0') {\n",
+     b"        elseif ($atPath.Count -ne 1) {\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: a nested or unmerged zip satisfied the inventory"),
+    # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
+    # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
+    # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.
+    ("lane-e-grader: in-group extras grade COLLATERAL again (N-fulltier-1123-05)",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b"    in_group = bool(extra) and all(label_group(label) in groups for label in extra)\n",
+     b"    in_group = False\n",
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_GUARDS_GRADE_IN_GROUP_EXTRA_FIRED_IN_GROUP_AND_LISTED", "test_GUARDS_GRADE_HOST_PREFIX_GROUP",
+      "test_GUARDS_GRADE_IN_GROUP_STILL_NEEDS_EVERY_CHANNEL")),
+    ("lane-e-grader: every extra label counts as in-group (N-fulltier-1123-05)",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b"    in_group = bool(extra) and all(label_group(label) in groups for label in extra)\n",
+     b"    in_group = bool(extra)\n",
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_GUARDS_GRADE_UNRELATED_BEFORE_EXPECTED_COLLATERAL", "test_GUARDS_GRADE_HOST_PREFIX_GROUP",
+      "test_GUARDS_GRADE_MIXED_EXTRAS_STAY_COLLATERAL", "test_GUARDS_GRADE_UNGROUPED_EXTRA_STAYS_COLLATERAL")),
+    ("lane-e-grader: the real-keypress cases lose their NOT RUN outcome (N-fulltier-1123-04)",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b"    if name in NEEDS_REAL_INPUT and real_input_withheld(environ):\n",
+     b"    if False:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_GUARDS_NOT_RUN_REAL_INPUT_OUTCOME"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
@@ -30509,6 +30637,16 @@ for _name in NEEDS_REAL_INPUT:
 def real_input_withheld(environ):
     """Whether this run asked for no real input: the variable reads 1, spaces around it allowed, as the module reads it."""
     return (environ.get(NO_REAL_INPUT_VARIABLE) or "").strip() == "1"
+
+
+def real_input_outcome(name, environ):
+    """The third outcome of the two real-keypress cases (owner-delegated decision N-fulltier-1123-04): NOT RUN, with its
+    reason, when real input is withheld. Such a case is never built or graded, so it can never read WRONG; it runs only
+    in an attended run the owner schedules. None for every other case, and for these two when real input is allowed."""
+    if name in NEEDS_REAL_INPUT and real_input_withheld(environ):
+        return ("NOT RUN (it tests the real Scroll Lock press, which %s=1 withholds, so it cannot fire)"
+                % NO_REAL_INPUT_VARIABLE)
+    return None
 
 
 def real_input_notice(environ):
@@ -31393,6 +31531,31 @@ def verdict_record(report):
     return _verdict_lines(report, ("FAIL", "EXC", "SKIP:", "RESULT="))
 
 
+# A FAILING LABEL'S GROUP (owner-delegated decision N-fulltier-1123-05). Assertions of one self-test group share a fixture
+# and fail together, so one mutant breaking several of them is not a second guard firing. The group is read from the label's
+# own shape, the three the step 15 full tier's triage used (fulltier/triage-evidence/triage_coll.py): a module tag
+# "[<id>] FAIL: ...", a host SelfTest class "FAIL <Name>SelfTest/...", or a host label's leading "prefix:" ("FAIL: host-a11y:
+# settings: ..." is group "host-a11y:"). A label with none of them has NO group (None) and is never inside another's: the
+# triage's catch-all "host" bucket is not carried over, because it would call any two bare host failures one group.
+_MODULE_TAG = re.compile(r"^\[([^\]]+)\]")
+_SELFTEST_CLASS = re.compile(r"^FAIL (\w+SelfTest)/")
+_HOST_PREFIX = re.compile(r"^FAIL: ([A-Za-z][\w .-]{0,40}?):")
+
+
+def label_group(label):
+    text = label.strip()
+    match = _MODULE_TAG.match(text)
+    if match:
+        return "[" + match.group(1) + "]"
+    match = _SELFTEST_CLASS.match(text)
+    if match:
+        return match.group(1)
+    match = _HOST_PREFIX.match(text)
+    if match:
+        return match.group(1) + ":"
+    return None
+
+
 def grade(report, code, expect):
     """(outcome, failing labels) for one mutant's report, strict since round 6 (DECISIONS 98).
 
@@ -31422,7 +31585,11 @@ def grade(report, code, expect):
         return "WRONG -- expected label(s) absent: %s" % "; ".join(missing), labels
     extra = [label for label in labels if not any(fragment in label for fragment in fragments)]
     ambiguous = [fragment for fragment in fragments if len(owners[fragment]) > 1]
-    if extra or ambiguous:
+    # N-fulltier-1123-05: extras ALL inside the expected labels' own group(s) are allowed and listed in the outcome
+    # (FIRED-IN-GROUP below); one extra outside them, an ungrouped one, or an ambiguous fragment keeps the case COLLATERAL.
+    groups = set(label_group(label) for fragment in fragments for label in owners[fragment]) - {None}
+    in_group = bool(extra) and all(label_group(label) in groups for label in extra)
+    if ambiguous or (extra and not in_group):
         return "COLLATERAL (%d other failing label(s), %d ambiguous fragment(s))" % (len(extra), len(ambiguous)), labels
     if aborted:
         return "COLLATERAL (EXC/SKIP beside the expected failure: %s)" % aborted[0][:80], labels
@@ -31430,6 +31597,9 @@ def grade(report, code, expect):
         return "WRONG (expected FAIL line but exit 0: the gate would stay green)", labels
     if not any(line.startswith("RESULT=FAIL") for line in report.splitlines()):
         return "BROKEN (expected FAIL line but no column-0 RESULT=FAIL)", labels
+    if extra:
+        return ("FIRED-IN-GROUP (%d extra label(s) in the expected label's own group %s: %s)"
+                % (len(extra), ", ".join(sorted(groups)), " | ".join(extra))), labels
     return "FIRED", labels
 
 
@@ -31674,10 +31844,10 @@ def score(plan):
     restore_stopped = False
     try:
         for index, (name, path, old, new, csproj, artifact, flag, marker, expect) in case_order(plan):
-            if withheld and name in NEEDS_REAL_INPUT:
+            not_run_outcome = real_input_outcome(name, os.environ)
+            if not_run_outcome is not None:
                 not_run += 1
-                print("  %-52s NOT RUN (it tests the real Scroll Lock press, which %s=1 withholds, so it cannot fire)"
-                      % (name, NO_REAL_INPUT_VARIABLE))
+                print("  %-52s %s" % (name, not_run_outcome))
                 continue
             base = read(path)
             old_v, new_v = line_ending_variant(base, old, new)
@@ -31761,7 +31931,7 @@ def score(plan):
             # Module lines arrive as '  [<id>] FAIL: ...', which failure_lines() reads through the '[<id>] ' prefix; a
             # label containing the word 'failed' is a PASS line and never counts.
             outcome, labels = grade(report, code, expect)
-            if outcome == "FIRED":
+            if outcome == "FIRED" or outcome.startswith("FIRED-IN-GROUP ("):
                 fired += 1
             print("  %-52s %s" % (name, outcome))
             if proof is not None:

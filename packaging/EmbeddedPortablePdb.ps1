@@ -555,13 +555,15 @@ function Get-EmbeddedPortablePdbContent {
 $script:UserProfilePathPattern = [regex] '(?i)(?<![A-Za-z0-9])[A-Za-z]:[\\/]+Users[\\/]+(?<account>[^\\/\x00-\x1f"*:<>?|]{1,128})(?![^\\/\x00-\x1f"*:<>?|])'
 # Two or more backslashes that start a token, optionally the long form's "?\UNC\" (or "."), a host, separators, then a
 # share; or the forward-slash form, exactly "//host/share". Windows takes "\\?\UNC\host\share" and "//host/share" for the
-# same root as "\\host\share", and both once passed (same review). Not after a drive's colon: an escaped drive path
+# same root as "\\host\share", and both once passed (same review). A MIXED leading pair (backslash then slash, or slash then
+# backslash) and the forward long form "//?/UNC/host/share" name the same root too, and passed until
+# N-bd-w14-review-07; neither is in the committed zips. Not after a drive's colon: an escaped drive path
 # ("C:\\\\work\\\\demo") holds the same doubled backslashes, and the self-tests carry several. The colon also keeps a
 # URL ("https://host/x") clean. The forward form is held to single separators and refused after "+" because the DLL
 # bytes hold text that is not a path: measured on the committed zips on 2026-11-12, a looser "[\\/]{2,}...[\\/]+" form
 # flagged base64 image data in PetStudio ("+//91qP//..."), an iCalendar PRODID in Reminder ("-//Name//Product//EN")
 # and binary in AgentBroker.Worker ("///Q/e"); base64 puts only a letter, a digit, "+" or "/" before a "//".
-$script:UncRootPattern = [regex] '(?<![\\/:A-Za-z0-9])(?:\\{2,}(?:[?.]\\+UNC\\+)?(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})\\+(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$])|(?<!\+)//(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})/(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$]))'
+$script:UncRootPattern = [regex] '(?<![\\/:A-Za-z0-9])(?:\\{2,}(?:[?.]\\+UNC\\+)?(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})\\+(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$])|(?:\\/|/\\)[\\/]*(?:[?.][\\/]+UNC[\\/]+)?(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})[\\/]+(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$])|(?<!\+)//(?:[?.]/UNC/)?(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})/(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$]))'
 # STAND-INS. Module self-tests ship inside the module DLLs (each module's public static SelfTest), and their fixtures
 # hold profile and UNC paths as string literals, so the DLL bytes carry them: measured over the committed zips on
 # 2026-11-12, the accounts below in Remembrance, AiBrain, PetStudio, Fortunes and AgentFlow, the two shares below in
@@ -845,6 +847,13 @@ function Test-BuildIdentityScan {
         @('a long-form UNC root in the UTF-16 DLL bytes is reported', $clean, '', '\\?\UNC\buildhost\drop\B.cs',
           @('a UNC root in the DLL bytes (UTF-16)'), $false),
         @('a UNC root on the stand-in host under another share is reported', $clean, '\\server\builds\B.cs', '',
+          @('a UNC root in the DLL bytes (ASCII)'), $false),
+        # N-bd-w14-review-07: the three spellings that passed until then.
+        @('a UNC root led by a backslash then a slash is reported', $clean, '\/buildhost\drop\B.cs', '',
+          @('a UNC root in the DLL bytes (ASCII)'), $false),
+        @('a UNC root led by a slash then a backslash is reported', $clean, '', '/\buildhost/drop/B.cs',
+          @('a UNC root in the DLL bytes (UTF-16)'), $false),
+        @('a forward-slash long-form UNC root is reported', $clean, '//?/UNC/buildhost/drop/B.cs', '',
           @('a UNC root in the DLL bytes (ASCII)'), $false)
     )
     $results = New-Object 'Collections.Generic.List[object]'

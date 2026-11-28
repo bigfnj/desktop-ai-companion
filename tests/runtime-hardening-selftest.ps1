@@ -2111,8 +2111,8 @@ Assert-True (-not $setupLineBody.Contains('VsCodeSetup.Inspect(')) (
 Assert-True ($setupLineBody.Contains('BeginSetupProbe()')) (
     'SetupStatusLine asks for the probe in the background instead, so the next pane build has it')
 
-# The tick worker must be handed ArgvPath rather than reading it. CompanionHost.ModuleSettings is a
-# bare Dictionary<string,string> with no lock, written on the UI thread on every Apply. The tick's own
+# The tick worker must be handed ArgvPath rather than reading it. CompanionHost.ModuleSettings's Get and Set
+# touch its Dictionary<string,string> with no lock (only Load and Save hold one), written on the UI thread on every Apply. The tick's own
 # comment says every value on that beat is copied across the boundary; ArgvPath was the exception,
 # and it hid behind a property so it did not read as a settings access.
 $tickBody = Get-MethodBody (Remove-LineComments $agentFlowSource) `
@@ -7334,9 +7334,9 @@ Assert-True ($w14Every -cmatch 'if \(RemovePetInstance\(pet\)\) removed\+\+;\s*F
 # WITNESS: the legs ran; the zip loop hands every zip to master's Get-ModuleZipPrivacyVerdict, which reads each DLL of
 # ours and scans the CodeView string; and the identity pass after the loop reads every zip's own DLLs.
 $w14Legs = @(& { . (Join-Path $repoRoot 'packaging\EmbeddedPortablePdb.ps1'); Test-BuildIdentityScan })
-# EXACTLY eleven legs, not "some": a leg deleted from Test-BuildIdentityScan leaves its rule with no grader and every
+# EXACTLY fourteen legs, not "some" (eleven until N-bd-w14-review-07 added three UNC spellings): a leg deleted from Test-BuildIdentityScan leaves its rule with no grader and every
 # remaining leg green, and only the count can see that.
-Assert-True ($w14Legs.Count -eq 11) "w14-packaging-ci-1: WITNESS the build-identity scan's synthetic proof ran exactly its 11 legs (ran $($w14Legs.Count))"
+Assert-True ($w14Legs.Count -eq 14) "w14-packaging-ci-1: WITNESS the build-identity scan's synthetic proof ran exactly its 14 legs (ran $($w14Legs.Count))"
 foreach ($w14Leg in $w14Legs) {
     Assert-True ($w14Leg.Passed) ("w14-packaging-ci-1: the build-identity scan proves the leg: $($w14Leg.Name) ($($w14Leg.Detail))")
 }
@@ -7475,7 +7475,9 @@ $w14RunSection = {
     $ourAssemblies = @('DesktopAICompanion.ModuleKit.dll')
     $printed = New-Object 'Collections.Generic.List[string]'
     $message = ''
-    try { . ([scriptblock]::Create($Text)) 6>&1 | ForEach-Object { $printed.Add([string]$_) } }
+    # EVERY stream, not the host and the pipeline alone (N-bd-w14-review-07): a section that printed a found path with
+    # Write-Warning or Write-Verbose was invisible to the planted-path checks below.
+    try { . ([scriptblock]::Create($Text)) *>&1 | ForEach-Object { $printed.Add([string]$_) } }
     catch { $message = $_.Exception.Message }
     [pscustomobject]@{ Threw = ($message.Length -gt 0); Message = $message; Printed = ($printed -join "`n") }
 }
@@ -7812,10 +7814,64 @@ $bdcMsbuildPath = {
 $bdcNamesItem = {
     param([string] $bdcDir, [string] $bdcSpec, [string] $bdcInclude)
     if ($bdcSpec -match '[*?]|[$@%]\(') { return $true }
+    # A rooted literal spec cannot be compared with an Include that holds a reference, whose expansion this check does not
+    # know (lane bl/e, N-bd-coordinator-02 (3)): Fortunes' ONNX Runtime items are that case, so such a spec names the item.
+    if ($bdcInclude -match '[$@%]\(' -and [System.IO.Path]::IsPathRooted($bdcSpec)) { return $true }
     $bdcSpecPath = & $bdcMsbuildPath $bdcDir $bdcSpec
     $bdcIncludePath = & $bdcMsbuildPath $bdcDir $bdcInclude
     return ($null -eq $bdcSpecPath -or $null -eq $bdcIncludePath -or $bdcSpecPath -ieq $bdcIncludePath)
 }
+# ONE METADATA READER (lane bl/e, Codex's round-2 review c85e1e74): an item's metadata as MSBuild reads it, from an attribute
+# or a child element, its name in any case, every value it finds (MSBuild takes the last, so more than one is a fault). The
+# licence items are found, counted and judged for copying through it, so a valid attribute-only spelling is read, not missed.
+$leMetaValues = {
+    param([System.Xml.XmlElement] $leItem, [string] $leName)
+    @(@($leItem.Attributes | Where-Object { $_.LocalName -ieq $leName } | ForEach-Object { $_.Value.Trim() }) +
+      @($leItem.ChildNodes | Where-Object { $_ -is [System.Xml.XmlElement] -and $_.LocalName -ieq $leName } | ForEach-Object { $_.InnerText.Trim() }))
+}
+# What a Directory.Build.targets text holds for this check: its None Remove and Update specs, and every Import, which this
+# check does not resolve, so each is reported as an unresolved import.
+$leTargetsFacts = {
+    param([string] $leText)
+    $leDoc = New-Object System.Xml.XmlDocument
+    $leDoc.LoadXml($leText)
+    $leRemoves = @(); $leUpdates = @()
+    foreach ($leNone in @($leDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'None' })) {
+        if ($leNone.HasAttribute('Remove')) { $leRemoves += @($leNone.GetAttribute('Remove') -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }) }
+        if ($leNone.HasAttribute('Update')) { $leUpdates += @($leNone.GetAttribute('Update') -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }) }
+    }
+    $leImports = @($leDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' } | ForEach-Object { $_.GetAttribute('Project') })
+    [pscustomobject]@{ Removes = $leRemoves; Updates = $leUpdates; Imports = $leImports }
+}
+# The Directory.Build.targets files that apply to a module project (Codex's round-3 review, 4ff79e4a: the fixed-list loop read
+# them, PetStudio's block did not): beside the project, under modules\ and at the root, each read by $leTargetsFacts. Returns
+# their None Remove and Update specs and one sentence per Import, which this check does not resolve.
+$leProjectTargets = {
+    param([string] $leProjectDir)
+    $leRemoves = @(); $leUpdates = @(); $leImports = @()
+    foreach ($leTargetsPath in @((Join-Path $leProjectDir 'Directory.Build.targets'), (Join-Path $repoRoot 'modules\Directory.Build.targets'),
+                                 (Join-Path $repoRoot 'Directory.Build.targets'))) {
+        if (-not (Test-Path -LiteralPath $leTargetsPath -PathType Leaf)) { continue }
+        $leFacts = & $leTargetsFacts (Get-Content -LiteralPath $leTargetsPath -Raw)
+        $leRemoves += @($leFacts.Removes)
+        $leUpdates += @($leFacts.Updates)
+        foreach ($leImport in @($leFacts.Imports)) {
+            $leImports += ($leTargetsPath.Substring($repoRoot.Length).TrimStart('\') + ' has an unresolved import of ' + $leImport +
+                           ', whose None Remove and Update this check does not read')
+        }
+    }
+    [pscustomobject]@{ Removes = $leRemoves; Updates = $leUpdates; Imports = $leImports }
+}
+# WITNESS for both readers, on synthetic XML: the attribute-only, the child and the lowercase spellings are each read, two
+# settings are both seen, and an Import inside a targets file is reported.
+$leWitnessDoc = New-Object System.Xml.XmlDocument
+$leWitnessDoc.LoadXml('<Project><ItemGroup><None Include="a" Link="A.txt" CopyToOutputDirectory="Always" /><None Include="b"><link>B.txt</link><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><copytooutputdirectory>Never</copytooutputdirectory></None></ItemGroup></Project>')
+$leWitnessItems = @($leWitnessDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'None' })
+$leWitnessTargets = & $leTargetsFacts '<Project><Import Project="shared.targets" /><ItemGroup><None Remove="x.txt" /></ItemGroup></Project>'
+Assert-True ((@(& $leMetaValues $leWitnessItems[0] 'Link') -join '|') -ceq 'A.txt' -and (@(& $leMetaValues $leWitnessItems[0] 'CopyToOutputDirectory') -join '|') -ceq 'Always' -and
+             (@(& $leMetaValues $leWitnessItems[1] 'Link') -join '|') -ceq 'B.txt' -and (@(& $leMetaValues $leWitnessItems[1] 'CopyToOutputDirectory') -join '|') -ceq 'PreserveNewest|Never' -and
+             (@($leWitnessTargets.Imports) -join '|') -ceq 'shared.targets' -and (@($leWitnessTargets.Removes) -join '|') -ceq 'x.txt') (
+    'lane bl/e: WITNESS the licence metadata reader reads attribute, child and lowercase spellings, and the targets reader reports an Import')
 foreach ($bdcModule in $bdcLicenceShips.Keys) {
     $bdcProjectPath = Join-Path $repoRoot ('modules\' + $bdcModule + '\' + $bdcModule + '.csproj')
     $bdcProjectDir = Split-Path -Parent $bdcProjectPath
@@ -7827,12 +7883,22 @@ foreach ($bdcModule in $bdcLicenceShips.Keys) {
         ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })
     $bdcUpdates = @($bdcNones | Where-Object { $_.HasAttribute('Update') } | ForEach-Object { $_.GetAttribute('Update') -split ';' } |
         ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })
+    # (lane bl/e, N-bd-coordinator-02 (2)) An SDK project applies Directory.Build.targets AFTER its own body, so a None
+    # Remove or Update there acts on these items: each such file beside the project, under modules\ or at the root is read
+    # the same way (none exists today, so nothing is added). An explicit Import, in the project or in any of those files, is
+    # refused as unresolved, since this check does not read what it imports; an item under a Target is refused below.
+    $bdcProjectTargets = & $leProjectTargets $bdcProjectDir
+    $bdcRemoves += @($bdcProjectTargets.Removes)
+    $bdcUpdates += @($bdcProjectTargets.Updates)
+    foreach ($bdcTargetsImport in @($bdcProjectTargets.Imports)) { $bdcLicenceFaults += ($bdcModule + ': ' + $bdcTargetsImport) }
+    foreach ($bdcImport in @($bdcProjectDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' })) {
+        $bdcLicenceFaults += ($bdcModule + ': imports ' + $bdcImport.GetAttribute('Project') + ', an unresolved import whose None Remove and Update this check does not read')
+    }
     $bdcZip = '`' + $bdcModule.ToLowerInvariant() + '.zip`:'
     $bdcBullet = [regex]::Match($bdcShipsSection, '(?s)\n- ' + [regex]::Escape($bdcZip) + '(.*?)(?=\r?\n- |\r?\n\r?\n|\z)').Groups[1].Value
     foreach ($bdcName in $bdcLicenceShips[$bdcModule]) {
         $bdcFound = @($bdcNones | Where-Object {
-            $_.HasAttribute('Include') -and
-            @($_.ChildNodes | Where-Object { $_.LocalName -ceq 'Link' -and $_.InnerText.Trim() -ceq $bdcName }).Count -gt 0 })
+            $_.HasAttribute('Include') -and @(& $leMetaValues $_ 'Link' | Where-Object { $_ -ceq $bdcName }).Count -gt 0 })
         if ($bdcBullet.IndexOf('`' + $bdcName + '`', [StringComparison]::Ordinal) -lt 0) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': not named for ' + $bdcZip) }
         if ($bdcFound.Count -ne 1) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': ' + $bdcFound.Count + ' items'); continue }
         $bdcItem = $bdcFound[0]
@@ -7848,12 +7914,22 @@ foreach ($bdcModule in $bdcLicenceShips.Keys) {
             if ($bdcUp.LocalName -ieq 'Choose') { $bdcUp.LocalName }
         })
         if ($bdcChooses.Count) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': inside a Choose, whose branch this check cannot evaluate') }
+        $bdcTargets = @(for ($bdcUp = $bdcItem.ParentNode; $bdcUp -is [System.Xml.XmlElement]; $bdcUp = $bdcUp.ParentNode) {
+            if ($bdcUp.LocalName -ieq 'Target') { $bdcUp.LocalName }
+        })
+        if ($bdcTargets.Count) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': inside a Target, which adds it only when that target runs') }
+        # (lane bl/e, N-bd-coordinator-02 (1)) Exactly ONE CopyToOutputDirectory and ONE Link, as children or attributes, in
+        # any case: MSBuild matches metadata names in any case and takes the LAST, so a second one set to Never wins.
+        foreach ($bdcMeta in @('CopyToOutputDirectory', 'Link')) {
+            $bdcMetaCount = @(& $leMetaValues $bdcItem $bdcMeta).Count
+            if ($bdcMetaCount -ne 1) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': ' + $bdcMetaCount + ' ' + $bdcMeta + ' settings, of which MSBuild takes the last') }
+        }
         if ($bdcItem.HasAttribute('Exclude')) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': an Exclude on it can drop it (' + $bdcItem.GetAttribute('Exclude') + ')') }
         $bdcRemovedBy = @($bdcRemoves | Where-Object { & $bdcNamesItem $bdcProjectDir $_ $bdcInclude })
         if ($bdcRemovedBy.Count) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': a None Remove can take it out again (' + ($bdcRemovedBy -join ';') + ')') }
         $bdcUpdatedBy = @($bdcUpdates | Where-Object { & $bdcNamesItem $bdcProjectDir $_ $bdcInclude })
         if ($bdcUpdatedBy.Count) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': a None Update can change it (' + ($bdcUpdatedBy -join ';') + ')') }
-        if (@($bdcItem.ChildNodes | Where-Object { $_.LocalName -ceq 'CopyToOutputDirectory' -and $_.InnerText.Trim() -cmatch '^(PreserveNewest|Always)$' }).Count -eq 0) {
+        if (@(& $leMetaValues $bdcItem 'CopyToOutputDirectory' | Select-Object -Last 1 | Where-Object { $_ -cmatch '^(PreserveNewest|Always)$' }).Count -eq 0) {
             $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': not copied to the output')
         }
         if ($bdcInclude -ceq '$(PkgMicrosoft_ML_OnnxRuntime)\LICENSE') { $bdcOnnxWitness = $true }
@@ -7869,6 +7945,193 @@ Assert-True ($bdcOnnxWitness -and $bdcShipsSection.Length -gt 0) (
 Assert-True ($bdcLicenceFaults.Count -eq 0) (
     "coordinator: each module on the fixed licence list ships the licence texts of the libraries it carries, with no Condition" +
     $(if ($bdcLicenceFaults.Count) { ' -- ' + ($bdcLicenceFaults -join '; ') } else { '' }))
+# PETSTUDIO SHIPS THE LIBWEBP NOTICE (lane bl/e, N-bd-coordinator-02 (4)). PetStudio is outside the fixed list above, and its
+# native\NOTICE-libwebp.txt (the BSD notice of the dwebp decoder petstudio.zip carries) was held by no assertion. Its project
+# must hold exactly one None item whose Link, as an attribute or a child (read by the one metadata reader above), is
+# native\NOTICE-libwebp.txt, copied to the output (one CopyToOutputDirectory, PreserveNewest or Always), with no Condition on
+# it, on its metadata or on any element around it, outside any Choose or Target, its source present, the notices'
+# petstudio.zip bullet naming native/NOTICE-libwebp.txt, and the committed petstudio.zip carrying that notice.
+$lePetDir = Join-Path $repoRoot 'modules\PetStudio'
+$lePetDoc = New-Object System.Xml.XmlDocument
+$lePetDoc.LoadXml((Get-Content -LiteralPath (Join-Path $lePetDir 'PetStudio.csproj') -Raw))
+$lePetNones = @($lePetDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'None' })
+$lePetItems = @($lePetNones | Where-Object { $_.HasAttribute('Include') -and
+    @(& $leMetaValues $_ 'Link' | Where-Object { $_ -ceq 'native\NOTICE-libwebp.txt' }).Count -gt 0 })
+$lePetFaults = @()
+# Its Directory.Build.targets too, as the fixed list's (Codex's round-3 review): an Import there or in the project is a fault,
+# and a None Remove or Update in either that names the notice item is one.
+$lePetTargets = & $leProjectTargets $lePetDir
+$lePetFaults += @($lePetTargets.Imports)
+foreach ($lePetImport in @($lePetDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' })) {
+    $lePetFaults += ('imports ' + $lePetImport.GetAttribute('Project') + ', an unresolved import whose None Remove and Update this check does not read')
+}
+$lePetRemoves = @(@($lePetNones | Where-Object { $_.HasAttribute('Remove') } | ForEach-Object { $_.GetAttribute('Remove') -split ';' } |
+    ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }) + @($lePetTargets.Removes))
+$lePetUpdates = @(@($lePetNones | Where-Object { $_.HasAttribute('Update') } | ForEach-Object { $_.GetAttribute('Update') -split ';' } |
+    ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }) + @($lePetTargets.Updates))
+if ($lePetItems.Count -ne 1) { $lePetFaults += ($lePetItems.Count.ToString() + ' items link native\NOTICE-libwebp.txt') }
+else {
+    $lePetItem = $lePetItems[0]
+    $lePetCopies = @(& $leMetaValues $lePetItem 'CopyToOutputDirectory')
+    if ($lePetCopies.Count -ne 1 -or $lePetCopies[0] -cnotmatch '^(PreserveNewest|Always)$') { $lePetFaults += ('copy settings: ' + ($lePetCopies -join ',')) }
+    if (@(& $leMetaValues $lePetItem 'Link').Count -ne 1) { $lePetFaults += 'more than one Link' }
+    $lePetInclude = $lePetItem.GetAttribute('Include')
+    $lePetRemovedBy = @($lePetRemoves | Where-Object { & $bdcNamesItem $lePetDir $_ $lePetInclude })
+    if ($lePetRemovedBy.Count) { $lePetFaults += ('a None Remove can take it out again (' + ($lePetRemovedBy -join ';') + ')') }
+    $lePetUpdatedBy = @($lePetUpdates | Where-Object { & $bdcNamesItem $lePetDir $_ $lePetInclude })
+    if ($lePetUpdatedBy.Count) { $lePetFaults += ('a None Update can change it (' + ($lePetUpdatedBy -join ';') + ')') }
+    # A Condition on its metadata (Codex's round-2 review): MSBuild drops metadata whose Condition is false, so the copy falls
+    # back to not copied while the element still reads as present.
+    foreach ($lePetInner in @($lePetItem.SelectNodes('.//*') | Where-Object { $_.HasAttribute('Condition') })) {
+        $lePetFaults += ('a Condition on its ' + $lePetInner.LocalName + ' metadata')
+    }
+    for ($leUp = $lePetItem; $leUp -is [System.Xml.XmlElement]; $leUp = $leUp.ParentNode) {
+        if ($leUp.HasAttribute('Condition')) { $lePetFaults += ('a Condition on its ' + $leUp.LocalName) }
+        if ($leUp.LocalName -ieq 'Choose' -or $leUp.LocalName -ieq 'Target') { $lePetFaults += ('inside a ' + $leUp.LocalName) }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $repoRoot 'modules\PetStudio') $lePetItem.GetAttribute('Include')) -PathType Leaf)) {
+        $lePetFaults += 'its source does not exist'
+    }
+}
+if ($bdcShipsSection.IndexOf('- `petstudio.zip`: `native/NOTICE-libwebp.txt`', [StringComparison]::Ordinal) -lt 0) { $lePetFaults += 'the notices do not name it for petstudio.zip' }
+# AND THE PACKAGE SHIPS IT (Codex's round-2 review): the committed modules-dist\petstudio.zip holds native/NOTICE-libwebp.txt,
+# byte for byte the engine's notice, which is what a user receives whatever the project file says.
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$lePetZip = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $repoRoot 'modules-dist\petstudio.zip'))
+try {
+    $lePetEntries = @($lePetZip.Entries | Where-Object { $_.FullName -ceq 'native/NOTICE-libwebp.txt' })
+    if ($lePetEntries.Count -ne 1) { $lePetFaults += ('petstudio.zip holds ' + $lePetEntries.Count + ' native/NOTICE-libwebp.txt entries') }
+    else {
+        $lePetStream = $lePetEntries[0].Open()
+        $lePetMemory = New-Object System.IO.MemoryStream
+        try { $lePetStream.CopyTo($lePetMemory) } finally { $lePetStream.Dispose() }
+        $lePetSource = [System.IO.File]::ReadAllBytes((Join-Path $repoRoot 'tools\ShimejiConvert.Engine\native\NOTICE-libwebp.txt'))
+        if ([Convert]::ToBase64String($lePetMemory.ToArray()) -cne [Convert]::ToBase64String($lePetSource)) { $lePetFaults += 'petstudio.zip ships a notice that differs from the engine''s' }
+    }
+}
+finally { $lePetZip.Dispose() }
+Assert-True ($lePetFaults.Count -eq 0) (
+    'lane bl/e: PetStudio ships native\NOTICE-libwebp.txt as one copied item with no Condition, petstudio.zip carries it and the notices name it' +
+    $(if ($lePetFaults.Count) { ' -- ' + ($lePetFaults -join '; ') } else { '' }))
+# ---- lane bl/e ----
+# A RED MODULE SELF-TEST RUN KEEPS ITS MARKERS IN CI (N-remembrance-pull-shutdown-flake-01). Both of that check's failures were
+# on hosted runners, whose TEMP goes with the job, so neither kept the marker naming which part lost the race. In each workflow
+# the one step that runs tests\Test-ModuleSelfTests.ps1 carries an id and sets DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE (the
+# variable that script reads) to one folder under runner.temp, and exactly one upload-artifact step AFTER it uploads that folder
+# when, and only when, that step failed. Per-step slicing with comment lines dropped, as w5-packaging-ci-1 does, so a
+# commented-out env line or upload step does not count. WITNESS: both workflows were sliced into steps and the runner's own
+# assignment of the variable was read.
+$leSteps = {
+    param([string] $leName)
+    @([regex]::Split((Get-Content -LiteralPath (Join-Path $repoRoot ('.github\workflows\' + $leName)) -Raw), '(?m)^      - name:') |
+        Select-Object -Skip 1 | ForEach-Object { $_ -replace '(?m)^[ \t]*#.*$', '' })
+}
+$leRunnerText = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Test-ModuleSelfTests.ps1') -Raw)
+$leWiring = @()
+$leStepCounts = @()
+# Codex's review of lane E (14ca9b52): release.yml's step runs eight runners, so its upload now fires on an explicit
+# module_selftests_failed output that only the Test-ModuleSelfTests.ps1 catch writes, not on the step's failure.
+$leReleaseOutput = '(?m)^\s+if \(\$checkScript -ceq ''tests\\Test-ModuleSelfTests\.ps1''\) \{ Add-Content -LiteralPath \$env:GITHUB_OUTPUT -Value ''module_selftests_failed=true'' \}\r?$'
+foreach ($leCase in @(@('build.yml', 'module_selftests', '(?m)^        run: \.\\tests\\Test-ModuleSelfTests\.ps1\r?$',
+                        '\.outcome == ''failure'''),
+                      @('release.yml', 'release_tests', '(?m)^\s+foreach \(\$checkScript in @\(''tests\\Test-ModuleSelfTests\.ps1'', ',
+                        '\.outputs\.module_selftests_failed == ''true'''))) {
+    $leAll = @(& $leSteps $leCase[0])
+    $leStepCounts += $leAll.Count
+    $leRunAt = @(for ($leAt = 0; $leAt -lt $leAll.Count; $leAt++) { if ($leAll[$leAt] -cmatch $leCase[2]) { $leAt } })
+    $leUploadAt = @(for ($leAt = 0; $leAt -lt $leAll.Count; $leAt++) {
+        if ($leAll[$leAt] -cmatch '(?m)^        uses: actions/upload-artifact@' -and
+            $leAll[$leAt] -cmatch ('(?m)^        if: \$\{\{ !cancelled\(\) && steps\.' + $leCase[1] + $leCase[3] + ' \}\}\r?$') -and
+            $leAll[$leAt] -cmatch '(?m)^          path: \$\{\{ runner\.temp \}\}/module-selftest-evidence/\r?$') { $leAt }
+    })
+    if ($leRunAt.Count -ne 1) { $leWiring += ($leCase[0] + ': ' + $leRunAt.Count + ' steps run the module self-tests'); continue }
+    $leRun = $leAll[$leRunAt[0]]
+    if ($leRun -cnotmatch ('(?m)^        id: ' + $leCase[1] + '\r?$')) { $leWiring += ($leCase[0] + ': that step has no id ' + $leCase[1]) }
+    if ($leRun -cnotmatch '(?m)^        env:\r?\n          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: \$\{\{ runner\.temp \}\}\\module-selftest-evidence\r?$') {
+        $leWiring += ($leCase[0] + ': that step does not set DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE to the folder the upload reads')
+    }
+    if ($leCase[0] -ceq 'release.yml' -and $leRun -cnotmatch $leReleaseOutput) {
+        $leWiring += 'release.yml: the test step does not set module_selftests_failed from the Test-ModuleSelfTests.ps1 catch alone'
+    }
+    if ($leUploadAt.Count -ne 1 -or $leUploadAt[0] -le $leRunAt[0]) {
+        $leWiring += ($leCase[0] + ': ' + $leUploadAt.Count + ' upload step(s) for that step''s failure, at ' + ($leUploadAt -join ',') + ' against the run at ' + $leRunAt[0])
+    }
+}
+Assert-True (@($leStepCounts | Where-Object { $_ -gt 10 }).Count -eq 2 -and
+             $leRunnerText -cmatch '(?m)^\$evidenceVariable = ''DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE''\r?$') (
+    "lane bl/e: WITNESS both workflows were sliced into steps and Test-ModuleSelfTests.ps1 reads DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE (steps $($leStepCounts -join ', '))")
+Assert-True ($leWiring.Count -eq 0) (
+    'lane bl/e: each workflow uploads the module self-test markers when, and only when, its module self-test step failed' +
+    $(if ($leWiring.Count) { ' -- ' + ($leWiring -join '; ') } else { '' }))
+# THE GATE'S LOG NAMES THE COMMIT IT JUDGED (N-bd-int-w3-10): run-gate.ps1 prints GATE-COMMIT, HEAD read by git rev-parse and
+# the tree's state read by git status, inside its try and BEFORE the first build header, so a saved log is tied to a commit
+# by its own text. Comment-stripped; the order is asserted, not the presence of the line alone.
+$leGate = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\run-gate.ps1') -Raw)
+$leGateRevParse = $leGate.IndexOf('$gateHead = @(& git -C $repoRoot rev-parse HEAD 2>$null)', [StringComparison]::Ordinal)
+$leGateStatus = $leGate.IndexOf('$gateChanged = @(& git -C $repoRoot status --porcelain=v1 --untracked-files=normal 2>$null)', [StringComparison]::Ordinal)
+$leGatePrint = $leGate.IndexOf("Write-Host ('GATE-COMMIT: ' + `$gateCommit)", [StringComparison]::Ordinal)
+$leGateBuild = $leGate.IndexOf("Write-Host '=== build (Release x64, host + modules)'", [StringComparison]::Ordinal)
+$leGateTry = $leGate.IndexOf("Push-Location `$repoRoot`r`ntry {", [StringComparison]::Ordinal)
+if ($leGateTry -lt 0) { $leGateTry = $leGate.IndexOf("Push-Location `$repoRoot`ntry {", [StringComparison]::Ordinal) }
+Assert-True ($leGateTry -ge 0 -and $leGateRevParse -gt $leGateTry -and $leGateStatus -gt $leGateRevParse -and $leGatePrint -gt $leGateStatus -and
+             $leGateBuild -gt $leGatePrint) (
+    "lane bl/e: run-gate.ps1 prints GATE-COMMIT (HEAD and the tree's state) inside its try, before the first build header (try $leGateTry, rev-parse $leGateRevParse, status $leGateStatus, print $leGatePrint, build $leGateBuild)")
+# CATALOG app.version FOLLOWS THE PUBLISHED RELEASES, NOT THE TAGS (N-bd-w2-packaging-ci-1-01, decision 189 option (a)).
+# The freshness check's check 2 and the catalog generator each load packaging\ReleaseVersions.ps1 and take the newest
+# release from Get-NewestPublishedRelease, and neither lists v* tags itself any more (a tag can stand with no release
+# behind it); build.yml's freshness step gives gh its token, without which CI refuses. Comment-stripped. WITNESS: the
+# library's CI refusal is still decided by GITHUB_ACTIONS, so the token wiring is not vacuous.
+$leRelFaults = @()
+foreach ($leRelScript in @('packaging\Test-ModulePublishFreshness.ps1', 'packaging\New-ContentCatalog.ps1')) {
+    $leRelText = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot $leRelScript) -Raw)
+    $leRelLoad = $leRelText.IndexOf(". (Join-Path `$PSScriptRoot 'ReleaseVersions.ps1')", [StringComparison]::Ordinal)
+    $leRelCall = $leRelText.IndexOf('$newestPublished = Get-NewestPublishedRelease -RepoRoot $RepoRoot', [StringComparison]::Ordinal)
+    if ($leRelLoad -lt 0 -or $leRelCall -le $leRelLoad) { $leRelFaults += ($leRelScript + ' does not load ReleaseVersions.ps1 and then call Get-NewestPublishedRelease') }
+    if ($leRelText -cmatch "tag'?,?\s*'?--list'?,?\s*'v\*'") { $leRelFaults += ($leRelScript + ' still lists v* tags itself') }
+}
+$leRelLibrary = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\ReleaseVersions.ps1') -Raw)
+# ONE repository (Codex's review of lane E, 14ca9b52): the catalog's release link is built by Get-ReleasePageUrl from the
+# repository the selector reads, no script spells the link itself, and the selector never reads GITHUB_REPOSITORY.
+$leRelCatalog = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\New-ContentCatalog.ps1') -Raw)
+if ($leRelCatalog -cnotmatch 'releases = \(Get-ReleasePageUrl\)' -or $leRelCatalog -cmatch 'github\.com/[^/"'']+/[^/"'']+/releases') {
+    $leRelFaults += 'New-ContentCatalog.ps1 does not take app.releases from Get-ReleasePageUrl alone'
+}
+if ($leRelLibrary -cmatch 'GITHUB_REPOSITORY' -or $leRelLibrary -cnotmatch '\$Repository = \$script:ReleaseRepository') {
+    $leRelFaults += 'ReleaseVersions.ps1 does not read the one ReleaseRepository'
+}
+$leRelFreshnessStep = @(& $leSteps 'build.yml' | Where-Object { $_ -cmatch '(?m)^          \.\\packaging\\Test-ModulePublishFreshness\.ps1\r?$' })
+if ($leRelFreshnessStep.Count -ne 1 -or $leRelFreshnessStep[0] -cnotmatch '(?m)^        env:\r?\n          GH_TOKEN: \$\{\{ github\.token \}\}\r?$') {
+    $leRelFaults += ('build.yml''s freshness step (' + $leRelFreshnessStep.Count + ' found) does not give gh GH_TOKEN')
+}
+# A PLAIN BUILD OF CONTRACTS EQUALS A SHIPPING BUILD (N-fulltier-1123-06): the project sets EmbedUntrackedSources and
+# EmbedAllSources false itself, as every shipping route passed on its command line, so a plain dotnet build -c Release no
+# longer embeds the two generated obj sources (measured 2026-11-27: at one revision, plain and shipping builds hash equal).
+# It does not make a later build reproduce published bytes: the assembly carries the commit in its version stamp.
+# MODULEKIT'S HALF IS HELD (coordinator's decision at integration, 2026-11-28): the same two properties in
+# DesktopAICompanion.ModuleKit.csproj land with the next AgentBroker payload release, because any ModuleKit commit stales
+# every module zip, agentbroker.zip included, and agentbroker.zip is republished only through
+# docs/agentbroker-release-provenance.md (a real installation and installed acceptance), which this release does not run.
+# XML comments stripped, so a commented-out property does not count. WITNESS: the project read.
+$leKitFaults = @()
+$leKitRead = 0
+foreach ($leKit in @('DesktopAICompanion.Contracts')) {
+    $leKitText = [regex]::Replace((Get-Content -LiteralPath (Join-Path $repoRoot ('src\' + $leKit + '\' + $leKit + '.csproj')) -Raw), '(?s)<!--.*?-->', '')
+    if ($leKitText -cmatch '<EnableSourceLink>false</EnableSourceLink>') { $leKitRead++ }
+    foreach ($leKitProperty in @('EmbedUntrackedSources', 'EmbedAllSources')) {
+        if (([regex]::Matches($leKitText, '<' + $leKitProperty + '>\s*false\s*</' + $leKitProperty + '>')).Count -ne 1 -or
+            ([regex]::Matches($leKitText, '<' + $leKitProperty + '\b')).Count -ne 1) { $leKitFaults += ($leKit + ' ' + $leKitProperty) }
+    }
+}
+Assert-True ($leKitRead -eq 1 -and $leKitFaults.Count -eq 0) (
+    "lane bl/e: Contracts sets EmbedUntrackedSources and EmbedAllSources false exactly once (WITNESS: $leKitRead of 1 project read)" +
+    $(if ($leKitFaults.Count) { ' -- ' + ($leKitFaults -join ', ') } else { '' }))
+Assert-True ($leRelLibrary -cmatch '\$env:GITHUB_ACTIONS -eq ''true''' -and $leRelLibrary -cmatch 'api --paginate \(' -and
+             $leRelLibrary -cmatch 'select\(\.draft == false and \.prerelease == false\)' -and $leRelLibrary -cmatch '--jq ''\[length\], ') (
+    'lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh, counting each page read, and decides the CI refusal by GITHUB_ACTIONS')
+Assert-True ($leRelFaults.Count -eq 0) (
+    'lane bl/e: the catalog generator and the freshness check take app.version from the newest published release, and CI gives gh its token' +
+    $(if ($leRelFaults.Count) { ' -- ' + ($leRelFaults -join '; ') } else { '' }))
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

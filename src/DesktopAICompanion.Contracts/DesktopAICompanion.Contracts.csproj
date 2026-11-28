@@ -64,10 +64,11 @@
       CoreTests reads it back ("ModuleKit shipped symbols", both this assembly and ModuleKit) and fails
       on a drive-rooted document.
 
-      Do not re-add IncludeSymbols alongside this: `dotnet pack` then fails NU5017 ("cannot create a
-      package that has no dependencies nor content") because the symbol package has nothing left to
-      carry. If separate symbol packages are ever wanted, publish them as release assets first, or the
-      setting is once again producing an artifact nobody receives.
+      Do not re-add IncludeSymbols with SymbolPackageFormat=snupkg alongside this: with that pair `dotnet
+      pack` fails NU5017 ("cannot create a package that has no dependencies nor content") because the symbol
+      package has nothing left to carry. That was measured with both set; IncludeSymbols alone was not
+      measured (N-bd-w14-review-12). If separate symbol packages are ever wanted, publish them as release
+      assets first, or the setting is once again producing an artifact nobody receives.
     -->
     <DebugType>embedded</DebugType>
     <PathMap>$(MSBuildProjectDirectory)=/_/src/DesktopAICompanion.Contracts</PathMap>
@@ -88,9 +89,20 @@
          two checks, each failing on ANY Source Link record, mapped or not: CoreTests ("ModuleKit shipped symbols")
          reads this dll and ModuleKit's, and the build-identity scan in packaging/Test-ModulePublishFreshness.ps1
          (N-bd-w13-contracts-1-02) reads the ModuleKit.dll in every modules-dist zip, none of which carries this
-         dll. So a mapped record would still be refused. Taking it means relaxing both to accept a record whose
-         only key is /_/*, and until that is decided this line stays OFF. -->
+         dll. So a mapped record would still be refused. Taking it would mean relaxing both to accept a record whose
+         only key is /_/*. DECIDED, OFF (owner-delegated, 2026-11-25, N-bd-w14-review-17): its only benefit is a
+         third-party author stepping into this source from a package, and turning it on adds a packaging path that
+         can fail; reliability over a convenience nobody has asked for. -->
     <EnableSourceLink>false</EnableSourceLink>
+    <!-- A plain build and a shipping build agree (N-fulltier-1123-06): the SDK default EmbedUntrackedSources=true embeds two
+         generated obj sources in the embedded PDB, which every shipping route turned off on its command line
+         (build.ps1, New-ModulePublish.ps1, New-NuGetPackages.ps1), so a plain dotnet build -c Release made other
+         bytes. Set here, a plain build and a shipping build OF THE SAME REVISION hash equal (measured 2026-11-27,
+         SHA-256 of the dll). That is not a rebuild of what is already published: this assembly carries the commit in
+         its ProductVersion, so a build at a later commit makes other bytes, and a republish compares the actual
+         artifacts (docs/RELEASE-CHECKLIST.md, Modules are a separate publish). -->
+    <EmbedUntrackedSources>false</EmbedUntrackedSources>
+    <EmbedAllSources>false</EmbedAllSources>
   </PropertyGroup>
 
   <ItemGroup>

@@ -13,8 +13,74 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
-$runRoot = Join-Path $repoRoot ('artifacts\isolated-gate\' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-function New-IsolatedGateEnvironment([string]$RunRoot) {
+# TEMP OUTSIDE THE REPOSITORY (N-gate-isolated-temp-01). The children's TEMP was artifacts\isolated-gate\<run>\tmp, inside
+# the checkout, and the gate's strict map-readers check hands TEMP to tools\ShimejiConvert\verify-source-ir.ps1 as its
+# snapshot scratch root, which refuses any root inside the repository (SNAPSHOT_SCRATCH_INSIDE_REPOSITORY), so under this
+# wrapper that check failed as MAP_READERS_CHILD_FAILED on every run while tests\run-gate.ps1 with an outside TEMP passed.
+# The run's TEMP is now its own folder under the TEMP this wrapper was started with, still private to the run, and a base
+# TEMP that is itself inside the checkout is refused by name before anything runs. Not "dp-": Invoke-SelfTests.ps1 sweeps
+# aged dp-* folders from its caller's TEMP, and a long gate in that same base would lose its TEMP to another run's sweep.
+function Get-IsolatedGateTemp([string]$RepoRoot, [string]$BaseTemp, [string]$RunId) {
+    $repository = [IO.Path]::GetFullPath($RepoRoot).TrimEnd([char[]]@('\', '/')) + '\'
+    $temp = [IO.Path]::GetFullPath((Join-Path $BaseTemp ('dai-ig-' + $RunId)))
+    if (($temp + '\').StartsWith($repository, [StringComparison]::OrdinalIgnoreCase)) {
+        throw ('ISOLATED_GATE_TEMP_INSIDE_REPOSITORY: the run''s TEMP would be ' + $temp + ', inside ' + $repository +
+               ', where verify-source-ir.ps1 refuses its scratch root. Start the wrapper with TEMP outside the checkout.')
+    }
+    return $temp
+}
+# A FRESH RUN, RESERVED EXCLUSIVELY (Codex's reviews of lane E, 14ca9b52 and c85e1e74). The run id is eight hex digits (the
+# form tools\agentbroker\Remove-CompletedGateCaches.ps1 expects), so it can collide. A check for the folders followed by
+# CreateDirectory let two gates that drew the same id at the same moment share one tree, which a pass then deleted
+# recursively. The claim is a file, artifacts\isolated-gate\<id>.claim, opened with FileMode.CreateNew: the file system lets
+# exactly one contender create it, whoever comes second fails, and that contender takes the next id. The claim stays after
+# the run, so the id is never handed out again. The run's TEMP is <base>\dai-ig-<id>, and the base is shared by every
+# checkout started with the same TEMP, so a claim under one checkout cannot hold it (Codex's round-3 review, 4ff79e4a: two
+# checkouts, one base, the same id, both reservations succeeded with one TEMP). The TEMP is claimed too, by
+# <base>\dai-ig-<id>.claim, CreateNew, beside it in the shared base; a contender that loses it gives back the checkout claim
+# it just took and takes the next id. An id whose run root or TEMP is already there (left before claims existed) is passed
+# over too. Both folders are then created by this call; if either creation fails, this call removes what it created (empty
+# folders only, and its two claims) and nothing else, and refuses. CreateDirectory is a parameter so the self-test can make
+# the second creation fail, or run a contender between the checks and the creation.
+function Reserve-IsolatedGateRun([string]$RepoRoot, [string]$BaseTemp, [scriptblock]$NewId, [scriptblock]$CreateDirectory = $null) {
+    if ($null -eq $CreateDirectory) { $CreateDirectory = { param($Path) [void][IO.Directory]::CreateDirectory($Path) } }
+    if (-not [IO.Directory]::Exists($BaseTemp)) {
+        throw ('ISOLATED_GATE_RUN_RESERVATION_FAILED: the base TEMP ' + $BaseTemp + ' does not exist, so no run TEMP can be claimed in it.')
+    }
+    $claims = Join-Path $RepoRoot 'artifacts\isolated-gate'
+    [void][IO.Directory]::CreateDirectory($claims)
+    for ($attempt = 0; $attempt -lt 16; $attempt++) {
+        $id = [string](& $NewId)
+        $root = Join-Path $claims $id
+        $temp = Get-IsolatedGateTemp $RepoRoot $BaseTemp $id
+        $claim = Join-Path $claims ($id + '.claim')
+        $tempClaim = $temp + '.claim'
+        try { [IO.File]::Open($claim, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose() }
+        catch [IO.IOException] { continue }
+        try { [IO.File]::Open($tempClaim, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose() }
+        catch [IO.IOException] { try { [IO.File]::Delete($claim) } catch { }; continue }
+        if ([IO.Directory]::Exists($root) -or [IO.File]::Exists($root) -or [IO.Directory]::Exists($temp) -or [IO.File]::Exists($temp)) { continue }
+        $created = New-Object 'Collections.Generic.List[string]'
+        try {
+            & $CreateDirectory $root
+            $created.Add($root)
+            & $CreateDirectory $temp
+            $created.Add($temp)
+        }
+        catch {
+            $why = $_.Exception.Message
+            for ($undo = $created.Count - 1; $undo -ge 0; $undo--) { try { [IO.Directory]::Delete($created[$undo], $false) } catch { } }
+            try { [IO.File]::Delete($tempClaim) } catch { }
+            try { [IO.File]::Delete($claim) } catch { }
+            throw ('ISOLATED_GATE_RUN_RESERVATION_FAILED: run ' + $id + ' could not be created (' + $why + '); what this call ' +
+                   'created was removed and nothing else was touched.')
+        }
+        return [pscustomobject]@{ Id = $id; Root = $root; Temp = $temp }
+    }
+    throw ('ISOLATED_GATE_RUN_RESERVATION_FAILED: 16 run ids in a row were claimed already or named a run root or TEMP that ' +
+           'already exists, under ' + $RepoRoot + ' and ' + $BaseTemp + '. Nothing was reused.')
+}
+function New-IsolatedGateEnvironment([string]$RunRoot, [string]$TempRoot) {
     return @{
     DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = '1'
     DESKTOP_AI_COMPANION_DATA_ROOT = (Join-Path $RunRoot 'data')
@@ -24,15 +90,18 @@ function New-IsolatedGateEnvironment([string]$RunRoot) {
     DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     DOTNET_NOLOGO = '1'
     PYTHONUNBUFFERED = '1'
-    TEMP = (Join-Path $RunRoot 'tmp')
-    TMP = (Join-Path $RunRoot 'tmp')
+    TEMP = $TempRoot
+    TMP = $TempRoot
     }
 }
-$overrides = New-IsolatedGateEnvironment $runRoot
-New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
-New-Item -ItemType Directory -Path $overrides.TEMP -Force | Out-Null
+$run = Reserve-IsolatedGateRun $repoRoot ([IO.Path]::GetTempPath()) { [guid]::NewGuid().ToString('N').Substring(0, 8) }
+$runId = $run.Id
+$runRoot = $run.Root
+$runTemp = $run.Temp
+$overrides = New-IsolatedGateEnvironment $runRoot $runTemp
 $previous = @{}
 Write-Host "Isolated gate artifacts: $runRoot"
+Write-Host "Isolated gate TEMP: $runTemp"
 
 function ConvertTo-WindowsProcessArgument([string]$Value) {
     # Start-Process joins ArgumentList into a command line. Quote every scalar explicitly so
@@ -205,5 +274,10 @@ if ($gateExit -eq 0) {
         } catch {
             Write-Warning 'The gate passed; its SDK cache was retained because safe cleanup was unavailable.'
         }
+        # The run's TEMP is scratch outside the checkout that Reserve-IsolatedGateRun created fresh, so a pass removes it by
+        # that exact path; a failed run keeps it (a red self-test's kept markers live there) and names it below.
+        try { if ([IO.Directory]::Exists($runTemp)) { [IO.Directory]::Delete($runTemp, $true) } }
+        catch { Write-Warning ('The gate passed; its TEMP was kept because it could not be removed: ' + $runTemp) }
 }
+else { Write-Host "Isolated gate TEMP kept for inspection: $runTemp" }
 exit $gateExit

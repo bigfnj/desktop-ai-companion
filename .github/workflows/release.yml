@@ -264,7 +264,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Pillow installation failed (exit $LASTEXITCODE)." }
 
       - name: Test the build being released
+        id: release_tests
         shell: pwsh
+        # Test-ModuleSelfTests.ps1 copies a red run's markers here; the step after this one uploads them
+        # (N-remembrance-pull-shutdown-flake-01, whose first failure was in this step and kept nothing).
+        env:
+          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: ${{ runner.temp }}\module-selftest-evidence
         run: |
           $outputRoot = 'build\DesktopAICompanionPortable\bin\Release\x64'
           $exe = Join-Path $outputRoot 'DesktopAICompanion.exe'
@@ -296,12 +301,28 @@ jobs:
                                      'tests\runtime-hardening-selftest.ps1', 'tests\Test-AgentBroker.ps1',
                                      'tests\Invoke-ShimejiConvertChecks.ps1', 'tests\companion-border-invariants.ps1')) {
             try { & (Join-Path $PWD.Path $checkScript) }
-            catch { $failures += "${checkScript}: $($_.Exception.Message)" }
+            catch {
+              $failures += "${checkScript}: $($_.Exception.Message)"
+              # The upload step below reads this output, so only a red MODULE self-test run uploads its markers.
+              if ($checkScript -ceq 'tests\Test-ModuleSelfTests.ps1') { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'module_selftests_failed=true' }
+            }
           }
           if ($failures.Count -gt 0) {
             foreach ($failure in $failures) { Write-Host "FAIL: $failure" }
             throw "$($failures.Count) failure(s) in the build being released; nothing was published."
           }
+
+      - name: Keep the module self-test markers of a red run
+        # Only when the module self-tests themselves failed: the test step runs eight runners, and only the
+        # Test-ModuleSelfTests.ps1 catch sets module_selftests_failed (Codex's review of lane E). A published release never
+        # carries this artifact, because a red test step stops the publish.
+        if: ${{ !cancelled() && steps.release_tests.outputs.module_selftests_failed == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: module-selftest-markers
+          path: ${{ runner.temp }}/module-selftest-evidence/
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Assemble release assets and checksums
         shell: pwsh

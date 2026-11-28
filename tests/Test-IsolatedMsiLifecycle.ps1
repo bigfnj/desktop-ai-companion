@@ -702,7 +702,7 @@ function Assert-FixtureConfinement {
 # each running companion process (no image path, module or command line). Untouched ($false) needs something to have
 # been observed and none of it changed; nothing observed, or a snapshot that failed, is $null, never $false. It is
 # evidence, not a gate: a companion the owner closed during the run reads as touched too, because the report says what
-# was seen, not why (tools\agentbroker\Test-HostMsiUpgrade.ps1 compares the same two things around its MSI).
+# was seen, not why (tests\Test-InstallerMsiCallerSafety.ps1 holds this comparison to synthetic snapshots of the same two things).
 #
 # The snapshots also carry whether %LOCALAPPDATA%\Programs exists (metadata only, never a listing). The fixture
 # redirects INSTALLFOLDER, Desktop and Start Menu but not ProgramsFolder, and the production row

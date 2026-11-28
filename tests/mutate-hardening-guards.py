@@ -2353,10 +2353,12 @@ CASES = (
     # RA-001: the module self-test step loses its `if:` on the build step's outcome and is back under
     # GitHub's default success(), so one red host self-test skips all seven module suites again.
     (
+        # Re-pointed by lane bl/e: the step now carries id: module_selftests and an env: block (the marker upload of
+        # N-remembrance-pull-shutdown-flake-01). Same intent: the if: on the build outcome goes.
         "build.yml: the module self-test step loses its if: on the build outcome",
         BUILD_YML,
-        b"        if: ${{ !cancelled() && steps.build.outcome == 'success' }}\n        shell: pwsh\n        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
-        b"        shell: pwsh\n        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
+        b"        id: module_selftests\n        if: ${{ !cancelled() && steps.build.outcome == 'success' }}\n        shell: pwsh\n",
+        b"        id: module_selftests\n        shell: pwsh\n",
         "runs whenever the build step succeeded",
     ),
     # RA-190: target the pack command INSIDE the two-command run block, not its old inline form.
@@ -4954,8 +4956,9 @@ CASES = (
     (
         "bd-w2-packaging-ci-1: the release test step may fail without failing the job (N-audit-1106-034)",
         RELEASE_YML,
-        b"      - name: Test the build being released\n        shell: pwsh\n",
-        b"      - name: Test the build being released\n        continue-on-error: true\n        shell: pwsh\n",
+        # Re-pointed by lane bl/e: the step now carries id: release_tests (the marker upload). Same intent.
+        b"      - name: Test the build being released\n        id: release_tests\n        shell: pwsh\n",
+        b"      - name: Test the build being released\n        id: release_tests\n        continue-on-error: true\n        shell: pwsh\n",
         "w2-packaging-ci-1: release test step has no if: or continue-on-error",
     ),
     (
@@ -5748,13 +5751,22 @@ CASES = (
     (
         "bd-w8-packaging-ci-1: the release names the converter runner only in an echo after its loop",
         RELEASE_YML,
+        # Re-pointed by lane bl/e: the loop's catch now also sets module_selftests_failed (Codex's review). Same intent.
         b"                                     'tests\\Invoke-ShimejiConvertChecks.ps1', 'tests\\companion-border-invariants.ps1')) {\n"
         b"            try { & (Join-Path $PWD.Path $checkScript) }\n"
-        b"            catch { $failures += \"${checkScript}: $($_.Exception.Message)\" }\n"
+        b"            catch {\n"
+        b"              $failures += \"${checkScript}: $($_.Exception.Message)\"\n"
+        b"              # The upload step below reads this output, so only a red MODULE self-test run uploads its markers.\n"
+        b"              if ($checkScript -ceq 'tests\\Test-ModuleSelfTests.ps1') { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'module_selftests_failed=true' }\n"
+        b"            }\n"
         b"          }\n",
         b"                                     'tests\\companion-border-invariants.ps1')) {\n"
         b"            try { & (Join-Path $PWD.Path $checkScript) }\n"
-        b"            catch { $failures += \"${checkScript}: $($_.Exception.Message)\" }\n"
+        b"            catch {\n"
+        b"              $failures += \"${checkScript}: $($_.Exception.Message)\"\n"
+        b"              # The upload step below reads this output, so only a red MODULE self-test run uploads its markers.\n"
+        b"              if ($checkScript -ceq 'tests\\Test-ModuleSelfTests.ps1') { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'module_selftests_failed=true' }\n"
+        b"            }\n"
         b"          }\n"
         b"          Write-Host 'tests\\Invoke-ShimejiConvertChecks.ps1'\n",
         "w8-packaging-ci-1: the release runs the shipped-bytes checks",
@@ -6472,15 +6484,17 @@ CASES = (
     (
         "bd-w14-packaging-ci-1: a forward-slash UNC root passes again (N-bd-w13-contracts-1-02)",
         os.path.join(REPO, "packaging", "EmbeddedPortablePdb.ps1"),
-        rb"""|(?<!\+)//(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})/(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$]))'""",
+        # Re-pointed by lane bl/e (N-bd-w14-review-07 added the forward long form to this alternative). Same intent.
+        rb"""|(?<!\+)//(?:[?.]/UNC/)?(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})/(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$]))'""",
         rb""")'""",
         "w14-packaging-ci-1: the build-identity scan proves the leg: a forward-slash UNC root in the ASCII DLL bytes",
     ),
     (
         "bd-w14-packaging-ci-1: the forward-slash UNC rule reads base64 as a root (N-bd-w13-contracts-1-02)",
         os.path.join(REPO, "packaging", "EmbeddedPortablePdb.ps1"),
-        rb"""|(?<!\+)//(?<host>""",
-        rb"""|//(?<host>""",
+        # Re-pointed by lane bl/e (N-bd-w14-review-07). Same intent: the "+" guard goes.
+        rb"""|(?<!\+)//(?:[?.]/UNC/)?(?<host>""",
+        rb"""|//(?:[?.]/UNC/)?(?<host>""",
         "w14-packaging-ci-1: the build-identity scan proves the leg: the clean control",
     ),
     (
@@ -6838,6 +6852,212 @@ CASES = (
     ('S-016: the git listing runs under Stop again',
      HARDENING, b"    $ErrorActionPreference = 'Continue'\n", b'',
      'WITNESS (S-016)'),
+    # ---- lane bl/e ----
+    # N-remembrance-pull-shutdown-flake-01: a red module self-test run's markers stop reaching the CI artifact. The upload
+    # runs on every outcome, the step stops setting the variable, release.yml's test step loses the id its upload reads, or
+    # the runner reads another variable than the one the workflows set. "lane-e-evidence:" for one --only.
+    ("lane-e-evidence: build.yml uploads the markers on every outcome, not on the step's failure",
+     BUILD_YML,
+     b"        if: ${{ !cancelled() && steps.module_selftests.outcome == 'failure' }}\n",
+     b"        if: ${{ always() }}\n",
+     "each workflow uploads the module self-test markers when, and only when, its module self-test step failed -- build.yml: 0 upload step(s)"),
+    ("lane-e-evidence: build.yml's module self-test step stops setting the evidence folder",
+     BUILD_YML,
+     b"        env:\n          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: ${{ runner.temp }}\\module-selftest-evidence\n        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
+     b"        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
+     "-- build.yml: that step does not set DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE"),
+    ("lane-e-evidence: release.yml's test step loses the id its upload reads",
+     RELEASE_YML,
+     b"        id: release_tests\n",
+     b"",
+     "-- release.yml: that step has no id release_tests"),
+    # Codex's review of lane E (14ca9b52): release.yml's upload fires on the module-only output; it falls back to the whole
+    # step's failure, or the Test-ModuleSelfTests.ps1 catch stops setting that output.
+    ("lane-e-evidence: release.yml uploads on any failure of its test step again",
+     RELEASE_YML,
+     b"        if: ${{ !cancelled() && steps.release_tests.outputs.module_selftests_failed == 'true' }}\n",
+     b"        if: ${{ !cancelled() && steps.release_tests.outcome == 'failure' }}\n",
+     "-- release.yml: 0 upload step(s) for that step's failure"),
+    ("lane-e-evidence: release.yml's test step stops setting module_selftests_failed",
+     RELEASE_YML,
+     b"              if ($checkScript -ceq 'tests\\Test-ModuleSelfTests.ps1') { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'module_selftests_failed=true' }\n",
+     b"",
+     "-- release.yml: the test step does not set module_selftests_failed from the Test-ModuleSelfTests.ps1 catch alone"),
+    ("lane-e-evidence: the runner reads another variable than the workflows set",
+     os.path.join(REPO, "tests", "Test-ModuleSelfTests.ps1"),
+     b"$evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE'\n",
+     b"$evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_MARKERS'\n",
+     "lane bl/e: WITNESS both workflows were sliced into steps and Test-ModuleSelfTests.ps1 reads"),
+    # N-bd-int-w3-10: the gate's log stops naming the commit it judged: the GATE-COMMIT line goes, or moves below the first
+    # build header. "lane-e-gate-commit:" for one --only.
+    ("lane-e-gate-commit: run-gate.ps1 no longer prints GATE-COMMIT",
+     os.path.join(REPO, "tests", "run-gate.ps1"),
+     b"    Write-Host ('GATE-COMMIT: ' + $gateCommit)\n\n",
+     b"\n",
+     "lane bl/e: run-gate.ps1 prints GATE-COMMIT (HEAD and the tree's state) inside its try, before the first build header"),
+    ("lane-e-gate-commit: run-gate.ps1 prints GATE-COMMIT after the build has started",
+     os.path.join(REPO, "tests", "run-gate.ps1"),
+     b"    Write-Host ('GATE-COMMIT: ' + $gateCommit)\n\n    Write-Host '=== build (Release x64, host + modules)' -ForegroundColor Cyan\n",
+     b"\n    Write-Host '=== build (Release x64, host + modules)' -ForegroundColor Cyan\n    Write-Host ('GATE-COMMIT: ' + $gateCommit)\n",
+     "lane bl/e: run-gate.ps1 prints GATE-COMMIT (HEAD and the tree's state) inside its try, before the first build header"),
+    # N-bd-w2-packaging-ci-1-01: catalog app.version stops following the published releases. The catalog generator stops
+    # loading the release reader, build.yml's freshness step loses the token gh needs, or the reader stops asking gh for
+    # published releases only. "lane-e-release:" for one --only.
+    ("lane-e-release: New-ContentCatalog.ps1 stops loading the release reader",
+     os.path.join(REPO, "packaging", "New-ContentCatalog.ps1"),
+     b". (Join-Path $PSScriptRoot 'ReleaseVersions.ps1')\n",
+     b"",
+     "-- packaging\\New-ContentCatalog.ps1 does not load ReleaseVersions.ps1 and then call Get-NewestPublishedRelease"),
+    ("lane-e-release: build.yml's freshness step loses GH_TOKEN",
+     BUILD_YML,
+     b"        env:\n          GH_TOKEN: ${{ github.token }}\n",
+     b"",
+     "-- build.yml's freshness step (1 found) does not give gh GH_TOKEN"),
+    # N-bd-w14-review-07: the build-identity scan misses a UNC spelling again (the mixed leading pair, or the forward
+    # long form), or the planted-path section run stops seeing a path printed on the warning stream: this mutant prints
+    # the DLL's bytes with Write-Warning, which the old 6>&1 capture let through. "lane-e-identity:" for one --only.
+    ("lane-e-identity: the UNC pattern loses the mixed leading pair",
+     os.path.join(REPO, "packaging", "EmbeddedPortablePdb.ps1"),
+     b"|(?:\\\\/|/\\\\)[\\\\/]*(?:[?.][\\\\/]+UNC[\\\\/]+)?(?<host>[A-Za-z0-9][A-Za-z0-9._$-]{0,62})[\\\\/]+(?<share>[A-Za-z0-9._$ -]{0,79}[A-Za-z0-9_$])",
+     b"",
+     "w14-packaging-ci-1: the build-identity scan proves the leg: a UNC root led by a backslash then a slash is reported"),
+    ("lane-e-identity: the UNC pattern loses the forward long form",
+     os.path.join(REPO, "packaging", "EmbeddedPortablePdb.ps1"),
+     b"|(?<!\\+)//(?:[?.]/UNC/)?(?<host>",
+     b"|(?<!\\+)//(?<host>",
+     "w14-packaging-ci-1: the build-identity scan proves the leg: a forward-slash long-form UNC root is reported"),
+    ("lane-e-identity: the shipped-DLL section prints a DLL's bytes on the warning stream",
+     os.path.join(REPO, "packaging", "Test-ModulePublishFreshness.ps1"),
+     b"        $identity = Get-BuildIdentityFindings -Image $bpDll.Bytes\n",
+     b"        $identity = Get-BuildIdentityFindings -Image $bpDll.Bytes\n"
+     b"        Write-Warning ([Text.Encoding]::GetEncoding(28591).GetString($bpDll.Bytes))\n",
+     "w14-packaging-ci-1: run on a DLL whose only finding is a user-profile path in its bytes"),
+    # Codex's review of lane E (14ca9b52): the catalog spells its release link itself again, so it can name another
+    # repository than the one the selector reads.
+    ("lane-e-release: New-ContentCatalog.ps1 spells the release link itself again",
+     os.path.join(REPO, "packaging", "New-ContentCatalog.ps1"),
+     b"releases = (Get-ReleasePageUrl) }",
+     b"releases = \"https://github.com/bigfnj/desktop-ai-companion/releases\" }",
+     "-- New-ContentCatalog.ps1 does not take app.releases from Get-ReleasePageUrl alone"),
+    # N-bd-coordinator-02, the four gaps of the coordinator licence block: a second copy or link setting in another case,
+    # an Import, an item under a Target, a rooted literal Remove against a $(...) Include, and PetStudio's libwebp notice
+    # losing its copy. "lane-e-licence:" for one --only.
+    ("lane-e-licence: a second, lowercase copy setting to Never beside a licence item's",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n"
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n",
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n"
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n"
+     b"      <copytooutputdirectory>Never</copytooutputdirectory>\n",
+     "-- Reminder ICALNET_LICENSE.txt: 2 CopyToOutputDirectory settings"),
+    ("lane-e-licence: a second, lowercase link beside a licence item's",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n",
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n"
+     b"      <link>elsewhere.txt</link>\n",
+     "-- Reminder ICALNET_LICENSE.txt: 2 Link settings"),
+    ("lane-e-licence: the licence project imports a file the check does not read",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     b'  <ItemGroup>\n    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n',
+     b'  <Import Project="extra.targets" />\n  <ItemGroup>\n    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n',
+     "-- Reminder: imports extra.targets"),
+    ("lane-e-licence: the licence items move under a Target that never runs",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     re.compile(rb'(?s)(  <ItemGroup>\r?\n    <None Include="\.\.\\\.\.\\packaging\\licenses\\ICALNET_LICENSE\.txt">.*?\r?\n  </ItemGroup>\r?\n)'),
+     lambda match: b'  <Target Name="NeverRuns">\n' + match.group(1) + b'  </Target>\n',
+     "-- Reminder ICALNET_LICENSE.txt: inside a Target"),
+    ("lane-e-licence: a rooted literal Remove names Fortunes' referenced ONNX Runtime licence",
+     os.path.join(REPO, "modules", "Fortunes", "Fortunes.csproj"),
+     b"</Project>\n",
+     b'  <ItemGroup>\n    <None Remove="C:\\pkgs\\microsoft.ml.onnxruntime\\LICENSE" />\n  </ItemGroup>\n</Project>\n',
+     "-- Fortunes ONNXRUNTIME_LICENSE.txt: a None Remove can take it out again (C:\\pkgs"),
+    ("lane-e-licence: PetStudio's libwebp notice is no longer copied",
+     os.path.join(REPO, "modules", "PetStudio", "PetStudio.csproj"),
+     b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n'
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n",
+     b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n',
+     "lane bl/e: PetStudio ships native\\NOTICE-libwebp.txt as one copied item with no Condition, petstudio.zip carries it and the notices name it -- copy settings"),
+    # Codex's round-2 review of lane E (c85e1e74), point 6: ONE metadata reader for the licence items (attribute or child, any
+    # case), an Import inside a Directory.Build.targets reported (that file does not exist, so its leg is manual and creates
+    # one), a Condition on PetStudio's copy metadata, and the committed petstudio.zip carrying the engine's notice.
+    ("lane-e-licence: the metadata reader stops reading attributes",
+     HARDENING,
+     b"    @(@($leItem.Attributes | Where-Object { $_.LocalName -ieq $leName } | ForEach-Object { $_.Value.Trim() }) +\n",
+     b"    @(@() +\n",
+     "lane bl/e: WITNESS the licence metadata reader reads attribute, child and lowercase spellings"),
+    ("lane-e-licence: the targets reader stops reporting an Import",
+     HARDENING,
+     b"$leImports = @($leDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' } | ForEach-Object { $_.GetAttribute('Project') })",
+     b"$leImports = @()",
+     "lane bl/e: WITNESS the licence metadata reader reads attribute, child and lowercase spellings"),
+    ("lane-e-licence: an attribute-only licence item set to Never is judged, not missed",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n"
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n"
+     b"    </None>\n",
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt" Link="ICALNET_LICENSE.txt" CopyToOutputDirectory="Never" />\n',
+     "-- Reminder ICALNET_LICENSE.txt: not copied to the output"),
+    ("lane-e-licence: a Condition on PetStudio's copy metadata",
+     os.path.join(REPO, "modules", "PetStudio", "PetStudio.csproj"),
+     b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n'
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n",
+     b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n'
+     b"      <CopyToOutputDirectory Condition=\"'$(Configuration)' == 'Never'\">PreserveNewest</CopyToOutputDirectory>\n",
+     "petstudio.zip carries it and the notices name it -- a Condition on its CopyToOutputDirectory metadata"),
+    ("lane-e-licence: the engine's notice changes and the committed package does not",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "native", "NOTICE-libwebp.txt"),
+     b"dwebp.exe -- bundled WebP decoder\n",
+     b"dwebp.exe -- bundled WebP decoder, edited\n",
+     "petstudio.zip carries it and the notices name it -- petstudio.zip ships a notice that differs from the engine's"),
+    # modules-dist is out of a lane's reach, so a package WITHOUT the entry is stood for by looking for an entry it lacks.
+    # Codex's round-3 review (4ff79e4a): PetStudio's project and its Directory.Build.targets are read for an Import and for a
+    # None Remove or Update, as the fixed list's are. A Directory.Build.targets beside it does not exist, so that leg is manual.
+    ("lane-e-licence: PetStudio's project imports a file the check does not read",
+     os.path.join(REPO, "modules", "PetStudio", "PetStudio.csproj"),
+     b"</Project>\n",
+     b'  <Import Project="extra.targets" />\n</Project>\n',
+     "petstudio.zip carries it and the notices name it -- imports extra.targets"),
+    ("lane-e-licence: a None Remove in PetStudio's project names the notice",
+     os.path.join(REPO, "modules", "PetStudio", "PetStudio.csproj"),
+     b"</Project>\n",
+     b'  <ItemGroup>\n    <None Remove="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" />\n  </ItemGroup>\n</Project>\n',
+     "petstudio.zip carries it and the notices name it -- a None Remove can take it out again"),
+    ("lane-e-licence: the package lacks the notice entry",
+     HARDENING,
+     b"$_.FullName -ceq 'native/NOTICE-libwebp.txt' })",
+     b"$_.FullName -ceq 'native/NOTICE-libwebp.missing' })",
+     "petstudio.zip carries it and the notices name it -- petstudio.zip holds 0 native/NOTICE-libwebp.txt entries"),
+    # N-fulltier-1123-06: a plain build of Contracts embeds untracked or all sources again. "lane-e-kitbytes:" for one
+    # --only. The ModuleKit case is retired with ModuleKit's half, which is held until the next AgentBroker payload release
+    # (any ModuleKit commit stales every module zip); it returns with those two properties.
+    ("lane-e-kitbytes: Contracts embeds all sources again",
+     os.path.join(REPO, "src", "DesktopAICompanion.Contracts", "DesktopAICompanion.Contracts.csproj"),
+     b"    <EmbedAllSources>false</EmbedAllSources>\n",
+     b"    <EmbedAllSources>true</EmbedAllSources>\n",
+     "-- DesktopAICompanion.Contracts EmbedAllSources"),
+    # Re-pointed by lane bl/e round 3 (Codex c85e1e74): the reader pages with gh api; the mutant drops the published filter.
+    ("lane-e-release: the release reader no longer excludes drafts and pre-releases",
+     os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
+     b"--jq '[length], (.[] | select(.draft == false and .prerelease == false) | .tag_name)'",
+     b"--jq '[length], (.[] | .tag_name)'",
+     "lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh"),
+    ("lane-e-release: the release reader stops paging",
+     os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
+     b"& $GhPath api --paginate (",
+     b"& $GhPath api (",
+     "lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh"),
+    # Codex's round-3 review (4ff79e4a): the reader stops marking each page, so a page whose releases were all filtered out
+    # and a failure after it can no longer be told from a gh that read nothing.
+    ("lane-e-release: the release reader stops counting pages",
+     os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
+     b"--jq '[length], (.[] | select(.draft == false and .prerelease == false) | .tag_name)'",
+     b"--jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'",
+     "lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh"),
 )
 
 

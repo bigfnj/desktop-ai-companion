@@ -1150,13 +1150,21 @@ namespace DesktopAICompanion
                     Check("ride: a CLOAKED window over the ridden window's top edge does not knock the pet off it (moved 40,80 sunk 0 " +
                           "[cloak hr=0 visible=True cloaked=True title='ride cloak probe'] expected; moved " + cloakedRide + ")",
                           cloakedRide == "40,80 sunk 0 [cloak hr=0 visible=True cloaked=True title='ride cloak probe']");
-                    // POSITIVE CONTROL for the check above: a window the user CAN see over the same edge still covers it, or
+                    // POSITIVE CONTROL for the check above: a window IsWindowVisible reports and DWM does not cloak, over the
+                    // same edge, still covers it (the probe is a layered window at Opacity 0, so this proves the walk's notion
+                    // of visible, not what a user sees; N-bd-int-w3-06), or
                     // a walk that counted nothing at all would pass every ride check. Asked of CheckTopWindow directly, as the
                     // still step asks it: a covered pet drops through SetNewAnimation(-1) here (the staged document has no
                     // next animation), whose respawn needs the running app. "without it" is the same walk with the probe left
                     // out of the list while it is still shown above the ridden window on the live desktop, so it also proves
                     // the walk read the list.
-                    string coverControl;
+                    // Then the SAME probe's cloak is toggled (lane bl/e, N-bd-int-w3-04): listed over the edge, cloaked it must
+                    // not cover and uncloaked it must, asked of CheckTopWindow directly, so the cloak is shown to be the
+                    // discriminator in a passing build and the negative ride check no longer rests on the respawn that
+                    // faults under this flag. It also answers N-bd-int-w3-07: a walk that ignores the list fails here and in
+                    // the positive control on answers that went FALSE for the listed probe (measured 2026-11-27), which no
+                    // other window on the desktop can cause, so that case's verdict comes from the probe.
+                    string coverControl, cloakToggle;
                     using (var ridden = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
                                ShowInTaskbar = false, Bounds = new Rectangle(340, 480, 600, 300) })
                     using (var cover = probeForm("ride cover probe"))
@@ -1169,11 +1177,22 @@ namespace DesktopAICompanion
                         rider.ZOrderWalkForSelfTest = new[] { ridden.Handle };
                         bool alone = rider.CheckTopWindowForSelfTest();
                         coverControl = "covered " + covered + ", without it " + alone + " [" + probeState(cover.Handle) + "]";
+                        int cloakOn = 1, cloakOff = 0;
+                        int hrOn = RideDwmSetWindowAttribute(cover.Handle, 13, ref cloakOn, 4);
+                        rider.ZOrderWalkForSelfTest = new[] { cover.Handle, ridden.Handle };
+                        bool cloakedCovers = rider.CheckTopWindowForSelfTest();
+                        int hrOff = RideDwmSetWindowAttribute(cover.Handle, 13, ref cloakOff, 4);
+                        rider.ZOrderWalkForSelfTest = new[] { cover.Handle, ridden.Handle };
+                        bool uncloakedCovers = rider.CheckTopWindowForSelfTest();
+                        cloakToggle = "cloaked " + cloakedCovers + ", uncloaked " + uncloakedCovers + " [hr=" + hrOn + "/" + hrOff + "]";
                     }
                     Check("ride: POSITIVE CONTROL a visible, uncloaked, titled window over the ridden window's top edge covers it " +
                           "(covered True, without it False [visible=True cloaked=False title='ride cover probe'] expected; got " +
                           coverControl + ")",
                           coverControl == "covered True, without it False [visible=True cloaked=False title='ride cover probe']");
+                    Check("ride: the cloak alone decides: the same probe, listed over the ridden window's top edge, covers it uncloaked " +
+                          "and not cloaked (cloaked False, uncloaked True [hr=0/0] expected; got " + cloakToggle + ")",
+                          cloakToggle == "cloaked False, uncloaked True [hr=0/0]");
                     string ramped = ride(1, 400, 400 - 32), steady = ride(2, 400, 400 - 32);
                     Check("ride: a pet whose offset ramps moves with a dragged window by the window's delta alone and still stands " +
                           "on it (moved 40,80 sunk 0 expected; moved " + ramped + ")", ramped == "40,80 sunk 0");
@@ -1191,7 +1210,7 @@ namespace DesktopAICompanion
                     // for their POSITIVE CONTROLS, so the cloak is the only thing that differs. The probe sits on the staged
                     // pet's work area (its constructor picks the primary screen) and the pet is placed from its own form size,
                     // so the verdicts do not depend on the desktop. Neither detector reaches the respawn that needs the app.
-                    string fallCloaked, riseCloaked, fallShown, riseShown;
+                    string fallCloaked, riseCloaked, fallShown, riseShown, fallUnlisted, riseUnlisted;
                     using (var rider = new FormCompanion(rideAnimations, rideXml))
                     {
                         Rectangle area = Screen.PrimaryScreen.WorkingArea;
@@ -1233,6 +1252,13 @@ namespace DesktopAICompanion
                             hr = "uncloak hr=" + RideDwmSetWindowAttribute(probe.Handle, 13, ref cloak, 4);
                             fallShown = land();
                             riseShown = hang();
+                            // WITHOUT IT (lane bl/e, N-bd-int-w3-11): the same shown, uncloaked probe left out of the candidate
+                            // list. Both detectors must then find nothing, so the land and hang verdicts above are shown to
+                            // come from the staged list: a detector that ignored it and enumerated the live desktop would find
+                            // this probe, a real top-level window, and the ride walk's seam already had this leg.
+                            rider.EnumWindowsForSelfTest = new IntPtr[0];
+                            fallUnlisted = land();
+                            riseUnlisted = hang();
                         }
                     }
                     Check("land: a falling pet does not land on a CLOAKED window across its path (none [cloak hr=0 visible=True " +
@@ -1247,6 +1273,12 @@ namespace DesktopAICompanion
                     Check("hang: POSITIVE CONTROL a rising pet hangs from the same window once its cloak is lifted (the probe's " +
                           "bottom [uncloak hr=0 visible=True cloaked=False title='surface probe'] expected; got " + riseShown + ")",
                           riseShown == "the probe's bottom [uncloak hr=0 visible=True cloaked=False title='surface probe']");
+                    Check("land: the candidates come from the staged list: with the shown probe left out of it, a falling pet finds " +
+                          "nothing (none [uncloak hr=0 visible=True cloaked=False title='surface probe'] expected; got " + fallUnlisted + ")",
+                          fallUnlisted == "none [uncloak hr=0 visible=True cloaked=False title='surface probe']");
+                    Check("hang: the candidates come from the staged list: with the shown probe left out of it, a rising pet finds " +
+                          "nothing (none [uncloak hr=0 visible=True cloaked=False title='surface probe'] expected; got " + riseUnlisted + ")",
+                          riseUnlisted == "none [uncloak hr=0 visible=True cloaked=False title='surface probe']");
                 }
 
                 // ---- VELOCITY SCALING ----

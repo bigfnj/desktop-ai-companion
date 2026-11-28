@@ -121,13 +121,19 @@ function New-FakeCompanion {
     $child | Add-Member ScriptMethod Dispose { $this.DisposeCalls++ }
     return $child
 }
+$script:syntheticTimeoutMilliseconds = 10000
 function Invoke-ScopedNativeCheck {
     param([string]$FilePath, [string[]]$Arguments)
     if ($script:flowMode -eq 'fake') {
         $script:lastResult = & $script:runner -FilePath $FilePath -Arguments $Arguments -TimeoutMilliseconds 20 -CleanupMilliseconds 20 -DrainMilliseconds 20 -StartCaller { param($Info) return $script:fakeChecker }
     } else {
+        # The synthetic checker is a real shell that must start, parse this file and print its healthy markers before
+        # the runner's timeout, which counts from launch. At 2500 ms Windows PowerShell 5.1's own startup ate the
+        # budget: it failed in the 5.1 offline leg with nothing else running and in one of two standalone 5.1 runs
+        # (N-bd-int-w3-24). 5.1 starts in about 0.8 s on a warm, quiet box here (three runs, 2026-11-25), so 10000 ms
+        # leaves room for a cold or loaded one. The fixture never exits, so each run pays the whole bound once.
         $hostExe = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
-        $script:lastResult = & $script:runner -FilePath $hostExe -Arguments @('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-CheckerFixture','hang','-HealthyCount',[string]$script:healthyUnitCount) -TimeoutMilliseconds 2500 -CleanupMilliseconds 2000 -DrainMilliseconds 1000
+        $script:lastResult = & $script:runner -FilePath $hostExe -Arguments @('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-CheckerFixture','hang','-HealthyCount',[string]$script:healthyUnitCount) -TimeoutMilliseconds $script:syntheticTimeoutMilliseconds -CleanupMilliseconds 2000 -DrainMilliseconds 1000
     }
     return $script:lastResult
 }
@@ -160,7 +166,10 @@ foreach ($flowCase in @('fake', 'synthetic')) {
     Check ($first.KillCalls -eq 1 -and $second.KillCalls -eq 1 -and $first.WaitCalls -eq 1 -and $second.WaitCalls -eq 1 -and
         $first.DisposeCalls -eq 1 -and $second.DisposeCalls -eq 1) ($flowCase + ': actual outer finally cleans every owned synthetic child')
     Check ($results.Count -eq 0) ($flowCase + ': timed-out checker is never recorded as a passing case')
-    Check ($clock.ElapsedMilliseconds -lt 10000) ($flowCase + ': wrapper failure and child cleanup complete within a finite bound')
+    # The fake flow keeps its 10 s bound; the synthetic one runs the whole timeout, then up to 2 s of cleanup and 1 s of
+    # drain, so its bound is those plus the same 7 s of slack the fake has.
+    $flowBound = if ($flowCase -eq 'synthetic') { $script:syntheticTimeoutMilliseconds + 2000 + 1000 + 7000 } else { 10000 }
+    Check ($clock.ElapsedMilliseconds -lt $flowBound) ($flowCase + ': wrapper failure and child cleanup complete within a finite bound (' + $clock.ElapsedMilliseconds + ' ms of ' + $flowBound + ')')
 }
 $report = [ordered]@{ Result='PASS'; Checks=$assertions; FakeCases=5; ActualWrapperAcceptCases=1; ActualWrapperTimeoutCases=2; HealthyUnitCount=$script:healthyUnitCount; SyntheticCheckerOnly=$true; MsiExecuted=$false; NativeBuildInvoked=$false }
 [IO.File]::WriteAllText((Join-Path $scratch 'result.json'), ($report | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))

@@ -104,14 +104,17 @@ function Get-PrivacyNeedles([string[]]$Identifiers, [string]$UserName) {
     # name does not end it. The prefix is required, so the bare word never matches.
     # Each value is kept as given AND composed (NFC), so a name stored one way still matches text written the other way
     # (N-codex-1102-01): Test-PrivacyText reads the text as given and composed too.
+    # A CONFIGURED value that Normalize refuses (a lone surrogate) is refused here with a fixed diagnostic, as master's version
+    # did (N-bd-int-w3-18): matched in its raw form it could only find text holding the same malformed sequence. The TEXT
+    # scanned is still read as given (ConvertTo-ComposedPrivacyText), which finds strictly more.
     $fixed = New-Object 'Collections.Generic.List[string]'
     foreach ($value in $Identifiers) {
-        foreach ($form in @($value, (ConvertTo-ComposedPrivacyText $value))) { if (-not $fixed.Contains($form)) { $fixed.Add($form) } }
+        foreach ($form in @($value, (ConvertTo-ComposedPrivacyNeedle $value))) { if (-not $fixed.Contains($form)) { $fixed.Add($form) } }
     }
     $profileRoot = ''
     if (-not [string]::IsNullOrEmpty($UserName)) {
         $names = @([regex]::Escape($UserName))
-        $composedName = ConvertTo-ComposedPrivacyText $UserName
+        $composedName = ConvertTo-ComposedPrivacyNeedle $UserName
         if (-not [string]::Equals($composedName, $UserName, [StringComparison]::Ordinal)) { $names += [regex]::Escape($composedName) }
         $profileRoot = '[\\/]Users[\\/]+(?:' + ($names -join '|') + ')\.?(?![\p{L}\p{M}\p{N}\p{Pc}.$-])'
     }
@@ -121,6 +124,12 @@ function Get-PrivacyNeedles([string[]]$Identifiers, [string]$UserName) {
 # The composed (NFC) form, or the text unchanged when it holds a lone surrogate, which Normalize refuses.
 function ConvertTo-ComposedPrivacyText([string]$Text) {
     try { return $Text.Normalize([Text.NormalizationForm]::FormC) } catch [ArgumentException] { return $Text }
+}
+
+# The composed form of a configured identifier or user name; one that Normalize refuses is refused (N-bd-int-w3-18).
+function ConvertTo-ComposedPrivacyNeedle([string]$Value) {
+    try { return $Value.Normalize([Text.NormalizationForm]::FormC) }
+    catch [ArgumentException] { throw 'The privacy check cannot normalize malformed Unicode text.' }
 }
 
 # The categories that continue a name, the profile pattern's lookahead class: a letter, mark or number of any script, or
@@ -484,6 +493,185 @@ function Get-IndexPrivacyFindings([psobject]$Needles, [string]$Repository = $rep
     return [pscustomobject]@{ Protected = @(); Scanned = $true; Matched = $grep.Matched; Offenders = $grep.Offenders }
 }
 
+# ---- lane bl/e ----
+# COMMITTED MODULE ZIPS, READ AS BINARIES (N-bd-w13-contracts-1-02). git grep -I calls a zip binary and skips it, a zip's
+# DLLs keep their text deflated, and an embedded PDB is deflated again inside the DLL, so an identifier or a profile path
+# inside a published module binary passed every text read here; the build-identity scan (packaging\EmbeddedPortablePdb.ps1)
+# reads the same bytes but only for profile and UNC paths, never for these configured identifiers. Each modules-dist/*.zip
+# in the index is read from its blob, and every entry that is one of this repository's assemblies (the same set the
+# freshness check judges: each tracked project's AssemblyName, else its file name) is read as its bytes and as each
+# embedded PDB inflated, each as Latin-1 and as UTF-16 at both alignments, through Test-PrivacyText. An offender is named by
+# zip and entry, never by what matched. Fail closed: a blob or an assembly that cannot be read stops the check.
+. (Join-Path $repoRoot 'packaging\EmbeddedPortablePdb.ps1')
+
+function Read-IndexedBlobBytes([string]$Blob, [string]$Repository) {
+    $start = [Diagnostics.ProcessStartInfo]::new('git')
+    $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+    foreach ($argument in @('-c', 'core.fsmonitor=false', '-C', $Repository, 'cat-file', 'blob', $Blob)) { $start.ArgumentList.Add($argument) }
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $start
+    try {
+        [void]$process.Start()
+        $memory = [IO.MemoryStream]::new()
+        $copy = $process.StandardOutput.BaseStream.CopyToAsync($memory)
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(60000)) { $process.Kill(); $process.WaitForExit(); throw 'The privacy check exceeded its 60-second git bound.' }
+        [void]$copy.GetAwaiter().GetResult(); [void]$stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw 'A committed module zip could not be read. No module binary was judged.' }
+        return ,$memory.ToArray()
+    }
+    finally { $process.Dispose() }
+}
+
+# Every tracked project, read from the SAME index as the packages (Codex's round-2 review, c85e1e74): its assembly file name
+# (AssemblyName, else the project's file name) and, for a project directly under modules\<Folder>\, that folder, which names
+# the package modules-dist\<folder>.zip. Read from the working tree, an unstaged rename could drop a staged assembly from
+# the scan while another assembly kept the check green.
+function Get-IndexedProjectAssemblies([string]$Repository) {
+    $listed = Invoke-IndexedGit @('ls-files', '-s', '-z', '--', '*.csproj') $Repository
+    if ($listed.ExitCode -ne 0) { throw 'Could not list the project files. No module binary was judged.' }
+    $projects = New-Object 'Collections.Generic.List[object]'
+    foreach ($record in $listed.Output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
+        $tab = $record.IndexOf("`t")
+        $fields = $record.Substring(0, $tab).Split(' ')
+        $path = $record.Substring($tab + 1)
+        if ($fields[2] -cne '0') { throw ('An unmerged project file cannot name its assembly: ' + $path + '. No module binary was judged.') }
+        $text = [Text.UTF8Encoding]::new($false, $true).GetString((Read-IndexedBlobBytes $fields[1] $Repository)).TrimStart([char]0xFEFF)
+        $match = [regex]::Match([regex]::Replace($text, '(?s)<!--.*?-->', ''), '<AssemblyName>\s*([^<\s]+)\s*</AssemblyName>')
+        $name = if ($match.Success) { $match.Groups[1].Value } else { [IO.Path]::GetFileNameWithoutExtension($path) }
+        $segments = $path.Split('/')
+        $folder = if ($segments.Count -eq 3 -and $segments[0] -ceq 'modules') { $segments[1] } else { '' }
+        foreach ($file in @(($name + '.dll'), ($name + '.exe'))) {
+            $projects.Add([pscustomobject]@{ Folder = $folder; Assembly = $file })
+        }
+    }
+    return $projects.ToArray()
+}
+
+# The texts one assembly's bytes hold: the bytes as Latin-1, as UTF-16 at both alignments and as UTF-8 (an accented letter is
+# two bytes there); then for each embedded PDB, the same four views of the inflated PDB, every document name DECODED (its
+# UTF-8 components joined by the separator, so a path stored in segments is whole again). Codex's round-2 review found the
+# byte views blind to an accented identifier in a document component and to a profile path stored as a segmented document
+# name; the byte views stay for everything else (a custom debug record's value is read by the PDB's own UTF-8 and UTF-16
+# views, so it needs no decoder of its own).
+function Get-AssemblyPrivacyTexts([byte[]]$Bytes) {
+    $texts = New-Object 'Collections.Generic.List[string]'
+    $addViews = {
+        param([byte[]]$Blob)
+        foreach ($view in @(Get-ByteTextViews -Bytes $Blob)) { $texts.Add($view.Text) }
+        $texts.Add([Text.Encoding]::UTF8.GetString($Blob))
+    }
+    & $addViews $Bytes
+    $content = Get-EmbeddedPortablePdbContent -Image $Bytes
+    foreach ($pdb in @($content.Pdbs)) { & $addViews ([byte[]]$pdb) }
+    if (@($content.DocumentNames).Count -gt 0) { $texts.Add((@($content.DocumentNames) -join "`n")) }
+    return $texts.ToArray()
+}
+
+# The entries of one zip's bytes whose name is in OurNames and whose texts hold a needle (Hits), and the names of every entry
+# of ours that was read (Judged), so coverage is checked per package and a reader that went blind cannot pass in silence.
+function Find-ZipBinaryPrivacyHits([byte[]]$ZipBytes, [string[]]$OurNames, [psobject]$Needles) {
+    $hits = New-Object 'Collections.Generic.List[string]'
+    $judged = New-Object 'Collections.Generic.List[string]'
+    $archive = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($ZipBytes), [IO.Compression.ZipArchiveMode]::Read)
+    try {
+        foreach ($entry in $archive.Entries) {
+            if (@($OurNames | Where-Object { $_ -ieq $entry.Name }).Count -eq 0) { continue }
+            $stream = $entry.Open()
+            $memory = [IO.MemoryStream]::new()
+            try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
+            $judged.Add($entry.Name)
+            foreach ($text in @(Get-AssemblyPrivacyTexts $memory.ToArray())) {
+                if (Test-PrivacyText $text $Needles) { $hits.Add($entry.FullName); break }
+            }
+        }
+    }
+    finally { $archive.Dispose() }
+    return [pscustomobject]@{ Hits = $hits.ToArray(); Judged = $judged.ToArray() }
+}
+
+# Per-package coverage: modules-dist\<id>.zip must hold its own module's assembly (the project directly under modules\<id>\,
+# matched case-insensitively) and ModuleKit, and every package must have such a project. One sentence per gap.
+function Get-ModuleZipCoverageFaults([string]$ZipPath, [string[]]$Judged, [object[]]$Projects) {
+    $faults = New-Object 'Collections.Generic.List[string]'
+    $id = [IO.Path]::GetFileNameWithoutExtension($ZipPath)
+    $own = @($Projects | Where-Object { $_.Folder -ieq $id -and $_.Assembly -like '*.dll' } | ForEach-Object { $_.Assembly })
+    if ($own.Count -eq 0) { $faults.Add($ZipPath + ': no project under modules\' + $id + '\ names its assembly') }
+    foreach ($required in @($own) + @('DesktopAICompanion.ModuleKit.dll')) {
+        if (@($Judged | Where-Object { $_ -ieq $required }).Count -eq 0) { $faults.Add($ZipPath + ': ' + $required + ' was not read from it') }
+    }
+    return $faults.ToArray()
+}
+
+# THE PACKAGES THAT SHIP (Codex's round-3 review, 4ff79e4a): modules-dist\modules.json, read from the same index as the
+# zips, lists every module the host offers, and each must have its committed modules-dist\<id>.zip, so a whole missing
+# package is named, not only a missing entry inside a present one. Not one merged entry, or an empty list, is refused.
+function Get-IndexedModuleInventory([string]$Repository) {
+    $listed = Invoke-IndexedGit @('ls-files', '-s', '-z', '--', 'modules-dist/modules.json') $Repository
+    if ($listed.ExitCode -ne 0) { throw 'Could not list modules-dist/modules.json. No module binary was judged.' }
+    $records = @($listed.Output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries))
+    if ($records.Count -ne 1 -or $records[0].Substring(0, $records[0].IndexOf("`t")).Split(' ')[2] -cne '0') {
+        throw ('modules-dist/modules.json is not one merged entry in the index (' + $records.Count + ' found), so the packages ' +
+               'that ship are unknown. No module binary was judged.')
+    }
+    $inventoryBlob = $records[0].Substring(0, $records[0].IndexOf("`t")).Split(' ')[1]
+    $inventoryText = [Text.UTF8Encoding]::new($false, $true).GetString((Read-IndexedBlobBytes $inventoryBlob $Repository)).TrimStart([char]0xFEFF)
+    $ids = @(@(($inventoryText | ConvertFrom-Json).modules) | ForEach-Object { [string]$_.id } | Where-Object { $_.Length -gt 0 })
+    if ($ids.Count -eq 0) { throw 'modules-dist/modules.json lists no module, so the packages that ship are unknown. No module binary was judged.' }
+    return $ids
+}
+
+function Get-ModuleZipPrivacyOffenders([psobject]$Needles, [string]$Repository = $repoRoot) {
+    $inventory = @(Get-IndexedModuleInventory $Repository)
+    $projects = @(Get-IndexedProjectAssemblies $Repository)
+    $ours = @($projects | ForEach-Object { $_.Assembly } | Select-Object -Unique)
+    if ($ours.Count -eq 0) { throw 'No tracked project names an assembly, so the module zip scan would judge nothing.' }
+    $listed = Invoke-IndexedGit @('ls-files', '-s', '-z', '--', 'modules-dist/*.zip') $Repository
+    if ($listed.ExitCode -ne 0) { throw 'Could not list the committed module zips. No module binary was judged.' }
+    $offenders = New-Object 'Collections.Generic.List[string]'
+    $coverage = New-Object 'Collections.Generic.List[string]'
+    $zips = 0
+    $judged = 0
+    # Every index record the pathspec lists is scanned (nested paths and every stage included, so nothing listed goes
+    # unread), and each is kept with its exact path and stage for the inventory below.
+    $zipRecords = New-Object 'Collections.Generic.List[object]'
+    foreach ($record in $listed.Output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
+        $tab = $record.IndexOf("`t")
+        $entry = $record.Substring(0, $tab).Split(' ')
+        $path = $record.Substring($tab + 1)
+        $zips++
+        $zipRecords.Add([pscustomobject]@{ Path = $path; Stage = $entry[2] })
+        $found = Find-ZipBinaryPrivacyHits (Read-IndexedBlobBytes $entry[1] $Repository) $ours $Needles
+        $judged += @($found.Judged).Count
+        foreach ($hit in @($found.Hits)) { $offenders.Add($path + ' -> ' + $hit) }
+        foreach ($fault in @(Get-ModuleZipCoverageFaults $path @($found.Judged) $projects)) { $coverage.Add($fault) }
+    }
+    # NOTHING READ is its own refusal (restored from 16900edf; Codex's round-3 review): no zip, or not one assembly judged.
+    if ($zips -eq 0 -or $judged -eq 0) {
+        throw ('Coverage narrowed silently: no committed module zip was read, or not one assembly of this repository in one (' +
+               $zips + ' zip(s), ' + $judged + ' assembly file(s) judged), while modules-dist/modules.json lists ' + $inventory.Count + '.')
+    }
+    # A listed package is satisfied only by ONE stage-0 entry at exactly modules-dist/<id>.zip (Codex's review d6cc3f1d): the
+    # pathspec also matches nested paths, and a basename match let modules-dist/archive/kit.zip alone, or a sole stage-2
+    # modules-dist/kit.zip, stand for kit.zip.
+    foreach ($id in $inventory) {
+        $expected = 'modules-dist/' + $id + '.zip'
+        $atPath = @($zipRecords | Where-Object { $_.Path -ceq $expected })
+        if ($atPath.Count -eq 0) {
+            $coverage.Add($expected + ': listed in modules-dist/modules.json, not committed')
+        }
+        elseif ($atPath.Count -ne 1 -or $atPath[0].Stage -cne '0') {
+            $coverage.Add($expected + ': ' + $atPath.Count + ' index ' + $(if ($atPath.Count -eq 1) { 'entry' } else { 'entries' }) + ' at stage ' +
+                          (@($atPath | ForEach-Object { $_.Stage }) -join ',') + ', not one merged entry')
+        }
+    }
+    if ($coverage.Count -gt 0) {
+        throw ('Coverage narrowed silently: the module zip scan did not read every package''s own assemblies -- ' + ($coverage -join '; '))
+    }
+    return [pscustomobject]@{ Zips = $zips; Judged = $judged; Offenders = $offenders.ToArray() }
+}
+
 # Every fixture root holds this marker file, which only this script writes (N-bd-w12-review-06). The run that made the
 # root keeps it open, shared for deletion alone, until the root is gone; a later run removes a root that holds the marker
 # once it can open the marker the same way, which the open claim of a live run refuses (and a run that was killed, or a
@@ -754,6 +942,75 @@ if ($SelfTest) {
         }
         $count++
     }
+    # A configured identifier or user name holding a lone surrogate is refused with the fixed diagnostic (N-bd-int-w3-18).
+    # WITNESS: SCANNED text holding one is still read, and an identifier inside it is still found.
+    foreach ($malformed in @({ Get-PrivacyNeedles @('Synthetic' + [char]0xD800) 'SyntheticProfile' },
+                             { Get-PrivacyNeedles @('SyntheticIdentifier') ('Synthetic' + [char]0xD800) })) {
+        $refusal = ''
+        try { [void](& $malformed) } catch { $refusal = $_.Exception.Message }
+        if ($refusal -cne 'The privacy check cannot normalize malformed Unicode text.') {
+            throw 'Public privacy Unicode self-test failed: a configured identifier or user name holding a lone surrogate was not refused.'
+        }
+        $count++
+    }
+    if (-not (Test-PrivacyText ('Built for Contoso ' + [char]0xD800) (Get-PrivacyNeedles @('Contoso') ''))) {
+        throw 'Public privacy Unicode self-test failed: scanned text holding a lone surrogate was no longer read.'
+    }
+    $count++
+
+    # ---- lane bl/e ----
+    # Module zip binaries (N-bd-w13-contracts-1-02; Codex's round-2 review, c85e1e74), on synthetic PE images with an embedded
+    # PDB in an in-memory zip: an identifier in the DLL's UTF-16 bytes, an identifier only inside the embedded PDB, a profile
+    # path in the DLL bytes, an ACCENTED identifier only in a PDB document name's UTF-8 component, a profile path stored
+    # as a SEGMENTED PDB document name (its components are separate blobs, joined only when the name is decoded), an
+    # identifier stored UTF-16 inside a PDB record (only the inflated PDB's UTF-16 view reaches it) and an accented identifier
+    # in the DLL's own UTF-8 bytes (a namespace name lives there) are each reported by entry; WITNESS a clean image of ours and a dirty one that is not ours are not, and all six of ours are
+    # named as judged. Then per-package coverage: a package that does not hold its own module's assembly, or ModuleKit, is
+    # named, and one that holds both is not.
+    $zipNeedles = Get-PrivacyNeedles @('Contoso', ('Fabrik' + [char]0x00E1 + 'm')) 'SyntheticProfile'
+    $zipRecords = @(@{ Kind = $script:CompilationOptionsRecordKind; Text = "language`0C#" })
+    $zipMemory = [IO.MemoryStream]::new()
+    $zipArchive = [IO.Compression.ZipArchive]::new($zipMemory, [IO.Compression.ZipArchiveMode]::Create, $true)
+    try {
+        foreach ($zipItem in @(
+                @('Bytes.dll', (New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords -Utf16Tail 'Built for Contoso')),
+                @('Pdb.dll', (New-PortablePdbTestImage -Documents @('/_/src/Contoso/A.cs') -Records $zipRecords)),
+                @('Profile.dll', (New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords -AsciiTail 'C:\Users\SyntheticProfile\obj')),
+                @('Accent.dll', (New-PortablePdbTestImage -Documents @('/_/src/Fabrik' + [char]0x00E1 + 'm/A.cs') -Records $zipRecords)),
+                @('Segment.dll', (New-PortablePdbTestImage -Documents @('C:\Users\SyntheticProfile\src\A.cs') -Records $zipRecords)),
+                @('Record16.dll', (New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records @($zipRecords[0],
+                    @{ Kind = [Guid]'7E4D4708-096E-4C5C-AEDA-CB10BA6A740D'; Text = ((@('C', 'o', 'n', 't', 'o', 's', 'o') | ForEach-Object { $_ + [char]0 }) -join '') }))),
+                @('Utf8.dll', [byte[]]((New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords) +
+                    [Text.Encoding]::UTF8.GetBytes('namespace Fabrik' + [char]0x00E1 + 'm'))),
+                @('Clean.dll', (New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords)),
+                @('Theirs.dll', (New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords -Utf16Tail 'Built for Contoso')))) {
+            $zipStream = $zipArchive.CreateEntry($zipItem[0]).Open()
+            try { $zipStream.Write($zipItem[1], 0, $zipItem[1].Length) } finally { $zipStream.Dispose() }
+        }
+    }
+    finally { $zipArchive.Dispose() }
+    $zipOurs = @('Bytes.dll', 'Pdb.dll', 'Profile.dll', 'Accent.dll', 'Segment.dll', 'Record16.dll', 'Utf8.dll', 'Clean.dll')
+    $zipFound = Find-ZipBinaryPrivacyHits $zipMemory.ToArray() $zipOurs $zipNeedles
+    $zipHits = @($zipFound.Hits)
+    if (($zipHits -join '|') -cne 'Bytes.dll|Pdb.dll|Profile.dll|Accent.dll|Segment.dll|Record16.dll|Utf8.dll' -or
+        (@($zipFound.Judged) -join '|') -cne ($zipOurs -join '|')) {
+        throw ('Public privacy module zip self-test failed: the identifier in the DLL bytes, the identifier inside the embedded PDB, ' +
+               'the profile path, the accented identifier in a PDB document name, the segmented profile path, the UTF-16 ' +
+               'identifier in a PDB record and the UTF-8 identifier in the DLL bytes were not each ' +
+               'reported, or a clean or foreign entry was: ' + ($zipHits -join '|') + ' (judged ' + (@($zipFound.Judged) -join '|') + ')')
+    }
+    $zipProjects = @([pscustomobject]@{ Folder = 'Kit'; Assembly = 'Kit.dll' }, [pscustomobject]@{ Folder = 'Other'; Assembly = 'Other.dll' })
+    $zipCovered = @(Get-ModuleZipCoverageFaults 'modules-dist/kit.zip' @('Kit.dll', 'DesktopAICompanion.ModuleKit.dll') $zipProjects)
+    $zipMissing = @(Get-ModuleZipCoverageFaults 'modules-dist/kit.zip' @('DesktopAICompanion.ModuleKit.dll') $zipProjects)
+    $zipNoKit = @(Get-ModuleZipCoverageFaults 'modules-dist/kit.zip' @('Kit.dll') $zipProjects)
+    $zipUnknown = @(Get-ModuleZipCoverageFaults 'modules-dist/nothing.zip' @('Kit.dll', 'DesktopAICompanion.ModuleKit.dll') $zipProjects)
+    if ($zipCovered.Count -ne 0 -or $zipMissing.Count -ne 1 -or $zipMissing[0] -notlike '*Kit.dll*' -or $zipNoKit.Count -ne 1 -or
+        $zipNoKit[0] -notlike '*DesktopAICompanion.ModuleKit.dll*' -or $zipUnknown.Count -ne 1) {
+        throw ('Public privacy module zip self-test failed: per-package coverage did not name exactly a package missing its own ' +
+               'assembly, one missing ModuleKit and one with no project (covered ' + $zipCovered.Count + ', missing ' + $zipMissing.Count +
+               ', no ModuleKit ' + $zipNoKit.Count + ', unknown ' + $zipUnknown.Count + ')')
+    }
+    $count += 13
     Write-Host 'PASS: privacy Unicode scalar boundaries and NFC in both directions'
     if (-not ('PrivacyChunkedStream' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -1467,6 +1724,99 @@ public sealed class PrivacyChunkedStream : MemoryStream {
             throw 'Public privacy index self-test failed: the default mode did not read the unmerged stages once nothing protected was indexed.'
         }
         $count++
+        # ---- lane bl/e ---- The project names come from the INDEX (Codex's round-2 review, c85e1e74): a staged
+        # modules/Kit/Kit.csproj naming AssemblyName Kit, its working copy renamed to Renamed and left unstaged, must still
+        # give Kit.dll under folder Kit; read from the working tree, the staged assembly would drop out of the scan.
+        $kitRepo = Join-Path $fixtureRoot 'kit'
+        [void][IO.Directory]::CreateDirectory((Join-Path $kitRepo 'modules\Kit'))
+        [void](Step @('init', '-q') $kitRepo)
+        $kitProject = Join-Path $kitRepo 'modules\Kit\Kit.csproj'
+        [IO.File]::WriteAllText($kitProject, "<Project><PropertyGroup><AssemblyName>Kit</AssemblyName></PropertyGroup></Project>`n")
+        [void](Step @('add', '--', 'modules/Kit/Kit.csproj') $kitRepo)
+        [IO.File]::WriteAllText($kitProject, "<Project><PropertyGroup><AssemblyName>Renamed</AssemblyName></PropertyGroup></Project>`n")
+        $kitSeen = (@(Get-IndexedProjectAssemblies $kitRepo | ForEach-Object { $_.Folder + '/' + $_.Assembly }) -join '|')
+        if ($kitSeen -cne 'Kit/Kit.dll|Kit/Kit.exe') {
+            throw ('Public privacy module zip self-test failed: the project names were not read from the index: ' + $kitSeen)
+        }
+        $count++
+        # ---- lane bl/e ---- THE PACKAGES THAT SHIP (Codex's round-3 review, 4ff79e4a). A synthetic repository whose index
+        # holds modules/Kit/Kit.csproj, ModuleKit's project, modules-dist/kit.zip (Kit.dll and ModuleKit, both clean) and
+        # modules-dist/modules.json:
+        # listing kit alone, the scan passes with 1 zip and 2 assemblies; listing kit and other, it is refused naming
+        # modules-dist/other.zip, a whole package missing; with no zip staged at all, it is refused as having read nothing.
+        $pkgRepo = Join-Path $fixtureRoot 'packages'
+        [void][IO.Directory]::CreateDirectory((Join-Path $pkgRepo 'modules\Kit'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $pkgRepo 'modules-dist'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $pkgRepo 'src\DesktopAICompanion.ModuleKit'))
+        [IO.File]::WriteAllText((Join-Path $pkgRepo 'src\DesktopAICompanion.ModuleKit\DesktopAICompanion.ModuleKit.csproj'), "<Project />`n")
+        [void](Step @('init', '-q') $pkgRepo)
+        [IO.File]::WriteAllText((Join-Path $pkgRepo 'modules\Kit\Kit.csproj'), "<Project><PropertyGroup><AssemblyName>Kit</AssemblyName></PropertyGroup></Project>`n")
+        $pkgZip = [IO.Compression.ZipArchive]::new([IO.File]::Create((Join-Path $pkgRepo 'modules-dist\kit.zip')), [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($pkgName in @('Kit.dll', 'DesktopAICompanion.ModuleKit.dll')) {
+                $pkgBytes = [byte[]](New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords)
+                $pkgStream = $pkgZip.CreateEntry($pkgName).Open()
+                try { $pkgStream.Write($pkgBytes, 0, $pkgBytes.Length) } finally { $pkgStream.Dispose() }
+            }
+        }
+        finally { $pkgZip.Dispose() }
+        $pkgInventory = Join-Path $pkgRepo 'modules-dist\modules.json'
+        [IO.File]::WriteAllText($pkgInventory, '{ "modules": [ { "id": "kit" } ] }')
+        [void](Step @('add', '--', 'modules/Kit/Kit.csproj', 'src/DesktopAICompanion.ModuleKit/DesktopAICompanion.ModuleKit.csproj',
+                      'modules-dist/kit.zip', 'modules-dist/modules.json') $pkgRepo)
+        $pkgCovered = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo
+        [IO.File]::WriteAllText($pkgInventory, '{ "modules": [ { "id": "kit" }, { "id": "other" } ] }')
+        [void](Step @('add', '--', 'modules-dist/modules.json') $pkgRepo)
+        $pkgMissing = ''
+        try { $null = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo } catch { $pkgMissing = $_.Exception.Message }
+        [void](Step @('rm', '-q', '--cached', '--', 'modules-dist/kit.zip') $pkgRepo)
+        $pkgNone = ''
+        try { $null = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo } catch { $pkgNone = $_.Exception.Message }
+        if ($pkgCovered.Zips -ne 1 -or $pkgCovered.Judged -ne 2 -or @($pkgCovered.Offenders).Count -ne 0 -or
+            -not $pkgMissing.StartsWith('Coverage narrowed silently: ', [StringComparison]::Ordinal) -or
+            -not $pkgMissing.Contains('modules-dist/other.zip: listed in modules-dist/modules.json') -or $pkgMissing.Contains('modules-dist/kit.zip') -or
+            -not $pkgNone.StartsWith('Coverage narrowed silently: no committed module zip was read', [StringComparison]::Ordinal)) {
+            throw ('Public privacy module zip self-test failed: the package inventory did not pass a covered repository, name a whole ' +
+                   'missing package and refuse a repository with no zip (covered ' + $pkgCovered.Zips + ' zip(s), ' + $pkgCovered.Judged +
+                   ' assembly file(s); missing: ' + $pkgMissing + '; none: ' + $pkgNone + ')')
+        }
+        $count++
+        # ---- lane bl/e ---- ONLY THE EXACT, MERGED PATH COUNTS (Codex's review d6cc3f1d). The pathspec modules-dist/*.zip
+        # also lists nested paths and every index stage, and a basename match let modules-dist/archive/kit.zip alone, or a
+        # sole stage-2 modules-dist/kit.zip, satisfy the inventory's kit. With modules.json listing kit alone: the nested
+        # copy alone is refused as kit.zip not committed; a stage-2 kit.zip alone (staged through update-index --index-info)
+        # is refused as not one merged entry.
+        [IO.File]::WriteAllText($pkgInventory, '{ "modules": [ { "id": "kit" } ] }')
+        [void](Step @('add', '--', 'modules-dist/modules.json') $pkgRepo)
+        [void][IO.Directory]::CreateDirectory((Join-Path $pkgRepo 'modules-dist\archive'))
+        [IO.File]::Copy((Join-Path $pkgRepo 'modules-dist\kit.zip'), (Join-Path $pkgRepo 'modules-dist\archive\kit.zip'))
+        [void](Step @('add', '--', 'modules-dist/archive/kit.zip') $pkgRepo)
+        $pkgNested = ''
+        try { $null = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo } catch { $pkgNested = $_.Exception.Message }
+        [void](Step @('rm', '-q', '--cached', '--', 'modules-dist/archive/kit.zip') $pkgRepo)
+        $pkgBlob = Step @('hash-object', '-w', '--', 'modules-dist/kit.zip') $pkgRepo
+        $stageStart = [Diagnostics.ProcessStartInfo]::new('git')
+        $stageStart.UseShellExecute = $false; $stageStart.CreateNoWindow = $true
+        $stageStart.RedirectStandardInput = $true; $stageStart.RedirectStandardOutput = $true; $stageStart.RedirectStandardError = $true
+        foreach ($argument in @('-C', $pkgRepo, 'update-index', '--index-info')) { $stageStart.ArgumentList.Add($argument) }
+        $stageProcess = [Diagnostics.Process]::Start($stageStart)
+        try {
+            $stageProcess.StandardInput.Write("100644 " + $pkgBlob + " 2`tmodules-dist/kit.zip`n")
+            $stageProcess.StandardInput.Close()
+            [void]$stageProcess.StandardOutput.ReadToEnd(); [void]$stageProcess.StandardError.ReadToEnd()
+            if (-not $stageProcess.WaitForExit(30000) -or $stageProcess.ExitCode -ne 0) { throw 'Synthetic repository step failed: git update-index --index-info' }
+        }
+        finally { $stageProcess.Dispose() }
+        $pkgStages = Step @('ls-files', '-s', '--', 'modules-dist/kit.zip') $pkgRepo
+        $pkgUnmerged = ''
+        try { $null = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo } catch { $pkgUnmerged = $_.Exception.Message }
+        if (-not $pkgNested.Contains('modules-dist/kit.zip: listed in modules-dist/modules.json, not committed') -or
+            $pkgStages -notmatch ' 2\tmodules-dist/kit\.zip$' -or
+            -not $pkgUnmerged.Contains('modules-dist/kit.zip: 1 index entry at stage 2, not one merged entry')) {
+            throw ('Public privacy module zip self-test failed: a nested or unmerged zip satisfied the inventory (nested: ' + $pkgNested +
+                   '; staged as ' + $pkgStages + '; unmerged: ' + $pkgUnmerged + ')')
+        }
+        $count++
         $casesPassed = $true
     } finally {
         Remove-PrivacyFixtureRoot $fixture
@@ -1531,4 +1881,12 @@ if ($index.Matched) {
     foreach ($path in $index.Offenders) { Write-Host ($path | ConvertTo-Json -Compress) }
     exit 1
 }
-Write-Host "Public privacy check passed: $described checked across indexed text files."
+$zipScan = Get-ModuleZipPrivacyOffenders $needles
+if (@($zipScan.Offenders).Count -gt 0) {
+    Write-Host ("Public privacy check failed: $(@($zipScan.Offenders).Count) module binary file(s) in committed modules-dist zips " +
+                'contain a workstation identifier.')
+    foreach ($path in $zipScan.Offenders) { Write-Host ($path | ConvertTo-Json -Compress) }
+    exit 1
+}
+Write-Host ("Public privacy check passed: $described checked across indexed text files and $($zipScan.Judged) assembly file(s) " +
+            "in $($zipScan.Zips) committed module zip(s).")

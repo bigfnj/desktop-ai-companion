@@ -288,9 +288,9 @@ Stop-CatalogAssetBatch
 # version told every user an update existed and sent them to a releases page that did not have it.
 # Committing a catalog was enough to do that; no release required.
 #
-# The newest v* tag is what a user can actually download, so that is what goes in. The build version
+# The newest published release is what a user can actually download, so that is what goes in. The build version
 # still bounds it: Test-ModulePublishFreshness.ps1 refuses a catalog ahead of ProductVersion.props,
-# and refuses one that trails the newest tag -- the latter being the 1.1.0 incident, where the catalog
+# and refuses one that trails the newest release -- the latter being the 1.1.0 incident, where the catalog
 # sat still through v1.1.1, v1.1.2 and v1.1.3 and nobody was offered the tray-icon fix.
 # From $RepoRoot, like every asset above and like the two sibling checks (Test-ContentCatalogIntegrity.ps1
 # probes "the repository it was asked about rather than the one this script happens to live in";
@@ -310,21 +310,15 @@ if (-not $builtVersion) {
     throw "Could not read <DesktopAICompanionVersion> from $productVersionProps. It is the ceiling for the catalog's app.version, so a blank one would remove the only check that a published catalog is buildable."
 }
 
-$catalogTags = @(& git -C $RepoRoot tag --list 'v*' 2>$null)
-if ($LASTEXITCODE -ne 0 -or $catalogTags.Count -eq 0) {
-    Write-Warning "DEGRADED  no v* tags are reachable, so the newest release could not be determined"
-    throw "Refusing to write a catalog without knowing the newest release: app.version is what every installed app reads to decide an update exists, and guessing it from the build would advertise a download that does not exist. Fetch tags (CI uses fetch-depth: 0) and re-run."
-}
-$appVersionParsed = $null
-foreach ($catalogTag in $catalogTags) {
-    $parsedCatalogTag = $null
-    if ([version]::TryParse($catalogTag.TrimStart('v'), [ref]$parsedCatalogTag)) {
-        if ($null -eq $appVersionParsed -or $parsedCatalogTag -gt $appVersionParsed) { $appVersionParsed = $parsedCatalogTag }
-    }
-}
-if ($null -eq $appVersionParsed) {
-    throw "No v* tag parsed as a version number, so the newest release could not be determined."
-}
+# The newest PUBLISHED release, the same reader Test-ModulePublishFreshness.ps1's check 2 judges with
+# (N-bd-w2-packaging-ci-1-01, decision 189 option (a)): a v* tag whose release failed is not a download, so it
+# must not reach app.version. Without gh a local run says DEGRADED and falls back to the newest local v* tag;
+# with neither, it refuses, because guessing app.version from the build would advertise a download that does
+# not exist.
+. (Join-Path $PSScriptRoot 'ReleaseVersions.ps1')
+$newestPublished = Get-NewestPublishedRelease -RepoRoot $RepoRoot
+$appVersionParsed = $newestPublished.Version
+Write-Host "  app.version from $($newestPublished.Source)"
 $appVersion = $appVersionParsed.ToString()
 $builtVersionParsed = $null
 if ([version]::TryParse($builtVersion, [ref]$builtVersionParsed) -and $appVersionParsed -gt $builtVersionParsed) {
@@ -337,7 +331,8 @@ if ($appVersion -ne $builtVersion) {
 # Force arrays so a single entry still serializes as a JSON array.
 $catalog = [ordered]@{
     version     = 1
-    app         = [ordered]@{ version = $appVersion; releases = "https://github.com/bigfnj/desktop-ai-companion/releases" }
+    # The link and app.version come from ONE repository (ReleaseVersions.ps1's ReleaseRepository), so they cannot disagree.
+    app         = [ordered]@{ version = $appVersion; releases = (Get-ReleasePageUrl) }
     packLicense = $packLicense
     companions  = @($pets)
     packs       = @($packs)
