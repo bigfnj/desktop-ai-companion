@@ -1960,6 +1960,55 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: v1.13.0 and six module updates (2026-11-28)
+
+The backlog burn-down release. Every open BACKLOG.md item outside AgentBroker at bfbdda9f, 111 in all, went through six
+lanes and came out with one disposition each: 94 closed (FIXED, CLOSED-VERIFIED, DECLINED-MEASURED or ACCEPTED-RECORDED,
+recorded in docs/BACKLOG-CLOSED.md with the entry as filed), 14 still open with what remains written down, 3 moved to the
+AgentBroker campaign, and 14 new findings filed. Host 1.13.0 is a MINOR: two optional Contracts interfaces, both checked
+with `as` so an older module or host is unaffected. `IHotkeyRegistration` says whether a registered hotkey took and, if
+Windows refused it, why; `ICompanionInstallNew` installs a companion only into a folder it creates itself, with a no-replace
+publish, and lists the library or fails with a reason instead of returning a partial list.
+
+Modules. Fortunes 1.2.3 repairs a pack on disk the loader refused only while it is still the file that was shown, and
+writes every new pack create-new. Remembrance 2.11.0 keeps the cloud key and its proof in one record that only Validate
+proves, against the provider's origin; a summary goes only to the destination still on screen when the transcript leaves;
+Whisper setup checks downloads against the publisher's SHA-256 before naming them. Companion Studio 1.6.0 never writes
+another pack's folders: an updated pack installs beside the earlier copy, and on 1.13.0 fresh folders use the create-new
+install. AI Brain 1.8.0 shows whether the Ask hotkey registered and needs host 1.13.0, so it was published after the
+tag. Reminder 1.3.2 and AgentFlow 1.12.6 carry smaller fixes. Each module's Version line has its changelog. Host-side,
+module downloads no longer send the Windows sign-in to an authenticating proxy; only the app's own Check, Install and
+Update buttons do (N-host-module-proxy-optin-01 holds the per-call opt-in for later).
+
+How it was built. Four lanes merged (A written by Codex and reviewed by Claude; B, D and E built by Claude agents and
+reviewed by Codex, between two and five rounds each). Several reviews ended in a smaller fix rather than another round:
+Studio's earlier-version replace was withdrawn for "install beside" when three rounds kept finding overwrite paths in a
+multi-folder replace, and the unconditional writes that predate this release were filed rather than half-fixed
+(N-studio-pack-conditional-write-01). Two lanes stayed out: the catalog's per-member tick variant
+(N-shipped-shimeji-tick-01) after its third review found four more data-loss paths, and the Teams captions source
+(N-remembrance-captions-01), which waits for the owner's probe of a real meeting. ModuleKit's half of one lane E item was
+held back too, because any ModuleKit commit makes every module zip stale and AgentBroker's zip is republished only
+through its own provenance route (N-fulltier-1123-06).
+
+Verification. One full gate on the candidate, whose failures were AI Brain's floor check (which the version step had
+raised), the module versions waiting for their publish, and three mutation cases pointing at lines a lane had moved;
+the first and last were fixed and verified at their scope. The private corpus: Studio
+accepts 377 of 381 packs (375 at 1.12.0) and 914 of 918 image sets prepare, with no pack that was accepted refused, and
+the classic path is unchanged. A real-app smoke on a test copy: startup with all eight modules loaded at their expected versions,
+Install pack's first install, a cancelled same-pack reinstall and an updated pack beside it with the first copy's bytes
+unchanged, and the changed panes. Each republished zip differs from the one it replaces only in its own assembly,
+ModuleKit's commit stamp and its deps.json version. build.yml on the tagged commit (46175660333) passed every step up
+to the freshness check, which failed on AI Brain alone, as the release checklist documents for a module waiting on the
+host being cut; the catalog-integrity and module-template checks it skipped behind that were run locally and passed.
+The run on the tag (release.yml 46178127085) published v1.13.0, unsigned: the portable ZIP, the MSI, the Contracts and
+ModuleKit 1.13.0 author packages and SHA256SUMS, each asset checked against that list after download. AI Brain 1.8.0
+was published right after, with the catalog commit that offers 1.13.0 to installed apps.
+
+Still open from this release: everything in BACKLOG.md's "Filed by the 2026-11-28 backlog burn-down" section, the two
+held lanes above, ModuleKit's half of N-fulltier-1123-06 and N-bd-w14-review-12 for the next AgentBroker payload release,
+and the narrowed parity items (N-parity-1107-03, N-shimeji-script-draw-sites-01, N-bd-parity-host-1-04,
+N-bd-host-mute-1-04).
+
 ## 🚢 Released: v1.12.0 and Companion Studio 1.5.1 (2026-11-24)
 
 The fifth release of the Shimeji runtime campaign, and the one its owner asked for: every Shimeji-EE action family
