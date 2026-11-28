@@ -892,6 +892,7 @@ L2_PEER_DIRECTORY_WITNESSES = (
 # real paired nodes over mutual TLS; four of them wait out a 40 s bounded state, so this set takes about 35-40 minutes.
 ATTACHMENT_FED = "tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs"
 ATTACHMENT_GROUP = ("--attachments-only",)
+# ---- lane 1108-p: attachment pull lifetime ----
 ATTACHMENT_LIFECYCLE_GROUP = ("--attachment-lifecycle-only",)
 ATTACHMENT_LIFECYCLE_WITNESSES = (
     Witness("attachment-abandon-disposed-source", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
@@ -906,8 +907,8 @@ ATTACHMENT_LIFECYCLE_WITNESSES = (
             (("            Task.ContinueWith(_ =>", "            System.Threading.Tasks.Task.CompletedTask.ContinueWith(_ =>", 1),),
             "ATTACHMENT_SOURCE_LIVES_THROUGH_PULL: the linked source stays usable until its task finishes and is then disposed"),
     Witness("attachment-abandon-active-cancel", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
-            (("            try { cancel.Cancel(); }", "            try { }", 1),),
-            "ATTACHMENT_ABANDON_CANCELS_ACTIVE_PULL: an active pull is cancelled without cancelling its parent"),
+            (("state.RequestCancellation(); DisposeWhenDone(state);", "DisposeWhenDone(state);", 1),),
+            "ATTACHMENT_ABANDON_CANCELS_ACTIVE_PULL: Abandon cancels the outstanding file request for the registered pull"),
 )
 ATTACHMENT_WITNESSES = (
     Witness("attachment-file-count", "src/AgentBroker.Core/AttachmentEnvelope.cs", "core", ATTACHMENT_GROUP,

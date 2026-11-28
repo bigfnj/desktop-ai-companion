@@ -46,7 +46,7 @@ try
     }
     if (args.SequenceEqual(["--attachment-lifecycle-only"]))
     {
-        await AttachmentFederationChecks.RunLifecycleAsync(Check);
+        await AttachmentFederationChecks.RunLifecycleAsync(scratch, Identity, Check);
         Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
     }
     if (args.Contains("--attachments-only"))

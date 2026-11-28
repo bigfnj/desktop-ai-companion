@@ -44,6 +44,7 @@ public sealed partial class PeerFederation
         internal void RequestCancellation()
         {
             // Another forward may have finished the same pull after Abandon released attachmentGate.
+            // This is safe only after the pull is done. DisposeWhenDone keeps an active source alive and cancellable.
             try { cancel.Cancel(); }
             catch (ObjectDisposedException) { }
         }
@@ -375,7 +376,7 @@ public sealed partial class PeerFederation
 
     // A definite refusal: the pull is cancelled and its folder deleted (which ends its reservation). Round 6 (S-017): true when
     // the folder was kept instead because another forward of the message admitted it (AttachmentStore.DeleteInbox).
-    private bool Abandon((Guid Peer, Guid Message) key, AttachmentStore attachments)
+    internal bool Abandon((Guid Peer, Guid Message) key, AttachmentStore attachments)
     {
         PullState? state;
         lock (attachmentGate) { pulls.Remove(key, out state); firstPull.Remove(key); }

@@ -1,9 +1,10 @@
 using AgentBroker.Worker.Federation;
+using AgentBroker.Worker.Security;
 
 internal static partial class AttachmentFederationChecks
 {
     // Exercise the shared state directly so the ordering comes from task completion, independent of network deadlines.
-    internal static async Task RunLifecycleAsync(Action<bool, string> check)
+    internal static async Task RunLifecycleAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
         using var parent = new CancellationTokenSource();
         using var shared = CancellationTokenSource.CreateLinkedTokenSource(parent.Token);
@@ -25,17 +26,52 @@ internal static partial class AttachmentFederationChecks
         var finished = new TaskCompletionSource<PeerFederation.PullOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         var retired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var active = new PeerFederation.PullState(Guid.NewGuid(), "active", activeSource) { Task = finished.Task };
-        var token = activeSource.Token;
         active.DisposeWhenDone(() => retired.SetResult());
         bool retained = !IsDisposed(activeSource) && !retired.Task.IsCompleted;
-        active.RequestCancellation();
-        bool cancelled = token.IsCancellationRequested;
         finished.SetResult(PeerFederation.PullOutcome.Transient);
         await retired.Task.WaitAsync(TimeSpan.FromSeconds(10));
         check(retained && IsDisposed(activeSource),
             "ATTACHMENT_SOURCE_LIVES_THROUGH_PULL: the linked source stays usable until its task finishes and is then disposed");
-        check(cancelled && !parent.IsCancellationRequested,
-            "ATTACHMENT_ABANDON_CANCELS_ACTIVE_PULL: an active pull is cancelled without cancelling its parent");
+        await AbandonActivePullAsync(scratch, identity, check);
+    }
+
+    private static async Task AbandonActivePullAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var (sender, recipient) = await PairedAsync(scratch, "cancel-active", new TestClock(), identity);
+        await using (sender)
+        await using (recipient)
+        {
+            var message = SendAttached(sender, sender.Register("sender"), recipient.Register("recipient"),
+                Source(scratch, "cancel-active", "file.txt", "synthetic"u8.ToArray()));
+            var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            recipient.Federation.AttachmentHandler = inner => new PendingFileRequest(inner, started, release.Task);
+            var forward = Submit(sender, recipient, message);
+            try
+            {
+                var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                bool active = !token.IsCancellationRequested;
+                recipient.Federation.Abandon((sender.Store.BrokerId, message.Id), recipient.Attachments!);
+                check(active && token.IsCancellationRequested,
+                    "ATTACHMENT_ABANDON_CANCELS_ACTIVE_PULL: Abandon cancels the outstanding file request for the registered pull");
+            }
+            finally
+            {
+                release.TrySetResult();
+                await forward;
+            }
+        }
+    }
+
+    private sealed class PendingFileRequest(HttpMessageHandler inner, TaskCompletionSource<CancellationToken> started, Task release)
+        : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            started.TrySetResult(token);
+            await release.WaitAsync(token);
+            return new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
+        }
     }
 
     private static bool IsDisposed(CancellationTokenSource source)
