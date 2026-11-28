@@ -11,8 +11,9 @@
     take the newest release from Get-NewestPublishedRelease:
 
       - gh release list, published releases only (drafts and pre-releases excluded), whenever gh can answer;
-      - a list gh DID read that holds no published v<version> release is refused, NO_PUBLISHED_APP_RELEASE, in CI and
-        locally: that is the server's answer, and a local tag must not stand in for it;
+      - the whole list is read (gh api --paginate); a list that is only partly read is refused as RELEASE_LIST_INCOMPLETE;
+      - a list gh DID read in full that holds no published v<version> release is refused, NO_PUBLISHED_APP_RELEASE, in CI
+        and locally: that is the server's answer, and a local tag must not stand in for it;
       - in CI (GITHUB_ACTIONS=true) a gh that cannot answer is a FAILURE, PUBLISHED_RELEASES_UNREADABLE: CI must
         read releases, and its step gives gh a token (GH_TOKEN in build.yml);
       - on a local run, a gh that is missing or cannot answer is DEGRADED: said on a warning line and in the
@@ -32,31 +33,33 @@ $script:ReleaseRepository = 'bigfnj/desktop-ai-companion'
 # The releases page catalog.json's app.releases names, built from the same repository the selector reads.
 function Get-ReleasePageUrl { return ('https://github.com/' + $script:ReleaseRepository + '/releases') }
 
+# The WHOLE Releases list (Codex's round-2 review, c85e1e74): `gh release list --limit 100` stopped at 100 releases, and 100
+# non-app releases are no proof that no older app release exists. gh api --paginate follows every page to the end; the jq
+# filter keeps published releases only (no drafts, no pre-releases) and prints one tag per line, so no JSON is parsed here
+# (Windows PowerShell 5.1's ConvertFrom-Json once read the whole list as one joined value). Complete is true only when gh
+# exited 0 having followed every page; a reader that cannot say so is taken as incomplete by Get-NewestPublishedRelease.
 function Read-PublishedReleaseTags([string]$Repository) {
     $gh = @(Get-Command gh -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
-    if ($null -eq $gh) { return [pscustomobject]@{ Ok = $false; Reason = 'gh is not on PATH'; Tags = @() } }
+    if ($null -eq $gh) { return [pscustomobject]@{ Ok = $false; Complete = $false; Reason = 'gh is not on PATH'; Tags = @() } }
     $previousPreference = $ErrorActionPreference
     try {
         # Continue for the native call: under Windows PowerShell 5.1 a gh stderr line is otherwise a terminating error.
         $ErrorActionPreference = 'Continue'
-        $text = (@(& $gh.Source release list --repo $Repository --exclude-drafts --exclude-pre-releases --limit 100 --json tagName 2>$null) -join "`n")
+        $text = (@(& $gh.Source api --paginate ('repos/' + $Repository + '/releases?per_page=100') --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' 2>$null) -join "`n")
         $exit = $LASTEXITCODE
     }
-    catch { return [pscustomobject]@{ Ok = $false; Reason = ('gh release list could not run: ' + $_.Exception.GetType().Name); Tags = @() } }
+    catch { return [pscustomobject]@{ Ok = $false; Complete = $false; Reason = ('gh api could not run: ' + $_.Exception.GetType().Name); Tags = @() } }
     finally { $ErrorActionPreference = $previousPreference }
-    if ($exit -ne 0) { return [pscustomobject]@{ Ok = $false; Reason = "gh release list failed (exit $exit)"; Tags = @() } }
-    try { $tags = @(ConvertFrom-ReleaseListJson $text) }
-    catch { return [pscustomobject]@{ Ok = $false; Reason = 'gh release list answered with text that is not JSON'; Tags = @() } }
-    return [pscustomobject]@{ Ok = $true; Reason = ''; Tags = $tags }
+    if ($exit -ne 0) { return [pscustomobject]@{ Ok = $false; Complete = $false; Reason = "gh api releases failed (exit $exit)"; Tags = @() } }
+    return [pscustomobject]@{ Ok = $true; Complete = $true; Reason = ''; Tags = @(ConvertFrom-ReleaseTagLines $text) }
 }
 
-# gh's --json tagName answer, [{"tagName":"v1.12.0"},...], as tag names. Assigned before it is enumerated: Windows
-# PowerShell 5.1's ConvertFrom-Json writes a JSON array as ONE pipeline object, so piping its result straight on read
-# every row's tagName as one joined string, and the real list read as "no published v* release" there (measured
-# 2026-11-25; PowerShell 7 enumerates).
-function ConvertFrom-ReleaseListJson([string]$Text) {
-    $parsed = ConvertFrom-Json -InputObject $Text
-    foreach ($row in @($parsed)) { [string]$row.tagName }
+# gh's --jq answer, one tag per line, as tag names: CR and blank lines dropped.
+function ConvertFrom-ReleaseTagLines([string]$Text) {
+    foreach ($line in ($Text -split "`n")) {
+        $tag = $line.Trim()
+        if ($tag.Length -gt 0) { $tag }
+    }
 }
 
 function Read-LocalVersionTags([string]$RepoRoot) {
@@ -99,17 +102,26 @@ function Get-NewestPublishedRelease {
 
     $releases = & $ListReleases $Repository
     $reason = [string]$releases.Reason
+    # An INCOMPLETE list is said to be incomplete (Codex's round-2 review): it can neither prove that no app release exists
+    # (an older one may sit past what was read) nor name the newest (a later page can hold a higher version). A reader that
+    # does not say whether its list is complete is taken as incomplete.
+    $complete = ($null -ne $releases.PSObject.Properties['Complete']) -and [bool]$releases.Complete
+    if ($releases.Ok -and -not $complete) {
+        throw ('RELEASE_LIST_INCOMPLETE: only part of the Releases list of ' + $Repository + ' was read' +
+               $(if ($reason) { ' (' + $reason + ')' } else { '' }) + ', so the newest published release cannot be named. ' +
+               'Re-run when the whole list can be read.')
+    }
     if ($releases.Ok) {
         $newest = Select-NewestVersionTag @($releases.Tags)
         if ($null -ne $newest) {
             return [pscustomobject]@{ Version = $newest; Degraded = $false
-                Source = "the newest published release of $Repository (gh release list)" }
+                Source = "the newest published release of $Repository (gh api, every page)" }
         }
         # An ANSWER, not an outage (Codex's review of lane E, 14ca9b52): gh read the list and it holds no published app
         # release, so a local v* tag must not stand in for one, in CI or locally. Before this, such an answer took the
         # same warned fallback as an unreadable list, and a local run could write a catalog advertising a tag the server
         # had just said was not released.
-        throw ('NO_PUBLISHED_APP_RELEASE: gh release list read ' + $Repository + ' and it names no published v<version> ' +
+        throw ('NO_PUBLISHED_APP_RELEASE: gh read every page of ' + $Repository + '''s releases' + ' and it names no published v<version> ' +
                'release (' + @($releases.Tags).Count + ' release(s) listed, none an app release), so no app.version can be ' +
                'advertised. Publish the release first; a local tag is not a release.')
     }

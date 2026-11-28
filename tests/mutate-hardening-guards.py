@@ -6993,11 +6993,17 @@ CASES = (
      b"    <EmbedAllSources>false</EmbedAllSources>\n",
      b"    <EmbedAllSources>true</EmbedAllSources>\n",
      "-- DesktopAICompanion.Contracts EmbedAllSources"),
+    # Re-pointed by lane bl/e round 3 (Codex c85e1e74): the reader pages with gh api; the mutant drops the published filter.
     ("lane-e-release: the release reader no longer excludes drafts and pre-releases",
      os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
-     b"release list --repo $Repository --exclude-drafts --exclude-pre-releases --limit 100",
-     b"release list --repo $Repository --limit 100",
-     "lane bl/e: WITNESS ReleaseVersions.ps1 reads published releases with gh and decides the CI refusal by GITHUB_ACTIONS"),
+     b"--jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'",
+     b"--jq '.[] | .tag_name'",
+     "lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh"),
+    ("lane-e-release: the release reader stops paging",
+     os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
+     b"& $gh.Source api --paginate (",
+     b"& $gh.Source api (",
+     "lane bl/e: WITNESS ReleaseVersions.ps1 reads every page of published releases with gh"),
 )
 
 

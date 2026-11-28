@@ -1131,9 +1131,9 @@ $releaseLibraryPath = Join-Path $RepoRoot 'packaging\ReleaseVersions.ps1'
 . $releaseLibraryPath
 Write-Host ('LOADED packaging/ReleaseVersions.ps1 sha256 ' + (Get-Sha256Hex ([IO.File]::ReadAllBytes($releaseLibraryPath))))
 $rvTags = { param($root) [pscustomobject]@{ Ok = $true; Tags = @('v1.11.2', 'v1.13.0', 'v1.12.0', 'vnext') } }
-$rvPublished = { param($repo) [pscustomobject]@{ Ok = $true; Reason = ''; Tags = @('v1.11.2', 'v1.12.0') } }
-$rvNoGh = { param($repo) [pscustomobject]@{ Ok = $false; Reason = 'gh is not on PATH'; Tags = @() } }
-$rvEmpty = { param($repo) [pscustomobject]@{ Ok = $true; Reason = ''; Tags = @() } }
+$rvPublished = { param($repo) [pscustomobject]@{ Ok = $true; Complete = $true; Reason = ''; Tags = @('v1.11.2', 'v1.12.0') } }
+$rvNoGh = { param($repo) [pscustomobject]@{ Ok = $false; Complete = $false; Reason = 'gh is not on PATH'; Tags = @() } }
+$rvEmpty = { param($repo) [pscustomobject]@{ Ok = $true; Complete = $true; Reason = ''; Tags = @() } }
 $rvNoTags = { param($root) [pscustomobject]@{ Ok = $true; Tags = @() } }
 Invoke-Case 'RV_PUBLISHED_WINS' 'a v1.13.0 tag whose release failed loses to the newest published release, v1.12.0' {
     $r = Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $true -ListReleases $rvPublished -ListTags $rvTags
@@ -1154,7 +1154,7 @@ Invoke-Case 'RV_EMPTY_ANSWER_REFUSED' 'an empty Releases list gh answered is ref
         $null -ne $local -and $local.StartsWith('NO_PUBLISHED_APP_RELEASE: ', [StringComparison]::Ordinal)
 }
 Invoke-Case 'RV_NON_APP_ANSWER_REFUSED' 'a Releases list holding only non-app tags is refused locally, though usable local tags stand beside it' {
-    $rvNonApp = { param($repo) [pscustomobject]@{ Ok = $true; Reason = ''; Tags = @('agentbroker-1.9.0', 'vnext', 'notes') } }
+    $rvNonApp = { param($repo) [pscustomobject]@{ Ok = $true; Complete = $true; Reason = ''; Tags = @('agentbroker-1.9.0', 'vnext', 'notes') } }
     $m = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $false -ListReleases $rvNonApp -ListTags $rvTags 3>$null }
     $null -ne $m -and $m.StartsWith('NO_PUBLISHED_APP_RELEASE: ', [StringComparison]::Ordinal)
 }
@@ -1164,7 +1164,7 @@ Invoke-Case 'RV_ONE_REPOSITORY' 'the Releases list is read from the repository t
     try {
         $env:GITHUB_REPOSITORY = 'synthetic/fork'
         $r = Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $true -ListTags $rvTags -ListReleases {
-            param($repo) $script:rvAsked = $repo; [pscustomobject]@{ Ok = $true; Reason = ''; Tags = @('v1.12.0') } }
+            param($repo) $script:rvAsked = $repo; [pscustomobject]@{ Ok = $true; Complete = $true; Reason = ''; Tags = @('v1.12.0') } }
     }
     finally { if ($null -eq $saved) { Remove-Item Env:GITHUB_REPOSITORY -ErrorAction SilentlyContinue } else { $env:GITHUB_REPOSITORY = $saved } }
     $script:rvAsked -ceq 'bigfnj/desktop-ai-companion' -and (Get-ReleasePageUrl) -ceq ('https://github.com/' + $script:rvAsked + '/releases') -and
@@ -1174,10 +1174,28 @@ Invoke-Case 'RV_NOTHING_READABLE_REFUSES' 'a local run with no readable releases
     $m = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $false -ListReleases $rvNoGh -ListTags $rvNoTags 3>$null }
     $null -ne $m -and $m.StartsWith('Coverage narrowed silently: ', [StringComparison]::Ordinal)
 }
-Invoke-Case 'RV_GH_JSON_READ_PER_ROW' 'gh''s JSON answer reads as one tag per row under this PowerShell, so the real list is not one joined string' {
-    $tags = @(ConvertFrom-ReleaseListJson '[{"tagName":"v1.12.0"},{"tagName":"v1.11.2"},{"tagName":"v1.11.1"}]')
-    $one = @(ConvertFrom-ReleaseListJson '[{"tagName":"v1.12.0"}]')
+Invoke-Case 'RV_GH_LINES_READ_PER_TAG' 'gh''s paged answer, one tag per line, reads as one tag per line under this PowerShell, blank lines and CRLF dropped' {
+    $tags = @(ConvertFrom-ReleaseTagLines "v1.12.0`r`nv1.11.2`n`nv1.11.1`n")
+    $one = @(ConvertFrom-ReleaseTagLines 'v1.12.0')
     ($tags -join '|') -ceq 'v1.12.0|v1.11.2|v1.11.1' -and ($one -join '|') -ceq 'v1.12.0' -and (Select-NewestVersionTag $tags) -eq [version]'1.12.0'
+}
+# Codex's round-2 review (c85e1e74): the list is read to exhaustion, and a list a reader says is INCOMPLETE is said to be so,
+# never answered with "publish a release" (an older app release may sit past the part that was read) nor trusted for the
+# newest (a later page can hold a higher version), in CI and locally alike.
+Invoke-Case 'RV_INCOMPLETE_SAID_NOT_PUBLISH' 'an incomplete list holding no app release is refused as incomplete, not with "publish a release"' {
+    $rvPartial = { param($repo) [pscustomobject]@{ Ok = $true; Complete = $false; Reason = 'stopped after 100 releases'; Tags = @('notes') } }
+    $m = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $false -ListReleases $rvPartial -ListTags $rvTags 3>$null }
+    $null -ne $m -and $m.StartsWith('RELEASE_LIST_INCOMPLETE: ', [StringComparison]::Ordinal) -and -not $m.Contains('Publish the release')
+}
+Invoke-Case 'RV_INCOMPLETE_NOT_TRUSTED_FOR_NEWEST' 'an incomplete list holding an app release is refused too, since a later page can hold a higher version' {
+    $rvPartialApp = { param($repo) [pscustomobject]@{ Ok = $true; Complete = $false; Reason = 'stopped after 100 releases'; Tags = @('v1.12.0') } }
+    $m = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $true -ListReleases $rvPartialApp -ListTags $rvTags }
+    $null -ne $m -and $m.StartsWith('RELEASE_LIST_INCOMPLETE: ', [StringComparison]::Ordinal)
+}
+Invoke-Case 'RV_UNSAID_COMPLETENESS_IS_INCOMPLETE' 'a reader that does not say whether its list is complete is taken as incomplete' {
+    $rvSilent = { param($repo) [pscustomobject]@{ Ok = $true; Reason = ''; Tags = @('v1.12.0') } }
+    $m = Get-ThrownMessage { Get-NewestPublishedRelease -RepoRoot 'C:\synthetic' -RequireReleases $false -ListReleases $rvSilent -ListTags $rvTags 3>$null }
+    $null -ne $m -and $m.StartsWith('RELEASE_LIST_INCOMPLETE: ', [StringComparison]::Ordinal)
 }
 Invoke-Case 'RV_CI_DECIDED_BY_ENVIRONMENT' 'with no explicit choice, GITHUB_ACTIONS=true makes the unreadable list a refusal (WITNESS: unset, it degrades)' {
     $saved = $env:GITHUB_ACTIONS
