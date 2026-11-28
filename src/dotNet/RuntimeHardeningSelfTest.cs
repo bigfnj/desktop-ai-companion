@@ -2042,6 +2042,32 @@ namespace DesktopAICompanion
                     RemoteCatalogClient.ParseAppVersion("") == "");
                 Check("update: a non-string version is refused rather than coerced",
                     RemoteCatalogClient.ParseAppVersion("{\"app\":{\"version\":19.8}}") == "");
+                // ---- lane bl/d round 2 ---- N-bd-host-policy-1-07: an exception no catch takes is named and ends the process
+                // with exit 70. The probe is this exe, launched with --last-chance-selftest, which throws on a worker thread
+                // through the handler Main installs first: the real registration and the real handler, not a call to it.
+                string lastChance;
+                try
+                {
+                    var probe = new System.Diagnostics.ProcessStartInfo(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName, LastChance.SelfTestFlag)
+                    {
+                        UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true,
+                        StandardErrorEncoding = System.Text.Encoding.UTF8, StandardOutputEncoding = System.Text.Encoding.UTF8,
+                    };
+                    using (System.Diagnostics.Process child = System.Diagnostics.Process.Start(probe))
+                    {
+                        System.Threading.Tasks.Task<string> err = child.StandardError.ReadToEndAsync();
+                        child.StandardOutput.ReadToEndAsync();
+                        bool exited = child.WaitForExit(30000);
+                        if (!exited) { try { child.Kill(); } catch { } }
+                        lastChance = (exited ? "exit " + child.ExitCode : "did not exit") + ", said: " + (err.Wait(5000) ? err.Result.Trim() : "(nothing)");
+                    }
+                }
+                catch (Exception ex) { lastChance = "could not run the probe: " + ex.GetType().Name; }
+                string lastChanceWant = "exit 70, said: " + LastChance.Describe(new InvalidOperationException(LastChance.ProbeMessage));
+                Check("last chance: an exception no catch takes is named on standard error and ends the process with exit 70 (" +
+                      lastChanceWant + " expected; got " + lastChance + ")",
+                    lastChance == lastChanceWant);
+
                 // ---- lane bl/d ----
                 // N-bd-w6-docs-1-04 (owner decision): the weekly companion check TELLS the user, with the count, and says
                 // nothing when every companion is current.

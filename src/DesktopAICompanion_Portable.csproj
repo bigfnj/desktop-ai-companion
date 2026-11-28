@@ -221,6 +221,7 @@
       <DependentUpon>FormDebug.cs</DependentUpon>
     </Compile>
     <Compile Include="dotNet\Program.cs" />
+    <Compile Include="dotNet\LastChance.cs" />
     <Compile Include="Properties\AssemblyInfoPortable.cs" />
     <Compile Include="Tools\XmlToDot.cs" />
     <Compile Include="dotNet\Xml.cs" />
