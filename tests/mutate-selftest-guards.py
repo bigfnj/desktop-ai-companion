@@ -30445,10 +30445,23 @@ CASES = (
      "Public privacy module zip self-test failed: the package inventory did not pass a covered repository"),
     ("lane-e-zipscan: a package modules.json lists may be missing without being named",
      PRIVACY_PS1,
-     b"        if (@($readIds | Where-Object { $_ -ieq $id }).Count -eq 0) {\n",
+     b"        if ($atPath.Count -eq 0) {\n",
      b"        if ($false) {\n",
      None, None, PRIVACY, None,
      "Public privacy module zip self-test failed: the package inventory did not pass a covered repository"),
+    # Codex's review d6cc3f1d: a nested path, or an entry at a stage other than 0, satisfies the inventory again.
+    ("lane-e-zipscan: a nested zip with the package's name satisfies the inventory again",
+     PRIVACY_PS1,
+     b"        $atPath = @($zipRecords | Where-Object { $_.Path -ceq $expected })\n",
+     b"        $atPath = @($zipRecords | Where-Object { [IO.Path]::GetFileName($_.Path) -ceq ($id + '.zip') })\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: a nested or unmerged zip satisfied the inventory"),
+    ("lane-e-zipscan: an unmerged zip satisfies the inventory again",
+     PRIVACY_PS1,
+     b"        elseif ($atPath.Count -ne 1 -or $atPath[0].Stage -cne '0') {\n",
+     b"        elseif ($atPath.Count -ne 1) {\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: a nested or unmerged zip satisfied the inventory"),
     # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
     # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
     # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.

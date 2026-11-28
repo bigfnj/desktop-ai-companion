@@ -633,13 +633,15 @@ function Get-ModuleZipPrivacyOffenders([psobject]$Needles, [string]$Repository =
     $coverage = New-Object 'Collections.Generic.List[string]'
     $zips = 0
     $judged = 0
-    $readIds = New-Object 'Collections.Generic.List[string]'
+    # Every index record the pathspec lists is scanned (nested paths and every stage included, so nothing listed goes
+    # unread), and each is kept with its exact path and stage for the inventory below.
+    $zipRecords = New-Object 'Collections.Generic.List[object]'
     foreach ($record in $listed.Output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
         $tab = $record.IndexOf("`t")
         $entry = $record.Substring(0, $tab).Split(' ')
         $path = $record.Substring($tab + 1)
         $zips++
-        $readIds.Add([IO.Path]::GetFileNameWithoutExtension($path))
+        $zipRecords.Add([pscustomobject]@{ Path = $path; Stage = $entry[2] })
         $found = Find-ZipBinaryPrivacyHits (Read-IndexedBlobBytes $entry[1] $Repository) $ours $Needles
         $judged += @($found.Judged).Count
         foreach ($hit in @($found.Hits)) { $offenders.Add($path + ' -> ' + $hit) }
@@ -650,9 +652,18 @@ function Get-ModuleZipPrivacyOffenders([psobject]$Needles, [string]$Repository =
         throw ('Coverage narrowed silently: no committed module zip was read, or not one assembly of this repository in one (' +
                $zips + ' zip(s), ' + $judged + ' assembly file(s) judged), while modules-dist/modules.json lists ' + $inventory.Count + '.')
     }
+    # A listed package is satisfied only by ONE stage-0 entry at exactly modules-dist/<id>.zip (Codex's review d6cc3f1d): the
+    # pathspec also matches nested paths, and a basename match let modules-dist/archive/kit.zip alone, or a sole stage-2
+    # modules-dist/kit.zip, stand for kit.zip.
     foreach ($id in $inventory) {
-        if (@($readIds | Where-Object { $_ -ieq $id }).Count -eq 0) {
-            $coverage.Add('modules-dist/' + $id + '.zip: listed in modules-dist/modules.json, not committed')
+        $expected = 'modules-dist/' + $id + '.zip'
+        $atPath = @($zipRecords | Where-Object { $_.Path -ceq $expected })
+        if ($atPath.Count -eq 0) {
+            $coverage.Add($expected + ': listed in modules-dist/modules.json, not committed')
+        }
+        elseif ($atPath.Count -ne 1 -or $atPath[0].Stage -cne '0') {
+            $coverage.Add($expected + ': ' + $atPath.Count + ' index ' + $(if ($atPath.Count -eq 1) { 'entry' } else { 'entries' }) + ' at stage ' +
+                          (@($atPath | ForEach-Object { $_.Stage }) -join ',') + ', not one merged entry')
         }
     }
     if ($coverage.Count -gt 0) {
@@ -1768,6 +1779,42 @@ public sealed class PrivacyChunkedStream : MemoryStream {
             throw ('Public privacy module zip self-test failed: the package inventory did not pass a covered repository, name a whole ' +
                    'missing package and refuse a repository with no zip (covered ' + $pkgCovered.Zips + ' zip(s), ' + $pkgCovered.Judged +
                    ' assembly file(s); missing: ' + $pkgMissing + '; none: ' + $pkgNone + ')')
+        }
+        $count++
+        # ---- lane bl/e ---- ONLY THE EXACT, MERGED PATH COUNTS (Codex's review d6cc3f1d). The pathspec modules-dist/*.zip
+        # also lists nested paths and every index stage, and a basename match let modules-dist/archive/kit.zip alone, or a
+        # sole stage-2 modules-dist/kit.zip, satisfy the inventory's kit. With modules.json listing kit alone: the nested
+        # copy alone is refused as kit.zip not committed; a stage-2 kit.zip alone (staged through update-index --index-info)
+        # is refused as not one merged entry.
+        [IO.File]::WriteAllText($pkgInventory, '{ "modules": [ { "id": "kit" } ] }')
+        [void](Step @('add', '--', 'modules-dist/modules.json') $pkgRepo)
+        [void][IO.Directory]::CreateDirectory((Join-Path $pkgRepo 'modules-dist\archive'))
+        [IO.File]::Copy((Join-Path $pkgRepo 'modules-dist\kit.zip'), (Join-Path $pkgRepo 'modules-dist\archive\kit.zip'))
+        [void](Step @('add', '--', 'modules-dist/archive/kit.zip') $pkgRepo)
+        $pkgNested = ''
+        try { $null = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo } catch { $pkgNested = $_.Exception.Message }
+        [void](Step @('rm', '-q', '--cached', '--', 'modules-dist/archive/kit.zip') $pkgRepo)
+        $pkgBlob = Step @('hash-object', '-w', '--', 'modules-dist/kit.zip') $pkgRepo
+        $stageStart = [Diagnostics.ProcessStartInfo]::new('git')
+        $stageStart.UseShellExecute = $false; $stageStart.CreateNoWindow = $true
+        $stageStart.RedirectStandardInput = $true; $stageStart.RedirectStandardOutput = $true; $stageStart.RedirectStandardError = $true
+        foreach ($argument in @('-C', $pkgRepo, 'update-index', '--index-info')) { $stageStart.ArgumentList.Add($argument) }
+        $stageProcess = [Diagnostics.Process]::Start($stageStart)
+        try {
+            $stageProcess.StandardInput.Write("100644 " + $pkgBlob + " 2`tmodules-dist/kit.zip`n")
+            $stageProcess.StandardInput.Close()
+            [void]$stageProcess.StandardOutput.ReadToEnd(); [void]$stageProcess.StandardError.ReadToEnd()
+            if (-not $stageProcess.WaitForExit(30000) -or $stageProcess.ExitCode -ne 0) { throw 'Synthetic repository step failed: git update-index --index-info' }
+        }
+        finally { $stageProcess.Dispose() }
+        $pkgStages = Step @('ls-files', '-s', '--', 'modules-dist/kit.zip') $pkgRepo
+        $pkgUnmerged = ''
+        try { $null = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo } catch { $pkgUnmerged = $_.Exception.Message }
+        if (-not $pkgNested.Contains('modules-dist/kit.zip: listed in modules-dist/modules.json, not committed') -or
+            $pkgStages -notmatch ' 2\tmodules-dist/kit\.zip$' -or
+            -not $pkgUnmerged.Contains('modules-dist/kit.zip: 1 index entry at stage 2, not one merged entry')) {
+            throw ('Public privacy module zip self-test failed: a nested or unmerged zip satisfied the inventory (nested: ' + $pkgNested +
+                   '; staged as ' + $pkgStages + '; unmerged: ' + $pkgUnmerged + ')')
         }
         $count++
         $casesPassed = $true
