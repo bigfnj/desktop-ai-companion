@@ -7032,13 +7032,9 @@ CASES = (
      b"$_.FullName -ceq 'native/NOTICE-libwebp.txt' })",
      b"$_.FullName -ceq 'native/NOTICE-libwebp.missing' })",
      "petstudio.zip carries it and the notices name it -- petstudio.zip holds 0 native/NOTICE-libwebp.txt entries"),
-    # N-fulltier-1123-06: a plain build of ModuleKit or Contracts embeds untracked or all sources again.
-    # "lane-e-kitbytes:" for one --only.
-    ("lane-e-kitbytes: ModuleKit stops setting EmbedUntrackedSources false",
-     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "DesktopAICompanion.ModuleKit.csproj"),
-     b"    <EmbedUntrackedSources>false</EmbedUntrackedSources>\n",
-     b"",
-     "-- DesktopAICompanion.ModuleKit EmbedUntrackedSources"),
+    # N-fulltier-1123-06: a plain build of Contracts embeds untracked or all sources again. "lane-e-kitbytes:" for one
+    # --only. The ModuleKit case is retired with ModuleKit's half, which is held until the next AgentBroker payload release
+    # (any ModuleKit commit stales every module zip); it returns with those two properties.
     ("lane-e-kitbytes: Contracts embeds all sources again",
      os.path.join(REPO, "src", "DesktopAICompanion.Contracts", "DesktopAICompanion.Contracts.csproj"),
      b"    <EmbedAllSources>false</EmbedAllSources>\n",

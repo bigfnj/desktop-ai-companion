@@ -268,7 +268,8 @@ ships inside every zip), so it needs every module republished. Do not expect tha
 already published. ModuleKit and each module's own assembly carry the commit in their version stamp (the version, a
 plus sign and the commit), so a build at a later commit makes other bytes even when no code changed. What was measured
 for N-fulltier-1123-06 (2026-11-27) is narrower: at one revision, a plain `dotnet build -c Release` and a shipping
-build of ModuleKit (and of Contracts) hash equal. So at the republish, compare the actual artifacts: for each zip,
+build of Contracts hash equal. ModuleKit's half of that change is held until the next AgentBroker payload release,
+because it would stale every zip, agentbroker.zip included. So at a republish, compare the actual artifacts: for each zip,
 list the entries whose bytes differ from the zip it replaces (`git show origin/master:modules-dist/<id>.zip`) and
 account for each before merging. ModuleKit or the module's own assembly differing by its stamp is expected; a
 third-party assembly or any other entry that changed is a real change to read.

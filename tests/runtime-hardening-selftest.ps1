@@ -8104,15 +8104,18 @@ $leRelFreshnessStep = @(& $leSteps 'build.yml' | Where-Object { $_ -cmatch '(?m)
 if ($leRelFreshnessStep.Count -ne 1 -or $leRelFreshnessStep[0] -cnotmatch '(?m)^        env:\r?\n          GH_TOKEN: \$\{\{ github\.token \}\}\r?$') {
     $leRelFaults += ('build.yml''s freshness step (' + $leRelFreshnessStep.Count + ' found) does not give gh GH_TOKEN')
 }
-# A PLAIN BUILD OF CONTRACTS OR MODULEKIT EQUALS A SHIPPING BUILD (N-fulltier-1123-06): each project sets
-# EmbedUntrackedSources and EmbedAllSources false itself, as every shipping route passed on its command line, so a plain
-# dotnet build -c Release no longer embeds the two generated obj sources (measured 2026-11-27: at one revision, plain and
-# shipping builds hash equal). It does not make a republish reproduce the published zips: both assemblies carry the commit
-# in their version stamp, so their bytes move per commit, a ModuleKit commit still needs every zip republished, and the
-# release checklist says to compare the actual artifacts at that republish. XML comments stripped, so a commented-out property does not count. WITNESS: both read.
+# A PLAIN BUILD OF CONTRACTS EQUALS A SHIPPING BUILD (N-fulltier-1123-06): the project sets EmbedUntrackedSources and
+# EmbedAllSources false itself, as every shipping route passed on its command line, so a plain dotnet build -c Release no
+# longer embeds the two generated obj sources (measured 2026-11-27: at one revision, plain and shipping builds hash equal).
+# It does not make a later build reproduce published bytes: the assembly carries the commit in its version stamp.
+# MODULEKIT'S HALF IS HELD (coordinator's decision at integration, 2026-11-28): the same two properties in
+# DesktopAICompanion.ModuleKit.csproj land with the next AgentBroker payload release, because any ModuleKit commit stales
+# every module zip, agentbroker.zip included, and agentbroker.zip is republished only through
+# docs/agentbroker-release-provenance.md (a real installation and installed acceptance), which this release does not run.
+# XML comments stripped, so a commented-out property does not count. WITNESS: the project read.
 $leKitFaults = @()
 $leKitRead = 0
-foreach ($leKit in @('DesktopAICompanion.Contracts', 'DesktopAICompanion.ModuleKit')) {
+foreach ($leKit in @('DesktopAICompanion.Contracts')) {
     $leKitText = [regex]::Replace((Get-Content -LiteralPath (Join-Path $repoRoot ('src\' + $leKit + '\' + $leKit + '.csproj')) -Raw), '(?s)<!--.*?-->', '')
     if ($leKitText -cmatch '<EnableSourceLink>false</EnableSourceLink>') { $leKitRead++ }
     foreach ($leKitProperty in @('EmbedUntrackedSources', 'EmbedAllSources')) {
@@ -8120,8 +8123,8 @@ foreach ($leKit in @('DesktopAICompanion.Contracts', 'DesktopAICompanion.ModuleK
             ([regex]::Matches($leKitText, '<' + $leKitProperty + '\b')).Count -ne 1) { $leKitFaults += ($leKit + ' ' + $leKitProperty) }
     }
 }
-Assert-True ($leKitRead -eq 2 -and $leKitFaults.Count -eq 0) (
-    "lane bl/e: Contracts and ModuleKit each set EmbedUntrackedSources and EmbedAllSources false exactly once (WITNESS: $leKitRead of 2 projects read)" +
+Assert-True ($leKitRead -eq 1 -and $leKitFaults.Count -eq 0) (
+    "lane bl/e: Contracts sets EmbedUntrackedSources and EmbedAllSources false exactly once (WITNESS: $leKitRead of 1 project read)" +
     $(if ($leKitFaults.Count) { ' -- ' + ($leKitFaults -join ', ') } else { '' }))
 Assert-True ($leRelLibrary -cmatch '\$env:GITHUB_ACTIONS -eq ''true''' -and $leRelLibrary -cmatch 'api --paginate \(' -and
              $leRelLibrary -cmatch 'select\(\.draft == false and \.prerelease == false\)' -and $leRelLibrary -cmatch '--jq ''\[length\], ') (
