@@ -1158,7 +1158,13 @@ namespace DesktopAICompanion
                     // next animation), whose respawn needs the running app. "without it" is the same walk with the probe left
                     // out of the list while it is still shown above the ridden window on the live desktop, so it also proves
                     // the walk read the list.
-                    string coverControl;
+                    // Then the SAME probe's cloak is toggled (lane bl/e, N-bd-int-w3-04): listed over the edge, cloaked it must
+                    // not cover and uncloaked it must, asked of CheckTopWindow directly, so the cloak is shown to be the
+                    // discriminator in a passing build and the negative ride check no longer rests on the respawn that
+                    // faults under this flag. It also answers N-bd-int-w3-07: a walk that ignores the list fails here and in
+                    // the positive control on answers that went FALSE for the listed probe (measured 2026-11-27), which no
+                    // other window on the desktop can cause, so that case's verdict comes from the probe.
+                    string coverControl, cloakToggle;
                     using (var ridden = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
                                ShowInTaskbar = false, Bounds = new Rectangle(340, 480, 600, 300) })
                     using (var cover = probeForm("ride cover probe"))
@@ -1171,11 +1177,22 @@ namespace DesktopAICompanion
                         rider.ZOrderWalkForSelfTest = new[] { ridden.Handle };
                         bool alone = rider.CheckTopWindowForSelfTest();
                         coverControl = "covered " + covered + ", without it " + alone + " [" + probeState(cover.Handle) + "]";
+                        int cloakOn = 1, cloakOff = 0;
+                        int hrOn = RideDwmSetWindowAttribute(cover.Handle, 13, ref cloakOn, 4);
+                        rider.ZOrderWalkForSelfTest = new[] { cover.Handle, ridden.Handle };
+                        bool cloakedCovers = rider.CheckTopWindowForSelfTest();
+                        int hrOff = RideDwmSetWindowAttribute(cover.Handle, 13, ref cloakOff, 4);
+                        rider.ZOrderWalkForSelfTest = new[] { cover.Handle, ridden.Handle };
+                        bool uncloakedCovers = rider.CheckTopWindowForSelfTest();
+                        cloakToggle = "cloaked " + cloakedCovers + ", uncloaked " + uncloakedCovers + " [hr=" + hrOn + "/" + hrOff + "]";
                     }
                     Check("ride: POSITIVE CONTROL a visible, uncloaked, titled window over the ridden window's top edge covers it " +
                           "(covered True, without it False [visible=True cloaked=False title='ride cover probe'] expected; got " +
                           coverControl + ")",
                           coverControl == "covered True, without it False [visible=True cloaked=False title='ride cover probe']");
+                    Check("ride: the cloak alone decides: the same probe, listed over the ridden window's top edge, covers it uncloaked " +
+                          "and not cloaked (cloaked False, uncloaked True [hr=0/0] expected; got " + cloakToggle + ")",
+                          cloakToggle == "cloaked False, uncloaked True [hr=0/0]");
                     string ramped = ride(1, 400, 400 - 32), steady = ride(2, 400, 400 - 32);
                     Check("ride: a pet whose offset ramps moves with a dragged window by the window's delta alone and still stands " +
                           "on it (moved 40,80 sunk 0 expected; moved " + ramped + ")", ramped == "40,80 sunk 0");

@@ -30296,13 +30296,18 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "host-a11y: settings: a failed-load handle merges its own keys over a file that reads healthy again"),
+    # A documented TWO-GROUP owner (lane bl/e, N-bd-int-w3-26): a Load that reads nothing back breaks every host-a11y
+    # settings check AND the burn-down's settings-damage WITNESS (its healthy file now loads as damaged), measured
+    # 2026-11-27: 12 failing labels, 11 in group host-a11y: and that one in settings damage:. Its second fragment names
+    # that WITNESS, so the in-group rule (N-fulltier-1123-05) grades it FIRED-IN-GROUP instead of COLLATERAL.
     ("host-a11y: module settings Load reads nothing back",
      COMPANION_HOST,
      b"                try { var parsed = Parse(json); state = FileState.Healthy; return parsed; }\n",
      b"                try { Parse(json); state = FileState.Healthy; return null; }\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "host-a11y: settings: WITNESS a healthy settings.json round-trips"),
+     ("host-a11y: settings: WITNESS a healthy settings.json round-trips",
+      "settings damage: WITNESS a healthy settings.json loads with no line")),
     # Round 2 (X1's audit H-r1; the lead's 003-H-round2.md), one case per finding.
     ("host-a11y: H-1 the guard is lifted whatever the write did",
      COMPANION_HOST,
