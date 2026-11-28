@@ -30402,21 +30402,39 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      ("land: the candidates come from the staged list", "hang: the candidates come from the staged list")),
-    # N-bd-w13-contracts-1-02, graded through PRIVACY: the module zip scan stops inflating the embedded PDBs (an identifier
-    # only inside a PDB passes again), or stops counting what it judged (a blind reader passes in silence again).
-    # "lane-e-zipscan:" for one --only.
-    ("lane-e-zipscan: the module zip scan stops reading embedded PDBs (N-bd-w13-contracts-1-02)",
+    # N-bd-w13-contracts-1-02 and Codex's round-2 review (c85e1e74), graded through PRIVACY: the module zip scan loses one of
+    # its readers (decoded PDB document names, the UTF-8 view, the inflated PDB's views), its per-package coverage, or its
+    # reading of project names from the index. Each reader has a fixture only it reaches. "lane-e-zipscan:" for one --only.
+    ("lane-e-zipscan: the scan stops decoding PDB document names (a segmented profile path passes)",
      PRIVACY_PS1,
-     b"                $blobs.Add((Expand-EmbeddedPortablePdb -Image $bytes -Entry $debug))\n",
+     b"    if (@($content.DocumentNames).Count -gt 0) { $texts.Add((@($content.DocumentNames) -join \"`n\")) }\n",
      b"",
      None, None, PRIVACY, None,
      "Public privacy module zip self-test failed"),
-    ("lane-e-zipscan: the module zip scan stops counting what it judged (N-bd-w13-contracts-1-02)",
+    ("lane-e-zipscan: the scan stops reading UTF-8 (an accented namespace in the DLL passes)",
      PRIVACY_PS1,
-     b"            $judged++\n",
+     b"        $texts.Add([Text.Encoding]::UTF8.GetString($Blob))\n",
      b"",
      None, None, PRIVACY, None,
      "Public privacy module zip self-test failed"),
+    ("lane-e-zipscan: the scan stops reading the inflated PDB (a UTF-16 identifier in a record passes)",
+     PRIVACY_PS1,
+     b"    foreach ($pdb in @($content.Pdbs)) { & $addViews ([byte[]]$pdb) }\n",
+     b"",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed"),
+    ("lane-e-zipscan: per-package coverage stops naming a package that lacks its own assembly",
+     PRIVACY_PS1,
+     b"        if (@($Judged | Where-Object { $_ -ieq $required }).Count -eq 0) { $faults.Add(",
+     b"        if ($false) { $faults.Add(",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: per-package coverage"),
+    ("lane-e-zipscan: project names are read from the working tree again",
+     PRIVACY_PS1,
+     b"        $text = [Text.UTF8Encoding]::new($false, $true).GetString((Read-IndexedBlobBytes $fields[1] $Repository)).TrimStart([char]0xFEFF)\n",
+     b"        $text = [IO.File]::ReadAllText((Join-Path $Repository $path))\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: the project names were not read from the index"),
     # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
     # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
     # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.
