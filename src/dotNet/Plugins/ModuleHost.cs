@@ -29,7 +29,7 @@ namespace DesktopAICompanion.Plugins
     {
         // Directory was here, assigned once and read by nothing: Loaded is private to this type, and
         // its only consumers are ShutdownAll (Module, Alc) and the Modules projection (Module).
-        private sealed class Loaded { public IModule Module; public ModuleLoadContext Alc; public string Folder; }
+        private sealed class Loaded { public IModule Module; public ModuleLoadContext Alc; public string Folder; public string Id; }
         private readonly List<Loaded> _loaded = new List<Loaded>();
         private readonly List<ModuleLoadFailure> _failures = new List<ModuleLoadFailure>();
 
@@ -162,8 +162,9 @@ namespace DesktopAICompanion.Plugins
                     string holder = ownId.Length > 0 ? FolderHolding(ownId) : null;
                     if (holder != null)
                     {
-                        Fail(dir, "another module already loaded declares the id '" + ownId + "' (the folder '" + holder +
-                            "'); two modules with one id would share its data folder and its sign-in grant", log);
+                        // Says which folder WON (Codex review of lane bl/d, R6): the first one this launch's walk loaded.
+                        Fail(dir, "another module already loaded declares the id '" + ownId + "': the folder '" + holder +
+                            "' loaded first and keeps it; two modules with one id would share its data folder and its sign-in grant", log);
                         alc.Unload();
                         continue;
                     }
@@ -188,7 +189,7 @@ namespace DesktopAICompanion.Plugins
                             else attributing.RollBackModuleInit();
                         }
                     }
-                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder });
+                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId });
                     PublishSnapshot();
                     count++;
                     // GUARDED, like the two reads of Info above it. This line dereferenced it bare,
@@ -218,16 +219,22 @@ namespace DesktopAICompanion.Plugins
             return count;
         }
 
-        /// <summary>The folder of the loaded module that declares <paramref name="id"/>, or null when none does.</summary>
+        /// <summary>The folder of the loaded module that declares <paramref name="id"/>, or null when none does. By the id each
+        /// module declared when it was ADMITTED, never its Info getter asked again: a getter that later throws or changes
+        /// must not let a second copy of the id in (Codex review of lane bl/d, R6).</summary>
         private string FolderHolding(string id)
         {
             foreach (Loaded l in _loaded)
-            {
-                ModuleInfo i = null;
-                try { i = l.Module.Info; } catch { }
-                if (i != null && string.Equals((i.Id ?? "").Trim(), id, StringComparison.OrdinalIgnoreCase)) return l.Folder;
-            }
+                if (!string.IsNullOrEmpty(l.Id) && string.Equals(l.Id, id, StringComparison.OrdinalIgnoreCase)) return l.Folder;
             return null;
+        }
+
+        /// <summary>--module-host-selftest: admit <paramref name="module"/> as if it had loaded from <paramref name="folder"/>
+        /// declaring <paramref name="id"/>, so the uniqueness check can be asked about a module whose getter has since failed.</summary>
+        internal void AdmitForSelfTest(IModule module, string folder, string id)
+        {
+            _loaded.Add(new Loaded { Module = module, Folder = folder, Id = id });
+            PublishSnapshot();
         }
 
         private static bool IsPendingRemoval(string dir, IReadOnlyCollection<string> pendingRemoval)

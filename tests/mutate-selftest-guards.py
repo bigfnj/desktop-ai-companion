@@ -525,10 +525,10 @@ CASES = (
     # same place: a failure recorded for every module the loader accepts.
     ("LoadFrom records a spurious failure for every module it loads",
      MODULE_HOST,
-     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder });\n"
+     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId });\n"
      b"                    PublishSnapshot();\n"
      b"                    count++;",
-     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder });\n"
+     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId });\n"
      b"                    PublishSnapshot();\n"
      b'                    _failures.Add(new ModuleLoadFailure { Id = Path.GetFileName(dir), Reason = "spurious" });\n'
      b"                    count++;",
@@ -30663,6 +30663,27 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--aibrain-selftest", "dp-aibrain-selftest.txt",
      "hotkey registrar: a live handle says it is no longer registered once disposed"),
+    # R6: the uniqueness check asks each loaded module's Info getter again, which a failing getter answers with nothing.
+    ("lane bl/d rework: the uniqueness check re-queries Info instead of the admission id (R6, N-audit-1106-257)",
+     MODULE_HOST,
+     b'                if (!string.IsNullOrEmpty(l.Id) && string.Equals(l.Id, id, StringComparison.OrdinalIgnoreCase)) return l.Folder;\n',
+     b'            {\n'
+     b'                ModuleInfo i = null;\n'
+     b'                try { i = l.Module.Info; } catch { }\n'
+     b'                if (i != null && string.Equals((i.Id ?? "").Trim(), id, StringComparison.OrdinalIgnoreCase)) return l.Folder;\n'
+     b'            }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "one id: the id a module declared at admission still refuses a copy after its Info getter fails"),
+    # R6: the refusal no longer says which folder won. A documented two-label owner: both one-id refusal checks read it.
+    ("lane bl/d rework: the duplicate's refusal no longer says which folder won (R6, N-audit-1106-257)",
+     MODULE_HOST,
+     b'"\' loaded first and keeps it; two modules with one id would share its data folder and its sign-in grant", log);\n',
+     b'"\'); two modules with one id would share its data folder and its sign-in grant", log);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("one id: a second module declaring an id already loaded is refused",
+      "one id: the id a module declared at admission still refuses a copy")),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

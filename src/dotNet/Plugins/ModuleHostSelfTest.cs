@@ -1035,11 +1035,36 @@ namespace DesktopAICompanion.Plugins
                     ok &= Check(sb, "one id: a second module declaring an id already loaded is refused, keyed by its folder and naming the " +
                                     "folder that holds the id (" + got + ")",
                         loaded == 1 && f != null && f.Id == "testmodule" &&
-                        f.Reason.StartsWith("another module already loaded declares the id 'testmodule' (the folder 'renamed-testmodule')", StringComparison.Ordinal));
+                        f.Reason.StartsWith("another module already loaded declares the id 'testmodule': the folder 'renamed-testmodule' loaded first and keeps it", StringComparison.Ordinal));
                     int flagged = 0;
                     foreach (string l in lines) if (l.Contains("module 'testmodule' loads from the folder 'renamed-testmodule', which is not named after its id")) flagged++;
                     ok &= Check(sb, "one id: a module whose folder is not named after its id still loads, and the log says so once (" + flagged + " lines)",
                         loaded >= 1 && flagged == 1);
+                }
+                // ---- lane bl/d rework (R6) ---- the id kept from admission still refuses a copy after the first module's Info
+                // stops answering: a loaded module whose getter now throws holds 'testmodule'. A root of its own, with the one
+                // copy: the folders above stay locked by their load contexts until the collector runs.
+                string admittedRoot = SelfTestScratch.Create("module-one-id-admitted");
+                try
+                {
+                    SelfTestScratch.CopyTree(bundled, Path.Combine(admittedRoot, "testmodule"));
+                    using (var loader = new ModuleHost())
+                    {
+                        loader.AdmitForSelfTest(new SilencedInfoModule(), "first-copy", "testmodule");
+                        int loaded = loader.LoadFrom(admittedRoot, oneIdHost, delegate { });
+                        ModuleLoadFailure f = null;
+                        foreach (ModuleLoadFailure x in loader.Failures) if (x != null && x.Id == "testmodule") f = x;
+                        string got = "loaded " + loaded + ", " + (f == null ? "no refusal" : "refused: " + f.Reason);
+                        ok &= Check(sb, "one id: the id a module declared at admission still refuses a copy after its Info getter fails (" + got + ")",
+                            loaded == 0 && f != null &&
+                            f.Reason.StartsWith("another module already loaded declares the id 'testmodule': the folder 'first-copy' loaded first", StringComparison.Ordinal));
+                    }
+                }
+                finally
+                {
+                    string admittedDetail;
+                    if (!SelfTestScratch.TryRelease(admittedRoot, out admittedDetail))
+                        sb.AppendLine("NOTE: scratch left for the next sweep (" + admittedDetail + ")");
                 }
             }
             catch (Exception ex)
@@ -1268,6 +1293,14 @@ namespace DesktopAICompanion.Plugins
             public void Shutdown() { }
             public static bool SelfTest(out string detail) { detail = "sibling"; return true; }
         }
+        /// <summary>A module whose Info getter throws, as a loaded module's may after admission (lane bl/d rework, R6).</summary>
+        private sealed class SilencedInfoModule : IModule
+        {
+            public ModuleInfo Info { get { throw new InvalidOperationException("Info no longer answers"); } }
+            public void Init(IHost host) { }
+            public void Shutdown() { }
+        }
+
         private sealed class BareModule : IModule
         {
             public ModuleInfo Info { get { return new ModuleInfo { Id = "bare", Name = "Bare", Version = "1.0.0" }; } }
