@@ -42,8 +42,10 @@ internal static class PeerReceiptChecks
             !expiredNotice.Contains("was refused by its recipient", StringComparison.Ordinal),
             "PEER_EXPIRED_NOTICE: the sender's notice says the message expired at the paired broker, not that its recipient refused it");
 
+        // A recipient's own Refused acknowledgement reaches this broker as the paired broker's receipt with reason
+        // recipient_receipt (BrokerStore.RecordRecipientReceipt), in every release since the first.
         var refused = Forwarded("Synthetic message the remote recipient refuses.");
-        var declined = store.RecordPeerReceipt(store.FindReceipt(refused.Id)!, remote, peerId, MessageStatus.Refused);
+        var declined = store.RecordPeerReceipt(store.FindReceipt(refused.Id)!, remote, peerId, MessageStatus.Refused, "recipient_receipt");
         Check(declined.Status == MessageStatus.Refused && declined.Reason == "recipient_receipt" &&
             NoticeAbout(refused) is { } refusedNotice && refusedNotice.Contains("was refused by its recipient", StringComparison.Ordinal),
             "PEER_REFUSED_UNCHANGED: a remote recipient's own refusal still reads as refused by its recipient");
@@ -58,11 +60,18 @@ internal static class PeerReceiptChecks
                     peerNotice.Contains("(" + reason + ")", StringComparison.Ordinal) && !peerNotice.Contains("refused by this broker", StringComparison.Ordinal),
                     "PEER_REFUSAL_ATTRIBUTED: a paired broker's refusal reason is attributed to that broker, not this one");
         }
-        foreach (string? reason in new[] { "unknown_future_code", "bad\nprivate_reason", "RECIPIENT_REPLACED", new string('x', 81), null })
+        // Lane 1108-f (N-audit-1106-060): a refusal the paired broker made itself before delivery (adapter_unavailable,
+        // native_admission_refused) or one this broker cannot read is that broker's, so it is recorded as peer_receipt and its
+        // notice no longer says the recipient refused a message no recipient saw.
+        foreach (string? reason in new[] { "unknown_future_code", "bad\nprivate_reason", "RECIPIENT_REPLACED", new string('x', 81), null,
+            "adapter_unavailable", "native_admission_refused" })
         {
             var message = Forwarded("Synthetic unrecognized peer refusal.");
-            Check(store.RecordPeerReceipt(store.FindReceipt(message.Id)!, remote, peerId, MessageStatus.Refused, reason).Reason == "recipient_receipt",
+            Check(store.RecordPeerReceipt(store.FindReceipt(message.Id)!, remote, peerId, MessageStatus.Refused, reason).Reason == "peer_receipt",
                 "PEER_UNKNOWN_REASON: malformed or unrecognized peer text never becomes receipt metadata");
+            Check(NoticeAbout(message) is { } peerNotice && peerNotice.Contains("ended at the recipient's paired broker without a Delivered receipt (peer_receipt)",
+                StringComparison.Ordinal) && !peerNotice.Contains("was refused by its recipient", StringComparison.Ordinal),
+                "PEER_OWN_REFUSAL_NOT_RECIPIENT: a refusal the recipient did not make never reads as refused by its recipient");
         }
         var expiredWithReason = Forwarded("Synthetic expired peer metadata.");
         Check(store.RecordPeerReceipt(store.FindReceipt(expiredWithReason.Id)!, remote, peerId, MessageStatus.Expired, "recipient_replaced").Reason == "peer_expired",

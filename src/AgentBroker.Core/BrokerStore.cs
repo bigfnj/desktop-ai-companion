@@ -840,7 +840,7 @@ public sealed partial class BrokerStore : IDisposable
             return remoteStatus == MessageStatus.Expired
             ? RecordReceipt(expected.Message.Id, recipient, peerBroker, MessageStatus.Refused, "peer_expired")
             : RecordReceipt(expected.Message.Id, recipient, peerBroker, remoteStatus,
-                remoteStatus == MessageStatus.Refused ? PeerReceiptPolicy.KnownRefusalReason(remoteReason) ?? "recipient_receipt" : "recipient_receipt");
+                remoteStatus == MessageStatus.Refused ? PeerReceiptPolicy.ReconciledRefusalReason(remoteReason) : "recipient_receipt");
         }
     }
 

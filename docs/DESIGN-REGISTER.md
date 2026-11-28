@@ -8334,6 +8334,14 @@ could take for defects:
   `PeerFederation.SocketConnect` is a test seam in the shipped worker, null in production: no loopback listener can
   leave a connect unanswered. FEDERATION_UNANSWERED_CONNECT_DEFERS holds its connect past the connect's own timeout, the
   side of that race the request loses, so it does not depend on timing.
+- **A paired broker's Refused receipt names the recipient only for the recipient's own refusal (N-audit-1106-060).**
+  Reconciliation keeps `recipient_receipt` only when the paired broker's reason is `recipient_receipt`, which every
+  release records for a recipient's Refused acknowledgement; a known refusal reason passes through as before; anything
+  else (that broker's own `adapter_unavailable` or `native_admission_refused`, a newer code, malformed or absent text)
+  becomes `peer_receipt`, the fallback the forward path already used, so its notice says the message ended at the
+  paired broker. The allow-list is not extended with adapter codes: there are a dozen and they change by release, and
+  the fixed fallback already keeps peer text out of receipts. A recipient refusal reported by a peer with no reason at
+  all now reads as the paired broker's; no release sends one.
 
 ## Known ABI gaps
 

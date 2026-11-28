@@ -2169,6 +2169,27 @@ LANE_1108_F_FORWARD_WITNESSES = (
 )
 WITNESSES = WITNESSES + LANE_1108_F_FORWARD_WITNESSES
 EXPECTED_COUNTS.update({("network", F1108_BOUNDARY_GROUP): 13})
+# N-audit-1106-060: a paired broker's reconciled Refused names the recipient only for its own recipient_receipt
+# (PeerReceiptPolicy.ReconciledRefusalReason). The old fallback to recipient_receipt fails PEER_UNKNOWN_REASON in Core and
+# PAIRED_RECEIPT_RECONCILE_EXACT through the real receipt loop; a notice that reads peer_receipt as the recipient's refusal
+# fails PEER_OWN_REFUSAL_NOT_RECIPIENT. --peer-receipt-only 22 -> 31 (seven reasons, two checks each, where there were
+# five with one), measured; --paired-admission-only 30, measured, unchanged.
+F1108_PEER_POLICY = "src/AgentBroker.Core/PeerReceiptPolicy.cs"
+F1108_RECIPIENT_FALLBACK = ('? "recipient_receipt" : KnownRefusalReason(reason) ?? "peer_receipt";',
+                            '? "recipient_receipt" : KnownRefusalReason(reason) ?? "recipient_receipt";', 1)
+LANE_1108_F_PEER_REFUSAL_WITNESSES = (
+    Witness("f1108-peer-refusal-recipient-fallback", F1108_PEER_POLICY, "core", ("--peer-receipt-only",), (F1108_RECIPIENT_FALLBACK,),
+            "PEER_UNKNOWN_REASON: malformed or unrecognized peer text never becomes receipt metadata"),
+    Witness("f1108-peer-refusal-notice-blames-recipient", STORE, "core", ("--peer-receipt-only",),
+            ((': ended.Reason == "recipient_receipt" ? "was refused by its recipient."',
+              ': ended.Reason is "recipient_receipt" or "peer_receipt" ? "was refused by its recipient."', 1),),
+            "PEER_OWN_REFUSAL_NOT_RECIPIENT: a refusal the recipient did not make never reads as refused by its recipient"),
+    Witness("f1108-peer-refusal-reconcile-fallback", F1108_PEER_POLICY, "network", ("--paired-admission-only",), (F1108_RECIPIENT_FALLBACK,),
+            "PAIRED_RECEIPT_RECONCILE_EXACT: a later valid sentinel proves the loop rejected the earlier mismatched replacement receipt "
+            "and used a fixed unknown-reason fallback"),
+)
+WITNESSES = WITNESSES + LANE_1108_F_PEER_REFUSAL_WITNESSES
+EXPECTED_COUNTS.update({("core", ("--peer-receipt-only",)): 31, ("network", ("--paired-admission-only",)): 30})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",
