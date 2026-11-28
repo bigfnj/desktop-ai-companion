@@ -30600,6 +30600,21 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "captions: a missing region with Teams off the microphone is said as both findings"),
+    # ---- lane bl/f, the third review (Codex 07afa47b) ----
+    ("remembrance captions: the pane advises deleting only the lines after the cut",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b'                        ". Delete that whole file, and \\"" + Path.GetFileName(s.Paths.Captions) + PartialSuffix +\n',
+     b'                        ". Delete it, or delete its lines after " + CaptionLog.Stamp(cutAt) + " by hand, and \\"" + Path.GetFileName(s.Paths.Captions) + PartialSuffix +\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, to delete whole"),
+    ("remembrance captions: the log advises deleting only the lines after the cut",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b'                        ": delete that captions file, and its .partial if there is one");\n',
+     b'                        ": delete it, or the lines after the cut");\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, to delete whole"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

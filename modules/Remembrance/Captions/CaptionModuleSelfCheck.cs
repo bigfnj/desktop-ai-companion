@@ -351,8 +351,12 @@ namespace DesktopAICompanion.RemembranceModule
 
                     // ---- the meeting-end trim when its write fails: one retry, then the user is told which file holds what ----
                     {
-                        var fake = new FakeCaptionSource().Then(Lines("Avery", "said before the cut"),
-                            Lines("Avery", "said before the cut", "Blake", "said after the cut " + CaptionMarker));
+                        // ONE LINE FIRST SEEN BEFORE THE CUT AND CORRECTED AFTER IT (third review): the earlier flush shows its
+                        // later words and speaker under its first-seen time, before the cut, which is why only deleting the
+                        // whole file is safe advice.
+                        var fake = new FakeCaptionSource().Then(
+                            CaptionRead.Showing(new[] { new CaptionLine("k1", "Avery", "said before the cut") }, "fake"),
+                            CaptionRead.Showing(new[] { new CaptionLine("k1", "Later Speaker", "said after the cut " + CaptionMarker) }, "fake"));
                         clock = TimeSpan.Zero;
                         RemembranceModule module = start(true, fake, "trimfail");
                         QuestionsHost host = hosts[hosts.Count - 1];
@@ -361,7 +365,8 @@ namespace DesktopAICompanion.RemembranceModule
                         CapturePaths paths = module.LastCaptureForSelfTest;
                         tickAt(module, 1);
                         tickAt(module, 20);   // 19 s after the first write: the periodic write puts the later line on disk
-                        bool flushed = File.Exists(paths.Captions) && File.ReadAllText(paths.Captions).Contains("said after the cut");
+                        bool flushed = File.Exists(paths.Captions) &&
+                                       File.ReadAllText(paths.Captions).Contains("[00:00:01] Later Speaker: said after the cut");
                         int attempts = 0;
                         WriteCaptionsText = delegate { Interlocked.Increment(ref attempts); return "IOException"; };
                         clock = TimeSpan.FromSeconds(25);
@@ -370,11 +375,19 @@ namespace DesktopAICompanion.RemembranceModule
                         WriteCaptionsText = savedWrite;
                         string row = load(module)[CaptionsRowId];
                         List<string> logged = host.LoggedLines;
-                        check("captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, and the log names no words: " + attempts + " attempts",
-                            flushed && attempts == 2 &&
-                            row.Contains("⚠ Last recording: the trimmed captions could not be written, so \"" + paths.Captions + "\" may still hold words from after the meeting-end cut at 00:00:10.") &&
-                            logged.Any(l => l.Contains("captions: the trimmed captions could not be written after a retry (IOException)") && l.Contains("may still hold words from after the meeting-end cut at 00:00:10")) &&
-                            !logged.Any(l => l.Contains("said after the cut") || l.Contains(CaptionMarker)));
+                        var trimWrong = new List<string>();
+                        if (!flushed) trimWrong.Add("the earlier flush did not show the corrected line under its first time");
+                        if (attempts != 2) trimWrong.Add(attempts + " attempts");
+                        if (!row.EndsWith(" ⚠ Last recording: the trimmed captions could not be written, so \"" + paths.Captions + "\" may still hold words " +
+                                   "from after the meeting-end cut at 00:00:10. Delete that whole file, and \"recording.captions.txt.partial\" beside it if it is there.",
+                                   StringComparison.Ordinal) ||
+                            row.Contains("lines after")) trimWrong.Add("row: " + row);
+                        if (!logged.Any(l => l.Contains("captions: the trimmed captions could not be written after a retry (IOException)") &&
+                                             l.Contains("may still hold words from after the meeting-end cut at 00:00:10: delete that captions file, and its .partial if there is one")))
+                            trimWrong.Add("no log line advising the whole file");
+                        if (logged.Any(l => l.Contains("said after the cut") || l.Contains("Later Speaker") || l.Contains(CaptionMarker))) trimWrong.Add("the log holds caption words");
+                        check("captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, to delete whole, and the log names no words" +
+                              (trimWrong.Count > 0 ? ": " + string.Join("; ", trimWrong) : ""), trimWrong.Count == 0);
                         try { module.Shutdown(); } catch { }
                     }
                     {

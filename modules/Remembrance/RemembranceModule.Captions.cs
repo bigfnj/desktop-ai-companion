@@ -219,10 +219,15 @@ namespace DesktopAICompanion.RemembranceModule
                     Log("captions: the trimmed captions could not be written after a retry (" + (failure ?? "unknown") +
                         "); the captions file of the recording started " +
                         s.Paths.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH-mm", CultureInfo.InvariantCulture) +
-                        " may still hold words from after the meeting-end cut at " + CaptionLog.Stamp(cutAt) + ": delete it, or the lines after the cut");
+                        " may still hold words from after the meeting-end cut at " + CaptionLog.Stamp(cutAt) +
+                        ": delete that captions file, and its .partial if there is one");
                     _lastCaptionsLine = "⚠ Last recording: the trimmed captions could not be written, so \"" + s.Paths.Captions +
                         "\" may still hold words from after the meeting-end cut at " + CaptionLog.Stamp(cutAt) +
-                        ". Delete it, or delete its lines after " + CaptionLog.Stamp(cutAt) + " by hand.";
+                        ". Delete that whole file, and \"" + Path.GetFileName(s.Paths.Captions) + PartialSuffix +
+                        "\" beside it if it is there.";
+                    // THE WHOLE FILE, NEVER ITS LATER LINES (lane bl/f, third review): a line first seen before the cut and
+                    // corrected after it keeps its earlier time in the file, so "delete the lines after the cut" would keep
+                    // words and a speaker from after it.
                 }
                 else
                     _lastCaptionsLine = written

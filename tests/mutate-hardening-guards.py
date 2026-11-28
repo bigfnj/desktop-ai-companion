@@ -6894,6 +6894,12 @@ CASES = (
      b"    if ($Text.IndexOf('@') -ge 0) { return '<withheld: contains @>' }\n",
      b"",
      "lane bl/f: the captions probe withholds an id or class with a space"),
+    # The third review: a helper called in extension form names no type; the dependency rule catches it by its method.
+    ("lane bl/f: the caption reader calls a helper in extension form",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"        internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5);\n",
+     b"        internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5); static string Unaudited(string s) { return s.Sanitize(); }\n",
+     "lane bl/f: the caption reader's audited boundary"),
 )
 
 
