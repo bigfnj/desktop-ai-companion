@@ -2001,6 +2001,23 @@ WITNESSES = (
 # 1.10.6 lane N round 2: appended as its own statement, so no line above changes (DEC 237).
 WITNESSES = WITNESSES + NATIVE_R2_TRACE_WITNESSES + NATIVE_R2_STAGE_WITNESSES + NATIVE_R2_ADVISORY_WITNESSES + NATIVE_R2_OUTAGE_WITNESSES
 
+# ---- lane 1108-n ----
+# N-audit-1106-073: DESIGN-REGISTER's P3-5 paragraph now names the two further per-conversation owner answers that skip their
+# row instead of failing the Codex pass; these pin that claim. CodexIsolationChecks.LaterRowFailureAsync runs transport, then
+# owner_capability_mismatch, then invalid_protocol_identity, and stops at its first failure, so each mutant fails its own label.
+ADAPTER_SAFETY_GROUP = ("--adapter-safety-only",)
+LANE_1108_N_WITNESSES = (
+    Witness("lane1108n-073-capability-mismatch-fails-pass", CODEX_ADAPTER, "worker", ADAPTER_SAFETY_GROUP,
+            (('Code: "owner_discovery_rejected" or "owner_capability_mismatch" or "invalid_protocol_identity" })',
+              'Code: "owner_discovery_rejected" or "invalid_protocol_identity" })', 1),),
+            "CODEX_ROW_FAILURE_CONTAINED: a later owner_capability_mismatch does not discard or renew another owner's row"),
+    Witness("lane1108n-073-protocol-identity-fails-pass", CODEX_ADAPTER, "worker", ADAPTER_SAFETY_GROUP,
+            (('Code: "owner_discovery_rejected" or "owner_capability_mismatch" or "invalid_protocol_identity" })',
+              'Code: "owner_discovery_rejected" or "owner_capability_mismatch" })', 1),),
+            "CODEX_ROW_FAILURE_CONTAINED: a later invalid_protocol_identity does not discard or renew another owner's row"),
+)
+WITNESSES = WITNESSES + LANE_1108_N_WITNESSES
+
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -2088,6 +2105,9 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
 EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", ("--native-stage-events-only",)): 9,
                         ("worker", ("--advisory-kinds-only",)): 6, ("worker", ("--stdio-bridge-restart-only",)): 3})
+# ---- lane 1108-n ----
+# AdapterSafetyChecks (CodexIsolationChecks with it): measured 64 on the lane's healthy focused run at 6b371cd8 (2026-11-28).
+EXPECTED_COUNTS.update({("worker", ("--adapter-safety-only",)): 64})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

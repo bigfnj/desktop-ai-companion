@@ -6914,8 +6914,14 @@ twelve-second discovery timeout, `DesktopProtocol.cs`) failed the whole pass and
 that times out or fails with an IO error skips that conversation alone; past the pass deadline the pass returns what it
 resolved; the slow conversation goes last on the next pass; and the status names how many were skipped
 (`codex_owner_lookup_skipped`) on every pass that skipped one. The router's error answer for one conversation
-(`owner_discovery_rejected`) skips that row the same way (independent review of 1.6.0, P3-5); every other
-`DesktopAdapterException` still fails the pass: it is the router's or the profile's verdict, not one row. What this does
+(`owner_discovery_rejected`) skips that row the same way (independent review of 1.6.0, P3-5), and since `5167e367` so do
+two other complete answers about one conversation's owner: an owner without the native capability under an exactly
+pinned router (`owner_capability_mismatch`) and an owner identity that does not parse (`invalid_protocol_identity`).
+Each is about that conversation, not every owner the pass already resolved, and the library throws all three only after
+the response matching its request arrived, so the connection is kept (`CodexNativeAdapter.DiscoverAsync`,
+`CodexNativeProvider.ResolveOwnerAsync`; checks `CODEX_ROW_FAILURE_CONTAINED` and `CODEX_ROW_RESPONSE_KEEPS_CONNECTION`).
+Every other `DesktopAdapterException` still fails the pass: it is the router's or the profile's verdict, not one row
+(this sentence named only `owner_discovery_rejected` until 2026-11-28, N-audit-1106-073). What this does
 NOT achieve: after a timed-out lookup the provider drops the owner connection, so the next conversation's lookup
 reconnects with full router verification inside what is left of the ten-second deadline, and under load the rest of
 that pass is skipped too (N-broker-next-03). A skipped conversation keeps its earlier binding for as long as it keeps
