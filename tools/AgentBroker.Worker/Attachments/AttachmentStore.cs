@@ -544,6 +544,12 @@ public sealed class AttachmentStore
     {
         // Round 2b: an allow removal whose save failed is retried here until it holds on disk too.
         Policy.RetryIfDirty();
+        SweepFolders();
+        Recount();
+    }
+
+    private void SweepFolders()
+    {
         // Round 6 (item 18, DECISIONS 120): an attachments root that is itself a reparse point is never walked, or the sweep
         // would delete aged folders in whatever tree it points to. GuidFolders refuses one at outbox or inbox, a level down.
         if (RootIsReparsePoint()) return;
@@ -575,7 +581,6 @@ public sealed class AttachmentStore
             }
             TryDeleteEmpty(brokerFolder.FullName);
         }
-        Recount();
     }
 
     // True when Root exists and is a reparse point (a read of its attributes that fails after the existence check counts as one).
@@ -654,16 +659,20 @@ public sealed class AttachmentStore
         var admitted = new HashSet<(Guid Peer, Guid Message)>();
         long outbox = 0;
         int files = 0;
-        foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot))
-            foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName))
-            {
-                long bytes = 0;
-                foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) { bytes += file.Length; files++; }
-                folders[(senderBroker, messageId)] = bytes;
-                if (AdmittedHere(senderBroker, messageId)) admitted.Add((senderBroker, messageId));
-            }
-        foreach (var (_, folder) in GuidFolders(OutboxRoot))
-            foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) outbox += file.Length;
+        // Publish an empty disk snapshot when the managed root points elsewhere. Reservations track live pulls separately.
+        if (!RootIsReparsePoint())
+        {
+            foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot))
+                foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName))
+                {
+                    long bytes = 0;
+                    foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) { bytes += file.Length; files++; }
+                    folders[(senderBroker, messageId)] = bytes;
+                    if (AdmittedHere(senderBroker, messageId)) admitted.Add((senderBroker, messageId));
+                }
+            foreach (var (_, folder) in GuidFolders(OutboxRoot))
+                foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) outbox += file.Length;
+        }
         lock (gate) { inboxFolderBytes = folders; admittedFolders = admitted; inboxFiles = files; outboxBytes = outbox; }
     }
 

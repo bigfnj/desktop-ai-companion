@@ -13,6 +13,7 @@ internal static partial class AttachmentChecks
         await SweepWaitsForPublicationAsync(check);
         await MismatchRecountFaultStaysAsync(check);
         await SweepRootItselfJunctionAsync(check);
+        await RecountRootJunctionAsync(check);
         await AbandonRootItselfJunctionAsync(check);
         await PartialRetryCountsOwnBytesOnceAsync(check);
     }
@@ -169,6 +170,44 @@ internal static partial class AttachmentChecks
                 "ATTACHMENT_SWEEP_ROOT_ITSELF_JUNCTION: an attachments root that is itself a junction is never walked, so the sweep deletes nothing in the tree it points to");
         }
         finally { Directory.Delete(root); }
+    }
+
+    private static async Task RecountRootJunctionAsync(Action<bool, string> check)
+    {
+        await using var fixture = new ToolFixture("attachments-root-quota", clock: TimeProvider.System);
+        string data = Path.Combine(fixture.Root, "data");
+        string root = Path.Combine(data, "attachments");
+        string original = Path.Combine(fixture.Root, "original");
+        string inbox = Path.Combine(root, "inbox", Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D"));
+        string outbox = Path.Combine(root, "outbox", Guid.NewGuid().ToString("D"));
+        Directory.CreateDirectory(inbox);
+        Directory.CreateDirectory(outbox);
+        File.WriteAllBytes(Path.Combine(inbox, "0-received.bin"), [1, 2, 3]);
+        File.WriteAllBytes(Path.Combine(outbox, "0-staged.bin"), [1, 2, 3, 4, 5]);
+        static (int, long, long) Totals(AttachmentStore store) => (store.InboxFiles, store.InboxBytes, store.OutboxBytes);
+
+        var active = new AttachmentStore(data, fixture.Store, false);
+        var before = Totals(active);
+        Directory.Move(root, original);
+        HandoffClientChecks.CreateJunction(root, original);
+        (int, long, long) restarted, swept;
+        try
+        {
+            restarted = Totals(new AttachmentStore(data, fixture.Store, false));
+            active.Sweep();
+            swept = Totals(active);
+        }
+        finally
+        {
+            Directory.Delete(root, false);
+            Directory.Move(original, root);
+        }
+        active.Sweep();
+        var restored = Totals(active);
+        bool matches = before == (1, 3, 5) && restarted == (0, 0, 0) && swept == (0, 0, 0) && restored == before;
+        if (!matches) Console.WriteLine($"OBSERVED: ATTACHMENT_RECOUNT_ROOT_JUNCTION ordinary={before} restarted={restarted} swept={swept} restored={restored}");
+        check(matches,
+            "ATTACHMENT_RECOUNT_ROOT_JUNCTION: restart and sweep report zero through a junction and count both folders under the restored plain root");
     }
 
     // Item 18 (DECISIONS 122): a refusal's deletion of a received folder (DeleteInbox, behind every Abandon) never goes through

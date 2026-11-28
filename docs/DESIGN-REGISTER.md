@@ -8310,6 +8310,10 @@ disposal once, after its task completes. A caller that abandons a retired pull c
 That cleanup still consults the admission state before removing files. The lifecycle checks use controlled task
 completion to verify the ownership rules without relying on network timing.
 
+Quota accounting covers stored files under an ordinary attachments directory. When that directory is a reparse point,
+startup and the next sweep report zero inbox files, inbox bytes and outbox bytes. Restoring the ordinary directory lets
+the next sweep count it again. In-flight reservations retain their own lifetime.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

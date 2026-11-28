@@ -2018,6 +2018,19 @@ WITNESSES = (
 WITNESSES = WITNESSES + NATIVE_R2_TRACE_WITNESSES + NATIVE_R2_STAGE_WITNESSES + NATIVE_R2_ADVISORY_WITNESSES + NATIVE_R2_OUTAGE_WITNESSES
 WITNESSES += ATTACHMENT_LIFECYCLE_WITNESSES
 
+# Lane 1108-P: startup and refresh see the same quota snapshot.
+_QUOTA_ROOT_LABEL = "ATTACHMENT_RECOUNT_ROOT_JUNCTION: restart and sweep report zero through a junction and count both folders under the restored plain root"
+WITNESSES += (
+    Witness("attachment-recount-root-junction", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("        if (!RootIsReparsePoint())\n        {\n            foreach (var (senderBroker, brokerFolder)",
+              "        if (Directory.Exists(Root))\n        {\n            foreach (var (senderBroker, brokerFolder)", 1),),
+            _QUOTA_ROOT_LABEL),
+    Witness("attachment-sweep-refresh-quota", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("        SweepFolders();\n        Recount();",
+              "        SweepFolders();\n        if (!RootIsReparsePoint()) Recount();", 1),),
+            _QUOTA_ROOT_LABEL),
+)
+
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -2098,7 +2111,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # S-013b); measured 69 and 63 by the campaign-6 baselines (lanes/F/round6). F round 7 (DECISIONS 127):
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 69,
+                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 70,
                    ("network", ("--attachments-only",)): 68,
                    ("network", ATTACHMENT_LIFECYCLE_GROUP): 4}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
