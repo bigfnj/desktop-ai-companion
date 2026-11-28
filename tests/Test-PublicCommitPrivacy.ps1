@@ -604,7 +604,26 @@ function Get-ModuleZipCoverageFaults([string]$ZipPath, [string[]]$Judged, [objec
     return $faults.ToArray()
 }
 
+# THE PACKAGES THAT SHIP (Codex's round-3 review, 4ff79e4a): modules-dist\modules.json, read from the same index as the
+# zips, lists every module the host offers, and each must have its committed modules-dist\<id>.zip, so a whole missing
+# package is named, not only a missing entry inside a present one. Not one merged entry, or an empty list, is refused.
+function Get-IndexedModuleInventory([string]$Repository) {
+    $listed = Invoke-IndexedGit @('ls-files', '-s', '-z', '--', 'modules-dist/modules.json') $Repository
+    if ($listed.ExitCode -ne 0) { throw 'Could not list modules-dist/modules.json. No module binary was judged.' }
+    $records = @($listed.Output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries))
+    if ($records.Count -ne 1 -or $records[0].Substring(0, $records[0].IndexOf("`t")).Split(' ')[2] -cne '0') {
+        throw ('modules-dist/modules.json is not one merged entry in the index (' + $records.Count + ' found), so the packages ' +
+               'that ship are unknown. No module binary was judged.')
+    }
+    $inventoryBlob = $records[0].Substring(0, $records[0].IndexOf("`t")).Split(' ')[1]
+    $inventoryText = [Text.UTF8Encoding]::new($false, $true).GetString((Read-IndexedBlobBytes $inventoryBlob $Repository)).TrimStart([char]0xFEFF)
+    $ids = @(@(($inventoryText | ConvertFrom-Json).modules) | ForEach-Object { [string]$_.id } | Where-Object { $_.Length -gt 0 })
+    if ($ids.Count -eq 0) { throw 'modules-dist/modules.json lists no module, so the packages that ship are unknown. No module binary was judged.' }
+    return $ids
+}
+
 function Get-ModuleZipPrivacyOffenders([psobject]$Needles, [string]$Repository = $repoRoot) {
+    $inventory = @(Get-IndexedModuleInventory $Repository)
     $projects = @(Get-IndexedProjectAssemblies $Repository)
     $ours = @($projects | ForEach-Object { $_.Assembly } | Select-Object -Unique)
     if ($ours.Count -eq 0) { throw 'No tracked project names an assembly, so the module zip scan would judge nothing.' }
@@ -614,15 +633,27 @@ function Get-ModuleZipPrivacyOffenders([psobject]$Needles, [string]$Repository =
     $coverage = New-Object 'Collections.Generic.List[string]'
     $zips = 0
     $judged = 0
+    $readIds = New-Object 'Collections.Generic.List[string]'
     foreach ($record in $listed.Output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
         $tab = $record.IndexOf("`t")
         $entry = $record.Substring(0, $tab).Split(' ')
         $path = $record.Substring($tab + 1)
         $zips++
+        $readIds.Add([IO.Path]::GetFileNameWithoutExtension($path))
         $found = Find-ZipBinaryPrivacyHits (Read-IndexedBlobBytes $entry[1] $Repository) $ours $Needles
         $judged += @($found.Judged).Count
         foreach ($hit in @($found.Hits)) { $offenders.Add($path + ' -> ' + $hit) }
         foreach ($fault in @(Get-ModuleZipCoverageFaults $path @($found.Judged) $projects)) { $coverage.Add($fault) }
+    }
+    # NOTHING READ is its own refusal (restored from 16900edf; Codex's round-3 review): no zip, or not one assembly judged.
+    if ($zips -eq 0 -or $judged -eq 0) {
+        throw ('Coverage narrowed silently: no committed module zip was read, or not one assembly of this repository in one (' +
+               $zips + ' zip(s), ' + $judged + ' assembly file(s) judged), while modules-dist/modules.json lists ' + $inventory.Count + '.')
+    }
+    foreach ($id in $inventory) {
+        if (@($readIds | Where-Object { $_ -ieq $id }).Count -eq 0) {
+            $coverage.Add('modules-dist/' + $id + '.zip: listed in modules-dist/modules.json, not committed')
+        }
     }
     if ($coverage.Count -gt 0) {
         throw ('Coverage narrowed silently: the module zip scan did not read every package''s own assemblies -- ' + ($coverage -join '; '))
@@ -1695,6 +1726,48 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         $kitSeen = (@(Get-IndexedProjectAssemblies $kitRepo | ForEach-Object { $_.Folder + '/' + $_.Assembly }) -join '|')
         if ($kitSeen -cne 'Kit/Kit.dll|Kit/Kit.exe') {
             throw ('Public privacy module zip self-test failed: the project names were not read from the index: ' + $kitSeen)
+        }
+        $count++
+        # ---- lane bl/e ---- THE PACKAGES THAT SHIP (Codex's round-3 review, 4ff79e4a). A synthetic repository whose index
+        # holds modules/Kit/Kit.csproj, ModuleKit's project, modules-dist/kit.zip (Kit.dll and ModuleKit, both clean) and
+        # modules-dist/modules.json:
+        # listing kit alone, the scan passes with 1 zip and 2 assemblies; listing kit and other, it is refused naming
+        # modules-dist/other.zip, a whole package missing; with no zip staged at all, it is refused as having read nothing.
+        $pkgRepo = Join-Path $fixtureRoot 'packages'
+        [void][IO.Directory]::CreateDirectory((Join-Path $pkgRepo 'modules\Kit'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $pkgRepo 'modules-dist'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $pkgRepo 'src\DesktopAICompanion.ModuleKit'))
+        [IO.File]::WriteAllText((Join-Path $pkgRepo 'src\DesktopAICompanion.ModuleKit\DesktopAICompanion.ModuleKit.csproj'), "<Project />`n")
+        [void](Step @('init', '-q') $pkgRepo)
+        [IO.File]::WriteAllText((Join-Path $pkgRepo 'modules\Kit\Kit.csproj'), "<Project><PropertyGroup><AssemblyName>Kit</AssemblyName></PropertyGroup></Project>`n")
+        $pkgZip = [IO.Compression.ZipArchive]::new([IO.File]::Create((Join-Path $pkgRepo 'modules-dist\kit.zip')), [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($pkgName in @('Kit.dll', 'DesktopAICompanion.ModuleKit.dll')) {
+                $pkgBytes = [byte[]](New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords)
+                $pkgStream = $pkgZip.CreateEntry($pkgName).Open()
+                try { $pkgStream.Write($pkgBytes, 0, $pkgBytes.Length) } finally { $pkgStream.Dispose() }
+            }
+        }
+        finally { $pkgZip.Dispose() }
+        $pkgInventory = Join-Path $pkgRepo 'modules-dist\modules.json'
+        [IO.File]::WriteAllText($pkgInventory, '{ "modules": [ { "id": "kit" } ] }')
+        [void](Step @('add', '--', 'modules/Kit/Kit.csproj', 'src/DesktopAICompanion.ModuleKit/DesktopAICompanion.ModuleKit.csproj',
+                      'modules-dist/kit.zip', 'modules-dist/modules.json') $pkgRepo)
+        $pkgCovered = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo
+        [IO.File]::WriteAllText($pkgInventory, '{ "modules": [ { "id": "kit" }, { "id": "other" } ] }')
+        [void](Step @('add', '--', 'modules-dist/modules.json') $pkgRepo)
+        $pkgMissing = ''
+        try { $null = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo } catch { $pkgMissing = $_.Exception.Message }
+        [void](Step @('rm', '-q', '--cached', '--', 'modules-dist/kit.zip') $pkgRepo)
+        $pkgNone = ''
+        try { $null = Get-ModuleZipPrivacyOffenders $zipNeedles $pkgRepo } catch { $pkgNone = $_.Exception.Message }
+        if ($pkgCovered.Zips -ne 1 -or $pkgCovered.Judged -ne 2 -or @($pkgCovered.Offenders).Count -ne 0 -or
+            -not $pkgMissing.StartsWith('Coverage narrowed silently: ', [StringComparison]::Ordinal) -or
+            -not $pkgMissing.Contains('modules-dist/other.zip: listed in modules-dist/modules.json') -or $pkgMissing.Contains('modules-dist/kit.zip') -or
+            -not $pkgNone.StartsWith('Coverage narrowed silently: no committed module zip was read', [StringComparison]::Ordinal)) {
+            throw ('Public privacy module zip self-test failed: the package inventory did not pass a covered repository, name a whole ' +
+                   'missing package and refuse a repository with no zip (covered ' + $pkgCovered.Zips + ' zip(s), ' + $pkgCovered.Judged +
+                   ' assembly file(s); missing: ' + $pkgMissing + '; none: ' + $pkgNone + ')')
         }
         $count++
         $casesPassed = $true

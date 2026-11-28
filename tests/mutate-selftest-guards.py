@@ -30435,6 +30435,20 @@ CASES = (
      b"        $text = [IO.File]::ReadAllText((Join-Path $Repository $path))\n",
      None, None, PRIVACY, None,
      "Public privacy module zip self-test failed: the project names were not read from the index"),
+    # Codex's round-3 review (4ff79e4a): the scan that read nothing passes again, or a package modules.json lists may be
+    # missing from modules-dist without being named.
+    ("lane-e-zipscan: a scan that read no zip passes again",
+     PRIVACY_PS1,
+     b"    if ($zips -eq 0 -or $judged -eq 0) {\n",
+     b"    if ($false) {\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: the package inventory did not pass a covered repository"),
+    ("lane-e-zipscan: a package modules.json lists may be missing without being named",
+     PRIVACY_PS1,
+     b"        if (@($readIds | Where-Object { $_ -ieq $id }).Count -eq 0) {\n",
+     b"        if ($false) {\n",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed: the package inventory did not pass a covered repository"),
     # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
     # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
     # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.
