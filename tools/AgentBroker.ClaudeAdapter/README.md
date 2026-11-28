@@ -120,14 +120,17 @@ dotnet build tools\AgentBroker.ClaudeAdapter\MetadataProbe\ProbeNativeMetadata.c
 .\tools\AgentBroker.ClaudeAdapter\MetadataProbe\bin\Release\net10.0-windows\ProbeNativeMetadata.exe 12345
 ```
 
-`ProtectedPeerCredentialSource` is prepared code, not authorization to run it. Its real target matches
-protected pattern **H05** (home `*.key`) and **W06** when inside a workspace. Before an agent invokes it,
-the exact resolved target/read command must receive action-specific human approval through the platform
-approval workflow. A chat reply or an application-level pairing prompt does not satisfy that requirement.
-No real or fixture credential file has been read or created by these tests. The production reader rejects
-reparse components, opens the final component without following a reparse point, verifies the final
-handle's resolved path/attributes, and bounds/zeros its read buffer. These OS checks have not been
-exercised against a live credential file.
+`ProtectedPeerCredentialSource` is the production credential reader. The shipped worker constructs it on
+every Claude submission while its Claude credentials are enabled (`ClaudeNativeProvider.SubmitAsync`), so
+it reads the session's real `sessions\<pid>.<pipe digest>.key` file each time the broker submits to a
+native Claude session; discovery never constructs it. Its real target matches protected pattern **H05**
+(home `*.key`) and **W06** when inside a workspace. Running it anywhere other than that worker path, the
+smoke probe included, still needs action-specific human approval of the exact resolved target through
+the platform approval workflow first; a chat reply or an application-level pairing prompt does not
+satisfy that requirement. The deterministic tests never construct it and read or create no real or
+fixture credential file. The reader rejects reparse components, opens the final component without
+following a reparse point, verifies the final handle's resolved path, attributes, link count and size,
+and bounds and zeros its read buffer; no test in this repository drives those refusals.
 
 Build and run only the deterministic suite from the repository root:
 
