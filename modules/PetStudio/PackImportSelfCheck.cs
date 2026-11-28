@@ -562,7 +562,43 @@ namespace DesktopAICompanion.PetStudioModule
                 if (ThrowOnList) throw new IOException("The library cannot be read.");
                 return Installed.Select(id => new CompanionTypeInfo { TypeId = id, DisplayName = id }).Concat(InstalledInfo).ToList();
             }
-            public bool TryReadTypeXml(string typeId, out string animationsXml, out string error) { animationsXml = null; error = "not recorded"; return false; }
+            /// <summary>Installed ids InstalledTypes leaves out (a 257th type, a root it could not read): TryReadTypeXml
+            /// resolves them by name and the create-new install refuses them, as the host's do.</summary>
+            public readonly Dictionary<string, string> Unlisted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>Folders with no animations.xml: nothing resolves them by name, and only the create-new install
+            /// refuses them.</summary>
+            public readonly HashSet<string> EmptyFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>Set: the whole listing (<see cref="TryList"/>) fails while InstalledTypes answers what it could.</summary>
+            public bool ListFails;
+            public bool TryReadTypeXml(string typeId, out string animationsXml, out string error)
+            {
+                error = null;
+                if (typeId != null && Unlisted.TryGetValue(typeId, out animationsXml)) return true;
+                animationsXml = null;
+                error = "not recorded";
+                return false;
+            }
+            /// <summary>The host's whole listing (ICompanionInstallNew.TryInstalledTypes) as this double answers it.</summary>
+            public bool TryList(out IReadOnlyList<CompanionTypeInfo> types, out string error)
+            {
+                types = null;
+                error = null;
+                if (ListFails) { error = "The companion library could not be listed."; return false; }
+                types = InstalledTypes();
+                return true;
+            }
+            /// <summary>The host's create-new install (ICompanionInstallNew.InstallNewType) as this double answers it.</summary>
+            public bool CreateNew(string typeId, string animationsXml, out string error)
+            {
+                if (Unlisted.ContainsKey(typeId) || EmptyFolders.Contains(typeId)
+                    || InstalledTypes().Any(t => string.Equals(t.TypeId, typeId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    error = "'" + typeId + "' is installed already, and a new install never writes over an installed companion.";
+                    return false;
+                }
+                return InstallType(typeId, animationsXml, out error);
+            }
+            public HostLibrary Library() { return new HostLibrary { List = TryList, InstallNew = CreateNew }; }
             public IReadOnlyList<CompanionCount> OnScreenMix() { return new List<CompanionCount>(); }
             public int MaxCompanions { get { return 8; } }
             public bool IsAtMax { get { return false; } }
@@ -580,6 +616,7 @@ namespace DesktopAICompanion.PetStudioModule
                     return false;
                 }
                 Installs.Add(new KeyValuePair<string, string>(typeId, animationsXml));
+                if (Unlisted.ContainsKey(typeId)) Unlisted[typeId] = animationsXml;
                 // As the host does from 1.10.0: an installed pack member is listed with its header's pack facts, so a
                 // later Install pack can find it. A document without a pack is listed by its id alone.
                 CompanionTypeInfo facts = PackFactsOf(typeId, animationsXml);
@@ -780,6 +817,7 @@ namespace DesktopAICompanion.PetStudioModule
                 kept.Complete && kept.Replaced && steady.Installs.Count == 3);
 
             CheckPerWriteOwners(probe, accepted);
+            CheckCreateNew(probe, accepted);
         }
 
         /// <summary>
@@ -826,6 +864,90 @@ namespace DesktopAICompanion.PetStudioModule
                 unread.Installs.Count == 0 && refused.Message == PackImport.ListingUnavailable
                 && lost.Installs.Count == 1 && !midway.Complete
                 && (midway.Message ?? "").StartsWith("Stopped before writing 'Egg (2)' as 'synthetic-pack-egg-2': the installed companions could not be listed", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// Codex's third look at N-audit-1106-309 (message b3048427, P1 3): no list proves an id free. A fresh id the list
+        /// leaves out (a 257th type, a root the host could not read) is asked of the host by name and passed over, and a
+        /// fresh write goes through the host's create-new install when it offers one (ICompanionInstallNew, through
+        /// <see cref="HostLibrary"/>), which refuses an id installed in any form. A whole listing that fails stops the install.
+        /// </summary>
+        private static void CheckCreateNew(SelfTestProbe probe, PackConversionResult accepted)
+        {
+            // An installed 'synthetic-pack-alpha' that InstalledTypes leaves out, as the 257th type is left out.
+            Func<RecordingCompanionManager> hiding = () =>
+            {
+                var h = new RecordingCompanionManager();
+                h.Unlisted["synthetic-pack-alpha"] = "<unlisted/>";
+                return h;
+            };
+            RecordingCompanionManager offered = hiding(), plain = hiding();
+            PackInstallOutcome withHost = PackImport.InstallPackAsked(accepted, "Synthetic Pack", offered, delegate { return true; }, delegate { return accepted; }, offered.Library());
+            PackInstallOutcome withoutHost = PackImport.InstallPackAsked(accepted, "Synthetic Pack", plain, delegate { return true; }, delegate { return accepted; }, null);
+            string offeredIds = string.Join(", ", offered.Installs.Select(i => i.Key)), plainIds = string.Join(", ", plain.Installs.Select(i => i.Key));
+            probe.Check("create-new: an installed id no list shows is passed over by name and not overwritten, with the host's create-new and without it ("
+                        + offeredIds + " / " + plainIds + "): " + withHost.Message,
+                withHost.Complete && withoutHost.Complete
+                && offeredIds == "synthetic-pack-helper, synthetic-pack-egg-2, synthetic-pack-alpha-2" && plainIds == offeredIds
+                && offered.Unlisted["synthetic-pack-alpha"] == "<unlisted/>" && plain.Unlisted["synthetic-pack-alpha"] == "<unlisted/>");
+
+            // A folder with no animations.xml under a fresh id: nothing resolves it by name, and only the host's create-new
+            // install refuses it.
+            var hollow = new RecordingCompanionManager();
+            hollow.EmptyFolders.Add("synthetic-pack-alpha");
+            PackInstallOutcome refused = PackImport.InstallPackAsked(accepted, "Synthetic Pack", hollow, delegate { return true; }, delegate { return accepted; }, hollow.Library());
+            probe.Check("create-new: a fresh write goes through the host's create-new install, which refuses an id whose folder exists ("
+                        + string.Join(", ", hollow.Installs.Select(i => i.Key)) + "): " + refused.Message,
+                !refused.Complete && refused.FailedKey == "Alpha" && !hollow.Installs.Any(i => i.Key == "synthetic-pack-alpha")
+                && (refused.Message ?? "").IndexOf("'synthetic-pack-alpha' is installed already", StringComparison.Ordinal) >= 0);
+
+            // The host's whole listing fails (a root it could not read) while the plain list answers what it could.
+            var partial = new RecordingCompanionManager { ListFails = true };
+            PackInstallOutcome stopped = PackImport.InstallPackAsked(accepted, "Synthetic Pack", partial, delegate { return true; }, delegate { return accepted; }, partial.Library());
+            probe.Check("create-new: a whole listing that fails stops the install although the plain list answers (installs "
+                        + partial.Installs.Count + "): " + stopped.Message,
+                partial.Installs.Count == 0 && stopped.Message == PackImport.ListingUnavailable);
+
+            CheckHostLibraryBinding(probe);
+        }
+
+        /// <summary>HostLibrary.Of binds a host object that implements ICompanionInstallNew and answers null for one that
+        /// does not. The host object is a DispatchProxy built at run time, so no type in this assembly implements the
+        /// interface (which would fail the assembly's load on an older host).</summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void CheckHostLibraryBinding(SelfTestProbe probe)
+        {
+            ICompanionInstallNew proxy = System.Reflection.DispatchProxy.Create<ICompanionInstallNew, InstallNewProxy>();
+            var calls = new List<string>();
+            ((InstallNewProxy)(object)proxy).Handler = (name, args) =>
+            {
+                calls.Add(name);
+                if (name == "InstallNewType") { args[2] = "refused by the proxy"; return false; }
+                args[0] = new List<CompanionTypeInfo>();
+                args[1] = null;
+                return true;
+            };
+            HostLibrary bound = HostLibrary.Of(proxy);
+            string error = null;
+            IReadOnlyList<CompanionTypeInfo> types = null;
+            string listError;
+            bool created = bound != null && bound.InstallNew != null && bound.InstallNew("x", "<xml/>", out error);
+            bool listed = bound != null && bound.List != null && bound.List(out types, out listError);
+            probe.Check("create-new: HostLibrary binds a host that offers ICompanionInstallNew, calls reach it with their out values, and a host without it binds nothing ("
+                        + string.Join(", ", calls) + ")",
+                bound != null && !created && error == "refused by the proxy" && listed && types != null
+                && calls.SequenceEqual(new[] { "InstallNewType", "TryInstalledTypes" })
+                && HostLibrary.Of(new RecordingCompanionManager()) == null && HostLibrary.Of(null) == null);
+        }
+
+        /// <summary>The run-time stand-in for a host offering ICompanionInstallNew (see <see cref="CheckHostLibraryBinding"/>).</summary>
+        public class InstallNewProxy : System.Reflection.DispatchProxy
+        {
+            public Func<string, object[], object> Handler;
+            protected override object Invoke(System.Reflection.MethodInfo targetMethod, object[] args)
+            {
+                return Handler(targetMethod.Name, args);
+            }
         }
 
         private static void CheckAudit1106(SelfTestProbe probe, PackConversionResult accepted, string scratch)

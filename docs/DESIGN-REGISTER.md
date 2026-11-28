@@ -8211,6 +8211,11 @@ Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader co
   and gains none: Companion Studio is the only module that writes pack members, one at a time on its UI thread, so the
   check in Studio is the precondition for a replace. A second writer of pack members would need a host-side
   precondition or shared serialization.
+- Companion Studio uses `ICompanionInstallNew` without raising its MinHostVersion (`HostLibrary`): the type is named
+  only in a NoInlining method called under a catch of TypeLoadException, and no type in the module implements it, since
+  one that did would fail the assembly's load on an older host; the self-check binds it through a DispatchProxy built at
+  run time. On every host a fresh id the listing leaves out is asked of the host by name (`TryReadTypeXml`) and passed
+  over, so Install pack goes in beside it rather than stopping on it each time it is retried.
 - The host's create-new install and whole listing are an optional interface, `ICompanionInstallNew` (added after
   1.12.0; Codex's third look at N-audit-1106-309, P1 3), not new `ICompanionManager` members, which ModuleKit's double
   and every module's own doubles implement, and not a change to `InstalledTypes`: that frozen member stays best effort

@@ -358,11 +358,16 @@ namespace DesktopAICompanion.PetStudioModule
         /// </summary>
         internal static Dictionary<string, string> PriorInstall(ICompanionManager pets, string packId)
         {
+            return PriorInstall(pets, packId, HostLibrary.Of(pets));
+        }
+
+        /// <summary><see cref="PriorInstall(ICompanionManager, string)"/> over the listing <see cref="Listing"/> reads: the
+        /// host's whole listing when <paramref name="library"/> offers it.</summary>
+        internal static Dictionary<string, string> PriorInstall(ICompanionManager pets, string packId, HostLibrary library)
+        {
             var prior = new Dictionary<string, string>(StringComparer.Ordinal);
             if (pets == null || string.IsNullOrEmpty(packId)) return prior;
-            IReadOnlyList<CompanionTypeInfo> installed;
-            try { installed = pets.InstalledTypes(); }
-            catch (Exception) { return prior; }
+            IReadOnlyList<CompanionTypeInfo> installed = Listing(pets, library);
             if (installed == null) return prior;
             foreach (CompanionTypeInfo t in installed
                 .Where(t => t != null && !t.IsBuiltIn && !string.IsNullOrEmpty(t.TypeId) && !string.IsNullOrEmpty(t.PackMember)
@@ -428,11 +433,11 @@ namespace DesktopAICompanion.PetStudioModule
         /// <summary>The identity of each id's current occupant (its pack id and member key, "" when the id is not
         /// installed), so a write can tell that an occupant changed since the question showed it (Codex's review of 309,
         /// P1).</summary>
-        internal static Dictionary<string, string> Occupants(ICompanionManager pets, IEnumerable<string> ids)
+        internal static Dictionary<string, string> Occupants(ICompanionManager pets, IEnumerable<string> ids, HostLibrary library = null)
         {
             // Codex's re-review (P1): a listing that fails or answers null proves no id vacant; it is null here, and every
             // caller refuses rather than writing.
-            Dictionary<string, string> installed = InstalledOwners(pets);
+            Dictionary<string, string> installed = InstalledOwners(pets, library);
             if (installed == null) return null;
             var occupants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string id in ids)
@@ -446,17 +451,66 @@ namespace DesktopAICompanion.PetStudioModule
 
         /// <summary>Every installed id's owner (its pack id and member key), or null when the companion service cannot list
         /// them (it threw, or answered null): fail closed, since an unread listing proves nothing vacant.</summary>
-        internal static Dictionary<string, string> InstalledOwners(ICompanionManager pets)
+        internal static Dictionary<string, string> InstalledOwners(ICompanionManager pets, HostLibrary library = null)
         {
-            IReadOnlyList<CompanionTypeInfo> types = Listing(pets);
+            IReadOnlyList<CompanionTypeInfo> types = Listing(pets, library);
             return types == null ? null : OwnersOf(types);
         }
 
-        /// <summary>The installed types, or null when they cannot be listed (the service threw, or answered null).</summary>
-        private static IReadOnlyList<CompanionTypeInfo> Listing(ICompanionManager pets)
+        /// <summary>The installed types, or null when they cannot be listed: the service threw or answered null, or, on a
+        /// host that offers the whole listing (<paramref name="library"/>), a pet root it could not read, which the plain
+        /// InstalledTypes leaves out of a shorter list (Codex's third look at 309, P1 3).</summary>
+        private static IReadOnlyList<CompanionTypeInfo> Listing(ICompanionManager pets, HostLibrary library)
         {
+            if (library != null && library.List != null)
+            {
+                IReadOnlyList<CompanionTypeInfo> whole;
+                string error;
+                try { return library.List(out whole, out error) ? whole : null; }
+                catch (Exception) { return null; }
+            }
             try { return pets == null ? null : pets.InstalledTypes(); }
             catch (Exception) { return null; }
+        }
+
+        /// <summary>
+        /// The fresh ids for <paramref name="keys"/>, as <see cref="PackInstallIds"/> gives them against the listing, passing
+        /// over any the host knows by name though the listing leaves it out: every list stops at 256 types, and a host
+        /// before ICompanionInstallNew lists what it could read. Each candidate is asked of the host with TryReadTypeXml,
+        /// which resolves an id wherever it is installed, on every host (Codex's third look at 309, P1 3); a probe that
+        /// throws counts as installed. Bounded: after <see cref="MaxUnlistedProbes"/> ids passed over the ids stand, and the
+        /// write's own check and the host's create-new install refuse what is still taken.
+        /// </summary>
+        internal static Dictionary<string, string> FreshIds(ICompanionManager pets, string packTitle, IList<string> keys, IEnumerable<string> listed)
+        {
+            var taken = new HashSet<string>(listed ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            var vacant = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> ids = PackInstallIds(packTitle, keys, taken);
+            for (int passed = 0; passed < MaxUnlistedProbes; passed++)
+            {
+                string known = null;
+                foreach (string id in ids.Values)
+                {
+                    if (vacant.Contains(id)) continue;
+                    if (KnownByName(pets, id)) { known = id; break; }
+                    vacant.Add(id);
+                }
+                if (known == null) break;
+                taken.Add(known);
+                ids = PackInstallIds(packTitle, keys, taken);
+            }
+            return ids;
+        }
+
+        /// <summary>How many ids the listing leaves out <see cref="FreshIds"/> passes over before it lets the write's
+        /// checks decide.</summary>
+        internal const int MaxUnlistedProbes = 32;
+
+        private static bool KnownByName(ICompanionManager pets, string id)
+        {
+            string xml, error;
+            try { return pets != null && pets.TryReadTypeXml(id, out xml, out error); }
+            catch (Exception) { return true; }
         }
 
         private static Dictionary<string, string> OwnersOf(IReadOnlyList<CompanionTypeInfo> types)
@@ -494,11 +548,19 @@ namespace DesktopAICompanion.PetStudioModule
         internal static PackInstallOutcome InstallPackAsked(PackConversionResult pack, string packTitle, ICompanionManager pets,
             Func<string, bool> confirmReplace, Func<PackConversionResult> shownAfter)
         {
+            return InstallPackAsked(pack, packTitle, pets, confirmReplace, shownAfter, HostLibrary.Of(pets));
+        }
+
+        /// <param name="library">The host's create-new install and whole listing (<see cref="HostLibrary.Of"/>), or null on
+        /// a host without them; a parameter so the self-check drives both.</param>
+        internal static PackInstallOutcome InstallPackAsked(PackConversionResult pack, string packTitle, ICompanionManager pets,
+            Func<string, bool> confirmReplace, Func<PackConversionResult> shownAfter, HostLibrary library)
+        {
             if (!CanInstall(pack, pets != null))
                 return new PackInstallOutcome { Message = "Nothing was installed: the converter did not accept the whole pack." };
             // Only this pack's own earlier install (its pack id) is offered for replace; the ids the question names are
             // the ones the writes expect to find it under (InstallPack).
-            Dictionary<string, string> prior = PriorInstall(pets, pack.PackId);
+            Dictionary<string, string> prior = PriorInstall(pets, pack.PackId, library);
             if (prior.Count > 0)
             {
                 if (confirmReplace == null || !confirmReplace(ReplaceQuestion(packTitle, prior)))
@@ -506,7 +568,7 @@ namespace DesktopAICompanion.PetStudioModule
                 if (shownAfter == null || !ReferenceEquals(shownAfter(), pack))
                     return new PackInstallOutcome { Message = PackChangedUnderQuestion };
             }
-            return InstallPack(pack, packTitle, pets, prior.Count > 0 ? prior : null);
+            return InstallPack(pack, packTitle, pets, prior.Count > 0 ? prior : null, library);
         }
 
         /// <summary>The question "Install pack" asks before replacing an earlier install of the same pack. Pure.</summary>
@@ -534,6 +596,16 @@ namespace DesktopAICompanion.PetStudioModule
         internal static PackInstallOutcome InstallPack(PackConversionResult result, string packTitle, ICompanionManager pets,
             IReadOnlyDictionary<string, string> replace)
         {
+            return InstallPack(result, packTitle, pets, replace, HostLibrary.Of(pets));
+        }
+
+        /// <param name="library">The host's whole listing and create-new install (<see cref="HostLibrary"/>), or null: the
+        /// listing is read through it, and a FRESH id is written through its create-new install, which refuses an id
+        /// installed in any form, the one a list leaves out included (Codex's third look at 309, P1 3). A host without it
+        /// keeps InstalledTypes and InstallType. A replaced id is this pack's own, and InstallType replaces it as asked.</param>
+        internal static PackInstallOutcome InstallPack(PackConversionResult result, string packTitle, ICompanionManager pets,
+            IReadOnlyDictionary<string, string> replace, HostLibrary library)
+        {
             var outcome = new PackInstallOutcome();
             if (result == null || !result.Accepted)
             {
@@ -548,7 +620,7 @@ namespace DesktopAICompanion.PetStudioModule
 
             // The listing the fresh ids are allocated from, read now, after any question (Codex's re-review, P1). One that
             // cannot be read stops the install: it proves no id free.
-            IReadOnlyList<CompanionTypeInfo> types = Listing(pets);
+            IReadOnlyList<CompanionTypeInfo> types = Listing(pets, library);
             if (types == null)
             {
                 outcome.Message = ListingUnavailable;
@@ -584,8 +656,8 @@ namespace DesktopAICompanion.PetStudioModule
                     string keptId;
                     if (replace.TryGetValue(m.SourceKey, out keptId) && !string.IsNullOrEmpty(keptId)) ids[m.SourceKey] = keptId;
                 }
-            foreach (KeyValuePair<string, string> fresh in PackInstallIds(packTitle,
-                         order.Select(m => m.SourceKey).Where(k => !ids.ContainsKey(k)), listed.Keys))
+            foreach (KeyValuePair<string, string> fresh in FreshIds(pets, packTitle,
+                         order.Select(m => m.SourceKey).Where(k => !ids.ContainsKey(k)).ToList(), listed.Keys))
                 ids[fresh.Key] = fresh.Value;
             // The owner each write expects: a replaced id's is this pack's member under its key, a fresh id's is none.
             var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -600,7 +672,7 @@ namespace DesktopAICompanion.PetStudioModule
                 // CompanionHost.InstallType replaces a file atomically but takes no expected owner; Companion Studio is the
                 // only module that writes pack members, and it writes them one at a time on its UI thread, so the check here
                 // is the whole precondition (DESIGN-REGISTER, bl/b). A listing that fails stops the install.
-                Dictionary<string, string> before = Occupants(pets, new[] { id });
+                Dictionary<string, string> before = Occupants(pets, new[] { id }, library);
                 string shown = expected[id], found = before == null ? null : before[id];
                 if (before == null || !string.Equals(found, shown, StringComparison.Ordinal))
                 {
@@ -618,7 +690,14 @@ namespace DesktopAICompanion.PetStudioModule
                 }
                 else
                 {
-                    try { ok = pets.InstallType(id, member.EmittedXml, out error); }
+                    // A fresh id goes through the host's create-new install when it offers one; a replaced id is this pack's
+                    // own, and InstallType replaces it.
+                    try
+                    {
+                        ok = shown.Length == 0 && library != null && library.InstallNew != null
+                            ? library.InstallNew(id, member.EmittedXml, out error)
+                            : pets.InstallType(id, member.EmittedXml, out error);
+                    }
                     catch (Exception ex) { ok = false; error = ex.Message; }
                 }
                 if (!ok)
