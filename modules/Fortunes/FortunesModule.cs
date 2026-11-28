@@ -2384,6 +2384,7 @@ namespace DesktopAICompanion.FortunesModule
                 catch (Exception ex) { failure = ex; }   // EVERY failure: cancellation, a full disk, a taken name (Codex d4443cdc, a)
                 if (failure == null) return new RepairResult { Replaced = true, Kept = KeepAsBackup(held, directory, id) };
                 // Not published: the listed copy goes back to its own name, never over anything that holds the name now.
+                Exception restoreFailure = null;   // kept APART from the publication's own failure (Codex a559a92c)
                 if (!File.Exists(original))
                 {
                     try
@@ -2391,16 +2392,10 @@ namespace DesktopAICompanion.FortunesModule
                         File.Move(held, original);
                         return new RepairResult { Reason = id + ".txt was not replaced: " + FailureCause(failure) + "; it was left as it was" };
                     }
-                    catch (Exception back) { failure = back; }
+                    catch (Exception back) { restoreFailure = back; }
                 }
-                bool taken = File.Exists(original);
                 string kept = KeepAsBackup(held, directory, id);
-                return new RepairResult
-                {
-                    Reason = taken
-                        ? "a file named " + id + ".txt appeared while it was being replaced, so it was left as it is; the listed copy is kept as “" + kept + "”"
-                        : id + ".txt was not replaced: " + FailureCause(failure) + ", and it could not go back to its name; it is kept as “" + kept + "”",
-                };
+                return new RepairResult { Reason = NotReplacedReason(id, failure, restoreFailure, NameConflict(original, id), kept) };
             }
             // Not the file shown: back to its own name, never over anything that took the name meanwhile.
             Exception notBack = null;
@@ -2422,6 +2417,28 @@ namespace DesktopAICompanion.FortunesModule
                     : id + ".txt changed after the list was made and could not go back to its name (" + FailureCause(notBack) + "); it is kept as “" +
                       changedKept + "”",
             };
+        }
+
+        /// <summary>What holds a pack's name now, as seen: "a file named &lt;id&gt;.txt appeared", "a folder named &lt;id&gt;.txt is
+        /// in the way", or null when nothing does.</summary>
+        private static string NameConflict(string original, string id)
+        {
+            if (File.Exists(original)) return "a file named " + id + ".txt appeared";
+            if (Directory.Exists(original)) return "a folder named " + id + ".txt is in the way";
+            return null;
+        }
+
+        /// <summary>The status for a repair that published nothing and could not put the listed copy back (Codex a559a92c):
+        /// the publication's cause, then the put-back's when it failed, then what holds the name when something does, then
+        /// the exact name the listed copy is kept under. Pure.</summary>
+        internal static string NotReplacedReason(string id, Exception publication, Exception restore, string conflict, string kept)
+        {
+            var reason = new StringBuilder(id + ".txt was not replaced: " + FailureCause(publication));
+            if (restore != null)
+                reason.Append("; putting the listed copy back failed too (" + restore.GetType().Name + ": " + restore.Message + ")");
+            if (conflict != null) reason.Append("; " + conflict);
+            reason.Append("; the listed copy is kept as “" + kept + "”");
+            return reason.ToString();
         }
 
         /// <summary>Why a publication failed, in plain words for the status line.</summary>
@@ -3579,6 +3596,30 @@ namespace DesktopAICompanion.FortunesModule
                 "back and names that cause, never that a file appeared (" + afterDiskFull + ")",
                 afterDiskFull.StartsWith("back {dune.txt} dune.txt was not replaced: the write failed (IOException: There is not enough space on " +
                     "the disk.)", StringComparison.Ordinal) && afterDiskFull.IndexOf("appeared", StringComparison.Ordinal) < 0);
+
+            // ---- round 5 (Codex a559a92c) ---- a publication failure is kept apart from a failed put-back and from a name
+            // found taken: the status names the publication's cause, then the put-back's, then what holds the name, then the
+            // exact name the listed copy is kept under.
+            string withCompetitor = failedRepair("cove", System.Threading.CancellationToken.None, delegate (string at)
+            {
+                File.WriteAllText(at, "a competing file written while the repair published");
+                return new IOException("There is not enough space on the disk.");
+            });
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a repair whose write fails while another file takes the name says both, the write " +
+                "failure and the conflict, and where the listed copy is (" + withCompetitor + ")",
+                withCompetitor.Contains("cove.txt was not replaced: the write failed (IOException: There is not enough space on the disk.)") &&
+                withCompetitor.Contains("a file named cove.txt appeared") && withCompetitor.Contains("the listed copy is kept as “cove.refused”"));
+            string withFolder = failedRepair("bay", System.Threading.CancellationToken.None, delegate (string at)
+            {
+                Directory.CreateDirectory(at);
+                return new IOException("There is not enough space on the disk.");
+            });
+            try { Directory.Delete(Path.Combine(dir, "bay.txt"), true); } catch { }
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a repair whose put-back is blocked by a folder names the publication's cause AND " +
+                "the put-back's, and where the listed copy is (" + withFolder + ")",
+                withFolder.Contains("bay.txt was not replaced: the write failed (IOException: There is not enough space on the disk.)") &&
+                withFolder.Contains("putting the listed copy back failed too (") && withFolder.Contains("a folder named bay.txt is in the way") &&
+                withFolder.Contains("the listed copy is kept as “bay.refused”"));
 
             // ---- round 4 (point b) ---- the digests are taken when Download is pressed: a Check online that rebuilds the live
             // set meanwhile, after the file changed, cannot lend the new file's digest to the repair.
