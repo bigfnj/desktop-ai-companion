@@ -493,6 +493,106 @@ function Get-IndexPrivacyFindings([psobject]$Needles, [string]$Repository = $rep
     return [pscustomobject]@{ Protected = @(); Scanned = $true; Matched = $grep.Matched; Offenders = $grep.Offenders }
 }
 
+# ---- lane bl/e ----
+# COMMITTED MODULE ZIPS, READ AS BINARIES (N-bd-w13-contracts-1-02). git grep -I calls a zip binary and skips it, a zip's
+# DLLs keep their text deflated, and an embedded PDB is deflated again inside the DLL, so an identifier or a profile path
+# inside a published module binary passed every text read here; the build-identity scan (packaging\EmbeddedPortablePdb.ps1)
+# reads the same bytes but only for profile and UNC paths, never for these configured identifiers. Each modules-dist/*.zip
+# in the index is read from its blob, and every entry that is one of this repository's assemblies (the same set the
+# freshness check judges: each tracked project's AssemblyName, else its file name) is read as its bytes and as each
+# embedded PDB inflated, each as Latin-1 and as UTF-16 at both alignments, through Test-PrivacyText. An offender is named by
+# zip and entry, never by what matched. Fail closed: a blob or an assembly that cannot be read stops the check.
+. (Join-Path $repoRoot 'packaging\EmbeddedPortablePdb.ps1')
+
+function Read-IndexedBlobBytes([string]$Blob, [string]$Repository) {
+    $start = [Diagnostics.ProcessStartInfo]::new('git')
+    $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+    foreach ($argument in @('-c', 'core.fsmonitor=false', '-C', $Repository, 'cat-file', 'blob', $Blob)) { $start.ArgumentList.Add($argument) }
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $start
+    try {
+        [void]$process.Start()
+        $memory = [IO.MemoryStream]::new()
+        $copy = $process.StandardOutput.BaseStream.CopyToAsync($memory)
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(60000)) { $process.Kill(); $process.WaitForExit(); throw 'The privacy check exceeded its 60-second git bound.' }
+        [void]$copy.GetAwaiter().GetResult(); [void]$stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw 'A committed module zip could not be read. No module binary was judged.' }
+        return ,$memory.ToArray()
+    }
+    finally { $process.Dispose() }
+}
+
+function Get-OurAssemblyNames([string]$Repository) {
+    $listed = Invoke-IndexedGit @('ls-files', '-z', '--', '*.csproj') $Repository
+    if ($listed.ExitCode -ne 0) { throw 'Could not list the project files. No module binary was judged.' }
+    $names = New-Object 'Collections.Generic.List[string]'
+    foreach ($path in $listed.Output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
+        $text = [IO.File]::ReadAllText((Join-Path $Repository $path))
+        $match = [regex]::Match([regex]::Replace($text, '(?s)<!--.*?-->', ''), '<AssemblyName>\s*([^<\s]+)\s*</AssemblyName>')
+        $name = if ($match.Success) { $match.Groups[1].Value } else { [IO.Path]::GetFileNameWithoutExtension($path) }
+        foreach ($file in @(($name + '.dll'), ($name + '.exe'))) { if (-not $names.Contains($file)) { $names.Add($file) } }
+    }
+    return $names.ToArray()
+}
+
+# The entries of one zip's bytes whose name is in OurNames and whose bytes or embedded PDBs hold a needle (Hits), and how
+# many entries of ours were read at all (Judged), so a reader that went blind cannot pass in silence.
+function Find-ZipBinaryPrivacyHits([byte[]]$ZipBytes, [string[]]$OurNames, [psobject]$Needles) {
+    $hits = New-Object 'Collections.Generic.List[string]'
+    $judged = 0
+    $archive = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($ZipBytes), [IO.Compression.ZipArchiveMode]::Read)
+    try {
+        foreach ($entry in $archive.Entries) {
+            if (@($OurNames | Where-Object { $_ -ieq $entry.Name }).Count -eq 0) { continue }
+            $stream = $entry.Open()
+            $memory = [IO.MemoryStream]::new()
+            try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
+            $bytes = $memory.ToArray()
+            $judged++
+            $blobs = New-Object 'Collections.Generic.List[byte[]]'
+            $blobs.Add($bytes)
+            foreach ($debug in @(Read-PeDebugDirectoryEntries -Image $bytes | Where-Object { $_.Type -eq 17 })) {
+                $blobs.Add((Expand-EmbeddedPortablePdb -Image $bytes -Entry $debug))
+            }
+            $found = $false
+            foreach ($blob in $blobs) {
+                foreach ($view in @(Get-ByteTextViews -Bytes $blob)) {
+                    if (Test-PrivacyText $view.Text $Needles) { $found = $true; break }
+                }
+                if ($found) { break }
+            }
+            if ($found) { $hits.Add($entry.FullName) }
+        }
+    }
+    finally { $archive.Dispose() }
+    return [pscustomobject]@{ Hits = $hits.ToArray(); Judged = $judged }
+}
+
+function Get-ModuleZipPrivacyOffenders([psobject]$Needles, [string]$Repository = $repoRoot) {
+    $ours = @(Get-OurAssemblyNames $Repository)
+    if ($ours.Count -eq 0) { throw 'No tracked project names an assembly, so the module zip scan would judge nothing.' }
+    $listed = Invoke-IndexedGit @('ls-files', '-s', '-z', '--', 'modules-dist/*.zip') $Repository
+    if ($listed.ExitCode -ne 0) { throw 'Could not list the committed module zips. No module binary was judged.' }
+    $offenders = New-Object 'Collections.Generic.List[string]'
+    $zips = 0
+    $judged = 0
+    foreach ($record in $listed.Output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
+        $tab = $record.IndexOf("`t")
+        $entry = $record.Substring(0, $tab).Split(' ')
+        $path = $record.Substring($tab + 1)
+        $zips++
+        $found = Find-ZipBinaryPrivacyHits (Read-IndexedBlobBytes $entry[1] $Repository) $ours $Needles
+        $judged += $found.Judged
+        foreach ($hit in @($found.Hits)) { $offenders.Add($path + ' -> ' + $hit) }
+    }
+    if ($zips -gt 0 -and $judged -eq 0) {
+        throw "Coverage narrowed silently: $zips committed module zip(s) were read and not one entry was an assembly of this repository."
+    }
+    return [pscustomobject]@{ Zips = $zips; Judged = $judged; Offenders = $offenders.ToArray() }
+}
+
 # Every fixture root holds this marker file, which only this script writes (N-bd-w12-review-06). The run that made the
 # root keeps it open, shared for deletion alone, until the root is gone; a later run removes a root that holds the marker
 # once it can open the marker the same way, which the open claim of a live run refuses (and a run that was killed, or a
@@ -778,6 +878,35 @@ if ($SelfTest) {
         throw 'Public privacy Unicode self-test failed: scanned text holding a lone surrogate was no longer read.'
     }
     $count++
+
+    # ---- lane bl/e ----
+    # Module zip binaries (N-bd-w13-contracts-1-02), on synthetic PE images with an embedded PDB in an in-memory zip: an
+    # identifier in the DLL's UTF-16 bytes, an identifier only inside the embedded PDB (deflated twice, visible to no byte
+    # read of the DLL) and a profile path are each reported by entry; WITNESS a clean image of ours and a dirty one that is
+    # not one of our assemblies are not.
+    $zipNeedles = Get-PrivacyNeedles @('Contoso') 'SyntheticProfile'
+    $zipRecords = @(@{ Kind = $script:CompilationOptionsRecordKind; Text = "language`0C#" })
+    $zipMemory = [IO.MemoryStream]::new()
+    $zipArchive = [IO.Compression.ZipArchive]::new($zipMemory, [IO.Compression.ZipArchiveMode]::Create, $true)
+    try {
+        foreach ($zipItem in @(
+                @('Bytes.dll', (New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords -Utf16Tail 'Built for Contoso')),
+                @('Pdb.dll', (New-PortablePdbTestImage -Documents @('/_/src/Contoso/A.cs') -Records $zipRecords)),
+                @('Profile.dll', (New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords -AsciiTail 'C:\Users\SyntheticProfile\obj')),
+                @('Clean.dll', (New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords)),
+                @('Theirs.dll', (New-PortablePdbTestImage -Documents @('/_/src/Kit/A.cs') -Records $zipRecords -Utf16Tail 'Built for Contoso')))) {
+            $zipStream = $zipArchive.CreateEntry($zipItem[0]).Open()
+            try { $zipStream.Write($zipItem[1], 0, $zipItem[1].Length) } finally { $zipStream.Dispose() }
+        }
+    }
+    finally { $zipArchive.Dispose() }
+    $zipFound = Find-ZipBinaryPrivacyHits $zipMemory.ToArray() @('Bytes.dll', 'Pdb.dll', 'Profile.dll', 'Clean.dll') $zipNeedles
+    $zipHits = @($zipFound.Hits)
+    if (($zipHits -join '|') -cne 'Bytes.dll|Pdb.dll|Profile.dll' -or $zipFound.Judged -ne 4) {
+        throw ('Public privacy module zip self-test failed: the identifier in the DLL bytes, the identifier inside the embedded PDB ' +
+               'and the profile path were not each reported, or a clean or foreign entry was: ' + ($zipHits -join '|') + ' (judged ' + $zipFound.Judged + ' of 4)')
+    }
+    $count += 5
     Write-Host 'PASS: privacy Unicode scalar boundaries and NFC in both directions'
     if (-not ('PrivacyChunkedStream' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -1555,4 +1684,12 @@ if ($index.Matched) {
     foreach ($path in $index.Offenders) { Write-Host ($path | ConvertTo-Json -Compress) }
     exit 1
 }
-Write-Host "Public privacy check passed: $described checked across indexed text files."
+$zipScan = Get-ModuleZipPrivacyOffenders $needles
+if (@($zipScan.Offenders).Count -gt 0) {
+    Write-Host ("Public privacy check failed: $(@($zipScan.Offenders).Count) module binary file(s) in committed modules-dist zips " +
+                'contain a workstation identifier.')
+    foreach ($path in $zipScan.Offenders) { Write-Host ($path | ConvertTo-Json -Compress) }
+    exit 1
+}
+Write-Host ("Public privacy check passed: $described checked across indexed text files and $($zipScan.Judged) assembly file(s) " +
+            "in $($zipScan.Zips) committed module zip(s).")

@@ -30388,6 +30388,21 @@ CASES = (
      b"    catch [ArgumentException] { return $Value }\n",
      None, None, PRIVACY, None,
      "a configured identifier or user name holding a lone surrogate was not refused"),
+    # N-bd-w13-contracts-1-02, graded through PRIVACY: the module zip scan stops inflating the embedded PDBs (an identifier
+    # only inside a PDB passes again), or stops counting what it judged (a blind reader passes in silence again).
+    # "lane-e-zipscan:" for one --only.
+    ("lane-e-zipscan: the module zip scan stops reading embedded PDBs (N-bd-w13-contracts-1-02)",
+     PRIVACY_PS1,
+     b"                $blobs.Add((Expand-EmbeddedPortablePdb -Image $bytes -Entry $debug))\n",
+     b"",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed"),
+    ("lane-e-zipscan: the module zip scan stops counting what it judged (N-bd-w13-contracts-1-02)",
+     PRIVACY_PS1,
+     b"            $judged++\n",
+     b"",
+     None, None, PRIVACY, None,
+     "Public privacy module zip self-test failed"),
     # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
     # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
     # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.
