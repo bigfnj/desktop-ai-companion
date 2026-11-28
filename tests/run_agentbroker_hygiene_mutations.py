@@ -2088,6 +2088,56 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
 EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", ("--native-stage-events-only",)): 9,
                         ("worker", ("--advisory-kinds-only",)): 6, ("worker", ("--stdio-bridge-restart-only",)): 3})
+
+# ---- lane 1108-f (federation and network tests, AgentBroker 1.10.8 backlog campaign, 2026-11-28) ----
+# N-audit-1106-048: one mutant per clause of NetworkPolicy.Endpoint, each killed by its own direct row, which runs first in
+# --paired-reconnect-only (PairedReconnectChecks.VerifyEndpointPolicyClauses). Against the old tests the literal-IP mutant
+# passed the whole group (the hostname rediscovery row cannot reach b); the private-range mutant was not run against them,
+# because its public hint would then send a connect off this computer.
+# N-audit-1106-049: StopReconnectAsync cancelling without awaiting the loop. It passed the old RECONNECT_SHUTDOWN_JOINED,
+# read after the whole node was disposed, 3 of 3; read as federation shutdown returns, that check failed it 5 of 5, by a
+# race; RECONNECT_SHUTDOWN_WAITS_FOR_PASS, which runs first, holds the pass and fails it by construction.
+# Count measured on the lane's healthy runs: paired reconnect 38 -> 48.
+NETWORK_POLICY = "tools/AgentBroker.Worker/Security/NetworkPolicy.cs"
+F1108_RECONNECT_GROUP = ("--paired-reconnect-only",)
+F1108_POLICY = "NETWORK_POLICY_{0}: an endpoint that breaks only this clause is refused and its twin accepted: {1}"
+LANE_1108_F_WITNESSES = (
+    Witness("f1108-policy-scheme", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (('uri.Scheme != "https"', 'uri.Scheme is not ("https" or "http")', 1),),
+            F1108_POLICY.format("SCHEME", "http://192.168.74.10:7433/")),
+    Witness("f1108-policy-userinfo", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("uri.UserInfo.Length != 0", "uri.UserInfo.Length < 0", 1),),
+            F1108_POLICY.format("USERINFO", "https://agent@192.168.74.10:7433/")),
+    Witness("f1108-policy-root-path", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (('uri.AbsolutePath != "/"', "uri.AbsolutePath.Length == 0", 1),),
+            F1108_POLICY.format("ROOT_PATH", "https://192.168.74.10:7433/other")),
+    Witness("f1108-policy-query", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("uri.Query.Length != 0", "uri.Query.Length < 0", 1),),
+            F1108_POLICY.format("QUERY", "https://192.168.74.10:7433/?peer=1")),
+    Witness("f1108-policy-fragment", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("uri.Fragment.Length != 0", "uri.Fragment.Length < 0", 1),),
+            F1108_POLICY.format("FRAGMENT", "https://192.168.74.10:7433/#peer")),
+    Witness("f1108-policy-literal-ip", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("!IPAddress.TryParse(uri.Host, out var ip) ||",
+              '!(IPAddress.TryParse(uri.Host, out var ip) || IPAddress.TryParse("127.0.0.1", out ip)) ||', 1),),
+            F1108_POLICY.format("LITERAL_IP", "https://example.test:7433/")),
+    Witness("f1108-policy-ipv4-family", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || !PrivateV4(ip) ||", "!PrivateV4(ip) ||", 1),),
+            F1108_POLICY.format("IPV4_FAMILY", "https://[::ffff:192.168.74.10]:7433/")),
+    Witness("f1108-policy-private-range", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            ((" || !PrivateV4(ip) ||", " ||", 1),),
+            F1108_POLICY.format("PRIVATE_RANGE", "https://203.0.113.3:7433/")),
+    Witness("f1108-policy-observed-source", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("(observed is not null && !Normalize(ip).Equals(Normalize(observed)))", "(observed is not null && false)", 1),),
+            F1108_POLICY.format("OBSERVED_SOURCE", "https://192.168.74.10:7433/ from 192.168.74.11")),
+    Witness("f1108-reconnect-stop-unjoined", "tools/AgentBroker.Worker/Federation/PeerFederation.Reconnect.cs", "network",
+            F1108_RECONNECT_GROUP,
+            (("        try { if (reconnect is not null) await reconnect; }\n",
+              "        try { if (reconnect is not null) await Task.CompletedTask; }\n", 1),),
+            "RECONNECT_SHUTDOWN_WAITS_FOR_PASS: federation shutdown returns only after the reconnect pass it interrupted has ended"),
+)
+WITNESSES = WITNESSES + LANE_1108_F_WITNESSES
+EXPECTED_COUNTS.update({("network", F1108_RECONNECT_GROUP): 48})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

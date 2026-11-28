@@ -8303,6 +8303,22 @@ reader could take for defects:
 - **Shutdown's focus-guard removal may not finish before the process ends (N-audit-1106-093).** It runs on a worker, as
   the tick's does; what it does not reach lapses with the guard's lease, the fallback the module already had.
 
+#### lane/1108-f
+
+Lane F of the AgentBroker 1.10.8 backlog campaign (federation and network tests, 2026-11-28). Decisions a later reader
+could take for defects:
+
+- **The rediscovery rows for a hostname and a public hint guard nothing on their own (N-audit-1106-048).** Neither hint
+  can reach b's loopback listener (the connect callback parses a literal address; a public address is not on this
+  computer), so dropping either clause of `NetworkPolicy.Endpoint` left them green. The guard is the direct row per
+  clause, each with a twin that differs only in that clause. The private-range mutant was not run against the old rows:
+  with the clause gone, the public hint would send a connect off this computer.
+- **Reconnect shutdown has a deterministic check and a timing-dependent one (N-audit-1106-049).**
+  `RECONNECT_SHUTDOWN_WAITS_FOR_PASS` holds a pass inside the discovery source, where cancellation cannot end it, so a
+  stop that does not await the loop is seen by construction. `RECONNECT_SHUTDOWN_JOINED` now reads the task as federation
+  shutdown returns; on an in-flight probe the same defect is a race there (it failed the mutant 5 of 5, and passed it
+  3 of 3 when it was read after the whole node). The deterministic one runs first, so the registered witness names it.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of
