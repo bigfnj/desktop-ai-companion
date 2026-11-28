@@ -85,8 +85,8 @@
          (Get-BuildIdentityFindings, packaging/EmbeddedPortablePdb.ps1) on the copy in every modules-dist zip. OFF is the
          decision (Contracts' comment, N-bd-w14-review-17). -->
     <EnableSourceLink>false</EnableSourceLink>
-    <!-- Any build equals the shipped bytes (N-fulltier-1123-06); the reason is beside the same lines in
-         DesktopAICompanion.Contracts.csproj. -->
+    <!-- A plain build and a shipping build of the same revision agree (N-fulltier-1123-06); the reason, and why that is
+         not a rebuild of the published bytes, is beside the same lines in DesktopAICompanion.Contracts.csproj. -->
     <EmbedUntrackedSources>false</EmbedUntrackedSources>
     <EmbedAllSources>false</EmbedAllSources>
   </PropertyGroup>

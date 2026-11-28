@@ -8074,10 +8074,12 @@ $leRelFreshnessStep = @(& $leSteps 'build.yml' | Where-Object { $_ -cmatch '(?m)
 if ($leRelFreshnessStep.Count -ne 1 -or $leRelFreshnessStep[0] -cnotmatch '(?m)^        env:\r?\n          GH_TOKEN: \$\{\{ github\.token \}\}\r?$') {
     $leRelFaults += ('build.yml''s freshness step (' + $leRelFreshnessStep.Count + ' found) does not give gh GH_TOKEN')
 }
-# ANY BUILD OF CONTRACTS OR MODULEKIT EQUALS THE SHIPPED BYTES (N-fulltier-1123-06): each project sets EmbedUntrackedSources
-# and EmbedAllSources false itself, as every shipping route passed on its command line, so a plain dotnet build -c Release
-# no longer embeds the two generated obj sources (measured 2026-11-27: plain and shipping builds then hash equal, and the
-# shipping bytes are unchanged). XML comments stripped, so a commented-out property does not count. WITNESS: both read.
+# A PLAIN BUILD OF CONTRACTS OR MODULEKIT EQUALS A SHIPPING BUILD (N-fulltier-1123-06): each project sets
+# EmbedUntrackedSources and EmbedAllSources false itself, as every shipping route passed on its command line, so a plain
+# dotnet build -c Release no longer embeds the two generated obj sources (measured 2026-11-27: at one revision, plain and
+# shipping builds hash equal). It does not make a republish reproduce the published zips: both assemblies carry the commit
+# in their version stamp, so their bytes move per commit, a ModuleKit commit still needs every zip republished, and the
+# release checklist says to compare the actual artifacts at that republish. XML comments stripped, so a commented-out property does not count. WITNESS: both read.
 $leKitFaults = @()
 $leKitRead = 0
 foreach ($leKit in @('DesktopAICompanion.Contracts', 'DesktopAICompanion.ModuleKit')) {

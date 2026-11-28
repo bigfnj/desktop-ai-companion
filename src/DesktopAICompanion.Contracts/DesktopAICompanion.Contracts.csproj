@@ -94,10 +94,13 @@
          third-party author stepping into this source from a package, and turning it on adds a packaging path that
          can fail; reliability over a convenience nobody has asked for. -->
     <EnableSourceLink>false</EnableSourceLink>
-    <!-- Any build equals the shipped bytes (N-fulltier-1123-06): the SDK default EmbedUntrackedSources=true embeds two
+    <!-- A plain build and a shipping build agree (N-fulltier-1123-06): the SDK default EmbedUntrackedSources=true embeds two
          generated obj sources in the embedded PDB, which every shipping route turned off on its command line
          (build.ps1, New-ModulePublish.ps1, New-NuGetPackages.ps1), so a plain dotnet build -c Release made other
-         bytes. Set here, the plain build and the shipping routes agree (measured 2026-11-27, SHA-256 of the dll). -->
+         bytes. Set here, a plain build and a shipping build OF THE SAME REVISION hash equal (measured 2026-11-27,
+         SHA-256 of the dll). That is not a rebuild of what is already published: this assembly carries the commit in
+         its ProductVersion, so a build at a later commit makes other bytes, and a republish compares the actual
+         artifacts (docs/RELEASE-CHECKLIST.md, Modules are a separate publish). -->
     <EmbedUntrackedSources>false</EmbedUntrackedSources>
     <EmbedAllSources>false</EmbedAllSources>
   </PropertyGroup>

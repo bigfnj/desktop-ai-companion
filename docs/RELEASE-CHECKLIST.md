@@ -263,6 +263,16 @@ Sequencing that matters when a module needs a new host: publish the module only 
 declares in `MinHostVersion` has shipped, or the catalog offers users a module their host correctly refuses.
 That is why Companion Studio 1.1.0 was published after `v1.4.6`, not with it.
 
+A commit under `src/DesktopAICompanion.ModuleKit` makes every module zip stale for the freshness check (ModuleKit
+ships inside every zip), so it needs every module republished. Do not expect that republish to reproduce the zips
+already published. ModuleKit and each module's own assembly carry the commit in their version stamp (the version, a
+plus sign and the commit), so a build at a later commit makes other bytes even when no code changed. What was measured
+for N-fulltier-1123-06 (2026-11-27) is narrower: at one revision, a plain `dotnet build -c Release` and a shipping
+build of ModuleKit (and of Contracts) hash equal. So at the republish, compare the actual artifacts: for each zip,
+list the entries whose bytes differ from the zip it replaces (`git show origin/master:modules-dist/<id>.zip`) and
+account for each before merging. ModuleKit or the module's own assembly differing by its stamp is expected; a
+third-party assembly or any other entry that changed is a real change to read.
+
 > The former enterprise release process — reproducible double-builds, SBOM/SPDX, code signing, and
 > source-rights / pack-rights evidence gates — was retired in favor of this lean hobby-grade flow.
 > Provenance for bundled third-party content is documented in
