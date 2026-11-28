@@ -553,8 +553,13 @@ namespace DesktopAICompanion.PetStudioModule
             public bool Throw;
 
             public string CompanionsDirectory { get { return ""; } }
+            /// <summary>Set: InstalledTypes throws, as a host whose library cannot be read would.</summary>
+            public bool ThrowOnList;
+            /// <summary>Called with each id after its write succeeded: a test changes the library between two writes.</summary>
+            public Action<string> AfterInstall;
             public IReadOnlyList<CompanionTypeInfo> InstalledTypes()
             {
+                if (ThrowOnList) throw new IOException("The library cannot be read.");
                 return Installed.Select(id => new CompanionTypeInfo { TypeId = id, DisplayName = id }).Concat(InstalledInfo).ToList();
             }
             public bool TryReadTypeXml(string typeId, out string animationsXml, out string error) { animationsXml = null; error = "not recorded"; return false; }
@@ -584,6 +589,7 @@ namespace DesktopAICompanion.PetStudioModule
                     InstalledInfo.RemoveAll(t => string.Equals(t.TypeId, typeId, StringComparison.OrdinalIgnoreCase));
                     InstalledInfo.Add(facts);
                 }
+                if (AfterInstall != null) AfterInstall(typeId);
                 return true;
             }
 
@@ -765,6 +771,8 @@ namespace DesktopAICompanion.PetStudioModule
             probe.Check("WITNESS review 309-3: with every occupant unchanged the replace goes ahead: " + kept.Message,
                 kept.Complete && kept.Replaced);
 
+            CheckPerWriteOwners(probe, accepted);
+
             // 3. "Demo!" installed, "Demo+" importing: the ids read the same, so it is a POSSIBLE match, named by pack id.
             RecordingCompanionManager twin = OlderInstall(accepted, "Demo!", "pack-of-demo-bang");
             string twinQuestion = null;
@@ -776,6 +784,53 @@ namespace DesktopAICompanion.PetStudioModule
                 && twinQuestion.StartsWith("A possible earlier version of the pack 'Demo+' is installed: pack pack-of-demo-bang, with ", StringComparison.Ordinal)
                 && twinQuestion.IndexOf("'Alpha' as '" + bangMain + "'", StringComparison.Ordinal) >= 0
                 && twin.Installs.Count == 0);
+        }
+
+        /// <summary>
+        /// Codex's re-review of 309 (message ba2424f7, P1 3): each write checks its own target immediately before it, and a
+        /// listing that cannot be read writes nothing. The order is .Helper, Egg (2), then Alpha.
+        /// </summary>
+        private static void CheckPerWriteOwners(SelfTestProbe probe, PackConversionResult accepted)
+        {
+            // The main member changes pack AFTER the first helper was written: the earlier writes stand, Alpha is not written,
+            // and the message names exactly what went in.
+            RecordingCompanionManager later = OlderInstall(accepted, "Synthetic Pack", accepted.PackId + "-older");
+            later.AfterInstall = id =>
+            {
+                if (id == "synthetic-pack-helper") later.InstalledInfo.First(t => t.TypeId == "synthetic-pack-alpha").PackId = "someone-else";
+            };
+            PackInstallOutcome stopped = PackImport.InstallPackAsked(accepted, "Synthetic Pack", later, delegate { return true; }, delegate { return accepted; });
+            string written = string.Join(", ", later.Installs.Select(i => i.Key));
+            probe.Check("re-review 309-3: a main member that changed owner after the first helper was written is not overwritten, and the stop names what went in ("
+                        + written + "): " + stopped.Message,
+                !stopped.Complete && written == "synthetic-pack-helper, synthetic-pack-egg-2"
+                && (stopped.Message ?? "").StartsWith("Stopped before writing 'Alpha' as 'synthetic-pack-alpha': 'synthetic-pack-alpha' is no longer what Install pack showed (it was pack " + accepted.PackId + "-older member Alpha, it is now pack someone-else member Alpha).", StringComparison.Ordinal)
+                && (stopped.Message ?? "").IndexOf("Written before the stop: '.Helper' as 'synthetic-pack-helper', 'Egg (2)' as 'synthetic-pack-egg-2'.", StringComparison.Ordinal) >= 0);
+
+            // A fresh id taken by someone else after an earlier write: its vacancy is checked too.
+            RecordingCompanionManager taken = OlderInstall(accepted, "Synthetic Pack", accepted.PackId + "-older");
+            taken.AfterInstall = id =>
+            {
+                if (id == "synthetic-pack-helper")
+                    taken.InstalledInfo.Add(new CompanionTypeInfo { TypeId = "synthetic-pack-egg-2", DisplayName = "x", PackId = "elsewhere", PackMember = "X" });
+            };
+            PackInstallOutcome vacancy = PackImport.InstallPackAsked(accepted, "Synthetic Pack", taken, delegate { return true; }, delegate { return accepted; });
+            probe.Check("re-review 309-3: a fresh id taken after an earlier write is not overwritten: " + vacancy.Message,
+                !vacancy.Complete && taken.Installs.Count == 1
+                && (vacancy.Message ?? "").StartsWith("Stopped before writing 'Egg (2)' as 'synthetic-pack-egg-2': 'synthetic-pack-egg-2' is no longer what Install pack showed (it was not installed", StringComparison.Ordinal));
+
+            // A listing that cannot be read: refused before anything, and, failing after a write, stopped before the next.
+            RecordingCompanionManager unread = OlderInstall(accepted, "Synthetic Pack", accepted.PackId + "-older");
+            unread.ThrowOnList = true;
+            PackInstallOutcome refused = PackImport.InstallPackAsked(accepted, "Synthetic Pack", unread, delegate { return true; }, delegate { return accepted; });
+            RecordingCompanionManager lost = OlderInstall(accepted, "Synthetic Pack", accepted.PackId + "-older");
+            lost.AfterInstall = id => { lost.ThrowOnList = true; };
+            PackInstallOutcome midway = PackImport.InstallPackAsked(accepted, "Synthetic Pack", lost, delegate { return true; }, delegate { return accepted; });
+            probe.Check("re-review 309-3: a listing that cannot be read writes nothing, and failing after a write stops before the next ("
+                        + unread.Installs.Count + ", " + lost.Installs.Count + "): " + refused.Message + " / " + midway.Message,
+                unread.Installs.Count == 0 && refused.Message == PackImport.ListingUnavailable
+                && lost.Installs.Count == 1 && !midway.Complete
+                && (midway.Message ?? "").StartsWith("Stopped before writing 'Egg (2)' as 'synthetic-pack-egg-2': the installed companions could not be listed", StringComparison.Ordinal));
         }
 
         private static void CheckAudit1106(SelfTestProbe probe, PackConversionResult accepted, string scratch)

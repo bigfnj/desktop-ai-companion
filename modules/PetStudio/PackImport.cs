@@ -484,16 +484,10 @@ namespace DesktopAICompanion.PetStudioModule
         /// question was open (Codex's review of 309, P1).</summary>
         internal static Dictionary<string, string> Occupants(ICompanionManager pets, IEnumerable<string> ids)
         {
-            var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                IReadOnlyList<CompanionTypeInfo> types = pets == null ? null : pets.InstalledTypes();
-                if (types != null)
-                    foreach (CompanionTypeInfo t in types)
-                        if (t != null && !string.IsNullOrEmpty(t.TypeId) && !installed.ContainsKey(t.TypeId))
-                            installed.Add(t.TypeId, (t.PackId ?? "") + " member " + (t.PackMember ?? ""));
-            }
-            catch (Exception) { }
+            // Codex's re-review (P1): a listing that fails or answers null proves no id vacant; it is null here, and every
+            // caller refuses rather than writing.
+            Dictionary<string, string> installed = InstalledOwners(pets);
+            if (installed == null) return null;
             var occupants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string id in ids)
             {
@@ -503,6 +497,25 @@ namespace DesktopAICompanion.PetStudioModule
             }
             return occupants;
         }
+
+        /// <summary>Every installed id's owner (its pack id and member key), or null when the companion service cannot list
+        /// them (it threw, or answered null): fail closed, since an unread listing proves nothing vacant.</summary>
+        internal static Dictionary<string, string> InstalledOwners(ICompanionManager pets)
+        {
+            IReadOnlyList<CompanionTypeInfo> types;
+            try { types = pets == null ? null : pets.InstalledTypes(); }
+            catch (Exception) { return null; }
+            if (types == null) return null;
+            var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (CompanionTypeInfo t in types)
+                if (t != null && !string.IsNullOrEmpty(t.TypeId) && !installed.ContainsKey(t.TypeId))
+                    installed.Add(t.TypeId, (t.PackId ?? "") + " member " + (t.PackMember ?? ""));
+            return installed;
+        }
+
+        /// <summary>What "Install pack" says when the installed companions cannot be listed.</summary>
+        internal const string ListingUnavailable =
+            "Nothing was installed: the installed companions could not be listed, so Companion Studio cannot tell which ids are free or who holds them.";
 
         /// <summary>What "Install pack" says when the pack on screen changed while its replace question was open.</summary>
         internal const string PackChangedUnderQuestion =
@@ -546,8 +559,10 @@ namespace DesktopAICompanion.PetStudioModule
                 string question = fromEarlier ? EarlierVersionQuestion(packTitle, rest, candidate, candidates)
                     : rest.Count > 0 ? ResumeQuestion(packTitle, prior, rest, candidate)
                     : ReplaceQuestion(packTitle, prior);
-                // Who holds each id NOW, as the question shows it; the write compares again (InstallPack).
+                // Who holds each id NOW, as the question shows it; the writes compare again (InstallPack). A listing that
+                // cannot be read refuses before the question: nothing it shows could be checked.
                 occupants = Occupants(pets, replace.Values);
+                if (occupants == null) return new PackInstallOutcome { Message = ListingUnavailable };
                 if (confirmReplace == null || !confirmReplace(question))
                     return new PackInstallOutcome { Message = fromEarlier
                         ? "Install pack cancelled: the possible earlier version stays installed as it was, and nothing was installed."
@@ -600,18 +615,23 @@ namespace DesktopAICompanion.PetStudioModule
                 return outcome;
             }
 
-            var taken = new List<string>();
-            try
+            // The listing the fresh ids are allocated from, read now, after any question (Codex's re-review, P1). One that
+            // cannot be read stops the install: it proves no id free.
+            Dictionary<string, string> listed = InstalledOwners(pets);
+            if (listed == null)
             {
-                IReadOnlyList<CompanionTypeInfo> installed = pets.InstalledTypes();
-                if (installed != null)
-                    foreach (CompanionTypeInfo t in installed)
-                        if (t != null && !string.IsNullOrEmpty(t.TypeId)) taken.Add(t.TypeId);
+                outcome.Message = ListingUnavailable;
+                return outcome;
             }
-            catch (Exception) { }
+            var taken = new List<string>(listed.Keys);
             if (occupants != null && occupants.Count > 0)
             {
                 Dictionary<string, string> now = Occupants(pets, occupants.Keys);
+                if (now == null)
+                {
+                    outcome.Message = ListingUnavailable;
+                    return outcome;
+                }
                 foreach (KeyValuePair<string, string> was in occupants.OrderBy(o => o.Key, StringComparer.OrdinalIgnoreCase))
                 {
                     string current;
@@ -641,10 +661,35 @@ namespace DesktopAICompanion.PetStudioModule
             foreach (KeyValuePair<string, string> fresh in PackInstallIds(packTitle,
                          order.Select(m => m.SourceKey).Where(k => !ids.ContainsKey(k)), taken))
                 ids[fresh.Key] = fresh.Value;
+            // The owner each write expects: a replaced id's is the one the question showed (occupants), else the one listed
+            // now; a fresh id's is none (vacant).
+            var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string> k in ids)
+            {
+                string owner = "";
+                if (replacing && replace.ContainsKey(k.Key))
+                {
+                    if (occupants == null || !occupants.TryGetValue(k.Value, out owner)) listed.TryGetValue(k.Value, out owner);
+                }
+                expected[k.Value] = owner ?? "";
+            }
 
             foreach (PackMemberConversionResult member in order)
             {
                 string id = ids[member.SourceKey];
+                // Codex's re-review (P1): each write checks ITS OWN target immediately before it, so a later member's id that
+                // changed owner (or was taken, for a fresh id) after an earlier member was written is never overwritten.
+                // CompanionHost.InstallType replaces a file atomically but takes no expected owner; Companion Studio is the
+                // only module that writes pack members, and it writes them one at a time on its UI thread, so the check here
+                // is the whole precondition (DESIGN-REGISTER, bl/b). A listing that fails stops the install.
+                Dictionary<string, string> before = Occupants(pets, new[] { id });
+                string shown = expected[id], found = before == null ? null : before[id];
+                if (before == null || !string.Equals(found, shown, StringComparison.Ordinal))
+                {
+                    outcome.FailedKey = member.SourceKey;
+                    outcome.Message = StoppedBeforeWrite(member.SourceKey, id, before == null ? null : Described(shown), before == null ? null : Described(found), outcome);
+                    return outcome;
+                }
                 string error;
                 bool ok;
                 if (member.Disposition != PackMemberDisposition.Prepared || string.IsNullOrEmpty(member.EmittedXml))
@@ -693,6 +738,20 @@ namespace DesktopAICompanion.PetStudioModule
         private static string Described(string occupant)
         {
             return string.IsNullOrEmpty(occupant) ? "not installed" : "pack " + occupant;
+        }
+
+        /// <summary>The stop before a write whose target changed (or could not be read), naming exactly the writes that went
+        /// in before it and the ones that did not. Pure.</summary>
+        internal static string StoppedBeforeWrite(string key, string id, string shown, string found, PackInstallOutcome written)
+        {
+            string why = shown == null
+                ? "the installed companions could not be listed, so its id could not be checked"
+                : "'" + id + "' is no longer what Install pack showed (it was " + shown + ", it is now " + found + ")";
+            var done = new List<string>();
+            for (int i = 0; i < written.InstalledKeys.Count; i++) done.Add("'" + written.InstalledKeys[i] + "' as '" + written.InstalledIds[i] + "'");
+            return "Stopped before writing '" + key + "' as '" + id + "': " + why + ". "
+                + (done.Count == 0 ? "Nothing was written." : "Written before the stop: " + string.Join(", ", done) + ".")
+                + " Not written: '" + key + "' and every member after it. Install pack again to be asked about the install as it is now.";
         }
 
         /// <summary>Every prepared member's document by its exact key: what "Preview pack" hands the host. Pure.</summary>

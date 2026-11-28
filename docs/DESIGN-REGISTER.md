@@ -8201,6 +8201,12 @@ Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader co
   (N-bd-host-policy-1-04, the docstring states the scope): the base grammar's owners are the comparer and the host.
 - The parity command's optional trace-off argument is the bare word `off`, lane A's spelling, not a `--` flag
   (N-bd-host-policy-1-06), so the comparer's driver and the host agree on one argument.
+- Companion Studio's Install pack checks each write's own target immediately before it (Codex's re-review of
+  N-audit-1106-309, P1): a replaced id must still be held by the owner the question showed, a fresh id must still be
+  vacant, and a listing that cannot be read stops the install. The host's `ICompanionManager.InstallType` takes no
+  expected owner and gains none: Companion Studio is the only module that writes pack members, one at a time on its UI
+  thread, so the check in Studio is the whole precondition. A second writer of pack members would need a host-side
+  precondition or shared serialization.
 - A string parameter read that is not a String (N-bd-host-mute-1-02, decided after the burn-down's pause) goes to
   `TickWorld.NonStringRead`, a hook and not an observer event, once per (type, parameter); the host logs that one line
   and the read goes on with the display text, as before. Not `ReportFault`: that adds an engine fault event to every

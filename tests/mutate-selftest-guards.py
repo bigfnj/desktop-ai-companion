@@ -30374,8 +30374,8 @@ CASES = (
      b'if (skins.Count == 1) return skins[0];',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', 'one skin laid out as a pack is put to the picker'),
-    # A documented five-label owner (measured with --only on 7394020a: COLLATERAL, these 5 labels and no other): every
-    # check of Codex's 309 review starts from an earlier version being found, so this mutant fails each. Never narrow.
+    # A documented seven-label owner (measured with --only: COLLATERAL, these 7 labels and no other): every check of
+    # Codex's 309 review and re-review that starts from an earlier version being found fails with it. Never narrow.
     ('bl/b: an earlier version of an installed pack is never found (N-audit-1106-309)',
      os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
      b'if (!fromTitle || !members.ContainsKey(pack.MainMember)) continue;',
@@ -30385,6 +30385,8 @@ CASES = (
       'review 309-2: a replace of an earlier version that stopped at its main member resumes',
       'review 309-3: an occupant that changed while the replace question was open is not overwritten',
       'WITNESS review 309-3: with every occupant unchanged the replace goes ahead',
+      're-review 309-3: a main member that changed owner after the first helper was written is not overwritten',
+      're-review 309-3: a fresh id taken after an earlier write is not overwritten',
       'review 309-3: two titles whose ids read the same are a possible match')),
     ('bl/b: an earlier version is matched without its title (N-audit-1106-309)',
      os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
@@ -30493,6 +30495,22 @@ CASES = (
      b'',
      HOST_CSPROJ, HOST_DLL,
      '--wpf-options-selftest', 'dp-wpf-options-selftest.txt', 'pack ownership: a main card drawn with two copies of its pack installed says its switches are its own'),
+    # A documented two-label owner: the changed main member and the taken fresh id are both a write's own target.
+    ("bl/b: a write no longer checks its own target's owner (Codex re-review 309-3)",
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                if (before == null || !string.Equals(found, shown, StringComparison.Ordinal))\n',
+     b'                if (before == null || found == null)\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', ('re-review 309-3: a main member that changed owner after the first helper was written is not overwritten',
+      're-review 309-3: a fresh id taken after an earlier write is not overwritten')),
+    ('bl/b: a listing that cannot be read reads as an empty library again (Codex re-review 309-3)',
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'            catch (Exception) { return null; }\n'
+     b'            if (types == null) return null;\n',
+     b'            catch (Exception) { return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }\n'
+     b'            if (types == null) return null;\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', 're-review 309-3: a listing that cannot be read writes nothing'),
     # ---- end lane bl/b ----
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.
