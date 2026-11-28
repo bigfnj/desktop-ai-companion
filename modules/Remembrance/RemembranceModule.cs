@@ -6677,6 +6677,10 @@ namespace DesktopAICompanion.RemembranceModule
                             // under a cancelled token.
                             int woke = WaitHandle.WaitAny(new[] { hold.WaitHandle, cancelledSignal.WaitHandle }, TimeSpan.FromSeconds(10));
                             lastEnd = woke == 0 ? "released" : woke == 1 ? "woken by the token" : "timed out after 10 s";
+                            // Stamped and counted as ended BEFORE the cancellation is counted: the check wakes on that count
+                            // and reads the stamp, so counting first could print the previous body's end (Codex's review).
+                            Interlocked.Exchange(ref lastEndTicks, Stopwatch.GetTimestamp());
+                            Interlocked.Increment(ref endedBodies);
                             if (token.IsCancellationRequested) Interlocked.Increment(ref cancelledPulls);
                             return new OllamaSummarizer.PullResult
                             {
@@ -6687,12 +6691,12 @@ namespace DesktopAICompanion.RemembranceModule
                         catch (Exception ex)
                         {
                             lastEnd = "threw " + ex.GetType().Name;
+                            Interlocked.Exchange(ref lastEndTicks, Stopwatch.GetTimestamp());
+                            Interlocked.Increment(ref endedBodies);
                             throw;
                         }
                         finally
                         {
-                            Interlocked.Exchange(ref lastEndTicks, Stopwatch.GetTimestamp());
-                            Interlocked.Increment(ref endedBodies);
                             registration.Dispose();
                             cancelledSignal.Dispose();
                         }
