@@ -8458,8 +8458,8 @@ CASES = (
 
     ("2.2.0-cloud: Refresh drops a typed key it proved",
      REMEMBRANCE_MODULE,
-     b'                string kept = (typed ? KeepProvenKey(key, cloud.Host) : "") + withheld;\n',
-     b'                string kept = withheld;\n',
+     b'                string kept = (typed ? KeepProvenKey(key, cloud.Host) : provingSaved ? ProveSavedKey(key, cloud.Host) : "") + withheld;\n',
+     b'                string kept = (provingSaved ? ProveSavedKey(key, cloud.Host) : "") + withheld;\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "Refresh lists the provider's models and keeps the typed key it proved"),
@@ -30598,25 +30598,28 @@ CASES = (
     # N-audit-1106-278 (owner decision (b)), graded by --module-selftest=remembrance. "lane bl/d: cloud key" for one --only.
     ("lane bl/d: cloud key: a press sends the saved key to any host on screen again (N-audit-1106-278)",
      REMEMBRANCE_MODULE,
-     b'            if (!string.IsNullOrEmpty(key) && !KeyGoesTo(bound, host))\n',
-     b'            if (!string.IsNullOrEmpty(key) && !KeyGoesTo(bound, host) && key == null)\n',
+     b'            else withheld = KeyWithheldNote(saved.ProvedHost, host);\n',
+     b'            else key = saved.Key;\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "remembrance cloud key: the saved key goes only to the host a press proved it on"),
     ("lane bl/d: cloud key: a proved key does not record the host it was proved on (N-audit-1106-278)",
      REMEMBRANCE_MODULE,
-     b'                _settings.Set(KeyHostKey, host ?? "");\n',
-     b'',
+     b'            if (keys != null && keys.TrySet(key, host, out error))\n',
+     b'            if (keys != null && keys.TrySet(key, null, out error))\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      # A documented two-label owner: with no record of where the key was proved, the binding falls back to the saved
      # route's host, which the summary leg has just moved to 127.0.0.1, so both legs that read the binding fail.
-     ("remembrance cloud key: the saved key goes only to the host a press proved it on",
-      "remembrance cloud key: a recording's summary to a host the saved key was not proved on")),
+     # Since the round-1 rework the key and its proof are one record, so a typed key saved unproved is caught where Refresh
+     # saves it. A documented two-label owner: the Validate after it then proves the unproved key and says so, which its
+     # check (an answer ending at the model) does not expect.
+     ("remembrance cloud: Refresh lists the provider's models and keeps the typed key it proved",
+      "remembrance cloud: Validate makes one tiny call on the model on screen with the saved key")),
     ("lane bl/d: cloud key: a recording's summary sends the saved key to any host again (N-audit-1106-278)",
      REMEMBRANCE_MODULE,
-     b'            if (!string.IsNullOrEmpty(key) && !KeyGoesTo(keyHost, summaryHost))\n',
-     b'            if (!string.IsNullOrEmpty(key) && !KeyGoesTo(keyHost, summaryHost) && key == null)\n',
+     b'            if (!string.IsNullOrEmpty(key) && !(saved != null && saved.Proved && KeyGoesTo(saved.ProvedHost, summaryHost)))\n',
+     b'            if (!string.IsNullOrEmpty(key) && !(saved != null && saved.Proved))\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "remembrance cloud key: a recording's summary to a host the saved key was not proved on"),
@@ -30686,7 +30689,49 @@ CASES = (
      "--module-host-selftest", "dp-module-host-selftest.txt",
      ("one id: a second module declaring an id already loaded is refused",
       "one id: the id a module declared at admission still refuses a copy")),
+    # R1/R2 (N-audit-1106-278): the key and its proof are one record. Graded by --module-selftest=remembrance.
+    ("lane bl/d rework: the card no longer says the saved key must be checked (R1, N-audit-1106-278)",
+     REMEMBRANCE_MODULE,
+     b'            return keys != null && keys.Read(out saved) == CloudKeyStore.State.Saved && saved != null && !saved.Proved;\n',
+     b'            return keys != null && keys.Read(out saved) == CloudKeyStore.State.Saved && saved != null && saved.Proved && !saved.Proved;\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance cloud key record: a key saved before the proof goes to no summary"),
+    # A summary sends a key no press has proved. A documented two-label owner: the legacy key and the newly Applied key are
+    # both unproved, and both legs read what the summary carried.
+    ("lane bl/d rework: a summary sends a saved key no press has proved (R1/R2, N-audit-1106-278)",
+     REMEMBRANCE_MODULE,
+     b'            if (!string.IsNullOrEmpty(key) && !(saved != null && saved.Proved && KeyGoesTo(saved.ProvedHost, summaryHost)))\n',
+     b'            if (!string.IsNullOrEmpty(key) && !(saved != null && (!saved.Proved || KeyGoesTo(saved.ProvedHost, summaryHost))))\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("remembrance cloud key record: a key saved before the proof goes to no summary",
+      "remembrance cloud key record: a new key Applied over a proved one is unproved")),
+    ("lane bl/d rework: Apply of a new key keeps the old key's proof (R2, N-audit-1106-278)",
+     os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
+     b'            return TrySet(value, null, out error);\n',
+     b'            Credential kept;\n'
+     b'            Read(out kept);\n'
+     b'            return TrySet(value, kept != null ? kept.ProvedHost : null, out error);\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance cloud key record: a new key Applied over a proved one is unproved"),
+    ("lane bl/d rework: a key whose record could not be written is said to be saved (R2, N-audit-1106-278)",
+     REMEMBRANCE_MODULE,
+     b'            return " The API key typed in this card answered but could not be saved: " + error + ".";\n',
+     b'            return " The API key typed in this card answered, and it is now saved: no Apply needed.";\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance cloud key record: a key that answered but could not be recorded says so"),
+    ("lane bl/d rework: a proof lands on a key replaced while the press ran (R2, N-audit-1106-278)",
+     os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
+     b'            if (Read(out current) != State.Saved || current == null || !string.Equals(current.Key, key, StringComparison.Ordinal))\n',
+     b'            if (Read(out current) != State.Saved || current == null || key == null)\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance cloud key record: a proof for a key replaced while the press ran is not recorded"),
     # ---- lane bl/d round 2 (host) ----
+    # N-bd-host-policy-1-07: the last-chance handler, graded by --hardening-selftest's probe child.
     ("lane bl/d r2: last chance: Main never installs the handler (N-bd-host-policy-1-07)",
      os.path.join(REPO, "src", "dotNet", "Program.cs"),
      b'            LastChance.Install();\n',
@@ -30708,6 +30753,7 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "last chance: an exception no catch takes is named on standard error"),
+    # N-audit-1106-241: the removal ignores the declared-id record, or does not hand the declared id to the grant forgetting.
     ("lane bl/d r2: removal ignores the declared-id record (N-audit-1106-241)",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
      b'            // sign-in grant are kept under that id, so removing only the folder\'s left both behind.\n'
@@ -30724,6 +30770,8 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "removal: an uninstalled module's data and grant go under the id it declared"),
+    # N-audit-1106-233: SafeId maps distinct ids to one folder again. A documented two-label owner: the move check needs the
+    # distinct folders too.
     ("lane bl/d r2: data folder: distinct ids share one folder again (N-audit-1106-233)",
      COMPANION_HOST,
      b'            if (string.IsNullOrWhiteSpace(id) || string.Equals(legacy, id, StringComparison.Ordinal)) return legacy;\n',

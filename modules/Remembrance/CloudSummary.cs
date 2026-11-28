@@ -323,10 +323,26 @@ namespace DesktopAICompanion.RemembranceModule
     /// current Windows user, with an entropy string of its own, in this module's data folder (cloud\api-key.dpapi), never in
     /// settings.json (IModuleSettings stores cleartext; PluginApi.cs says so), never logged and never shown again. One
     /// key, not one per provider: a key that does not fit the provider chosen is what Validate says.
+    ///
+    /// ONE RECORD FOR THE KEY AND ITS PROOF (N-audit-1106-278; Codex review of lane bl/d, R1 and R2): the sealed text holds
+    /// the host a press last proved the key on, or nothing for a key no press has proved, and the key, written in one atomic
+    /// replace and read in one read, so a sender always sees a key with its own proof. A key sealed before this record (the
+    /// key alone) reads as unproved, so an upgrade does not hand the old key to whatever route is saved now.
     /// </summary>
     internal sealed class CloudKeyStore
     {
         internal enum State { None, Saved, Unreadable }
+
+        /// <summary>The saved key and the host it was proved on (null: not proved by any press yet).</summary>
+        internal sealed class Credential
+        {
+            internal string Key;
+            internal string ProvedHost;
+            internal bool Proved { get { return !string.IsNullOrEmpty(ProvedHost); } }
+        }
+
+        /// <summary>The first line of a record that carries a proof; a record without it is a key sealed before the proof.</summary>
+        internal const string RecordHeader = "remembrance-cloud-key/2";
 
         internal const string FileName = "api-key.dpapi";
         internal const int MaximumKeyCharacters = 8192;
@@ -357,11 +373,25 @@ namespace DesktopAICompanion.RemembranceModule
             return null;
         }
 
+        /// <summary>Seal <paramref name="value"/> as the key no press has proved yet: what Apply of a typed key writes, so a new
+        /// key never inherits the old key's proof.</summary>
         internal bool TrySet(string value, out string error)
+        {
+            return TrySet(value, null, out error);
+        }
+
+        /// <summary>Seal the key and the host it was proved on (null: not proved), in one atomic replace.</summary>
+        internal bool TrySet(string value, string provedHost, out string error)
         {
             string key;
             error = Check(value, out key);
             if (error != null) return false;
+            string host = (provedHost ?? "").Trim();
+            if (host.IndexOf('\n') >= 0 || host.IndexOf('\r') >= 0)
+            {
+                error = "That host name cannot be recorded.";
+                return false;
+            }
             if (_path == null)
             {
                 error = "This module has no data folder of its own to keep an API key in.";
@@ -370,7 +400,8 @@ namespace DesktopAICompanion.RemembranceModule
             string sealedKey;
             try
             {
-                sealedKey = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key), Entropy, DataProtectionScope.CurrentUser));
+                sealedKey = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(RecordHeader + "\n" + host + "\n" + key),
+                    Entropy, DataProtectionScope.CurrentUser));
             }
             catch (Exception ex)
             {
@@ -387,22 +418,63 @@ namespace DesktopAICompanion.RemembranceModule
 
         internal State Read(out string key)
         {
-            key = null;
+            Credential credential;
+            State state = Read(out credential);
+            key = credential != null ? credential.Key : null;
+            return state;
+        }
+
+        /// <summary>The key and its proof, from ONE read of the record.</summary>
+        internal State Read(out Credential credential)
+        {
+            credential = null;
             if (_path == null) return State.None;
             try
             {
                 if (!File.Exists(_path)) return State.None;
                 byte[] clear = ProtectedData.Unprotect(Convert.FromBase64String(File.ReadAllText(_path).Trim()), Entropy,
                     DataProtectionScope.CurrentUser);
+                string text = Encoding.UTF8.GetString(clear);
+                string host = null, keyText = text;
+                if (text.StartsWith(RecordHeader + "\n", StringComparison.Ordinal))
+                {
+                    string rest = text.Substring(RecordHeader.Length + 1);
+                    int newline = rest.IndexOf('\n');
+                    if (newline < 0) return State.Unreadable;
+                    host = rest.Substring(0, newline).Trim();
+                    keyText = rest.Substring(newline + 1);
+                }
                 string unsealed;
-                if (Check(Encoding.UTF8.GetString(clear), out unsealed) != null) return State.Unreadable;
-                key = unsealed;
+                if (Check(keyText, out unsealed) != null) return State.Unreadable;
+                credential = new Credential { Key = unsealed, ProvedHost = string.IsNullOrEmpty(host) ? null : host };
                 return State.Saved;
             }
             catch
             {
                 return State.Unreadable;
             }
+        }
+
+        /// <summary>Record that <paramref name="key"/> answered on <paramref name="host"/>, but only while it is still the saved
+        /// key: a key replaced while the press ran keeps its own (unproved) state. False with the reason otherwise.</summary>
+        internal bool TryProve(string key, string host, out string error)
+        {
+            Credential current;
+            if (Read(out current) != State.Saved || current == null || !string.Equals(current.Key, key, StringComparison.Ordinal))
+            {
+                error = "the saved API key changed while the press ran";
+                return false;
+            }
+            return TrySet(key, host, out error);
+        }
+
+        /// <summary>--module-selftest: seal <paramref name="key"/> in the form a version before the proof wrote (the key alone).</summary>
+        internal bool TrySetLegacyForSelfTest(string key)
+        {
+            if (_path == null) return false;
+            Directory.CreateDirectory(Path.GetDirectoryName(_path));
+            return AtomicFile.TryWriteAllText(_path, Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key), Entropy,
+                DataProtectionScope.CurrentUser)), null);
         }
 
         /// <summary>Delete the saved key. The user's data, so the caller logs the delete either way (the delete-logging
