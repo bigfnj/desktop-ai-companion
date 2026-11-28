@@ -1,7 +1,7 @@
-"""Shimeji parity comparer (CONTRACT.md v1.2, sections 3, 6, 9 and 10).
+"""Shimeji parity comparer (CONTRACT.md sections 3, 6, 9, 10 and 11).
 
     compare.py <oracle trace.jsonl> <host trace.jsonl> [--scenario scenario.json] [--oracle-artifact <jar>]
-               [--host-exe <exe>] [--campaign-shape] [--json out.json]
+               [--host-exe <exe>] [--host-engine <dll>] [--campaign-shape] [--json out.json]
     compare.py --self-test
 
 Reads two traces of the same scenario and decides whether the runtimes behaved the same. Each trace is checked
@@ -14,13 +14,16 @@ tolerated or free-running time-share comparison, 1 = a mismatch or pending compa
 
 --campaign-shape checks seven byte-bound scenario/1 fixtures against their observed policy models.
 It requires both artifact paths. Its report retains the ordinary verdict under rawComparison.
-Only this opt-in campaign assessment uses exit 0 for a matched policy shape.
+Registered scenario/2 requires the original scenario and pack, both trace/2 inputs, and matching JAR, EXE and engine
+artifacts. Its canonical policy verdict exits 0 when the finite model passes with an exact, error-free residual.
 
 --self-test builds reference traces and a set of deliberately wrong ones, and requires each wrong one to fail with
 its expected class (and each positive control to stay exact); it is the proof that this comparer can fail.
 """
 import copy
+from dataclasses import dataclass, field
 import hashlib
+from functools import lru_cache
 from itertools import zip_longest
 import json
 import math
@@ -29,10 +32,39 @@ from pathlib import Path
 import re
 import stat
 import sys
+from typing import NamedTuple
 
 SCHEMA_TRACE = "shimeji-parity-trace/1"
 SCHEMA_TRACE_V2 = "shimeji-parity-trace/2"
 SCHEMA_SCENARIO = "shimeji-parity-scenario/1"
+SCHEMA_POLICY = "shimeji-parity-scenario/2"
+POLICY_REGISTRY_SHA = "954776734f2ab70a4a96645e15e188d2d936e935b89e703e488c9e5de76f1442"
+
+
+class PolicyRow(NamedTuple):
+    id: str
+    case: str
+    scenarioId: str
+    pack: str
+    ticks: int
+    scenarioSha256: str
+    packSha256: str
+
+
+POLICY_ROWS = (
+    PolicyRow("birth-cap", "cap-at", "S-cap-at-01", "packs/breed-cap", 20,
+              "4914fc647a79d33b698b68dbc87a55edef1c196e4a418b68494ef2554aaa5f6f",
+              "711d36cffa52f016a4eb880e69e28f4fa5afe09253c0a21419701dc1e6da8065"),
+    PolicyRow("window-off-plays", "window-carry-off", "S-window-carry-off-01", "packs/window-carry", 90,
+              "5471944eaa634fcb75857d4790c18fa361db4e9954c1b9de367fd9d2c1d639c6",
+              "f5d4ac604929126542b75e53040c162fab8afcd6e81951f3daf6d47d9ff429e0"),
+    PolicyRow("window-off-plays", "window-throw-off", "S-window-throw-off-01", "packs/window-throw", 20,
+              "edc9dec2edd0a9e8edad09a8a0518fd494944195d13d7793daf57ba7ffb779e9",
+              "8b0d4b77a722ed515e2e94fae0f99c2ec2c1d262d211cbf5a9611c8a8673ac9a"),
+    PolicyRow("window-off-plays", "window-minimize-off", "S-window-minimize-off-01", "packs/window-minimize", 20,
+              "1477c1718d24a1b372f36ca26b9b87967b9e0345fa21f081f7876fb94b3ae41d",
+              "28785fabfddcb1e6c466cdbcb0af946deb36168d7b1d071168211f1d02f42074"),
+)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_SHA256 = json.loads((Path(__file__).resolve().parent.parent / "oracle" / "source-pin.json").read_text(
     encoding="utf-8"))["sourceZipSha256"]
@@ -75,7 +107,10 @@ BUILD_REQUIRED = {
     "oracle": {"sourceZipSha256": "hex", "patchSha256": "hex", "jdk": str, "deps": dict, "artifactSha256": "hex"},
     "host": {"commit": str, "exeSha256": "hex", "engineSha256": "hex", "converterSha256": "hex"},
 }
-ARTIFACT_FIELD = {"oracle": "artifactSha256", "host": "exeSha256"}
+# Ordered per CONTRACT section 11. A CLI path which could not be read has an entry with digest None.
+PRIMARY_ARTIFACTS = (("oracle", "--oracle-artifact", "oracle", "artifactSha256"),
+                     ("host", "--host-exe", "host", "exeSha256"),
+                     ("host-engine", "--host-engine", "host", "engineSha256"))
 BUTTON_EDGES = ("press", "release", "click")
 ERROR_OPERANDS = {
     "behavior-missing": {"imageSet", "behavior"},
@@ -97,6 +132,236 @@ class Unjudgeable(Exception):
 
 def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def scan_policy_candidate(raw):
+    """Revision H candidate, stop reason and absolute byte offset for the original input."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return False, "bom", 0
+
+    class Stop(Exception):
+        pass
+
+    pos = 0
+    candidate = False
+    marker = SCHEMA_POLICY
+
+    def peek():
+        return raw[pos] if pos < len(raw) else -1
+
+    def scalar():
+        """Validate just the next raw scalar. The first byte of its maximal subpart owns any error."""
+        lead = peek()
+        if lead < 0:
+            raise Stop("eof")
+        if lead < 128:
+            return chr(lead), 1
+        size = 2 if lead <= 0xdf else 3 if lead <= 0xef else 4
+        try:
+            return raw[pos:pos + size].decode("utf-8"), size
+        except UnicodeDecodeError:
+            raise Stop("utf8") from None
+
+    def reject():
+        scalar()
+        raise Stop("lexical")
+
+    def take(char):
+        nonlocal pos
+        if peek() == ord(char):
+            pos += 1
+            return True
+        return False
+
+    def space():
+        nonlocal pos
+        while peek() in (9, 10, 13, 32):
+            pos += 1
+
+    def string(target=None):
+        nonlocal pos
+        if not take('"'):
+            reject()
+        matched = 0
+        while not take('"'):
+            if take("\\"):
+                unit = peek()
+                if take("u"):  # \uXXXX denotes one code unit, even an unpaired surrogate.
+                    begin = pos
+                    for _ in range(4):
+                        if pos == len(raw) or peek() not in b"0123456789abcdefABCDEF":
+                            reject()
+                        pos += 1
+                    char = chr(int(raw[begin:pos], 16))
+                else:
+                    if unit < 0 or unit not in b'"\\/bfnrt':
+                        reject()
+                    pos += 1
+                    char = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}.get(chr(unit), chr(unit))
+            else:
+                if peek() < 32:
+                    reject()
+                char, width = scalar()
+                pos += width
+            if target is not None and matched < len(target) and target[matched] == char:
+                matched += 1
+            else:
+                target = None
+        return target is not None and matched == len(target)
+
+    def digits():
+        nonlocal pos
+        if not 48 <= peek() <= 57:
+            reject()
+        while 48 <= peek() <= 57:
+            pos += 1
+
+    def number():
+        take("-")
+        if take("0"):
+            if 48 <= peek() <= 57:
+                reject()
+        else:
+            digits()
+        if take("."):
+            digits()
+        if take("e") or take("E"):
+            if not take("+"):
+                take("-")
+            digits()
+
+    def value(depth, marker_site=False):
+        nonlocal pos, candidate
+        space()
+        if pos == len(raw):
+            raise Stop("eof")
+        first = chr(peek())
+        if first == '"':
+            if string(marker if marker_site else None):
+                candidate = True
+        elif first in "{[":
+            if depth >= 64:
+                raise Stop("depth")
+            pos += 1
+            is_object = first == "{"
+            close = "}" if is_object else "]"
+            space()
+            if take(close):
+                return
+            while True:
+                site = False
+                if is_object:
+                    site = string("schema" if depth == 0 else None)
+                    space()
+                    if not take(":"):
+                        reject()
+                value(depth + 1, site)
+                space()
+                if take(close):
+                    return
+                if not take(","):
+                    reject()
+                space()
+        elif first in "tfn":
+            for char in {"t": "true", "f": "false", "n": "null"}[first]:
+                if not take(char):
+                    reject()
+        elif first == "-" or "0" <= first <= "9":
+            number()
+        else:
+            reject()
+
+    try:
+        value(0)
+        space()
+        if pos < len(raw):
+            reject()
+    except Stop as stop:
+        return candidate, stop.args[0], pos
+    return candidate, "none", pos
+
+
+class RegistryIntegrityError(Exception):
+    """A reader implementation or its installed registry disagrees with the signed bytes."""
+
+
+@lru_cache(maxsize=1)
+def verified_registry():
+    registry_path = Path(__file__).resolve().parent.parent / "policy" / "REGISTRY.json"
+    try:
+        data = registry_path.read_bytes()
+        tool_digest = sha256_bytes(Path(__file__).read_bytes())
+    except OSError as error:
+        raise RegistryIntegrityError(f"registry-integrity internal-defect: {error}") from error
+    digest = sha256_bytes(data)
+    if digest != POLICY_REGISTRY_SHA:
+        raise RegistryIntegrityError(f"registry-integrity internal-defect: unexpected registry sha256 {digest}")
+    # The signed digest fixes the JSON bytes and shape. Independently compare each compiled field and its
+    # type so a bool/float in the executable table cannot pass Python's ordinary numeric equality.
+    rows = json.loads(data)["cases"]
+    if len(rows) != len(POLICY_ROWS) or any(
+            type(value) is not type(actual[key]) or value != actual[key]
+            for expected, actual in zip(POLICY_ROWS, rows) for key, value in expected._asdict().items()):
+        raise RegistryIntegrityError("registry-integrity internal-defect: compiled rows differ from signed registry")
+    print(f"registry-integrity ok registrySha256 {digest} compare.pySha256 {tool_digest} pid {os.getpid()}", file=sys.stderr)
+    return {row.scenarioSha256: row for row in POLICY_ROWS}
+
+
+class ScenarioReadError(Exception):
+    def __init__(self, detail, error):
+        self.detail = detail
+        super().__init__(f"scenario-input-unreadable {detail}: {error}")
+
+
+class ScenarioAdmissionError(Unjudgeable):
+    def __init__(self, predicate, message):
+        self.predicate = predicate
+        super().__init__("scenario-invalid", f"{predicate}: {message}")
+
+
+@dataclass(frozen=True)
+class ScenarioInput:
+    """Only retained input bytes can identify a registry row. Callers receive their own parsed document."""
+
+    raw: bytes = field(repr=False)
+    path: Path
+    sha: str = field(init=False)
+    row: PolicyRow = field(init=False)
+
+    def __post_init__(self):
+        raw = bytes(self.raw)
+        digest = sha256_bytes(raw)
+        row = None
+        if scan_policy_candidate(raw)[0]:
+            row = verified_registry().get(digest)
+            if row is None:
+                raise ScenarioAdmissionError("scenario-not-registered", digest)
+        object.__setattr__(self, "raw", raw)
+        object.__setattr__(self, "path", Path(self.path).absolute())
+        object.__setattr__(self, "sha", digest)
+        object.__setattr__(self, "row", row)
+
+    @property
+    def document(self):
+        try:
+            text = self.raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ScenarioReadError("read", error) from error
+        try:
+            return json.loads(text)
+        except (ValueError, RecursionError) as error:
+            if self.row is not None:
+                raise RegistryIntegrityError("registry-integrity internal-defect: cannot interpret admitted scenario") from error
+            raise ScenarioReadError("syntax", error) from error
+
+    def check_pack(self, digest, oracle_tool=None):
+        if self.row is None:
+            return
+        if self.row.packSha256 != digest:
+            raise ScenarioAdmissionError("pack-not-registered", digest)
+        tool = "" if oracle_tool is None else " oracle.pySha256 " + sha256_bytes(Path(oracle_tool).read_bytes())
+        print(f"INPUT-ADMITTED registrySha256 {POLICY_REGISTRY_SHA} id {self.row.id} case {self.row.case}"
+              f" scenarioSha256 {self.sha} packSha256 {digest}{tool} pid {os.getpid()}", file=sys.stderr)
 
 
 def _is_link(path):
@@ -160,10 +425,14 @@ def _is_point(v):
 
 def validate_scenario(s):
     """Raises Unjudgeable('scenario-invalid') when the scenario breaks CONTRACT section 1."""
+    expected_schema = SCHEMA_SCENARIO
+    if isinstance(s, ScenarioInput):
+        expected_schema = SCHEMA_POLICY if s.row is not None else SCHEMA_SCENARIO
+        s = s.document
     def bad(msg):
         raise Unjudgeable("scenario-invalid", f"scenario {s.get('id') if isinstance(s, dict) else '?'}: {msg}")
-    if not isinstance(s, dict) or s.get("schema") != SCHEMA_SCENARIO:
-        bad(f"schema is not {SCHEMA_SCENARIO}")
+    if not isinstance(s, dict) or s.get("schema") != expected_schema:
+        bad(f"schema is not {expected_schema}")
     for k in ("id", "pack", "screens", "workArea", "dpiScale", "ticks", "rng", "settings", "mascots"):
         if k not in s:
             bad(f"lacks {k!r}")
@@ -537,18 +806,68 @@ def _events_align(ea, eb, trace2):
     return event_key(ea, trace2) == event_key(eb, trace2) or _unknown_error_pair(ea, eb, trace2)
 
 
-def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artifacts=None, tolerances=None):
+def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artifacts=None, tolerances=None,
+            campaign=False):
     """Returns a report dict: verdict, class, findings (each with tick/sid/field/oracle/host)."""
     tolerances = tolerances or {}
     artifacts = artifacts or {}
+    evidence = {key: {"supplied": key in artifacts, "readable": artifacts.get(key) is not None, "matched": None}
+                for key, _, _, _ in PRIMARY_ARTIFACTS}
     secondary_exhaustion = []
+    admission = scenario if isinstance(scenario, ScenarioInput) else None
+    supplied = admission.row if admission is not None else None
+    identified = {} if supplied is None else {"supplied": supplied}
+
+    def policy_block():
+        distinct = set(identified.values())
+        agreed = next(iter(distinct)) if len(distinct) == 1 else None
+        def key(row):
+            return {"id": row.id, "case": row.case}
+        return {"registry": "shimeji-parity-policy/1", "registrySha256": POLICY_REGISTRY_SHA,
+                "candidates": {side: key(row) for side, row in identified.items()},
+                "entry": key(agreed) if agreed is not None else None,
+                "footprintEvaluated": False, "footprintValid": False, "qualified": False}
+
     try:
+        if admission is not None:
+            scenario_sha = admission.sha
+            scenario = admission.document
+            if not isinstance(scenario, dict):
+                validate_scenario(scenario)
+            tolerances = scenario.get("tolerances", {})
+            pack = admission.path.parent / str(scenario.get("pack", ""))
+            if not pack.is_dir():
+                raise Unjudgeable("scenario-invalid", f"the pack {pack} does not exist")
+            pack_sha = pack_sha256(str(pack))
+            admission.check_pack(pack_sha)
         if scenario is not None:
-            validate_scenario(scenario)
+            validate_scenario(admission if supplied is not None else scenario)
         # Read only the version declarations before any build/body checks. A mixed recognized pair has no
         # shared body rules; an off artifact is proof-only even if its withheld body would fail ordinary validity.
-        oracle, host = _trace_lines(oracle), _trace_lines(host)
-        preflight_headers = (_trace_header(oracle), _trace_header(host))
+        trace_inputs = []
+        preflight_headers = []
+        bad_headers = []
+        for side, trace in (("oracle", oracle), ("host", host)):
+            try:
+                lines = _trace_lines(trace)
+                header = _trace_header(lines)
+            except (OSError, UnicodeError) as failure:
+                bad_headers.append(Unjudgeable("missing-field", f"{side} trace header unreadable: {failure}"))
+                continue
+            except Unjudgeable as failure:
+                bad_headers.append(failure)
+                continue
+            ref = header.get("scenario")
+            digest = ref.get("sha256") if isinstance(ref, dict) else None
+            if isinstance(digest, str):
+                entry = verified_registry().get(digest)
+                if entry is not None:
+                    identified[side] = entry
+            trace_inputs.append(lines)
+            preflight_headers.append(header)
+        if bad_headers:
+            raise bad_headers[0]
+        oracle, host = trace_inputs
         if preflight_headers[0]["schema"] != preflight_headers[1]["schema"]:
             raise Unjudgeable("trace-version-mismatch", "the traces declare different recognized versions")
         trace2 = preflight_headers[0]["schema"] == SCHEMA_TRACE_V2
@@ -560,16 +879,23 @@ def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artif
                     continue  # Ordinary validity will grade it after both possible off markers are considered.
                 if isinstance(tail, dict) and tail.get("type") == "footer" and ("unobservedDraws" in tail or "unobservedEvents" in tail):
                     raise Unjudgeable("trace-off-not-comparable", "trace-off artifacts are observation-proof inputs only")
+        elif identified:
+            raise ScenarioAdmissionError("scenario-version-incompatible", "registered policies require trace/2")
         oh, ostates, oevents, ofoot = load_trace(oracle, "oracle", defer_run_failure=True)
         hh, hstates, hevents, hfoot = load_trace(host, "host", defer_run_failure=True)
         sid = (scenario or {}).get("id") or oh["scenario"]["id"]
+        headers = {"oracle": oh, "host": hh}
+        for key, _, runtime, field in PRIMARY_ARTIFACTS:
+            if evidence[key]["readable"]:
+                evidence[key]["matched"] = artifacts[key] == headers[runtime]["build"][field]
         for runtime, h in (("oracle", oh), ("host", hh)):
             if scenario_sha is not None and h["scenario"]["sha256"] != scenario_sha:
                 raise Unjudgeable("scenario-hash-mismatch", f"the {runtime} trace is not of this scenario file")
             if pack_sha is not None and h["scenario"]["packSha256"] != pack_sha:
                 raise Unjudgeable("pack-hash-mismatch", f"the {runtime} trace ran another version of the pack")
-            if runtime in artifacts and h["build"][ARTIFACT_FIELD[runtime]] != artifacts[runtime]:
-                raise Unjudgeable("artifact-hash-mismatch", f"the {runtime} artefact given is not the one the trace names")
+            for key, _, owner, _ in PRIMARY_ARTIFACTS:
+                if owner == runtime and evidence[key]["matched"] is False:
+                    raise Unjudgeable("artifact-hash-mismatch", f"the {key} artefact given is not the one the trace names")
         if oh["scenario"]["sha256"] != hh["scenario"]["sha256"] or oh["scenario"]["id"] != hh["scenario"]["id"]:
             raise Unjudgeable("scenario-hash-mismatch", "the traces are of different scenario files")
         if oh["scenario"]["packSha256"] != hh["scenario"]["packSha256"]:
@@ -588,6 +914,15 @@ def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artif
                 for row in states + events:
                     if row["tick"] > tick_bound:
                         raise Unjudgeable("malformed", f"{runtime}: tick {row['tick']} is outside 0..{tick_bound}")
+        if identified and supplied is None:
+            raise Unjudgeable("policy-scenario-required", "supply the exact registered scenario file")
+        if supplied is not None:
+            unavailable = [key for key in evidence if not evidence[key]["readable"]]
+            if unavailable:
+                raise Unjudgeable("artifact-binding-required", "unavailable primary artifacts: " + ", ".join(unavailable))
+        unreadable = [key for key in evidence if evidence[key]["supplied"] and not evidence[key]["readable"]]
+        if unreadable:
+            raise Unjudgeable("artifact-read-failed", "could not read supplied artifact(s): " + ", ".join(unreadable))
         if scenario is not None:
             # Bind the observations to their inputs before judging this scenario's startup. Otherwise a wrong
             # --scenario file with different starters looks like a runtime startup defect instead of a hash mismatch.
@@ -625,11 +960,32 @@ def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artif
         for runtime, footer in sorted((("oracle", ofoot), ("host", hfoot)), key=lambda item: item[1] is not None):
             _check_run_status(runtime, footer)
     except Unjudgeable as u:
-        return {"verdict": "unjudgeable", "class": u.cls, "findings": [{"message": str(u)}]
+        refusal = {"verdict": "unjudgeable", "artifacts": evidence, "class": u.cls, "findings": [{"message": str(u)}]
                 + (secondary_exhaustion if u.cls in ("truncated", "timeout", "aborted") else [])}
+        if identified:
+            refusal["policy"] = policy_block()
+        if isinstance(u, ScenarioAdmissionError):
+            refusal["findings"][0]["predicate"] = u.predicate
+        if campaign and not identified and u.cls != "artifact-read-failed":
+            return campaign_shape(refusal, (), scenario if isinstance(scenario, dict) else None, scenario_sha, pack_sha)
+        return refusal
+
+    def body(source_states, source_events, host_states, host_events):
+        return _compare_bodies(sid, trace2, oh, ofoot, source_states, source_events, hfoot, host_states,
+                               host_events, artifacts, evidence, tolerances)
+
+    raw_report = body(ostates, oevents, hstates, hevents)
+    if supplied is None:
+        if campaign:
+            return campaign_shape(raw_report, (oracle, host), scenario, scenario_sha, pack_sha)
+        return raw_report
+    return _grade_registered(supplied, raw_report, body, policy_block(), oracle, host, ostates, hstates)
+
+
+def _compare_bodies(sid, trace2, oh, ofoot, ostates, oevents, hfoot, hstates, hevents, artifacts, evidence, tolerances):
 
     report = {"verdict": "exact", "findings": [], "class": None, "scenario": sid,
-              "draws": {"oracle": ofoot["draws"], "host": hfoot["draws"]},
+              "draws": {"oracle": ofoot["draws"], "host": hfoot["draws"]}, "artifacts": evidence,
               "buildWitness": {runtime: {"artifactBound": runtime in artifacts,
                                          "verification": "artifact-bound" if runtime in artifacts else "shape-only"}
                                for runtime in ("oracle", "host")}, "tolerancesUsed": []}
@@ -874,6 +1230,127 @@ def _campaign_ambiguous(value):
     if isinstance(value, list):
         return any(_campaign_ambiguous(item) for item in value)
     return isinstance(value, float) and not math.isfinite(value)
+
+
+def _registered_projection(entry, runtime, trace, states):
+    """Prove the finite model on original records. Return only records eligible for the residual comparison."""
+    cap = entry.id == "birth-cap"
+    extra_children = {"m1.b16", "m1.b17"}
+    expected = iter(_campaign_events(entry.scenarioId, runtime, entry.id))
+    projected_events = []
+    last_state_tick = None
+    for line_number, line in enumerate(trace[1:-1], 2):
+        item = _trace_record(line, line_number)
+        tick, sid = item["tick"], item["sid"]
+        if item["type"] == "state":
+            last_state_tick = tick
+            continue
+        kind = item["kind"]
+        if kind == "error":
+            projected_events.append(item)
+            continue
+        birth = kind in ("birth-request", "birth-activate", "birth-refused")
+        window = kind in ("window-move", "window-minimize")
+        relevant = kind == "rng-draw" or (kind == "behavior" and (sid == "m1" or cap))
+        relevant |= birth if cap else window
+        if relevant:
+            wanted = next(expected, None)
+            observed = dict(item)
+            if kind == "rng-draw":
+                observed.pop("purpose", None)
+            if (_campaign_ambiguous(item) or type(tick) is not int or tick == last_state_tick
+                    or _campaign_json(observed) != _campaign_json(wanted)):
+                raise ValueError(f"{runtime} line {line_number}: expected {wanted}, observed {observed}")
+        elif cap and sid in extra_children:
+            raise ValueError(f"{runtime} line {line_number}: unproved {kind} on a source-only child")
+        remove = (not cap and runtime == "oracle" and window)
+        if cap:
+            remove = (runtime == "host" and kind == "birth-refused"
+                      or runtime == "oracle" and (sid in extra_children or birth and item.get("child") in extra_children))
+        if not remove:
+            projected_events.append(item)
+    missing = next(expected, None)
+    if missing is not None:
+        raise ValueError(f"{runtime}: missing model event {missing}")
+
+    snapshots = {}
+    for state in states:
+        if type(state["tick"]) is not int or _campaign_ambiguous(state):
+            raise ValueError(f"{runtime}: invalid state in the policy footprint")
+        snapshots.setdefault(state["tick"], []).append(state)
+    for tick in range(entry.ticks + 1):
+        population = snapshots.get(tick, [])
+        if cap:
+            children = (17 if runtime == "oracle" else 15) if tick >= 6 else 0
+            ids = ["m1"] + [f"m1.b{n}" for n in range(1, children + 1)]
+            if [s["sid"] for s in population] != ids or any(s["pending"] is not (tick == 6) for s in population[1:]):
+                raise ValueError(f"{runtime} tick {tick}: active/pending birth population differs")
+            if children == 17:
+                for extra in population[-2:]:
+                    for field in STATE_FIELDS:
+                        if field != "sid" and json_key(extra[field]) != json_key(population[1][field]):
+                            raise ValueError(f"{runtime} tick {tick}: {extra['sid']} differs from same-age m1.b1 in {field}")
+        else:
+            if len(population) != 1 or population[0]["sid"] != "m1":
+                raise ValueError(f"{runtime} tick {tick}: expected the sole window-action companion")
+            action, switch, start_x = {"window-carry-off": ("Carry", 70, 640), "window-throw-off": ("Toss", 11, 640),
+                                       "window-minimize-off": ("Shrink", 7, 900)}[entry.case]
+            x = start_x - 2 * min(tick, switch) if entry.case == "window-carry-off" else start_x
+            name = action if tick < switch else "Stand"
+            if population[0]["action"] != name or population[0]["behavior"] != name or population[0]["anchor"] != [x, 680]:
+                raise ValueError(f"{runtime} tick {tick}: expected {name} at {[x,680]}")
+    kept_states = [s for s in states if s["sid"] not in extra_children] if cap and runtime == "oracle" else states
+    return kept_states, projected_events
+
+
+def _host_proof(entry, engine_sha):
+    scope = ["window-effects", "active-pending-membership"]
+    if entry.id == "birth-cap":
+        scope.append("cap-configuration")
+    return {"noEffect": "producer-proof-required", "engineSha256": engine_sha, "scope": scope}
+
+
+def _cap_scope():
+    return {"declared": {"maximumCompanions": 16, "classicPets": 0},
+            "observed": "attempts 16 and 17 refused at population 16 (m1 plus 15 pending)",
+            "evidence": "producer-proof-required"}
+
+
+def _same_json(actual, expected):
+    # Python equates True with 1 and 0.0 with 0. The report contract distinguishes their wire types.
+    return json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+def _grade_registered(entry, raw, body, policy, oracle, host, ostates, hstates):
+    raw["policy"] = policy
+    if (raw.get("class") or "").startswith("rng-") or raw.get("class") == "script-site-unmapped":
+        return raw
+    policy["footprintEvaluated"] = True
+    first = raw["findings"][0] if raw["verdict"] == "fail" and raw["findings"] else None
+    original = {"verdict": raw["verdict"], "class": raw["class"], "firstDivergence": first}
+    try:
+        source_states, source_events = _registered_projection(entry, "oracle", oracle, ostates)
+        host_states, host_events = _registered_projection(entry, "host", host, hstates)
+    except ValueError as failure:
+        raw.update(verdict="fail", **{"class": "policy-not-qualified"}, findings=[{"message": str(failure)}],
+                   rawComparison=original)
+        return raw
+    policy["footprintValid"] = True
+    result = body(source_states, source_events, host_states, host_events)
+    result.update(policy=policy, rawComparison=original)
+    policy["residualVerdict"] = result["verdict"]
+    if result["verdict"] != "exact":
+        return result
+    if any(e["kind"] == "error" for e in source_events + host_events):
+        result.update(verdict="fail", **{"class": "policy-not-qualified"},
+                      findings=[{"message": "aligned error events prevent policy qualification"}])
+        return result
+    policy.update(qualified=True, scenarioSha256=entry.scenarioSha256, packSha256=entry.packSha256)
+    if entry.id == "birth-cap":
+        policy["capScope"] = _cap_scope()
+    policy["hostProof"] = _host_proof(entry, _trace_header(host)["build"]["engineSha256"])
+    result["verdict"] = "policy:" + entry.id
+    return result
 
 
 def campaign_shape(raw, traces, scenario, scenario_sha, pack_sha):
@@ -1177,7 +1654,7 @@ def _scenario():
             "input": [{"tick": 0, "cursor": [1, 1]}]}
 
 
-BURNDOWN_CHECKS = ("N269 source pin", "N269 unbound report", "N270 typed state", "N270 typed event",
+BURNDOWN_CHECKS = ("P3-C artifact binding", "N269 source pin", "N269 unbound report", "N270 typed state", "N270 typed event",
                    "N270 event numbers", "N271 origin shape", "N272 tolerance names", "N400 starter population",
                    "N400 binding order", "N400 pending starters", "P2 inactive targets", "P2 input precedence",
                    "P2 partial input proof", "P2 physical input CLI", "P2 script pending", "P2 script precedence",
@@ -2344,7 +2821,51 @@ def burndown_check(name):
     if name.startswith("P2 "):
         return _p2_check(name)
     oracle, host = _reference()
-    if name == "N269 source pin":
+    if name == "P3-C artifact binding":
+        import contextlib
+        import io
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="parity-engine-") as folder:
+            root = Path(folder)
+            path = {key: root / key for key, _, _, _ in PRIMARY_ARTIFACTS}
+            for key, _, runtime, field in PRIMARY_ARTIFACTS:
+                data = key.encode("ascii")
+                path[key].write_bytes(data)
+                (oracle if runtime == "oracle" else host)[0]["build"][field] = sha256_bytes(data)
+            traces = [root / (s + ".jsonl") for s in ("oracle", "host")]
+            for target, trace in zip(traces, (oracle, host)):
+                target.write_text("\n".join(json.dumps(row) for row in trace) + "\n", encoding="utf-8")
+            target = root / "result.json"
+
+            def run(*inputs):
+                sentinel = b"preserve previous report"
+                target.write_bytes(sentinel)
+                argv = ["compare.py", *map(str, traces), "--json", str(target)]
+                for flag, file in inputs:
+                    argv.extend([flag, str(file)])
+                diagnostic = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(diagnostic):
+                    code = main(argv)
+                result = target.read_bytes()
+                return code, None if result == sentinel else json.loads(result), diagnostic.getvalue()
+
+            status, report, _ = run(*[(flag, path[key]) for key, flag, _, _ in PRIMARY_ARTIFACTS])
+            _case_require(status == 0 and report["verdict"] == "exact" and report["buildWitness"]["host"]["artifactBound"]
+                          and all(e == {"supplied": True, "readable": True, "matched": True} for e in report["artifacts"].values()),
+                          name, "three supplied matching artifacts did not bind")
+            status, report, _ = run(("--host-engine", path["host-engine"]))
+            _case_require(status == 0 and not report["buildWitness"]["host"]["artifactBound"]
+                          and report["artifacts"]["host"] == {"supplied": False, "readable": False, "matched": None}
+                          and report["artifacts"]["host-engine"]["matched"] is True, name, "engine-only input bound the EXE")
+            missing = root / "missing"
+            status, report, _ = run(("--host-exe", missing), ("--host-engine", path["oracle"]))
+            _case_require(status == 2 and report is not None and report["class"] == "artifact-hash-mismatch"
+                          and "host-engine" in report["findings"][0]["message"], name, "wrong engine lost precedence to unreadable EXE")
+            status, report, diagnostic = run(("--host-exe", missing), ("--host-engine", missing))
+            _case_require(status == 2 and report is None and diagnostic.rstrip().endswith(
+                          "artifact-read-failed: could not read supplied artifact(s): host, host-engine"),
+                          name, "unavailable supplied artifacts were not named in order")
+    elif name == "N269 source pin":
         oracle[0]["build"]["sourceZipSha256"] = H("0")
         report = compare(oracle, host)
         _case_require(report["verdict"] == "unjudgeable" and report["class"] == "source-pin-mismatch", name,
@@ -2644,42 +3165,72 @@ def _arg(argv, name):
     return argv[argv.index(name) + 1] if name in argv else None
 
 
+def qualified_policy_success(report, engine_sha):
+    policy = report.get("policy")
+    if (not isinstance(engine_sha, str) or re.fullmatch(r"[0-9a-f]{64}", engine_sha) is None
+            or not isinstance(policy, dict) or not all(policy.get(k) is True for k in ("footprintEvaluated", "footprintValid", "qualified"))):
+        return False
+    row = verified_registry().get(policy.get("scenarioSha256"))
+    if row is None:
+        return False
+    entry = {"id": row.id, "case": row.case}
+    expected_candidates = dict.fromkeys(("supplied", "oracle", "host"), entry)
+    matched = {"supplied": True, "readable": True, "matched": True}
+    return (report.get("verdict") == "policy:" + row.id and report.get("class") is None
+            and policy.get("registry") == "shimeji-parity-policy/1" and policy.get("registrySha256") == POLICY_REGISTRY_SHA
+            and policy.get("packSha256") == row.packSha256 and policy.get("entry") == entry
+            and policy.get("candidates") == expected_candidates and policy.get("residualVerdict") == "exact"
+            and policy.get("hostProof") == _host_proof(row, engine_sha)
+            and (_same_json(policy.get("capScope"), _cap_scope()) if row.id == "birth-cap" else "capScope" not in policy)
+            and _same_json(report.get("artifacts"), {key: matched for key, _, _, _ in PRIMARY_ARTIFACTS}))
+
+
 def main(argv):
+    try:
+        return _main(argv)
+    except (RegistryIntegrityError, ScenarioReadError) as failure:
+        print(str(failure), file=sys.stderr)
+        return 2
+
+
+def _main(argv):
     if "--self-test" in argv:
         return self_test()
     if len(argv) < 3 or argv[1].startswith("--") or argv[2].startswith("--"):
         print(__doc__)
         return 2
-    scenario = scenario_sha = pack_sha = None
+    retained = None
     path = _arg(argv, "--scenario")
     if path:
-        with open(path, "rb") as f:
-            raw = f.read()
-        scenario_sha = sha256_bytes(raw)
-        scenario = json.loads(raw.decode("utf-8"))
-        pack_dir = os.path.join(os.path.dirname(os.path.abspath(path)), str(scenario.get("pack", "")))
-        if not os.path.isdir(pack_dir):
-            print(f"{scenario.get('id', '?')}: unjudgeable (scenario-invalid)\n  the pack {pack_dir} does not exist")
-            return 2
         try:
-            pack_sha = pack_sha256(pack_dir)
-        except Unjudgeable as u:
-            print(f"{scenario.get('id', '?')}: unjudgeable ({u.cls})\n  {u}")
+            raw = Path(path).read_bytes()
+        except OSError as failure:
+            raise ScenarioReadError("read", failure) from failure
+        try:
+            retained = ScenarioInput(raw, path)
+        except ScenarioAdmissionError as failure:
+            r = {"verdict": "unjudgeable", "class": failure.cls, "findings": [
+                {"predicate": failure.predicate, "message": str(failure)}]}
+            out = _arg(argv, "--json")
+            if out:
+                Path(out).write_text(json.dumps(r, indent=1), encoding="utf-8")
+            print(f"?: unjudgeable (scenario-invalid)\n  {failure}")
             return 2
     artifacts = {}
-    for runtime, flag in (("oracle", "--oracle-artifact"), ("host", "--host-exe")):
+    for key, flag, _, _ in PRIMARY_ARTIFACTS:
         p = _arg(argv, flag)
         if p:
-            with open(p, "rb") as f:
-                artifacts[runtime] = sha256_bytes(f.read())
-    tolerances = (scenario or {}).get("tolerances", {})
+            try:
+                with open(p, "rb") as f:
+                    artifacts[key] = sha256_bytes(f.read())
+            except OSError:
+                artifacts[key] = None
     traces = (argv[1], argv[2])
-    campaign = "--campaign-shape" in argv[3:]
-    if campaign:
-        traces = tuple(_trace_lines(path) for path in traces)
-    r = compare(*traces, scenario, scenario_sha, pack_sha, artifacts, tolerances)
-    if campaign:
-        r = campaign_shape(r, traces, scenario, scenario_sha, pack_sha)
+    r = compare(*traces, retained, artifacts=artifacts, campaign="--campaign-shape" in argv[3:])
+    if r.get("class") == "artifact-read-failed":
+        print("artifact-read-failed: " + r["findings"][0]["message"], file=sys.stderr)
+        return 2
+    campaign = r.get("assessment") == "campaign-shape/1"
     out = _arg(argv, "--json")
     if out:
         with open(out, "w", encoding="utf-8") as f:
@@ -2696,6 +3247,8 @@ def main(argv):
     if "draws" in r:
         print(f"  draws: oracle {r['draws']['oracle']}, host {r['draws']['host']}")
     passed = r["verdict"] in ("exact", "time-share-pass") or r["verdict"].startswith("within-tolerance")
+    if "policy" in r:
+        passed = qualified_policy_success(r, artifacts.get("host-engine"))
     if campaign and r["verdict"].startswith("policy:"):
         passed = True
     return 0 if passed else (2 if r["verdict"] == "unjudgeable" else 1)

@@ -1546,7 +1546,7 @@ namespace DesktopAICompanion.Shimeji
         /// StampDesktopAICompanionSourceRevision target). Only this command reads it.</summary>
         internal const string SourceRevisionKey = "DesktopAICompanionSourceRevision";
 
-        /// <summary><c>--shimeji-parity-run &lt;scenario.json&gt; &lt;pets dir&gt; &lt;trace out&gt; &lt;converter exe&gt;</c>.
+        /// <summary><c>--shimeji-parity-run &lt;scenario.json&gt; &lt;pets dir&gt; &lt;trace out&gt; &lt;converter exe&gt; [off]</c>.
         /// Exit 0 = a complete trace, 1 = the run ended in error (the trace says why), 2 = refused.</summary>
         public static int Execute(string[] args, int at, TextWriter log)
         {
@@ -1568,7 +1568,7 @@ namespace DesktopAICompanion.Shimeji
         {
             if (args.Length < at + 5)
             {
-                log.WriteLine("usage: " + Flag + " <scenario.json> <pets dir> <trace out> <converter exe>");
+                log.WriteLine("usage: " + Flag + " <scenario.json> <pets dir> <trace out> <converter exe> [off]");
                 return 2;
             }
             // N-bd-w12-review-03, as the coordinator decided after two follow-ups: a trace path where anything already is (a
@@ -1635,7 +1635,9 @@ namespace DesktopAICompanion.Shimeji
                 { "engineSha256", engine.EngineSha256 },
                 { "converterSha256", converterSha256 },
             };
-            return ParityRun.Run(scenario, args[at + 2], args[at + 3], build, log, false, engine, false);
+            // Use the same admitted inputs and loaded build for both halves of the observation proof.
+            bool traceOff = args.Length > at + 5 && string.Equals(args[at + 5], "off", StringComparison.Ordinal);
+            return ParityRun.Run(scenario, args[at + 2], args[at + 3], build, log, traceOff, engine, false);
         }
 
         /// <summary>
@@ -1821,7 +1823,7 @@ namespace DesktopAICompanion.Shimeji
             /// something else: the folder it names is still the caller's. The converter is null for the in-process callers,
             /// which have none. A path the comparison could not resolve is said on the log as DEGRADED, every time, ahead of
             /// the claim's answer: that comparison then ran on the path as written only. So is a trace path that resolves to
-            /// a share, which the comparison cannot see behind (<see cref="InputFolderAtTracePath"/>).
+            /// a share. The comparison also reports the role and spelling of any input folder reached through a share.
             ///
             /// N-bd-w13-review-09: a trace path whose final name holds a colon is refused right after the occupant check.
             /// On Windows a colon there is no part of a name: scenario.json:t names the data stream t of scenario.json, so
@@ -1845,15 +1847,12 @@ namespace DesktopAICompanion.Shimeji
                     return null;
                 }
                 var unresolved = new List<string>();
-                string share;
-                string input = InputFolderAtTracePath(scenario, petsDir, tracePath, converter, unresolved, out share);
+                var paths = new ParityTracePaths(tracePath, path => Spellings(path, unresolved));
+                string input = paths.HasTrace ? InputFolderAtTracePath(scenario, petsDir, converter, paths) : null;
                 foreach (string path in unresolved)
                     log.WriteLine("DEGRADED: parity run: " + path + " could not be resolved through its links, so the trace path is compared"
                         + " with the input folders there as written only");
-                if (share != null)
-                    log.WriteLine("DEGRADED: parity run: the trace path resolves to the share " + share + ", so it is compared with the input"
-                        + " folders as a share only: an input folder reached through a share that leads back to this machine (a loopback"
-                        + " name, or a drive mapped to one) is not seen as the folder it is");
+                paths.WriteShareNotes(log);
                 if (input != null)
                 {
                     log.WriteLine("refused " + tracePath + ": the trace path is " + input + "; a parity run never writes into its inputs");
@@ -1881,50 +1880,23 @@ namespace DesktopAICompanion.Shimeji
         /// (\\localhost\D$\..., \\127.0.0.1\..., or a drive letter mapped to such a share), which Windows resolves to the
         /// share's \\server\share form and never to the local path; and an existing part of a path no handle can be opened
         /// on (no access, a dangling link) or whose attributes cannot be read, which is then compared as written. Each is
-        /// said on the log as DEGRADED, every time (N-bd-w13-review-09 added the share, whose spelling of the trace path
-        /// <paramref name="share"/> answers, the part that cannot be read, and a path no part of which exists). That is
-        /// now harmless, because nothing that exists is ever replaced (the claim refuses an occupied path and the open
-        /// creates only a new file): the worst a spelling this misses can do is put a NEW file inside an input folder, one
-        /// the next run's pack hash or pets listing then sees, never change or remove a file the run read.
+        /// reported on the log as DEGRADED for the trace and each input folder the comparison visits.
+        /// The exclusive open preserves existing files. A local/share alias that cannot be compared can still
+        /// create a new file in an input folder and change the next run's pack hash or pets listing.
         /// </summary>
-        private static string InputFolderAtTracePath(ScenarioFile scenario, string petsDir, string tracePath, string converter, List<string> unresolved, out string share)
+        private static string InputFolderAtTracePath(ScenarioFile scenario, string petsDir, string converter, ParityTracePaths paths)
         {
-            // A trace path no full path can be made of names no file: nothing can be put inside an input folder there, and
-            // opening it is refused below as an unwritable trace, as it was.
-            share = null;
-            string[] trace = Spellings(tracePath, unresolved);
-            if (trace == null) return null;
-            share = ShareOf(trace);
             string named;
-            if (converter != null && (named = Overlap(trace, converter, "the converter ", unresolved)) != null) return named;
-            if ((named = Overlap(trace, petsDir, "the pets folder ", unresolved)) != null) return named;
+            if (converter != null && (named = paths.Overlap(converter, "the converter ")) != null) return named;
+            if ((named = paths.Overlap(petsDir, "the pets folder ")) != null) return named;
             foreach (string pet in PetFoldersRead(petsDir))
-                if ((named = Overlap(trace, pet, "the pet folder ", unresolved)) != null) return named;
+                if ((named = paths.Overlap(pet, "the pet folder ")) != null) return named;
             string pack = PackFolderOf(scenario);
-            if (pack != null && (named = Overlap(trace, pack, "the scenario's pack folder ", unresolved)) != null) return named;
+            if (pack != null && (named = paths.Overlap(pack, "the scenario's pack folder ")) != null) return named;
             return null;
         }
 
-        /// <summary>"inside <paramref name="what"/><paramref name="input"/>" when the trace is anywhere under the input
-        /// folder, else null. Every spelling of the trace against every spelling of the folder (<see cref="Spellings"/>).
-        /// The way Windows compares names: case-insensitive (ordinal), with no trailing separator; under means the
-        /// folder's path plus a separator, so a sibling whose name only starts the same ("pets2" beside "pets") is not
-        /// inside it. A trace path that IS the folder is already there (<see cref="OccupantOf"/>), or names a folder
-        /// that does not exist, which its own line refuses before any trace is opened.</summary>
-        private static string Overlap(string[] trace, string input, string what, List<string> unresolved)
-        {
-            string[] spellings = Spellings(input, unresolved);
-            if (spellings == null) return null;
-            foreach (string t in trace)
-                foreach (string i in spellings)
-                {
-                    string under = i[i.Length - 1] == Path.DirectorySeparatorChar ? i : i + Path.DirectorySeparatorChar;
-                    if (t.StartsWith(under, StringComparison.OrdinalIgnoreCase)) return "inside " + what + input;
-                }
-            return null;
-        }
-
-        /// <summary>A path's two spellings for <see cref="Overlap"/>: as written, made full by Path.GetFullPath (relative
+        /// <summary>A path's two spellings for <see cref="ParityTracePaths.Overlap"/>: as written, made full by Path.GetFullPath (relative
         /// parts, "." and "..", "/", trailing dots and spaces) with no trailing separator and every link along it left
         /// where it stands; and as Windows resolves it (<see cref="ResolvedPath"/>). Null when no full path can be made of
         /// it.</summary>
@@ -1933,24 +1905,6 @@ namespace DesktopAICompanion.Shimeji
             string written = FullPathOrNull(path);
             if (written == null) return null;
             return new[] { written, ResolvedPath(written, unresolved) };
-        }
-
-        /// <summary>The trace's spelling that names a share, the resolved one first (<see cref="Spellings"/> puts it
-        /// second), or null when neither does (N-bd-w13-review-09). The resolved one is what a drive mapped to a share
-        /// becomes; the written one stands when no part of a share path exists (an unknown server or share).</summary>
-        private static string ShareOf(string[] spellings)
-        {
-            for (int i = spellings.Length - 1; i >= 0; i--)
-                if (IsShare(spellings[i])) return spellings[i];
-            return null;
-        }
-
-        /// <summary>A share path: \\server\share..., or its device form \\?\UNC\ or \\.\UNC\. Any other \\?\ or \\.\ path
-        /// is a local device path (a drive, a volume, the pipe namespace), not a share.</summary>
-        private static bool IsShare(string path)
-        {
-            if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) || path.StartsWith(@"\\.\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
-            return path.StartsWith(@"\\", StringComparison.Ordinal) && !path.StartsWith(@"\\?\", StringComparison.Ordinal) && !path.StartsWith(@"\\.\", StringComparison.Ordinal);
         }
 
         /// <summary>The file or folder a trace path's final name puts a data stream on ("scenario.json:t" is the stream t of
@@ -2064,7 +2018,7 @@ namespace DesktopAICompanion.Shimeji
         /// and symbolic link along it), with the part that does not exist yet put back after it and any trailing separator
         /// taken off. A trace path rarely exists, and a new file under an existing folder is still under that folder's real
         /// path. A share, a loopback one included, resolves to its \\server\share form (<see cref="InputFolderAtTracePath"/>
-        /// says why that is harmless now). Where no handle can be opened (no access, a dangling link) the existing part
+        /// describes that limit). Where no handle can be opened (no access, a dangling link) the existing part
         /// stands as written and is added to <paramref name="unresolved"/>, which the claim says on its log as DEGRADED:
         /// two spellings only that resolution would join are then compared as written, and the log says so every time.
         /// N-bd-w13-review-09: so is a part whose attributes cannot be read (no access to it or its folder, a malformed
@@ -2151,33 +2105,16 @@ namespace DesktopAICompanion.Shimeji
         [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
         private static extern int GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle, StringBuilder path, int count, int flags);
 
-        /// <summary>
-        /// The form of a full path CreateFileW takes past 260 characters: \\?\ before a drive path, \\?\UNC\ in place of a
-        /// share's leading \\, and \\?\ in place of \\.\ (a path already in \\?\ form stands). This process is not
-        /// longPathAware (the apphost's manifest does not say so), so CreateFileW refuses a longer path given plainly,
-        /// whatever the machine's LongPathsEnabled; .NET's own file calls add this prefix themselves, which is why the run
-        /// could read and write a path its resolution could not open (the wave 13 fix-2 review: a pets folder at a 260
-        /// character path whose pet folder was a junction, and a trace spelled as the junction's target). The \\?\ form
-        /// turns off Windows' own normalising, which is safe here because the path is already Path.GetFullPath's.
-        /// </summary>
-        private static string LongPathForm(string full)
-        {
-            if (full.StartsWith(@"\\?\", StringComparison.Ordinal)) return full;
-            if (full.StartsWith(@"\\.\", StringComparison.Ordinal)) return @"\\?\" + full.Substring(4);
-            if (full.StartsWith(@"\\", StringComparison.Ordinal)) return @"\\?\UNC\" + full.Substring(2);
-            return @"\\?\" + full;
-        }
-
         /// <summary>Where an existing file or folder really is (OptionsWindow.FinalDirectoryPath's call): no access asked,
         /// every share mode so a file another process holds still resolves, FILE_FLAG_BACKUP_SEMANTICS so a folder opens,
-        /// the path handed over in its long form (<see cref="LongPathForm"/>), and the \\?\ prefix taken off the answer
+        /// the path handed over in its long form (<see cref="ParityTracePaths.LongPathForm"/>), and the \\?\ prefix taken off the answer
         /// (\\?\UNC\ back to \\) so it compares like with like. Null, with the Win32 error in <paramref name="error"/>,
         /// when it cannot be resolved.</summary>
         private static string FinalPathOrNull(string existing, out int error)
         {
             const uint shareAll = 0x1 | 0x2 | 0x4, openExisting = 3, backupSemantics = 0x02000000;
             error = 0;
-            using (Microsoft.Win32.SafeHandles.SafeFileHandle handle = CreateFileW(LongPathForm(existing), 0, shareAll, IntPtr.Zero, openExisting, backupSemantics, IntPtr.Zero))
+            using (Microsoft.Win32.SafeHandles.SafeFileHandle handle = CreateFileW(ParityTracePaths.LongPathForm(existing), 0, shareAll, IntPtr.Zero, openExisting, backupSemantics, IntPtr.Zero))
             {
                 if (handle == null || handle.IsInvalid)
                 {
@@ -2191,14 +2128,12 @@ namespace DesktopAICompanion.Shimeji
                     buffer = new StringBuilder(written);
                     written = GetFinalPathNameByHandleW(handle, buffer, buffer.Capacity, 0);
                 }
-                if (written <= 0 || written > buffer.Capacity)
+                string final = ParityTracePaths.FinalName(buffer, written);
+                if (final == null)
                 {
                     error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
                     return null;
                 }
-                string final = buffer.ToString(0, written);
-                if (final.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + final.Substring(8);
-                if (final.StartsWith(@"\\?\", StringComparison.Ordinal)) return final.Substring(4);
                 return final;
             }
         }

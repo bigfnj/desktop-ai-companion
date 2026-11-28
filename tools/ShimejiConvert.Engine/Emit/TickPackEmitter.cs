@@ -43,7 +43,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         // every name this emitter writes is already in KnownParameters, so the two scopes agree).
         private static readonly Func<string, bool> ActionScope = name =>
             Array.IndexOf(ShimejiFormatValidator.KnownParameters, name) >= 0 || Array.IndexOf(ShimejiFormatValidator.Locals, name) >= 0;
-        // A behaviour-selection condition sees the header constants only, and this emitter writes none.
+        // Source configuration constants are substituted as strings in behavior selection before parsing.
         private static readonly Func<string, bool> SelectionScope = name => false;
 
         /// <summary>Convert every immediate img/member directory. Returns the emitted animations.xml paths.
@@ -383,6 +383,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             private sealed class ActivationBounds { public int Count, Depth; }
             private readonly string _pack, _member;
             private readonly ShimejiSourceConfig _source;
+            private readonly Dictionary<string, string> _selectionConstants = new Dictionary<string, string>(StringComparer.Ordinal);
             private readonly List<XElement> _nodes = new List<XElement>();
             private readonly Dictionary<string, ShimejiSourceElement> _actions = new Dictionary<string, ShimejiSourceElement>(StringComparer.Ordinal);
             // Each nested action element and its node name (its Name, or the name an anonymous one is given).
@@ -392,6 +393,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             // Unlike ordinary missing custom names, engine/context fall back to source global objects. They need
             // the intersection of ALL invocation bindings, including an invocation that supplies no custom names.
             private readonly Dictionary<string, HashSet<string>> _alwaysBoundCustom = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            // A localized animation guard can name a coordinate supplied by the action or by every caller.
+            private readonly Dictionary<string, List<ShimejiSourceElement>> _coordinateCallers = new Dictionary<string, List<ShimejiSourceElement>>(StringComparer.Ordinal);
+            private readonly HashSet<string> _coordinateConflicts = new HashSet<string>(StringComparer.Ordinal);
+            private static readonly string[] Coordinates = { "TargetX", "TargetY", "FootX" };
             // The scope ScriptParameter parses in: the action whose variable map the attribute being lowered joins.
             private Func<string, bool> _scope;
             // The action whose map the parameter being lowered joins, for the NaN pass's reader (NaNReading).
@@ -405,6 +410,27 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             private bool Carried(ShimejiSourceAttribute attribute)
             {
                 return IsCustom(attribute) && _scriptNames.Contains(attribute.SourceName);
+            }
+
+            private IEnumerable<ShimejiSourceAttribute> ParameterAttributes(ShimejiSourceElement source)
+            {
+                foreach (ShimejiSourceAttribute attribute in source.Attributes)
+                {
+                    if (attribute.IsNamespaceDeclaration) continue;
+                    if (attribute.SchemaKey == null && !Carried(attribute))
+                    {
+                        // ActionBase looks up Draggable. This other spelling is an ordinary action
+                        // variable. Only the observed unread literal is eligible for recovery.
+                        if (RecoverMissingNext && IsCustom(attribute) && attribute.SourceName == "Dragable"
+                            && attribute.Cache == ShimejiSourceCache.Literal && attribute.RawValue == "false")
+                        {
+                            _warnings.Add("TICK_UNREAD_ATTRIBUTE_DROPPED: dropped unread Dragable=\"false\" at " + attribute.SourceKey);
+                            continue;
+                        }
+                        Fail(source, "unrecognised source attribute '" + attribute.QualifiedName + "'");
+                    }
+                    yield return attribute;
+                }
             }
             private readonly HashSet<string> _globalActions = new HashSet<string>(StringComparer.Ordinal);
             private readonly HashSet<string> _boundAffordances = new HashSet<string>(StringComparer.Ordinal);
@@ -445,11 +471,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             // Embedded audio assets by canonical Sound identity, in first-use order. Runtime clips additionally use
             // the pose's volume (TickClip): two volumes share these bytes but have independent playback state.
             // DecodedSeconds: set, under recovery only, when the clip decodes past the host's cap (Clip), so the member's
-            // build drops it (CarriedClips) instead of the pose refusing the member. Length is the clip's byte count, kept
-            // when Bytes is released: under recovery a clip that will be dropped whatever else happens (past the cap or
-            // the per-clip limit) keeps only its length and decoded length (review of 52fe1fab); the source identity
-            // hashes its file by path, streaming, so nothing else reads its bytes.
-            private sealed class SoundClip { public string Id, SourceName, DecodedSeconds; public byte[] Bytes; public long Length; public bool Used; }
+            // build drops it (CarriedClips) instead of the pose refusing the member. Only the metadata is held until
+            // the complete set of sounds to embed passes the host limits.
+            private sealed class SoundClip
+            {
+                public string Id, SourceName, Path, DecodedSeconds;
+                public long Length;
+                public DesktopAICompanion.WavFormat.WaveLayout Layout;
+                public bool Used;
+            }
             private readonly Dictionary<string, SoundClip> _clips = new Dictionary<string, SoundClip>(StringComparer.Ordinal);
             private readonly List<SoundClip> _clipOrder = new List<SoundClip>();
             // Source identity predates asset deduplication: only paths of played source spellings enter its manifest.
@@ -530,8 +560,21 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 // through the document's own schema, exactly as the source compares them (see SchemaValue).
                 CheckRoot(_source.Actions.Root);
                 CheckRoot(_source.Behaviors.Root);
+                // Configuration.load collects the direct Constant children first. Main loads actions before behaviors;
+                // a later occurrence replaces the raw String in the selection map, regardless of its XML position.
+                foreach (ShimejiSourceElement constant in _source.Actions.Root.Children.Concat(_source.Behaviors.Root.Children)
+                    .Where(element => element.Kind == ShimejiSourceKind.Constant))
+                {
+                    string name = Required(constant, "Name");
+                    if (name == "mascot") continue; // Configuration.buildNextBehavior always replaces this entry.
+                    if (!Identifier.IsMatch(name) || !DesktopAICompanion.SafeScript.CanInlineBinding(name))
+                        Fail(constant, "TICK_SELECTION_CONSTANT_NAME: cannot represent the selection binding '" + name + "'");
+                    ShimejiSourceAttribute value = constant.Attribute("Value");
+                    _selectionConstants[name] = value == null ? null : value.RawValue;
+                }
                 foreach (ShimejiSourceElement list in _source.Actions.Root.Children)
                 {
+                    if (list.Kind == ShimejiSourceKind.Constant) continue;
                     if (list.Kind != ShimejiSourceKind.ActionList) Fail(list, "only ActionList is supported at the action document root");
                     Check(list);
                     foreach (ShimejiSourceElement action in list.Children)
@@ -546,6 +589,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 }
                 foreach (ShimejiSourceElement list in _source.Behaviors.Root.Children)
                 {
+                    if (list.Kind == ShimejiSourceKind.Constant) continue;
                     if (list.Kind != ShimejiSourceKind.BehaviorList) Fail(list, "only BehaviorList is supported at the behaviour document root");
                     Check(list);
                     CollectRoots(list, null);
@@ -563,7 +607,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     foreach (ShimejiSourceElement element in scripted.Root.DescendantsAndSelf())
                         foreach (ShimejiSourceAttribute attribute in element.Attributes)
                             if (attribute.Cache != ShimejiSourceCache.Literal)
+                            {
                                 foreach (Match token in ScriptToken.Matches(attribute.Expression)) _scriptNames.Add(token.Value);
+                                NoteCoordinateConflicts(attribute.Expression);
+                            }
                 foreach (ShimejiSourceElement element in _source.Actions.Root.DescendantsAndSelf())
                     if (element.Kind == ShimejiSourceKind.ActionReference) NoteBindings(LiteralRaw(element, "Name"), element);
                 foreach (ShimejiSourceElement element in _source.Behaviors.Root.DescendantsAndSelf())
@@ -601,11 +648,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 // pf/sound-limits: under recovery a played clip the host cannot carry is dropped, never emitted, before
                 // anything reads the clip list (the 'wav' token, the sounds, the limits below); by default it refuses.
                 if (RecoverMissingNext) clips = CarriedClips(clips);
-                // Review of 52fe1fab: a clip whose bytes recovery released (Clip) is always one CarriedClips drops; one that
-                // reached the document would be emitted empty, so it is an internal fault, said by name.
-                if (clips.Any(c => c.Bytes == null))
-                    throw new InvalidOperationException("TICK_SOUND_RELEASED: clip '" + clips.First(c => c.Bytes == null).SourceName
-                        + "' had its bytes released for a drop that did not happen");
+                CheckAudioLimits(clips);
                 // grimoire/06 sections 1 and 3: every clip is a WAV (Clip refuses anything else), so 'wav' is declared.
                 if (clips.Count > 0) features += " wav";
                 // grimoire/06 section 3: a member no single grid holds keeps its frames on pages, declared by 'pages'.
@@ -632,7 +675,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     // One named asset per canonical Sound identity a pose plays, its bytes unchanged (the WAV lane's rule: id,
                     // format, probability 0, no loop, no animationid).
                     clips.Count == 0 ? null : E("sounds", clips.Select(c => E("sound", new XAttribute("id", c.Id),
-                        new XAttribute("format", "wav"), E("probability", 0), E("base64", Convert.ToBase64String(c.Bytes)))))));
+                        new XAttribute("format", "wav"), E("probability", 0), E("base64", EmbedClip(c)))))));
                 var frameMap = new List<object>();
                 Frame[] mapped = _pagedFrames ?? _frames.ToArray();
                 for (int i = 0; i < mapped.Length; i++)
@@ -665,11 +708,13 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     }
                 }
                 string xml = document.ToString();
-                CheckAudioLimits(clips);
-                if (png.Length > DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes
-                    || (pages != null && pages.Any(p => p.Png.Length > DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes))
-                    || Encoding.UTF8.GetByteCount(xml) > DesktopAICompanion.CompanionXmlValidator.MaximumXmlBytes)
-                    throw new InvalidDataException("Tick member exceeds the host's image or XML byte limit: " + _member);
+                int largestImage = pages == null || pages.Count == 0 ? png.Length : Math.Max(png.Length, pages.Max(p => p.Png.Length));
+                int xmlBytes = Encoding.UTF8.GetByteCount(xml);
+                if (largestImage > DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes
+                    || xmlBytes > DesktopAICompanion.CompanionXmlValidator.MaximumXmlBytes)
+                    throw new InvalidDataException("Tick member exceeds the host's image or XML byte limit: " + _member
+                        + " (largest image " + largestImage + " of " + DesktopAICompanion.CompanionXmlValidator.MaximumImageBytes
+                        + " bytes, XML " + xmlBytes + " of " + DesktopAICompanion.CompanionXmlValidator.MaximumXmlBytes + " bytes)");
                 bool crossMember = _nodes.SelectMany(n => n.Descendants()).Any(n =>
                     (n.Name == Ns + "param" || n.Name == Ns + "bind") &&
                     IsMemberParameter((string)n.Attribute("name")));
@@ -872,7 +917,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 Func<string, bool> scope = ScopeFor(source);
                 _scope = scope;
                 _readerAction = source;
-                foreach (ShimejiSourceAttribute attribute in ParameterAttributes(source, Carried))
+                foreach (ShimejiSourceAttribute attribute in ParameterAttributes(source))
                 {
                     if (attribute.SchemaKey == "Name" || attribute.SchemaKey == "Type" || attribute.SchemaKey == "Class") continue;
                     if (Carried(attribute))
@@ -967,7 +1012,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                             // (ActionRef passes them in, ActionBuilder.createVariables), so their scope is the target's.
                             _scope = ScopeFor(_actions[target]);
                             _readerAction = _actions[target];
-                            foreach (ShimejiSourceAttribute attribute in ParameterAttributes(child, Carried))
+                            foreach (ShimejiSourceAttribute attribute in ParameterAttributes(child))
                             {
                                 if (attribute.SchemaKey == "Name") continue;
                                 if (Carried(attribute))
@@ -1275,7 +1320,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 // A behaviour's bindings are passed to the action it runs (BehaviorBuilder.java:72-78), whose scope they take.
                 _scope = ScopeFor(_actions[runs]);
                 _readerAction = _actions[runs];
-                foreach (ShimejiSourceAttribute attribute in ParameterAttributes(source, Carried))
+                foreach (ShimejiSourceAttribute attribute in ParameterAttributes(source))
                 {
                     if (new[] { "Name", "Action", "Frequency", "Hidden", "Condition" }.Contains(attribute.SchemaKey)) continue;
                     if (attribute.SchemaKey == "Toggleable")
@@ -1645,6 +1690,13 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             private void NoteBindings(string target, ShimejiSourceElement element)
             {
                 if (target == null) return;
+                if (_source.Actions.Schema == ShimejiSourceSchema.Japanese)
+                {
+                    List<ShimejiSourceElement> callers;
+                    if (!_coordinateCallers.TryGetValue(target, out callers))
+                        _coordinateCallers.Add(target, callers = new List<ShimejiSourceElement>());
+                    callers.Add(element);
+                }
                 if (element.Attribute("Affordance") != null) _boundAffordances.Add(target);
                 var supplied = new HashSet<string>(StringComparer.Ordinal);
                 foreach (ShimejiSourceAttribute attribute in element.Attributes)
@@ -1726,6 +1778,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 // Getter calls first, so a NaN part reads the same whether it calls getScreen() or names screen
                 // (review nit: the call form was refused as impure while the property form lowered).
                 string text = BeanProperties(attribute.Expression);
+                if (owner.Kind == ShimejiSourceKind.Animation && scope != SelectionScope && _readerAction != null)
+                    text = BindAnimationCoordinates(text, _readerAction);
+                if (_selectionConstants.Count != 0 && scope == SelectionScope && owner.Kind != ShimejiSourceKind.Animation)
+                    text = BindSelectionConstants(text, owner);
                 // Decision 54: Math.random named without a call is NaN in the source (NaNLowering); it lowers only
                 // where this attribute's reader makes NaN a fixed value, and refuses by name everywhere else. Each part
                 // the pass replaces is first checked in this attribute's scope, with Math.random as a number (review
@@ -1823,16 +1879,22 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     _soundSources.Add(soundText, new SoundSource { Name = soundText, PackPath = chosen, Clip = clip });
                     return clip;
                 }
-                byte[] bytes = File.ReadAllBytes(path);
                 string reason, decodedSeconds = null;
-                if (DesktopAICompanion.WavFormat.HasWaveHeader(bytes))
+                byte[] header;
+                long length;
+                bool decodable;
+                DesktopAICompanion.WavFormat.WaveLayout layout;
+                using (var stream = File.OpenRead(path))
                 {
-                    if (!DesktopAICompanion.WavFormat.IsDecodableWave(bytes, out reason))
+                    length = stream.Length;
+                    decodable = DesktopAICompanion.WavFormat.TryParse(stream, out layout, out reason, out header);
+                }
+                if (DesktopAICompanion.WavFormat.HasWaveHeader(header))
+                {
+                    if (!decodable)
                         Fail(pose, "TICK_SOUND_WAV: clip '" + soundText + "' " + reason + ", which the host's WAV rule refuses; no header repair is made");
                     // Decision 70: what the clip decodes to at the mixer format, from the layout the host's one parse
                     // proved (its frames, resampled to the mixer rate, times the mixer channels).
-                    DesktopAICompanion.WavFormat.WaveLayout layout;
-                    DesktopAICompanion.WavFormat.TryParse(bytes, out layout, out reason);
                     long frames = layout.DataLength / Math.Max(1, layout.BlockAlign);
                     long decoded = (long)Math.Ceiling(frames * (double)MixerSampleRate / layout.SampleRate) * MixerChannels;
                     if (decoded > MaximumClipDecodedSamples)
@@ -1843,16 +1905,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                         decodedSeconds = (frames / (double)layout.SampleRate).ToString("0.0", Invariant);
                     }
                 }
-                else if (DesktopAICompanion.Mp3Format.LooksLikeMp3(bytes, out reason))
+                else if (DesktopAICompanion.Mp3Format.LooksLikeMp3(header, out reason))
                     Fail(pose, "TICK_SOUND_MP3: clip '" + soundText + "' holds MP3 audio, which the source's javax.sound cannot open, so the source refuses this image set");
                 else
                     Fail(pose, "TICK_SOUND_FORMAT: clip '" + soundText + "' is neither a RIFF/WAVE nor MP3; the host plays WAV clips");
-                clip = new SoundClip { Id = id, SourceName = soundText, Bytes = bytes, Length = bytes.Length, DecodedSeconds = decodedSeconds };
-                // Review of 52fe1fab: recovery drops this clip whatever the member's other clips are, so its buffer is not
-                // held to the end of the member's build; its length and decoded length are all CarriedClips reads.
-                if (RecoverMissingNext && (decodedSeconds != null
-                    || bytes.Length > DesktopAICompanion.CompanionXmlValidator.MaximumAudioBytesFor(new XmlData.SoundNode { Format = "wav" })))
-                    clip.Bytes = null;
+                clip = new SoundClip { Id = id, SourceName = soundText, Path = path, Length = length, Layout = layout, DecodedSeconds = decodedSeconds };
                 _clips.Add(id, clip);
                 _clipOrder.Add(clip);
                 _soundSources.Add(soundText, new SoundSource { Name = soundText, PackPath = chosen, Clip = clip });
@@ -1965,15 +2022,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             private void CheckAudioLimits(List<SoundClip> clips)
             {
                 if (clips.Count == 0) return;
-                SoundClip largest = clips.OrderByDescending(c => c.Bytes.Length).First();
-                long total = clips.Sum(c => (long)c.Bytes.Length);
+                SoundClip largest = clips.OrderByDescending(c => c.Length).First();
                 int perClip = DesktopAICompanion.CompanionXmlValidator.MaximumAudioBytesFor(new XmlData.SoundNode { Format = "wav" });
-                if (largest.Bytes.Length > perClip)
-                    throw new InvalidDataException("TICK_SOUND_CLIP_LIMIT: the host refuses clip '" + largest.SourceName + "' (" + largest.Bytes.Length
+                if (largest.Length > perClip)
+                    throw new InvalidDataException("TICK_SOUND_CLIP_LIMIT: the host refuses clip '" + largest.SourceName + "' (" + largest.Length
                         + " bytes) as larger than its per-clip limit of " + perClip + " bytes: " + _member);
+                long total = clips.Sum(c => c.Length);
                 if (total > DesktopAICompanion.CompanionXmlValidator.MaximumAudioBytesTotal)
                     throw new InvalidDataException("TICK_SOUND_DOCUMENT_LIMIT: the host refuses the member's " + clips.Count + " clips (" + total
                         + " bytes) as more audio than one document may hold: " + _member);
+            }
+
+            // The two passes may see different files. Allocate only the admitted byte count and check the reopened
+            // clip's length and decoded layout before embedding it. File.OpenRead excludes writers on Windows.
+            private static string EmbedClip(SoundClip clip)
+            {
+                if (clip.DecodedSeconds != null)
+                    throw new InvalidDataException("TICK_SOUND_DECODE_LIMIT: clip '" + clip.SourceName + "' exceeds the decode limit");
+                return EncodeAdmittedWave(clip.Path, clip.SourceName, clip.Length, clip.Layout);
             }
 
             /// <summary>
@@ -1991,6 +2057,113 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 if (type == "Move") return "0";
                 if (type == "Embedded" && Value(action, "Class") == "com.group_finity.mascot.action.Jump") return "0";
                 return null;
+            }
+
+            // A script-global write under either spelling, or a free use of the English name in the source,
+            // can make the two names independently visible. Leave such coordinates to the ordinary parser.
+            private void NoteCoordinateConflicts(string expression)
+            {
+                if (_source.Actions.Schema != ShimejiSourceSchema.Japanese) return;
+                foreach (string key in Coordinates)
+                {
+                    string local = ShimejiParser.SchemaString(_source.Actions.Schema, key);
+                    if (!expression.Contains(local) && !expression.Contains(key)) continue;
+                    string body = BeanProperties(expression);
+                    List<DesktopAICompanion.SafeScript.Token> tokens;
+                    DesktopAICompanion.ScriptProgram program;
+                    string error;
+                    if (!DesktopAICompanion.SafeScript.Lexer.TryLex(body, out tokens, out error)
+                        || !DesktopAICompanion.SafeScript.TryParse(body, name => true, out program, out error)
+                        || program == null || program.Globals.Contains(local))
+                    {
+                        _coordinateConflicts.Add(key);
+                        continue;
+                    }
+                    for (int i = 0; i < tokens.Count; i++)
+                        if (BareName(tokens, i, key)) _coordinateConflicts.Add(key);
+                }
+            }
+
+            private static bool BareName(List<DesktopAICompanion.SafeScript.Token> tokens, int i, string name)
+            {
+                return tokens[i].Kind == DesktopAICompanion.SafeScript.TokenKind.Name && tokens[i].Text == name
+                    && (i == 0 || tokens[i - 1].Kind != DesktopAICompanion.SafeScript.TokenKind.Op || tokens[i - 1].Text != ".");
+            }
+
+            private string BindAnimationCoordinates(string body, ShimejiSourceElement action)
+            {
+                if (_source.Actions.Schema != ShimejiSourceSchema.Japanese) return body;
+                foreach (string key in Coordinates)
+                {
+                    string local = ShimejiParser.SchemaString(_source.Actions.Schema, key);
+                    if (!body.Contains(local) || _coordinateConflicts.Contains(key)) continue;
+                    // ActionBuilder.createVariables stores the authored names. Translation is valid only when
+                    // the source coordinate exists on every entry and no caller binds another spelling to this slot.
+                    if (key == "FootX")
+                    {
+                        // Dragged.java publishes its schema's FootX immediately before selecting the animation.
+                        // TickDragged.Tick publishes the same value as FootX at that same point.
+                        if (ActionType(action) != "Embedded" || LiteralRaw(action, "Class") != "com.group_finity.mascot.action.Dragged") continue;
+                    }
+                    else if (!EveryCallerBindsCoordinate(action, key, local)) continue;
+                    List<DesktopAICompanion.SafeScript.Token> tokens;
+                    string error;
+                    if (!DesktopAICompanion.SafeScript.Lexer.TryLex(body, out tokens, out error)) continue;
+                    var result = new StringBuilder(body.Length);
+                    int start = 0;
+                    for (int i = 0; i < tokens.Count; i++)
+                    {
+                        if (!BareName(tokens, i, local)) continue;
+                        result.Append(body, start, tokens[i].Offset - start).Append(key);
+                        start = tokens[i].Offset + local.Length;
+                    }
+                    if (start != 0) body = result.Append(body, start, body.Length - start).ToString();
+                }
+                return body;
+            }
+
+            private bool EveryCallerBindsCoordinate(ShimejiSourceElement action, string key, string local)
+            {
+                ShimejiSourceAttribute own = action.Attribute(key);
+                if (own != null && own.QualifiedName != local) return false;
+                List<ShimejiSourceElement> callers;
+                string target = _nestedNames.ContainsKey(action) ? null : LiteralRaw(action, "Name");
+                if (target == null || !_coordinateCallers.TryGetValue(target, out callers)) return own != null;
+                foreach (ShimejiSourceElement caller in callers)
+                {
+                    ShimejiSourceAttribute binding = caller.Attribute(key) ?? own;
+                    if (binding == null || binding.QualifiedName != local) return false;
+                }
+                return true;
+            }
+
+            private string BindSelectionConstants(string text, ShimejiSourceElement owner)
+            {
+                // The host parses header constants as typed literals. Inlining a *quoted* source value preserves
+                // the source's string comparisons and coercions even for "07", "false", and script-looking text.
+                // Use the parser's tokens so a member or a word inside a quoted string retains its own meaning.
+                List<DesktopAICompanion.SafeScript.Token> tokens;
+                string error;
+                if (text.Length > DesktopAICompanion.SafeScript.MaximumLength
+                    || !DesktopAICompanion.SafeScript.Lexer.TryLex(text, out tokens, out error))
+                    return text; // The ordinary parser supplies the named refusal.
+                var result = new StringBuilder(text.Length);
+                int start = 0;
+                for (int i = 0; i < tokens.Count; ++i)
+                {
+                    var token = tokens[i];
+                    string value;
+                    if (token.Kind != DesktopAICompanion.SafeScript.TokenKind.Name || !_selectionConstants.TryGetValue(token.Text, out value)
+                        || (i > 0 && tokens[i - 1].Kind == DesktopAICompanion.SafeScript.TokenKind.Op && tokens[i - 1].Text == "."))
+                        continue;
+                    if ((value != null && value.Length > DesktopAICompanion.SafeScript.MaximumLength)
+                        || result.Length > DesktopAICompanion.SafeScript.MaximumLength)
+                        Fail(owner, "TICK_SELECTION_CONSTANT_LIMIT: the condition exceeds the expression length limit");
+                    result.Append(text, start, token.Offset - start);
+                    result.Append(JsonSerializer.Serialize(value));
+                    start = token.Offset + token.Text.Length;
+                }
+                return start == 0 ? text : result.Append(text, start, text.Length - start).ToString();
             }
 
             /// <summary>A Behavior, BehaviorReference, Condition or Animation selection condition: a literal boolean as
@@ -2214,6 +2387,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         }
         private static bool IsMemberParameter(string name)
         { return name == "BornMascot" || name == "TransformMascot"; }
+        internal static string EncodeAdmittedWave(string path, string sourceName, long admittedLength,
+            DesktopAICompanion.WavFormat.WaveLayout admittedLayout)
+        {
+            SafeEntry(path);
+            using (var stream = File.OpenRead(path))
+            {
+                if (stream.Length != admittedLength)
+                    throw new InvalidDataException("TICK_SOUND_CHANGED: clip '" + sourceName + "' changed size during conversion");
+                byte[] bytes = new byte[checked((int)admittedLength)];
+                stream.ReadExactly(bytes, 0, bytes.Length);
+                DesktopAICompanion.WavFormat.WaveLayout current;
+                string reason;
+                if (!DesktopAICompanion.WavFormat.TryParse(bytes, out current, out reason) || !current.Equals(admittedLayout))
+                    throw new InvalidDataException("TICK_SOUND_CHANGED: clip '" + sourceName + "' changed audio format or sample layout during conversion");
+                return Convert.ToBase64String(bytes);
+            }
+        }
+
         private static string Hash(byte[] bytes)
         {
             using (SHA256 sha = SHA256.Create())
@@ -2310,9 +2501,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             return char.ToLowerInvariant(name[0]) + name.Substring(1);
         }
 
-        // A name a script can read: an ASCII identifier, as the host's grammar reads one; and one inside a script.
-        private static readonly Regex ScriptToken = new Regex(@"[A-Za-z_$][A-Za-z0-9_$]*");
-        private static readonly Regex Identifier = new Regex(@"^[A-Za-z_$][A-Za-z0-9_$]*$");
+        // SafeScript.Lexer starts a name at a letter, '_' or '$' and also permits decimal digits after it.
+        private const string IdentifierPattern = @"[\p{L}_$][\p{L}\p{Nd}_$]*";
+        private static readonly Regex ScriptToken = new Regex(IdentifierPattern);
+        private static readonly Regex Identifier = new Regex(@"\A" + IdentifierPattern + @"\z");
         // Names a custom variable may not take: the grammar's own words (and, in IsCustom, the prefix of the parameters
         // this emitter generates for scripted Animation Conditions); and the names of the script engine's global object,
         // which a script's free name resolves to ahead of the action's variables (one engine, Script.java:19, evaluated
@@ -2350,19 +2542,6 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 && Array.IndexOf(ShimejiFormatValidator.Locals, attribute.SourceName) < 0
                 && !ReservedNames.Contains(attribute.SourceName)
                 && !attribute.SourceName.StartsWith("AnimationCondition", StringComparison.Ordinal);
-        }
-
-        /// <summary>The attributes of an element whose attributes are action variables: as <see cref="Attributes"/>, but a
-        /// carried custom variable passes; any other attribute the schema does not name still refuses.</summary>
-        private static IEnumerable<ShimejiSourceAttribute> ParameterAttributes(ShimejiSourceElement source,
-            Func<ShimejiSourceAttribute, bool> carried)
-        {
-            foreach (ShimejiSourceAttribute attribute in source.Attributes)
-            {
-                if (attribute.IsNamespaceDeclaration) continue;
-                if (attribute.SchemaKey == null && !carried(attribute)) Fail(source, "unrecognised source attribute '" + attribute.QualifiedName + "'");
-                yield return attribute;
-            }
         }
 
         /// <summary>An element's attributes against the keys it may carry. Its direct text is not judged: the source's

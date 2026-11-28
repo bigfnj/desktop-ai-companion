@@ -8174,6 +8174,16 @@ half, 2026-11-13).** `ParityMap` in `src/dotNet/Shimeji/ParityRun.cs` follows th
 - Control 12's self-test leg is judged by the exit code and the log alone. The withheld mute line of the defect read
   belongs to the provenance label, so a mutant that writes that line fails one label, not two.
 
+#### bl/a
+
+**Numeric and Boolean literal affordances remain usable social signals.** For an authored
+`Affordance="42"` or `Affordance="true"`, Shimeji-EE's `Variable.parseConstant` produces a
+Double or Boolean. `ActionBase.getAffordance` requests `String.class` from `eval`, which
+throws `ClassCastException` during the action step. The host deliberately corrects this source
+fault for literal values. The converter emits the literal offer, `TickAction.CurrentOffers`
+publishes its text, and `TickSocialFamily.Affordance` reads the text for a social scan. An offer
+supplied by a script follows the source's result-type rule.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

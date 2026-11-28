@@ -627,6 +627,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             string clean = "language\0C#\0runtime-version\010.0.0+0123456789abcdef\0define\0TRACE,RELEASE\0key\0/_/src/x.cs\0key\0https://example.invalid/x";
             if (RecordNamesAbsolutePath(clean))
                 failures.Add("CLI_SYMBOLS_RECORD_TEST_WITNESS: the compilation-options test reads a mapped root or a URL as an absolute path");
+            if (RecordNamesAbsolutePath("key\0///folder"))
+                failures.Add("CLI_SYMBOLS_RECORD_SLASH_WITNESS: a third slash started a share inside a separator run");
+            if (RecordNamesAbsolutePath("key\0" + @"\\\folder"))
+                failures.Add("CLI_SYMBOLS_RECORD_BACKSLASH_WITNESS: a third backslash started a share inside a separator run");
         }
 
         private static void CheckAssemblySymbols(System.Reflection.Assembly assembly, string linkedWitness, List<string> failures)
@@ -658,6 +662,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
                     + read.OptionsRecords.Count.ToString(CultureInfo.InvariantCulture));
                 return;
             }
+            if (read.OptionsSourceBytes.Count != 1 || !Encoding.UTF8.GetBytes(read.OptionsRecords[0]).SequenceEqual(read.OptionsSourceBytes[0]))
+            {
+                failures.Add("CLI_SYMBOLS_RECORD_BYTES: " + name + " decoded compilation options differ from the full metadata blob");
+                return;
+            }
             var planted = new List<string>();
             read.OptionsRecords[0] += "planted\0D:\\obj\\Release\\planted.cs\0";
             GradeSymbols(name, read, linkedWitness, planted);
@@ -674,6 +683,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             public readonly List<string> Documents = new List<string>();
             public string SourceLink;
             public readonly List<string> OptionsRecords = new List<string>();
+            public readonly List<byte[]> OptionsSourceBytes = new List<byte[]>();
         }
 
         private static SymbolsRead ReadSymbols(string location)
@@ -707,6 +717,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
                                 if (record.Parent.Kind != System.Reflection.Metadata.HandleKind.ModuleDefinition) continue;
                                 Guid kind = pdb.GetGuid(record.Kind);
                                 if (kind != SourceLinkRecord && kind != CompilationOptionsRecord) continue;
+                                if (kind == CompilationOptionsRecord)
+                                {
+                                    // Read the source span independently of the text handed to GradeSymbols.
+                                    var blob = pdb.GetBlobReader(record.Value);
+                                    read.OptionsSourceBytes.Add(blob.ReadBytes(blob.RemainingBytes));
+                                }
                                 string text = Encoding.UTF8.GetString(pdb.GetBlobBytes(record.Value));
                                 if (kind == SourceLinkRecord) { if (read.SourceLink == null) read.SourceLink = text; }
                                 else read.OptionsRecords.Add(text);

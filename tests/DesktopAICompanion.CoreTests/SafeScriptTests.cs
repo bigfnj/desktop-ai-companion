@@ -33,6 +33,10 @@ namespace DesktopAICompanion
             public bool Dragging { get { return IsDragging; } }
             public int Count { get { return SameType; } }
             public int TotalCount { get { return All; } }
+            public int? ManagerImageSetCount(string imageSet)
+            {
+                return Manager.FindAll(m => string.Equals(m.Name, imageSet, StringComparison.Ordinal)).Count;
+            }
             public double Time { get { return Ticks; } }
             public ScriptArea GetArea(ScriptAreaId area) { return area == ScriptAreaId.ActiveWindow ? ActiveWindow : WorkArea; }
             public ScriptBorder GetBorder(ScriptBorderId border)

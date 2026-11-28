@@ -179,6 +179,7 @@
     <Compile Include="dotNet\Shimeji\TickSocialFamily.cs" />
     <Compile Include="dotNet\Shimeji\TickWindowFamily.cs" />
     <Compile Include="dotNet\Shimeji\ParityRun.cs" />
+    <Compile Include="dotNet\Shimeji\ParityTracePaths.cs" />
     <Compile Include="dotNet\Shimeji\ParityScenarioScan.cs" />
     <Compile Include="dotNet\Shimeji\ParityProof.cs" />
     <Compile Include="dotNet\Shimeji\ParityPolicyRegistry.cs" />

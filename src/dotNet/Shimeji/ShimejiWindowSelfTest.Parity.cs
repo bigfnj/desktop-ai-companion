@@ -2201,7 +2201,7 @@ namespace DesktopAICompanion.Shimeji
         /// <summary>
         /// N-bd-w13-review-09, the limits of the trace claim's input-folder comparison: a data stream of an input is
         /// refused, a share and a path the resolution cannot read or find say DEGRADED, and each branch of
-        /// ParityRun.LongPathForm and of ParityRun.FinalPathOrNull's failures is reached. <paramref name="fresh"/> is the
+        /// ParityTracePaths.LongPathForm and of ParityRun.FinalPathOrNull's failures is reached. <paramref name="fresh"/> is the
         /// caller's leg: exit 2, nothing made at the trace path (a leg that made it takes it back out), the wanted line
         /// on the log and no DEGRADED note.
         /// </summary>

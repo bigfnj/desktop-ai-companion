@@ -38,6 +38,21 @@ class Refusal(RuntimeError):
     pass
 
 
+class ProducerRegistryDefect(Refusal):
+    pass
+
+
+class ProducerInputRefusal(Refusal):
+    """The selected input cannot run. Keep its predicate separate from a parity result."""
+    def __init__(self, predicate, detail):
+        self.predicate = predicate
+        super().__init__(predicate + (" " if predicate == "scenario-input-unreadable" else ": ") + detail)
+
+    def result(self, scenario):
+        return {"scenario": scenario, "status": "input-refused", "phase": "input-refused",
+                "predicate": self.predicate, "detail": str(self), "trace": None, "exit_code": 2}
+
+
 def repository_root(here=HERE):
     for parent in (here, *here.parents):
         if (parent / ".git").exists():
@@ -580,6 +595,7 @@ def self_test(args):
                    "class-comparison-refuses-difference-count-inventory", "inventory-only-refused", "extra-extracted-file-refused",
                    "isolation-values-and-paths-refused", "uncontrolled-shared-tape-refused"])
     v1_self_test(args, labels)
+    producer_binding_self_test(args, labels)
     burndown_self_test(args, labels)
     review_self_test(args, labels)
     screens_preflight_self_test(args, labels)
@@ -588,6 +604,54 @@ def self_test(args):
     trace2_self_test(args, labels)
     visual_self_test(args, labels)
     return {"status": "pass", "witnesses": labels, "network_requests": 0}
+
+
+def producer_binding_self_test(args, labels):
+    """Exercise the producer's actual input reads and copy. Only the JVM launch is observed."""
+    compare = comparer()
+    with tempfile.TemporaryDirectory(prefix="oracle-binding-", dir=args.temp_root) as folder:
+        root = Path(folder)
+        pack = root / "pack"
+        pack.mkdir()
+        source = pack / "fixture.txt"
+        source.write_bytes(b"admitted")
+        scenario = root / "S-binding.json"
+        document = {"schema": "shimeji-parity-scenario/1", "id": scenario.stem, "pack": "pack", "ticks": 1,
+                    "description": "initial", "screens": [{"x": 0, "y": 0, "w": 100, "h": 100}],
+                    "workArea": {"x": 0, "y": 0, "w": 100, "h": 100}, "dpiScale": 1, "rng": {"kind": "none"},
+                    "settings": {}, "mascots": [{"sid": "m1", "imageSet": "Synthetic", "behavior": "Stand"}]}
+        write_json(scenario, document)
+        admitted_sha = sha(scenario.read_bytes())
+        launches = []
+        def run(case, *, observe=True, visual=False, alter_copy=False):
+            def copy(files, workdir):
+                if alter_copy:
+                    source.write_bytes(b"edited")
+                v1_copy_pack(files, workdir)
+            def child(argv, cwd, **unused):
+                if alter_copy:
+                    raise AssertionError("PACK_COPY_BINDING_WITNESS")
+                launches.append(argv)
+                assert Path(cwd) != pack and (Path(cwd) / source.name).read_bytes() == b"admitted"
+                return {"exit_code": 2, "timed_out": False, "stderr": "V1_INPUT_REFUSED scenario-input-changed\n"}
+            entry = FunctionType(v1_run.__code__, dict(globals(), command=child, v1_copy_pack=copy),
+                                 "v1_run", v1_run.__defaults__)
+            return entry(args, compare, scenario, root / case, "", root, {}, observe, visual)
+        for case, observe, visual in (("on", True, False), ("off", False, False), ("visual", True, True)):
+            expect_refusal(lambda: run(case, observe=observe, visual=visual), "scenario-input-changed",
+                           "SCENARIO_INPUT_CHANGED_WITNESS")
+            case_dir = v1_run_directory(root / case, scenario.stem, observe)[0]
+            assert (case_dir / "launch.json").is_file() and not (case_dir / "trace.jsonl").exists()
+        digest_arg = "-Dshimeji.parity.scenarioSha256=" + admitted_sha
+        if len(launches) != 3 or not all(argv.count(digest_arg) == 1 and argv.index(digest_arg) < argv.index("-cp")
+                                         for argv in launches):
+            raise AssertionError("SCENARIO_INVOCATION_BINDING_WITNESS")
+        expect_refusal(lambda: run("changed", alter_copy=True), "pack-input-changed", "PACK_COPY_BINDING_WITNESS")
+        case_dir = v1_run_directory(root / "changed", scenario.stem)[0]
+        assert (case_dir / "pack" / source.name).read_bytes() == b"edited" and not (case_dir / "header.json").exists()
+        expect_refusal(lambda: run("changed"), "occupied-run-folder", "CASE_FOLDER_PRESERVATION_WITNESS")
+        assert not (case_dir / "trace.jsonl").exists()
+    labels.append("oracle-admitted-scenario-and-pack-bytes-bind-the-run")
 
 
 def v1_self_test(args, labels):
@@ -707,7 +771,7 @@ def v1_self_test(args, labels):
         expect_refusal(lambda: v1_contained(runs, runs.parent / "outside"), "V1_RUN_CONTAINMENT_REFUSAL", "V1_CONTAINMENT_WITNESS")
         escaping = root / "scenario.json"
         escaping.write_text(json.dumps({"id": "../escaped", "pack": "packs/none"}), encoding="utf-8")
-        refusing = SimpleNamespace(validate_scenario=lambda doc: None,
+        refusing = test_comparison_stub(validate_scenario=lambda doc: None,
                                    pack_preflight=lambda pack: (_ for _ in ()).throw(AssertionError("V1_SCENARIO_ID_WITNESS reached the pack")))
         expect_refusal(lambda: v1_run(args, refusing, escaping, runs, "", root, {}), "V1_SCENARIO_ID_REFUSAL", "V1_SCENARIO_ID_WITNESS")
         if (root / "escaped").exists() or any(runs.iterdir()):
@@ -790,8 +854,7 @@ def v1_self_test(args, labels):
             raise AssertionError("V1_DOCUMENT_REFUSAL_WITNESS accepted " + row["status"] + " " + row["detail"][:60])
     labels.append("v1-document-renamed-set-baseline-and-named-spelling-refusal")
 
-    # Review W123 F4: two entries a case-insensitive disk holds as one file are refused after the copy. Windows only,
-    # as the oracle is: the second write replaces the first file's bytes under its name.
+    # Two entries a case-insensitive disk holds as one destination cannot replace the first entry.
     with tempfile.TemporaryDirectory(prefix="oracle-v1-copy-", dir=args.temp_root) as folder:
         source = Path(folder) / "source"
         for part, payload in (("one", b"first entry"), ("two", b"second entry")):
@@ -800,7 +863,8 @@ def v1_self_test(args, labels):
         v1_copy_pack([("conf/actions.xml", source / "one" / "actions.xml")], Path(folder) / "single")
         expect_refusal(lambda: v1_copy_pack([("conf/actions.xml", source / "one" / "actions.xml"),
                                              ("conf/Actions.xml", source / "two" / "actions.xml")], Path(folder) / "merged"),
-                       "CHECKSUM_REFUSAL v1-pack-copy-merged conf/actions.xml", "V1_PACK_COPY_MERGE_WITNESS")
+                       "occupied-run-folder", "V1_PACK_COPY_MERGE_WITNESS")
+        assert (Path(folder) / "merged/conf/actions.xml").read_bytes() == b"first entry", "V1_PACK_COPY_MERGE_WITNESS"
     labels.append("v1-pack-copy-merged-entries-refused")
 
 
@@ -926,6 +990,24 @@ def burndown_self_test(args, labels):
                 assert recorded.get("status") == "fail" and recorded.get("failed_check") == expected_stage, (
                     witness + " wrong or missing failed check " + str(expected_stage))
         labels.append("v1-failed-build-missing-scenario-proof-and-recheck-recorded-before-raising")
+        selected = [root / "S-binding-refused.json", root / "S-binding-complete.json"]
+        def selected_run(_args, _compare, path, *unused):
+            if path == selected[0]:
+                raise ProducerInputRefusal("pack-input-changed", "synthetic edit")
+            return {"scenario": path.stem, "status": "complete", "trace": "fixture"}
+        isolated = SimpleNamespace(**vars(fixture_args))
+        isolated.output_root = root / "input-refusal-batch"
+        batch = FunctionType(v1.__code__, dict(base, v1_scenarios=lambda *unused: selected, v1_run=selected_run,
+                                               validate_draft_resources=refused_stage), "v1")
+        try:
+            report = batch(isolated)
+        except Refusal as failure:
+            raise AssertionError("BATCH_INPUT_EXIT_WITNESS") from failure
+        if (report.get("exit_code") != 2 or report.get("failed_check") != "build-witness-recheck"
+                or [(r["scenario"], r["status"]) for r in report["results"]]
+                != [(selected[0].stem, "input-refused"), (selected[1].stem, "complete")]):
+            raise AssertionError("BATCH_INPUT_EXIT_WITNESS")
+        labels.append("input-refusal-continues-the-batch-and-preserves-exit-two")
         # A timed-out JVM can already have written a complete footer before hanging during shutdown. That file
         # alone must not override the run result and satisfy the observation proof.
         for off_status in ("complete", "timeout", "aborted", "error", "malformed"):
@@ -1050,7 +1132,7 @@ def review_self_test(args, labels):
         (pack / "synthetic.txt").write_bytes(b"synthetic input-classification witness")
         scenario = input_root / "S-input-classification.json"
         write_json(scenario, {"id": scenario.stem, "pack": "pack", "ticks": 1, "rng": {"kind": "none"}, "dpiScale": 1})
-        input_compare = SimpleNamespace(validate_scenario=lambda *unused: None,
+        input_compare = test_comparison_stub(validate_scenario=lambda *unused: None,
                                         pack_preflight=lambda path: [("synthetic.txt", pack / "synthetic.txt")],
                                         pack_sha256=lambda *unused: sha((pack / "synthetic.txt").read_bytes()))
         for index, (footer_status, stderr, expected) in enumerate((
@@ -1104,7 +1186,7 @@ def synthetic_input_self_test(args, labels):
         for name in ("oracle.py", V1_RUNNER):
             (here / name).write_bytes(b"synthetic input consumer witness")
         copied_v1 = FunctionType(v1.__code__, dict(globals(), HERE=here, check_source=reached_source), "v1")
-        stub_compare = SimpleNamespace(validate_scenario=reached_source)
+        stub_compare = test_comparison_stub(validate_scenario=reached_source)
         consumers = (
             (lambda: copied_shared(fixture_args), "SYNTHETIC_SHARED_WIRING_WITNESS"),
             (lambda: copied_v1(fixture_args), "SYNTHETIC_V1_WIRING_WITNESS"),
@@ -1281,7 +1363,7 @@ def timeout_footer_self_test(args, labels):
         (pack / "synthetic.txt").write_bytes(b"synthetic timeout input")
         scenario = root / "S-timeout.json"
         write_json(scenario, {"id": scenario.stem, "pack": "pack", "ticks": 3, "rng": {"kind": "tape", "values": [0.5]}, "dpiScale": 1})
-        stub = SimpleNamespace(validate_scenario=lambda *unused: None,
+        stub = test_comparison_stub(validate_scenario=lambda *unused: None,
                                pack_preflight=lambda *unused: [("synthetic.txt", pack / "synthetic.txt")],
                                pack_sha256=lambda *unused: sha((pack / "synthetic.txt").read_bytes()),
                                load_trace=lambda *unused: None, Unjudgeable=type("SyntheticUnjudgeable", (Exception,), {}))
@@ -1353,7 +1435,7 @@ def trace2_self_test(args, labels):
         (pack / "synthetic.txt").write_bytes(b"original synthetic fixture")
         scenario = root / "S-timeout-local.json"
         write_json(scenario, {"id": scenario.stem, "pack": "pack", "ticks": 4, "rng": header["rng"], "dpiScale": 1})
-        stub = SimpleNamespace(validate_scenario=lambda *unused: None,
+        stub = test_comparison_stub(validate_scenario=lambda *unused: None,
                                pack_preflight=lambda *unused: [("synthetic.txt", pack / "synthetic.txt")],
                                pack_sha256=lambda *unused: sha((pack / "synthetic.txt").read_bytes()))
         payload = b""
@@ -1533,7 +1615,7 @@ def trace2_self_test(args, labels):
         assert v1_trace_status(off_validator, off_path, observe=False)[0] == "malformed", "V2_OFF_STATUS_CLASS_WITNESS"
         child_timeout = False
         payload = ("\n".join(json.dumps(row) for row in off) + "\n").encode("utf-8")
-        complete_stub = SimpleNamespace(**vars(stub), **vars(off_validator))
+        complete_stub = SimpleNamespace(**dict(vars(stub), **vars(off_validator)))
         row = copied(SimpleNamespace(jdk_root=root / "unused"), complete_stub, scenario,
                      root / "off-complete", "", root, {}, False)
         assert row["status"] == "complete" and row["proof_only"] is True, "V2_OFF_ENTRY_STATUS_WITNESS"
@@ -1756,7 +1838,7 @@ def mutate(args):
     legs.extend([
         ("v1-document-refusal", [('if row["status"] != "aborted" or not detail.startswith("V1_REFUSAL ' + 'V1_REFKEY_DOCUMENT_SPELLING " + path):', 'if False:')], "V1_DOCUMENT_REFUSAL_WITNESS"),
         ("v1-document-rename", [('return key if parts is None or parts[0] ' + 'not in names else', 'return key if True else')], "V1_DOCUMENT_RENAME_WITNESS"),
-        ("v1-pack-copy-merged", [('for target, digest, relative ' + 'in written:', 'for target, digest, relative in []:')], "V1_PACK_COPY_MERGE_WITNESS")])
+        ("v1-pack-copy-merged", [('return path.open(' + '"xb")', 'return path.open("wb")')], "V1_PACK_COPY_MERGE_WITNESS")])
     # ---- burndown/codex-parity ----
     legs.extend([
         ("bd-codex-parity: private-resource-hash", [('if sha(target.read_bytes()) ' + '!= digest:', 'if False:')], "V1_PRIVATE_RESOURCE_HASH_WITNESS"),
@@ -1807,8 +1889,8 @@ def mutate(args):
          "SYNTHETIC_V1_WIRING_WITNESS"),
         ("bd-codex-parity-2: selection-input-wiring", [('def v1_scenarios(args):\n    ' + 'validate_shared_output(args.shared_root)\n',
                                                       'def v1_scenarios(args):\n')], "SYNTHETIC_SELECTION_WIRING_WITNESS"),
-        ("bd-codex-parity-2: run-input-wiring", [('    validate_shared_output(scenario_path.parent)\n    raw = ' + 'scenario_path.read_bytes()',
-                                                '    raw = scenario_path.read_bytes()')], "SYNTHETIC_RUN_WIRING_WITNESS")])
+        ("bd-codex-parity-2: run-input-wiring", [('    validate_shared_output(scenario_path.parent)\n    try:\n        raw = ' + 'scenario_path.read_bytes()',
+                                                '    try:\n        raw = scenario_path.read_bytes()')], "SYNTHETIC_RUN_WIRING_WITNESS")])
     # ---- burndown/codex-parity2-final ----
     legs.extend([
         ("bd-codex-parity2-final: timeout-state-count", [('counts["states"] ' + '+= 1', 'counts["states"] += 0')], "V1_TIMEOUT_STATES_WITNESS"),
@@ -1866,7 +1948,7 @@ def mutate(args):
             ('    if not observe:\n        argv.append(' + '"off")',
              '    if not observe:\n        argv.remove("-XX:-OmitStackTraceInFastThrow")\n        argv.append("off")')], "V2_FAULT_JVM_FLAG_WITNESS")])
     legs.append(("bd-codex-parity-screens: wrapper-validator-wiring", [
-        ('    compare.' + 'validate_scenario(doc)\n    # The id is checked',
+        ('    compare.' + 'validate_scenario(retained if retained.row is not None else doc)\n    # The id is checked',
          '    # The id is checked')], "V1_SCREENS_PREFLIGHT_WITNESS"))
     legs.extend([
         ("visual-runtime", [(' or header.get("runtime") != ' + '"oracle-visual"', '')], "VISUAL_IDENTITY_runtime"),
@@ -1876,6 +1958,20 @@ def mutate(args):
         ("visual-site", [('if "site" in ' + 'record:', 'if False:')], "VISUAL_DRAW_site"),
         ("visual-digest", [('or footer.get("eventSequenceSha256") ' + '!= digest.hexdigest()', 'or False')], "VISUAL_FOOTER_eventSequenceSha256"),
         ("visual-id-binding", [('if visual and doc.get("id") ' + '!= scenario_path.stem:', 'if False:')], "VISUAL_INPUT_ID"),
+    ])
+    # ---- lane bl/a ----
+    legs.extend([
+        ("input-binding: copy equality", [('if copied_pack_sha ' + '!= admitted_pack_sha:', 'if False:')],
+         "PACK_COPY_BINDING_WITNESS"),
+        ("input-binding: expected digest argument", [('"-Dshimeji.parity.scenarioSha256=" + ' + 'scenario_sha, "-cp"',
+                                                   '"-Dshimeji.parity.scenarioSha256=" + "0" * 64, "-cp"')],
+         "SCENARIO_INVOCATION_BINDING_WITNESS"),
+        ("input-binding: recognize before grading", [('if record["exit_code"] == 2 and ' +
+             '"V1_INPUT_REFUSED scenario-input-changed" in record["stderr"].splitlines():', 'if False:')],
+         "SCENARIO_INPUT_CHANGED_WITNESS"),
+        ("input-binding: keep typed exit after later failure", [('if result.get("exit_code") ' + '!= 2:\n            raise',
+                                                                 'if True:\n            raise')],
+         "BATCH_INPUT_EXIT_WITNESS"),
     ])
     if args.only:
         legs = [leg for leg in legs if args.only in leg[0]]
@@ -1892,6 +1988,9 @@ def mutate(args):
         comparisons.mkdir()
         shutil.copyfile(HERE / "source-pin.json", scripts / "source-pin.json")
         shutil.copyfile(HERE.parent / "comparer" / "compare.py", comparisons / "compare.py")
+        policy = root / "policy"
+        policy.mkdir()
+        shutil.copyfile(HERE.parent / "policy" / "REGISTRY.json", policy / "REGISTRY.json")
         for label, replacements, witness in legs:
             mutated = original
             for old, new in replacements:
@@ -2188,6 +2287,15 @@ def comparer():
     return module
 
 
+def test_comparison_stub(**overrides):
+    """Keep the real byte reader when a self-test substitutes a later validation or execution step."""
+    module = comparer()
+    shared = {key: getattr(module, key) for key in ("ScenarioInput", "ScenarioReadError", "ScenarioAdmissionError",
+                                                     "RegistryIntegrityError", "Unjudgeable")}
+    shared.update(overrides)
+    return SimpleNamespace(**shared)
+
+
 def validate_v1_build(state, edit_spec_bytes, helper_root):
     """The draft build a v1 trace binds, re-hashed now: its record, JAR, private patch and the helpers it compiled."""
     for key in ("artifact", "artifact_sha256", "patch", "patch_sha256", "source", "edit_spec_sha256", "file_witnesses"):
@@ -2414,17 +2522,22 @@ def shared_run_directory(root, scenario_id, expected_stem):
         raise Refusal("SHARED_SCENARIO_ID_REFUSAL " + str(failure)) from failure
 
 
+def new_case_file(path):
+    try:
+        return path.open("xb")
+    except FileExistsError as failure:
+        raise ProducerInputRefusal("occupied-run-folder", str(path)) from failure
+
+
 def v1_copy_pack(files, workdir):
-    """Copies the preflighted pack into the run folder. Each target is checked as it is written and every one again
-    once all are: two entries a case-insensitive disk holds as one file each pass their own check, and leave the first
-    one's name with the last one's bytes (review W123 F4). The preflight already refuses entries that differ only in
-    case; this catches a fold it does not know."""
+    """Create and verify each preflighted entry. The caller then hashes the complete execution copy."""
     written = []
     for relative, full in files:
         payload = Path(full).read_bytes()
         target = workdir.joinpath(*PurePosixPath(relative).parts)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(payload)
+        with new_case_file(target) as output:
+            output.write(payload)
         verify(target.read_bytes(), sha(payload), "v1-pack-copy " + relative)
         written.append((target, sha(payload), relative))
     for target, digest, relative in written:
@@ -2433,31 +2546,76 @@ def v1_copy_pack(files, workdir):
 
 def v1_run(args, compare, scenario_path, root, classpath, runner, build, observe=True, visual=False):
     validate_shared_output(scenario_path.parent)
-    raw = scenario_path.read_bytes()
-    doc = json.loads(raw.decode("utf-8"))
-    compare.validate_scenario(doc)
+    try:
+        raw = scenario_path.read_bytes()
+    except OSError as failure:
+        raise ProducerInputRefusal("scenario-input-unreadable", "read: " + str(failure)) from failure
+    try:
+        retained = compare.ScenarioInput(raw, scenario_path)
+        doc = retained.document
+    except compare.RegistryIntegrityError as failure:
+        raise ProducerRegistryDefect(str(failure)) from failure
+    except compare.ScenarioReadError as failure:
+        raise ProducerInputRefusal("scenario-input-unreadable", failure.detail + ": " + str(failure.__cause__)) from failure
+    except compare.ScenarioAdmissionError as failure:
+        raise ProducerInputRefusal(failure.predicate, str(failure)) from failure
+    compare.validate_scenario(retained if retained.row is not None else doc)
     # The id is checked before any path is derived from it or anything is written (review F1).
     if visual and doc.get("id") != scenario_path.stem:
         raise Refusal("VISUAL_SCENARIO_ID_REFUSAL id differs from the input filename")
     run, workdir = v1_run_directory(root, doc.get("id"), observe)
     pack = scenario_path.parent / doc["pack"]
-    v1_copy_pack(compare.pack_preflight(str(pack)), workdir)
+    try:
+        admitted_pack_sha = compare.pack_sha256(str(pack))
+        files = compare.pack_preflight(str(pack))
+        retained.check_pack(admitted_pack_sha, __file__)
+    except compare.ScenarioAdmissionError as failure:
+        raise ProducerInputRefusal(failure.predicate, str(failure)) from failure
+    except compare.Unjudgeable as failure:
+        if retained.row is None:
+            raise
+        raise ProducerInputRefusal(failure.cls, str(failure)) from failure
+    try:
+        run.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as failure:
+        raise ProducerInputRefusal("occupied-run-folder", str(run)) from failure
+    try:
+        workdir.mkdir()
+    except FileExistsError as failure:
+        raise ProducerInputRefusal("occupied-run-folder", str(workdir)) from failure
+    try:
+        v1_copy_pack(files, workdir)
+        copied_pack_sha = compare.pack_sha256(str(workdir))
+    except FileNotFoundError as failure:
+        raise ProducerInputRefusal("pack-input-changed", "a pack file disappeared during copying") from failure
+    if copied_pack_sha != admitted_pack_sha:
+        raise ProducerInputRefusal("pack-input-changed", "the execution copy differs from the admitted pack")
+    scenario_sha = retained.sha
     header = {"type": "header", "schema": V1_TRACE_SCHEMA, "runtime": "oracle",
-              "scenario": {"id": doc["id"], "sha256": sha(raw), "packSha256": compare.pack_sha256(str(pack))},
+              "scenario": {"id": doc["id"], "sha256": scenario_sha, "packSha256": admitted_pack_sha},
               "build": build, "rng": doc["rng"], "tickMs": 40, "dpiScale": doc["dpiScale"],
               "runId": str(uuid.uuid4()), "startedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat()}
     if visual:
         header.update(schema=VISUAL_SCHEMA, runtime="oracle-visual")
-    (run / "header.json").write_text(json.dumps(header, separators=(",", ":")) + "\n", encoding="utf-8")
+    with new_case_file(run / "header.json") as output:
+        output.write((json.dumps(header, separators=(",", ":")) + "\n").encode("utf-8"))
     trace = run / "trace.jsonl"
     argv = [args.jdk_root / "bin" / "java.exe", "-XX:-OmitStackTraceInFastThrow", "-Dfile.encoding=UTF-8", "-Djava.io.tmpdir=" + os.environ["TEMP"],
             "-Duser.home=" + str(run), "-Dshimeji.parity.enabled=true", "-Dshimeji.parity.continueAfterError=true",
-            "-cp", str(runner) + os.pathsep + classpath, VISUAL_MAIN_CLASS if visual else V1_MAIN_CLASS,
-            run / "header.json", scenario_path, trace]
+            "-Dshimeji.parity.scenarioSha256=" + scenario_sha, "-cp", str(runner) + os.pathsep + classpath,
+            VISUAL_MAIN_CLASS if visual else V1_MAIN_CLASS, run / "header.json", scenario_path, trace]
+    if retained.row is not None:
+        argv.insert(argv.index("-cp"), "-Dshimeji.parity.registeredScenarioSha256=" + retained.row.scenarioSha256)
     if not observe:
         argv.append("off")
-    record = command(argv, workdir, timeout=V1_TIMEOUT)
-    write_json(run / "launch.json", record)
+    # Reserve the launch record before the JVM can create a trace for this case.
+    with new_case_file(run / "launch.json") as launch:
+        record = command(argv, workdir, timeout=V1_TIMEOUT)
+        launch.write((json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    if record["exit_code"] == 2 and "V1_INPUT_REFUSED occupied-run-folder" in record["stderr"].splitlines():
+        raise ProducerInputRefusal("occupied-run-folder", str(trace))
+    if record["exit_code"] == 2 and "V1_INPUT_REFUSED scenario-input-changed" in record["stderr"].splitlines():
+        raise ProducerInputRefusal("scenario-input-changed", "Java read different bytes from the admitted scenario")
     timeout_unverified = None
     if record["timed_out"]:
         try:
@@ -2806,6 +2964,9 @@ def v1(args):
             phase = "scenario-run:" + path.stem
             try:
                 rows.append(v1_run(args, compare, path, root, classpath, runner, build))
+            except ProducerInputRefusal as failure:
+                rows.append(failure.result(path.stem))
+                result["exit_code"] = 2
             except compare.Unjudgeable as failure:
                 rows.append({"scenario": path.stem, "status": failure.cls, "detail": str(failure)[:400], "trace": None})
             record()
@@ -2837,10 +2998,15 @@ def v1(args):
         validate_draft_resources(args, state)
         passed = all(row["status"] == "complete" for row in rows) and documents["status"] == "pass" and proof["status"] == "pass"
         result["status"] = "pass" if passed else "incomplete"
+    except ProducerRegistryDefect as failure:
+        result.update(status="internal-defect", failed_check=phase, predicate="registry-integrity", error=str(failure), exit_code=2)
+    except ProducerInputRefusal as failure:
+        result.update(status="input-refused", failed_check=phase, predicate=failure.predicate, error=str(failure), exit_code=2)
     except Exception as failure:
         result.update(status="fail", failed_check=phase, error_type=type(failure).__name__, error=str(failure))
         record()
-        raise
+        if result.get("exit_code") != 2:
+            raise
     record()
     return result
 
@@ -2943,7 +3109,7 @@ def visual_self_test(args, labels):
         def unexpected_copy(path):
             raise AssertionError("misnamed visual input reached pack preparation")
 
-        stub = SimpleNamespace(validate_scenario=lambda doc: None, pack_preflight=unexpected_copy)
+        stub = test_comparison_stub(validate_scenario=lambda doc: None, pack_preflight=unexpected_copy)
         expect_refusal(lambda: v1_run(args, stub, renamed, Path(folder), "", Path(folder), {}, visual=True),
                        "VISUAL_SCENARIO_ID_REFUSAL", "VISUAL_INPUT_ID")
     labels.append("visual-identity-tape-order-unattributed-draw-footer-and-parity-refusal")
@@ -2971,6 +3137,9 @@ def visual_observations(args):
         for path in paths:
             try:
                 row = v1_run(args, compare, path, root, classpath, runner, build, visual=True)
+            except ProducerInputRefusal as failure:
+                row = failure.result(path.stem)
+                result["exit_code"] = 2
             except compare.Unjudgeable as failure:
                 row = {"scenario": path.stem, "status": failure.cls, "detail": str(failure), "trace": None}
             result["results"].append(row)
@@ -3156,6 +3325,8 @@ def main():
     else:
         result = probe(args)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.action in ("v1", "visual") and result.get("exit_code") == 2:
+        sys.exit(2)
 
 
 if __name__ == "__main__":

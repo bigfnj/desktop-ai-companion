@@ -155,14 +155,34 @@ def compiled_rows(registry_cs=REGISTRY_CS):
             for r in rows], (digest.group(1) if digest else None)
 
 
-def comparer_pack_sha256():
-    spec = importlib.util.spec_from_file_location("parity_compare", COMPARER)
+def load_reader(path):
+    spec = importlib.util.spec_from_file_location("parity_" + path.stem, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.pack_sha256
+    return module
 
 
-def build_proof(policy=POLICY, registry_cs=REGISTRY_CS):
+def scanner_proof(policy, comparer_path, comparer):
+    raw = (policy / "SCANNER-CONTROLS.json").read_bytes()
+    pin = "1d0b5b24a0bc60b10be325345aadd33ba6f2456bf806ad8e42fa335621908c6e"
+    approved = sha(raw) == pin
+    check(approved, "policy build proof: the shared scanner fixture matches its reviewed SHA-256")
+    if not approved:
+        return
+    rows = strict_json(raw)["vectors"]
+    oracle = load_reader(comparer_path.parent.parent / "oracle" / "oracle.py")
+    mismatches = []
+    for label, reader in (("comparer", comparer), ("oracle", oracle.comparer())):
+        for row in rows:
+            actual = reader.scan_policy_candidate(bytes.fromhex(row["inputHex"]))
+            expected = row["candidate"], row["stopReason"], row["offset"]
+            if actual != expected:
+                mismatches.append(f"{label} {row['name']}: {actual} expected {expected}")
+    check(len(rows) == len({row["name"] for row in rows}) == 51 and not mismatches,
+          "policy build proof: both Python readers match all shared scanner facts" + ("; " + ", ".join(mismatches) if mismatches else ""))
+
+
+def build_proof(policy=POLICY, registry_cs=REGISTRY_CS, comparer_path=COMPARER):
     """The proof on the installed files; --mutate hands it private copies with one artefact broken."""
     policy = Path(policy)
     registry_bytes = (policy / "REGISTRY.json").read_bytes()
@@ -180,7 +200,8 @@ def build_proof(policy=POLICY, registry_cs=REGISTRY_CS):
         return
     rows = registry["cases"]
     check(tuple_fault(rows) is None, "policy build proof: the registry's tuples are unique (" + str(tuple_fault(rows)) + ")")
-    pack_sha256 = comparer_pack_sha256()
+    comparer = load_reader(comparer_path)
+    scanner_proof(policy, comparer_path, comparer)
     legacy = set(r.get("legacyScenarioSha256") for r in rows) | {registry.get("generatorSha256")}
     for row in rows:
         path = policy / "inputs" / (row["scenarioId"] + ".json")
@@ -192,7 +213,7 @@ def build_proof(policy=POLICY, registry_cs=REGISTRY_CS):
             doc, fault = None, str(e)
         facts = fault is None and doc["id"] == row["scenarioId"] and doc["pack"] == row["pack"] and doc["ticks"] == row["ticks"] \
             and (doc["policy"]["id"], doc["policy"]["case"]) == (row["id"], row["case"])
-        pack = pack_sha256(str(path.parent / row["pack"])) if fault is None else None
+        pack = comparer.pack_sha256(str(path.parent / row["pack"])) if fault is None else None
         check(facts and sha(data) == row["scenarioSha256"] and pack == row["packSha256"] and HEX64.match(row["scenarioSha256"])
               and row["scenarioSha256"] not in legacy and row["packSha256"] not in legacy,
               "policy build proof: " + row["scenarioId"] + " parses strictly, its grammar holds, its id, pack, ticks and tuple are the row's, and its byte"
@@ -201,6 +222,10 @@ def build_proof(policy=POLICY, registry_cs=REGISTRY_CS):
     wanted = [{k: r[k] for k in ("id", "case", "scenarioId", "pack", "ticks", "scenarioSha256", "packSha256")} for r in rows]
     check(compiled == wanted and digest == SIGNED_REGISTRY == sha(registry_bytes),
           "policy build proof: every compiled row of ParityPolicyRegistry.cs and its digest equal the signed registry (" + str(len(compiled)) + " rows, digest " + str(digest) + ")")
+    python_rows = [r._asdict() for r in comparer.POLICY_ROWS]
+    check(json.dumps(python_rows, sort_keys=True) == json.dumps(wanted, sort_keys=True)
+          and comparer.POLICY_REGISTRY_SHA == SIGNED_REGISTRY,
+          "policy build proof: the loaded Python table and digest equal the signed rows with identical JSON types")
 
 
 def faults(function, value):
@@ -410,6 +435,12 @@ ARTEFACT_MUTATIONS = (
      PROOF + "S-window-minimize-off-01 parses strictly"),
     ("cap-at pack byte changed", "inputs/packs/breed-cap/img/Alpha/conf/behaviors.xml", b"<", b" <", PROOF + "S-cap-at-01 parses strictly"),
     ("compiled row hex flipped", "cs", b'"4914fc64', b'"5914fc64', PROOF + "every compiled row of ParityPolicyRegistry.cs"),
+    ("Python compiled row numeric type changed", "py", b'"packs/breed-cap", 20,', b'"packs/breed-cap", 20.0,',
+     PROOF + "the loaded Python table and digest equal the signed rows"),
+    ("scanner fixture edited", "SCANNER-CONTROLS.json", b"before-marker-NaN", b"before-marker-NAN",
+     PROOF + "the shared scanner fixture matches its reviewed SHA-256"),
+    ("scanner folds marker case", "py", b"target[matched] == char:", b"target[matched].lower() == char.lower():",
+     PROOF + "both Python readers match all shared scanner facts"),
 )
 
 
@@ -418,7 +449,7 @@ def proof_on(root):
     global SINK
     SINK = []
     try:
-        build_proof(root / "policy", root / "ParityPolicyRegistry.cs")
+        build_proof(root / "policy", root / "ParityPolicyRegistry.cs", root / "comparer" / "compare.py")
     except Exception as e:
         SINK.append((False, "threw " + repr(e)))
     results, SINK = SINK, None
@@ -430,14 +461,19 @@ def mutate():
         clean = Path(temporary) / "clean"
         shutil.copytree(POLICY, clean / "policy")
         shutil.copyfile(REGISTRY_CS, clean / "ParityPolicyRegistry.cs")
+        (clean / "comparer").mkdir()
+        shutil.copyfile(COMPARER, clean / "comparer" / "compare.py")
+        (clean / "oracle").mkdir()
+        shutil.copyfile(COMPARER.parent.parent / "oracle" / "source-pin.json", clean / "oracle" / "source-pin.json")
+        shutil.copyfile(COMPARER.parent.parent / "oracle" / "oracle.py", clean / "oracle" / "oracle.py")
         results = proof_on(clean)
-        check(len(results) == 8 and all(ok for ok, _ in results),
+        check(len(results) == 11 and all(ok for ok, _ in results),
               "policy build proof mutation: WITNESS an unbroken private copy passes all " + str(len(results)) + " proof checks")
         for index, (name, target, old, new, label) in enumerate(ARTEFACT_MUTATIONS):
             root = Path(temporary) / ("m" + str(index))
-            shutil.copytree(POLICY, root / "policy")
-            shutil.copyfile(REGISTRY_CS, root / "ParityPolicyRegistry.cs")
-            path = root / "ParityPolicyRegistry.cs" if target == "cs" else root / "policy" / target
+            shutil.copytree(clean, root)
+            path = {"cs": root / "ParityPolicyRegistry.cs", "py": root / "comparer" / "compare.py"}.get(
+                target, root / "policy" / target)
             data = path.read_bytes()
             if old not in data:
                 check(False, "policy build proof mutation " + name + ": its old bytes are not in " + target)

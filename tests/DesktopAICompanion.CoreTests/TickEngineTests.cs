@@ -206,6 +206,28 @@ namespace DesktopAICompanion
 
         // ---- groups
 
+        private static void TestManagerImageSetCount()
+        {
+            var alpha = new TickType { Name = "installed-A", Member = "Alpha" };
+            var beta = new TickType { Name = "installed-B", Member = "Beta" };
+            var world = TickWorldOf(new TickLog(), null, alpha, beta);
+            var asker = new TickMascot(world, "first", alpha);
+            var context = new TickScriptContext(world, asker, null, null);
+            AssertTrue(context.ManagerImageSetCount("Alpha") == null, "A mascot without a manager has no manager count.");
+            world.Add(asker);
+            world.Add(new TickMascot(world, "second", alpha));
+            world.Add(new TickMascot(world, "third", beta));
+            world.ActivateStartup();
+            world.Add(new TickMascot(world, "pending", alpha));
+            // The converter has already normalized the source's getManager() to the host's manager property.
+            var bound = ParseOrFail("mascot.manager.getCount('Alpha') === 2 && mascot.manager.getCount('Beta') === 1"
+                + " && mascot.manager.getCount('alpha') === 0 && mascot.manager.getCount('installed-A') === 0"
+                + " && mascot.manager.getCount('Absent') === 0");
+            AssertTrue(bound.EvaluateCondition(context), "Manager counts must match active source image sets by exact name.");
+            AssertTrue(ParseError("mascot.manager.getCount(1)").Contains("one literal image-set name"),
+                "A numeric operand was accepted as an image-set string.");
+        }
+
         private static void TestTickSelection()
         {
             // Route: A (weight 1) and B (weight 0, transition-only), each with a condition that draws. C replaces the

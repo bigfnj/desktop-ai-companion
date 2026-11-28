@@ -95,6 +95,7 @@ namespace DesktopAICompanion
                 Run("SafeScript a lookup's weak reference does not keep its companion alive", TestSafeScriptWeakReferenceIsWeak);
                 Run("Tick script globals: one store per action activation, read by sibling scripts; the script lookup", TestTickScriptGlobalsLifetime);
                 Run("Tick scripted Affordance: typed as getAffordance(), a binding over the action's offers", TestTickScriptedAffordance);
+                Run("Tick manager counts active source image sets", TestManagerImageSetCount);
                 Run("Tick engine selection draws once over every root condition", TestTickSelection);
                 Run("Tick engine caches are lazy and kept by kind", TestTickCaches);
                 Run("Tick engine action clock", TestTickActionClock);
@@ -219,6 +220,7 @@ namespace DesktopAICompanion
                 Run("Tick geometry: Regist's Origin offset reads the last pose's anchor", TestTickGeometryRegist);
                 // One group per scanner vector, "Parity scan vector NAME" (ParityScanTests.cs).
                 RunParityScanGroups();
+                RunParityTracePathGroups();
                 // policy:birth-cap's write-recorded limit and birth decision, one group per check (TickPolicyTests.cs).
                 RunTickPolicyGroups();
             }

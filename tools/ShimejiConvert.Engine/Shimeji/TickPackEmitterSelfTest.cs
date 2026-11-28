@@ -65,6 +65,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "missing-add-false", Run = (Action)MissingAddFalse },
                 new { Name = "duplicate-root-last-definition", Run = (Action)DuplicateRoot },
                 new { Name = "enclosing-conditions", Run = (Action)EnclosingConditions },
+                new { Name = "selection-constants", Run = (Action)SelectionConstants },
                 new { Name = "prepare-all-members", Run = (Action)PrepareAllMembers },
                 new { Name = "prepare-parses-once", Run = (Action)PrepareParsesOnce },
                 new { Name = "cross-schema-refusal", Run = (Action)CrossSchemaRefusal },
@@ -76,6 +77,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "instant-without-animation", Run = (Action)InstantWithoutAnimation },
                 new { Name = "anonymous-nested-actions", Run = (Action)AnonymousNestedActions },
                 new { Name = "custom-variables", Run = (Action)CustomVariables },
+                new { Name = "unread-dragable-recovery", Run = (Action)UnreadDragableRecovery },
                 new { Name = "nashorn-globals", Run = (Action)NashornGlobals },
                 new { Name = "nashorn-binding-paths", Run = (Action)NashornBindingPaths },
                 new { Name = "ignored-behaviour-children", Run = (Action)IgnoredBehaviourChildren },
@@ -100,6 +102,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "sprite-read-diagnostics", Run = (Action)SpriteReadDiagnostics },
                 new { Name = "sound-refusal", Run = (Action)SoundRefusal },
                 new { Name = "sound-source-sizes", Run = (Action)SoundSourceSizes },
+                new { Name = "sound-read-budget", Run = (Action)SoundReadBudget },
+                new { Name = "sound-admitted-source", Run = (Action)SoundAdmittedSource },
                 new { Name = "sound-recovery", Run = (Action)SoundRecovery },
                 new { Name = "configuration-spelling", Run = (Action)ConfigurationSpelling },
                 new { Name = "sheet-layout", Run = (Action)SheetLayout },
@@ -108,6 +112,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "information-lowering", Run = (Action)InformationLowering },
                 new { Name = "own-set-binding-reset", Run = (Action)OwnSetBindingReset },
                 new { Name = "japanese-schema-values", Run = (Action)JapaneseSchemaValues },
+                new { Name = "japanese-coordinate-guards", Run = (Action)JapaneseCoordinateGuards },
                 new { Name = "japanese-schema-refusal", Run = (Action)JapaneseSchemaRefusal },
                 new { Name = "japanese-engine-names", Run = (Action)JapaneseEngineNames },
                 new { Name = "japanese-engine-name-refusal", Run = (Action)JapaneseEngineNameRefusal },
@@ -1267,6 +1272,27 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
         }
 
+        private static void SelectionConstants()
+        {
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions();
+                actions.Root.AddFirst(S("Constant", A("Name", "threshold"), A("Value", "1")));
+                fixture.Actions(actions);
+                XDocument behaviors = BuildBehaviors();
+                behaviors.Descendants("Behavior").First().SetAttributeValue("Condition",
+                    "${mascot.totalCount < threshold && threshold === '07' && 'threshold'.length === 9}");
+                // The source collects *all* root constants before selection, including ones after the list.
+                behaviors.Root.Add(S("Constant", A("Name", "threshold"), A("Value", "07")));
+                behaviors.Root.Add(S("Constant", A("Name", "totalCount"), A("Value", "shadow")));
+                fixture.Behaviors(behaviors);
+                XDocument emitted = fixture.Convert();
+                Require(emitted.Descendants().Attributes("when").Any(a =>
+                    a.Value == "mascot.totalCount < \"07\" && \"07\" === '07' && 'threshold'.length === 9"),
+                    "selection constant lost its source string value, override order, or literal boundary");
+            }
+        }
+
         private static void EnclosingConditions()
         {
             using (var fixture = new Fixture())
@@ -1546,6 +1572,44 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     S("Action", A("Name", "Chain/1"), A("Type", "Stay"), S("Animation", Pose("/p.png", 1))));
                 fixture.Actions(actions);
                 Refusal(fixture, "a nested action needs a unique name for this first lowering: 'Chain/1'");
+            }
+        }
+
+        private static void UnreadDragableRecovery()
+        {
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions();
+                XElement action = S("Action", A("Name", "Odd"), A("Type", "Stay"), A("Dragable", "false"), S("Animation", Pose("/p.png", 1)));
+                actions.Root.Element("ActionList").Add(action);
+                fixture.Actions(actions);
+                Refusal(fixture, "unrecognised source attribute 'Dragable'");
+                var recovered = TickPackEmitter.PrepareMembers(fixture.Pack, true, true).Single();
+                Require(recovered.Error == null, "recovery refused the unread Dragable literal: " + recovered.Error);
+                Require(recovered.Warnings.Count == 1 && recovered.Warnings[0].Contains("dropped unread Dragable=\"false\"")
+                    && recovered.Warnings[0].Contains("actions.xml#/") && recovered.Warnings[0].Contains("@Dragable"),
+                    "recovery did not name the dropped attribute and its source location: " + string.Join(" | ", recovered.Warnings));
+                Require(!NamedNode(XDocument.Parse(recovered.Xml), "Odd").Descendants(Ns + "param").Any(p =>
+                    (string)p.Attribute("name") == "Dragable" || (string)p.Attribute("name") == "Draggable"),
+                    "recovery emitted an unread variable or changed the drag setting");
+
+                action.SetAttributeValue("Duration", "${Dragable ? 3 : 2}");
+                fixture.Actions(actions);
+                var read = TickPackEmitter.PrepareMembers(fixture.Pack, true, true).Single();
+                Require(read.Error == null && read.Warnings.Count == 0
+                    && Bound(NamedNode(XDocument.Parse(read.Xml), "Odd").Element(Ns + "act"), "param", "Dragable") == "false",
+                    "recovery lost a script's ordinary Dragable binding: " + read.Error);
+                action.Attribute("Duration").Remove();
+                action.Attribute("Dragable").Remove();
+                foreach (XAttribute other in new[] { A("Dragabble", "false"), A("Dragable", "${false}"), A("Dragable", "true") })
+                {
+                    action.Add(other);
+                    fixture.Actions(actions);
+                    string error = TickPackEmitter.PrepareMembers(fixture.Pack, true, true).Single().Error ?? "";
+                    Require(error.Contains("unrecognised source attribute '" + other.Name + "'"),
+                        "recovery admitted an unreviewed name or value: " + other + " " + error);
+                    other.Remove();
+                }
             }
         }
 
@@ -3418,6 +3482,78 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 }
         }
 
+        // A valid short WAV may be followed by megabytes of ancillary bytes. Refusal and recovery must decide what to
+        // carry from metadata. The current-thread allocation ceiling is smaller than the one rejected source buffer.
+        private static void SoundReadBudget()
+        {
+            const int MiB = 1024 * 1024;
+            foreach (bool recovery in new[] { false, true })
+                using (var fixture = new Fixture())
+                {
+                    byte[] good = Wave(100, 4);
+                    WriteBytes(fixture, "sound/large.wav", good);
+                    WriteBytes(fixture, "sound/keep.wav", good);
+                    using (var file = File.OpenWrite(Path.Combine(fixture.Pack, "sound", "large.wav")))
+                        file.SetLength(24L * MiB);
+                    fixture.Actions(SoundActions("/large.wav", null, "/keep.wav"));
+                    long start = GC.GetAllocatedBytesForCurrentThread();
+                    if (recovery)
+                    {
+                        IReadOnlyList<string> warnings;
+                        TickPackEmitter.ConvertPack(fixture.Pack, fixture.Output, null, out warnings, true);
+                        XElement sound = XDocument.Load(fixture.XmlPath).Descendants(Ns + "sound").Single();
+                        Require((string)sound.Attribute("id") == "keep.wav" && (string)sound.Element(Ns + "base64") == Convert.ToBase64String(good)
+                            && warnings.Any(w => w.Contains("/large.wav") && w.Contains("policy:sound-clip-dropped")),
+                            "sound read budget: recovery lost its kept bytes or its drop reason");
+                    }
+                    else Refusal(fixture, "TICK_SOUND_CLIP_LIMIT: the host refuses clip '/large.wav'");
+                    long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+                    Require(allocated < 12L * MiB, "sound read budget: " + (recovery ? "recovery" : "strict")
+                        + " materialized the oversized source clip (" + allocated + " bytes allocated)");
+                }
+            using (var fixture = new Fixture())
+            {
+                foreach (string name in new[] { "a.wav", "b.wav" })
+                {
+                    string relative = "sound/" + name;
+                    WriteBytes(fixture, relative, Wave(100, 4));
+                    using (var file = File.OpenWrite(Path.Combine(fixture.Pack, relative)))
+                        file.SetLength(5L * MiB);
+                }
+                fixture.Actions(SoundActions("/a.wav", null, "/b.wav"));
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                Refusal(fixture, "TICK_SOUND_DOCUMENT_LIMIT: the host refuses the member's 2 clips");
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+                Require(allocated < 8L * MiB, "sound read budget: strict import materialized clips beyond the document total ("
+                    + allocated + " bytes allocated)");
+            }
+        }
+
+        private static void SoundAdmittedSource()
+        {
+            using (var fixture = new Fixture())
+            {
+                byte[] original = Wave(100, 4);
+                DesktopAICompanion.WavFormat.WaveLayout layout;
+                string reason;
+                Require(DesktopAICompanion.WavFormat.TryParse(original, out layout, out reason), "sound admission: " + reason);
+                string path = Path.Combine(fixture.Pack, "sound", "change.wav");
+                WriteBytes(fixture, "sound/change.wav", original);
+                Require(TickPackEmitter.EncodeAdmittedWave(path, "change.wav", original.Length, layout) == Convert.ToBase64String(original),
+                    "sound admission: unchanged bytes did not survive");
+                foreach (string kind in new[] { "size", "audio format" })
+                {
+                    byte[] changed = kind == "size" ? original.Concat(new byte[2]).ToArray() : RawWave(48000, 2, 16, original.Length - 44);
+                    File.WriteAllBytes(path, changed);
+                    string refusal = "accepted";
+                    try { TickPackEmitter.EncodeAdmittedWave(path, "change.wav", original.Length, layout); }
+                    catch (InvalidDataException e) { refusal = e.Message; }
+                    Require(refusal.StartsWith("TICK_SOUND_CHANGED: clip 'change.wav' changed " + kind, StringComparison.Ordinal),
+                        "sound admission: changed " + kind + " escaped its own refusal: " + refusal);
+                }
+            }
+        }
+
         // pf/sound-limits: under recovery (the decision-64 choice) a played clip the host cannot carry is dropped instead of
         // refusing the member: one that decodes past 60 s, one past the per-clip limit, and, while the member's clips pass the
         // document total, the largest left. Each drop is one named warning and one Dropped residue item in the pack API
@@ -3979,6 +4115,54 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     "a literal BornBehavior naming 落下する was not renamed");
                 XElement hotspot = NamedNode(document, "Stand").Descendants(Ns + "hotspot").Single();
                 Require((string)hotspot.Attribute("behaviour") == "Thrown", "a hotspot naming 投げられる was not renamed");
+            }
+        }
+
+        private static void JapaneseCoordinateGuards()
+        {
+            const string guard = "目的地Y < mascot.anchor.y && 目的地X === 5 && 差2 === 2 && '目的地Y' !== 'TargetY'";
+            foreach (string mode in new[] { "bound", "missing", "shadow", "canonical", "other-family" })
+            {
+                using (var fixture = new Fixture())
+                {
+                    XDocument actions = JapaneseEngineActions(A("生まれた時の行動", "Main"));
+                    XElement stand = actions.Descendants("動作").Single(a => (string)a.Attribute("名前") == "Stand");
+                    stand.SetAttributeValue("目的地X", "5");
+                    string text = mode == "shadow" ? "var 目的地Y = 8; 目的地Y === 8" : guard;
+                    stand.Element("アニメーション").SetAttributeValue("条件", "#{" + text + "}");
+                    XElement held = actions.Descendants("動作").Single(a => (string)a.Attribute("名前") == "Hold");
+                    held.Element("アニメーション").SetAttributeValue("条件", "#{footX < mascot.anchor.x}");
+                    if (mode == "other-family") held.SetAttributeValue("クラス", "com.group_finity.mascot.action.Fall");
+                    if (mode == "canonical")
+                        stand.SetAttributeValue("長さ", "${TargetY + 1}");
+                    fixture.Actions(actions);
+                    XDocument behaviours = JapaneseEngineBehaviours();
+                    behaviours.Descendants("行動").Single(b => (string)b.Attribute("名前") == "Main").SetAttributeValue("目的地Y", "400");
+                    // An unrelated unread attribute still refuses. Only introduce this custom binding where the guard reads it.
+                    if (mode != "shadow")
+                        behaviours.Descendants("行動").Single(b => (string)b.Attribute("名前") == "Main").SetAttributeValue("差2", "2");
+                    if (mode == "missing")
+                        behaviours.Root.Element("行動リスト").Add(S("行動", A("名前", "Other"), A("動作", "Stand"), A("頻度", 0)));
+                    fixture.Behaviors(behaviours);
+                    if (mode == "missing" || mode == "canonical" || mode == "other-family")
+                    {
+                        try { fixture.Convert(); }
+                        catch (InvalidDataException ex)
+                        {
+                            Require(ex.Message.Contains("TICK_EXPRESSION_UNSUPPORTED"), "Unexpected localized guard refusal: " + ex.Message);
+                            continue;
+                        }
+                        throw new InvalidOperationException("Localized coordinate guard accepted an unproven " + mode + " mapping");
+                    }
+                    XDocument document = fixture.Convert();
+                    XElement act = NamedNode(document, "Stand").Element(Ns + "act");
+                    string lowered = act.Elements(Ns + "param").Single(p => ((string)p.Attribute("name")).StartsWith("AnimationCondition", StringComparison.Ordinal)).Attribute("value").Value;
+                    Require(lowered == (mode == "shadow" ? text : "TargetY < mascot.anchor.y && TargetX === 5 && 差2 === 2 && '目的地Y' !== 'TargetY'"),
+                        "Localized coordinate guard lost an authored binding, quoted name or script global: " + lowered);
+                    XElement drag = NamedNode(document, "Hold").Element(Ns + "act");
+                    Require(drag.Elements(Ns + "param").Any(p => (string)p.Attribute("value") == "FootX < mascot.anchor.x"),
+                        "Localized coordinate guard lost the Dragged action's published FootX");
+                }
             }
         }
 

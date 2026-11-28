@@ -79,15 +79,15 @@ def write_conf(root, set_name, actions, behaviours):
     write_documents(root / "img" / set_name / "conf", actions, behaviours)
 
 
-def write_documents(conf, actions, behaviours):
+def write_documents(conf, actions, behaviours, action_constants=(), behaviour_constants=()):
     """One configuration folder's actions.xml and behaviors.xml, wherever the pack keeps them."""
     conf.mkdir(parents=True, exist_ok=True)
     (conf / "actions.xml").write_text(
         f'<?xml version="1.0" encoding="UTF-8"?>\n<Mascot xmlns="{NS}">\n  <ActionList>\n' + "\n".join(actions)
-        + "\n  </ActionList>\n</Mascot>\n", encoding="utf-8", newline="\n")
+        + "\n  </ActionList>\n" + "".join(c + "\n" for c in action_constants) + "</Mascot>\n", encoding="utf-8", newline="\n")
     (conf / "behaviors.xml").write_text(
         f'<?xml version="1.0" encoding="UTF-8"?>\n<Mascot xmlns="{NS}">\n  <BehaviorList>\n' + "\n".join(behaviours)
-        + "\n  </BehaviorList>\n</Mascot>\n", encoding="utf-8", newline="\n")
+        + "\n  </BehaviorList>\n" + "".join(c + "\n" for c in behaviour_constants) + "</Mascot>\n", encoding="utf-8", newline="\n")
 
 
 def sprites(root, set_name, count, prefix="shime"):
@@ -1505,6 +1505,25 @@ def pack_animation_choice(root):
     member(root, "Alpha", actions, [beh("Frame", 1), beh("Once", 0, hidden=True)])
 
 
+def pack_selection_constant(root):
+    sprites(root, "Alpha", 6)
+    actions = [posed("Lead", "Stay", [img("shime1.png")], Duration=2),
+               posed("StringPath", "Stay", [img("shime3.png")], Duration=100),
+               posed("Other", "Stay", [img("shime6.png")], Duration=100)]
+    choices = [beh("Lead", 0), beh("StringPath", 1, Condition="#{threshold === '07'}"),
+               beh("Other", 1, Condition="#{threshold !== '07'}")]
+    write_documents(root / "img/Alpha/conf", actions + lifecycle_actions("shime"), choices + lifecycle_behaviours(),
+                    action_constants=['<Constant Name="threshold" Value="1"/>'],
+                    behaviour_constants=['<Constant Name="threshold" Value="07"/>'])
+
+
+PACKS["selection-constant"] = pack_selection_constant
+SCENARIOS.append(scenario(
+    "S-selection-constant-string-01", "Alpha leaves Lead for StringPath when the second document binds threshold to "
+    "the string 07. A numeric reading selects Other and displays a different sprite.",
+    "selection-constant", 8, [mascot("m1", "Alpha", "Lead", 640)], tape(0.5)))
+
+
 PACKS.update({"p2-toggle": pack_toggle_selection, "p2-condition": pack_condition_selection,
               "p2-animation": pack_animation_choice})
 PACK_MAIN["p2-toggle"] = "Alpha"
@@ -1859,10 +1878,10 @@ def _check_tape_exhaustion_fixture(out):
                 and poses[0].attrib == {"Image": "/shime" + str(index) + ".png", "ImageAnchor": "32,64",
                                         "Velocity": "0,0", "Duration": "2"}, "TAPE_EXHAUSTION_LITERAL_ACTION_WITNESS")
     roots = ET.parse(conf / "behaviors.xml").findall(".//{" + NS + "}Behavior")
-    weighted = {node.get("Name"): node for node in roots if node.get("Frequency") != "0"}
-    require({name: node.get("Frequency") for name, node in weighted.items()} == {"A": "1", "B": "3"},
+    weighted = [node for node in roots if node.get("Frequency") != "0"]
+    require([(node.get("Name"), node.get("Frequency")) for node in weighted] == [("A", "1"), ("B", "3")],
             "TAPE_EXHAUSTION_WEIGHTS_WITNESS")
-    require(all(node.get("Condition") is None and not list(node) for node in weighted.values()),
+    require(all(node.get("Condition") is None and not list(node) for node in weighted),
             "TAPE_EXHAUSTION_LITERAL_SELECTION_WITNESS")
     draws = list(range(5, document["ticks"] + 1, 4))
     require(draws == [5, 9, 13, 17] and document["rng"]["kind"] == "tape"

@@ -1481,7 +1481,8 @@ namespace DesktopAICompanion
         /// RIFF itself, so what plays is what was validated (review F1, feature/shimeji-host-limits).</summary>
         internal struct WaveLayout
         {
-            public int Tag, Channels, SampleRate, BitsPerSample, BlockAlign, DataOffset, DataLength;
+            public int Tag, Channels, SampleRate, BitsPerSample, BlockAlign;
+            public long DataOffset, DataLength;
         }
 
         /// <summary>
@@ -1497,9 +1498,22 @@ namespace DesktopAICompanion
         /// </summary>
         internal static bool TryParse(byte[] b, out WaveLayout layout, out string error)
         {
+            byte[] header;
+            using (var stream = new MemoryStream(b ?? Array.Empty<byte>(), false))
+                return TryParse(stream, out layout, out error, out header);
+        }
+
+        /// <summary>Reads a seekable clip's RIFF and chunk headers. The source's sample and ancillary data are skipped.
+        /// The header lets an importer distinguish MP3 and other formats on the same open file.</summary>
+        internal static bool TryParse(Stream stream, out WaveLayout layout, out string error, out byte[] header)
+        {
             layout = default(WaveLayout);
             error = null;
-            if (!HasWaveHeader(b))
+            long end = stream.Length;
+            header = new byte[(int)Math.Min(12L, end)];
+            stream.Position = 0;
+            stream.ReadExactly(header, 0, header.Length);
+            if (!HasWaveHeader(header))
             {
                 error = "is not a RIFF/WAVE";
                 return false;
@@ -1508,22 +1522,24 @@ namespace DesktopAICompanion
             // JDK 8's WaveFileReader it looks for the first fmt chunk, then for the first data chunk AFTER it, and stops
             // there: a data chunk before the fmt is skipped as any other chunk (probed: a clip whose only data precedes its
             // fmt does not open; one with data on both sides plays the data after the fmt).
-            long end = b.Length;
+            byte[] chunk = new byte[8];
             long fmt = -1, fmtSize = 0, data = -1, dataSize = 0;
             long at = 12;
             while (at + 8 <= end && (fmt < 0 || data < 0))
             {
-                long size = ReadUInt32(b, (int)at + 4);
+                stream.Position = at;
+                stream.ReadExactly(chunk, 0, chunk.Length);
+                long size = ReadUInt32(chunk, 4);
                 long body = at + 8;
-                bool firstData = fmt >= 0 && data < 0 && IsChunk(b, (int)at, "data");
+                bool firstData = fmt >= 0 && data < 0 && IsChunk(chunk, 0, "data");
                 if (body + size > end)
                 {
                     // The source plays what a cut-short data chunk holds (its Clip reads to the end of the stream).
                     if (firstData) { data = body; dataSize = end - body; break; }
-                    error = "is truncated: its '" + ChunkName(b, (int)at) + "' chunk runs past the end";
+                    error = "is truncated: its '" + ChunkName(chunk, 0) + "' chunk runs past the end";
                     return false;
                 }
-                if (fmt < 0 && IsChunk(b, (int)at, "fmt ")) { fmt = body; fmtSize = size; }
+                if (fmt < 0 && IsChunk(chunk, 0, "fmt ")) { fmt = body; fmtSize = size; }
                 else if (firstData) { data = body; dataSize = size; }
                 at = body + size;
                 // A chunk of odd size is followed by a pad byte, which a writer may leave off the very last one.
@@ -1539,9 +1555,11 @@ namespace DesktopAICompanion
                 error = "has a fmt chunk too short to describe its audio";
                 return false;
             }
-            int f = (int)fmt;
-            int tag = ReadUInt16(b, f), channels = ReadUInt16(b, f + 2), bits = ReadUInt16(b, f + 14);
-            long rate = ReadUInt32(b, f + 4);
+            byte[] format = new byte[(int)Math.Min(fmtSize, 40L)];
+            stream.Position = fmt;
+            stream.ReadExactly(format, 0, format.Length);
+            int tag = ReadUInt16(format, 0), channels = ReadUInt16(format, 2), bits = ReadUInt16(format, 14);
+            long rate = ReadUInt32(format, 4);
             if (tag == Extensible)
             {
                 // WAVEFORMATEXTENSIBLE: cbSize, valid bits, channel mask, then the subformat GUID at +24.
@@ -1551,12 +1569,12 @@ namespace DesktopAICompanion
                     return false;
                 }
                 for (int i = 0; i < SubtypeGuidTail.Length; i++)
-                    if (b[f + 26 + i] != SubtypeGuidTail[i])
+                    if (format[26 + i] != SubtypeGuidTail[i])
                     {
                         error = "uses an extensible subformat this app does not decode; a clip is PCM or IEEE float";
                         return false;
                     }
-                tag = ReadUInt16(b, f + 24);
+                tag = ReadUInt16(format, 24);
             }
             if (tag == Pcm)
             {
@@ -1607,7 +1625,7 @@ namespace DesktopAICompanion
             layout = new WaveLayout
             {
                 Tag = tag, Channels = channels, SampleRate = (int)rate, BitsPerSample = bits, BlockAlign = frame,
-                DataOffset = (int)data, DataLength = (int)(frames * frame),
+                DataOffset = data, DataLength = frames * frame,
             };
             return true;
         }
