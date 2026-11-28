@@ -31023,6 +31023,21 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "whisper digest: a release zip whose published digest is not a SHA-256 says so"),
+    # Point 3: a folder-only line proves no identity; the identity is the admission snapshot.
+    ("lane bl/d r3 point 3: a folder-only marker line is taken as the folder's identity (N-audit-1106-241)",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
+     b'            if (tab < 0) return null;\n',
+     b'            if (tab < 0) return text.Trim();\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "removal: a folder-only line from an older app proves no identity"),
+    ("lane bl/d r3 point 3: the admitted identity is read afresh from Info (N-audit-1106-241)",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHost.cs"),
+     b'                    return l.Id;\n',
+     b'                    return l.Module != null && l.Module.Info != null ? l.Module.Info.Id : null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "removal: the identity an uninstall records is the one the loader admitted"),
     # ---- lane bl/d round-2 rework (Codex bdd89f78) ----
     # Point 1: a press commits only while the key store is as it found it; only Validate proves a key.
     ("lane bl/d rw2 point 1: a Remove of nothing does not invalidate a running press (N-audit-1106-278)",

@@ -6870,8 +6870,14 @@ CASES = (
     # N-audit-1106-241 (revised): the pane marks the removal without the identity its loaded module declared.
     ('lane bl/d rw2 point 3: the pane marks an uninstall without its identity (N-audit-1106-241)',
      os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
-     b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, uninstalled != null ? uninstalled.Id : "");\n',
+     b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, admitted ?? "");\n',
      b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id);\n',
+     'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared'),
+    # Round 3 (Codex ff5c1ae9, point 3b): the pane reads the module's Info afresh instead of the admission snapshot.
+    ('lane bl/d r3 point 3: the pane records a fresh read of Info, not the admitted id (N-audit-1106-241)',
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'                        string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;\n',
+     b'                        string admitted = LoadedInfo(id) != null ? LoadedInfo(id).Id : null;\n',
      'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared'),
     # N-audit-1106-387 (revised 2026-11-28): the Modules pane's Check stops opting in, and a launch check opts in.
     ('lane bl/d r2: the Modules pane Check does not opt in to the proxy sign-in (N-audit-1106-387)',

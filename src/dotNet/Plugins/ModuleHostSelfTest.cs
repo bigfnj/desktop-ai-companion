@@ -536,7 +536,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= Check(sb, "removal: the locked module is reported back as unfinished",
                     unfinished.Count == 1 && string.Equals(unfinished[0], "lockedmod", StringComparison.OrdinalIgnoreCase));
                 ok &= Check(sb, "removal: the locked module stays marked, and only it",
-                    File.Exists(marker) && File.ReadAllText(marker).Trim().Equals("lockedmod", StringComparison.OrdinalIgnoreCase));
+                    File.Exists(marker) && MarkerIdsForSelfTest(marker) == "lockedmod");
                 ok &= Check(sb, "removal: a locked install folder keeps the module's data folder, so its settings survive the retry",
                     File.Exists(Path.Combine(dataRoot, "lockedmod", "settings.json")));
 
@@ -601,7 +601,7 @@ namespace DesktopAICompanion.Plugins
                 PendingModuleRemovals.MarkForRemoval("other", marker);
                 PendingModuleRemovals.Unmark("again", marker);
                 ok &= Check(sb, "removal: Unmark forgets one id and keeps the rest",
-                    File.Exists(marker) && File.ReadAllText(marker).Trim().Equals("other", StringComparison.OrdinalIgnoreCase));
+                    File.Exists(marker) && MarkerIdsForSelfTest(marker) == "other");
                 PendingModuleRemovals.Unmark("other", marker);
                 ok &= Check(sb, "removal: Unmark of the last id removes the marker file", !File.Exists(marker));
 
@@ -1121,6 +1121,43 @@ namespace DesktopAICompanion.Plugins
                 ok &= Check(sb, "removal: WITNESS a module marked by its folder alone (the folder is its id) removes that folder's data, as before (plain " +
                                 dataOf("plain") + ", plain-declared " + dataOf("plain-declared") + ")",
                     !Directory.Exists(Path.Combine(dataRoot, "plain")) && Directory.Exists(Path.Combine(dataRoot, "plain-declared")));
+
+                // ---- round 3 (Codex ff5c1ae9, point 3a) ---- a folder-only line as an older app wrote it for EVERY folder, a
+                // renamed one included: it proves no identity. Another module declares the folder's name ("legacy-renamed") and
+                // keeps its data and grant; the uninstalled folder itself still goes.
+                string legacyMarker = Path.Combine(root, "pending-legacy.txt");
+                Directory.CreateDirectory(Path.Combine(modulesRoot, "legacy-renamed"));
+                Directory.CreateDirectory(Path.Combine(dataRoot, "legacy-renamed"));
+                File.WriteAllText(legacyMarker, "legacy-renamed" + Environment.NewLine);
+                var legacyRemoved = new List<string>();
+                PendingModuleRemovals.ProcessPending(modulesRoot, legacyMarker, dataRoot, Path.Combine(root, "staging"), delegate { }, legacyRemoved);
+                string legacyGot = "install " + (Directory.Exists(Path.Combine(modulesRoot, "legacy-renamed")) ? "kept" : "gone") +
+                                   ", survivor's data " + dataOf("legacy-renamed") + ", removed [" + string.Join(",", legacyRemoved.ToArray()) + "]";
+                ok &= Check(sb, "removal: a folder-only line from an older app proves no identity, so the folder goes and a survivor declaring its " +
+                                "name keeps data and grant (install gone, survivor's data kept, removed [] expected; got " + legacyGot + ")",
+                    legacyGot == "install gone, survivor's data kept, removed []");
+
+                // ---- round 3 (point 3b) ---- the identity is the one the loader ADMITTED the module under, never a fresh read
+                // of Info: a module admitted from "mover" as "mover-id" whose Info now says "survivor-id" (a survivor's id).
+                using (var admitting = new ModuleHost())
+                {
+                    var mover = new ChangingIdModule { CurrentId = "mover-id" };
+                    admitting.AdmitForSelfTest(mover, "mover", "mover-id");
+                    mover.CurrentId = "survivor-id";
+                    string admitted = admitting.AdmittedIdOf("MOVER");
+                    string moverMarker = Path.Combine(root, "pending-mover.txt");
+                    Directory.CreateDirectory(Path.Combine(modulesRoot, "mover"));
+                    Directory.CreateDirectory(Path.Combine(dataRoot, "mover-id"));
+                    Directory.CreateDirectory(Path.Combine(dataRoot, "survivor-id"));
+                    PendingModuleRemovals.MarkForRemoval("mover", admitted ?? "", moverMarker);
+                    var moverRemoved = new List<string>();
+                    PendingModuleRemovals.ProcessPending(modulesRoot, moverMarker, dataRoot, Path.Combine(root, "staging"), delegate { }, moverRemoved);
+                    string moverGot = "admitted " + (admitted ?? "none") + ", mover's data " + dataOf("mover-id") + ", survivor's data " +
+                                      dataOf("survivor-id") + ", removed [" + string.Join(",", moverRemoved.ToArray()) + "]";
+                    ok &= Check(sb, "removal: the identity an uninstall records is the one the loader admitted, not a fresh read of Info (admitted " +
+                                    "mover-id, mover's data gone, survivor's data kept, removed [mover-id] expected; got " + moverGot + ")",
+                        moverGot == "admitted mover-id, mover's data gone, survivor's data kept, removed [mover-id]");
+                }
             }
             catch (Exception ex)
             {
@@ -1405,6 +1442,15 @@ namespace DesktopAICompanion.Plugins
         private sealed class SilencedInfoModule : IModule
         {
             public ModuleInfo Info { get { throw new InvalidOperationException("Info no longer answers"); } }
+            public void Init(IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>A module whose Info.Id can change after admission (round 3, point 3b).</summary>
+        private sealed class ChangingIdModule : IModule
+        {
+            internal string CurrentId;
+            public ModuleInfo Info { get { return new ModuleInfo { Id = CurrentId, Name = "Changing", Version = "1.0.0" }; } }
             public void Init(IHost host) { }
             public void Shutdown() { }
         }
@@ -1742,8 +1788,9 @@ namespace DesktopAICompanion.Plugins
             {
                 if (!File.Exists(markerPath)) return "";
                 var ids = new List<string>();
+                // The folder of each line (round 3: a line carries "<folder>\t<identity>").
                 foreach (string line in File.ReadAllLines(markerPath))
-                    if (!string.IsNullOrWhiteSpace(line)) ids.Add(line.Trim().ToLowerInvariant());
+                    if (!string.IsNullOrWhiteSpace(line)) ids.Add(PendingModuleRemovals.FolderOf(line).ToLowerInvariant());
                 ids.Sort(StringComparer.Ordinal);
                 return string.Join(",", ids);
             }
@@ -2310,7 +2357,7 @@ namespace DesktopAICompanion.Plugins
         private static bool MarkThenRead(string id, string markerPath)
         {
             PendingModuleRemovals.MarkForRemoval(id, markerPath);
-            return File.Exists(markerPath) && File.ReadAllText(markerPath).Trim() == id;
+            return File.Exists(markerPath) && MarkerIdsForSelfTest(markerPath) == id;
         }
 
         /// <summary>

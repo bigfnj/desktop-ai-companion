@@ -66,7 +66,9 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static void MarkForRemoval(string moduleId, string markerPath, Action beforeReRead)
         {
-            MarkForRemoval(moduleId, null, markerPath, beforeReRead);
+            // The caller states the folder IS the id: written as an explicit identity, since a folder-only line is what older
+            // apps wrote for every folder and proves nothing (Codex ff5c1ae9, point 3a).
+            MarkForRemoval(moduleId, moduleId, markerPath, beforeReRead);
         }
 
         /// <summary>
@@ -112,13 +114,15 @@ namespace DesktopAICompanion.Plugins
             return (tab < 0 ? text : text.Substring(0, tab)).Trim();
         }
 
-        /// <summary>The identity a marker line proves: the folder for a line without one, the admitted id after the tab, or
-        /// null when the line says the identity is unknown. Pure.</summary>
+        /// <summary>The identity a marker line proves: the admitted id after the tab, or null when the line names none (a
+        /// folder-only line from an older app, or an empty id). Pure.</summary>
         internal static string IdentityOf(string line)
         {
             string text = line ?? "";
             int tab = text.IndexOf('\t');
-            if (tab < 0) return text.Trim();
+            // A folder-only line is what an older app wrote for EVERY folder, a renamed or unloaded module's included, so it
+            // proves no identity (Codex ff5c1ae9, point 3a): the folder may go, its data and grant stay.
+            if (tab < 0) return null;
             string id = text.Substring(tab + 1).Trim();
             return id.Length == 0 ? null : id;
         }

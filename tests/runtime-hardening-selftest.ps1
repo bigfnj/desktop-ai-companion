@@ -7919,9 +7919,11 @@ Assert-True ($bld2Move -gt $bld2Admit -and $bld2Init -gt $bld2Move -and [regex]:
 
 # THE UNINSTALL AND THE IDENTITY ARE ONE WRITE (N-audit-1106-241, revised 2026-11-28). --module-host-selftest asserts what a
 # marker line with, without and with an unknown identity removes; this asserts the Modules pane writes the one line with the
-# id its loaded module declared ("" when it is not loaded), never the folder alone. Comment-stripped ModulesPaneControl.cs.
+# id the loader ADMITTED its module under (Codex ff5c1ae9, point 3b: never a reread of Info; "" when none was loaded), and
+# that the shipped seam is the loader's snapshot. Comment-stripped ModulesPaneControl.cs.
 $bld2Pane = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\ModulesPaneControl.cs') -Raw)
-Assert-True ($bld2Pane -cmatch 'ModuleInfo uninstalled = LoadedInfo\(id\);\s*DesktopAICompanion\.Plugins\.PendingModuleRemovals\.MarkForRemovalWithIdentity\(id, uninstalled != null \? uninstalled\.Id : ""\);' -and
+Assert-True ($bld2Pane -cmatch 'string admitted = _seams\.AdmittedIdOf != null \? _seams\.AdmittedIdOf\(id\) : null;\s*DesktopAICompanion\.Plugins\.PendingModuleRemovals\.MarkForRemovalWithIdentity\(id, admitted \?\? ""\);' -and
+             $bld2Pane -cmatch 'AdmittedIdOf = ModulesPaneControl\.LiveAdmittedId,' -and
              $bld2Pane -cnotmatch 'PendingModuleRemovals\.MarkForRemoval\(id\)') (
     'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared, in one write (N-audit-1106-241)')
 

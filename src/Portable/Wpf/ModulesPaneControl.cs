@@ -507,6 +507,18 @@ namespace DesktopAICompanion.Wpf
                    "token stays), or reinstall with \"Clear all settings and modules\" ticked, which resets the whole app.";
         }
 
+        /// <summary>The shipped seam for AdmittedIdOf: the loader's admission snapshot (round 3, point 3b).</summary>
+        internal static string LiveAdmittedId(string folder)
+        {
+            try
+            {
+                if (Program.Mainthread == null) return null;
+                return Program.Mainthread.AdmittedModuleIdOf(folder);
+            }
+            catch { }
+            return null;
+        }
+
         // The live ModuleInfo for the module loaded from the folder <id>, or null when it's on disk but not (yet)
         // loaded -- e.g. just installed, still waiting on the restart prompt. The shipped seam for LoadedInfo.
         internal static ModuleInfo LiveLoadedInfo(string id)
@@ -1357,10 +1369,11 @@ namespace DesktopAICompanion.Wpf
                 Program.TryRequestRestartAfterSave(
                     delegate
                     {
-                        // The folder AND the id its loaded module declared, in one write (N-audit-1106-241, revised): data and
-                        // the sign-in grant go only under that id; a module that is not loaded proves none, and keeps both.
-                        ModuleInfo uninstalled = LoadedInfo(id);
-                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, uninstalled != null ? uninstalled.Id : "");
+                        // The folder AND the id the loader ADMITTED its module under, in one write (N-audit-1106-241; Codex
+                        // ff5c1ae9, point 3b: never a fresh read of Info, which a module can change): data and the sign-in
+                        // grant go only under that id; a module that was not loaded proves none, and keeps both.
+                        string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;
+                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, admitted ?? "");
                         return true;
                     },
                     RestartToApply);
@@ -1704,6 +1717,8 @@ namespace DesktopAICompanion.Wpf
         internal Func<string, bool> IsStaged;
         internal Func<string, bool> IsBeingRemoved;
         internal Func<string, ModuleInfo> LoadedInfo;
+        /// <summary>The id the loader admitted the module in a folder under (round 3, point 3b); null when none loaded.</summary>
+        internal Func<string, string> AdmittedIdOf;
         internal Func<CatalogModule, CancellationToken, Task<byte[]>> DownloadVerified;
         /// <summary>Forgetting a pending uninstall of a module just installed (F352): the shipped removal marker. Install's
         /// own call since N-audit-1106-031, so a probe's install never touches the data folder's marker.</summary>
@@ -1743,6 +1758,7 @@ namespace DesktopAICompanion.Wpf
                 IsBeingRemoved = DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked,
                 UnmarkRemoval = DesktopAICompanion.Plugins.PendingModuleRemovals.Unmark,
                 LoadedInfo = ModulesPaneControl.LiveLoadedInfo,
+                AdmittedIdOf = ModulesPaneControl.LiveAdmittedId,
                 DownloadVerified = delegate (CatalogModule m, CancellationToken t)
                 {
                     // The host's own Install or Update: the proxy sign-in may go with it (N-audit-1106-387).

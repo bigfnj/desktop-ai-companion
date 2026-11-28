@@ -171,6 +171,13 @@ namespace DesktopAICompanion
             get { return moduleHost != null ? moduleHost.Modules : Array.Empty<DesktopAICompanion.Modules.IModule>(); }
         }
 
+        /// <summary>The id the module loaded from <paramref name="folder"/> was admitted under (Codex ff5c1ae9, point 3b), or
+        /// null when none was loaded from it: what an uninstall records, never a fresh read of the module's Info.</summary>
+        internal string AdmittedModuleIdOf(string folder)
+        {
+            return moduleHost != null ? moduleHost.AdmittedIdOf(folder) : null;
+        }
+
         /// <summary>Module folders that did not end up running, so the Modules pane can say so instead of
         /// showing them as installed-and-waiting forever.</summary>
         internal IReadOnlyList<DesktopAICompanion.Plugins.ModuleLoadFailure> ModuleFailures

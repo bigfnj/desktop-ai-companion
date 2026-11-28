@@ -286,6 +286,16 @@ namespace DesktopAICompanion.Plugins
 
         /// <summary>--module-host-selftest: admit <paramref name="module"/> as if it had loaded from <paramref name="folder"/>
         /// declaring <paramref name="id"/>, so the uniqueness check can be asked about a module whose getter has since failed.</summary>
+        /// <summary>The id the module loaded from <paramref name="folder"/> was ADMITTED under, captured by the loader at
+        /// admission (Codex ff5c1ae9, point 3b), or null when no module was loaded from it.</summary>
+        internal string AdmittedIdOf(string folder)
+        {
+            foreach (Loaded l in _loaded)
+                if (l != null && string.Equals(l.Folder, folder, StringComparison.OrdinalIgnoreCase))
+                    return l.Id;
+            return null;
+        }
+
         internal void AdmitForSelfTest(IModule module, string folder, string id)
         {
             // No PublishSnapshot: the uniqueness check reads the admitted ids, and Modules is the loader's own adds alone.
