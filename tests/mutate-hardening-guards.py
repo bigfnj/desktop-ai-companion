@@ -5751,13 +5751,22 @@ CASES = (
     (
         "bd-w8-packaging-ci-1: the release names the converter runner only in an echo after its loop",
         RELEASE_YML,
+        # Re-pointed by lane bl/e: the loop's catch now also sets module_selftests_failed (Codex's review). Same intent.
         b"                                     'tests\\Invoke-ShimejiConvertChecks.ps1', 'tests\\companion-border-invariants.ps1')) {\n"
         b"            try { & (Join-Path $PWD.Path $checkScript) }\n"
-        b"            catch { $failures += \"${checkScript}: $($_.Exception.Message)\" }\n"
+        b"            catch {\n"
+        b"              $failures += \"${checkScript}: $($_.Exception.Message)\"\n"
+        b"              # The upload step below reads this output, so only a red MODULE self-test run uploads its markers.\n"
+        b"              if ($checkScript -ceq 'tests\\Test-ModuleSelfTests.ps1') { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'module_selftests_failed=true' }\n"
+        b"            }\n"
         b"          }\n",
         b"                                     'tests\\companion-border-invariants.ps1')) {\n"
         b"            try { & (Join-Path $PWD.Path $checkScript) }\n"
-        b"            catch { $failures += \"${checkScript}: $($_.Exception.Message)\" }\n"
+        b"            catch {\n"
+        b"              $failures += \"${checkScript}: $($_.Exception.Message)\"\n"
+        b"              # The upload step below reads this output, so only a red MODULE self-test run uploads its markers.\n"
+        b"              if ($checkScript -ceq 'tests\\Test-ModuleSelfTests.ps1') { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'module_selftests_failed=true' }\n"
+        b"            }\n"
         b"          }\n"
         b"          Write-Host 'tests\\Invoke-ShimejiConvertChecks.ps1'\n",
         "w8-packaging-ci-1: the release runs the shipped-bytes checks",
@@ -6862,6 +6871,18 @@ CASES = (
      b"        id: release_tests\n",
      b"",
      "-- release.yml: that step has no id release_tests"),
+    # Codex's review of lane E (14ca9b52): release.yml's upload fires on the module-only output; it falls back to the whole
+    # step's failure, or the Test-ModuleSelfTests.ps1 catch stops setting that output.
+    ("lane-e-evidence: release.yml uploads on any failure of its test step again",
+     RELEASE_YML,
+     b"        if: ${{ !cancelled() && steps.release_tests.outputs.module_selftests_failed == 'true' }}\n",
+     b"        if: ${{ !cancelled() && steps.release_tests.outcome == 'failure' }}\n",
+     "-- release.yml: 0 upload step(s) for that step's failure"),
+    ("lane-e-evidence: release.yml's test step stops setting module_selftests_failed",
+     RELEASE_YML,
+     b"              if ($checkScript -ceq 'tests\\Test-ModuleSelfTests.ps1') { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'module_selftests_failed=true' }\n",
+     b"",
+     "-- release.yml: the test step does not set module_selftests_failed from the Test-ModuleSelfTests.ps1 catch alone"),
     ("lane-e-evidence: the runner reads another variable than the workflows set",
      os.path.join(REPO, "tests", "Test-ModuleSelfTests.ps1"),
      b"$evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE'\n",

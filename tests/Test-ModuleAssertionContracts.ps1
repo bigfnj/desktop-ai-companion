@@ -337,12 +337,14 @@ try {
     # ---- lane bl/e ----
     # A red run's markers reach the CI artifact (N-remembrance-pull-shutdown-flake-01). The ACTUAL Copy-RunEvidence and the
     # ACTUAL kept-run branch of the runner's finally, executed on a synthetic kept directory: a red run with the variable set
-    # copies exactly the top-level text files, a red run without it copies nothing, and a green run never copies.
+    # copies exactly the known names (each module's marker and real-input record, environment.txt) and no other text file
+    # (WITNESS: an unrelated notes.txt stays behind), a red run without it copies nothing, and a green run never copies.
     $copyFunction = @($syntax.FindAll({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Copy-RunEvidence' }, $true))
     Check ($copyFunction.Count -eq 1) 'MODULE_EVIDENCE_COPY_FUNCTION_SINGLE'
     . ([scriptblock]::Create($copyFunction[0].Extent.Text))
     . ([scriptblock]::Create((Assignment 'evidenceVariable')))
+    . ([scriptblock]::Create((Assignment 'script:EvidenceNamePattern')))
     Check ($evidenceVariable -ceq 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE') 'MODULE_EVIDENCE_VARIABLE_IS_THE_ONE_THE_WORKFLOWS_SET'
     $keptBranches = @($syntax.FindAll({ param($node)
         $node -is [Management.Automation.Language.IfStatementAst] -and
@@ -354,6 +356,9 @@ try {
         [void][IO.Directory]::CreateDirectory((Join-Path $kept 'staged'))
         [IO.File]::WriteAllText((Join-Path $kept 'dp-module-remembrance-selftest.txt'), "FAIL: synthetic check; trace: synthetic`nRESULT=FAIL`n")
         [IO.File]::WriteAllText((Join-Path $kept 'environment.txt'), "written: synthetic`n")
+        [IO.File]::WriteAllText((Join-Path $kept 'dp-module-remembrance-realinput.txt'), "SENT=0`n")
+        # Codex's review of lane E (14ca9b52): an unrelated top-level text file the uploader must NOT take.
+        [IO.File]::WriteAllText((Join-Path $kept 'notes.txt'), "an unrelated synthetic note`n")
         [IO.File]::WriteAllBytes((Join-Path $kept 'staged\Remembrance.dll'), [Text.Encoding]::ASCII.GetBytes('synthetic-module'))
         [IO.File]::WriteAllBytes((Join-Path $kept 'leftover.bin'), [Text.Encoding]::ASCII.GetBytes('synthetic-bytes'))
         return $kept
@@ -365,13 +370,14 @@ try {
         $runTemp = New-KeptRun 'kept-red'; $problems = @('remembrance : synthetic'); $runFinished = $true
         $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
         $copied = @(if ([IO.Directory]::Exists($evidence)) { Get-ChildItem -LiteralPath $evidence -Force -Recurse | ForEach-Object { $_.Name } | Sort-Object })
-        Check (($copied -join '|') -ceq 'dp-module-remembrance-selftest.txt|environment.txt') ('MODULE_EVIDENCE_RED_RUN_COPIES_THE_MARKERS ' + ($copied -join '|'))
+        Check (($copied -join '|') -ceq 'dp-module-remembrance-realinput.txt|dp-module-remembrance-selftest.txt|environment.txt') ('MODULE_EVIDENCE_RED_RUN_COPIES_THE_MARKERS ' + ($copied -join '|'))
+        Check ($copied -notcontains 'notes.txt' -and [IO.File]::Exists((Join-Path $runTemp 'notes.txt'))) 'MODULE_EVIDENCE_UNRELATED_TEXT_NOT_COPIED'
         Check ([IO.File]::ReadAllText((Join-Path $evidence 'dp-module-remembrance-selftest.txt')) -ceq "FAIL: synthetic check; trace: synthetic`nRESULT=FAIL`n") 'MODULE_EVIDENCE_MARKER_COPIED_WHOLE'
         $evidence = Join-Path $fixture 'evidence-unfinished'
         [Environment]::SetEnvironmentVariable($evidenceVariable, $evidence, 'Process')
         $runTemp = New-KeptRun 'kept-unfinished'; $problems = @(); $runFinished = $false
         $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
-        Check ([IO.Directory]::Exists($evidence) -and @(Get-ChildItem -LiteralPath $evidence -Force).Count -eq 2) 'MODULE_EVIDENCE_UNFINISHED_RUN_COPIES_THE_MARKERS'
+        Check ([IO.Directory]::Exists($evidence) -and @(Get-ChildItem -LiteralPath $evidence -Force).Count -eq 3) 'MODULE_EVIDENCE_UNFINISHED_RUN_COPIES_THE_MARKERS'
         # WITNESS: a green run never copies, and a red run without the variable copies nothing.
         $evidence = Join-Path $fixture 'evidence-green'
         [Environment]::SetEnvironmentVariable($evidenceVariable, $evidence, 'Process')

@@ -7887,14 +7887,19 @@ $leSteps = {
 $leRunnerText = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Test-ModuleSelfTests.ps1') -Raw)
 $leWiring = @()
 $leStepCounts = @()
-foreach ($leCase in @(@('build.yml', 'module_selftests', '(?m)^        run: \.\\tests\\Test-ModuleSelfTests\.ps1\r?$'),
-                      @('release.yml', 'release_tests', '(?m)^\s+foreach \(\$checkScript in @\(''tests\\Test-ModuleSelfTests\.ps1'', '))) {
+# Codex's review of lane E (14ca9b52): release.yml's step runs eight runners, so its upload now fires on an explicit
+# module_selftests_failed output that only the Test-ModuleSelfTests.ps1 catch writes, not on the step's failure.
+$leReleaseOutput = '(?m)^\s+if \(\$checkScript -ceq ''tests\\Test-ModuleSelfTests\.ps1''\) \{ Add-Content -LiteralPath \$env:GITHUB_OUTPUT -Value ''module_selftests_failed=true'' \}\r?$'
+foreach ($leCase in @(@('build.yml', 'module_selftests', '(?m)^        run: \.\\tests\\Test-ModuleSelfTests\.ps1\r?$',
+                        '\.outcome == ''failure'''),
+                      @('release.yml', 'release_tests', '(?m)^\s+foreach \(\$checkScript in @\(''tests\\Test-ModuleSelfTests\.ps1'', ',
+                        '\.outputs\.module_selftests_failed == ''true'''))) {
     $leAll = @(& $leSteps $leCase[0])
     $leStepCounts += $leAll.Count
     $leRunAt = @(for ($leAt = 0; $leAt -lt $leAll.Count; $leAt++) { if ($leAll[$leAt] -cmatch $leCase[2]) { $leAt } })
     $leUploadAt = @(for ($leAt = 0; $leAt -lt $leAll.Count; $leAt++) {
         if ($leAll[$leAt] -cmatch '(?m)^        uses: actions/upload-artifact@' -and
-            $leAll[$leAt] -cmatch ('(?m)^        if: \$\{\{ !cancelled\(\) && steps\.' + $leCase[1] + '\.outcome == ''failure'' \}\}\r?$') -and
+            $leAll[$leAt] -cmatch ('(?m)^        if: \$\{\{ !cancelled\(\) && steps\.' + $leCase[1] + $leCase[3] + ' \}\}\r?$') -and
             $leAll[$leAt] -cmatch '(?m)^          path: \$\{\{ runner\.temp \}\}/module-selftest-evidence/\r?$') { $leAt }
     })
     if ($leRunAt.Count -ne 1) { $leWiring += ($leCase[0] + ': ' + $leRunAt.Count + ' steps run the module self-tests'); continue }
@@ -7902,6 +7907,9 @@ foreach ($leCase in @(@('build.yml', 'module_selftests', '(?m)^        run: \.\\
     if ($leRun -cnotmatch ('(?m)^        id: ' + $leCase[1] + '\r?$')) { $leWiring += ($leCase[0] + ': that step has no id ' + $leCase[1]) }
     if ($leRun -cnotmatch '(?m)^        env:\r?\n          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: \$\{\{ runner\.temp \}\}\\module-selftest-evidence\r?$') {
         $leWiring += ($leCase[0] + ': that step does not set DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE to the folder the upload reads')
+    }
+    if ($leCase[0] -ceq 'release.yml' -and $leRun -cnotmatch $leReleaseOutput) {
+        $leWiring += 'release.yml: the test step does not set module_selftests_failed from the Test-ModuleSelfTests.ps1 catch alone'
     }
     if ($leUploadAt.Count -ne 1 -or $leUploadAt[0] -le $leRunAt[0]) {
         $leWiring += ($leCase[0] + ': ' + $leUploadAt.Count + ' upload step(s) for that step''s failure, at ' + ($leUploadAt -join ',') + ' against the run at ' + $leRunAt[0])

@@ -449,17 +449,22 @@ function Save-RunEnvironment([string]$Directory, [string]$OriginalTemp, [string[
 # A RED RUN'S MARKERS, HANDED TO CI (N-remembrance-pull-shutdown-flake-01). The kept directory lives under the runner's TEMP,
 # which a hosted runner throws away with the job, so both of that check's failures (release.yml and build.yml, on hosted
 # runners, passing on rerun) left nothing to read. When DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE names a directory, a red run
-# also copies the kept directory's top-level text files there: every module's marker (each FAIL line with the trace its
-# check writes) and environment.txt. Top level only, never the staged module copies below it. The workflows set the
+# also copies the kept directory's known files there: every module's marker (each FAIL line with the trace its check writes)
+# and real-input record, and environment.txt. Those names only, top level only, never the staged module copies below it. The workflows set the
 # variable and upload that directory when this step fails. Best-effort like Save-RunEnvironment: a failure to copy is
 # said, and never replaces the run's own verdict. Returns the number of files copied.
 $evidenceVariable = 'DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE'
+$script:EvidenceNamePattern = '^(dp-module-[a-z0-9]+-(selftest|realinput)\.txt|environment\.txt)$'
 function Copy-RunEvidence([string]$Directory, [string]$Destination) {
     if ([string]::IsNullOrWhiteSpace($Destination)) { return 0 }
     try {
         $null = [IO.Directory]::CreateDirectory($Destination)
         $copied = 0
-        foreach ($file in @(Get-ChildItem -LiteralPath $Directory -File -Filter '*.txt' -Force -ErrorAction Stop)) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $Directory -File -Force -ErrorAction Stop)) {
+            # ONLY the names this script writes (Codex's review of lane E, 14ca9b52): each module's marker and real-input
+            # record (Invoke-ModuleSelfTest) and environment.txt (Save-RunEnvironment). Any other text a module or a tool
+            # left in the run's TEMP is not this script's to publish, so it stays behind.
+            if ($file.Name -cnotmatch $script:EvidenceNamePattern) { continue }
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $Destination $file.Name) -Force -ErrorAction Stop
             $copied++
         }
