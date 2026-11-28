@@ -30706,6 +30706,22 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "last chance: an exception no catch takes is named on standard error"),
+    ("lane bl/d r2: removal ignores the declared-id record (N-audit-1106-241)",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
+     b'            // sign-in grant are kept under that id, so removing only the folder\'s left both behind.\n'
+     b'            Dictionary<string, string> declared = ReadDeclaredIds(markerPath);\n',
+     b'            // sign-in grant are kept under that id, so removing only the folder\'s left both behind.\n'
+     b'            var declared = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "removal: an uninstalled module's data and grant go under the id it declared"),
+    ("lane bl/d r2: removal does not forget the grant of the declared id (N-audit-1106-241)",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
+     b'                        if (declaredId != null) removed.Add(declaredId);   // the grant is forgotten under the declared id too\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "removal: an uninstalled module's data and grant go under the id it declared"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

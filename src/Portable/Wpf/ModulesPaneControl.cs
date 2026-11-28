@@ -1355,7 +1355,14 @@ namespace DesktopAICompanion.Wpf
                 // Through the save-then-restart gate (RA-248, RA-249): a marker write that throws (RA-296) never
                 // reaches the restart, and the catch below names the failure.
                 Program.TryRequestRestartAfterSave(
-                    delegate { DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id); return true; },
+                    delegate
+                    {
+                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id);
+                        // The id it declared, when its folder is named otherwise, so its data and grant go too (N-audit-1106-241).
+                        ModuleInfo uninstalled = LoadedInfo(id);
+                        if (uninstalled != null) DesktopAICompanion.Plugins.PendingModuleRemovals.RecordDeclaredId(id, uninstalled.Id);
+                        return true;
+                    },
                     RestartToApply);
             }
             catch (Exception ex) { _status.Text = "Couldn't uninstall " + displayName + ": " + PaneText.Short(ex.Message); }

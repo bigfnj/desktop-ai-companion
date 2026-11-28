@@ -122,6 +122,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= InitRollback(sb, modulesRoot);
                 ok &= RefusalKeyedByFolder(sb, modulesRoot, scratch);
                 ok &= OneModulePerId(sb, modulesRoot, scratch);
+                ok &= RemovalOfADeclaredId(sb);
                 ok &= TooNewPartialLoad(sb, scratch);
                 ok &= SelfTestFinder(sb);
                 ok &= ResponderChainDeclines(sb);
@@ -1071,6 +1072,54 @@ namespace DesktopAICompanion.Plugins
             {
                 ok = false;
                 sb.AppendLine("EXC (one id): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// ---- lane bl/d round 2 ---- N-audit-1106-241: a module in the folder "renamed" that declares "declared-mod" keeps its
+        /// data under "declared-mod". Its uninstall records the declared id; the next launch's removal deletes that data folder
+        /// and hands the id to the grant forgetting, and leaves another module's data alone. WITNESS: with no record (a
+        /// marker from before it) only the folder's own data goes, as it did.
+        /// </summary>
+        private static bool RemovalOfADeclaredId(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-declared-removal");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules");
+                string dataRoot = Path.Combine(root, "data", "modules");
+                string marker = Path.Combine(root, "pending-module-removals.txt");
+                foreach (string dir in new[] { Path.Combine(modulesRoot, "renamed"), Path.Combine(modulesRoot, "plain"),
+                                               Path.Combine(dataRoot, "renamed"), Path.Combine(dataRoot, "declared-mod"),
+                                               Path.Combine(dataRoot, "plain-declared"), Path.Combine(dataRoot, "other-mod") })
+                    Directory.CreateDirectory(dir);
+                PendingModuleRemovals.MarkForRemoval("renamed", marker);
+                PendingModuleRemovals.RecordDeclaredId("renamed", "declared-mod", marker);
+                PendingModuleRemovals.MarkForRemoval("plain", marker);   // marked with no record, as an older app marks it
+                var removed = new List<string>();
+                PendingModuleRemovals.ProcessPending(modulesRoot, marker, dataRoot, Path.Combine(root, "staging"), delegate { }, removed);
+                string got = "declared data " + (Directory.Exists(Path.Combine(dataRoot, "declared-mod")) ? "kept" : "gone") +
+                             ", removed [" + string.Join(",", removed.ToArray()) + "], other " + (Directory.Exists(Path.Combine(dataRoot, "other-mod")) ? "kept" : "gone") +
+                             ", record " + (File.Exists(PendingModuleRemovals.DeclaredIdsPath(marker)) ? "left" : "gone");
+                ok &= Check(sb, "removal: an uninstalled module's data and grant go under the id it declared as well as its folder's (" +
+                                "declared data gone, removed [renamed,declared-mod,plain], other kept, record gone expected; got " + got + ")",
+                    got == "declared data gone, removed [renamed,declared-mod,plain], other kept, record gone");
+                ok &= Check(sb, "removal: WITNESS a module marked with no declared-id record removes only its folder's data, as before (plain-declared " +
+                                (Directory.Exists(Path.Combine(dataRoot, "plain-declared")) ? "kept" : "gone") + ")",
+                    Directory.Exists(Path.Combine(dataRoot, "plain-declared")) && !Directory.Exists(Path.Combine(dataRoot, "plain")));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (declared removal): " + ex.GetType().Name + ": " + ex.Message);
             }
             finally
             {

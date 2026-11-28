@@ -64,6 +64,73 @@ namespace DesktopAICompanion.Plugins
         /// unreadable, it THROWS and leaves the file as it was, and the pane's "Couldn't uninstall" catch says
         /// so. Refused alternative: write the one id anyway, which is the defect.
         /// </summary>
+        /// <summary>
+        /// Record the id a module declared when its folder is not named after it (N-audit-1106-241): an uninstall deleted the
+        /// data folder and forgot the sign-in grant of the FOLDER name, so such a module kept its settings, keys and grant.
+        /// Beside the marker, in a file of its own ("&lt;folder&gt;\t&lt;id&gt;" lines), so a marker an older app reads is
+        /// unchanged. Nothing is written when the two agree. Throws on a failed write, like the marker.
+        /// </summary>
+        internal static void RecordDeclaredId(string folder, string declaredId)
+        {
+            RecordDeclaredId(folder, declaredId, FilePath);
+        }
+
+        internal static void RecordDeclaredId(string folder, string declaredId, string markerPath)
+        {
+            if (string.IsNullOrWhiteSpace(folder) || string.IsNullOrWhiteSpace(declaredId)) return;
+            string f = folder.Trim(), id = declaredId.Trim();
+            if (string.Equals(f, id, StringComparison.OrdinalIgnoreCase) || f.IndexOf('\t') >= 0 || id.IndexOf('\t') >= 0) return;
+            Dictionary<string, string> declared = ReadDeclaredIds(markerPath);
+            declared[f] = id;
+            WriteDeclaredIds(markerPath, declared, null);
+        }
+
+        /// <summary>The declared-id record beside <paramref name="markerPath"/>.</summary>
+        internal static string DeclaredIdsPath(string markerPath)
+        {
+            return markerPath + ".ids";
+        }
+
+        /// <summary>Folder to declared id, from the record; empty when there is none or it cannot be read (the folder's
+        /// own data is still removed, as before the record existed).</summary>
+        private static Dictionary<string, string> ReadDeclaredIds(string markerPath)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string path = DeclaredIdsPath(markerPath);
+                if (!File.Exists(path)) return map;
+                foreach (string line in File.ReadAllLines(path))
+                {
+                    int tab = line.IndexOf('\t');
+                    if (tab <= 0 || tab == line.Length - 1) continue;
+                    map[line.Substring(0, tab).Trim()] = line.Substring(tab + 1).Trim();
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        /// <summary>Write the record, keeping only the folders in <paramref name="keep"/> when it is given; deleted when empty.</summary>
+        private static void WriteDeclaredIds(string markerPath, Dictionary<string, string> declared, IEnumerable<string> keep)
+        {
+            string path = DeclaredIdsPath(markerPath);
+            var lines = new List<string>();
+            if (keep == null) { foreach (KeyValuePair<string, string> p in declared) lines.Add(p.Key + "\t" + p.Value); }
+            else
+            {
+                foreach (string folder in keep)
+                {
+                    string id;
+                    if (folder != null && declared.TryGetValue(folder, out id)) lines.Add(folder + "\t" + id);
+                }
+            }
+            if (lines.Count == 0) { File.Delete(path); return; }
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            if (!DesktopAICompanion.ModuleKit.AtomicFile.TryWriteAllText(path, string.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine, null))
+                throw new IOException("The record of the modules' declared ids could not be written.");
+        }
+
         internal static void MarkForRemoval(string moduleId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(moduleId)) return;
@@ -192,6 +259,9 @@ namespace DesktopAICompanion.Plugins
         {
             List<string> ids = ReadIds(markerPath);
             var unfinished = new List<string>();
+            // The ids the modules DECLARED, for folders not named after them (N-audit-1106-241): their data folder and their
+            // sign-in grant are kept under that id, so removing only the folder's left both behind.
+            Dictionary<string, string> declared = ReadDeclaredIds(markerPath);
             if (ids == null)
             {
                 // An UNREADABLE marker is not an empty one, and not a reason to fail the launch either
@@ -214,6 +284,12 @@ namespace DesktopAICompanion.Plugins
                     // the folder it names: a removal must not bring into existence the thing it is about to delete.
                     string dataDir = Path.Combine(moduleDataRoot, CompanionHost.SafeId(id));
                     if (Directory.Exists(dataDir)) Directory.Delete(dataDir, true);
+                    string declaredId;
+                    if (declared.TryGetValue(id, out declaredId))
+                    {
+                        string declaredDir = Path.Combine(moduleDataRoot, CompanionHost.SafeId(declaredId));
+                        if (Directory.Exists(declaredDir)) Directory.Delete(declaredDir, true);
+                    }
                     // The staging folder's copies of the module go with it (RA-295). Swap's post-swap delete of
                     // the old copy is swallowed, so an <id>.replaced it stranded outlived the uninstall on every
                     // later launch: SweepStrands keeps a .replaced whose install folder is gone, by design, since
@@ -226,8 +302,13 @@ namespace DesktopAICompanion.Plugins
                         string staged = PendingModuleUpdates.StagedDirectory(id, stagingRoot);
                         if (Directory.Exists(staged)) Directory.Delete(staged, true);
                     }
-                    if (log != null) log("removed pending-uninstalled module '" + id + "'");
-                    if (removed != null) removed.Add(id);
+                    if (log != null) log("removed pending-uninstalled module '" + id + "'" +
+                        (declaredId != null ? " (its data and grant under the id it declared, '" + declaredId + "', too)" : ""));
+                    if (removed != null)
+                    {
+                        removed.Add(id);
+                        if (declaredId != null) removed.Add(declaredId);   // the grant is forgotten under the declared id too
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -241,6 +322,11 @@ namespace DesktopAICompanion.Plugins
             // must not be forgotten. Caught and logged HERE, unlike the pane-facing marks above: this runs at
             // launch with nobody to tell, and a rewrite that fails leaves the old marker, whose finished ids
             // are retried next launch against folders that are already gone (a no-op).
+            try { WriteDeclaredIds(markerPath, declared, unfinished); }
+            catch (Exception ex)
+            {
+                if (log != null) log("could not rewrite the declared-id record: " + ex.Message + " -- it is read again next launch");
+            }
             try { WriteIds(markerPath, unfinished); }
             catch (Exception ex)
             {
