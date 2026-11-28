@@ -30934,13 +30934,17 @@ CASES = (
      # A documented two-label owner since point 6: what is offered is also what the write is bound to.
      ("packs (N-audit-1106-216): a catalog pack whose file is on disk but not loaded is offered as a repair",
       "packs (N-audit-1106-216): a refused file is replaced only while it is the one shown")),
+    # Re-pointed in round 3 (Codex ff5c1ae9, point 6): the importer path is gone; the held file is what becomes the backup.
     ("lane bl/d r2: fortunes repair: the importer deletes the refused copy on the repair path too (N-audit-1106-216)",
-     FORTUNE_IMPORTER,
-     b'                            if (keepBackups && !string.IsNullOrEmpty(committedImport.BackupPath) &&\n',
-     b'                            if (keepBackups && string.IsNullOrEmpty(committedImport.BackupPath) &&\n',
+     FORTUNES_MODULE,
+     b'                string kept = KeepAsBackup(held, directory, id);\n'
+     b'                if (published) return new RepairResult { Replaced = true, Kept = kept };\n',
+     b'                File.Delete(held);\n'
+     b'                string kept = null;\n'
+     b'                if (published) return new RepairResult { Replaced = true, Kept = kept };\n',
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
-     "packs (N-audit-1106-216): downloading a pack on disk the loader refused replaces it through the importer and keeps the refused copy"),
+     "packs (N-audit-1106-216): downloading a pack on disk the loader refused replaces it and keeps the refused copy"),
     ("lane bl/d r2: fortunes repair: the status does not name the kept copy (N-audit-1106-216)",
      FORTUNES_MODULE,
      b'            if (kept != null) foreach (string name in kept) if (!string.IsNullOrEmpty(name)) named.Add("\xe2\x80\x9c" + name + "\xe2\x80\x9d");\n',
@@ -30968,8 +30972,8 @@ CASES = (
      "packs (N-audit-1106-216): a refused file is replaced only while it is the one shown"),
     ("lane bl/d rw2 point 6: a new pack overwrites a file that appeared (N-audit-1106-216)",
      FORTUNES_MODULE,
-     b'            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, true))\n',
-     b'            using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))\n',
+     b'                File.Move(staging, path);   // no overwrite: an existing file at the name fails the move\n',
+     b'                File.Move(staging, path, true);\n',
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
      "packs (N-audit-1106-216): a new pack is written create-new"),
@@ -31038,6 +31042,32 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "removal: the identity an uninstall records is the one the loader admitted"),
+    # Point 6: the repair is bound to the HELD bytes; a cancelled new pack leaves nothing.
+    ("lane bl/d r3 point 6: the held file is not hashed against the digest shown (N-audit-1106-216)",
+     FORTUNES_MODULE,
+     b'            bool matches = listedSha256 != null && string.Equals(FileSha256(held), listedSha256, StringComparison.Ordinal);\n',
+     b'            bool matches = listedSha256 != null;\n',
+     FORTUNES_CSPROJ, FORTUNES_DLL,
+     "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "packs (N-audit-1106-216): a refused file edited after it was listed is never replaced"),
+    ("lane bl/d r3 point 6: a changed refused file is not put back (N-audit-1106-216)",
+     FORTUNES_MODULE,
+     b'                File.Move(held, original);\n'
+     b'                return new RepairResult { Reason = id + ".txt changed after the list was made, so it was left as it is; check online again to replace it" };\n',
+     b'                throw new IOException("not put back");\n',
+     FORTUNES_CSPROJ, FORTUNES_DLL,
+     "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "packs (N-audit-1106-216): a refused file edited after it was listed is never replaced"),
+    ("lane bl/d r3 point 6: a cancelled new pack leaves its staging file (N-audit-1106-216)",
+     FORTUNES_MODULE,
+     b'                if (!published) { try { File.Delete(staging); } catch { } }\n',
+     b'                if (!published && staging == null) { try { File.Delete(staging); } catch { } }\n',
+     FORTUNES_CSPROJ, FORTUNES_DLL,
+     "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     # A declared two-label owner: every write that fails leaves its staging file, the refused create-new one included,
+     # which the WITNESS sees.
+     ("packs (N-audit-1106-216): a new pack whose write is cancelled leaves no file at its name and nothing staged",
+      "packs: WITNESS (N-audit-1106-216) the repair leaves no held, staging or backup file under a private name")),
     # ---- lane bl/d round-2 rework (Codex bdd89f78) ----
     # Point 1: a press commits only while the key store is as it found it; only Validate proves a key.
     ("lane bl/d rw2 point 1: a Remove of nothing does not invalidate a running press (N-audit-1106-278)",
