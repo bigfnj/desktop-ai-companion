@@ -141,13 +141,29 @@ internal sealed class WindowsDesktopConnection : IVerifiedDesktopConnection
     internal static Task<IVerifiedDesktopConnection> ConnectAsync(TimeSpan timeout, bool allowPublisherSigned, CancellationToken token)
         => ConnectAsync(timeout, allowPublisherSigned, observationOnly: false, token);
 
-    internal static async Task<IVerifiedDesktopConnection> ConnectAsync(TimeSpan timeout, bool allowPublisherSigned, bool observationOnly,
+    internal static Task<IVerifiedDesktopConnection> ConnectAsync(TimeSpan timeout, bool allowPublisherSigned, bool observationOnly,
         CancellationToken token)
+        => ConnectAsync(timeout, allowPublisherSigned, observationOnly, RouterPipeListed, CreateRouterPipe, token);
+
+    // The fixed router endpoint. Never create a router and never accept a remote/custom production endpoint.
+    internal const string RouterPipeName = "codex-ipc";
+
+    private static NamedPipeClientStream CreateRouterPipe() => new(".", RouterPipeName, PipeDirection.InOut,
+        PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+
+    // N-broker-native-eligibility-reason-01 (lane 1108-n): a router that does not exist and a router slow to accept both ended
+    // as this connect's deadline cancellation, which the worker reports as adapter_unavailable, after waiting the whole
+    // deadline on every pass. Codex VS Code builds seen from 2026-11-21 host no codex-ipc router at all (openai/codex#62712),
+    // so the broker waited for a pipe that never appears and named no reason. The pipe namespace is now listed first, and a
+    // router that is not listed refuses at once as codex_router_absent. A listed router, or a listing that fails (null), is
+    // connected exactly as before, so a slow router still times out as it did. Internal seams: the checks pass a listing and
+    // a pipe factory, so no check creates or opens a real pipe.
+    internal static async Task<IVerifiedDesktopConnection> ConnectAsync(TimeSpan timeout, bool allowPublisherSigned, bool observationOnly,
+        Func<bool?> routerListed, Func<NamedPipeClientStream> createPipe, CancellationToken token)
     {
         if (!OperatingSystem.IsWindows()) throw new DesktopAdapterException("native_windows_required");
-        // Fixed local endpoint only. Never create a router and never accept a remote/custom production endpoint.
-        var pipe = new NamedPipeClientStream(".", "codex-ipc", PipeDirection.InOut,
-            PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+        if (routerListed() == false) throw new DesktopAdapterException("codex_router_absent");
+        var pipe = createPipe();
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -165,6 +181,20 @@ internal sealed class WindowsDesktopConnection : IVerifiedDesktopConnection
         }
         catch { await pipe.DisposeAsync(); throw; }
     }
+
+    // Lists \\.\pipe\ by name (a directory query on the pipe file system), which opens no pipe instance, so it can neither take
+    // a router's free instance nor be mistaken for a client. null when the listing itself fails.
+    internal static bool? RouterPipeListed()
+    {
+        try { return PipeListed(Directory.EnumerateFiles(@"\\.\pipe\"), RouterPipeName); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        { return null; }
+    }
+
+    // Pipe names are case-insensitive; a listed entry is the full \\.\pipe\<name> path.
+    internal static bool PipeListed(IEnumerable<string> listed, string name)
+        => listed.Any(path => string.Equals(path.Length > 9 && path.StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase)
+            ? path[9..] : path, name, StringComparison.OrdinalIgnoreCase));
 
     internal static DesktopRouterVerification VerifyRouter(string image, bool allowPublisherSigned,
         Action<string> verifyVsCode, Action<string> verifyDesktop, Func<string, DesktopRouterProfile> verifyPublisher)

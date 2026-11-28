@@ -2018,6 +2018,39 @@ LANE_1108_N_WITNESSES = (
 )
 WITNESSES = WITNESSES + LANE_1108_N_WITNESSES
 
+# ---- lane 1108-n ----
+# N-broker-native-eligibility-reason-01: an absent Codex router is described as such, and an adapter's latest failed pass is
+# carried to a refusal about its native address (RuntimeLifecycleChecks.NativeEligibility.cs, --native-eligibility-only,
+# which stops at its first failure, so each mutant fails its own label).
+ELIGIBILITY_GROUP = ("--native-eligibility-only",)
+RUNTIME = "tools/AgentBroker.Worker/BrokerRuntime.cs"
+LANE_1108_N_ELIGIBILITY_WITNESSES = (
+    Witness("lane1108n-elig-router-absent-undescribed", CODEX_ADAPTER, "worker", ELIGIBILITY_GROUP,
+            (('            "codex_router_absent" => "No Codex router is running on this PC (the codex-ipc pipe is absent), so Codex native "\n'
+              '                + "discovery and wake are unavailable; Codex chats are reachable only through a generic mailbox.",\n', "", 1),),
+            "CODEX_ROUTER_ABSENT_DESCRIBED: an absent router fails the Codex pass as codex_router_absent, described as no router rather than a failed discovery"),
+    Witness("lane1108n-elig-failure-not-recorded", RUNTIME, "worker", ELIGIBILITY_GROUP,
+            (("            else discoveryFailures[adapter.Id] = passFailure;\n", "            else _ = passFailure;\n", 1),),
+            "NATIVE_DISCOVERY_FAILURE_ON_REFUSAL: a refusal for a codex: address while the Codex adapter's latest pass failed names that failure code"),
+    Witness("lane1108n-elig-failure-not-cleared", RUNTIME, "worker", ELIGIBILITY_GROUP,
+            (("            if (passFailure is null) discoveryFailures.TryRemove(adapter.Id, out _);\n",
+              "            if (passFailure is null) _ = adapter;\n", 1),),
+            "NATIVE_DISCOVERY_FAILURE_CLEARED: after a completed Codex pass the same refusal names no failure"),
+    Witness("lane1108n-elig-any-adapter", RUNTIME, "worker", ELIGIBILITY_GROUP,
+            (("discoveryFailures.TryGetValue(adapter, out var failure) ? failure : null;",
+              'discoveryFailures.TryGetValue("codex-native", out var failure) ? failure : null;', 1),),
+            "NATIVE_DISCOVERY_FAILURE_OWN_ADAPTER: a refusal for a claude: address names no failure of the Codex adapter"),
+    Witness("lane1108n-elig-capture-dropped", TOOLS, "worker", ELIGIBILITY_GROUP,
+            (("                availability is null ? null : runtime.NativeDiscoveryFailure(availability.Address));\n",
+              "                null);\n", 1),),
+            "NATIVE_DISCOVERY_FAILURE_ON_REFUSAL: a refusal for a codex: address while the Codex adapter's latest pass failed names that failure code"),
+    Witness("lane1108n-elig-guidance-not-copied", GUIDANCE, "worker", ELIGIBILITY_GROUP,
+            (("            Operation = context.Items[OperationKey] as string,\n            NativeDiscoveryFailure = failure.NativeDiscoveryFailure\n",
+              "            Operation = context.Items[OperationKey] as string\n", 1),),
+            "NATIVE_DISCOVERY_FAILURE_ON_REFUSAL: a refusal for a codex: address while the Codex adapter's latest pass failed names that failure code"),
+)
+WITNESSES = WITNESSES + LANE_1108_N_ELIGIBILITY_WITNESSES
+
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -2108,6 +2141,8 @@ EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", 
 # ---- lane 1108-n ----
 # AdapterSafetyChecks (CodexIsolationChecks with it): measured 64 on the lane's healthy focused run at 6b371cd8 (2026-11-28).
 EXPECTED_COUNTS.update({("worker", ("--adapter-safety-only",)): 64})
+# RuntimeLifecycleChecks.NativeEligibility.cs: 4 check() calls, measured 4 on the lane's healthy focused run (2026-11-28).
+EXPECTED_COUNTS.update({("worker", ("--native-eligibility-only",)): 4})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

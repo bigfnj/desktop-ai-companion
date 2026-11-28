@@ -55,6 +55,12 @@ if (args.SequenceEqual(["--discovery-trace-only"]))
     try { await RuntimeLifecycleChecks.DiscoveryTraceAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+// Lane 1108-n: an absent Codex router named, and an adapter's failed pass carried to a refusal (N-broker-native-eligibility-reason-01).
+if (args.SequenceEqual(["--native-eligibility-only"]))
+{
+    try { await RuntimeLifecycleChecks.NativeEligibilityAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 // 1.10.6 lane N round 2: the report-only native_submission_stage line of each settled native attempt (N-broker-native-confirmation-01).
 if (args.SequenceEqual(["--native-stage-events-only"]))
 {
@@ -554,6 +560,7 @@ try
         await RuntimeLifecycleChecks.DiscoveryTraceAsync(Check);
         await NativeStageEventChecks.RunAsync(Check);
         await StdioBridgeRestartChecks.RunAsync(Check);
+        await RuntimeLifecycleChecks.NativeEligibilityAsync(Check);
         await AdapterDiagnosticChecks.RunAsync(Check);
         await DeferredClaimChecks.RunAsync(Check);
         // Agent-to-agent bus: durable mailboxes, blocking waits, field-compared send, the instructions card.

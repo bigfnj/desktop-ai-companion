@@ -1109,6 +1109,20 @@ WITNESSES = (
     # (it does none of these today). Lane N round 1 grades that mutant with its own retained-output driver instead, which
     # runs only the focused one-check case (marathon-1106 evidence: lanes/N/r01/killers/postframe_timeout_killer.py;
     # CODEX_POSTFRAME_TIMEOUT_STAYS_UNCERTAIN in DiscoveryTimeoutChecks.cs is its label).
+    # ---- lane 1108-n ----
+    # N-broker-native-eligibility-reason-01: the router pipe listing decides before any pipe is created. RouterPresenceChecks.cs
+    # passes a listing and a pipe factory that throws a sentinel, so no mutant run creates or connects to a real pipe; it stops
+    # at its first failure, so each mutant fails its own label. Its checks run after the --existing-tests-only cut-off.
+    Witness("lane1108n-router-absent-unchecked", "desktop", "desktop", ("--router-presence-only",), "RouterPresenceChecks.cs", ((
+        '        if (routerListed() == false) throw new DesktopAdapterException("codex_router_absent");\n', "",
+    ),), failure_check="CODEX_ROUTER_ABSENT_NAMED: a router the pipe listing does not show refuses codex_router_absent before any pipe is created"),
+    Witness("lane1108n-router-listing-failure-refused", "desktop", "desktop", ("--router-presence-only",), "RouterPresenceChecks.cs", ((
+        "        if (routerListed() == false) throw", "        if (routerListed() != true) throw",
+    ),), failure_check="CODEX_ROUTER_LISTING_FAILED_CONNECTS: a listing that failed goes on to the pipe connect, never to a refusal"),
+    Witness("lane1108n-router-listing-case-sensitive", "desktop", "desktop", ("--router-presence-only",), "RouterPresenceChecks.cs", ((
+        "            ? path[9..] : path, name, StringComparison.OrdinalIgnoreCase));",
+        "            ? path[9..] : path, name, StringComparison.Ordinal));",
+    ),), failure_check="CODEX_ROUTER_LISTING_MATCH: only the exact codex-ipc pipe name, in any letter case, counts as listed"),
 )
 
 

@@ -8320,6 +8320,18 @@ reader could take for defects:
   Exit 73 is the worker's one code for a startup or storage failure (`startup_or_storage_unavailable`) and for a durable
   failure while running (`durable_state_unavailable`), so the text names both; the stderr line that tells them apart is
   not read, because the supervisor redirects no output and a pipe it must drain would be a new way to hang a launch.
+- **The Codex router connect lists the pipe namespace first (N-broker-native-eligibility-reason-01).**
+  `WindowsDesktopConnection.ConnectAsync` enumerates `\\.\pipe\` and refuses `codex_router_absent` when no `codex-ipc`
+  entry is listed, before it creates a pipe. Before, an absent router and a slow one both waited out the 5-second connect
+  deadline and reached Status and the events file as `adapter_unavailable`; from 2026-11-21 every Codex pass on the
+  owner's workstation failed that way (the live trace), because the Codex VS Code build in use hosts no router. A listing
+  opens no pipe instance, so it cannot take a router's free instance. A listing that fails connects as before, and a
+  listed router that is slow to accept still ends as the timeout: only an absence the listing shows is named.
+- **A refusal names the adapter's failed pass, not why its row is absent (same item).** `guidance.nativeDiscoveryFailure`
+  is the latest discovery pass failure of the adapter that owns a refused `codex:` or `claude:` address on this broker, and
+  is absent while that adapter's latest pass completed. A completed pass that skipped, could not resolve or never observed
+  the thread is not reported there: the per-row outcome is in the events file's `discovery_pass` lines, and carrying it to
+  the caller is the part of the item still open.
 
 ## Known ABI gaps
 
