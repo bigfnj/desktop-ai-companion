@@ -7015,6 +7015,18 @@ CASES = (
      b"dwebp.exe -- bundled WebP decoder, edited\n",
      "petstudio.zip carries it and the notices name it -- petstudio.zip ships a notice that differs from the engine's"),
     # modules-dist is out of a lane's reach, so a package WITHOUT the entry is stood for by looking for an entry it lacks.
+    # Codex's round-3 review (4ff79e4a): PetStudio's project and its Directory.Build.targets are read for an Import and for a
+    # None Remove or Update, as the fixed list's are. A Directory.Build.targets beside it does not exist, so that leg is manual.
+    ("lane-e-licence: PetStudio's project imports a file the check does not read",
+     os.path.join(REPO, "modules", "PetStudio", "PetStudio.csproj"),
+     b"</Project>\n",
+     b'  <Import Project="extra.targets" />\n</Project>\n',
+     "petstudio.zip carries it and the notices name it -- imports extra.targets"),
+    ("lane-e-licence: a None Remove in PetStudio's project names the notice",
+     os.path.join(REPO, "modules", "PetStudio", "PetStudio.csproj"),
+     b"</Project>\n",
+     b'  <ItemGroup>\n    <None Remove="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" />\n  </ItemGroup>\n</Project>\n',
+     "petstudio.zip carries it and the notices name it -- a None Remove can take it out again"),
     ("lane-e-licence: the package lacks the notice entry",
      HARDENING,
      b"$_.FullName -ceq 'native/NOTICE-libwebp.txt' })",

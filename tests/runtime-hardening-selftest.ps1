@@ -7843,6 +7843,25 @@ $leTargetsFacts = {
     $leImports = @($leDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' } | ForEach-Object { $_.GetAttribute('Project') })
     [pscustomobject]@{ Removes = $leRemoves; Updates = $leUpdates; Imports = $leImports }
 }
+# The Directory.Build.targets files that apply to a module project (Codex's round-3 review, 4ff79e4a: the fixed-list loop read
+# them, PetStudio's block did not): beside the project, under modules\ and at the root, each read by $leTargetsFacts. Returns
+# their None Remove and Update specs and one sentence per Import, which this check does not resolve.
+$leProjectTargets = {
+    param([string] $leProjectDir)
+    $leRemoves = @(); $leUpdates = @(); $leImports = @()
+    foreach ($leTargetsPath in @((Join-Path $leProjectDir 'Directory.Build.targets'), (Join-Path $repoRoot 'modules\Directory.Build.targets'),
+                                 (Join-Path $repoRoot 'Directory.Build.targets'))) {
+        if (-not (Test-Path -LiteralPath $leTargetsPath -PathType Leaf)) { continue }
+        $leFacts = & $leTargetsFacts (Get-Content -LiteralPath $leTargetsPath -Raw)
+        $leRemoves += @($leFacts.Removes)
+        $leUpdates += @($leFacts.Updates)
+        foreach ($leImport in @($leFacts.Imports)) {
+            $leImports += ($leTargetsPath.Substring($repoRoot.Length).TrimStart('\') + ' has an unresolved import of ' + $leImport +
+                           ', whose None Remove and Update this check does not read')
+        }
+    }
+    [pscustomobject]@{ Removes = $leRemoves; Updates = $leUpdates; Imports = $leImports }
+}
 # WITNESS for both readers, on synthetic XML: the attribute-only, the child and the lowercase spellings are each read, two
 # settings are both seen, and an Import inside a targets file is reported.
 $leWitnessDoc = New-Object System.Xml.XmlDocument
@@ -7868,17 +7887,10 @@ foreach ($bdcModule in $bdcLicenceShips.Keys) {
     # Remove or Update there acts on these items: each such file beside the project, under modules\ or at the root is read
     # the same way (none exists today, so nothing is added). An explicit Import, in the project or in any of those files, is
     # refused as unresolved, since this check does not read what it imports; an item under a Target is refused below.
-    foreach ($bdcTargetsPath in @((Join-Path $bdcProjectDir 'Directory.Build.targets'), (Join-Path $repoRoot 'modules\Directory.Build.targets'),
-                                   (Join-Path $repoRoot 'Directory.Build.targets'))) {
-        if (-not (Test-Path -LiteralPath $bdcTargetsPath -PathType Leaf)) { continue }
-        $bdcTargetsFacts = & $leTargetsFacts (Get-Content -LiteralPath $bdcTargetsPath -Raw)
-        $bdcRemoves += @($bdcTargetsFacts.Removes)
-        $bdcUpdates += @($bdcTargetsFacts.Updates)
-        foreach ($bdcTargetsImport in @($bdcTargetsFacts.Imports)) {
-            $bdcLicenceFaults += ($bdcModule + ': ' + $bdcTargetsPath.Substring($repoRoot.Length).TrimStart('\') + ' has an unresolved import of ' +
-                                  $bdcTargetsImport + ', whose None Remove and Update this check does not read')
-        }
-    }
+    $bdcProjectTargets = & $leProjectTargets $bdcProjectDir
+    $bdcRemoves += @($bdcProjectTargets.Removes)
+    $bdcUpdates += @($bdcProjectTargets.Updates)
+    foreach ($bdcTargetsImport in @($bdcProjectTargets.Imports)) { $bdcLicenceFaults += ($bdcModule + ': ' + $bdcTargetsImport) }
     foreach ($bdcImport in @($bdcProjectDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' })) {
         $bdcLicenceFaults += ($bdcModule + ': imports ' + $bdcImport.GetAttribute('Project') + ', an unresolved import whose None Remove and Update this check does not read')
     }
@@ -7939,17 +7951,35 @@ Assert-True ($bdcLicenceFaults.Count -eq 0) (
 # native\NOTICE-libwebp.txt, copied to the output (one CopyToOutputDirectory, PreserveNewest or Always), with no Condition on
 # it, on its metadata or on any element around it, outside any Choose or Target, its source present, the notices'
 # petstudio.zip bullet naming native/NOTICE-libwebp.txt, and the committed petstudio.zip carrying that notice.
+$lePetDir = Join-Path $repoRoot 'modules\PetStudio'
 $lePetDoc = New-Object System.Xml.XmlDocument
-$lePetDoc.LoadXml((Get-Content -LiteralPath (Join-Path $repoRoot 'modules\PetStudio\PetStudio.csproj') -Raw))
-$lePetItems = @($lePetDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'None' -and $_.HasAttribute('Include') -and
+$lePetDoc.LoadXml((Get-Content -LiteralPath (Join-Path $lePetDir 'PetStudio.csproj') -Raw))
+$lePetNones = @($lePetDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'None' })
+$lePetItems = @($lePetNones | Where-Object { $_.HasAttribute('Include') -and
     @(& $leMetaValues $_ 'Link' | Where-Object { $_ -ceq 'native\NOTICE-libwebp.txt' }).Count -gt 0 })
 $lePetFaults = @()
+# Its Directory.Build.targets too, as the fixed list's (Codex's round-3 review): an Import there or in the project is a fault,
+# and a None Remove or Update in either that names the notice item is one.
+$lePetTargets = & $leProjectTargets $lePetDir
+$lePetFaults += @($lePetTargets.Imports)
+foreach ($lePetImport in @($lePetDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' })) {
+    $lePetFaults += ('imports ' + $lePetImport.GetAttribute('Project') + ', an unresolved import whose None Remove and Update this check does not read')
+}
+$lePetRemoves = @(@($lePetNones | Where-Object { $_.HasAttribute('Remove') } | ForEach-Object { $_.GetAttribute('Remove') -split ';' } |
+    ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }) + @($lePetTargets.Removes))
+$lePetUpdates = @(@($lePetNones | Where-Object { $_.HasAttribute('Update') } | ForEach-Object { $_.GetAttribute('Update') -split ';' } |
+    ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }) + @($lePetTargets.Updates))
 if ($lePetItems.Count -ne 1) { $lePetFaults += ($lePetItems.Count.ToString() + ' items link native\NOTICE-libwebp.txt') }
 else {
     $lePetItem = $lePetItems[0]
     $lePetCopies = @(& $leMetaValues $lePetItem 'CopyToOutputDirectory')
     if ($lePetCopies.Count -ne 1 -or $lePetCopies[0] -cnotmatch '^(PreserveNewest|Always)$') { $lePetFaults += ('copy settings: ' + ($lePetCopies -join ',')) }
     if (@(& $leMetaValues $lePetItem 'Link').Count -ne 1) { $lePetFaults += 'more than one Link' }
+    $lePetInclude = $lePetItem.GetAttribute('Include')
+    $lePetRemovedBy = @($lePetRemoves | Where-Object { & $bdcNamesItem $lePetDir $_ $lePetInclude })
+    if ($lePetRemovedBy.Count) { $lePetFaults += ('a None Remove can take it out again (' + ($lePetRemovedBy -join ';') + ')') }
+    $lePetUpdatedBy = @($lePetUpdates | Where-Object { & $bdcNamesItem $lePetDir $_ $lePetInclude })
+    if ($lePetUpdatedBy.Count) { $lePetFaults += ('a None Update can change it (' + ($lePetUpdatedBy -join ';') + ')') }
     # A Condition on its metadata (Codex's round-2 review): MSBuild drops metadata whose Condition is false, so the copy falls
     # back to not copied while the element still reads as present.
     foreach ($lePetInner in @($lePetItem.SelectNodes('.//*') | Where-Object { $_.HasAttribute('Condition') })) {
