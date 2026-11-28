@@ -30977,6 +30977,33 @@ CASES = (
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
      "packs (N-audit-1106-216): several repairs name each old copy by the name it really has"),
+    # ---- lane bl/d round 3 (Codex ff5c1ae9) ----
+    # Point 2: the origin's fields (IPv6 with a non-default port).
+    ("lane bl/d r3 point 2: an IPv6 origin loses its brackets again (N-audit-1106-278)",
+     os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
+     b'            return scheme + "://" + (uri.HostNameType == UriHostNameType.IPv6 ? "[" + host + "]" : host) +\n',
+     b'            return scheme + "://" + host +\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "remembrance cloud key: an IPv6 origin with a non-default port reads back as the same scheme, host and port"),
+    # A declared two-label owner: the port field binds the key (the IPv6 check and the round-2 port check).
+    ("lane bl/d r3 point 2: two origins are compared without their ports (N-audit-1106-278)",
+     os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
+     b'                   string.Equals(sa, sb, StringComparison.Ordinal) && string.Equals(ha, hb, StringComparison.Ordinal) && pa == pb;\n',
+     b'                   string.Equals(sa, sb, StringComparison.Ordinal) && string.Equals(ha, hb, StringComparison.Ordinal);\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("remembrance cloud key: an IPv6 origin with a non-default port reads back as the same scheme, host and port",
+      "remembrance cloud key: the saved key is bound to an origin, scheme, host and effective port")),
+    # A declared two-label owner: the endpoint's port field (the IPv6 check and the round-2 comparison).
+    ("lane bl/d r3 point 2: an endpoint's identity drops the port field (N-audit-1106-389)",
+     os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
+     b'            return scheme + "\\u001f" + host + "\\u001f" + port.ToString(CultureInfo.InvariantCulture) + "\\u001f" + path;\n',
+     b'            return scheme + "\\u001f" + host + "\\u001f" + path;\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("remembrance summary route: an IPv6 endpoint's identity keeps its host and port apart",
+      "remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path")),
     # ---- lane bl/d round-2 rework (Codex bdd89f78) ----
     # Point 1: a press commits only while the key store is as it found it; only Validate proves a key.
     ("lane bl/d rw2 point 1: a Remove of nothing does not invalidate a running press (N-audit-1106-278)",
@@ -31015,20 +31042,22 @@ CASES = (
     # Point 2: the key is bound to an origin; a queued summary's endpoints are compared with their port and base path.
     ("lane bl/d rw2 point 2: a summary endpoint is compared without its base path (N-audit-1106-389)",
      os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
-     b'            return OriginOf(text) + path;\n',
-     b'            return OriginOf(text);\n',
+     b'            return scheme + "\\u001f" + host + "\\u001f" + port.ToString(CultureInfo.InvariantCulture) + "\\u001f" + path;\n',
+     b'            return scheme + "\\u001f" + host + "\\u001f" + port.ToString(CultureInfo.InvariantCulture) + "\\u001f";\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path"),
     # A declared two-label owner: the origin feeds both the key's binding and the endpoint comparison.
     ("lane bl/d rw2 point 2: an origin is the host without its port (N-audit-1106-278)",
      os.path.join(REPO, "modules", "Remembrance", "CloudSummary.cs"),
-     b'                   (uri.IsDefaultPort ? "" : ":" + uri.Port.ToString(CultureInfo.InvariantCulture));\n',
+     b'                   (uri.IsDefaultPort ? "" : ":" + port.ToString(CultureInfo.InvariantCulture));\n',
      b'                   "";\n',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     # Since round 3 the endpoint identity is built from the origin's FIELDS, not from this text: the two checks that read
+     # the text are the key's binding and the IPv6 round trip.
      ("remembrance cloud key: the saved key is bound to an origin, scheme, host and effective port",
-      "remembrance summary route: a queued summary's endpoint is compared by scheme, host, effective port and base path")),
+      "remembrance cloud key: an IPv6 origin with a non-default port reads back as the same scheme, host and port")),
     ("lane bl/d rw2 point 2: the one-call cloud route is compared by host again (N-audit-1106-389)",
      REMEMBRANCE_MODULE,
      b'            if (fitsOneCall && cloud != null) return "cloud " + (cloud.Provider ?? "") + " at " + CloudProviders.EndpointIdentity(cloud.Url);\n',

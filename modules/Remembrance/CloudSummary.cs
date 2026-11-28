@@ -79,9 +79,37 @@ namespace DesktopAICompanion.RemembranceModule
         internal static string OriginOf(string url)
         {
             Uri uri;
-            if (!Uri.TryCreate((url ?? "").Trim(), UriKind.Absolute, out uri) || uri.Host.Length == 0) return "";
-            return uri.Scheme.ToLowerInvariant() + "://" + uri.IdnHost.ToLowerInvariant() +
-                   (uri.IsDefaultPort ? "" : ":" + uri.Port.ToString(CultureInfo.InvariantCulture));
+            string scheme, host;
+            int port;
+            if (!TryOrigin(url, out uri, out scheme, out host, out port)) return "";
+            // An IPv6 host keeps its brackets, so the text reads back as the same host and port (Codex ff5c1ae9, point 2).
+            return scheme + "://" + (uri.HostNameType == UriHostNameType.IPv6 ? "[" + host + "]" : host) +
+                   (uri.IsDefaultPort ? "" : ":" + port.ToString(CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>A URL's origin as its three FIELDS: the scheme and the host in lowercase (an IPv6 host without brackets,
+        /// in the compressed form Uri gives it) and the effective port. False when it is not an absolute URL. Pure.</summary>
+        internal static bool TryOrigin(string url, out Uri uri, out string scheme, out string host, out int port)
+        {
+            scheme = host = null;
+            port = 0;
+            if (!Uri.TryCreate((url ?? "").Trim(), UriKind.Absolute, out uri) || uri.Host.Length == 0) return false;
+            scheme = uri.Scheme.ToLowerInvariant();
+            host = uri.IdnHost.Trim('[', ']').ToLowerInvariant();
+            port = uri.Port;
+            return true;
+        }
+
+        /// <summary>Whether two URLs (or origins) name the same origin, compared field by field: scheme, host, effective
+        /// port. Never by a joined text, in which an IPv6 host's last group and a port could run together (round 3,
+        /// point 2). False when either is not an absolute URL. Pure.</summary>
+        internal static bool SameOrigin(string a, string b)
+        {
+            Uri ua, ub;
+            string sa, ha, sb, hb;
+            int pa, pb;
+            return TryOrigin(a, out ua, out sa, out ha, out pa) && TryOrigin(b, out ub, out sb, out hb, out pb) &&
+                   string.Equals(sa, sb, StringComparison.Ordinal) && string.Equals(ha, hb, StringComparison.Ordinal) && pa == pb;
         }
 
         /// <summary>
@@ -93,11 +121,15 @@ namespace DesktopAICompanion.RemembranceModule
         internal static string EndpointIdentity(string url)
         {
             Uri uri;
+            string scheme, host;
+            int port;
             string text = (url ?? "").Trim();
-            if (!Uri.TryCreate(text, UriKind.Absolute, out uri) || uri.Host.Length == 0) return text;
+            if (!TryOrigin(text, out uri, out scheme, out host, out port)) return text;
             string path = uri.AbsolutePath;
             if (path.EndsWith("/", StringComparison.Ordinal)) path = path.Substring(0, path.Length - 1);
-            return OriginOf(text) + path;
+            // The FIELDS, each kept apart by a separator no URL component can hold (round 3, point 2): the effective port is
+            // always there, so a host never runs on into a port's digits.
+            return scheme + "\u001f" + host + "\u001f" + port.ToString(CultureInfo.InvariantCulture) + "\u001f" + path;
         }
     }
 

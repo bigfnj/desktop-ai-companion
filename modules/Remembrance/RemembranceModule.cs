@@ -4041,7 +4041,8 @@ namespace DesktopAICompanion.RemembranceModule
         /// <summary>Whether the saved key may be sent to <paramref name="host"/>. Pure.</summary>
         internal static bool KeyGoesTo(string boundHost, string host)
         {
-            return !string.IsNullOrEmpty(boundHost) && string.Equals(boundHost, (host ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+            // By the origin's fields (Codex ff5c1ae9, point 2), never by the text, in which an IPv6 host and a port run together.
+            return !string.IsNullOrEmpty(boundHost) && CloudProviders.SameOrigin(boundHost, host);
         }
 
         /// <summary>Whether <paramref name="typed"/> is the key already saved (so an Apply of it keeps its proof).</summary>
@@ -9494,6 +9495,24 @@ namespace DesktopAICompanion.RemembranceModule
                       localAt + " | " + string.Join(" | ", localOther) + ")",
                     cloudSame[0] == cloudAt && localSame[0] == localAt &&
                     Array.TrueForAll(cloudOther, v => v != cloudAt) && Array.TrueForAll(localOther, v => v != localAt));
+
+                // ---- round 3 (Codex ff5c1ae9, point 2) ---- an IPv6 origin with a non-default port: host and port are kept
+                // apart, so it reads back whole and never meets another host whose text runs on into the port's digits.
+                string v6 = CloudProviders.OriginOf("https://[2001:db8::1]:8443/v1");
+                Uri v6Back;
+                bool v6RoundTrip = Uri.TryCreate(v6, UriKind.Absolute, out v6Back) && v6Back.Port == 8443 &&
+                                   v6Back.HostNameType == UriHostNameType.IPv6 &&
+                                   string.Equals(v6Back.IdnHost, "2001:db8::1", StringComparison.OrdinalIgnoreCase);
+                check("remembrance cloud key: an IPv6 origin with a non-default port reads back as the same scheme, host and port, and the " +
+                      "key goes by those fields (" + v6 + ")",
+                    v6RoundTrip && KeyGoesTo(v6, CloudProviders.OriginOf("https://[2001:DB8:0::1]:8443/other")) &&
+                    !KeyGoesTo(v6, CloudProviders.OriginOf("https://[2001:db8::1:8443]/v1")) &&
+                    !KeyGoesTo(v6, CloudProviders.OriginOf("https://[2001:db8::1]/v1")));
+                string v6Endpoint = CloudProviders.EndpointIdentity("https://[2001:db8::1]:8443/v1");
+                check("remembrance summary route: an IPv6 endpoint's identity keeps its host and port apart",
+                    v6Endpoint == CloudProviders.EndpointIdentity("HTTPS://[2001:DB8:0:0::1]:8443/v1/") &&
+                    v6Endpoint != CloudProviders.EndpointIdentity("https://[2001:db8::1:8443]/v1") &&
+                    v6Endpoint != CloudProviders.EndpointIdentity("https://[2001:db8::1]:8444/v1"));
 
                 // R2: a typed key that answers but whose record cannot be written is reported, never "saved", and after a restart
                 // nothing claims it. The record's path is made a folder, which no atomic replace can write over.
