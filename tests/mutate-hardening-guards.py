@@ -6921,6 +6921,12 @@ CASES = (
      b'                            await WriteNewPackAsync(destination, bytes, _shutdown.Token);\n',
      b'                            await File.WriteAllBytesAsync(destination, bytes, _shutdown.Token);\n',
      'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
+    # Round 4 (Codex d4443cdc, point b): the repair reads the live set again instead of the digests shown at the press.
+    ('lane bl/d r4: Download selected reads the live digest set during its downloads (N-audit-1106-216)',
+     os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
+     b'                Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);\n',
+     b'                Dictionary<string, string> shown = (Dictionary<string, string>)_refusedOnDisk;\n',
+     'lane bl/d r2: Download selected binds each repair to the digest shown when it was pressed'),
 )
 
 

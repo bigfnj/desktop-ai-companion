@@ -7981,11 +7981,19 @@ $bld2Cache = Get-MethodBody $bld2Fort 'private int CacheMissingPacks(IReadOnlyLi
 Assert-True ($bld2Download.Length -gt 0 -and $bld2Listing.Length -gt 0 -and $bld2Cache.Length -gt 0 -and
              [regex]::Matches($bld2Download, 'DecidePackWrite\(').Count -eq 1) (
     'lane bl/d r2: WITNESS DownloadPacksAsync, LoadAvailablePackItems and CacheMissingPacks were found, the download deciding in one place')
-Assert-True ($bld2Download -cmatch 'PackWrite write = DecidePackWrite\(item\.Id, directory, _refusedOnDisk, out leftReason\);\s*if \(write == PackWrite\.Leave\)\s*\{[^}]*continue;\s*\}\s*if \(write == PackWrite\.Replace\)\s*\{\s*string listed = _refusedOnDisk\[item\.Id\];\s*RepairResult repair = await Task\.Run\(delegate \{ return ReplaceKeepingRefusedCopy\(bytes, item\.Id, directory, listed, _shutdown\.Token\); \}\);\s*if \(!repair\.Replaced\)\s*\{[^}]*continue;\s*\}[^}]*\}\s*else\s*await WriteNewPackAsync\(destination, bytes, _shutdown\.Token\);' -and
+Assert-True ($bld2Download -cmatch 'PackWrite write = DecidePackWrite\(item\.Id, directory, shown, out leftReason\);\s*if \(write == PackWrite\.Leave\)\s*\{[^}]*continue;\s*\}\s*if \(write == PackWrite\.Replace\)\s*\{\s*string listed = shown\[item\.Id\];\s*RepairResult repair = await Task\.Run\(delegate \{ return ReplaceKeepingRefusedCopy\(bytes, item\.Id, directory, listed, _shutdown\.Token\); \}\);\s*if \(!repair\.Replaced\)\s*\{[^}]*continue;\s*\}[^}]*\}\s*else\s*await WriteNewPackAsync\(destination, bytes, _shutdown\.Token\);' -and
              $bld2Download.IndexOf('File.WriteAllBytesAsync(', [StringComparison]::Ordinal) -lt 0 -and
              $bld2Listing -cmatch 'Detail = _refusedOnDisk\.ContainsKey\(pack\.Id\) \? RefusedOnDiskDetail : detail,' -and
              $bld2Cache -cmatch 'foreach \(KeyValuePair<string, string> shown in RefusedOnDisk\(_availablePacks, FortunePaths\.FortunesDir\)\)\s*_refusedOnDisk\[shown\.Key\] = shown\.Value;') (
     'lane bl/d r2: Download selected repairs a pack on disk through the importer and Available online labels it (N-audit-1106-216)')
+# ...and the digests it is bound to are the ones SHOWN when Download was pressed (Codex d4443cdc, point b): taken from the
+# live set by ShownDigestsOf before the method's first await, and the live set read nowhere else in it, so a Check online
+# that rebuilds it during the downloads cannot lend a later file's digest to the repair.
+$bld2FirstAwait = $bld2Download.IndexOf('await ', [StringComparison]::Ordinal)
+$bld2Snapshot = $bld2Download.IndexOf('Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);', [StringComparison]::Ordinal)
+Assert-True ($bld2Snapshot -ge 0 -and $bld2FirstAwait -gt $bld2Snapshot -and
+             [regex]::Matches($bld2Download, '_refusedOnDisk').Count -eq 1) (
+    'lane bl/d r2: Download selected binds each repair to the digest shown when it was pressed (N-audit-1106-216)')
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

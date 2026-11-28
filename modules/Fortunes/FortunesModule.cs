@@ -2009,6 +2009,9 @@ namespace DesktopAICompanion.FortunesModule
                 var pending = new List<CatalogItem>();
                 foreach (CatalogItem item in _availablePacks)
                     if (item != null && _selectedPacks.Contains(item.Id)) pending.Add(item);
+                // The digests SHOWN for them, taken here, before the first await (Codex d4443cdc, point b): a Check online during
+                // the downloads rebuilds the live set, and a repair stays bound to what the user saw when pressing Download.
+                Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);
 
                 int installed = 0, failed = 0;
                 // The four failure CAUSES, counted apart. Three of them throw nothing, so a refused id, an
@@ -2053,7 +2056,7 @@ namespace DesktopAICompanion.FortunesModule
                         // stall -- the large half was the re-parse, now off the thread in RebuildEngineAsync).
                         string destination = Path.Combine(directory, item.Id + ".txt");
                         string leftReason;
-                        PackWrite write = DecidePackWrite(item.Id, directory, _refusedOnDisk, out leftReason);
+                        PackWrite write = DecidePackWrite(item.Id, directory, shown, out leftReason);
                         if (write == PackWrite.Leave)
                         {
                             // Not the file that was shown (point 6): changed since the list was made, or appeared since. It is
@@ -2068,7 +2071,7 @@ namespace DesktopAICompanion.FortunesModule
                             // On disk but refused by the loader (N-audit-1106-216, owner decision (b)): held under a private name,
                             // hashed against the digest recorded when it was SHOWN, and only then replaced create-new, the held
                             // file kept as the named backup (Codex ff5c1ae9, point 6). Otherwise it goes back, and the reason says why.
-                            string listed = _refusedOnDisk[item.Id];
+                            string listed = shown[item.Id];
                             RepairResult repair = await Task.Run(delegate { return ReplaceKeepingRefusedCopy(bytes, item.Id, directory, listed, _shutdown.Token); });
                             if (!repair.Replaced)
                             {
@@ -2297,17 +2300,45 @@ namespace DesktopAICompanion.FortunesModule
         }
 
         /// <summary>Write a new pack file, failing (never overwriting) when one is already at the name.</summary>
+        /// <summary>--module-selftest: a fault the write meets once its staging file exists (a full disk, say), or null.</summary>
+        internal static Func<string, Exception> PublishFaultForSelfTest;
+
+        /// <summary>--module-selftest: the staging path a write uses, so a test can make its CreateNew meet a file that is not
+        /// its own; null in production (a fresh random name).</summary>
+        internal static Func<string, string> StagingNameForSelfTest;
+
+        /// <summary>The digests SHOWN for the packs about to be downloaded, taken before Download selected's first await
+        /// (Codex d4443cdc, point b): a Check online during the downloads rebuilds the live set, and must not lend a later
+        /// file's digest to a repair the user approved for the file shown. Pure.</summary>
+        internal static Dictionary<string, string> ShownDigestsOf(IEnumerable<CatalogItem> pending, IDictionary<string, string> refusedOnDisk)
+        {
+            var shown = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (pending == null || refusedOnDisk == null) return shown;
+            foreach (CatalogItem item in pending)
+            {
+                string digest;
+                if (item != null && item.Id != null && refusedOnDisk.TryGetValue(item.Id, out digest)) shown[item.Id] = digest;
+            }
+            return shown;
+        }
+
         internal static async Task WriteNewPackAsync(string path, byte[] bytes, System.Threading.CancellationToken token)
         {
             // STAGED, then published by a move that never replaces (Codex ff5c1ae9, point 6): the final name is never opened
             // before the bytes are complete, so a cancelled or failed write leaves no file there, and the private staging
             // file goes with it.
             string staging = Path.Combine(Path.GetDirectoryName(path), "." + Path.GetFileName(path) + ".staging-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            bool published = false;
+            Func<string, string> stagingName = StagingNameForSelfTest;
+            if (stagingName != null) staging = stagingName(path);
+            bool published = false, created = false;
             try
             {
                 using (var stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, true))
                 {
+                    created = true;   // only a staging file THIS call created is ever deleted (Codex d4443cdc, a)
+                    Func<string, Exception> fault = PublishFaultForSelfTest;
+                    Exception injected = fault != null ? fault(path) : null;
+                    if (injected != null) throw injected;
                     await stream.WriteAsync(bytes, 0, bytes.Length, token).ConfigureAwait(false);
                     await stream.FlushAsync(token).ConfigureAwait(false);
                 }
@@ -2317,7 +2348,7 @@ namespace DesktopAICompanion.FortunesModule
             }
             finally
             {
-                if (!published) { try { File.Delete(staging); } catch { } }
+                if (created && !published) { try { File.Delete(staging); } catch { } }
             }
         }
 
@@ -2348,35 +2379,57 @@ namespace DesktopAICompanion.FortunesModule
             bool matches = listedSha256 != null && string.Equals(FileSha256(held), listedSha256, StringComparison.Ordinal);
             if (matches)
             {
-                bool published;
-                try
+                Exception failure = null;
+                try { WriteNewPackAsync(original, bytes, token).GetAwaiter().GetResult(); }
+                catch (Exception ex) { failure = ex; }   // EVERY failure: cancellation, a full disk, a taken name (Codex d4443cdc, a)
+                if (failure == null) return new RepairResult { Replaced = true, Kept = KeepAsBackup(held, directory, id) };
+                // Not published: the listed copy goes back to its own name, never over anything that holds the name now.
+                if (!File.Exists(original))
                 {
-                    WriteNewPackAsync(original, bytes, token).GetAwaiter().GetResult();
-                    published = true;
+                    try
+                    {
+                        File.Move(held, original);
+                        return new RepairResult { Reason = id + ".txt was not replaced: " + FailureCause(failure) + "; it was left as it was" };
+                    }
+                    catch (Exception back) { failure = back; }
                 }
-                catch (IOException) { published = false; }   // the name was taken meanwhile: never overwritten
+                bool taken = File.Exists(original);
                 string kept = KeepAsBackup(held, directory, id);
-                if (published) return new RepairResult { Replaced = true, Kept = kept };
                 return new RepairResult
                 {
-                    Reason = "a file named " + id + ".txt appeared while it was being replaced, so it was left as it is; the listed copy is kept as “" +
-                             kept + "”",
+                    Reason = taken
+                        ? "a file named " + id + ".txt appeared while it was being replaced, so it was left as it is; the listed copy is kept as “" + kept + "”"
+                        : id + ".txt was not replaced: " + FailureCause(failure) + ", and it could not go back to its name; it is kept as “" + kept + "”",
                 };
             }
             // Not the file shown: back to its own name, never over anything that took the name meanwhile.
-            try
+            Exception notBack = null;
+            if (!File.Exists(original))
             {
-                File.Move(held, original);
-                return new RepairResult { Reason = id + ".txt changed after the list was made, so it was left as it is; check online again to replace it" };
-            }
-            catch (IOException)
-            {
-                string kept = KeepAsBackup(held, directory, id);
-                return new RepairResult
+                try
                 {
-                    Reason = id + ".txt changed after the list was made and its name was taken meanwhile; the changed copy is kept as “" + kept + "”",
-                };
+                    File.Move(held, original);
+                    return new RepairResult { Reason = id + ".txt changed after the list was made, so it was left as it is; check online again to replace it" };
+                }
+                catch (Exception ex) { notBack = ex; }
             }
+            bool nameTaken = File.Exists(original);
+            string changedKept = KeepAsBackup(held, directory, id);
+            return new RepairResult
+            {
+                Reason = nameTaken
+                    ? id + ".txt changed after the list was made and its name was taken meanwhile; the changed copy is kept as “" + changedKept + "”"
+                    : id + ".txt changed after the list was made and could not go back to its name (" + FailureCause(notBack) + "); it is kept as “" +
+                      changedKept + "”",
+            };
+        }
+
+        /// <summary>Why a publication failed, in plain words for the status line.</summary>
+        private static string FailureCause(Exception failure)
+        {
+            if (failure == null) return "an unknown failure";
+            if (failure is OperationCanceledException) return "the download was cancelled";
+            return "the write failed (" + failure.GetType().Name + ": " + failure.Message + ")";
         }
 
         /// <summary>Rename the held file to the first free &lt;id&gt;.refused[-N] name; its held name when that fails.</summary>
@@ -3487,6 +3540,85 @@ namespace DesktopAICompanion.FortunesModule
                 raceAnswer == "craft.txt changed after the list was made, so it was left as it is; check online again to replace it");
             foreach (string leftover in Directory.GetFiles(dir))
                 if (Path.GetFileName(leftover).IndexOf("craft", StringComparison.OrdinalIgnoreCase) >= 0) File.Delete(leftover);
+            // ---- round 4 (Codex d4443cdc, point a) ---- a repair whose publication fails puts the listed copy back at its
+            // own name: cancelled, and failed with an IOException that is not a taken name (a full disk), never reported as
+            // "appeared".
+            Func<string, System.Threading.CancellationToken, Func<string, Exception>, string> failedRepair =
+                delegate (string id, System.Threading.CancellationToken repairToken, Func<string, Exception> fault)
+            {
+                File.WriteAllBytes(Path.Combine(dir, id + ".txt"), refused);
+                Dictionary<string, string> listedNow = RefusedOnDisk(new List<CatalogItem> { new CatalogItem { Id = id } }, dir);
+                Func<string, Exception> savedFault = PublishFaultForSelfTest;
+                string answer;
+                try
+                {
+                    PublishFaultForSelfTest = fault;
+                    RepairResult r = ReplaceKeepingRefusedCopy(fresh, id, dir, listedNow[id], repairToken);
+                    answer = r.Replaced ? "replaced" : r.Reason;
+                }
+                catch (Exception ex) { answer = "threw " + ex.GetType().Name; }
+                finally { PublishFaultForSelfTest = savedFault; }
+                var left = new List<string>();
+                foreach (string file in Directory.GetFiles(dir))
+                    if (Path.GetFileName(file).IndexOf(id, StringComparison.OrdinalIgnoreCase) >= 0) left.Add(Path.GetFileName(file));
+                left.Sort(StringComparer.Ordinal);
+                bool back = File.Exists(Path.Combine(dir, id + ".txt")) && SameBytes(File.ReadAllBytes(Path.Combine(dir, id + ".txt")), refused);
+                foreach (string file in Directory.GetFiles(dir))
+                    if (Path.GetFileName(file).IndexOf(id, StringComparison.OrdinalIgnoreCase) >= 0) File.Delete(file);
+                return (back ? "back" : "not back") + " {" + string.Join(",", left.ToArray()) + "} " + answer;
+            };
+            var cancelledRepair = new System.Threading.CancellationTokenSource();
+            cancelledRepair.Cancel();
+            string afterCancel = failedRepair("tide", cancelledRepair.Token, null);
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a repair cancelled while it publishes puts the listed copy back at its own name, " +
+                "leaves nothing held, and says so (" + afterCancel + ")",
+                afterCancel.StartsWith("back {tide.txt} tide.txt was not replaced: the download was cancelled", StringComparison.Ordinal));
+            string afterDiskFull = failedRepair("dune", System.Threading.CancellationToken.None,
+                delegate { return new IOException("There is not enough space on the disk."); });
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a repair whose write fails for another reason (a full disk) puts the listed copy " +
+                "back and names that cause, never that a file appeared (" + afterDiskFull + ")",
+                afterDiskFull.StartsWith("back {dune.txt} dune.txt was not replaced: the write failed (IOException: There is not enough space on " +
+                    "the disk.)", StringComparison.Ordinal) && afterDiskFull.IndexOf("appeared", StringComparison.Ordinal) < 0);
+
+            // ---- round 4 (point b) ---- the digests are taken when Download is pressed: a Check online that rebuilds the live
+            // set meanwhile, after the file changed, cannot lend the new file's digest to the repair.
+            File.WriteAllBytes(Path.Combine(dir, "reef.txt"), refused);
+            var liveSet = new Dictionary<string, string>(RefusedOnDisk(new List<CatalogItem> { new CatalogItem { Id = "reef" } }, dir),
+                StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> atPress = ShownDigestsOf(new List<CatalogItem> { new CatalogItem { Id = "reef" } }, liveSet);
+            byte[] laterFile = Encoding.UTF8.GetBytes("Another refused copy that a later Check online listed.");
+            File.WriteAllBytes(Path.Combine(dir, "reef.txt"), laterFile);
+            liveSet.Clear();
+            foreach (KeyValuePair<string, string> later in RefusedOnDisk(new List<CatalogItem> { new CatalogItem { Id = "reef" } }, dir))
+                liveSet[later.Key] = later.Value;
+            string pressReason;
+            PackWrite atPressWrite = DecidePackWrite("reef", dir, atPress, out pressReason);
+            RepairResult atPressRepair = ReplaceKeepingRefusedCopy(fresh, "reef", dir, atPress["reef"], System.Threading.CancellationToken.None);
+            bool reefKept = File.Exists(Path.Combine(dir, "reef.txt")) && SameBytes(File.ReadAllBytes(Path.Combine(dir, "reef.txt")), laterFile);
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): the digest a repair is bound to is the one shown when Download was pressed, not the " +
+                "one a later Check online put in the live set (" + atPressWrite + ", " + (atPressRepair.Replaced ? "replaced" : atPressRepair.Reason) + ")",
+                atPressWrite == PackWrite.Leave && !atPressRepair.Replaced && reefKept);
+            foreach (string leftover in Directory.GetFiles(dir))
+                if (Path.GetFileName(leftover).IndexOf("reef", StringComparison.OrdinalIgnoreCase) >= 0) File.Delete(leftover);
+
+            // ---- round 4 (point a) ---- a write whose staging CreateNew meets a file it did not create never deletes that file.
+            string notOurs = Path.Combine(dir, ".shoal.txt.staging-notours");
+            File.WriteAllText(notOurs, "someone else's file");
+            Func<string, string> savedStaging = StagingNameForSelfTest;
+            Exception stagingThrew = null;
+            try
+            {
+                StagingNameForSelfTest = delegate { return notOurs; };
+                WriteNewPackAsync(Path.Combine(dir, "shoal.txt"), fresh, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch (Exception ex) { stagingThrew = ex; }
+            finally { StagingNameForSelfTest = savedStaging; }
+            bool notOursKept = File.Exists(notOurs) && File.ReadAllText(notOurs) == "someone else's file";
+            ok &= SelfTestCheck(sb, "packs (N-audit-1106-216): a write deletes only a staging file it created, never one already at that name (" +
+                (stagingThrew == null ? "no error" : stagingThrew.GetType().Name) + ", " + (notOursKept ? "kept" : "deleted") + ")",
+                stagingThrew is IOException && notOursKept && !File.Exists(Path.Combine(dir, "shoal.txt")));
+            try { File.Delete(notOurs); } catch { }
+
             // A new pack whose write is cancelled leaves no file at its name, and nothing staged beside it.
             var cancelled = new System.Threading.CancellationTokenSource();
             cancelled.Cancel();

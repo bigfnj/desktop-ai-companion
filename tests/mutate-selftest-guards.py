@@ -30937,11 +30937,8 @@ CASES = (
     # Re-pointed in round 3 (Codex ff5c1ae9, point 6): the importer path is gone; the held file is what becomes the backup.
     ("lane bl/d r2: fortunes repair: the importer deletes the refused copy on the repair path too (N-audit-1106-216)",
      FORTUNES_MODULE,
-     b'                string kept = KeepAsBackup(held, directory, id);\n'
-     b'                if (published) return new RepairResult { Replaced = true, Kept = kept };\n',
-     b'                File.Delete(held);\n'
-     b'                string kept = null;\n'
-     b'                if (published) return new RepairResult { Replaced = true, Kept = kept };\n',
+     b'                if (failure == null) return new RepairResult { Replaced = true, Kept = KeepAsBackup(held, directory, id) };\n',
+     b'                if (failure == null) { File.Delete(held); return new RepairResult { Replaced = true, Kept = null }; }\n',
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
      "packs (N-audit-1106-216): downloading a pack on disk the loader refused replaces it and keeps the refused copy"),
@@ -31052,22 +31049,77 @@ CASES = (
      "packs (N-audit-1106-216): a refused file edited after it was listed is never replaced"),
     ("lane bl/d r3 point 6: a changed refused file is not put back (N-audit-1106-216)",
      FORTUNES_MODULE,
-     b'                File.Move(held, original);\n'
-     b'                return new RepairResult { Reason = id + ".txt changed after the list was made, so it was left as it is; check online again to replace it" };\n',
-     b'                throw new IOException("not put back");\n',
+     b'                    File.Move(held, original);\n'
+     b'                    return new RepairResult { Reason = id + ".txt changed after the list was made, so it was left as it is; check online again to replace it" };\n',
+     b'                    throw new IOException("not put back");\n',
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
-     "packs (N-audit-1106-216): a refused file edited after it was listed is never replaced"),
+     # A declared two-label owner since round 4: the press-bound witness's changed file takes the same way back.
+     ("packs (N-audit-1106-216): a refused file edited after it was listed is never replaced",
+      "packs (N-audit-1106-216): the digest a repair is bound to is the one shown when Download was pressed")),
     ("lane bl/d r3 point 6: a cancelled new pack leaves its staging file (N-audit-1106-216)",
      FORTUNES_MODULE,
-     b'                if (!published) { try { File.Delete(staging); } catch { } }\n',
-     b'                if (!published && staging == null) { try { File.Delete(staging); } catch { } }\n',
+     b'                if (created && !published) { try { File.Delete(staging); } catch { } }\n',
+     b'                if (created && !published && staging == null) { try { File.Delete(staging); } catch { } }\n',
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
-     # A declared two-label owner: every write that fails leaves its staging file, the refused create-new one included,
-     # which the WITNESS sees.
+     # A declared four-label owner since round 4: every write that fails leaves its staging file, the refused create-new
+     # one (the WITNESS) and the two failed repairs' included.
      ("packs (N-audit-1106-216): a new pack whose write is cancelled leaves no file at its name and nothing staged",
-      "packs: WITNESS (N-audit-1106-216) the repair leaves no held, staging or backup file under a private name")),
+      "packs: WITNESS (N-audit-1106-216) the repair leaves no held, staging or backup file under a private name",
+      "packs (N-audit-1106-216): a repair cancelled while it publishes puts the listed copy back at its own name",
+      "packs (N-audit-1106-216): a repair whose write fails for another reason (a full disk) puts the listed copy back")),
+    # ---- lane bl/d round 4 (Codex d4443cdc) ---- every failed publication puts the listed copy back; only a staging file
+    # the write created is deleted; the repair is bound to the digests shown at the press.
+    ("lane bl/d r4: a repair catches only an IOException from its publication (N-audit-1106-216)",
+     FORTUNES_MODULE,
+     b'                catch (Exception ex) { failure = ex; }   // EVERY failure: cancellation, a full disk, a taken name (Codex d4443cdc, a)\n',
+     b'                catch (IOException ex) { failure = ex; }\n',
+     FORTUNES_CSPROJ, FORTUNES_DLL,
+     "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "packs (N-audit-1106-216): a repair cancelled while it publishes puts the listed copy back at its own name"),
+    # A declared two-label owner: without the put-back both failed publications leave the listed copy under a backup name.
+    ("lane bl/d r4: a failed publication does not put the listed copy back (N-audit-1106-216)",
+     FORTUNES_MODULE,
+     b'                if (!File.Exists(original))\n'
+     b'                {\n'
+     b'                    try\n'
+     b'                    {\n'
+     b'                        File.Move(held, original);\n'
+     b'                        return new RepairResult { Reason = id + ".txt was not replaced: " + FailureCause(failure) + "; it was left as it was" };\n',
+     b'                if (!File.Exists(original) && held == null)\n'
+     b'                {\n'
+     b'                    try\n'
+     b'                    {\n'
+     b'                        File.Move(held, original);\n'
+     b'                        return new RepairResult { Reason = id + ".txt was not replaced: " + FailureCause(failure) + "; it was left as it was" };\n',
+     FORTUNES_CSPROJ, FORTUNES_DLL,
+     "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     ("packs (N-audit-1106-216): a repair cancelled while it publishes puts the listed copy back at its own name",
+      "packs (N-audit-1106-216): a repair whose write fails for another reason (a full disk) puts the listed copy back")),
+    ("lane bl/d r4: a write failure is worded as a file that appeared (N-audit-1106-216)",
+     FORTUNES_MODULE,
+     b'            return "the write failed (" + failure.GetType().Name + ": " + failure.Message + ")";\n',
+     b'            return "a file appeared";\n',
+     FORTUNES_CSPROJ, FORTUNES_DLL,
+     "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "packs (N-audit-1106-216): a repair whose write fails for another reason (a full disk) puts the listed copy back"),
+    ("lane bl/d r4: a write deletes a staging file it did not create (N-audit-1106-216)",
+     FORTUNES_MODULE,
+     b'                if (created && !published) { try { File.Delete(staging); } catch { } }\n',
+     b'                if ((created || !created) && !published) { try { File.Delete(staging); } catch { } }\n',
+     FORTUNES_CSPROJ, FORTUNES_DLL,
+     "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "packs (N-audit-1106-216): a write deletes only a staging file it created"),
+    ("lane bl/d r4: the digests shown are the live set itself (N-audit-1106-216)",
+     FORTUNES_MODULE,
+     b'            var shown = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);\n'
+     b'            if (pending == null || refusedOnDisk == null) return shown;\n',
+     b'            var shown = refusedOnDisk as Dictionary<string, string> ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);\n'
+     b'            if (pending == null || refusedOnDisk == null) return shown;\n',
+     FORTUNES_CSPROJ, FORTUNES_DLL,
+     "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "packs (N-audit-1106-216): the digest a repair is bound to is the one shown when Download was pressed"),
     # ---- lane bl/d round-2 rework (Codex bdd89f78) ----
     # Point 1: a press commits only while the key store is as it found it; only Validate proves a key.
     ("lane bl/d rw2 point 1: a Remove of nothing does not invalidate a running press (N-audit-1106-278)",
