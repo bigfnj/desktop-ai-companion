@@ -899,6 +899,38 @@ class HygieneAnchorCheck(ScratchCase):
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("--check reads only", proc.stderr)
 
+    # ---- lane 1108-t ---- N-bd-int-w3-16: --check reads every witness, so a selection or an ignored argument is refused
+    # before a single anchor is counted (no "witnesses, 0 stale" summary the offline row would accept).
+    def check_refusal(self, *extra):
+        proc = subprocess.run([sys.executable, "-B", "-X", "utf8", str(TESTS / "run_agentbroker_hygiene_mutations.py"),
+                               "--check", *extra], capture_output=True, text=True, timeout=300)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def test_HYGIENE_CHECK_CASE_REFUSED(self):
+        code, out, err = self.check_refusal("--case", self.hygiene.WITNESSES[0].name)
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("--check reads every witness", err)
+        self.assertNotIn("stale", out)
+
+    def test_HYGIENE_CHECK_OUTPUT_REFUSED(self):
+        code, out, err = self.check_refusal("--output", str(self.scratch / "never-written"))
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("--check reads every witness", err)
+        self.assertNotIn("stale", out)
+        self.assertFalse((self.scratch / "never-written").exists())
+
+    def test_HYGIENE_CHECK_HEALTHY_GROUP_REFUSED(self):
+        code, out, err = self.check_refusal("--healthy-group", "worker:--instructions-only")
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("--check reads every witness", err)
+        self.assertNotIn("stale", out)
+
+    def test_HYGIENE_CHECK_WHOLE_INVENTORY_WITNESS(self):
+        # WITNESS for the three refusals: --check alone still runs and prints its summary for every witness.
+        code, out, err = self.check_refusal()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("%d witnesses, 0 stale" % len(self.hygiene.WITNESSES), out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30966,6 +30966,28 @@ CASES = (
      b"    if False:\n",
      None, None, MUTATION_UNITTESTS, None,
      "test_GUARDS_NOT_RUN_REAL_INPUT_OUTCOME"),
+    # ---- lane 1108-t ----
+    # AgentBroker 1.10.8 campaign, lane T (tests, tooling, CI). The two AgentBroker mutation runners' own Python, graded
+    # through the mutation-infrastructure unit tests. "lane 1108-t:" for one --only.
+    # N-bd-int-w3-16: the hygiene runner's --check accepts each argument it would ignore again, one per case.
+    ("lane 1108-t: hygiene --check accepts --case again (N-bd-int-w3-16)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b"        if options.case or options.output is not None or options.healthy_group:\n",
+     b"        if options.output is not None or options.healthy_group:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_HYGIENE_CHECK_CASE_REFUSED"),
+    ("lane 1108-t: hygiene --check accepts --output again (N-bd-int-w3-16)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b"        if options.case or options.output is not None or options.healthy_group:\n",
+     b"        if options.case or options.healthy_group:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_HYGIENE_CHECK_OUTPUT_REFUSED"),
+    ("lane 1108-t: hygiene --check accepts --healthy-group again (N-bd-int-w3-16)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b"        if options.case or options.output is not None or options.healthy_group:\n",
+     b"        if options.case or options.output is not None:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_HYGIENE_CHECK_HEALTHY_GROUP_REFUSED"),
     # ---- lane bl/d ----
     # Backlog burn-down 2026-11-25, lane D (host-modules). Classic window geometry in FormCompanion, graded by
     # --hardening-selftest's staged pets. "lane bl/d:" for one --only.

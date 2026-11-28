@@ -2396,6 +2396,11 @@ def main() -> int:
     if options.check:
         if options.apply:
             raise SystemExit("--check reads only; it cannot be combined with --apply")
+        # N-bd-int-w3-16: --check reads every witness. A --case narrowed it to the selection and still printed the
+        # "N witnesses, 0 stale" summary the offline row accepts for the whole inventory, and --output and --healthy-group
+        # were ignored; each is refused, as mutate-selftest-guards.py --check-patterns refuses --only.
+        if options.case or options.output is not None or options.healthy_group:
+            raise SystemExit("--check reads every witness; it cannot be combined with --case, --output or --healthy-group")
         return check_anchors(selected)
     extras = []
     for text in options.healthy_group:
