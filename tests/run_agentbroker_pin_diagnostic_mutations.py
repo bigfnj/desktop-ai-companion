@@ -3,6 +3,9 @@
 List the witnesses without changing files or starting processes:
   python -X utf8 tests/run_agentbroker_pin_diagnostic_mutations.py
 
+Count every witness's anchors as --apply would meet them, building and writing nothing (the offline runner runs this):
+  python -X utf8 tests/run_agentbroker_pin_diagnostic_mutations.py --check
+
 In an exclusively reserved build window, run the witnesses and retain evidence:
   python -X utf8 tests/run_agentbroker_pin_diagnostic_mutations.py --apply
 
@@ -1172,8 +1175,50 @@ def replace_exact(raw: bytes, before: str, after: str, expected_count: int = 1) 
     old = before.replace("\n", newline).encode("utf-8")
     new = after.replace("\n", newline).encode("utf-8")
     if raw.count(old) != expected_count:
-        raise RuntimeError("Mutation anchor did not match its exact expected occurrence count.")
+        raise RuntimeError(f"Mutation anchor did not match its exact expected occurrence count: expected {expected_count}, "
+                           f"found {raw.count(old)}: {before[:80]!r}")
     return raw.replace(old, new, expected_count)
+
+
+def mutated_source(witness: "Witness", raw: bytes) -> bytes:
+    """A witness's replacements applied IN ORDER to raw, each against its expected count: Runner.mutate writes exactly
+    this, and --check computes exactly this in memory, so the two cannot count an anchor differently."""
+    changed = raw
+    for index, (before, after) in enumerate(witness.replacements):
+        expected = witness.replacement_counts[index] if witness.replacement_counts else 1
+        changed = replace_exact(changed, before, after, expected)
+    return changed
+
+
+def check_anchors(selected) -> int:
+    """N-bd-int-w3-15 (S-012, marathon-1106 DECISIONS 121): every witness's anchors counted as --apply will meet them,
+    through mutated_source on the source's current bytes; nothing is built, written or started. A rewritten anchor used
+    to be noticed only by an --apply run. Also refused here, as --apply would refuse them: a source key with no file, a
+    source whose rebuilt artefact is unknown, a family with no test project, and counts that do not pair with the
+    replacements. 1 on any such witness; the last line is the summary the offline runner requires."""
+    bad = 0
+    for witness in selected:
+        relative = SOURCES.get(witness.source)
+        if relative is None or not (ROOT / relative).is_file():
+            print(f"NO_SOURCE {witness.name}: {witness.source} ({relative})")
+            bad += 1
+            continue
+        if witness.family not in PROJECTS:
+            print(f"UNKNOWN_FAMILY {witness.name}: {witness.family}")
+            bad += 1
+            continue
+        if witness.replacement_counts and len(witness.replacement_counts) != len(witness.replacements):
+            print(f"STALE {witness.name}: {len(witness.replacements)} replacements but {len(witness.replacement_counts)} counts")
+            bad += 1
+            continue
+        try:
+            mutation_artifact(witness.source)
+            mutated_source(witness, (ROOT / relative).read_bytes())
+        except RuntimeError as error:
+            print(f"STALE {witness.name}: {error}")
+            bad += 1
+    print(f"{len(selected)} witnesses, {bad} stale")
+    return 1 if bad else 0
 
 
 class Runner:
@@ -1209,10 +1254,7 @@ class Runner:
     def mutate(self, witness: Witness) -> None:
         self.expect_restored()
         relative = SOURCES[witness.source]
-        changed = self.original[relative]
-        for index, (before, after) in enumerate(witness.replacements):
-            expected = witness.replacement_counts[index] if witness.replacement_counts else 1
-            changed = replace_exact(changed, before, after, expected)
+        changed = mutated_source(witness, self.original[relative])
         self.owned_current[relative] = changed
         refuse_links(ROOT / relative)
         (ROOT / relative).write_bytes(changed)
@@ -1430,7 +1472,15 @@ def main() -> int:
     parser.add_argument("--case", action="append", choices=[item.name for item in WITNESSES],
                         help="Select an explicit witness; repeat to select more than one.")
     parser.add_argument("--output", type=Path, help="A new artifacts/pin-diagnostic-mutations-<label> evidence directory.")
+    parser.add_argument("--check", action="store_true",
+                        help="Count every witness's anchors in order, in memory, as --apply meets them; builds and writes nothing.")
     args = parser.parse_args()
+    if args.check:
+        # Every witness or none, as hygiene's --check and mutate-selftest-guards.py --check-patterns: a selection would print
+        # the same summary the offline row accepts for the whole inventory (N-bd-int-w3-16).
+        if args.apply or args.case or args.output is not None:
+            raise SystemExit("--check reads every witness; it cannot be combined with --apply, --case or --output")
+        return check_anchors(WITNESSES)
     selected = [item for item in WITNESSES if not args.case or item.name in args.case]
     families = tuple(family for family in PROJECTS if any(item.family == family for item in selected))
     if not args.apply:

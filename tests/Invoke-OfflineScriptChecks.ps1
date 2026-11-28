@@ -292,6 +292,10 @@ Invoke-CheckedChild 'mutate-selftest-guards.py --check-patterns' $PythonExecutab
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-selftest-guards.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
 Invoke-CheckedChild 'run_agentbroker_hygiene_mutations.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_hygiene_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
+# The pin-diagnostic runner's anchors too (N-bd-int-w3-15, AgentBroker 1.10.8 lane T): it had no read-only mode, so a
+# rewritten anchor was noticed only by an --apply run, which builds and mutates for an hour.
+Invoke-CheckedChild 'run_agentbroker_pin_diagnostic_mutations.py --check' $PythonExecutable `
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_pin_diagnostic_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
 # The parity policy registry build proof and its declaration grammar and CLI isolation units (N-parity-1107-03 C8,
 # N-bd-host-policy-1-03). run-gate.ps1 ran both modes and CI neither, so a change that broke the REGISTRY.json build proof
 # or the grammar passed CI and failed only the local gate. Here, in the runner both the gate and build.yml call, judged by

@@ -30988,6 +30988,28 @@ CASES = (
      b"        if options.case or options.output is not None:\n",
      None, None, MUTATION_UNITTESTS, None,
      "test_HYGIENE_CHECK_HEALTHY_GROUP_REFUSED"),
+    # N-bd-int-w3-15: the pin-diagnostic runner's --check. A stale anchor is printed but not counted, so the summary says
+    # 0 stale; a selection is accepted again; the witness's own counts are ignored (this one changes --apply's count too,
+    # through the shared mutated_source, so the real inventory's 3-count witness reads stale as well).
+    ("lane 1108-t: pin --check prints a stale anchor but does not count it (N-bd-int-w3-15)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'            print(f"STALE {witness.name}: {error}")\n            bad += 1\n',
+     b'            print(f"STALE {witness.name}: {error}")\n',
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_PIN_CHECK_STALE_ANCHOR_FAILS", "test_PIN_CHECK_COUNTS_ARE_THE_WITNESS_OWN",
+      "test_PIN_CHECK_SECOND_ANCHOR_COUNTED_IN_ORDER", "test_PIN_CHECK_SECOND_WITNESS_STALE_FAILS")),
+    ("lane 1108-t: pin --check accepts --case again (N-bd-int-w3-15)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b"        if args.apply or args.case or args.output is not None:\n",
+     b"        if args.apply or args.output is not None:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_PIN_CHECK_REFUSES_APPLY_CASE_AND_OUTPUT"),
+    ("lane 1108-t: pin --check and --apply ignore a witness's own anchor counts (N-bd-int-w3-15)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b"        expected = witness.replacement_counts[index] if witness.replacement_counts else 1\n",
+     b"        expected = 1\n",
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_PIN_CHECK_COUNTS_ARE_THE_WITNESS_OWN", "test_PIN_CHECK_WHOLE_INVENTORY_WITNESS")),
     # ---- lane bl/d ----
     # Backlog burn-down 2026-11-25, lane D (host-modules). Classic window geometry in FormCompanion, graded by
     # --hardening-selftest's staged pets. "lane bl/d:" for one --only.
