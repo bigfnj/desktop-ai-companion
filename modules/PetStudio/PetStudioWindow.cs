@@ -1274,39 +1274,6 @@ namespace DesktopAICompanion.PetStudioModule
         // another; assigned in the constructor because PickSkin needs this window as the dialog's owner.
         private readonly Func<IReadOnlyList<DetectedSkin>, DetectedSkin> _skinPicker;
 
-        /// <summary>The explicit choice of an earlier version (PackImport.InstallPackAsked): every candidate on its own line, by
-        /// pack id and member ids, none selected, so Enter chooses nothing; Replace takes the highlighted one, Cancel (or
-        /// closing) answers -1.</summary>
-        private int PickEarlierVersion(string question, IReadOnlyList<string> candidates)
-        {
-            var list = new ListBox { MinWidth = 420, MaxHeight = 320, Margin = new Thickness(0, 6, 0, 6) };
-            foreach (string c in candidates) list.Items.Add(new ListBoxItem { Content = c });
-            int chosen = -1;
-            var dialog = new Window
-            {
-                Title = "Which earlier version?",
-                Owner = this,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                SizeToContent = SizeToContent.WidthAndHeight,
-                ResizeMode = ResizeMode.NoResize,
-                ShowInTaskbar = false,
-            };
-            var replace = new Button { Content = "Replace", Padding = new Thickness(10, 3, 10, 3), MinWidth = 80, IsEnabled = false };
-            var cancel = new Button { Content = "Cancel", Padding = new Thickness(10, 3, 10, 3), MinWidth = 80, IsCancel = true, IsDefault = true, Margin = new Thickness(6, 0, 0, 0) };
-            list.SelectionChanged += delegate { replace.IsEnabled = list.SelectedIndex >= 0; };
-            replace.Click += delegate { chosen = list.SelectedIndex; dialog.DialogResult = chosen >= 0; };
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            buttons.Children.Add(replace);
-            buttons.Children.Add(cancel);
-            var panel = new StackPanel { Margin = new Thickness(12) };
-            panel.Children.Add(new TextBlock { Text = question, TextWrapping = TextWrapping.Wrap, MaxWidth = 560 });
-            panel.Children.Add(list);
-            panel.Children.Add(buttons);
-            dialog.Content = panel;
-            _theme.Apply(dialog);
-            return dialog.ShowDialog() == true ? chosen : -1;
-        }
-
         /// <summary>The modal list of the skins an archive holds, by name: Convert takes the highlighted one,
         /// Cancel (or closing the dialog) takes nothing. Built in code like the rest of the window. A skin that
         /// ships no conf says so, since it converts with the bundled behaviour set.</summary>
@@ -1765,10 +1732,7 @@ namespace DesktopAICompanion.PetStudioModule
                     return MessageBox.Show(this, question, "Install pack", MessageBoxButton.OKCancel, MessageBoxImage.Question,
                         MessageBoxResult.Cancel) == MessageBoxResult.OK;
                 },
-                delegate { return _pack; },
-                // The approved replace map is kept in Studio's settings until the install completes, and an ambiguous
-                // resume with none is the author's explicit choice (Codex's re-review of N-audit-1106-309, P1 2).
-                _settings, PickEarlierVersion);
+                delegate { return _pack; });
             SetStatus(outcome.Message);
             // And in the pack report, when anything was written: the status bar is the next analysis verdict's, and a
             // member analysis still in flight overwrote a partial install's list of what went in and under which ids

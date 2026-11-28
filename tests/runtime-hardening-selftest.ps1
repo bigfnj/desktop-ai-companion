@@ -6134,7 +6134,7 @@ Assert-True ($w3sInstall.IndexOf($w3sGuard) -ge 0 -and $w3sInstall.IndexOf($w3sG
     $w3sPreview.IndexOf($w3sGuard) -ge 0 -and $w3sPreview.IndexOf($w3sGuard) -lt $w3sPreview.IndexOf('PackImport.PreviewPack(')) (
     'w3-studio-1: Install pack and Preview pack refuse while an import holds the window (N-audit-1106-047)')
 Assert-True ($w3sInstall -cmatch 'PackConversionResult pack = _pack;' -and $w3sInstall -cmatch 'PackImport\.InstallPackAsked\(pack, title, _pets,' -and
-    $w3sInstall -cmatch 'delegate \{ return _pack; \},' -and $w3sInstall -cnotmatch 'PackImport\.InstallPack\(' -and
+    $w3sInstall -cmatch 'delegate \{ return _pack; \}\);' -and $w3sInstall -cnotmatch 'PackImport\.InstallPack\(' -and
     'PackImport.InstallPack(_pack, _packTitle, _pets, null)' -cmatch 'PackImport\.InstallPack\(') (
     'w3-studio-1: Install pack installs the pack captured at its click, through InstallPackAsked (WITNESS: the old call matches)')
 # N-audit-1106-317: the outcome, a partial install's list of ids included, also goes to the pack report, where a member

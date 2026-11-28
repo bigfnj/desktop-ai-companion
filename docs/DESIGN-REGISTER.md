@@ -8198,11 +8198,18 @@ Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader co
   (N-bd-host-policy-1-04, the docstring states the scope): the base grammar's owners are the comparer and the host.
 - The parity command's optional trace-off argument is the bare word `off`, lane A's spelling, not a `--` flag
   (N-bd-host-policy-1-06), so the comparer's driver and the host agree on one argument.
-- Companion Studio's Install pack checks each write's own target immediately before it (Codex's re-review of
-  N-audit-1106-309, P1): a replaced id must still be held by the owner the question showed, a fresh id must still be
-  vacant, and a listing that cannot be read stops the install. The host's `ICompanionManager.InstallType` takes no
-  expected owner and gains none: Companion Studio is the only module that writes pack members, one at a time on its UI
-  thread, so the check in Studio is the whole precondition. A second writer of pack members would need a host-side
+- Companion Studio's Install pack writes no folder another pack holds (N-audit-1106-309, owner decision revised from
+  (a) to (c) on 2026-11-28 after Codex's third look). It replaces only THIS pack's own earlier install, found by its
+  pack id; an updated pack has a new pack id, installs beside the earlier copy under fresh ids, and its outcome names the
+  earlier copy, says it stays installed and says how to remove it. The earlier-version replace, its resume, its saved
+  target map and its choice dialog were withdrawn whole: three reviews found overwrite paths in a resumable
+  multi-folder replace inside a module the host gives no transaction. Not a defect that an updated pack leaves two
+  main members in Add a companion: that is the price of overwriting nothing, and the message says which to remove.
+- Each Install pack write checks its own target immediately before it (Codex's re-review of N-audit-1106-309, P1): a
+  replaced id must still hold this pack's own member under the key the question named, a fresh id must still be
+  vacant, and a listing that cannot be read stops the install. `ICompanionManager.InstallType` takes no expected owner
+  and gains none: Companion Studio is the only module that writes pack members, one at a time on its UI thread, so the
+  check in Studio is the precondition for a replace. A second writer of pack members would need a host-side
   precondition or shared serialization.
 - A string parameter read that is not a String (N-bd-host-mute-1-02, decided after the burn-down's pause) goes to
   `TickWorld.NonStringRead`, a hook and not an observer event, once per (type, parameter); the host logs that one line

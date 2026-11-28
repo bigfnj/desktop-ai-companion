@@ -5145,14 +5145,14 @@ CASES = (
         "remembrance-1: whisper-cli is put in its kill-on-close job",
     ),
     # ---- lane bl/b ----
-    # Re-pointed by bl/b (Codex re-review ba2424f7 point 2): the window's InstallPackAsked call gained the settings and the
-    # explicit chooser after its shownAfter delegate, so the check reads that delegate followed by a comma. The case puts
-    # back the defect the check exists for, the delegate answering the pack captured at the click instead of the field.
+    # Added by bl/b: the w3-studio-1 check reads the window's shownAfter delegate, and no case broke that half. The case
+    # puts back the defect it exists for, the delegate answering the pack captured at the click instead of the field.
+    # (Codex's third look, b3048427, took the settings and the chooser back out of the call, so it ends the call again.)
     (
         "bl/b: Install pack's question checks the captured pack against itself (N-audit-1106-047)",
         os.path.join(REPO, "modules", "PetStudio", "PetStudioWindow.cs"),
-        b"                delegate { return _pack; },\n",
-        b"                delegate { return pack; },\n",
+        b"                delegate { return _pack; });\n",
+        b"                delegate { return pack; });\n",
         "w3-studio-1: Install pack installs the pack captured",
     ),
     # ---- burndown/w3-studio-1 ----
