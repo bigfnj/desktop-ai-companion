@@ -233,8 +233,8 @@ namespace DesktopAICompanion.Plugins
         /// declaring <paramref name="id"/>, so the uniqueness check can be asked about a module whose getter has since failed.</summary>
         internal void AdmitForSelfTest(IModule module, string folder, string id)
         {
+            // No PublishSnapshot: the uniqueness check reads the admitted ids, and Modules is the loader's own adds alone.
             _loaded.Add(new Loaded { Module = module, Folder = folder, Id = id });
-            PublishSnapshot();
         }
 
         private static bool IsPendingRemoval(string dir, IReadOnlyCollection<string> pendingRemoval)
