@@ -6980,7 +6980,46 @@ CASES = (
      b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n'
      b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n",
      b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n',
-     "lane bl/e: PetStudio ships native\\NOTICE-libwebp.txt as one copied item with no Condition, and the notices name it -- copy settings"),
+     "lane bl/e: PetStudio ships native\\NOTICE-libwebp.txt as one copied item with no Condition, petstudio.zip carries it and the notices name it -- copy settings"),
+    # Codex's round-2 review of lane E (c85e1e74), point 6: ONE metadata reader for the licence items (attribute or child, any
+    # case), an Import inside a Directory.Build.targets reported (that file does not exist, so its leg is manual and creates
+    # one), a Condition on PetStudio's copy metadata, and the committed petstudio.zip carrying the engine's notice.
+    ("lane-e-licence: the metadata reader stops reading attributes",
+     HARDENING,
+     b"    @(@($leItem.Attributes | Where-Object { $_.LocalName -ieq $leName } | ForEach-Object { $_.Value.Trim() }) +\n",
+     b"    @(@() +\n",
+     "lane bl/e: WITNESS the licence metadata reader reads attribute, child and lowercase spellings"),
+    ("lane-e-licence: the targets reader stops reporting an Import",
+     HARDENING,
+     b"$leImports = @($leDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' } | ForEach-Object { $_.GetAttribute('Project') })",
+     b"$leImports = @()",
+     "lane bl/e: WITNESS the licence metadata reader reads attribute, child and lowercase spellings"),
+    ("lane-e-licence: an attribute-only licence item set to Never is judged, not missed",
+     os.path.join(REPO, "modules", "Reminder", "Reminder.csproj"),
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt">\n'
+     b"      <Link>ICALNET_LICENSE.txt</Link>\n"
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n"
+     b"    </None>\n",
+     b'    <None Include="..\\..\\packaging\\licenses\\ICALNET_LICENSE.txt" Link="ICALNET_LICENSE.txt" CopyToOutputDirectory="Never" />\n',
+     "-- Reminder ICALNET_LICENSE.txt: not copied to the output"),
+    ("lane-e-licence: a Condition on PetStudio's copy metadata",
+     os.path.join(REPO, "modules", "PetStudio", "PetStudio.csproj"),
+     b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n'
+     b"      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>\n",
+     b'    <None Include="..\\..\\tools\\ShimejiConvert.Engine\\native\\NOTICE-libwebp.txt" Link="native\\NOTICE-libwebp.txt">\n'
+     b"      <CopyToOutputDirectory Condition=\"'$(Configuration)' == 'Never'\">PreserveNewest</CopyToOutputDirectory>\n",
+     "petstudio.zip carries it and the notices name it -- a Condition on its CopyToOutputDirectory metadata"),
+    ("lane-e-licence: the engine's notice changes and the committed package does not",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "native", "NOTICE-libwebp.txt"),
+     b"dwebp.exe -- bundled WebP decoder\n",
+     b"dwebp.exe -- bundled WebP decoder, edited\n",
+     "petstudio.zip carries it and the notices name it -- petstudio.zip ships a notice that differs from the engine's"),
+    # modules-dist is out of a lane's reach, so a package WITHOUT the entry is stood for by looking for an entry it lacks.
+    ("lane-e-licence: the package lacks the notice entry",
+     HARDENING,
+     b"$_.FullName -ceq 'native/NOTICE-libwebp.txt' })",
+     b"$_.FullName -ceq 'native/NOTICE-libwebp.missing' })",
+     "petstudio.zip carries it and the notices name it -- petstudio.zip holds 0 native/NOTICE-libwebp.txt entries"),
     # N-fulltier-1123-06: a plain build of ModuleKit or Contracts embeds untracked or all sources again.
     # "lane-e-kitbytes:" for one --only.
     ("lane-e-kitbytes: ModuleKit stops setting EmbedUntrackedSources false",

@@ -7821,6 +7821,38 @@ $bdcNamesItem = {
     $bdcIncludePath = & $bdcMsbuildPath $bdcDir $bdcInclude
     return ($null -eq $bdcSpecPath -or $null -eq $bdcIncludePath -or $bdcSpecPath -ieq $bdcIncludePath)
 }
+# ONE METADATA READER (lane bl/e, Codex's round-2 review c85e1e74): an item's metadata as MSBuild reads it, from an attribute
+# or a child element, its name in any case, every value it finds (MSBuild takes the last, so more than one is a fault). The
+# licence items are found, counted and judged for copying through it, so a valid attribute-only spelling is read, not missed.
+$leMetaValues = {
+    param([System.Xml.XmlElement] $leItem, [string] $leName)
+    @(@($leItem.Attributes | Where-Object { $_.LocalName -ieq $leName } | ForEach-Object { $_.Value.Trim() }) +
+      @($leItem.ChildNodes | Where-Object { $_ -is [System.Xml.XmlElement] -and $_.LocalName -ieq $leName } | ForEach-Object { $_.InnerText.Trim() }))
+}
+# What a Directory.Build.targets text holds for this check: its None Remove and Update specs, and every Import, which this
+# check does not resolve, so each is reported as an unresolved import.
+$leTargetsFacts = {
+    param([string] $leText)
+    $leDoc = New-Object System.Xml.XmlDocument
+    $leDoc.LoadXml($leText)
+    $leRemoves = @(); $leUpdates = @()
+    foreach ($leNone in @($leDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'None' })) {
+        if ($leNone.HasAttribute('Remove')) { $leRemoves += @($leNone.GetAttribute('Remove') -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }) }
+        if ($leNone.HasAttribute('Update')) { $leUpdates += @($leNone.GetAttribute('Update') -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }) }
+    }
+    $leImports = @($leDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' } | ForEach-Object { $_.GetAttribute('Project') })
+    [pscustomobject]@{ Removes = $leRemoves; Updates = $leUpdates; Imports = $leImports }
+}
+# WITNESS for both readers, on synthetic XML: the attribute-only, the child and the lowercase spellings are each read, two
+# settings are both seen, and an Import inside a targets file is reported.
+$leWitnessDoc = New-Object System.Xml.XmlDocument
+$leWitnessDoc.LoadXml('<Project><ItemGroup><None Include="a" Link="A.txt" CopyToOutputDirectory="Always" /><None Include="b"><link>B.txt</link><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><copytooutputdirectory>Never</copytooutputdirectory></None></ItemGroup></Project>')
+$leWitnessItems = @($leWitnessDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'None' })
+$leWitnessTargets = & $leTargetsFacts '<Project><Import Project="shared.targets" /><ItemGroup><None Remove="x.txt" /></ItemGroup></Project>'
+Assert-True ((@(& $leMetaValues $leWitnessItems[0] 'Link') -join '|') -ceq 'A.txt' -and (@(& $leMetaValues $leWitnessItems[0] 'CopyToOutputDirectory') -join '|') -ceq 'Always' -and
+             (@(& $leMetaValues $leWitnessItems[1] 'Link') -join '|') -ceq 'B.txt' -and (@(& $leMetaValues $leWitnessItems[1] 'CopyToOutputDirectory') -join '|') -ceq 'PreserveNewest|Never' -and
+             (@($leWitnessTargets.Imports) -join '|') -ceq 'shared.targets' -and (@($leWitnessTargets.Removes) -join '|') -ceq 'x.txt') (
+    'lane bl/e: WITNESS the licence metadata reader reads attribute, child and lowercase spellings, and the targets reader reports an Import')
 foreach ($bdcModule in $bdcLicenceShips.Keys) {
     $bdcProjectPath = Join-Path $repoRoot ('modules\' + $bdcModule + '\' + $bdcModule + '.csproj')
     $bdcProjectDir = Split-Path -Parent $bdcProjectPath
@@ -7834,30 +7866,27 @@ foreach ($bdcModule in $bdcLicenceShips.Keys) {
         ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })
     # (lane bl/e, N-bd-coordinator-02 (2)) An SDK project applies Directory.Build.targets AFTER its own body, so a None
     # Remove or Update there acts on these items: each such file beside the project, under modules\ or at the root is read
-    # the same way (none exists today, so nothing is added). An explicit Import is refused, since this check does not read
-    # what it imports; an item under a Target is refused below.
+    # the same way (none exists today, so nothing is added). An explicit Import, in the project or in any of those files, is
+    # refused as unresolved, since this check does not read what it imports; an item under a Target is refused below.
     foreach ($bdcTargetsPath in @((Join-Path $bdcProjectDir 'Directory.Build.targets'), (Join-Path $repoRoot 'modules\Directory.Build.targets'),
                                    (Join-Path $repoRoot 'Directory.Build.targets'))) {
         if (-not (Test-Path -LiteralPath $bdcTargetsPath -PathType Leaf)) { continue }
-        $bdcTargetsDoc = New-Object System.Xml.XmlDocument
-        $bdcTargetsDoc.LoadXml((Get-Content -LiteralPath $bdcTargetsPath -Raw))
-        foreach ($bdcTargetsNone in @($bdcTargetsDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'None' })) {
-            foreach ($bdcVerb in @('Remove', 'Update')) {
-                if (-not $bdcTargetsNone.HasAttribute($bdcVerb)) { continue }
-                $bdcSpecs = @($bdcTargetsNone.GetAttribute($bdcVerb) -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })
-                if ($bdcVerb -ceq 'Remove') { $bdcRemoves += $bdcSpecs } else { $bdcUpdates += $bdcSpecs }
-            }
+        $bdcTargetsFacts = & $leTargetsFacts (Get-Content -LiteralPath $bdcTargetsPath -Raw)
+        $bdcRemoves += @($bdcTargetsFacts.Removes)
+        $bdcUpdates += @($bdcTargetsFacts.Updates)
+        foreach ($bdcTargetsImport in @($bdcTargetsFacts.Imports)) {
+            $bdcLicenceFaults += ($bdcModule + ': ' + $bdcTargetsPath.Substring($repoRoot.Length).TrimStart('\') + ' has an unresolved import of ' +
+                                  $bdcTargetsImport + ', whose None Remove and Update this check does not read')
         }
     }
     foreach ($bdcImport in @($bdcProjectDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'Import' })) {
-        $bdcLicenceFaults += ($bdcModule + ': imports ' + $bdcImport.GetAttribute('Project') + ', whose None Remove and Update this check does not read')
+        $bdcLicenceFaults += ($bdcModule + ': imports ' + $bdcImport.GetAttribute('Project') + ', an unresolved import whose None Remove and Update this check does not read')
     }
     $bdcZip = '`' + $bdcModule.ToLowerInvariant() + '.zip`:'
     $bdcBullet = [regex]::Match($bdcShipsSection, '(?s)\n- ' + [regex]::Escape($bdcZip) + '(.*?)(?=\r?\n- |\r?\n\r?\n|\z)').Groups[1].Value
     foreach ($bdcName in $bdcLicenceShips[$bdcModule]) {
         $bdcFound = @($bdcNones | Where-Object {
-            $_.HasAttribute('Include') -and
-            @($_.ChildNodes | Where-Object { $_.LocalName -ceq 'Link' -and $_.InnerText.Trim() -ceq $bdcName }).Count -gt 0 })
+            $_.HasAttribute('Include') -and @(& $leMetaValues $_ 'Link' | Where-Object { $_ -ceq $bdcName }).Count -gt 0 })
         if ($bdcBullet.IndexOf('`' + $bdcName + '`', [StringComparison]::Ordinal) -lt 0) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': not named for ' + $bdcZip) }
         if ($bdcFound.Count -ne 1) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': ' + $bdcFound.Count + ' items'); continue }
         $bdcItem = $bdcFound[0]
@@ -7880,8 +7909,7 @@ foreach ($bdcModule in $bdcLicenceShips.Keys) {
         # (lane bl/e, N-bd-coordinator-02 (1)) Exactly ONE CopyToOutputDirectory and ONE Link, as children or attributes, in
         # any case: MSBuild matches metadata names in any case and takes the LAST, so a second one set to Never wins.
         foreach ($bdcMeta in @('CopyToOutputDirectory', 'Link')) {
-            $bdcMetaCount = @($bdcItem.ChildNodes | Where-Object { $_.LocalName -ieq $bdcMeta }).Count +
-                            @($bdcItem.Attributes | Where-Object { $_.LocalName -ieq $bdcMeta }).Count
+            $bdcMetaCount = @(& $leMetaValues $bdcItem $bdcMeta).Count
             if ($bdcMetaCount -ne 1) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': ' + $bdcMetaCount + ' ' + $bdcMeta + ' settings, of which MSBuild takes the last') }
         }
         if ($bdcItem.HasAttribute('Exclude')) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': an Exclude on it can drop it (' + $bdcItem.GetAttribute('Exclude') + ')') }
@@ -7889,7 +7917,7 @@ foreach ($bdcModule in $bdcLicenceShips.Keys) {
         if ($bdcRemovedBy.Count) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': a None Remove can take it out again (' + ($bdcRemovedBy -join ';') + ')') }
         $bdcUpdatedBy = @($bdcUpdates | Where-Object { & $bdcNamesItem $bdcProjectDir $_ $bdcInclude })
         if ($bdcUpdatedBy.Count) { $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': a None Update can change it (' + ($bdcUpdatedBy -join ';') + ')') }
-        if (@($bdcItem.ChildNodes | Where-Object { $_.LocalName -ceq 'CopyToOutputDirectory' -and $_.InnerText.Trim() -cmatch '^(PreserveNewest|Always)$' }).Count -eq 0) {
+        if (@(& $leMetaValues $bdcItem 'CopyToOutputDirectory' | Select-Object -Last 1 | Where-Object { $_ -cmatch '^(PreserveNewest|Always)$' }).Count -eq 0) {
             $bdcLicenceFaults += ($bdcModule + ' ' + $bdcName + ': not copied to the output')
         }
         if ($bdcInclude -ceq '$(PkgMicrosoft_ML_OnnxRuntime)\LICENSE') { $bdcOnnxWitness = $true }
@@ -7907,27 +7935,26 @@ Assert-True ($bdcLicenceFaults.Count -eq 0) (
     $(if ($bdcLicenceFaults.Count) { ' -- ' + ($bdcLicenceFaults -join '; ') } else { '' }))
 # PETSTUDIO SHIPS THE LIBWEBP NOTICE (lane bl/e, N-bd-coordinator-02 (4)). PetStudio is outside the fixed list above, and its
 # native\NOTICE-libwebp.txt (the BSD notice of the dwebp decoder petstudio.zip carries) was held by no assertion. Its project
-# must hold exactly one None item whose Link, as an attribute or a child, is native\NOTICE-libwebp.txt, copied to the output
-# (one CopyToOutputDirectory, PreserveNewest or Always), with no Condition on it or any element around it, outside any
-# Choose or Target, its source present, and the notices' petstudio.zip bullet naming native/NOTICE-libwebp.txt.
+# must hold exactly one None item whose Link, as an attribute or a child (read by the one metadata reader above), is
+# native\NOTICE-libwebp.txt, copied to the output (one CopyToOutputDirectory, PreserveNewest or Always), with no Condition on
+# it, on its metadata or on any element around it, outside any Choose or Target, its source present, the notices'
+# petstudio.zip bullet naming native/NOTICE-libwebp.txt, and the committed petstudio.zip carrying that notice.
 $lePetDoc = New-Object System.Xml.XmlDocument
 $lePetDoc.LoadXml((Get-Content -LiteralPath (Join-Path $repoRoot 'modules\PetStudio\PetStudio.csproj') -Raw))
-$lePetLink = {
-    param($leNode)
-    $leLinks = @(@($leNode.Attributes | Where-Object { $_.LocalName -ieq 'Link' } | ForEach-Object { $_.Value }) +
-                 @($leNode.ChildNodes | Where-Object { $_.LocalName -ieq 'Link' } | ForEach-Object { $_.InnerText.Trim() }))
-    return $leLinks
-}
 $lePetItems = @($lePetDoc.SelectNodes('//*') | Where-Object { $_.LocalName -ieq 'None' -and $_.HasAttribute('Include') -and
-    @(& $lePetLink $_ | Where-Object { $_ -ceq 'native\NOTICE-libwebp.txt' }).Count -gt 0 })
+    @(& $leMetaValues $_ 'Link' | Where-Object { $_ -ceq 'native\NOTICE-libwebp.txt' }).Count -gt 0 })
 $lePetFaults = @()
 if ($lePetItems.Count -ne 1) { $lePetFaults += ($lePetItems.Count.ToString() + ' items link native\NOTICE-libwebp.txt') }
 else {
     $lePetItem = $lePetItems[0]
-    $lePetCopies = @(@($lePetItem.Attributes | Where-Object { $_.LocalName -ieq 'CopyToOutputDirectory' } | ForEach-Object { $_.Value }) +
-                     @($lePetItem.ChildNodes | Where-Object { $_.LocalName -ieq 'CopyToOutputDirectory' } | ForEach-Object { $_.InnerText.Trim() }))
+    $lePetCopies = @(& $leMetaValues $lePetItem 'CopyToOutputDirectory')
     if ($lePetCopies.Count -ne 1 -or $lePetCopies[0] -cnotmatch '^(PreserveNewest|Always)$') { $lePetFaults += ('copy settings: ' + ($lePetCopies -join ',')) }
-    if (@(& $lePetLink $lePetItem).Count -ne 1) { $lePetFaults += 'more than one Link' }
+    if (@(& $leMetaValues $lePetItem 'Link').Count -ne 1) { $lePetFaults += 'more than one Link' }
+    # A Condition on its metadata (Codex's round-2 review): MSBuild drops metadata whose Condition is false, so the copy falls
+    # back to not copied while the element still reads as present.
+    foreach ($lePetInner in @($lePetItem.SelectNodes('.//*') | Where-Object { $_.HasAttribute('Condition') })) {
+        $lePetFaults += ('a Condition on its ' + $lePetInner.LocalName + ' metadata')
+    }
     for ($leUp = $lePetItem; $leUp -is [System.Xml.XmlElement]; $leUp = $leUp.ParentNode) {
         if ($leUp.HasAttribute('Condition')) { $lePetFaults += ('a Condition on its ' + $leUp.LocalName) }
         if ($leUp.LocalName -ieq 'Choose' -or $leUp.LocalName -ieq 'Target') { $lePetFaults += ('inside a ' + $leUp.LocalName) }
@@ -7937,8 +7964,25 @@ else {
     }
 }
 if ($bdcShipsSection.IndexOf('- `petstudio.zip`: `native/NOTICE-libwebp.txt`', [StringComparison]::Ordinal) -lt 0) { $lePetFaults += 'the notices do not name it for petstudio.zip' }
+# AND THE PACKAGE SHIPS IT (Codex's round-2 review): the committed modules-dist\petstudio.zip holds native/NOTICE-libwebp.txt,
+# byte for byte the engine's notice, which is what a user receives whatever the project file says.
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$lePetZip = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $repoRoot 'modules-dist\petstudio.zip'))
+try {
+    $lePetEntries = @($lePetZip.Entries | Where-Object { $_.FullName -ceq 'native/NOTICE-libwebp.txt' })
+    if ($lePetEntries.Count -ne 1) { $lePetFaults += ('petstudio.zip holds ' + $lePetEntries.Count + ' native/NOTICE-libwebp.txt entries') }
+    else {
+        $lePetStream = $lePetEntries[0].Open()
+        $lePetMemory = New-Object System.IO.MemoryStream
+        try { $lePetStream.CopyTo($lePetMemory) } finally { $lePetStream.Dispose() }
+        $lePetSource = [System.IO.File]::ReadAllBytes((Join-Path $repoRoot 'tools\ShimejiConvert.Engine\native\NOTICE-libwebp.txt'))
+        if ([Convert]::ToBase64String($lePetMemory.ToArray()) -cne [Convert]::ToBase64String($lePetSource)) { $lePetFaults += 'petstudio.zip ships a notice that differs from the engine''s' }
+    }
+}
+finally { $lePetZip.Dispose() }
 Assert-True ($lePetFaults.Count -eq 0) (
-    'lane bl/e: PetStudio ships native\NOTICE-libwebp.txt as one copied item with no Condition, and the notices name it' +
+    'lane bl/e: PetStudio ships native\NOTICE-libwebp.txt as one copied item with no Condition, petstudio.zip carries it and the notices name it' +
     $(if ($lePetFaults.Count) { ' -- ' + ($lePetFaults -join '; ') } else { '' }))
 # ---- lane bl/e ----
 # A RED MODULE SELF-TEST RUN KEEPS ITS MARKERS IN CI (N-remembrance-pull-shutdown-flake-01). Both of that check's failures were
