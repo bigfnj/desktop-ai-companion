@@ -34,12 +34,19 @@ function Get-IsolatedGateTemp([string]$RepoRoot, [string]$BaseTemp, [string]$Run
 # CreateDirectory let two gates that drew the same id at the same moment share one tree, which a pass then deleted
 # recursively. The claim is a file, artifacts\isolated-gate\<id>.claim, opened with FileMode.CreateNew: the file system lets
 # exactly one contender create it, whoever comes second fails, and that contender takes the next id. The claim stays after
-# the run, so the id is never handed out again. An id whose run root or TEMP is already there (left before claims existed)
-# is passed over too. Both folders are then created by this call; if either creation fails, this call removes what it
-# created (empty folders only, and its own claim) and nothing else, and refuses. CreateDirectory is a parameter so the
-# self-test can make the second creation fail.
+# the run, so the id is never handed out again. The run's TEMP is <base>\dai-ig-<id>, and the base is shared by every
+# checkout started with the same TEMP, so a claim under one checkout cannot hold it (Codex's round-3 review, 4ff79e4a: two
+# checkouts, one base, the same id, both reservations succeeded with one TEMP). The TEMP is claimed too, by
+# <base>\dai-ig-<id>.claim, CreateNew, beside it in the shared base; a contender that loses it gives back the checkout claim
+# it just took and takes the next id. An id whose run root or TEMP is already there (left before claims existed) is passed
+# over too. Both folders are then created by this call; if either creation fails, this call removes what it created (empty
+# folders only, and its two claims) and nothing else, and refuses. CreateDirectory is a parameter so the self-test can make
+# the second creation fail, or run a contender between the checks and the creation.
 function Reserve-IsolatedGateRun([string]$RepoRoot, [string]$BaseTemp, [scriptblock]$NewId, [scriptblock]$CreateDirectory = $null) {
     if ($null -eq $CreateDirectory) { $CreateDirectory = { param($Path) [void][IO.Directory]::CreateDirectory($Path) } }
+    if (-not [IO.Directory]::Exists($BaseTemp)) {
+        throw ('ISOLATED_GATE_RUN_RESERVATION_FAILED: the base TEMP ' + $BaseTemp + ' does not exist, so no run TEMP can be claimed in it.')
+    }
     $claims = Join-Path $RepoRoot 'artifacts\isolated-gate'
     [void][IO.Directory]::CreateDirectory($claims)
     for ($attempt = 0; $attempt -lt 16; $attempt++) {
@@ -47,8 +54,11 @@ function Reserve-IsolatedGateRun([string]$RepoRoot, [string]$BaseTemp, [scriptbl
         $root = Join-Path $claims $id
         $temp = Get-IsolatedGateTemp $RepoRoot $BaseTemp $id
         $claim = Join-Path $claims ($id + '.claim')
+        $tempClaim = $temp + '.claim'
         try { [IO.File]::Open($claim, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose() }
         catch [IO.IOException] { continue }
+        try { [IO.File]::Open($tempClaim, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose() }
+        catch [IO.IOException] { try { [IO.File]::Delete($claim) } catch { }; continue }
         if ([IO.Directory]::Exists($root) -or [IO.File]::Exists($root) -or [IO.Directory]::Exists($temp) -or [IO.File]::Exists($temp)) { continue }
         $created = New-Object 'Collections.Generic.List[string]'
         try {
@@ -60,6 +70,7 @@ function Reserve-IsolatedGateRun([string]$RepoRoot, [string]$BaseTemp, [scriptbl
         catch {
             $why = $_.Exception.Message
             for ($undo = $created.Count - 1; $undo -ge 0; $undo--) { try { [IO.Directory]::Delete($created[$undo], $false) } catch { } }
+            try { [IO.File]::Delete($tempClaim) } catch { }
             try { [IO.File]::Delete($claim) } catch { }
             throw ('ISOLATED_GATE_RUN_RESERVATION_FAILED: run ' + $id + ' could not be created (' + $why + '); what this call ' +
                    'created was removed and nothing else was touched.')

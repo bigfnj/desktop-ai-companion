@@ -64,7 +64,8 @@ Check (-not ([IO.Path]::GetFullPath($outsideBase).TrimEnd('\') + '\').StartsWith
 $igFixtureId = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $igRepo = Join-Path $repo ('artifacts\ig-reserve-' + $igFixtureId)
 $igBase = Join-Path $outsideBase ('ig-base-' + $igFixtureId)
-if ([IO.Directory]::Exists($igRepo) -or [IO.Directory]::Exists($igBase)) { throw 'reservation_fixture_already_exists' }
+$igRepo2 = Join-Path $repo ('artifacts\ig-reserve2-' + $igFixtureId)
+if ([IO.Directory]::Exists($igRepo) -or [IO.Directory]::Exists($igBase) -or [IO.Directory]::Exists($igRepo2)) { throw 'reservation_fixture_already_exists' }
 try {
     $takenRoot = Join-Path $igRepo 'artifacts\isolated-gate\aaaaaaaa'
     $takenTemp = Join-Path $igBase 'dai-ig-bbbbbbbb'
@@ -110,13 +111,31 @@ try {
     Check ($failed.StartsWith('ISOLATED_GATE_RUN_RESERVATION_FAILED: ', [StringComparison]::Ordinal) -and
            -not [IO.Directory]::Exists((Join-Path $igRepo 'artifacts\isolated-gate\gggggggg')) -and
            -not [IO.File]::Exists((Join-Path $igRepo 'artifacts\isolated-gate\gggggggg.claim')) -and
+           -not [IO.File]::Exists((Join-Path $igBase 'dai-ig-gggggggg.claim')) -and
            [IO.File]::Exists($sentinel)) ('a failed reservation rolls back only its own creations: ' + $failed)
+    # TWO CHECKOUTS, ONE BASE TEMP (Codex's round-3 review, 4ff79e4a). The run root's claim is per checkout, but the run's
+    # TEMP is <base>\dai-ig-<id>, shared by every checkout started with that TEMP. A second checkout drawing the same id while
+    # the first is between its checks and its TEMP creation (the creation seam runs it there) must not get the same TEMP:
+    # it takes the next id, and keeps no claim for the one it gave up.
+    $script:igInner = $null
+    $outer = Reserve-IsolatedGateRun $igRepo $igBase { 'hhhhhhhh' } {
+        param($path)
+        if ($path -like '*dai-ig-hhhhhhhh' -and $null -eq $script:igInner) {
+            $innerIds = New-Object 'Collections.Generic.Queue[string]'
+            foreach ($id in @('hhhhhhhh', 'iiiiiiii')) { $innerIds.Enqueue($id) }
+            $script:igInner = Reserve-IsolatedGateRun $igRepo2 $igBase { $innerIds.Dequeue() }
+        }
+        [void][IO.Directory]::CreateDirectory($path)
+    }
+    Check ($outer.Id -ceq 'hhhhhhhh' -and $null -ne $script:igInner -and $script:igInner.Id -ceq 'iiiiiiii' -and $script:igInner.Temp -cne $outer.Temp -and
+           -not [IO.File]::Exists((Join-Path $igRepo2 'artifacts\isolated-gate\hhhhhhhh.claim')) -and [IO.Directory]::Exists($outer.Temp)) (
+        'two checkouts sharing one base TEMP cannot both hold one run TEMP: ' + $outer.Temp + ' and ' + $(if ($script:igInner) { $script:igInner.Temp } else { 'none' }))
 }
 finally {
-    # Only the two fixture roots this block created, by their exact paths.
-    foreach ($owned in @($igRepo, $igBase)) { if ([IO.Directory]::Exists($owned)) { [IO.Directory]::Delete($owned, $true) } }
+    # Only the three fixture roots this block created, by their exact paths.
+    foreach ($owned in @($igRepo, $igBase, $igRepo2)) { if ([IO.Directory]::Exists($owned)) { [IO.Directory]::Delete($owned, $true) } }
 }
-Check (-not [IO.Directory]::Exists($igRepo) -and -not [IO.Directory]::Exists($igBase)) 'the reservation fixture roots are removed'
+Check (-not [IO.Directory]::Exists($igRepo) -and -not [IO.Directory]::Exists($igBase) -and -not [IO.Directory]::Exists($igRepo2)) 'the reservation fixture roots are removed'
 $gateAssignments = @{}
 foreach ($assigned in @('run', 'runId', 'runRoot', 'runTemp', 'overrides')) {
     $found = @($gateAst.EndBlock.Statements | Where-Object {
