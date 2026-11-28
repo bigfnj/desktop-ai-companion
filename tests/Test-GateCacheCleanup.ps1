@@ -7,6 +7,10 @@ $helper = Join-Path $repo 'tools\agentbroker\Remove-CompletedGateCaches.ps1'
 $root = Join-Path $repo 'artifacts\isolated-gate'
 $ids = @(1..4 | ForEach-Object { [Guid]::NewGuid().ToString('N').Substring(0, 8) })
 $runs = @($ids | ForEach-Object { Join-Path $root $_ })
+# The run's own TEMP, which the success hook removes and a failed run keeps (N-gate-isolated-temp-01, lane bl/e): a fresh
+# fixture beside the runs, removed by this exact path in the finally. The hook read $runTemp from 0c514a44 on, and this file
+# set only $runRoot, so under Set-StrictMode it threw before judging the cache (found by lane bl/e's round-2 rework).
+$runTempFixture = Join-Path $root ('temp-' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
 $checks = 0
 function Check([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw "Gate cache cleanup: $Message" }
@@ -73,17 +77,23 @@ try {
     })
     Check ($hooks.Count -eq 1) 'the actual gate has one successful-run cleanup hook'
     $hook = [scriptblock]::Create($hooks[0].Extent.Text)
-    $repoRoot = $repo; $runRoot = $runs[3]
+    $repoRoot = $repo; $runRoot = $runs[3]; $runTemp = $runTempFixture
+    Check (-not [IO.Directory]::Exists($runTemp)) 'synthetic run TEMP is new'
     [void][IO.Directory]::CreateDirectory((Join-Path $runRoot 'dotnet-home'))
     [IO.File]::WriteAllText((Join-Path $runRoot 'dotnet-home\cache.txt'), 'synthetic current owner cache')
+    [void][IO.Directory]::CreateDirectory($runTemp)
+    [IO.File]::WriteAllText((Join-Path $runTemp 'dp-module-synthetic-selftest.txt'), 'synthetic kept marker')
     $gateExit = 1
-    & $hook | Out-Null
+    & $hook 6>$null | Out-Null
     Check ([IO.File]::Exists((Join-Path $runRoot 'dotnet-home\cache.txt'))) 'failed gate retains its cache'
+    Check ([IO.File]::Exists((Join-Path $runTemp 'dp-module-synthetic-selftest.txt'))) 'failed gate keeps its TEMP'
     $gateExit = 0
-    & $hook | Out-Null
+    & $hook 6>$null | Out-Null
     Check (-not [IO.Directory]::Exists((Join-Path $runRoot 'dotnet-home'))) 'successful owner releases its recent SDK cache'
+    Check (-not [IO.Directory]::Exists($runTemp)) 'successful owner removes its TEMP'
     Write-Host "Gate cache cleanup checks passed: $checks"
 } finally {
+    if ([IO.Directory]::Exists($runTempFixture)) { [IO.Directory]::Delete($runTempFixture, $true) }
     # Every path here is one of the fresh ordinary fixtures created above.
     foreach ($run in $runs) {
         $link = Join-Path $run 'dotnet-home'

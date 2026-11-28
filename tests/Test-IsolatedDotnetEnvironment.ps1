@@ -48,28 +48,67 @@ function Same-Value($Actual, $Expected) {
 }
 
 $gateAst = Parse-PublicScript (Join-Path $repo 'tests\Invoke-IsolatedGate.ps1')
-. ([scriptblock]::Create((Get-ActualFunctions $gateAst @('Get-IsolatedGateTemp', 'New-IsolatedGateEnvironment', 'ConvertTo-WindowsProcessArgument'))))
+. ([scriptblock]::Create((Get-ActualFunctions $gateAst @('Get-IsolatedGateTemp', 'Reserve-IsolatedGateRun', 'New-IsolatedGateEnvironment', 'ConvertTo-WindowsProcessArgument'))))
 # ---- lane bl/e ----
 # THE RUN'S TEMP IS OUTSIDE THE REPOSITORY (N-gate-isolated-temp-01): verify-source-ir.ps1 refuses a scratch root inside the
-# checkout, and the gate hands it TEMP. The wrapper's ACTUAL two assignments run here with a fixed run id, so the TEMP its
-# children get is the one judged; a base TEMP inside the checkout is refused by name. WITNESS: the outside base is not itself
-# inside the repository, so the first check is not passing on a refusal.
+# checkout, and the gate hands it TEMP. And the run is RESERVED FRESH (Codex's review of lane E, 14ca9b52): an eight-hex id
+# whose run root or TEMP already exists was reused, and a pass then deleted that TEMP recursively. The ACTUAL
+# Reserve-IsolatedGateRun runs on a fixture repository and a fixture base TEMP outside it with injected ids: an id whose run
+# root exists and one whose TEMP exists are both passed over, the third is created, the two folders it did not create keep
+# their files, and an id that always collides is refused by name. Then the wrapper's ACTUAL top-level statements run with the
+# reservation answered by a stand-in that records what it was asked, so the TEMP the children get is the one judged.
+# WITNESS: the outside base is not itself inside the repository, so the outside-TEMP check is not passing on a refusal.
 $outsideBase = [IO.Path]::GetTempPath()
 $repoPrefix = $repo.TrimEnd('\') + '\'
 Check (-not ([IO.Path]::GetFullPath($outsideBase).TrimEnd('\') + '\').StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) ('WITNESS the base TEMP of this test is outside the repository: ' + $outsideBase)
+$igFixtureId = [guid]::NewGuid().ToString('N').Substring(0, 12)
+$igRepo = Join-Path $repo ('artifacts\ig-reserve-' + $igFixtureId)
+$igBase = Join-Path $outsideBase ('ig-base-' + $igFixtureId)
+if ([IO.Directory]::Exists($igRepo) -or [IO.Directory]::Exists($igBase)) { throw 'reservation_fixture_already_exists' }
+try {
+    $takenRoot = Join-Path $igRepo 'artifacts\isolated-gate\aaaaaaaa'
+    $takenTemp = Join-Path $igBase 'dai-ig-bbbbbbbb'
+    foreach ($taken in @($takenRoot, $takenTemp)) {
+        [void][IO.Directory]::CreateDirectory($taken)
+        [IO.File]::WriteAllText((Join-Path $taken 'not-this-run.txt'), 'kept')
+    }
+    $igIds = New-Object 'Collections.Generic.Queue[string]'
+    foreach ($id in @('aaaaaaaa', 'bbbbbbbb', 'cccccccc')) { $igIds.Enqueue($id) }
+    $reserved = Reserve-IsolatedGateRun $igRepo $igBase { $igIds.Dequeue() }
+    Check ($reserved.Id -ceq 'cccccccc' -and $reserved.Root -ceq (Join-Path $igRepo 'artifacts\isolated-gate\cccccccc') -and
+           $reserved.Temp -ceq [IO.Path]::GetFullPath((Join-Path $igBase 'dai-ig-cccccccc'))) ('the reservation passes over an id whose run root or TEMP exists and takes the next: ' + $reserved.Id)
+    Check ([IO.Directory]::Exists($reserved.Root) -and [IO.Directory]::Exists($reserved.Temp) -and
+           @(Get-ChildItem -LiteralPath $reserved.Root -Force).Count -eq 0 -and @(Get-ChildItem -LiteralPath $reserved.Temp -Force).Count -eq 0) 'the reserved run root and TEMP are created fresh and empty'
+    Check ([IO.File]::Exists((Join-Path $takenRoot 'not-this-run.txt')) -and [IO.File]::Exists((Join-Path $takenTemp 'not-this-run.txt'))) 'the folders of the ids passed over keep their files'
+    $exhausted = ''
+    try { $null = Reserve-IsolatedGateRun $igRepo $igBase { 'aaaaaaaa' } } catch { $exhausted = $_.Exception.Message }
+    Check ($exhausted.StartsWith('ISOLATED_GATE_RUN_RESERVATION_FAILED: ', [StringComparison]::Ordinal)) ('an id that always collides is refused by name: ' + $exhausted)
+}
+finally {
+    # Only the two fixture roots this block created, by their exact paths.
+    foreach ($owned in @($igRepo, $igBase)) { if ([IO.Directory]::Exists($owned)) { [IO.Directory]::Delete($owned, $true) } }
+}
+Check (-not [IO.Directory]::Exists($igRepo) -and -not [IO.Directory]::Exists($igBase)) 'the reservation fixture roots are removed'
 $gateAssignments = @{}
-foreach ($assigned in @('runTemp', 'overrides')) {
+foreach ($assigned in @('run', 'runId', 'runRoot', 'runTemp', 'overrides')) {
     $found = @($gateAst.EndBlock.Statements | Where-Object {
         $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq ('$' + $assigned) })
     Check ($found.Count -eq 1) ('one actual gate assignment: $' + $assigned)
     $gateAssignments[$assigned] = $found[0].Extent.Text
 }
 $gateTempProbe = & {
-    $repoRoot = $repo; $runId = 'abcd1234'; $runRoot = Join-Path $repo 'artifacts\isolated-gate\abcd1234'
-    . ([scriptblock]::Create($gateAssignments.runTemp))
-    . ([scriptblock]::Create($gateAssignments.overrides))
+    $repoRoot = $repo
+    $script:igAsked = $null
+    function Reserve-IsolatedGateRun([string]$RepoRoot, [string]$BaseTemp, [scriptblock]$NewId) {
+        $script:igAsked = @($RepoRoot, $BaseTemp)
+        # Built here, not through Get-IsolatedGateTemp, so a wrong base reaches the checks below instead of that refusal.
+        return [pscustomobject]@{ Id = 'abcd1234'; Root = (Join-Path $RepoRoot 'artifacts\isolated-gate\abcd1234')
+            Temp = [IO.Path]::GetFullPath((Join-Path $BaseTemp 'dai-ig-abcd1234')) }
+    }
+    foreach ($assigned in @('run', 'runId', 'runRoot', 'runTemp', 'overrides')) { . ([scriptblock]::Create($gateAssignments[$assigned])) }
     $overrides
 }
+Check (@($script:igAsked).Count -eq 2 -and $script:igAsked[0] -ceq $repo -and $script:igAsked[1] -ceq [IO.Path]::GetTempPath()) 'the wrapper reserves its run from the repository and the TEMP it was started with'
 $gateTemp = [IO.Path]::GetFullPath([string]$gateTempProbe.TEMP)
 Check (-not ($gateTemp.TrimEnd('\') + '\').StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase) -and
        $gateTempProbe.TMP -ceq $gateTempProbe.TEMP -and [IO.Path]::GetFileName($gateTemp) -ceq 'dai-ig-abcd1234') ('the isolated gate TEMP is outside the repository, the run''s own folder: ' + $gateTemp)
