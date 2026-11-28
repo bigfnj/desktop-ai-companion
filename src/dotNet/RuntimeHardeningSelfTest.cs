@@ -1210,7 +1210,7 @@ namespace DesktopAICompanion
                     // for their POSITIVE CONTROLS, so the cloak is the only thing that differs. The probe sits on the staged
                     // pet's work area (its constructor picks the primary screen) and the pet is placed from its own form size,
                     // so the verdicts do not depend on the desktop. Neither detector reaches the respawn that needs the app.
-                    string fallCloaked, riseCloaked, fallShown, riseShown;
+                    string fallCloaked, riseCloaked, fallShown, riseShown, fallUnlisted, riseUnlisted;
                     using (var rider = new FormCompanion(rideAnimations, rideXml))
                     {
                         Rectangle area = Screen.PrimaryScreen.WorkingArea;
@@ -1252,6 +1252,13 @@ namespace DesktopAICompanion
                             hr = "uncloak hr=" + RideDwmSetWindowAttribute(probe.Handle, 13, ref cloak, 4);
                             fallShown = land();
                             riseShown = hang();
+                            // WITHOUT IT (lane bl/e, N-bd-int-w3-11): the same shown, uncloaked probe left out of the candidate
+                            // list. Both detectors must then find nothing, so the land and hang verdicts above are shown to
+                            // come from the staged list: a detector that ignored it and enumerated the live desktop would find
+                            // this probe, a real top-level window, and the ride walk's seam already had this leg.
+                            rider.EnumWindowsForSelfTest = new IntPtr[0];
+                            fallUnlisted = land();
+                            riseUnlisted = hang();
                         }
                     }
                     Check("land: a falling pet does not land on a CLOAKED window across its path (none [cloak hr=0 visible=True " +
@@ -1266,6 +1273,12 @@ namespace DesktopAICompanion
                     Check("hang: POSITIVE CONTROL a rising pet hangs from the same window once its cloak is lifted (the probe's " +
                           "bottom [uncloak hr=0 visible=True cloaked=False title='surface probe'] expected; got " + riseShown + ")",
                           riseShown == "the probe's bottom [uncloak hr=0 visible=True cloaked=False title='surface probe']");
+                    Check("land: the candidates come from the staged list: with the shown probe left out of it, a falling pet finds " +
+                          "nothing (none [uncloak hr=0 visible=True cloaked=False title='surface probe'] expected; got " + fallUnlisted + ")",
+                          fallUnlisted == "none [uncloak hr=0 visible=True cloaked=False title='surface probe']");
+                    Check("hang: the candidates come from the staged list: with the shown probe left out of it, a rising pet finds " +
+                          "nothing (none [uncloak hr=0 visible=True cloaked=False title='surface probe'] expected; got " + riseUnlisted + ")",
+                          riseUnlisted == "none [uncloak hr=0 visible=True cloaked=False title='surface probe']");
                 }
 
                 // ---- VELOCITY SCALING ----

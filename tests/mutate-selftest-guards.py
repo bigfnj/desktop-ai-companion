@@ -30393,6 +30393,15 @@ CASES = (
      b"    catch [ArgumentException] { return $Value }\n",
      None, None, PRIVACY, None,
      "a configured identifier or user name holding a lone surrogate was not refused"),
+    # N-bd-int-w3-11: FallDetect and RiseDetect ignore the staged candidate list and enumerate the live desktop again. The
+    # new "without it" legs fail (the shown probe is found). Both land: and hang: labels are expected. "lane-e-landhang:".
+    ("lane-e-landhang: the candidate enumeration ignores the self-test's list (N-bd-int-w3-11)",
+     FORMCOMPANION_CS,
+     b"            IntPtr[] list = EnumWindowsForSelfTest;\n",
+     b"            IntPtr[] list = null;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("land: the candidates come from the staged list", "hang: the candidates come from the staged list")),
     # N-bd-w13-contracts-1-02, graded through PRIVACY: the module zip scan stops inflating the embedded PDBs (an identifier
     # only inside a PDB passes again), or stops counting what it judged (a blind reader passes in silence again).
     # "lane-e-zipscan:" for one --only.
