@@ -176,6 +176,7 @@ namespace DesktopAICompanion
                 Run("Tick sound apply: the current type's Sounds setting gates it; a transformed companion plays its applied pose's clip", TestTickSoundSettingAndTransform);
                 Run("Tick sound Mute: a named Sound stops the initiator's running clips by prefix, at any volume, wherever they play", TestTickSoundMuteNamed);
                 Run("Tick sound Mute: no Sound stops every clip of every type, only while the initiator's sounds are on", TestTickSoundMuteAll);
+                Run("Tick engine: a string parameter read as a Number is told once per (type, parameter), outside the observer", TestTickNonStringRead);
                 Run("Tick Mute read: selection is the incoming definition object, never the own one", TestTickMuteReadIncoming);
                 Run("Tick Mute read: the activation is the Mute action, owned by the holding type in the retained state", TestTickMuteReadActivation);
                 Run("Tick Mute read: a local is reported Local, not absent", TestTickMuteReadLocal);

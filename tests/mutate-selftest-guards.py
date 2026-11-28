@@ -24636,7 +24636,9 @@ CASES = (
     ("bd-host-mute-1: mute C18 every EvalString read runs the observation, not the Mute Sound read alone (S5, round 5 ruling)",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'            if (!Present(name, guard)) return fallback;\n'
-     b'            return Displayed(Read(name, guard));\n',
+     b'            ScriptValue v = Read(name, guard);\n'
+     b'            ReportIfNotString(name, v);\n'
+     b'            return Displayed(v);\n',
      b'            TickParamRead unused;\n'
      b'            return EvalString(name, guard, fallback, out unused);\n',
      HOST_CSPROJ, HOST_DLL,
@@ -30410,6 +30412,27 @@ CASES = (
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      ('parity policy registry: INPUT-ADMITTED with every field, then a trace with its digests and runId, for S-window-minimize-off-01 (',
       'parity policy registry: four admitted documents interpret under admission context')),
+    # N-bd-host-mute-1-02: a string read that is not a String is told once per (type, parameter) and logged by the host.
+    ('bl/b: a non-String read is told at every read again (N-bd-host-mute-1-02)',
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
+     b'            if (!_nonStringTold.Add(mascot.Type.Name + "\\n" + parameter)) return;\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL,
+     CORETESTS, None, 'A string parameter that read a Number was not told once per (type, parameter)'),
+    ('bl/b: a non-String read is never reported (N-bd-host-mute-1-02)',
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
+     b'            if (v.Kind != ScriptValueKind.String && v.Kind != ScriptValueKind.Null) World.ReportNonStringRead(Mascot, name, v.Kind);\n',
+     b'            if (v.Kind == ScriptValueKind.Null) World.ReportNonStringRead(Mascot, name, v.Kind);\n',
+     HOST_CSPROJ, HOST_DLL,
+     '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
+     'non-string read: a string parameter that reads a Number is logged once per type and parameter'),
+    ('bl/b: the host does not wire the non-String read to its log (N-bd-host-mute-1-02)',
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickHost.cs"),
+     b'            _world.NonStringRead = delegate (TickMascot mascot, string parameter, ScriptValueKind kind)\n',
+     b'            Action<TickMascot, string, ScriptValueKind> unwired = delegate (TickMascot mascot, string parameter, ScriptValueKind kind)\n',
+     HOST_CSPROJ, HOST_DLL,
+     '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
+     'non-string read: a string parameter that reads a Number is logged once per type and parameter'),
     # ---- end lane bl/b ----
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.

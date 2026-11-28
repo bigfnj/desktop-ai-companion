@@ -8194,6 +8194,10 @@ Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader co
   (N-bd-host-policy-1-04, the docstring states the scope): the base grammar's owners are the comparer and the host.
 - The parity command's optional trace-off argument is the bare word `off`, lane A's spelling, not a `--` flag
   (N-bd-host-policy-1-06), so the comparer's driver and the host agree on one argument.
+- A string parameter read that is not a String (N-bd-host-mute-1-02, decided after the burn-down's pause) goes to
+  `TickWorld.NonStringRead`, a hook and not an observer event, once per (type, parameter); the host logs that one line
+  and the read goes on with the display text, as before. Not `ReportFault`: that adds an engine fault event to every
+  parity trace and changes more than Mute, and the parity run sets no hook, so no trace line changes.
 
 ## Known ABI gaps
 

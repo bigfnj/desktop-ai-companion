@@ -831,10 +831,20 @@ namespace DesktopAICompanion.Shimeji
         protected internal string EvalString(string name, ScriptProgram guard, string fallback)
         {
             if (!Present(name, guard)) return fallback;
-            return Displayed(Read(name, guard));
+            ScriptValue v = Read(name, guard);
+            ReportIfNotString(name, v);
+            return Displayed(v);
         }
 
         private static string Displayed(ScriptValue v) { return v.Kind == ScriptValueKind.Null ? null : v.ToDisplayString(); }
+
+        /// <summary>N-bd-host-mute-1-02: a string read that is neither a String nor null goes to the world's
+        /// <see cref="TickWorld.NonStringRead"/> hook (once per type and parameter, never an observer event); the value
+        /// read is returned unchanged by both overloads.</summary>
+        private void ReportIfNotString(string name, ScriptValue v)
+        {
+            if (v.Kind != ScriptValueKind.String && v.Kind != ScriptValueKind.Null) World.ReportNonStringRead(Mascot, name, v.Kind);
+        }
 
         /// <summary>
         /// <see cref="EvalString(string, ScriptProgram, string)"/> with a passive record of the read (CONTRACT v1.4 P2-A),
@@ -873,6 +883,7 @@ namespace DesktopAICompanion.Shimeji
                 read.Faulted = Context.FaultsReported != faultsBefore;
             }
             catch (Exception e) { if (read.ObservationFault == null) read.ObservationFault = TickParamRead.Defect(e); }
+            ReportIfNotString(name, v);
             return Displayed(v);
         }
 
@@ -2043,6 +2054,26 @@ namespace DesktopAICompanion.Shimeji
         /// It is a hook, not an observer event, so ITickObserver, every observer and the trace stay as they were.
         /// </summary>
         public Action<TickBirthDecision> BirthDecided { get; set; }
+
+        /// <summary>
+        /// Told ONCE per (type, parameter) when a string parameter's read yields anything but a String or null: a Number,
+        /// a Boolean, a Point or a reference (N-bd-host-mute-1-02). The source reads these with eval(String.class), whose
+        /// cast would fail there; the host goes on with the display text, as it did, and only the product's own log says
+        /// so now. A hook, not an observer event, so ITickObserver and every trace stay as they were; a parity run sets
+        /// none (its Mute information lines already classify the Sound read, CONTRACT v1.4 FC-6). Null: nothing is told.
+        /// </summary>
+        public Action<TickMascot, string, ScriptValueKind> NonStringRead { get; set; }
+
+        private readonly HashSet<string> _nonStringTold = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>The hook's once-per-(type, parameter) rule; a no-op when no hook is set.</summary>
+        internal void ReportNonStringRead(TickMascot mascot, string parameter, ScriptValueKind kind)
+        {
+            Action<TickMascot, string, ScriptValueKind> told = NonStringRead;
+            if (told == null || mascot == null) return;
+            if (!_nonStringTold.Add(mascot.Type.Name + "\n" + parameter)) return;
+            told(mascot, parameter, kind);
+        }
 
         private void DispatchInputs()
         {

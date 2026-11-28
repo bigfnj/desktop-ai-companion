@@ -258,6 +258,31 @@ namespace DesktopAICompanion
                 "WITNESS a Sound script that yields null with no fault no longer stopped every clip: " + unfaulted);
         }
 
+        private static void TestTickNonStringRead()
+        {
+            // N-bd-host-mute-1-02: a string parameter that reads a Number (here a literal Sound 1, which compiles to one) is
+            // the source's ClassCastException in eval(String.class), and the host read its display text in silence. The
+            // world now tells the host once per (type, parameter), outside the observer, so no trace line changes.
+            var told = new List<string>();
+            var log = new TickLog();
+            TickType alpha = TMuteClipsType("Alpha", TParam("Sound", "1")), beta = TMuteClipsType("Beta", TParam("Sound", "1"));
+            TickWorld w = TSoundWorld(log, new TickClipDesk(), null, alpha, beta);
+            w.NonStringRead = (m, name, kind) => told.Add(m.Type.Name + ":" + name + ":" + kind);
+            w.CreateAtStart("m1", alpha, new TickPoint(640, 680), false, "Hush");
+            w.CreateAtStart("m2", alpha, new TickPoint(700, 680), false, "Hush");
+            w.CreateAtStart("m3", beta, new TickPoint(760, 680), false, "Hush");
+            AssertEqual("Alpha:Sound:Number|Beta:Sound:Number", string.Join("|", told),
+                "A string parameter that read a Number was not told once per (type, parameter): " + string.Join("|", told));
+            AssertTrue(log.Faults.Count == 0 && log.Events.TrueForAll(e => e.Contains(" behaviour ") || e.Contains(" mute ") || e.Contains(" sound ")),
+                "The non-String read reached the observer (a fault or another event): " + string.Join("; ", log.Faults) + " | " + string.Join("; ", log.Events));
+            // WITNESS: a String read is not told, so the case above is the kind and not every read.
+            var quiet = new List<string>();
+            TickWorld w2 = TSoundWorld(new TickLog(), new TickClipDesk(), null, TSoundType("Gamma"));
+            w2.NonStringRead = (m, name, kind) => quiet.Add(name);
+            w2.CreateAtStart("m1", w2.FindType("Gamma"), new TickPoint(640, 680), false, "Hush");
+            AssertEqual(0, quiet.Count, "WITNESS a String Sound read was told as a non-String read: " + string.Join("|", quiet));
+        }
+
         private static void TestTickSoundVolume()
         {
             AssertEqual(-6f, TSoundType("Alpha").Actions["Soft"].Variants[0].Poses[0].Volume, "A pose's volume was not compiled.");

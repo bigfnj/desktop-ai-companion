@@ -201,6 +201,7 @@ namespace DesktopAICompanion.Shimeji
             // ---- burndown/w14-host-1 ----
             CheckUninstallTransformedCompanion(check, log, scratch);
             CheckReinstallReachesReferences(check, log, scratch);
+            CheckNonStringReadLogged(check, log);
         }
 
         /// <summary>
@@ -414,6 +415,45 @@ namespace DesktopAICompanion.Shimeji
             {
                 if (host != null) host.Dispose();
                 registry.DisposeAll();
+                foreach (string l in lines) log.AppendLine("LOG: " + l);
+            }
+        }
+
+        /// <summary>
+        /// N-bd-host-mute-1-02, through the real tick host: a Mute whose literal Sound is 1 reads a Number where the source
+        /// reads a string (its eval cast would fail). The host's log says so in ONE line for the type and parameter, however
+        /// many companions read it; the read itself goes on as before. No window is opened: the Mute applies as each
+        /// companion is initialised, at its spawn.
+        /// </summary>
+        private static void CheckNonStringReadLogged(Action<bool, string> check, StringBuilder log)
+        {
+            var lines = new List<string>();
+            TickHost host = null;
+            try
+            {
+                TickType type = TickType.Compile("nonstring-alpha", PackMember("Alpha", "main", null, 1, new[]
+                {
+                    PackRoute(1), PackBehaviour(10, "Hush"),
+                    PackAct(20, "Hush", "Mute", new[] { PackParam("Sound", "1") }, new XmlData.PoseNode { Frame = 0, Ticks = 1 }),
+                }));
+                host = new TickHost(t => null, form => form.Close(), message => lines.Add(message)) { RenderOpacity = 0.0 };
+                host.Environment.SearchesWindows = false;
+                host.AddType(new TickHostType("nonstring-alpha", type, null));
+                Rectangle work = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                host.Spawn(type.Name, new TickPoint(work.Left + 100, work.Bottom), false, "Hush");
+                host.Spawn(type.Name, new TickPoint(work.Left + 200, work.Bottom), false, "Hush");
+                List<string> said = lines.FindAll(l => l.Contains("where the source reads a string"));
+                check(said.Count == 1 && said[0].Contains("nonstring-alpha") && said[0].Contains("'Sound'") && said[0].Contains("Number"),
+                    "non-string read: a string parameter that reads a Number is logged once per type and parameter, however many companions read it ("
+                    + said.Count + " lines" + (said.Count > 0 ? ": " + said[0] : "") + ")");
+            }
+            catch (Exception e)
+            {
+                check(false, "non-string read: the check ran without an exception: " + e);
+            }
+            finally
+            {
+                if (host != null) host.Dispose();
                 foreach (string l in lines) log.AppendLine("LOG: " + l);
             }
         }

@@ -210,6 +210,12 @@ namespace DesktopAICompanion.Shimeji
             WindowRecord = _environment.Interactive;
             _world = new TickWorld(_environment, new HostTickRandom(), new HostTickSettings(TypeIdOf), this);
             _world.Clips = new HostTickClips(HostTypeOf, delegate { return Audio; });
+            // N-bd-host-mute-1-02: once per type and parameter (the world's rule), on the product's log only.
+            _world.NonStringRead = delegate (TickMascot mascot, string parameter, ScriptValueKind kind)
+            {
+                _log("tick companion type " + mascot.Type.Name + ": parameter '" + parameter + "' read a " + kind
+                     + " where the source reads a string (its cast would fail there); its display text is used");
+            };
             AttachPacks();
             _world.Start();
             _timer = new Timer { Interval = TickPacer.PollMilliseconds };
