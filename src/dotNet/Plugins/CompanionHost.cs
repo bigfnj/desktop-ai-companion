@@ -1880,12 +1880,25 @@ namespace DesktopAICompanion.Plugins
         /// <summary>
         /// Create <paramref name="typeId"/>'s library folder and its animations.xml, refusing (false, with the reason, nothing
         /// written) when the id is installed in any form: the built-in default's id, a folder of that name beside the exe, or
-        /// a library folder of that name, with or without an animations.xml. The folder is checked first and the file is
-        /// created by a rename that never replaces, so an animations.xml that appears between the two is not written over;
-        /// a folder this call created is removed again when the write fails and nothing else is in it. Over two given roots,
-        /// so the window self-test runs it on scratch folders (Codex's third look at N-audit-1106-309, P1 3).
+        /// a library folder of that name, with or without an animations.xml. Over two given roots, so the window self-test
+        /// runs it on scratch folders (Codex's third look at N-audit-1106-309, P1 3).
+        ///
+        /// The folder is prepared under a private staging name beside the final one (a leading dot, which no listing takes
+        /// for an id) and published by ONE directory move, which fails when the destination exists. So a success proves this
+        /// call created the folder, and a folder another writer made at any point before the move, even after an absence
+        /// check, is refused and left exactly as it is: never written into and never removed. On any failure only the
+        /// staging folder is deleted. Until Codex's review b86f08aa this checked absence and then created the final folder
+        /// and wrote into it, and Directory.CreateDirectory succeeds on a folder that already exists.
         /// </summary>
         internal static bool CreateTypeFile(string bundledRoot, string libraryRoot, string typeId, byte[] bytes, out string error)
+        {
+            return CreateTypeFile(bundledRoot, libraryRoot, typeId, bytes, null, out error);
+        }
+
+        /// <param name="beforePublish">The window self-test's seam: called with the final folder's path after the staging
+        /// folder is ready and before the move, so another writer's folder can appear in between. Null in the product.</param>
+        internal static bool CreateTypeFile(string bundledRoot, string libraryRoot, string typeId, byte[] bytes,
+            Action<string> beforePublish, out string error)
         {
             error = null;
             if (string.IsNullOrWhiteSpace(typeId) || !SecureDownload.IsSafeId(typeId)) { error = "Unsafe pet id."; return false; }
@@ -1895,33 +1908,25 @@ namespace DesktopAICompanion.Plugins
             string root = Path.GetFullPath(libraryRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             string directory = Path.GetFullPath(Path.Combine(root, typeId));
             if (!directory.StartsWith(root, StringComparison.OrdinalIgnoreCase)) { error = "Companion path escapes the library."; return false; }
-            if (Directory.Exists(directory) || File.Exists(directory)
-                || (!string.IsNullOrEmpty(bundledRoot) && Directory.Exists(Path.Combine(bundledRoot, typeId))))
-            { error = taken; return false; }
-            Directory.CreateDirectory(directory);
-            string target = Path.Combine(directory, "animations.xml");
-            string temporary = Path.Combine(directory, ".animations.xml." + Guid.NewGuid().ToString("N") + ".tmp");
-            bool created = false;
+            if (!string.IsNullOrEmpty(bundledRoot) && Directory.Exists(Path.Combine(bundledRoot, typeId))) { error = taken; return false; }
+            Directory.CreateDirectory(root);
+            string staging = Path.Combine(root, "." + typeId + "." + Guid.NewGuid().ToString("N") + ".staging");
+            bool published = false;
             try
             {
-                File.WriteAllBytes(temporary, bytes ?? new byte[0]);
-                File.Move(temporary, target);   // no overwrite flag: a file there now throws rather than being replaced
-                created = true;
+                Directory.CreateDirectory(staging);
+                byte[] content = bytes ?? new byte[0];
+                using (var file = new FileStream(Path.Combine(staging, "animations.xml"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    file.Write(content, 0, content.Length);
+                if (beforePublish != null) beforePublish(directory);
+                Directory.Move(staging, directory);   // no replace: an existing destination throws, and is left as it is
+                published = true;
                 return true;
             }
-            catch (Exception ex) { error = File.Exists(target) ? taken : ex.Message; return false; }
+            catch (Exception ex) { error = Directory.Exists(directory) || File.Exists(directory) ? taken : ex.Message; return false; }
             finally
             {
-                try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
-                if (!created)
-                {
-                    try
-                    {
-                        using (IEnumerator<string> left = Directory.EnumerateFileSystemEntries(directory).GetEnumerator())
-                            if (!left.MoveNext()) Directory.Delete(directory);
-                    }
-                    catch { }
-                }
+                if (!published) { try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { } }
             }
         }
 

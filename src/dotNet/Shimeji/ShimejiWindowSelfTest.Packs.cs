@@ -1056,12 +1056,30 @@ namespace DesktopAICompanion.Shimeji
                   && !Directory.Exists(Path.Combine(library, "np-bundled")) && !overBuiltIn,
                 "install-new: a library folder with no animations.xml, a bundled id and the built-in id are each refused (" + emptyError + ")");
 
+            // Codex's review b86f08aa: another writer creates the folder after the absence check and before publication. The
+            // publish refuses it, its folder and its file stay exactly as they were, and nothing staged is left.
+            string raceError;
+            string raceFolder = Path.Combine(library, "np-race");
+            bool raced = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-race", fresh,
+                final =>
+                {
+                    Directory.CreateDirectory(final);
+                    File.WriteAllText(Path.Combine(final, "other-writer.txt"), "the other writer's file", new UTF8Encoding(false));
+                }, out raceError);
+            string[] raceEntries = Directory.Exists(raceFolder) ? Directory.GetFileSystemEntries(raceFolder) : new string[0];
+            string[] raceStaged = Directory.GetDirectories(library, ".np-race.*");
+            check(!raced && raceError != null && raceError.IndexOf("installed already", StringComparison.Ordinal) >= 0
+                  && raceEntries.Length == 1 && Path.GetFileName(raceEntries[0]) == "other-writer.txt"
+                  && File.ReadAllText(raceEntries[0]) == "the other writer's file" && raceStaged.Length == 0,
+                "install-new: a folder another writer makes between preparation and publication is refused and left as it is ("
+                + raceEntries.Length + " entries, " + raceStaged.Length + " staged left): " + raceError);
+
             string newError;
             bool created = DesktopAICompanion.Plugins.CompanionManagerBridge.CreateTypeFile(bundled, library, "np-new", fresh, out newError);
             string[] newFolder = Directory.Exists(Path.Combine(library, "np-new")) ? Directory.GetFileSystemEntries(Path.Combine(library, "np-new")) : new string[0];
             check(created && newError == null && newFolder.Length == 1 && Path.GetFileName(newFolder[0]) == "animations.xml"
-                  && File.ReadAllBytes(newFolder[0]).SequenceEqual(fresh),
-                "WITNESS install-new: a new id is created, holding its animations.xml and nothing else (" + newFolder.Length + " entries)");
+                  && File.ReadAllBytes(newFolder[0]).SequenceEqual(fresh) && Directory.GetDirectories(library, ".np-new.*").Length == 0,
+                "WITNESS install-new: a new id is created, holding its animations.xml and nothing else, and no staging folder is left (" + newFolder.Length + " entries)");
 
             // A pet root this account may not list: denied ListDirectory on the root itself, so it still EXISTS (its
             // attributes read) and the failure is the listing, which is the case a missing root must not be confused with.

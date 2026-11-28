@@ -30503,28 +30503,35 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      '--wpf-options-selftest', 'dp-wpf-options-selftest.txt', "pack members: a pack main's card carries its members' blocks under its own switches"),
     # Codex's third look at N-audit-1106-309 (b3048427, P1 3): the host's create-new install (ICompanionInstallNew) and a
-    # listing that reports a root it could not read. The first is a documented two-label owner (measured with --only:
-    # COLLATERAL, these 2 labels and no other): writing as InstallType writes takes the 257th id and an empty folder alike.
+    # listing that reports a root it could not read. Since Codex's review b86f08aa the folder is published by a no-replace
+    # directory move, so the absence check of a library folder went (the move is that check, and nothing could kill the
+    # duplicate) and its case "takes a library folder that holds no animations.xml" with it; the race case below replaces it.
+    # The first is a documented three-label owner (measured with --only: COLLATERAL, these 3 labels and no other):
+    # publishing by a replacing write takes the 257th id, an empty folder and another writer's folder alike.
     ('bl/b: the create-new install writes over an installed id as InstallType does (Codex third look 309-3)',
      COMPANION_HOST,
-     b'            if (Directory.Exists(directory) || File.Exists(directory)\n',
-     b'            if (bytes != null) { Directory.CreateDirectory(directory); SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes); return true; }\n'
-     b'            if (Directory.Exists(directory) || File.Exists(directory)\n',
+     b'                Directory.Move(staging, directory);   // no replace: an existing destination throws, and is left as it is\n',
+     b'                Directory.CreateDirectory(directory); File.Copy(Path.Combine(staging, "animations.xml"), Path.Combine(directory, "animations.xml"), true); Directory.Delete(staging, true);\n',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      ('install-new: a 257th installed id absent from every list is refused and not overwritten',
-      'install-new: a library folder with no animations.xml, a bundled id and the built-in id are each refused')),
-    ('bl/b: the create-new install takes a library folder that holds no animations.xml (Codex third look 309-3)',
+      'install-new: a library folder with no animations.xml, a bundled id and the built-in id are each refused',
+      'install-new: a folder another writer makes between preparation and publication is refused and left as it is')),
+    # Codex's review b86f08aa: the absence check, then CreateDirectory (which succeeds on a folder that exists) and a write
+    # into it. A documented two-label owner (measured with --only: COLLATERAL, these 2 labels and no other): the empty
+    # library folder and the other writer's folder are both a folder that exists without an animations.xml.
+    ('bl/b: the create-new install creates the folder and then writes into it again (Codex review b86f08aa)',
      COMPANION_HOST,
-     b'            if (Directory.Exists(directory) || File.Exists(directory)\n',
-     b'            if (File.Exists(directory)\n',
+     b'                Directory.Move(staging, directory);   // no replace: an existing destination throws, and is left as it is\n',
+     b'                Directory.CreateDirectory(directory); File.Copy(Path.Combine(staging, "animations.xml"), Path.Combine(directory, "animations.xml")); Directory.Delete(staging, true);\n',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
-     'install-new: a library folder with no animations.xml, a bundled id and the built-in id are each refused'),
+     ('install-new: a folder another writer makes between preparation and publication is refused and left as it is',
+      'install-new: a library folder with no animations.xml, a bundled id and the built-in id are each refused')),
     ('bl/b: the create-new install shadows a bundled id (Codex third look 309-3)',
      COMPANION_HOST,
-     b'                || (!string.IsNullOrEmpty(bundledRoot) && Directory.Exists(Path.Combine(bundledRoot, typeId))))\n',
-     b'                || (!string.IsNullOrEmpty(bundledRoot) && bundledRoot == null))\n',
+     b'            if (!string.IsNullOrEmpty(bundledRoot) && Directory.Exists(Path.Combine(bundledRoot, typeId))) { error = taken; return false; }\n',
+     b'            if (!string.IsNullOrEmpty(bundledRoot) && bundledRoot == null) { error = taken; return false; }\n',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      'install-new: a library folder with no animations.xml, a bundled id and the built-in id are each refused'),

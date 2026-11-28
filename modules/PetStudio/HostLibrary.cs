@@ -10,7 +10,8 @@ namespace DesktopAICompanion.PetStudioModule
     /// through here (Codex's third look at N-audit-1106-309, P1 3). Companion Studio names no MinHostVersion for it, so it
     /// runs on an older host as before: there the interface is missing from the host's Contracts.dll, compiling
     /// <see cref="Bind"/> throws TypeLoadException at its call, <see cref="Of"/> answers null, and Install pack keeps
-    /// InstalledTypes and InstallType. No type in this assembly implements the interface, because one that did would fail
+    /// InstalledTypes and InstallType, whose write replaces what an id holds (N-studio-pack-conditional-write-01). No type
+    /// in this assembly implements the interface, because one that did would fail
     /// the whole assembly's load on an older host, which ModuleHost refuses; the self-check reaches <see cref="Bind"/>
     /// through a DispatchProxy built at run time instead.
     /// </summary>

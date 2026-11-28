@@ -768,7 +768,7 @@ namespace DesktopAICompanion.PetStudioModule
 
         /// <summary>
         /// N-audit-1106-309, revised by the owner to option (c) after Codex's third look (message b3048427): Install pack
-        /// never replaces or resumes into another pack's folders. An UPDATED pack (a new pack id) installs beside the earlier
+        /// does not offer another pack's folders for replace or resume. An UPDATED pack (a new pack id) installs beside the earlier
         /// copy under fresh ids, asks nothing, writes none of the earlier copy's ids, and says the earlier copy stays and how
         /// to remove it. Replacing this pack's OWN earlier install (its pack id) stays, and each of its writes checks its own
         /// target first.
@@ -790,7 +790,7 @@ namespace DesktopAICompanion.PetStudioModule
                 && written == "synthetic-pack-helper-2, synthetic-pack-egg-2, synthetic-pack-alpha-2" && olderNow == before);
             probe.Check("option (c): the install says the earlier copy stays installed and how to remove it: " + m,
                 m.IndexOf("An earlier copy of this pack may be installed: pack " + accepted.PackId + "-older, with 'Alpha' as 'synthetic-pack-alpha', 'Gone' as 'synthetic-pack-gone', '.Helper' as 'synthetic-pack-helper'.", StringComparison.Ordinal) >= 0
-                && m.IndexOf("Install pack never writes over an installed companion, so it stays installed as it was.", StringComparison.Ordinal) >= 0
+                && m.IndexOf("This pack went in beside it, under other ids, so it stays installed as it was.", StringComparison.Ordinal) >= 0
                 && m.IndexOf("To remove it, uninstall 'synthetic-pack-alpha' in Options, Companions, and delete the folders 'synthetic-pack-gone', 'synthetic-pack-helper' of its hidden members, which have no card there, from the companion library folder.", StringComparison.Ordinal) >= 0);
 
             RecordingCompanionManager stranger = OlderInstall(accepted, "Another Title", accepted.PackId + "-other");
@@ -868,7 +868,8 @@ namespace DesktopAICompanion.PetStudioModule
 
         /// <summary>
         /// Codex's third look at N-audit-1106-309 (message b3048427, P1 3): no list proves an id free. A fresh id the list
-        /// leaves out (a 257th type, a root the host could not read) is asked of the host by name and passed over, and a
+        /// leaves out (a 257th type, a root the host could not read) is asked of the host by name and passed over when the
+        /// host can read it (narrowing that case, not closing it: N-studio-pack-conditional-write-01), and a
         /// fresh write goes through the host's create-new install when it offers one (ICompanionInstallNew, through
         /// <see cref="HostLibrary"/>), which refuses an id installed in any form. A whole listing that fails stops the install.
         /// </summary>

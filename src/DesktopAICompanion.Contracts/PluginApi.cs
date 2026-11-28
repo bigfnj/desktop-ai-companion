@@ -812,8 +812,9 @@ namespace DesktopAICompanion.Modules
         bool TryInstalledTypes(out IReadOnlyList<CompanionTypeInfo> types, out string error);
         // InstallType for an id that must be NEW: validated and then written as InstallType writes it, but refused (false,
         // with the reason, nothing written) when the id is installed already in any form: the built-in default's id, a folder
-        // of that name beside the exe, or a library folder of that name with or without an animations.xml. The file is
-        // created, never replaced.
+        // of that name beside the exe, or a library folder of that name with or without an animations.xml. The folder is
+        // prepared under a private name and published by a move that fails when the destination exists, so nothing already
+        // there is written into or replaced, a folder that appears after the check included.
         bool InstallNewType(string typeId, string animationsXml, out string error);
     }
 

@@ -352,9 +352,10 @@ namespace DesktopAICompanion.PetStudioModule
         ///
         /// Only THIS pack's own install, by its pack id (N-audit-1106-309, revised by the owner to option (c) on
         /// 2026-11-28). An updated pack has a new pack id, so nothing here matches it and it installs beside the earlier
-        /// copy under fresh ids, which the outcome says (<see cref="EarlierCopyNote"/>). Install pack never writes a
-        /// folder another pack holds: three reviews found overwrite paths in the earlier-version replace and its resume,
-        /// a multi-folder write inside a module the host gives no transaction, and it was withdrawn whole.
+        /// copy under fresh ids, which the outcome says (<see cref="EarlierCopyNote"/>). Install pack does not offer another
+        /// pack's folders for replace: three reviews found overwrite paths in the earlier-version replace and its resume,
+        /// a multi-folder write inside a module the host gives no transaction, and it was withdrawn whole. What it does
+        /// write is not conditional on the host's side; see <see cref="InstallPack(PackConversionResult, string, ICompanionManager, IReadOnlyDictionary{string, string})"/>.
         /// </summary>
         internal static Dictionary<string, string> PriorInstall(ICompanionManager pets, string packId)
         {
@@ -396,8 +397,8 @@ namespace DesktopAICompanion.PetStudioModule
         /// <summary>
         /// What a complete FRESH install adds about another installed pack whose main member sits under an id this title gives
         /// this pack's main member (<see cref="IsInstallIdOf"/>): most often an earlier copy of the same pack, which a changed
-        /// source gives a new pack id. It is named, said to stay installed (Install pack never writes over an installed
-        /// companion), and how to remove it is said: its visible members have an Uninstall button in Options, Companions; its
+        /// source gives a new pack id. It is named, said to stay installed (this pack went in beside it, under ids the
+        /// listing showed free), and how to remove it is said: its visible members have an Uninstall button in Options, Companions; its
         /// hidden members have no card there, so their folders are named for deleting by hand. "" when there is none. The
         /// match is by ids, not content, so the text says "may be". Pure.
         /// </summary>
@@ -424,8 +425,8 @@ namespace DesktopAICompanion.PetStudioModule
                     remove += ", and delete the folder" + (hidden.Count == 1 ? " " : "s ") + string.Join(", ", hidden) + " of its hidden "
                         + (hidden.Count == 1 ? "member, which has" : "members, which have") + " no card there, from "
                         + (string.IsNullOrEmpty(libraryDirectory) ? "the companion library folder" : libraryDirectory);
-                text.Add("An earlier copy of this pack may be installed: pack " + other + ", with " + listed + ". Install pack never "
-                    + "writes over an installed companion, so it stays installed as it was. " + remove + ".");
+                text.Add("An earlier copy of this pack may be installed: pack " + other + ", with " + listed + ". This pack went in "
+                    + "beside it, under other ids, so it stays installed as it was. " + remove + ".");
             }
             return " " + string.Join(" ", text);
         }
@@ -435,8 +436,8 @@ namespace DesktopAICompanion.PetStudioModule
         /// P1).</summary>
         internal static Dictionary<string, string> Occupants(ICompanionManager pets, IEnumerable<string> ids, HostLibrary library = null)
         {
-            // Codex's re-review (P1): a listing that fails or answers null proves no id vacant; it is null here, and every
-            // caller refuses rather than writing.
+            // Codex's re-review (P1): a listing that fails or answers null says nothing about any id; it is null here, and
+            // every caller refuses rather than writing.
             Dictionary<string, string> installed = InstalledOwners(pets, library);
             if (installed == null) return null;
             var occupants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -450,7 +451,8 @@ namespace DesktopAICompanion.PetStudioModule
         }
 
         /// <summary>Every installed id's owner (its pack id and member key), or null when the companion service cannot list
-        /// them (it threw, or answered null): fail closed, since an unread listing proves nothing vacant.</summary>
+        /// them (it threw, or answered null): fail closed. A listing that was read is still a best-effort picture, not proof
+        /// that an id is free (InstallPack).</summary>
         internal static Dictionary<string, string> InstalledOwners(ICompanionManager pets, HostLibrary library = null)
         {
             IReadOnlyList<CompanionTypeInfo> types = Listing(pets, library);
@@ -477,9 +479,11 @@ namespace DesktopAICompanion.PetStudioModule
         /// The fresh ids for <paramref name="keys"/>, as <see cref="PackInstallIds"/> gives them against the listing, passing
         /// over any the host knows by name though the listing leaves it out: every list stops at 256 types, and a host
         /// before ICompanionInstallNew lists what it could read. Each candidate is asked of the host with TryReadTypeXml,
-        /// which resolves an id wherever it is installed, on every host (Codex's third look at 309, P1 3); a probe that
-        /// throws counts as installed. Bounded: after <see cref="MaxUnlistedProbes"/> ids passed over the ids stand, and the
-        /// write's own check and the host's create-new install refuse what is still taken.
+        /// which resolves an id whose XML the host can read, on every host (Codex's third look at 309, P1 3); a probe that
+        /// throws counts as installed. This NARROWS the unlisted-id case and does not close it: TryReadTypeXml also answers
+        /// false for an installed id whose XML is unreadable or over the size limit, and an id can appear after the probe. A
+        /// host with ICompanionInstallNew refuses what is still taken at the write; on an older host the write replaces it
+        /// (N-studio-pack-conditional-write-01). Bounded: after <see cref="MaxUnlistedProbes"/> ids passed over the ids stand.
         /// </summary>
         internal static Dictionary<string, string> FreshIds(ICompanionManager pets, string packTitle, IList<string> keys, IEnumerable<string> listed)
         {
@@ -588,10 +592,14 @@ namespace DesktopAICompanion.PetStudioModule
         /// <see cref="PriorInstall"/>) a member already installed is written again under its own id, so nothing gets a
         /// "-2" copy the host's index would ignore, and only a member new to the install gets a fresh id.
         ///
-        /// Every id written is one of two kinds, checked before ANY write and again immediately before its own: a replaced id
-        /// must still hold this pack's own member under that key (what the question named), and a fresh id must still be
-        /// vacant. Anything else stops the install before that write and names what went in (Codex's reviews of 309). A
-        /// listing that cannot be read stops it too: it proves no id free and no owner unchanged.
+        /// Every id written is checked against the listing before ANY write and again immediately before its own: a replaced
+        /// id must still be listed as this pack's own member under that key (what the question named), and a fresh id must
+        /// not be listed. A mismatch stops the install before that write and names what went in (Codex's reviews of 309),
+        /// and a listing that cannot be read stops it too. These checks narrow the window; they do not make a write
+        /// conditional. A replaced id, and every fresh id on a host without ICompanionInstallNew, is written by InstallType,
+        /// which replaces whatever the id holds when it runs, and the listing reads the host's display cache, which a file
+        /// changed in place with the same length and write time does not refresh. Pre-existing since 1.3.0, filed as
+        /// N-studio-pack-conditional-write-01.
         /// </summary>
         internal static PackInstallOutcome InstallPack(PackConversionResult result, string packTitle, ICompanionManager pets,
             IReadOnlyDictionary<string, string> replace)
@@ -602,7 +610,8 @@ namespace DesktopAICompanion.PetStudioModule
         /// <param name="library">The host's whole listing and create-new install (<see cref="HostLibrary"/>), or null: the
         /// listing is read through it, and a FRESH id is written through its create-new install, which refuses an id
         /// installed in any form, the one a list leaves out included (Codex's third look at 309, P1 3). A host without it
-        /// keeps InstalledTypes and InstallType. A replaced id is this pack's own, and InstallType replaces it as asked.</param>
+        /// keeps InstalledTypes and InstallType. A replaced id is this pack's own, and InstallType replaces it as asked.
+        /// Neither InstallType write is conditional on the host's side (N-studio-pack-conditional-write-01).</param>
         internal static PackInstallOutcome InstallPack(PackConversionResult result, string packTitle, ICompanionManager pets,
             IReadOnlyDictionary<string, string> replace, HostLibrary library)
         {
@@ -619,7 +628,7 @@ namespace DesktopAICompanion.PetStudioModule
             }
 
             // The listing the fresh ids are allocated from, read now, after any question (Codex's re-review, P1). One that
-            // cannot be read stops the install: it proves no id free.
+            // cannot be read stops the install; one that can is a best-effort picture (see the summary).
             IReadOnlyList<CompanionTypeInfo> types = Listing(pets, library);
             if (types == null)
             {
@@ -667,11 +676,11 @@ namespace DesktopAICompanion.PetStudioModule
             foreach (PackMemberConversionResult member in order)
             {
                 string id = ids[member.SourceKey];
-                // Codex's re-review (P1): each write checks ITS OWN target immediately before it, so a later member's id that
-                // changed owner (or was taken, for a fresh id) after an earlier member was written is never overwritten.
-                // CompanionHost.InstallType replaces a file atomically but takes no expected owner; Companion Studio is the
-                // only module that writes pack members, and it writes them one at a time on its UI thread, so the check here
-                // is the whole precondition (DESIGN-REGISTER, bl/b). A listing that fails stops the install.
+                // Codex's re-review (P1): each write checks ITS OWN target against the listing immediately before it, so a
+                // later member's id that the listing shows changed owner (or taken, for a fresh id) after an earlier member
+                // was written stops the install. The check does not make the write conditional: InstallType takes no expected
+                // owner and replaces what the id holds when it runs, so a change the listing does not show, or one after
+                // this check, is written over (N-studio-pack-conditional-write-01). A listing that fails stops the install.
                 Dictionary<string, string> before = Occupants(pets, new[] { id }, library);
                 string shown = expected[id], found = before == null ? null : before[id];
                 if (before == null || !string.Equals(found, shown, StringComparison.Ordinal))

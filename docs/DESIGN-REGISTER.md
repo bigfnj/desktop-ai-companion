@@ -8198,32 +8198,39 @@ Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader co
   (N-bd-host-policy-1-04, the docstring states the scope): the base grammar's owners are the comparer and the host.
 - The parity command's optional trace-off argument is the bare word `off`, lane A's spelling, not a `--` flag
   (N-bd-host-policy-1-06), so the comparer's driver and the host agree on one argument.
-- Companion Studio's Install pack writes no folder another pack holds (N-audit-1106-309, owner decision revised from
-  (a) to (c) on 2026-11-28 after Codex's third look). It replaces only THIS pack's own earlier install, found by its
+- Companion Studio's Install pack does not offer another pack's folders for replace (N-audit-1106-309, owner decision
+  revised from (a) to (c) on 2026-11-28 after Codex's third look). It replaces only THIS pack's own earlier install, found by its
   pack id; an updated pack has a new pack id, installs beside the earlier copy under fresh ids, and its outcome names the
   earlier copy, says it stays installed and says how to remove it. The earlier-version replace, its resume, its saved
   target map and its choice dialog were withdrawn whole: three reviews found overwrite paths in a resumable
   multi-folder replace inside a module the host gives no transaction. Not a defect that an updated pack leaves two
-  main members in Add a companion: that is the price of overwriting nothing, and the message says which to remove.
-- Each Install pack write checks its own target immediately before it (Codex's re-review of N-audit-1106-309, P1): a
-  replaced id must still hold this pack's own member under the key the question named, a fresh id must still be
-  vacant, and a listing that cannot be read stops the install. `ICompanionManager.InstallType` takes no expected owner
-  and gains none: Companion Studio is the only module that writes pack members, one at a time on its UI thread, so the
-  check in Studio is the precondition for a replace. A second writer of pack members would need a host-side
-  precondition or shared serialization.
+  main members in Add a companion: that is the price of not replacing another pack, and the message says which to remove.
+- Each Install pack write checks its own target against the listing immediately before it (Codex's re-review of
+  N-audit-1106-309, P1): a replaced id must still be listed as this pack's own member under the key the question named,
+  a fresh id must not be listed, and a listing that cannot be read stops the install. These checks narrow the window;
+  they are not a precondition the host enforces. A same-pack replace, and every fresh write on a host without
+  `ICompanionInstallNew`, goes through `ICompanionManager.InstallType`, which takes no expected owner and replaces
+  whatever the id holds when it runs, and the listing reads a display cache keyed on path, length and write time, which
+  a file changed in place with the same length and time does not refresh. Pre-existing since 1.3.0 (every Studio write
+  was a replacing `InstallType` after a listing), not fixed in this lane: filed as N-studio-pack-conditional-write-01.
 - Companion Studio uses `ICompanionInstallNew` without raising its MinHostVersion (`HostLibrary`): the type is named
   only in a NoInlining method called under a catch of TypeLoadException, and no type in the module implements it, since
   one that did would fail the assembly's load on an older host; the self-check binds it through a DispatchProxy built at
   run time. On every host a fresh id the listing leaves out is asked of the host by name (`TryReadTypeXml`) and passed
-  over, so Install pack goes in beside it rather than stopping on it each time it is retried.
+  over when the host can read it, so Install pack goes in beside it rather than stopping on it at every retry. That
+  narrows the unlisted-id case and does not close it: `TryReadTypeXml` also answers false for an installed id whose XML
+  is unreadable or over the size limit, and on an older host the write that follows still replaces
+  (N-studio-pack-conditional-write-01).
 - The host's create-new install and whole listing are an optional interface, `ICompanionInstallNew` (added after
   1.12.0; Codex's third look at N-audit-1106-309, P1 3), not new `ICompanionManager` members, which ModuleKit's double
   and every module's own doubles implement, and not a change to `InstalledTypes`: that frozen member stays best effort
   and never null, because modules iterate it bare. `InstalledTypesFrom` and `TryInstalledTypes` report a root that
   exists but cannot be listed as a failure, never a shorter list; a root that does not exist is an empty library. The
   256-type cap stays, so no list proves an id free: `InstallNewType` does, refusing an id installed in any form (the
-  built-in id, a bundled folder, a library folder with or without an animations.xml) and creating the file by a rename
-  that never replaces.
+  built-in id, a bundled folder, a library folder with or without an animations.xml). It prepares the folder under a
+  private staging name and publishes it with one directory move that fails when the destination exists, so a success
+  proves this call created the folder, and a folder another writer made after the absence check is refused and left as
+  it is (Codex's review b86f08aa; it used to check absence, then create the folder and write into it).
 - A string parameter read that is not a String (N-bd-host-mute-1-02, decided after the burn-down's pause) goes to
   `TickWorld.NonStringRead`, a hook and not an observer event, once per (type, parameter); the host logs that one line
   and the read goes on with the display text, as before. Not `ReportFault`: that adds an engine fault event to every
