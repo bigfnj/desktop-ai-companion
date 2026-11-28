@@ -231,10 +231,22 @@ namespace DesktopAICompanion
         // Wiring this in at those sites would have been a strictly WEAKER check anyway, since the
         // filename there is a hardcoded literal containing no id.
 
-        /// <summary>The catalog fetch: <see cref="CatalogLimits"/>, through the production handler.</summary>
-        public static Task<byte[]> DownloadBytesAsync(Uri uri, int maximumBytes, CancellationToken ct)
+        /// <summary>The catalog fetch: <see cref="CatalogLimits"/>, through the production handler. <paramref name="proxySignIn"/>
+        /// is true only for the host's own Check, Install and Update buttons (N-audit-1106-387, revised).</summary>
+        public static Task<byte[]> DownloadBytesAsync(Uri uri, int maximumBytes, bool proxySignIn, CancellationToken ct)
         {
-            return DownloadBytesAsync(uri, maximumBytes, CatalogLimits, null, ct);
+            return DownloadBytesAsync(uri, maximumBytes, CatalogLimits, null, proxySignIn, ct);
+        }
+
+        /// <summary>As below, sending no proxy sign-in: what every self-test transport call means.</summary>
+        internal static Task<byte[]> DownloadBytesAsync(
+            Uri uri,
+            int maximumBytes,
+            DownloadLimits limits,
+            HttpMessageHandler transport,
+            CancellationToken ct)
+        {
+            return DownloadBytesAsync(uri, maximumBytes, limits, transport, false, ct);
         }
 
         /// <summary>
@@ -242,18 +254,22 @@ namespace DesktopAICompanion
         /// is null in production, which builds <see cref="CreateHandler"/>'s handler for this call; a self-test
         /// passes a fake, so the rest of the path it drives is the production one.
         /// </summary>
+        /// <param name="proxySignIn">Whether a proxy's 407 is answered with the user's Windows sign-in: an explicit opt-in
+        /// each call names, true only for the host's own Check, Install and Update buttons (N-audit-1106-387, revised: an
+        /// ambient mark reached every module action and could outlive it). False everywhere else, a module's call included.</param>
         internal static async Task<byte[]> DownloadBytesAsync(
             Uri uri,
             int maximumBytes,
             DownloadLimits limits,
             HttpMessageHandler transport,
+            bool proxySignIn,
             CancellationToken ct)
         {
             if (uri == null) throw new ArgumentNullException("uri");
             if (maximumBytes < 1) throw new ArgumentOutOfRangeException("maximumBytes");
 
-            bool credentials = SendsProxyCredentials;
-            HttpClientHandler owned = transport == null ? CreateHandler() : null;
+            bool credentials = proxySignIn;
+            HttpClientHandler owned = transport == null ? CreateHandler(proxySignIn) : null;
             try
             {
                 using (var request = new HttpRequestMessage(HttpMethod.Get, uri))
@@ -287,44 +303,19 @@ namespace DesktopAICompanion
         /// false. No authenticating proxy was reachable when this was written, so the setting is asserted by
         /// --security-selftest and the 407 exchange itself is unverified here.
         ///
-        /// Only inside <see cref="UserStarted"/> (N-audit-1106-387, owner decision (b)): a download the app starts on
-        /// its own, the launch checks and a pane's fetch as it opens, sends none, so a proxy found by auto-detection on
-        /// an untrusted network cannot collect an NTLM exchange at every launch without the user doing anything.
+        /// Only when <paramref name="proxySignIn"/> (N-audit-1106-387, revised 2026-11-28): the host's own Check, Install and
+        /// Update buttons pass it; a download the app starts on its own (the launch checks, a pane's fetch as it opens) and
+        /// every module's call send none, so a proxy found by auto-detection on an untrusted network cannot collect an NTLM
+        /// exchange without the user pressing one of those buttons.
         /// </summary>
-        internal static HttpClientHandler CreateHandler()
+        internal static HttpClientHandler CreateHandler(bool proxySignIn)
         {
             return new HttpClientHandler
             {
                 AllowAutoRedirect = false,
                 UseCookies = false,
-                DefaultProxyCredentials = SendsProxyCredentials ? CredentialCache.DefaultCredentials : null
+                DefaultProxyCredentials = proxySignIn ? CredentialCache.DefaultCredentials : null
             };
-        }
-
-        // ---- proxy sign-in only on downloads the user starts (N-audit-1106-387) ----
-
-        private static readonly AsyncLocal<bool> userStarted = new AsyncLocal<bool>();
-
-        /// <summary>True inside <see cref="UserStarted"/>, in the code it runs and every continuation that code awaits.</summary>
-        internal static bool SendsProxyCredentials { get { return userStarted.Value; } }
-
-        /// <summary>
-        /// Marks what runs inside it as started by the user (a Check button, an Install, an Update), so its downloads
-        /// answer a proxy's 407 with the user's Windows sign-in. The mark flows with the async calls started inside the
-        /// scope and ends with it; the launch checks never take it.
-        /// </summary>
-        internal static IDisposable UserStarted()
-        {
-            bool before = userStarted.Value;
-            userStarted.Value = true;
-            return new UserStartedScope(before);
-        }
-
-        private sealed class UserStartedScope : IDisposable
-        {
-            private readonly bool _before;
-            internal UserStartedScope(bool before) { _before = before; }
-            public void Dispose() { userStarted.Value = _before; }
         }
 
         /// <summary>

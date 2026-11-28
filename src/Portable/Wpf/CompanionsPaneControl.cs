@@ -764,9 +764,8 @@ namespace DesktopAICompanion.Wpf
                 // Pressing the button is an explicit "check NOW", so the shared copy is dropped and
                 // REFILLED (F286): reusing an answer from seconds ago would make the button look like it
                 // did nothing, and dropping it without refilling made the next pane fetch again.
-                // A press: the proxy sign-in may go with it (N-audit-1106-387).
-                using (SecureDownload.UserStarted())
-                    _lastCatalog = await RemoteCatalogClient.RefreshSharedAsync(_netCts.Token);
+                // The host's own Check: the one fetch here that may send the proxy sign-in (N-audit-1106-387).
+                _lastCatalog = await RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: _netCts.Token);
                 if (!IsLoaded) return;
                 List<CatalogCompanion> newPets = DiffNew();
                 // Off the UI thread, for the reason RefreshCatalogOnOpen gives: this SHA-256s every
@@ -947,10 +946,9 @@ namespace DesktopAICompanion.Wpf
             try
             {
                 if (_netCts == null) _netCts = new CancellationTokenSource();
-                byte[] bytes;
-                using (SecureDownload.UserStarted())
-                    bytes = await RemoteCatalogClient.DownloadVerifiedAsync(
-                        pet.Url, pet.Sha256, CompanionXmlValidator.MaximumXmlBytes, _netCts.Token);
+                // The host's own Install or Update: the proxy sign-in may go with it (N-audit-1106-387).
+                byte[] bytes = await RemoteCatalogClient.DownloadVerifiedAsync(
+                    pet.Url, pet.Sha256, CompanionXmlValidator.MaximumXmlBytes, proxySignIn: true, cancellationToken: _netCts.Token);
                 if (!IsLoaded) return;
 
                 // A downloaded file is never trusted blindly: validate structure before it lands on disk.

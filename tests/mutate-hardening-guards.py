@@ -1552,9 +1552,9 @@ CASES = (
     (
         "the app-version check downloads the catalog for itself again",
         os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
-        b"            byte[] bytes = await FetchSharedBytesAsync(cancellationToken).ConfigureAwait(false);\n"
+        b"            byte[] bytes = await FetchSharedBytesAsync(false, cancellationToken).ConfigureAwait(false);\n"
         b"            return ParseAppVersion(",
-        b"            byte[] bytes = await SecureDownload.DownloadBytesAsync(uri, MaximumCatalogBytes, cancellationToken).ConfigureAwait(false);\n"
+        b"            byte[] bytes = await SecureDownload.DownloadBytesAsync(uri, MaximumCatalogBytes, false, cancellationToken).ConfigureAwait(false);\n"
         b"            return ParseAppVersion(",
         "reads the shared catalog bytes",
     ),
@@ -1562,7 +1562,7 @@ CASES = (
     (
         "the Companions check-now drops the shared catalog without refilling it",
         PETSPANE,
-        b"                _lastCatalog = await RemoteCatalogClient.RefreshSharedAsync(_netCts.Token);",
+        b"                _lastCatalog = await RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: _netCts.Token);",
         b"                RemoteCatalogClient.InvalidateShared();\n"
         b"                _lastCatalog = await RemoteCatalogClient.FetchAsync(_netCts.Token);",
         "refill the shared catalog copy",
@@ -3049,8 +3049,8 @@ CASES = (
     (
         "feature/modules-update-all: the shipped download seam drops the catalog's hash",
         PETSPANE_MODULES,
-        b"RemoteCatalogClient.DownloadVerifiedAsync(m.Url, m.Sha256, RemoteCatalogClient.MaximumModuleBytes, t);",
-        b"RemoteCatalogClient.DownloadVerifiedAsync(m.Url, \"\", RemoteCatalogClient.MaximumModuleBytes, t);",
+        b"RemoteCatalogClient.DownloadVerifiedAsync(m.Url, m.Sha256, RemoteCatalogClient.MaximumModuleBytes,",
+        b"RemoteCatalogClient.DownloadVerifiedAsync(m.Url, \"\", RemoteCatalogClient.MaximumModuleBytes,",
         "still downloads through DownloadVerifiedAsync",
     ),
     # The three invariants under the lane anchor: located, the shipped wiring (WITNESS), and the absence.
@@ -3200,8 +3200,8 @@ CASES = (
     (
         "catalog-insight: the Modules check-now drops the shared catalog without refilling it",
         PETSPANE_MODULES,
-        b"                    using (SecureDownload.UserStarted()) return RemoteCatalogClient.RefreshSharedAsync(token);",
-        b"                    using (SecureDownload.UserStarted()) { RemoteCatalogClient.InvalidateShared(); return RemoteCatalogClient.FetchAsync(token); }",
+        b"                    return RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: token);",
+        b"                    RemoteCatalogClient.InvalidateShared(); return RemoteCatalogClient.FetchAsync(token);",
         "both panes' check-now buttons refill the shared catalog copy",
     ),
     (
@@ -4428,22 +4428,22 @@ CASES = (
     (
         "host-fixes: the catalog download entry hands DownloadBytesAsync the asset limits",
         os.path.join(REPO, "src", "dotNet", "SecureDownload.cs"),
-        b"            return DownloadBytesAsync(uri, maximumBytes, CatalogLimits, null, ct);\n",
-        b"            return DownloadBytesAsync(uri, maximumBytes, AssetLimits, null, ct);\n",
+        b"            return DownloadBytesAsync(uri, maximumBytes, CatalogLimits, null, proxySignIn, ct);\n",
+        b"            return DownloadBytesAsync(uri, maximumBytes, AssetLimits, null, proxySignIn, ct);\n",
         "host-fixes: the catalog fetch goes through the entry that hands DownloadBytesAsync CatalogLimits",
     ),
     (
         "host-fixes: a catalog asset download is handed the catalog's limits",
         os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
-        b"                uri, maximumBytes, SecureDownload.AssetLimits, transport, cancellationToken).ConfigureAwait(false);\n",
-        b"                uri, maximumBytes, SecureDownload.CatalogLimits, transport, cancellationToken).ConfigureAwait(false);\n",
+        b"                uri, maximumBytes, SecureDownload.AssetLimits, transport, proxySignIn, cancellationToken).ConfigureAwait(false);\n",
+        b"                uri, maximumBytes, SecureDownload.CatalogLimits, transport, proxySignIn, cancellationToken).ConfigureAwait(false);\n",
         "host-fixes: a catalog asset download hands DownloadBytesAsync AssetLimits",
     ),
     (
         "host-fixes: the catalog fetch goes round its entry with the asset limits",
         os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
-        b"                    uri, MaximumCatalogBytes, cancellationToken).ConfigureAwait(false);\n",
-        b"                    uri, MaximumCatalogBytes, SecureDownload.AssetLimits, null, cancellationToken).ConfigureAwait(false);\n",
+        b"                    uri, MaximumCatalogBytes, proxySignIn, cancellationToken).ConfigureAwait(false);\n",
+        b"                    uri, MaximumCatalogBytes, SecureDownload.AssetLimits, null, proxySignIn, cancellationToken).ConfigureAwait(false);\n",
         "host-fixes: the catalog fetch goes through the entry that hands DownloadBytesAsync CatalogLimits",
     ),
     # N-cli-model-effort-16: the two shapes --hardening-selftest cannot run or cannot see. The bubble's policy change
@@ -6873,17 +6873,20 @@ CASES = (
      b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, uninstalled != null ? uninstalled.Id : "");\n',
      b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id);\n',
      'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared'),
-    # N-audit-1106-387: the Modules pane's Check no longer marks its fetch as a press, and a launch check takes the mark.
-    ('lane bl/d r2: the Modules pane Check fetches without the press mark (N-audit-1106-387)',
+    # N-audit-1106-387 (revised 2026-11-28): the Modules pane's Check stops opting in, and a launch check opts in.
+    ('lane bl/d r2: the Modules pane Check does not opt in to the proxy sign-in (N-audit-1106-387)',
      os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
-     b'                    using (SecureDownload.UserStarted()) return RemoteCatalogClient.RefreshSharedAsync(token);\n',
-     b'                    return RemoteCatalogClient.RefreshSharedAsync(token);\n',
-     'lane bl/d r2: a press (Check, Install, Update, a module button) fetches under SecureDownload.UserStarted()'),
-    ('lane bl/d r2: the module launch check sends the proxy sign-in (N-audit-1106-387)',
+     b'                    return RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: token);\n',
+     b'                    return RemoteCatalogClient.RefreshSharedAsync(proxySignIn: false, cancellationToken: token);\n',
+     "lane bl/d r2: the host's own Check, Install and Update opt in to the proxy sign-in"),
+    ('lane bl/d r2: the module launch check opts in to the proxy sign-in (N-audit-1106-387)',
      os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
-     b'                RemoteCatalog catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n',
-     b'                RemoteCatalog catalog;\n                using (SecureDownload.UserStarted()) catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n',
-     'lane bl/d r2: the launch checks and the host catalog verbs never take the proxy sign-in mark themselves'),
+     b'                RemoteCatalog catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n'
+     b'                    .ConfigureAwait(true);\n',
+     b'                RemoteCatalog catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n'
+     b'                    .ConfigureAwait(true);\n'
+     b'                await RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: System.Threading.CancellationToken.None);\n',
+     'lane bl/d r2: nothing else in src opts in to the proxy sign-in, and no ambient mark exists'),
     # N-audit-1106-108: the screen count is taken with an unreadable card too, or Apply builds the row without it.
     ('lane bl/d r2: the screen count is taken though a card was unreadable (N-audit-1106-108)',
      os.path.join(REPO, "modules", "AgentFlow", "AgentFlowModule.cs"),

@@ -2693,7 +2693,7 @@ $remoteCatalogCodeHost = Remove-LineComments (Get-Content -LiteralPath (Join-Pat
 $appVersionBody = Get-MethodBody $remoteCatalogCodeHost 'public static async Task<string> FetchAppVersionAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($appVersionBody.Length -gt 0) 'FetchAppVersionAsync was located'
 Assert-True (
-    $appVersionBody -cmatch 'FetchSharedBytesAsync\(cancellationToken\)' -and
+    $appVersionBody -cmatch 'FetchSharedBytesAsync\(false, cancellationToken\)' -and
     $appVersionBody -cnotmatch 'SecureDownload\.DownloadBytesAsync\(' -and
     $appVersionBody -cmatch 'ParseAppVersion\('
 ) 'the app-version check reads the shared catalog bytes and still parses only its own block'
@@ -2712,7 +2712,7 @@ Assert-True (
     $companionsCheckBody.Length -gt 0 -and $modulesCheckBody.Length -gt 0 -and $modulesLiveSeams.Length -gt 0 -and
     $companionsCheckBody -cmatch 'RemoteCatalogClient\.RefreshSharedAsync\(' -and $companionsCheckBody -cnotmatch 'InvalidateShared\(\)' -and
     $modulesCheckBody -cmatch '_lastCatalog = await _seams\.RefreshCatalog\(_netCts\.Token\);' -and $modulesCheckBody -cnotmatch 'InvalidateShared\(\)' -and
-    $modulesLiveSeams -cmatch 'RefreshCatalog = delegate \(CancellationToken token\)\s*\{\s*(?:using \(SecureDownload\.UserStarted\(\)\)\s*)?return RemoteCatalogClient\.RefreshSharedAsync\(token\);\s*\},' -and
+    $modulesLiveSeams -cmatch 'RefreshCatalog = delegate \(CancellationToken token\)\s*\{\s*return RemoteCatalogClient\.RefreshSharedAsync\(proxySignIn: (?:true|false), cancellationToken: token\);\s*\},' -and
     $modulesLiveSeams -cnotmatch 'InvalidateShared\(\)'
 ) "both panes' check-now buttons refill the shared catalog copy rather than dropping it for the next pane to fetch again"
 
@@ -4577,7 +4577,7 @@ Assert-True ($liveSeamsWiring.Length -gt 0 -and $updatePathBodies.Count -eq 5 -a
     @($updatePathBodies | Where-Object { $_.Length -eq 0 }).Count -eq 0) (
     'ModulesPaneSeams.Live and the five update-path methods of the Modules pane were located')
 Assert-True (
-    $liveSeamsWiring -cmatch 'RemoteCatalogClient\.DownloadVerifiedAsync\(m\.Url, m\.Sha256, RemoteCatalogClient\.MaximumModuleBytes, t\)' -and
+    $liveSeamsWiring -cmatch 'RemoteCatalogClient\.DownloadVerifiedAsync\(m\.Url, m\.Sha256, RemoteCatalogClient\.MaximumModuleBytes,\s*proxySignIn: (?:true|false), cancellationToken: t\)' -and
     $liveSeamsWiring -cmatch 'MessageBox\.Show\(text, caption, MessageBoxButton\.YesNo, icon\) == MessageBoxResult\.Yes' -and
     $liveSeamsWiring -cmatch 'MarkForUpdate = DesktopAICompanion\.Plugins\.PendingModuleUpdates\.MarkForUpdate,' -and
     $liveSeamsWiring -cmatch 'IsStaged = DesktopAICompanion\.Plugins\.PendingModuleUpdates\.IsStaged,' -and
@@ -4728,7 +4728,7 @@ function Remove-PsLineComments {
 }
 $insightCatalogCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\RemoteCatalog.cs') -Raw)
 $insightAppVersionBody = Get-MethodBody $insightCatalogCode 'public static async Task<string> FetchAppVersionAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
-$insightSharedBody = Get-MethodBody $insightCatalogCode 'public static async Task<RemoteCatalog> FetchSharedAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
+$insightSharedBody = Get-MethodBody $insightCatalogCode 'private static async Task<RemoteCatalog> FetchSharedAsync(bool proxySignIn, CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 $insightFetchBody = Get-MethodBody $insightCatalogCode 'public static async Task<RemoteCatalog> FetchAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($insightAppVersionBody.Length -gt 0 -and $insightSharedBody.Length -gt 0 -and $insightFetchBody.Length -gt 0) (
     'catalog-insight: FetchAppVersionAsync, FetchSharedAsync and FetchAsync were located')
@@ -5476,17 +5476,17 @@ Assert-True ($tqContracts -cmatch 'public interface ICatalogListing\s*\{\s*Syste
 $hfStops = @("`n        private ", "`n        internal ", "`n        public ")
 $hfSecureDownload = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\SecureDownload.cs') -Raw)
 $hfRemoteCatalog = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\RemoteCatalog.cs') -Raw)
-$hfCatalogEntry = Get-MethodBody $hfSecureDownload 'public static Task<byte[]> DownloadBytesAsync(Uri uri, int maximumBytes, CancellationToken ct)' $hfStops
-$hfCatalogFetch = Get-MethodBody $hfRemoteCatalog 'private static async Task<byte[]> FetchBytesAsync(CancellationToken cancellationToken)' $hfStops
+$hfCatalogEntry = Get-MethodBody $hfSecureDownload 'public static Task<byte[]> DownloadBytesAsync(Uri uri, int maximumBytes, bool proxySignIn, CancellationToken ct)' $hfStops
+$hfCatalogFetch = Get-MethodBody $hfRemoteCatalog 'private static async Task<byte[]> FetchBytesAsync(bool proxySignIn, CancellationToken cancellationToken)' $hfStops
 $hfAssetFetch = Get-MethodBody $hfRemoteCatalog 'internal static async Task<byte[]> DownloadVerifiedAsync(' $hfStops
 Assert-True ($hfCatalogEntry.Length -gt 0 -and $hfCatalogFetch.Length -gt 0 -and $hfAssetFetch.Length -gt 0) (
     'host-fixes: the catalog download entry, FetchBytesAsync and the asset DownloadVerifiedAsync were located')
-Assert-True ($hfCatalogEntry -cmatch 'return DownloadBytesAsync\(uri, maximumBytes, CatalogLimits, null, ct\);' -and
+Assert-True ($hfCatalogEntry -cmatch 'return DownloadBytesAsync\(uri, maximumBytes, CatalogLimits, null, proxySignIn, ct\);' -and
     $hfCatalogEntry -cnotmatch 'AssetLimits' -and
-    $hfCatalogFetch -cmatch 'SecureDownload\.DownloadBytesAsync\(\s*uri, MaximumCatalogBytes, cancellationToken\)' -and
+    $hfCatalogFetch -cmatch 'SecureDownload\.DownloadBytesAsync\(\s*uri, MaximumCatalogBytes, proxySignIn, cancellationToken\)' -and
     $hfCatalogFetch -cnotmatch 'AssetLimits') (
     'host-fixes: the catalog fetch goes through the entry that hands DownloadBytesAsync CatalogLimits, never AssetLimits')
-Assert-True ($hfAssetFetch -cmatch 'SecureDownload\.DownloadBytesAsync\(\s*uri, maximumBytes, SecureDownload\.AssetLimits, transport, cancellationToken\)' -and
+Assert-True ($hfAssetFetch -cmatch 'SecureDownload\.DownloadBytesAsync\(\s*uri, maximumBytes, SecureDownload\.AssetLimits, transport, proxySignIn, cancellationToken\)' -and
     $hfAssetFetch -cnotmatch 'CatalogLimits') (
     'host-fixes: a catalog asset download hands DownloadBytesAsync AssetLimits, never CatalogLimits')
 
@@ -7922,30 +7922,31 @@ Assert-True ($bld2Pane -cmatch 'ModuleInfo uninstalled = LoadedInfo\(id\);\s*Des
              $bld2Pane -cnotmatch 'PendingModuleRemovals\.MarkForRemoval\(id\)') (
     'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared, in one write (N-audit-1106-241)')
 
-# PROXY SIGN-IN ONLY ON A DOWNLOAD THE USER STARTS (N-audit-1106-387, owner decision (b)). --security-selftest asserts the
-# handler (credentials inside SecureDownload.UserStarted() and in what it awaits, none outside) and the panel's words for a
-# withheld sign-in; this asserts WHERE the mark is taken, which no self-test reaches without pressing a real button: every
-# catalog fetch and asset download a pane makes on a press sits directly under it, as does a module's pane action (the
-# only way a module reaches the host's catalog verbs on a press), and the launch checks and the host's verbs never take it.
-# On comment-stripped sources. WITNESS first: each pane's press paths were found.
+# PROXY SIGN-IN ONLY FROM THE HOST'S OWN BUTTONS (N-audit-1106-387, revised 2026-11-28). --security-selftest asserts the
+# handler (credentials only when a call opts in) and the words for a withheld sign-in; this asserts WHO opts in, which no
+# self-test reaches without pressing a real button: each pane's one Check fetch and one Install/Update download pass
+# proxySignIn: true, nothing else in src does (the launch checks, the module catalog verbs, the pane dispatcher that runs
+# module buttons), and no ambient mark exists (an AsyncLocal reached every module action and could outlive it). On
+# comment-stripped sources. WITNESS first: each pane's press paths were found.
 $bld2Pets = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\CompanionsPaneControl.cs') -Raw)
 $bld2Mods = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\ModulesPaneControl.cs') -Raw)
-$bld2Opts = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\OptionsWindow.cs') -Raw)
 Assert-True ([regex]::Matches($bld2Pets, 'RemoteCatalogClient\.RefreshSharedAsync\(').Count -eq 1 -and
              [regex]::Matches($bld2Pets, 'RemoteCatalogClient\.DownloadVerifiedAsync\(').Count -eq 1 -and
              [regex]::Matches($bld2Mods, 'RemoteCatalogClient\.RefreshSharedAsync\(').Count -eq 1 -and
              [regex]::Matches($bld2Mods, 'RemoteCatalogClient\.DownloadVerifiedAsync\(').Count -eq 1) (
     'lane bl/d r2: WITNESS the Companions and Modules panes each make one Check fetch and one Install/Update download')
-Assert-True ($bld2Pets -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*_lastCatalog = await RemoteCatalogClient\.RefreshSharedAsync\(' -and
-             $bld2Pets -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*bytes = await RemoteCatalogClient\.DownloadVerifiedAsync\(' -and
-             $bld2Mods -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*return RemoteCatalogClient\.RefreshSharedAsync\(token\);' -and
-             $bld2Mods -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*return RemoteCatalogClient\.DownloadVerifiedAsync\(m\.Url, m\.Sha256, ' -and
-             $bld2Opts -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*result = action\.InvokeWithPendingAsync != null') (
-    'lane bl/d r2: a press (Check, Install, Update, a module button) fetches under SecureDownload.UserStarted() (N-audit-1106-387)')
-$bld2Launch = (Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\StartUp.cs') -Raw)) +
-              (Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw))
-Assert-True ($bld2Launch.IndexOf('UserStarted(', [StringComparison]::Ordinal) -lt 0) (
-    'lane bl/d r2: the launch checks and the host catalog verbs never take the proxy sign-in mark themselves (N-audit-1106-387)')
+Assert-True ($bld2Pets -cmatch 'RemoteCatalogClient\.RefreshSharedAsync\(proxySignIn: true, cancellationToken: _netCts\.Token\)' -and
+             $bld2Pets -cmatch 'RemoteCatalogClient\.DownloadVerifiedAsync\(\s*pet\.Url, pet\.Sha256, CompanionXmlValidator\.MaximumXmlBytes, proxySignIn: true, ' -and
+             $bld2Mods -cmatch 'RemoteCatalogClient\.RefreshSharedAsync\(proxySignIn: true, cancellationToken: token\)' -and
+             $bld2Mods -cmatch 'RemoteCatalogClient\.DownloadVerifiedAsync\(m\.Url, m\.Sha256, RemoteCatalogClient\.MaximumModuleBytes,\s*proxySignIn: true, ') (
+    'lane bl/d r2: the host''s own Check, Install and Update opt in to the proxy sign-in (N-audit-1106-387)')
+$bld2OptIns = 0
+foreach ($bld2File in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src') -Recurse -Filter '*.cs') {
+    $bld2OptIns += [regex]::Matches((Remove-LineComments (Get-Content -LiteralPath $bld2File.FullName -Raw)), 'proxySignIn: true').Count
+}
+$bld2Secure = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\SecureDownload.cs') -Raw)
+Assert-True ($bld2OptIns -eq 4 -and $bld2Secure.IndexOf('AsyncLocal', [StringComparison]::Ordinal) -lt 0) (
+    'lane bl/d r2: nothing else in src opts in to the proxy sign-in, and no ambient mark exists (N-audit-1106-387)')
 
 # THE SESSIONS ROW IS FED THE TICK'S SCREEN READ (N-audit-1106-108). --module-selftest=agentflow asserts the row's words for
 # every combination (SessionsLine with a screen count or none); this asserts the WIRING no self-test tick reaches without a
