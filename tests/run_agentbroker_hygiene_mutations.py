@@ -2146,6 +2146,29 @@ LANE_1108_F_WITNESSES = (
 )
 WITNESSES = WITNESSES + LANE_1108_F_WITNESSES
 EXPECTED_COUNTS.update({("network", F1108_RECONNECT_GROUP): 48, ("worker", ("--runtime-lifecycle-only",)): 122})
+# N-audit-1106-003: the forward's proof of non-submission (PeerFederation.Exchange). The old proof, a mark the connect
+# callback set when its own connect failed, fails FEDERATION_UNANSWERED_CONNECT_NOT_STARTED (a request its caller ends
+# while the connect is unanswered); a proof that covers a refused connect and the caller's cancellation but not the
+# request's own timeout passes that and fails FEDERATION_UNANSWERED_CONNECT_DEFERS. Measured on the old proof with a
+# connect that honours its own token: the runtime forward settled Uncertain 1 of 6 runs. --federation-boundaries-only
+# 11 -> 13, measured.
+F1108_FEDERATION = "tools/AgentBroker.Worker/Federation/PeerFederation.cs"
+F1108_BOUNDARY_GROUP = ("--federation-boundaries-only",)
+LANE_1108_F_FORWARD_WITNESSES = (
+    Witness("f1108-forward-proof-failed-mark", F1108_FEDERATION, "network", F1108_BOUNDARY_GROUP,
+            (("        internal volatile bool Connected;\n    }", "        internal volatile bool Connected;\n        internal volatile bool FailedBeforeConnect;\n    }", 1),
+             ("            catch\n            {\n                socket.Dispose(); throw;\n            }",
+              "            catch\n            {\n                if (attempt is not null && !attempt.Connected) attempt.FailedBeforeConnect = true;\n"
+              "                socket.Dispose(); throw;\n            }", 1),
+             ("attempt is { Connected: false })", "attempt is { FailedBeforeConnect: true, Connected: false })", 1)),
+            "FEDERATION_UNANSWERED_CONNECT_NOT_STARTED: a request that ends while its connect is unanswered is proven not submitted"),
+    Witness("f1108-forward-proof-no-timeout", F1108_FEDERATION, "network", F1108_BOUNDARY_GROUP,
+            (("attempt is { Connected: false })",
+              "attempt is { Connected: false } && (token.IsCancellationRequested || error is HttpRequestException))", 1),),
+            "FEDERATION_UNANSWERED_CONNECT_DEFERS: a forward whose connect outlives the request timeout keeps the accepted message and its attempt"),
+)
+WITNESSES = WITNESSES + LANE_1108_F_FORWARD_WITNESSES
+EXPECTED_COUNTS.update({("network", F1108_BOUNDARY_GROUP): 13})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

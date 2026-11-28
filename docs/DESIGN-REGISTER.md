@@ -8322,6 +8322,18 @@ could take for defects:
   now answers each abandoned lookup late with a live public session of its own peer, and the drain waits for the lookup
   tasks with a synchronous continuation registered after the runtime's own. A publisher the runtime ran synchronously
   or through an await has run by then; one it queued to the thread pool could still race the read.
+- **A forward is proven not submitted when no connect succeeded, whatever ended the request (N-audit-1106-003).** The
+  proof used to be a mark the connect callback set when its own connect failed. SocketsHttpHandler does not end a pending
+  connect when the request that started it ends, so for a connect nobody answers the request's 10 s timeout and the
+  handler's 10 s connect timeout raced: when the request's was observed first, the mark was not yet set and the forward
+  settled Uncertain/`submission_unconfirmed` although nothing was sent (1 of 6 runs, a connect that honours its own
+  token, on this workstation), and a request its caller or shutdown ended while still connecting failed that way
+  regardless of timing. Now the proof is that the callback never handed HTTP a connected socket (`ConnectionAttempt.Connected` still
+  false when the request fails): every connection of that per-call handler comes from the callback, and a request that
+  has failed is never sent later. A failure after a connect succeeded, TLS included, stays Uncertain.
+  `PeerFederation.SocketConnect` is a test seam in the shipped worker, null in production: no loopback listener can
+  leave a connect unanswered. FEDERATION_UNANSWERED_CONNECT_DEFERS holds its connect past the connect's own timeout, the
+  side of that race the request loses, so it does not depend on timing.
 
 ## Known ABI gaps
 
