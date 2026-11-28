@@ -6901,13 +6901,19 @@ CASES = (
     # N-audit-1106-216: Download selected writes over a refused pack in place again; Available online stops labelling it.
     ('lane bl/d r2: Download selected overwrites a refused pack in place (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
-     b'                        if (File.Exists(destination))\n',
+     b'                        if (write == PackWrite.Leave)\n',
      b'                        if (false)\n',
      'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
     ('lane bl/d r2: Available online lists a refused pack as an ordinary download (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
-     b'                    Detail = _refusedOnDisk.Contains(pack.Id) ? RefusedOnDiskDetail : detail,\n',
+     b'                    Detail = _refusedOnDisk.ContainsKey(pack.Id) ? RefusedOnDiskDetail : detail,\n',
      b'                    Detail = detail,\n',
+     'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
+    # Point 6 (Codex bdd89f78): a new pack is written in place again instead of create-new.
+    ('lane bl/d rw2 point 6: Download selected writes a new pack over whatever appeared (N-audit-1106-216)',
+     os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
+     b'                            await WriteNewPackAsync(destination, bytes, _shutdown.Token);\n',
+     b'                            await File.WriteAllBytesAsync(destination, bytes, _shutdown.Token);\n',
      'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
 )
 

@@ -4884,7 +4884,10 @@ $downloadBracketBody = Get-MethodBody $fortunesIndexCode 'private async Task<str
 $importBracketBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> ImportPacksAsync()' $indexStops
 Assert-True ($downloadBracketBody.Length -gt 0 -and $importBracketBody.Length -gt 0) 'DownloadPacksAsync and ImportPacksAsync exist and could be sliced out for their folder-write brackets'
 $dlTaken = $downloadBracketBody.IndexOf('IDisposable ownWrites = BeginOwnFolderWrites();', [StringComparison]::Ordinal)
-$dlWrite = $downloadBracketBody.IndexOf('await File.WriteAllBytesAsync(', [StringComparison]::Ordinal)
+# The FIRST write, whichever form it takes: the repair through the importer, the create-new write, or a plain write.
+$dlWrites = @(@('ReplaceKeepingRefusedCopy(', 'await WriteNewPackAsync(', 'File.WriteAllBytesAsync(') |
+    ForEach-Object { $downloadBracketBody.IndexOf($_, [StringComparison]::Ordinal) } | Where-Object { $_ -ge 0 } | Sort-Object)
+$dlWrite = if ($dlWrites.Count -gt 0) { $dlWrites[0] } else { -1 }
 $dlRebuild = $downloadBracketBody.IndexOf('await RebuildEngineAsync(IndexChange.Packs);', [StringComparison]::Ordinal)
 $dlReleased = $downloadBracketBody.IndexOf('ownWrites.Dispose()', [StringComparison]::Ordinal)
 Assert-True ($dlTaken -ge 0 -and $dlWrite -gt $dlTaken -and $dlRebuild -gt $dlWrite -and $dlReleased -gt $dlRebuild) (
@@ -7963,21 +7966,23 @@ Assert-True ($bld2Flow -cmatch 'if \(sawPanel && !sawBlind\) screenPrompts = pas
              $bld2Flow -cmatch '_sessionsLine = SessionsLine\(results, scannedClaude, scannedCodex, _screenPrompts\);') (
     'lane bl/d r2: the sessions row is built from the tick''s screen read, stored before Apply (N-audit-1106-108)')
 
-# A PACK ON DISK THE LOADER REFUSED IS REPAIRED, NEVER OVERWRITTEN IN PLACE (N-audit-1106-216, owner decision (b)).
-# --module-selftest=fortunes asserts the pieces (RefusedOnDisk, ReplaceKeepingRefusedCopy keeping the refused copy, the
-# status clause); this asserts their WIRING in the two pane paths no self-test drives (they need a live host's catalog):
-# Download selected sends an existing file through the repair and writes only a new one directly, and Available online
-# labels the repair rows from the set CacheMissingPacks fills. On comment-stripped FortunesModule.cs. WITNESS first.
+# A PACK ON DISK THE LOADER REFUSED IS REPAIRED, NEVER OVERWRITTEN IN PLACE (N-audit-1106-216, owner decision (b); revised
+# 2026-11-28 for Codex bdd89f78 point 6). --module-selftest=fortunes asserts the pieces (RefusedOnDisk with each file's
+# SHA-256, DecidePackWrite, create-new, ReplaceKeepingRefusedCopy keeping the refused copy, the status clause); this asserts
+# their WIRING in the two pane paths no self-test drives (they need a live host's catalog): Download selected asks
+# DecidePackWrite against the files SHOWN, leaves what it must, repairs through the importer, and writes a new pack only
+# create-new; Available online labels the repair rows from what CacheMissingPacks recorded. Comment-stripped. WITNESS first.
 $bld2Fort = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'modules\Fortunes\FortunesModule.cs') -Raw)
 $bld2Download = Get-MethodBody $bld2Fort 'private async Task<string> DownloadPacksAsync()'
 $bld2Listing = Get-MethodBody $bld2Fort 'private IReadOnlyList<ListItem> LoadAvailablePackItems()'
 $bld2Cache = Get-MethodBody $bld2Fort 'private int CacheMissingPacks(IReadOnlyList<CatalogItem> items)'
 Assert-True ($bld2Download.Length -gt 0 -and $bld2Listing.Length -gt 0 -and $bld2Cache.Length -gt 0 -and
-             [regex]::Matches($bld2Download, 'File\.WriteAllBytesAsync\(').Count -eq 1) (
-    'lane bl/d r2: WITNESS DownloadPacksAsync, LoadAvailablePackItems and CacheMissingPacks were found, the download writing in one place')
-Assert-True ($bld2Download -cmatch 'if \(File\.Exists\(destination\)\)\s*\{\s*string kept = await Task\.Run\(delegate \{ return ReplaceKeepingRefusedCopy\(bytes, item\.Id, directory, _shutdown\.Token\); \}\);[^}]*\}\s*else\s*await File\.WriteAllBytesAsync\(destination, bytes, _shutdown\.Token\);' -and
-             $bld2Listing -cmatch 'Detail = _refusedOnDisk\.Contains\(pack\.Id\) \? RefusedOnDiskDetail : detail,' -and
-             $bld2Cache -cmatch 'foreach \(string id in RefusedOnDisk\(_availablePacks, FortunePaths\.FortunesDir\)\) _refusedOnDisk\.Add\(id\);') (
+             [regex]::Matches($bld2Download, 'DecidePackWrite\(').Count -eq 1) (
+    'lane bl/d r2: WITNESS DownloadPacksAsync, LoadAvailablePackItems and CacheMissingPacks were found, the download deciding in one place')
+Assert-True ($bld2Download -cmatch 'PackWrite write = DecidePackWrite\(item\.Id, directory, _refusedOnDisk, out leftReason\);\s*if \(write == PackWrite\.Leave\)\s*\{[^}]*continue;\s*\}\s*if \(write == PackWrite\.Replace\)\s*\{\s*string kept = await Task\.Run\(delegate \{ return ReplaceKeepingRefusedCopy\(bytes, item\.Id, directory, _shutdown\.Token\); \}\);[^}]*\}\s*else\s*await WriteNewPackAsync\(destination, bytes, _shutdown\.Token\);' -and
+             $bld2Download.IndexOf('File.WriteAllBytesAsync(', [StringComparison]::Ordinal) -lt 0 -and
+             $bld2Listing -cmatch 'Detail = _refusedOnDisk\.ContainsKey\(pack\.Id\) \? RefusedOnDiskDetail : detail,' -and
+             $bld2Cache -cmatch 'foreach \(KeyValuePair<string, string> shown in RefusedOnDisk\(_availablePacks, FortunePaths\.FortunesDir\)\)\s*_refusedOnDisk\[shown\.Key\] = shown\.Value;') (
     'lane bl/d r2: Download selected repairs a pack on disk through the importer and Available online labels it (N-audit-1106-216)')
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
