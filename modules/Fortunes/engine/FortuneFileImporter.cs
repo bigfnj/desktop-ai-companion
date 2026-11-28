@@ -37,6 +37,10 @@ namespace DesktopAICompanion.Ai
 
         public int RejectedCount { get { return items.Count - ImportedCount; } }
 
+        /// <summary>The backups of replaced packs a <see cref="FortuneFileImporter.ImportKeepingBackups"/> batch KEPT, by
+        /// path, under their internal names (N-audit-1106-216). Empty for every other import, which deletes them.</summary>
+        public readonly List<string> KeptBackups = new List<string>();
+
         internal void Add(FortuneImportItemResult item)
         {
             if (item != null) items.Add(item);
@@ -299,6 +303,29 @@ namespace DesktopAICompanion.Ai
                 null);
         }
 
+        /// <summary>
+        /// As <see cref="Import"/>, except that a replaced pack's earlier version is KEPT once the batch commits, and listed
+        /// in <see cref="FortuneImportBatchResult.KeptBackups"/> (N-audit-1106-216, owner decision (b)): the repair of a
+        /// pack on disk the loader refused, where the refused file may be the user's own edited copy. A failed batch rolls
+        /// back exactly as Import's does.
+        /// </summary>
+        internal static FortuneImportBatchResult ImportKeepingBackups(
+            IEnumerable<string> sourcePaths,
+            string destinationDirectory,
+            ISet<string> approvedOverwriteFileNames,
+            CancellationToken cancellationToken)
+        {
+            return ImportCore(
+                sourcePaths,
+                destinationDirectory,
+                approvedOverwriteFileNames,
+                cancellationToken,
+                RuntimeLimits,
+                OpenSourceFile,
+                null,
+                true);
+        }
+
         private static FortuneImportBatchResult ImportCore(
             IEnumerable<string> sourcePaths,
             string destinationDirectory,
@@ -306,7 +333,8 @@ namespace DesktopAICompanion.Ai
             CancellationToken cancellationToken,
             ImportLimits limits,
             Func<string, Stream> openSource,
-            Action<string, string, string, bool> replaceFile)
+            Action<string, string, string, bool> replaceFile,
+            bool keepBackups = false)
         {
             if (sourcePaths == null) throw new ArgumentNullException("sourcePaths");
             if (string.IsNullOrWhiteSpace(destinationDirectory))
@@ -519,7 +547,12 @@ namespace DesktopAICompanion.Ai
                         foreach (CommittedImport committedImport in committed)
                         {
                             committedImport.Staged.Result.Imported = true;
-                            DeleteBackup(committedImport.BackupPath, result);
+                            // Kept, not deleted, on the repair path (N-audit-1106-216): the caller names it to the user.
+                            if (keepBackups && !string.IsNullOrEmpty(committedImport.BackupPath) &&
+                                File.Exists(committedImport.BackupPath))
+                                result.KeptBackups.Add(committedImport.BackupPath);
+                            else
+                                DeleteBackup(committedImport.BackupPath, result);
                         }
                     }
                     else

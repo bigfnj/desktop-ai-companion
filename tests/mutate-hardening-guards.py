@@ -6883,6 +6883,17 @@ CASES = (
      b'            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, _screenPrompts);\n',
      b'            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex);\n',
      "lane bl/d r2: the sessions row is built from the tick's screen read"),
+    # N-audit-1106-216: Download selected writes over a refused pack in place again; Available online stops labelling it.
+    ('lane bl/d r2: Download selected overwrites a refused pack in place (N-audit-1106-216)',
+     os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
+     b'                        if (File.Exists(destination))\n',
+     b'                        if (false)\n',
+     'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
+    ('lane bl/d r2: Available online lists a refused pack as an ordinary download (N-audit-1106-216)',
+     os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
+     b'                    Detail = _refusedOnDisk.Contains(pack.Id) ? RefusedOnDiskDetail : detail,\n',
+     b'                    Detail = detail,\n',
+     'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
 )
 
 
