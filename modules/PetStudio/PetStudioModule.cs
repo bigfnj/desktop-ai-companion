@@ -969,6 +969,25 @@ namespace DesktopAICompanion.PetStudioModule
                     second == "FF0000" && third == "0000FF" && paged.Frame(3) == null);
                 probe.Check("WITNESS the same first sheet without its pages has no frame 2",
                     flat != null && flat.Frame(1) != null && flat.Frame(2) == null);
+
+                // Codex's review, P2: the window's sheet cache must see an edit to a page that keeps its encoded length.
+                // Two analyses: the second page of the second report is the same length with a different pixel.
+                string green = SolidPngBase64(4, 4, 0x00, 0xFF, 0x00), other = SolidPngBase64(4, 4, 0x00, 0xFE, 0x00);
+                var decodedFrom = new List<string> { page, green };
+                var edited = new List<PetReport.SpritePage>
+                {
+                    new PetReport.SpritePage { PngBase64 = page, TilesX = 1, TilesY = 1 },
+                    new PetReport.SpritePage { PngBase64 = other, TilesX = 1, TilesY = 1 },
+                };
+                var same = new List<PetReport.SpritePage>
+                {
+                    new PetReport.SpritePage { PngBase64 = new string(page.ToCharArray()), TilesX = 1, TilesY = 1 },
+                    new PetReport.SpritePage { PngBase64 = new string(green.ToCharArray()), TilesX = 1, TilesY = 1 },
+                };
+                probe.Check("an edited page of the same encoded length is decoded again (lengths " + green.Length + " and " + other.Length + ")",
+                    green.Length == other.Length && green != other && !PetStudioWindow.SamePages(decodedFrom, edited));
+                probe.Check("WITNESS the same pages read again keep the decoded sheet",
+                    PetStudioWindow.SamePages(decodedFrom, same));
             }
             catch (System.Exception e)
             {

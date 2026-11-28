@@ -167,6 +167,9 @@ namespace DesktopAICompanion.PetStudioModule
         private string _openedPath;
         private PetSprite _sprite;
         private string _spriteKey;
+        // The further pages' base64 text the current sprite was decoded from, compared exactly at the next analysis
+        // (SamePages): a key of their lengths missed an edit that kept a page's encoded length.
+        private readonly List<string> _spritePages = new List<string>();
         // Whether the graph on the map (the last accepted one) is a tick-clock companion's, for the detail pane's words
         // and the "Preview highlighted action" button.
         private bool _tickClock;
@@ -2001,10 +2004,12 @@ namespace DesktopAICompanion.PetStudioModule
             // and the sheet decode is by far the window's largest allocation, so re-decoding it on every
             // keystroke-settle would spike memory continuously for an image the edit never touched.
             string key = SpriteKey(report);
-            if (!string.Equals(key, _spriteKey, StringComparison.Ordinal))
+            if (!string.Equals(key, _spriteKey, StringComparison.Ordinal) || !SamePages(_spritePages, report.SpritePages))
             {
                 _sprite = PetSprite.TryDecode(report.SpritePngBase64, report.TilesX, report.TilesY, report.TransparencyColor, report.SpritePages);
                 _spriteKey = key;
+                _spritePages.Clear();
+                foreach (PetReport.SpritePage p in report.SpritePages) _spritePages.Add(p.PngBase64 ?? "");
             }
 
             RenderReport(report);
@@ -2044,11 +2049,25 @@ namespace DesktopAICompanion.PetStudioModule
         {
             string b = r.SpritePngBase64 ?? "";
             string ends = b.Length > 64 ? b.Substring(0, 32) + b.Substring(b.Length - 32) : b;
-            // A paged sheet's further pages count too (N-shimeji-pages-thumbnails-01): their grids and lengths.
+            // A paged sheet's further pages count too (N-shimeji-pages-thumbnails-01): their grids here, their content in
+            // SamePages.
             var pages = new System.Text.StringBuilder();
             foreach (PetReport.SpritePage p in r.SpritePages)
-                pages.Append('|').Append(p.TilesX).Append('x').Append(p.TilesY).Append(':').Append((p.PngBase64 ?? "").Length);
+                pages.Append('|').Append(p.TilesX).Append('x').Append(p.TilesY);
             return r.TilesX + "x" + r.TilesY + "|" + r.TransparencyColor + "|" + b.Length + "|" + ends + pages;
+        }
+
+        /// <summary>Whether the further pages hold exactly the text the current sprite was decoded from: an ordinal
+        /// comparison of each page's base64, which a page edit that keeps the encoded length still changes (Codex's review
+        /// of the paged thumbnails, P2). Pages are compared, not fingerprinted, because a fingerprint of their head and
+        /// tail misses an edit in between, and an ordinal comparison of two strings costs no more than hashing one.</summary>
+        internal static bool SamePages(IList<string> decoded, IList<PetReport.SpritePage> pages)
+        {
+            int count = pages == null ? 0 : pages.Count;
+            if (decoded == null || decoded.Count != count) return false;
+            for (int i = 0; i < count; i++)
+                if (!string.Equals(decoded[i], pages[i].PngBase64 ?? "", StringComparison.Ordinal)) return false;
+            return true;
         }
 
         private void RenderReport(PetReport report)

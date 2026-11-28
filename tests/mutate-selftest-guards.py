@@ -30433,6 +30433,12 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      'non-string read: a string parameter that reads a Number is logged once per type and parameter'),
+    ('bl/b: the page cache compares page lengths, not content (Codex review P2, N-shimeji-pages-thumbnails-01)',
+     PETSTUDIO_WINDOW,
+     b'                if (!string.Equals(decoded[i], pages[i].PngBase64 ?? "", StringComparison.Ordinal)) return false;\n',
+     b'                if (decoded[i].Length != (pages[i].PngBase64 ?? "").Length) return false;\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', 'an edited page of the same encoded length is decoded again'),
     # ---- end lane bl/b ----
     # ---- AgentBroker 1.10.5 marathon, lane H (host settings safety) ----
     # L1 (N-audit-1106-234): CompanionHost.ModuleSettings, graded by --module-host-selftest's "host-a11y: settings:" checks.
