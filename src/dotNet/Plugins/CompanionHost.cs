@@ -1446,8 +1446,24 @@ namespace DesktopAICompanion.Plugins
             return dir;
         }
         /// <summary>The folder-name form of a module id, shared with PendingModuleRemovals so a removal deletes
-        /// exactly the data directory GetStorage handed out.</summary>
+        /// exactly the data directory GetStorage handed out. An id of letters, digits, '-' and '_' is its own folder name, as
+        /// it always was (all eight published modules). Any other id gets the old mapped name plus a short hash of the id
+        /// itself (N-audit-1106-233, owner decision (a)): the mapping alone sent 'com.example.x' and 'com_example.x' to one
+        /// folder, so two modules shared storage and uninstalling one deleted the other's data. ModuleHost moves a legacy
+        /// folder once when exactly one module maps to it.</summary>
         internal static string SafeId(string id)
+        {
+            string legacy = LegacySafeId(id);
+            if (string.IsNullOrWhiteSpace(id) || string.Equals(legacy, id, StringComparison.Ordinal)) return legacy;
+            byte[] hash;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                hash = sha.ComputeHash(Encoding.UTF8.GetBytes(id.Trim().ToLowerInvariant()));
+            return legacy + "-" + BitConverter.ToString(hash, 0, 4).Replace("-", "").ToLowerInvariant();
+        }
+
+        /// <summary>The folder name every id got before N-audit-1106-233: each character outside letters, digits, '-' and '_'
+        /// as '_'. Distinct ids could share it.</summary>
+        internal static string LegacySafeId(string id)
         {
             if (string.IsNullOrWhiteSpace(id)) return "_";
             var sb = new StringBuilder();

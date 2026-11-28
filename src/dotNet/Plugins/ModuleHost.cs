@@ -75,6 +75,10 @@ namespace DesktopAICompanion.Plugins
         {
             if (string.IsNullOrWhiteSpace(modulesRoot) || !Directory.Exists(modulesRoot)) return 0;
             int count = 0;
+            // Admitted modules wait here until every folder has been looked at (N-audit-1106-233): a legacy data folder
+            // moves to a module's own folder only when exactly one admitted module maps to it, which needs them all.
+            // Init then runs in the same order the walk admitted them.
+            var admitted = new List<Admitted>();
             foreach (string dir in Directory.GetDirectories(modulesRoot))
             {
                 if (IsPendingRemoval(dir, pendingRemoval))
@@ -159,7 +163,7 @@ namespace DesktopAICompanion.Plugins
                     // folder is not named after its id still loads, as it did, and the log says so; its row says it too.
                     string loadedFolder = Path.GetFileName(dir);
                     string ownId = info != null && !string.IsNullOrWhiteSpace(info.Id) ? info.Id.Trim() : "";
-                    string holder = ownId.Length > 0 ? FolderHolding(ownId) : null;
+                    string holder = ownId.Length > 0 ? FolderHolding(ownId, admitted) : null;
                     if (holder != null)
                     {
                         // Says which folder WON (Codex review of lane bl/d, R6): the first one this launch's walk loaded.
@@ -172,6 +176,24 @@ namespace DesktopAICompanion.Plugins
                         log("module '" + ownId + "' loads from the folder '" + loadedFolder + "', which is not named after its id; " +
                             "its data and sign-in grant are kept under the id");
 
+                    admitted.Add(new Admitted { Module = module, Alc = alc, Dir = dir, Folder = loadedFolder, Id = ownId, Requirement = requirement });
+                }
+                catch (Exception ex)
+                {
+                    Fail(dir, ex.GetType().Name + ": " + ex.Message, log);
+                    if (alc != null) { try { alc.Unload(); } catch { } }
+                }
+            }
+
+            MoveLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);
+
+            foreach (Admitted a in admitted)
+            {
+                IModule module = a.Module;
+                ModuleLoadContext alc = a.Alc;
+                string loadedFolder = a.Folder, ownId = a.Id, requirement = a.Requirement;
+                try
+                {
                     // Attribute everything registered inside Init to this module. The finally is the
                     // whole point: a module that throws from Init must not leave the next one's panes
                     // credited to it -- and, since F344, must not keep its OWN either: an Init that threw
@@ -212,8 +234,8 @@ namespace DesktopAICompanion.Plugins
                 }
                 catch (Exception ex)
                 {
-                    Fail(dir, ex.GetType().Name + ": " + ex.Message, log);
-                    if (alc != null) { try { alc.Unload(); } catch { } }
+                    Fail(a.Dir, ex.GetType().Name + ": " + ex.Message, log);
+                    try { a.Alc.Unload(); } catch { }
                 }
             }
             return count;
@@ -222,11 +244,68 @@ namespace DesktopAICompanion.Plugins
         /// <summary>The folder of the loaded module that declares <paramref name="id"/>, or null when none does. By the id each
         /// module declared when it was ADMITTED, never its Info getter asked again: a getter that later throws or changes
         /// must not let a second copy of the id in (Codex review of lane bl/d, R6).</summary>
-        private string FolderHolding(string id)
+        private string FolderHolding(string id, List<Admitted> admitted)
         {
             foreach (Loaded l in _loaded)
                 if (!string.IsNullOrEmpty(l.Id) && string.Equals(l.Id, id, StringComparison.OrdinalIgnoreCase)) return l.Folder;
+            if (admitted != null)
+                foreach (Admitted a in admitted)
+                    if (!string.IsNullOrEmpty(a.Id) && string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase)) return a.Folder;
             return null;
+        }
+
+        /// <summary>A module the walk admitted, waiting for its Init.</summary>
+        private sealed class Admitted
+        {
+            public IModule Module; public ModuleLoadContext Alc; public string Dir; public string Folder; public string Id; public string Requirement;
+        }
+
+        /// <summary>--module-host-selftest: the data root the legacy move works in; null for the app's own.</summary>
+        internal string DataRootForSelfTest { get; set; }
+
+        /// <summary>
+        /// The one-time move of a module's data out of the folder ids used to share (N-audit-1106-233, owner decision (a)):
+        /// an id with characters outside letters, digits, '-' and '_' now has a folder of its own (CompanionHost.SafeId), and
+        /// its old one (LegacySafeId) moves there when exactly one admitted module maps to that old folder, no module owns it
+        /// as its own folder, and the new folder does not exist yet. Anything else leaves both where they are, and says so.
+        /// </summary>
+        internal static void MoveLegacyDataFolders(IList<string> ids, string dataRoot, Action<string> log)
+        {
+            if (ids == null || string.IsNullOrEmpty(dataRoot)) return;
+            var mapping = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string id in ids)
+            {
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                owned.Add(CompanionHost.SafeId(id));
+                string legacy = CompanionHost.LegacySafeId(id);
+                if (string.Equals(legacy, CompanionHost.SafeId(id), StringComparison.OrdinalIgnoreCase)) continue;
+                List<string> mapped;
+                if (!mapping.TryGetValue(legacy, out mapped)) mapping[legacy] = mapped = new List<string>();
+                mapped.Add(id);
+            }
+            foreach (KeyValuePair<string, List<string>> entry in mapping)
+            {
+                string from = Path.Combine(dataRoot, entry.Key);
+                if (!Directory.Exists(from)) continue;
+                if (entry.Value.Count != 1 || owned.Contains(entry.Key))
+                {
+                    if (log != null) log("module data: the folder '" + entry.Key + "' is shared by " + entry.Value.Count + " module id(s)" +
+                        (owned.Contains(entry.Key) ? " and is a module's own" : "") + ", so it stays where it is and each id starts with a folder of its own");
+                    continue;
+                }
+                string to = Path.Combine(dataRoot, CompanionHost.SafeId(entry.Value[0]));
+                if (Directory.Exists(to)) continue;
+                try
+                {
+                    Directory.Move(from, to);
+                    if (log != null) log("module data: '" + entry.Value[0] + "' moved from the shared folder '" + entry.Key + "' to its own");
+                }
+                catch (Exception ex)
+                {
+                    if (log != null) log("module data: '" + entry.Value[0] + "' could not move from '" + entry.Key + "' (" + ex.GetType().Name + "); it starts with a folder of its own");
+                }
+            }
         }
 
         /// <summary>--module-host-selftest: admit <paramref name="module"/> as if it had loaded from <paramref name="folder"/>

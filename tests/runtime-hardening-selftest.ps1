@@ -7898,6 +7898,20 @@ Assert-True ($bldBalloonAt -gt $bldStaleAt -and
              $bldPetCheck -cmatch 'if \(balloon != null\)\s*PostToUi\(delegate\s*\{\s*if \(pi != null\)\s*pi\.ShowBalloon\(balloon\[0\], balloon\[1\], delegate \{ DesktopAICompanion\.Wpf\.OptionsShell\.Open\("Companions"\); \}\);') (
     'lane bl/d: the weekly companion check shows its count in a balloon that opens Settings, Companions (N-bd-w6-docs-1-04)')
 
+# ---- lane bl/d round 2 ----
+# THE LEGACY DATA MOVE HAPPENS AFTER EVERY MODULE IS ADMITTED AND BEFORE ANY INIT (N-audit-1106-233). The move needs every
+# admitted id ("exactly one module maps to it"), and a module that ran Init first would already have made its new, empty
+# folder. --module-host-selftest asserts the move itself; this asserts its ORDER and ARGUMENT in LoadFrom, which no
+# in-repo module can reach (all their ids are plain). Comment-stripped LoadFrom, the four-argument overload.
+$bld2Loader = Get-MethodBody (Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\ModuleHost.cs') -Raw)) 'public int LoadFrom(string modulesRoot, IHost host, Action<string> log, IReadOnlyCollection<string> pendingRemoval)'
+$bld2Admit = $bld2Loader.IndexOf('admitted.Add(new Admitted {', [StringComparison]::Ordinal)
+$bld2Move = $bld2Loader.IndexOf('MoveLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);', [StringComparison]::Ordinal)
+$bld2Init = $bld2Loader.IndexOf('module.Init(host)', [StringComparison]::Ordinal)
+Assert-True ($bld2Loader.Length -gt 0 -and $bld2Admit -ge 0 -and $bld2Init -ge 0) (
+    'lane bl/d r2: WITNESS LoadFrom was found in comment-stripped ModuleHost.cs, with its admission and its Init')
+Assert-True ($bld2Move -gt $bld2Admit -and $bld2Init -gt $bld2Move -and [regex]::Matches($bld2Loader, 'MoveLegacyDataFolders\(').Count -eq 1) (
+    'lane bl/d r2: LoadFrom moves legacy data folders once, after admitting every module and before any Init (N-audit-1106-233)')
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

@@ -6854,6 +6854,13 @@ CASES = (
      b'                if (balloon != null && balloon == null)\n'
      b'                    PostToUi(delegate\n',
      'lane bl/d: the weekly companion check shows its count in a balloon'),
+    # ---- lane bl/d round 2 ----
+    # N-audit-1106-233: LoadFrom no longer moves legacy data folders (the call gone), which no in-repo module can show.
+    ('lane bl/d r2: LoadFrom never moves a legacy data folder (N-audit-1106-233)',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHost.cs"),
+     b'            MoveLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);\n',
+     b'',
+     'lane bl/d r2: LoadFrom moves legacy data folders once'),
 )
 
 
