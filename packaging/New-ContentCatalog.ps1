@@ -331,7 +331,8 @@ if ($appVersion -ne $builtVersion) {
 # Force arrays so a single entry still serializes as a JSON array.
 $catalog = [ordered]@{
     version     = 1
-    app         = [ordered]@{ version = $appVersion; releases = "https://github.com/bigfnj/desktop-ai-companion/releases" }
+    # The link and app.version come from ONE repository (ReleaseVersions.ps1's ReleaseRepository), so they cannot disagree.
+    app         = [ordered]@{ version = $appVersion; releases = (Get-ReleasePageUrl) }
     packLicense = $packLicense
     companions  = @($pets)
     packs       = @($packs)

@@ -7940,6 +7940,15 @@ foreach ($leRelScript in @('packaging\Test-ModulePublishFreshness.ps1', 'packagi
     if ($leRelText -cmatch "tag'?,?\s*'?--list'?,?\s*'v\*'") { $leRelFaults += ($leRelScript + ' still lists v* tags itself') }
 }
 $leRelLibrary = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\ReleaseVersions.ps1') -Raw)
+# ONE repository (Codex's review of lane E, 14ca9b52): the catalog's release link is built by Get-ReleasePageUrl from the
+# repository the selector reads, no script spells the link itself, and the selector never reads GITHUB_REPOSITORY.
+$leRelCatalog = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\New-ContentCatalog.ps1') -Raw)
+if ($leRelCatalog -cnotmatch 'releases = \(Get-ReleasePageUrl\)' -or $leRelCatalog -cmatch 'github\.com/[^/"'']+/[^/"'']+/releases') {
+    $leRelFaults += 'New-ContentCatalog.ps1 does not take app.releases from Get-ReleasePageUrl alone'
+}
+if ($leRelLibrary -cmatch 'GITHUB_REPOSITORY' -or $leRelLibrary -cnotmatch '\$Repository = \$script:ReleaseRepository') {
+    $leRelFaults += 'ReleaseVersions.ps1 does not read the one ReleaseRepository'
+}
 $leRelFreshnessStep = @(& $leSteps 'build.yml' | Where-Object { $_ -cmatch '(?m)^          \.\\packaging\\Test-ModulePublishFreshness\.ps1\r?$' })
 if ($leRelFreshnessStep.Count -ne 1 -or $leRelFreshnessStep[0] -cnotmatch '(?m)^        env:\r?\n          GH_TOKEN: \$\{\{ github\.token \}\}\r?$') {
     $leRelFaults += ('build.yml''s freshness step (' + $leRelFreshnessStep.Count + ' found) does not give gh GH_TOKEN')

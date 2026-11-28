@@ -11,6 +11,8 @@
     take the newest release from Get-NewestPublishedRelease:
 
       - gh release list, published releases only (drafts and pre-releases excluded), whenever gh can answer;
+      - a list gh DID read that holds no published v<version> release is refused, NO_PUBLISHED_APP_RELEASE, in CI and
+        locally: that is the server's answer, and a local tag must not stand in for it;
       - in CI (GITHUB_ACTIONS=true) a gh that cannot answer is a FAILURE, PUBLISHED_RELEASES_UNREADABLE: CI must
         read releases, and its step gives gh a token (GH_TOKEN in build.yml);
       - on a local run, a gh that is missing or cannot answer is DEGRADED: said on a warning line and in the
@@ -20,9 +22,15 @@
     the defaults run gh and git. Windows PowerShell 5.1 and PowerShell 7.
 #>
 
-# The repository the Releases list is read from: GITHUB_REPOSITORY in CI, else the repository catalog.json's
-# app.releases link names (packaging\New-ContentCatalog.ps1).
+# ONE repository for the release the catalog advertises: the Releases list is read from it, the freshness check judges
+# against it, and catalog.json's app.releases link (Get-ReleasePageUrl, packaging\New-ContentCatalog.ps1) opens it.
+# GITHUB_REPOSITORY is NOT read: in a fork's CI it named the fork, so the selector reported the fork's release while the
+# generated link opened this repository's page, and the generator and its check could agree on the wrong version
+# (Codex's review of lane E, 14ca9b52). A fork that wants its own releases changes this one line, and every use follows.
 $script:ReleaseRepository = 'bigfnj/desktop-ai-companion'
+
+# The releases page catalog.json's app.releases names, built from the same repository the selector reads.
+function Get-ReleasePageUrl { return ('https://github.com/' + $script:ReleaseRepository + '/releases') }
 
 function Read-PublishedReleaseTags([string]$Repository) {
     $gh = @(Get-Command gh -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
@@ -79,15 +87,12 @@ function Select-NewestVersionTag([string[]]$Tags) {
 function Get-NewestPublishedRelease {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,
-        [string]$Repository = '',
         # CI must read releases; a local run may fall back. Decided by the caller's environment unless given.
         [Nullable[bool]]$RequireReleases = $null,
         [scriptblock]$ListReleases = $null,
         [scriptblock]$ListTags = $null
     )
-    if ([string]::IsNullOrWhiteSpace($Repository)) {
-        $Repository = if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY)) { $env:GITHUB_REPOSITORY } else { $script:ReleaseRepository }
-    }
+    $Repository = $script:ReleaseRepository
     $require = if ($null -ne $RequireReleases) { [bool]$RequireReleases } else { $env:GITHUB_ACTIONS -eq 'true' }
     if ($null -eq $ListReleases) { $ListReleases = { param($repo) Read-PublishedReleaseTags $repo } }
     if ($null -eq $ListTags) { $ListTags = { param($root) Read-LocalVersionTags $root } }
@@ -100,7 +105,13 @@ function Get-NewestPublishedRelease {
             return [pscustomobject]@{ Version = $newest; Degraded = $false
                 Source = "the newest published release of $Repository (gh release list)" }
         }
-        $reason = 'gh release list named no published v* release'
+        # An ANSWER, not an outage (Codex's review of lane E, 14ca9b52): gh read the list and it holds no published app
+        # release, so a local v* tag must not stand in for one, in CI or locally. Before this, such an answer took the
+        # same warned fallback as an unreadable list, and a local run could write a catalog advertising a tag the server
+        # had just said was not released.
+        throw ('NO_PUBLISHED_APP_RELEASE: gh release list read ' + $Repository + ' and it names no published v<version> ' +
+               'release (' + @($releases.Tags).Count + ' release(s) listed, none an app release), so no app.version can be ' +
+               'advertised. Publish the release first; a local tag is not a release.')
     }
     if ($require) {
         throw ('PUBLISHED_RELEASES_UNREADABLE: CI must read the published releases of ' + $Repository + ', and ' + $reason +

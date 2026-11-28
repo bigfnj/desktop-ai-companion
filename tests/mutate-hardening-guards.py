@@ -6911,6 +6911,13 @@ CASES = (
      b"        $identity = Get-BuildIdentityFindings -Image $bpDll.Bytes\n"
      b"        Write-Warning ([Text.Encoding]::GetEncoding(28591).GetString($bpDll.Bytes))\n",
      "w14-packaging-ci-1: run on a DLL whose only finding is a user-profile path in its bytes"),
+    # Codex's review of lane E (14ca9b52): the catalog spells its release link itself again, so it can name another
+    # repository than the one the selector reads.
+    ("lane-e-release: New-ContentCatalog.ps1 spells the release link itself again",
+     os.path.join(REPO, "packaging", "New-ContentCatalog.ps1"),
+     b"releases = (Get-ReleasePageUrl) }",
+     b"releases = \"https://github.com/bigfnj/desktop-ai-companion/releases\" }",
+     "-- New-ContentCatalog.ps1 does not take app.releases from Get-ReleasePageUrl alone"),
     ("lane-e-release: the release reader no longer excludes drafts and pre-releases",
      os.path.join(REPO, "packaging", "ReleaseVersions.ps1"),
      b"release list --repo $Repository --exclude-drafts --exclude-pre-releases --limit 100",
