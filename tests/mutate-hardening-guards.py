@@ -6872,6 +6872,17 @@ CASES = (
      b'                RemoteCatalog catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n',
      b'                RemoteCatalog catalog;\n                using (SecureDownload.UserStarted()) catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n',
      'lane bl/d r2: the launch checks and the host catalog verbs never take the proxy sign-in mark themselves'),
+    # N-audit-1106-108: the screen count is taken with an unreadable card too, or Apply builds the row without it.
+    ('lane bl/d r2: the screen count is taken though a card was unreadable (N-audit-1106-108)',
+     os.path.join(REPO, "modules", "AgentFlow", "AgentFlowModule.cs"),
+     b'                        if (sawPanel && !sawBlind) screenPrompts = pass.Unpressed.Count;\n',
+     b'                        if (sawPanel) screenPrompts = pass.Unpressed.Count;\n',
+     "lane bl/d r2: the sessions row is built from the tick's screen read"),
+    ('lane bl/d r2: Apply builds the sessions row without the screen read (N-audit-1106-108)',
+     os.path.join(REPO, "modules", "AgentFlow", "AgentFlowModule.cs"),
+     b'            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, _screenPrompts);\n',
+     b'            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex);\n',
+     "lane bl/d r2: the sessions row is built from the tick's screen read"),
 )
 
 

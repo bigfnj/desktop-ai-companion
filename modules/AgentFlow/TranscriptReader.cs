@@ -762,6 +762,16 @@ namespace DesktopAICompanion.AgentFlow
         }
 
         /// <summary>
+        /// Is this session in an app the screen sweep reads (a VS Code panel)? False for an app nobody has listed, so a
+        /// session whose app is unknown is still judged by its transcript (N-audit-1106-108).
+        /// </summary>
+        public static bool ScreenReads(AgentSession session)
+        {
+            Row row = session == null ? null : Find(session.Agent, session.Host);
+            return row != null && row.PressReaches;
+        }
+
+        /// <summary>
         /// The app a prompt read OFF THE SCREEN is in. The sweep visits only the VS Code webviews, so
         /// the answer is the agent's one row the press reaches, taken from the table rather than written
         /// a second time; null for an agent that has none.

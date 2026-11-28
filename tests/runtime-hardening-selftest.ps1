@@ -7937,6 +7937,21 @@ $bld2Launch = (Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoo
 Assert-True ($bld2Launch.IndexOf('UserStarted(', [StringComparison]::Ordinal) -lt 0) (
     'lane bl/d r2: the launch checks and the host catalog verbs never take the proxy sign-in mark themselves (N-audit-1106-387)')
 
+# THE SESSIONS ROW IS FED THE TICK'S SCREEN READ (N-audit-1106-108). --module-selftest=agentflow asserts the row's words for
+# every combination (SessionsLine with a screen count or none); this asserts the WIRING no self-test tick reaches without a
+# real VS Code panel: the sweep's unpressed count is taken only when a panel was read and no card was unreadable, it is
+# handed to the UI thread and stored there BEFORE Apply builds the row, and Apply passes it. On comment-stripped
+# AgentFlowModule.cs. WITNESS first: the store and the Apply call were found.
+$bld2Flow = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'modules\AgentFlow\AgentFlowModule.cs') -Raw)
+$bld2Store = $bld2Flow.IndexOf('_screenPrompts = forScreenPrompts;', [StringComparison]::Ordinal)
+$bld2Apply = $bld2Flow.IndexOf('Apply(forApply, forWatchClaude, forWatchCodex);', [StringComparison]::Ordinal)
+Assert-True ($bld2Store -ge 0 -and $bld2Apply -ge 0) (
+    'lane bl/d r2: WITNESS the tick stores its screen count and calls Apply, in comment-stripped AgentFlowModule.cs')
+Assert-True ($bld2Flow -cmatch 'if \(sawPanel && !sawBlind\) screenPrompts = pass\.Unpressed\.Count;' -and
+             $bld2Store -lt $bld2Apply -and
+             $bld2Flow -cmatch '_sessionsLine = SessionsLine\(results, scannedClaude, scannedCodex, _screenPrompts\);') (
+    'lane bl/d r2: the sessions row is built from the tick''s screen read, stored before Apply (N-audit-1106-108)')
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever
