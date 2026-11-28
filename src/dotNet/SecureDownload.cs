@@ -252,6 +252,7 @@ namespace DesktopAICompanion
             if (uri == null) throw new ArgumentNullException("uri");
             if (maximumBytes < 1) throw new ArgumentOutOfRangeException("maximumBytes");
 
+            bool credentials = SendsProxyCredentials;
             HttpClientHandler owned = transport == null ? CreateHandler() : null;
             try
             {
@@ -264,6 +265,12 @@ namespace DesktopAICompanion
                         limits,
                         ct).ConfigureAwait(false);
                 }
+            }
+            // A proxy that asked for a sign-in this download did not send (N-audit-1106-387): said as that, so the pane
+            // can name the button that sends it instead of "the server answered, try again in a few minutes".
+            catch (HttpRequestException failure) when (!credentials && IsProxySignInRequest(failure))
+            {
+                throw new ProxySignInWithheldException(failure);
             }
             finally
             {
@@ -279,6 +286,10 @@ namespace DesktopAICompanion
         /// proxy only: UseDefaultCredentials, which would offer them to raw.githubusercontent.com itself, stays
         /// false. No authenticating proxy was reachable when this was written, so the setting is asserted by
         /// --security-selftest and the 407 exchange itself is unverified here.
+        ///
+        /// Only inside <see cref="UserStarted"/> (N-audit-1106-387, owner decision (b)): a download the app starts on
+        /// its own, the launch checks and a pane's fetch as it opens, sends none, so a proxy found by auto-detection on
+        /// an untrusted network cannot collect an NTLM exchange at every launch without the user doing anything.
         /// </summary>
         internal static HttpClientHandler CreateHandler()
         {
@@ -286,8 +297,47 @@ namespace DesktopAICompanion
             {
                 AllowAutoRedirect = false,
                 UseCookies = false,
-                DefaultProxyCredentials = CredentialCache.DefaultCredentials
+                DefaultProxyCredentials = SendsProxyCredentials ? CredentialCache.DefaultCredentials : null
             };
+        }
+
+        // ---- proxy sign-in only on downloads the user starts (N-audit-1106-387) ----
+
+        private static readonly AsyncLocal<bool> userStarted = new AsyncLocal<bool>();
+
+        /// <summary>True inside <see cref="UserStarted"/>, in the code it runs and every continuation that code awaits.</summary>
+        internal static bool SendsProxyCredentials { get { return userStarted.Value; } }
+
+        /// <summary>
+        /// Marks what runs inside it as started by the user (a Check button, an Install, an Update), so its downloads
+        /// answer a proxy's 407 with the user's Windows sign-in. The mark flows with the async calls started inside the
+        /// scope and ends with it; the launch checks never take it.
+        /// </summary>
+        internal static IDisposable UserStarted()
+        {
+            bool before = userStarted.Value;
+            userStarted.Value = true;
+            return new UserStartedScope(before);
+        }
+
+        private sealed class UserStartedScope : IDisposable
+        {
+            private readonly bool _before;
+            internal UserStartedScope(bool before) { _before = before; }
+            public void Dispose() { userStarted.Value = _before; }
+        }
+
+        /// <summary>
+        /// A proxy asking for a sign-in: a 407 answer, or the tunnel to an https server refused with 407 (which
+        /// SocketsHttpHandler reports as a proxy tunnel error naming the status). Unverified against a real
+        /// authenticating proxy, as above.
+        /// </summary>
+        internal static bool IsProxySignInRequest(HttpRequestException failure)
+        {
+            if (failure == null) return false;
+            if (failure.StatusCode == HttpStatusCode.ProxyAuthenticationRequired) return true;
+            return failure.HttpRequestError == HttpRequestError.ProxyTunnelError &&
+                   (failure.Message ?? "").IndexOf("407", StringComparison.Ordinal) >= 0;
         }
 
         /// <summary>The catalog's deadline shape with a test-sized deadline: what CheckSecureDownloadDeadline

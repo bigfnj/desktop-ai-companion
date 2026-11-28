@@ -2712,7 +2712,7 @@ Assert-True (
     $companionsCheckBody.Length -gt 0 -and $modulesCheckBody.Length -gt 0 -and $modulesLiveSeams.Length -gt 0 -and
     $companionsCheckBody -cmatch 'RemoteCatalogClient\.RefreshSharedAsync\(' -and $companionsCheckBody -cnotmatch 'InvalidateShared\(\)' -and
     $modulesCheckBody -cmatch '_lastCatalog = await _seams\.RefreshCatalog\(_netCts\.Token\);' -and $modulesCheckBody -cnotmatch 'InvalidateShared\(\)' -and
-    $modulesLiveSeams -cmatch 'RefreshCatalog = delegate \(CancellationToken token\) \{ return RemoteCatalogClient\.RefreshSharedAsync\(token\); \},' -and
+    $modulesLiveSeams -cmatch 'RefreshCatalog = delegate \(CancellationToken token\)\s*\{\s*(?:using \(SecureDownload\.UserStarted\(\)\)\s*)?return RemoteCatalogClient\.RefreshSharedAsync\(token\);\s*\},' -and
     $modulesLiveSeams -cnotmatch 'InvalidateShared\(\)'
 ) "both panes' check-now buttons refill the shared catalog copy rather than dropping it for the next pane to fetch again"
 
@@ -7911,6 +7911,31 @@ Assert-True ($bld2Loader.Length -gt 0 -and $bld2Admit -ge 0 -and $bld2Init -ge 0
     'lane bl/d r2: WITNESS LoadFrom was found in comment-stripped ModuleHost.cs, with its admission and its Init')
 Assert-True ($bld2Move -gt $bld2Admit -and $bld2Init -gt $bld2Move -and [regex]::Matches($bld2Loader, 'MoveLegacyDataFolders\(').Count -eq 1) (
     'lane bl/d r2: LoadFrom moves legacy data folders once, after admitting every module and before any Init (N-audit-1106-233)')
+
+# PROXY SIGN-IN ONLY ON A DOWNLOAD THE USER STARTS (N-audit-1106-387, owner decision (b)). --security-selftest asserts the
+# handler (credentials inside SecureDownload.UserStarted() and in what it awaits, none outside) and the panel's words for a
+# withheld sign-in; this asserts WHERE the mark is taken, which no self-test reaches without pressing a real button: every
+# catalog fetch and asset download a pane makes on a press sits directly under it, as does a module's pane action (the
+# only way a module reaches the host's catalog verbs on a press), and the launch checks and the host's verbs never take it.
+# On comment-stripped sources. WITNESS first: each pane's press paths were found.
+$bld2Pets = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\CompanionsPaneControl.cs') -Raw)
+$bld2Mods = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\ModulesPaneControl.cs') -Raw)
+$bld2Opts = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\OptionsWindow.cs') -Raw)
+Assert-True ([regex]::Matches($bld2Pets, 'RemoteCatalogClient\.RefreshSharedAsync\(').Count -eq 1 -and
+             [regex]::Matches($bld2Pets, 'RemoteCatalogClient\.DownloadVerifiedAsync\(').Count -eq 1 -and
+             [regex]::Matches($bld2Mods, 'RemoteCatalogClient\.RefreshSharedAsync\(').Count -eq 1 -and
+             [regex]::Matches($bld2Mods, 'RemoteCatalogClient\.DownloadVerifiedAsync\(').Count -eq 1) (
+    'lane bl/d r2: WITNESS the Companions and Modules panes each make one Check fetch and one Install/Update download')
+Assert-True ($bld2Pets -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*_lastCatalog = await RemoteCatalogClient\.RefreshSharedAsync\(' -and
+             $bld2Pets -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*bytes = await RemoteCatalogClient\.DownloadVerifiedAsync\(' -and
+             $bld2Mods -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*return RemoteCatalogClient\.RefreshSharedAsync\(token\);' -and
+             $bld2Mods -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*return RemoteCatalogClient\.DownloadVerifiedAsync\(m\.Url, m\.Sha256, ' -and
+             $bld2Opts -cmatch 'using \(SecureDownload\.UserStarted\(\)\)\s*result = action\.InvokeWithPendingAsync != null') (
+    'lane bl/d r2: a press (Check, Install, Update, a module button) fetches under SecureDownload.UserStarted() (N-audit-1106-387)')
+$bld2Launch = (Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\StartUp.cs') -Raw)) +
+              (Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw))
+Assert-True ($bld2Launch.IndexOf('UserStarted(', [StringComparison]::Ordinal) -lt 0) (
+    'lane bl/d r2: the launch checks and the host catalog verbs never take the proxy sign-in mark themselves (N-audit-1106-387)')
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

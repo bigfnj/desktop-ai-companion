@@ -3200,8 +3200,8 @@ CASES = (
     (
         "catalog-insight: the Modules check-now drops the shared catalog without refilling it",
         PETSPANE_MODULES,
-        b"                RefreshCatalog = delegate (CancellationToken token) { return RemoteCatalogClient.RefreshSharedAsync(token); },",
-        b"                RefreshCatalog = delegate (CancellationToken token) { RemoteCatalogClient.InvalidateShared(); return RemoteCatalogClient.FetchAsync(token); },",
+        b"                    using (SecureDownload.UserStarted()) return RemoteCatalogClient.RefreshSharedAsync(token);",
+        b"                    using (SecureDownload.UserStarted()) { RemoteCatalogClient.InvalidateShared(); return RemoteCatalogClient.FetchAsync(token); }",
         "both panes' check-now buttons refill the shared catalog copy",
     ),
     (
@@ -6861,6 +6861,17 @@ CASES = (
      b'            MoveLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);\n',
      b'',
      'lane bl/d r2: LoadFrom moves legacy data folders once'),
+    # N-audit-1106-387: the Modules pane's Check no longer marks its fetch as a press, and a launch check takes the mark.
+    ('lane bl/d r2: the Modules pane Check fetches without the press mark (N-audit-1106-387)',
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b'                    using (SecureDownload.UserStarted()) return RemoteCatalogClient.RefreshSharedAsync(token);\n',
+     b'                    return RemoteCatalogClient.RefreshSharedAsync(token);\n',
+     'lane bl/d r2: a press (Check, Install, Update, a module button) fetches under SecureDownload.UserStarted()'),
+    ('lane bl/d r2: the module launch check sends the proxy sign-in (N-audit-1106-387)',
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'                RemoteCatalog catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n',
+     b'                RemoteCatalog catalog;\n                using (SecureDownload.UserStarted()) catalog = await RemoteCatalogClient.FetchSharedAsync(System.Threading.CancellationToken.None)\n',
+     'lane bl/d r2: the launch checks and the host catalog verbs never take the proxy sign-in mark themselves'),
 )
 
 

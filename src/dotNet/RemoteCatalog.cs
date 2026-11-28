@@ -155,6 +155,17 @@ namespace DesktopAICompanion
     }
 
     /// <summary>
+    /// A proxy asked for the Windows sign-in on a download the app started on its own, which sends none
+    /// (N-audit-1106-387, owner decision (b)). Its own type, so a pane can name the button that sends it.
+    /// </summary>
+    internal sealed class ProxySignInWithheldException : System.Net.Http.HttpRequestException
+    {
+        internal ProxySignInWithheldException(System.Net.Http.HttpRequestException inner)
+            : base("A proxy on this network asked for your Windows sign-in, which the app sends only on a download you start",
+                   inner, System.Net.HttpStatusCode.ProxyAuthenticationRequired) { }
+    }
+
+    /// <summary>
     /// What the app says about the catalog: a failed fetch in its two cases' own words, the entries a read
     /// refused, the log line, and the sanitiser every echo of catalog content goes through. One place, so the
     /// Modules pane, the Companions pane and the log cannot word the same failure three ways.
@@ -266,6 +277,12 @@ namespace DesktopAICompanion
                 return "✗ The catalog was reached at " + at + " but could not be read: " + Reason(ex) + ". " +
                        "This is a fault in the published catalog, not in your install; try “" + retryButton +
                        "” again later.";
+            // A PROXY ASKED FOR THE SIGN-IN a fetch the app started on its own does not send (N-audit-1106-387): the
+            // button sends it, so it is named; "try again in a few minutes" would never get past that proxy.
+            for (Exception e = ex; e != null; e = e.InnerException)
+                if (e is ProxySignInWithheldException)
+                    return "✗ Couldn't get the catalog at " + at + ": a proxy on this network asks for your Windows sign-in, " +
+                           "which the app sends only when you ask. Press “" + retryButton + "” to send it.";
             // THE SERVER ANSWERED with an error status (a 429 rate limit, a 5xx, a 404): the connection works,
             // so "check your connection" would be the wrong advice. HttpRequestException carries the status
             // whenever EnsureSuccessStatusCode raised it.

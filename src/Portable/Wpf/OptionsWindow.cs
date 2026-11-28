@@ -2337,11 +2337,15 @@ namespace DesktopAICompanion.Wpf
                 // screen RIGHT NOW -- Collect() is called here, before the await, so an edit made while
                 // the action is running cannot retroactively change what the action was asked about.
                 // Same precedence shape as LoadPending over Load in Build().
+                // A module's button is a press: a catalog download the action makes through the host (Fortunes' Check
+                // online and Download selected) may send the proxy sign-in (N-audit-1106-387). The mark flows into
+                // the action's own awaits and ends with this block; a module's call from anywhere else sends none.
                 try
                 {
-                    result = action.InvokeWithPendingAsync != null
-                        ? await action.InvokeWithPendingAsync(Collect()) ?? ""
-                        : action.InvokeAsync != null ? await action.InvokeAsync() ?? "" : "";
+                    using (SecureDownload.UserStarted())
+                        result = action.InvokeWithPendingAsync != null
+                            ? await action.InvokeWithPendingAsync(Collect()) ?? ""
+                            : action.InvokeAsync != null ? await action.InvokeAsync() ?? "" : "";
                 }
                 catch (Exception ex) { result = "failed: " + ex.Message; }
                 // RevealsPath: the return value is a file to show in Explorer, not a message. Empty, or

@@ -1745,7 +1745,9 @@ namespace DesktopAICompanion.Wpf
                 LoadedInfo = ModulesPaneControl.LiveLoadedInfo,
                 DownloadVerified = delegate (CatalogModule m, CancellationToken t)
                 {
-                    return RemoteCatalogClient.DownloadVerifiedAsync(m.Url, m.Sha256, RemoteCatalogClient.MaximumModuleBytes, t);
+                    // An Install or an Update the user pressed: the proxy sign-in may go with it (N-audit-1106-387).
+                    using (SecureDownload.UserStarted())
+                        return RemoteCatalogClient.DownloadVerifiedAsync(m.Url, m.Sha256, RemoteCatalogClient.MaximumModuleBytes, t);
                 },
                 AskYesNo = delegate (string text, string caption, MessageBoxImage icon)
                 {
@@ -1753,7 +1755,10 @@ namespace DesktopAICompanion.Wpf
                 },
                 CountsAsLoaded = false,
                 // Pressing Check is an explicit "check NOW": the shared copy is dropped and REFILLED (F286).
-                RefreshCatalog = delegate (CancellationToken token) { return RemoteCatalogClient.RefreshSharedAsync(token); },
+                RefreshCatalog = delegate (CancellationToken token)
+                {
+                    using (SecureDownload.UserStarted()) return RemoteCatalogClient.RefreshSharedAsync(token);
+                },
                 CopyText = Clipboard.SetText,
                 SignInGranted = delegate (string id)
                 {
