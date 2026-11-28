@@ -83,6 +83,34 @@ try {
     $exhausted = ''
     try { $null = Reserve-IsolatedGateRun $igRepo $igBase { 'aaaaaaaa' } } catch { $exhausted = $_.Exception.Message }
     Check ($exhausted.StartsWith('ISOLATED_GATE_RUN_RESERVATION_FAILED: ', [StringComparison]::Ordinal)) ('an id that always collides is refused by name: ' + $exhausted)
+    # EXCLUSIVE (Codex's round-2 review, c85e1e74): a check for the folders and then CreateDirectory let two gates that drew the
+    # same id at once share one tree. A contender that has just claimed dddddddd (its claim file exists, its folders do not
+    # yet) keeps it: this reservation takes eeeeeeee and creates nothing under dddddddd. Two reservations drawing the same
+    # ids one after the other get different runs.
+    $contenderClaim = Join-Path $igRepo 'artifacts\isolated-gate\dddddddd.claim'
+    [IO.File]::WriteAllText($contenderClaim, 'another gate')
+    $igIds = New-Object 'Collections.Generic.Queue[string]'
+    foreach ($id in @('dddddddd', 'eeeeeeee')) { $igIds.Enqueue($id) }
+    $second = Reserve-IsolatedGateRun $igRepo $igBase { $igIds.Dequeue() }
+    Check ($second.Id -ceq 'eeeeeeee' -and -not [IO.Directory]::Exists((Join-Path $igRepo 'artifacts\isolated-gate\dddddddd')) -and
+           -not [IO.Directory]::Exists((Join-Path $igBase 'dai-ig-dddddddd')) -and [IO.File]::ReadAllText($contenderClaim) -ceq 'another gate') ('an id another gate has claimed is left to it: ' + $second.Id)
+    $sameA = Reserve-IsolatedGateRun $igRepo $igBase { 'ffffffff' }
+    $sameB = ''
+    try { $null = Reserve-IsolatedGateRun $igRepo $igBase { 'ffffffff' } } catch { $sameB = $_.Exception.Message }
+    Check ($sameA.Id -ceq 'ffffffff' -and $sameB.StartsWith('ISOLATED_GATE_RUN_RESERVATION_FAILED: ', [StringComparison]::Ordinal)) 'two reservations drawing the same id cannot both hold it'
+    # A FAILING reservation rolls back only what it created: the run root it made and its claim go, a sentinel in the
+    # base TEMP it never made stays.
+    $sentinel = Join-Path $igBase 'not-this-run.txt'
+    [IO.File]::WriteAllText($sentinel, 'kept')
+    $failed = ''
+    try {
+        $null = Reserve-IsolatedGateRun $igRepo $igBase { 'gggggggg' } {
+            param($path) if ($path -like '*dai-ig-gggggggg') { throw 'synthetic create failure' }; [void][IO.Directory]::CreateDirectory($path) }
+    } catch { $failed = $_.Exception.Message }
+    Check ($failed.StartsWith('ISOLATED_GATE_RUN_RESERVATION_FAILED: ', [StringComparison]::Ordinal) -and
+           -not [IO.Directory]::Exists((Join-Path $igRepo 'artifacts\isolated-gate\gggggggg')) -and
+           -not [IO.File]::Exists((Join-Path $igRepo 'artifacts\isolated-gate\gggggggg.claim')) -and
+           [IO.File]::Exists($sentinel)) ('a failed reservation rolls back only its own creations: ' + $failed)
 }
 finally {
     # Only the two fixture roots this block created, by their exact paths.

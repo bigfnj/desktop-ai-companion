@@ -29,22 +29,45 @@ function Get-IsolatedGateTemp([string]$RepoRoot, [string]$BaseTemp, [string]$Run
     }
     return $temp
 }
-# A FRESH RUN, RESERVED (Codex's review of lane E, 14ca9b52). The run id is eight hex digits (the cache cleaner,
-# tools\agentbroker\Remove-CompletedGateCaches.ps1, expects that form), so it can collide, and New-Item -Force reused an
-# existing folder, whose TEMP a pass then deleted recursively. An id whose run root OR TEMP already exists is passed over
-# for the next one, both folders are created by this run, and so everything the pass removes below is this run's own.
-function Reserve-IsolatedGateRun([string]$RepoRoot, [string]$BaseTemp, [scriptblock]$NewId) {
+# A FRESH RUN, RESERVED EXCLUSIVELY (Codex's reviews of lane E, 14ca9b52 and c85e1e74). The run id is eight hex digits (the
+# form tools\agentbroker\Remove-CompletedGateCaches.ps1 expects), so it can collide. A check for the folders followed by
+# CreateDirectory let two gates that drew the same id at the same moment share one tree, which a pass then deleted
+# recursively. The claim is a file, artifacts\isolated-gate\<id>.claim, opened with FileMode.CreateNew: the file system lets
+# exactly one contender create it, whoever comes second fails, and that contender takes the next id. The claim stays after
+# the run, so the id is never handed out again. An id whose run root or TEMP is already there (left before claims existed)
+# is passed over too. Both folders are then created by this call; if either creation fails, this call removes what it
+# created (empty folders only, and its own claim) and nothing else, and refuses. CreateDirectory is a parameter so the
+# self-test can make the second creation fail.
+function Reserve-IsolatedGateRun([string]$RepoRoot, [string]$BaseTemp, [scriptblock]$NewId, [scriptblock]$CreateDirectory = $null) {
+    if ($null -eq $CreateDirectory) { $CreateDirectory = { param($Path) [void][IO.Directory]::CreateDirectory($Path) } }
+    $claims = Join-Path $RepoRoot 'artifacts\isolated-gate'
+    [void][IO.Directory]::CreateDirectory($claims)
     for ($attempt = 0; $attempt -lt 16; $attempt++) {
         $id = [string](& $NewId)
-        $root = Join-Path $RepoRoot ('artifacts\isolated-gate\' + $id)
+        $root = Join-Path $claims $id
         $temp = Get-IsolatedGateTemp $RepoRoot $BaseTemp $id
+        $claim = Join-Path $claims ($id + '.claim')
+        try { [IO.File]::Open($claim, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose() }
+        catch [IO.IOException] { continue }
         if ([IO.Directory]::Exists($root) -or [IO.File]::Exists($root) -or [IO.Directory]::Exists($temp) -or [IO.File]::Exists($temp)) { continue }
-        [void][IO.Directory]::CreateDirectory($root)
-        [void][IO.Directory]::CreateDirectory($temp)
+        $created = New-Object 'Collections.Generic.List[string]'
+        try {
+            & $CreateDirectory $root
+            $created.Add($root)
+            & $CreateDirectory $temp
+            $created.Add($temp)
+        }
+        catch {
+            $why = $_.Exception.Message
+            for ($undo = $created.Count - 1; $undo -ge 0; $undo--) { try { [IO.Directory]::Delete($created[$undo], $false) } catch { } }
+            try { [IO.File]::Delete($claim) } catch { }
+            throw ('ISOLATED_GATE_RUN_RESERVATION_FAILED: run ' + $id + ' could not be created (' + $why + '); what this call ' +
+                   'created was removed and nothing else was touched.')
+        }
         return [pscustomobject]@{ Id = $id; Root = $root; Temp = $temp }
     }
-    throw ('ISOLATED_GATE_RUN_RESERVATION_FAILED: 16 run ids in a row named a run root or TEMP that already exists, under ' +
-           $RepoRoot + ' and ' + $BaseTemp + '. Nothing was reused or created.')
+    throw ('ISOLATED_GATE_RUN_RESERVATION_FAILED: 16 run ids in a row were claimed already or named a run root or TEMP that ' +
+           'already exists, under ' + $RepoRoot + ' and ' + $BaseTemp + '. Nothing was reused.')
 }
 function New-IsolatedGateEnvironment([string]$RunRoot, [string]$TempRoot) {
     return @{
