@@ -55,6 +55,12 @@ if (args.SequenceEqual(["--discovery-trace-only"]))
     try { await RuntimeLifecycleChecks.DiscoveryTraceAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+// Lane 1108-n: a restarted worker needs no re-initialize from an HTTP client (N-broker-long-outage-client-recovery-01).
+if (args.SequenceEqual(["--http-restart-only"]))
+{
+    try { await HttpRestartChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 // Lane 1108-n: an absent Codex router named, and an adapter's failed pass carried to a refusal (N-broker-native-eligibility-reason-01).
 if (args.SequenceEqual(["--native-eligibility-only"]))
 {
@@ -561,6 +567,7 @@ try
         await NativeStageEventChecks.RunAsync(Check);
         await StdioBridgeRestartChecks.RunAsync(Check);
         await RuntimeLifecycleChecks.NativeEligibilityAsync(Check);
+        await HttpRestartChecks.RunAsync(Check);
         await AdapterDiagnosticChecks.RunAsync(Check);
         await DeferredClaimChecks.RunAsync(Check);
         // Agent-to-agent bus: durable mailboxes, blocking waits, field-compared send, the instructions card.

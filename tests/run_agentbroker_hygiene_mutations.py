@@ -2051,6 +2051,16 @@ LANE_1108_N_ELIGIBILITY_WITNESSES = (
 )
 WITNESSES = WITNESSES + LANE_1108_N_ELIGIBILITY_WITNESSES
 
+# ---- lane 1108-n ----
+# N-broker-long-outage-client-recovery-01: the worker's MCP endpoint is stateless, so an HTTP client needs no re-initialize after
+# a worker restart (HttpRestartChecks.cs, --http-restart-only). A stateful endpoint answers worker 1 but not the restarted one.
+LANE_1108_N_OUTAGE_WITNESSES = (
+    Witness("lane1108n-outage-http-stateful", "tools/AgentBroker.Worker/WorkerApplication.cs", "worker", ("--http-restart-only",),
+            (("transport.SessionMode = HttpServerSessionMode.Stateless)", "transport.SessionMode = HttpServerSessionMode.Stateful)", 1),),
+            "HTTP_RESTART_NO_SESSION_TO_LOSE: a worker restarted on the same data root answers the same client's next tools/list with no new initialize"),
+)
+WITNESSES = WITNESSES + LANE_1108_N_OUTAGE_WITNESSES
+
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -2143,6 +2153,8 @@ EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", 
 EXPECTED_COUNTS.update({("worker", ("--adapter-safety-only",)): 64})
 # RuntimeLifecycleChecks.NativeEligibility.cs: 4 check() calls, measured 4 on the lane's healthy focused run (2026-11-28).
 EXPECTED_COUNTS.update({("worker", ("--native-eligibility-only",)): 4})
+# HttpRestartChecks.cs: 2 check() calls, measured 2 on the lane's healthy focused run (2026-11-28).
+EXPECTED_COUNTS.update({("worker", ("--http-restart-only",)): 2})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",
