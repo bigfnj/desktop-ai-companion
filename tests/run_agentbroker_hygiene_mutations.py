@@ -2044,6 +2044,71 @@ WITNESSES += (
             _QUOTA_ROOT_LABEL),
 )
 
+# ---- lane 1108-n ----
+# N-audit-1106-073: DESIGN-REGISTER's P3-5 paragraph now names the two further per-conversation owner answers that skip their
+# row instead of failing the Codex pass; these pin that claim. CodexIsolationChecks.LaterRowFailureAsync runs transport, then
+# owner_capability_mismatch, then invalid_protocol_identity, and stops at its first failure, so each mutant fails its own label.
+ADAPTER_SAFETY_GROUP = ("--adapter-safety-only",)
+LANE_1108_N_WITNESSES = (
+    Witness("lane1108n-073-capability-mismatch-fails-pass", CODEX_ADAPTER, "worker", ADAPTER_SAFETY_GROUP,
+            (('Code: "owner_discovery_rejected" or "owner_capability_mismatch" or "invalid_protocol_identity" })',
+              'Code: "owner_discovery_rejected" or "invalid_protocol_identity" })', 1),),
+            "CODEX_ROW_FAILURE_CONTAINED: a later owner_capability_mismatch does not discard or renew another owner's row"),
+    Witness("lane1108n-073-protocol-identity-fails-pass", CODEX_ADAPTER, "worker", ADAPTER_SAFETY_GROUP,
+            (('Code: "owner_discovery_rejected" or "owner_capability_mismatch" or "invalid_protocol_identity" })',
+              'Code: "owner_discovery_rejected" or "owner_capability_mismatch" })', 1),),
+            "CODEX_ROW_FAILURE_CONTAINED: a later invalid_protocol_identity does not discard or renew another owner's row"),
+)
+WITNESSES = WITNESSES + LANE_1108_N_WITNESSES
+
+# ---- lane 1108-n ----
+# N-broker-native-eligibility-reason-01: a configured Codex endpoint missing from the pipe listing is described as such, and an
+# adapter's latest failed pass is carried to a refusal about its native address, omitted when there is none
+# (RuntimeLifecycleChecks.NativeEligibility.cs, --native-eligibility-only, which stops at its first failure, so each mutant
+# fails its own label). Re-pointed after Codex's review 007 (codex_router_absent became codex_endpoint_not_listed).
+ELIGIBILITY_GROUP = ("--native-eligibility-only",)
+RUNTIME = "tools/AgentBroker.Worker/BrokerRuntime.cs"
+LANE_1108_N_ELIGIBILITY_WITNESSES = (
+    Witness("lane1108n-elig-endpoint-undescribed", CODEX_ADAPTER, "worker", ELIGIBILITY_GROUP,
+            (('"codex_endpoint_not_listed" => "AgentBroker did not find', '"codex_endpoint_unlisted_mutant" => "AgentBroker did not find', 1),),
+            "CODEX_ENDPOINT_NOT_LISTED_DESCRIBED: an endpoint missing from the listing fails the Codex pass as codex_endpoint_not_listed with its own text, not the generic failure"),
+    Witness("lane1108n-elig-failure-not-recorded", RUNTIME, "worker", ELIGIBILITY_GROUP,
+            (("            else discoveryFailures[adapter.Id] = passFailure;\n", "            else _ = passFailure;\n", 1),),
+            "NATIVE_DISCOVERY_FAILURE_ON_REFUSAL: a refusal for a codex: address while the Codex adapter's latest pass failed names that failure code"),
+    Witness("lane1108n-elig-failure-not-cleared", RUNTIME, "worker", ELIGIBILITY_GROUP,
+            (("            if (passFailure is null) discoveryFailures.TryRemove(adapter.Id, out _);\n",
+              "            if (passFailure is null) _ = adapter;\n", 1),),
+            "NATIVE_DISCOVERY_FAILURE_CLEARED: after a completed Codex pass the same refusal carries no nativeDiscoveryFailure member"),
+    Witness("lane1108n-elig-any-adapter", RUNTIME, "worker", ELIGIBILITY_GROUP,
+            (("discoveryFailures.TryGetValue(adapter, out var failure) ? failure : null;",
+              'discoveryFailures.TryGetValue("codex-native", out var failure) ? failure : null;', 1),),
+            "NATIVE_DISCOVERY_FAILURE_OWN_ADAPTER: a refusal for a claude: address carries no nativeDiscoveryFailure member while only the Codex adapter failed"),
+    Witness("lane1108n-elig-capture-dropped", TOOLS, "worker", ELIGIBILITY_GROUP,
+            (("                availability is null ? null : runtime.NativeDiscoveryFailure(availability.Address));\n",
+              "                null);\n", 1),),
+            "NATIVE_DISCOVERY_FAILURE_ON_REFUSAL: a refusal for a codex: address while the Codex adapter's latest pass failed names that failure code"),
+    Witness("lane1108n-elig-guidance-not-copied", GUIDANCE, "worker", ELIGIBILITY_GROUP,
+            (("            Operation = context.Items[OperationKey] as string,\n            NativeDiscoveryFailure = failure.NativeDiscoveryFailure\n",
+              "            Operation = context.Items[OperationKey] as string\n", 1),),
+            "NATIVE_DISCOVERY_FAILURE_ON_REFUSAL: a refusal for a codex: address while the Codex adapter's latest pass failed names that failure code"),
+    # Review 007: omission is the wire contract when there is nothing to say; a written null is a new member for strict readers.
+    Witness("lane1108n-elig-null-written", GUIDANCE, "worker", ELIGIBILITY_GROUP,
+            (("[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NativeDiscoveryFailure",
+              "[property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? NativeDiscoveryFailure", 1),),
+            "NATIVE_DISCOVERY_FAILURE_OWN_ADAPTER: a refusal for a claude: address carries no nativeDiscoveryFailure member while only the Codex adapter failed"),
+)
+WITNESSES = WITNESSES + LANE_1108_N_ELIGIBILITY_WITNESSES
+
+# ---- lane 1108-n ----
+# N-broker-long-outage-client-recovery-01: the worker's MCP endpoint is stateless, so an HTTP client needs no re-initialize after
+# a worker restart (HttpRestartChecks.cs, --http-restart-only). A stateful endpoint answers worker 1 but not the restarted one.
+LANE_1108_N_OUTAGE_WITNESSES = (
+    Witness("lane1108n-outage-http-stateful", "tools/AgentBroker.Worker/WorkerApplication.cs", "worker", ("--http-restart-only",),
+            (("transport.SessionMode = HttpServerSessionMode.Stateless)", "transport.SessionMode = HttpServerSessionMode.Stateful)", 1),),
+            "HTTP_RESTART_NO_SESSION_TO_LOSE: a worker restarted on the same data root answers the same client's next tools/list with no new initialize"),
+)
+WITNESSES = WITNESSES + LANE_1108_N_OUTAGE_WITNESSES
+
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -2132,6 +2197,13 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
 EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", ("--native-stage-events-only",)): 9,
                         ("worker", ("--advisory-kinds-only",)): 6, ("worker", ("--stdio-bridge-restart-only",)): 3})
+# ---- lane 1108-n ----
+# AdapterSafetyChecks (CodexIsolationChecks with it): measured 64 on the lane's healthy focused run at 6b371cd8 (2026-11-28).
+EXPECTED_COUNTS.update({("worker", ("--adapter-safety-only",)): 64})
+# RuntimeLifecycleChecks.NativeEligibility.cs: 4 check() calls, measured 4 on the lane's healthy focused run (2026-11-28).
+EXPECTED_COUNTS.update({("worker", ("--native-eligibility-only",)): 4})
+# HttpRestartChecks.cs: 2 check() calls, measured 2 on the lane's healthy focused run (2026-11-28).
+EXPECTED_COUNTS.update({("worker", ("--http-restart-only",)): 2})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

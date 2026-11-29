@@ -6,7 +6,9 @@ namespace DesktopAICompanion.AgentBroker;
 
 internal sealed record WorkerLaunch(string Executable, string DataDirectory, BrokerSettings Settings,
     int ParentPid, long ParentCreationFileTime);
-internal sealed record WorkerStatus(bool Connected, bool OwnsWorker, string Code, BrokerSnapshot? Snapshot = null);
+// LastExitCode: the exit code of the owned worker that last exited, on worker_exited and on the restart_backoff after it
+// (N-audit-1106-077); null otherwise, and when the code could not be read.
+internal sealed record WorkerStatus(bool Connected, bool OwnsWorker, string Code, BrokerSnapshot? Snapshot = null, int? LastExitCode = null);
 
 internal interface IWorkerSupervisor
 {
@@ -30,6 +32,9 @@ internal sealed class WorkerSupervisor(IBrokerControlClient control, IWorkerChil
     private long ownedStarted;
     private bool ownedResponded;
     private int failures;
+    // The exit code of the owned child released last, read before its handle is disposed (ReleaseExited). It belongs to that
+    // child: every launch attempt clears it, so a backoff after a failed start never names an earlier child's exit.
+    private int? lastExitCode;
 
     public async Task<WorkerStatus> RefreshAsync(WorkerLaunch launch, CancellationToken token)
     {
@@ -60,10 +65,10 @@ internal sealed class WorkerSupervisor(IBrokerControlClient control, IWorkerChil
             {
                 ReleaseExited();
                 ScheduleRetry();
-                return new(false, false, "worker_exited");
+                return new(false, false, "worker_exited", LastExitCode: lastExitCode);
             }
             if (retryDelay > TimeSpan.Zero && clock.GetElapsedTime(retryStarted) < retryDelay)
-                return new(false, false, "restart_backoff");
+                return new(false, false, "restart_backoff", LastExitCode: lastExitCode);
             if (!File.Exists(launch.Executable)) return new(false, false, "worker_not_packaged");
             token.ThrowIfCancellationRequested();
             var start = new ProcessStartInfo(launch.Executable)
@@ -72,6 +77,7 @@ internal sealed class WorkerSupervisor(IBrokerControlClient control, IWorkerChil
                 WorkingDirectory = Path.GetDirectoryName(launch.Executable)!
             };
             AddArguments(start, launch);
+            lastExitCode = null;
             try { owned = launcher.Start(start); }
             catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or
                 UnauthorizedAccessException or InvalidOperationException or System.Security.SecurityException)
@@ -88,7 +94,7 @@ internal sealed class WorkerSupervisor(IBrokerControlClient control, IWorkerChil
             {
                 ReleaseExited();
                 ScheduleRetry();
-                return new(false, false, "worker_exited");
+                return new(false, false, "worker_exited", LastExitCode: lastExitCode);
             }
             return new(false, true, "starting");
         }
@@ -162,7 +168,10 @@ internal sealed class WorkerSupervisor(IBrokerControlClient control, IWorkerChil
         retryStarted = clock.GetTimestamp();
         retryDelay = TimeSpan.FromSeconds(Math.Min(60, 2 << Math.Min(5, failures++)));
     }
-    private void ReleaseExited() { if (owned is not null && !IsOwnedAlive()) { owned.Dispose(); owned = null; } }
+    private void ReleaseExited()
+    {
+        if (owned is not null && !IsOwnedAlive()) { lastExitCode = owned.ExitCode; owned.Dispose(); owned = null; }
+    }
 
     internal static void AddArguments(ProcessStartInfo start, WorkerLaunch launch)
     {

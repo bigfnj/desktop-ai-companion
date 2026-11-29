@@ -25,6 +25,13 @@ if (args.SequenceEqual(new[] { "--discovery-invalidation-only" }))
     try { await DiscoveryInvalidationChecks.RunAsync(Check); Console.WriteLine($"AgentBroker discovery invalidation checks passed: {passed}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+// Lane 1108-n (N-broker-native-eligibility-reason-01): an endpoint missing from the pipe listing is named before any pipe is
+// created, and a cancelled caller sees its cancellation.
+if (args.SequenceEqual(new[] { "--router-presence-only" }))
+{
+    try { await RouterPresenceChecks.RunAsync(Check); Console.WriteLine($"AgentBroker router presence checks passed: {passed}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.SequenceEqual(new[] { "--native-input-only" }))
 {
     try { await NativeInputChecks.RunAsync(Check); Console.WriteLine($"AgentBroker native input checks passed: {passed}"); return 0; }
@@ -620,6 +627,8 @@ if (!args.SequenceEqual(new[] { "--existing-tests-only" })) PinDocumentChecks.Ru
 if (!args.SequenceEqual(new[] { "--existing-tests-only" })) EngineBindingChecks.Run(Check);
 if (!args.SequenceEqual(new[] { "--existing-tests-only" })) await DiscoveryInvalidationChecks.RunAsync(Check);
 if (!args.SequenceEqual(new[] { "--existing-tests-only" })) await NativeInputChecks.RunAsync(Check);
+// Lane 1108-n: after the cut-off, so the pinned existing count does not move.
+if (!args.SequenceEqual(new[] { "--existing-tests-only" })) await RouterPresenceChecks.RunAsync(Check);
 
 // O-agentbroker-02 (2026-10-29): discovery reuses a success only for the exact same running engine processes.
 {

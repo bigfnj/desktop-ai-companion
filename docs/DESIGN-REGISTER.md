@@ -6914,8 +6914,14 @@ twelve-second discovery timeout, `DesktopProtocol.cs`) failed the whole pass and
 that times out or fails with an IO error skips that conversation alone; past the pass deadline the pass returns what it
 resolved; the slow conversation goes last on the next pass; and the status names how many were skipped
 (`codex_owner_lookup_skipped`) on every pass that skipped one. The router's error answer for one conversation
-(`owner_discovery_rejected`) skips that row the same way (independent review of 1.6.0, P3-5); every other
-`DesktopAdapterException` still fails the pass: it is the router's or the profile's verdict, not one row. What this does
+(`owner_discovery_rejected`) skips that row the same way (independent review of 1.6.0, P3-5), and since `5167e367` so do
+two other complete answers about one conversation's owner: an owner without the native capability under an exactly
+pinned router (`owner_capability_mismatch`) and an owner identity that does not parse (`invalid_protocol_identity`).
+Each is about that conversation, not every owner the pass already resolved, and the library throws all three only after
+the response matching its request arrived, so the connection is kept (`CodexNativeAdapter.DiscoverAsync`,
+`CodexNativeProvider.ResolveOwnerAsync`; checks `CODEX_ROW_FAILURE_CONTAINED` and `CODEX_ROW_RESPONSE_KEEPS_CONNECTION`).
+Every other `DesktopAdapterException` still fails the pass: it is the router's or the profile's verdict, not one row
+(this sentence named only `owner_discovery_rejected` until 2026-11-28, N-audit-1106-073). What this does
 NOT achieve: after a timed-out lookup the provider drops the owner connection, so the next conversation's lookup
 reconnects with full router verification inside what is left of the ten-second deadline, and under load the rest of
 that pass is skipped too (N-broker-next-03). A skipped conversation keeps its earlier binding for as long as it keeps
@@ -8341,6 +8347,34 @@ for defects:
   for a wake (a verified build, an unelevated session, and for Codex the app's coordination pipe). A discovered session can
   have no wake route at all, and the count can be zero, so no surface says that turning the switch on would wake anything
   or deliver automatically; once wake is on, the wake count (`wake 1/2`) reports how many can actually be woken.
+
+#### lane/1108-n
+
+Lane N of the 2026-11-28 AgentBroker campaign (native delivery and worker core, AgentBroker 1.10.8). Decisions a later
+reader could take for defects:
+
+- **Status names the worker's exit code only from the exit until the next launch (N-audit-1106-077).** The supervisor
+  reads the owned child's exit code from its retained handle and carries it on `worker_exited` and the `restart_backoff`
+  after it; every launch attempt clears it, so "Starting" and a later failed start say nothing about the earlier child.
+  Exit 73 is the worker's one code for a startup or storage failure (`startup_or_storage_unavailable`) and for a durable
+  failure while running (`durable_state_unavailable`), so the text names both; the stderr line that tells them apart is
+  not read, because the supervisor redirects no output and a pipe it must drain would be a new way to hang a launch.
+- **The Codex connect lists the pipe namespace first, and says no more than the listing shows
+  (N-broker-native-eligibility-reason-01).** `WindowsDesktopConnection.ConnectAsync` enumerates `\\.\pipe\` and refuses
+  `codex_endpoint_not_listed` when its configured endpoint name, `codex-ipc`, is not listed, before it creates a pipe.
+  Before, an endpoint that was not there and a router slow to accept both waited out the 5-second connect deadline and
+  reached Status and the events file as `adapter_unavailable`. The new code means only that this worker did not see its
+  configured endpoint name at that moment: it does not identify the Codex build, exclude a router under another name or in
+  another context, or explain an earlier failure, and a positive listing can go stale before the connect. A listing opens
+  no pipe instance, so it cannot take a router's free instance. A listing that fails connects as before, a listed endpoint
+  that is slow to accept still ends as the timeout, and a cancelled caller gets its cancellation, checked before the
+  listing and again before a negative listing becomes the refusal. The listing runs outside the connect timeout, on every
+  new connection; its cost is not measured.
+- **A refusal names the adapter's failed pass, not why its row is absent (same item).** `guidance.nativeDiscoveryFailure`
+  is the latest discovery pass failure of the adapter that owns a refused `codex:` or `claude:` address on this broker, and
+  is absent while that adapter's latest pass completed. A completed pass that skipped, could not resolve or never observed
+  the thread is not reported there: the per-row outcome is in the events file's `discovery_pass` lines, and carrying it to
+  the caller is the part of the item still open.
 
 ## Known ABI gaps
 

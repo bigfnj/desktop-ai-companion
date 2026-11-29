@@ -32,6 +32,21 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
     public IReadOnlyDictionary<string, string> AdapterErrors => adapterErrors;
     // Count-only notes about some of an adapter's sessions (AdapterDiscoveryDiagnostic.Note), from its last completed pass.
     public IReadOnlyDictionary<string, string> AdapterNotes => adapterNotes;
+
+    // Lane 1108-n (N-broker-native-eligibility-reason-01): each adapter's latest discovery pass failure code, absent while its
+    // latest pass completed. Before this a sender refused for a native address learned only that the address was unavailable,
+    // never that the adapter's latest pass had failed and so observed no session. A tool refusal about a local codex: or
+    // claude: address now carries its adapter's entry (BrokerRecoveryGuidance, nativeDiscoveryFailure): a recent adapter
+    // observation, not a diagnosis of that thread. Codes only, as the events file holds them; never a description.
+    private readonly ConcurrentDictionary<string, string> discoveryFailures = new(StringComparer.Ordinal);
+
+    internal string? NativeDiscoveryFailure(SessionAddress address)
+    {
+        if (address.BrokerId != store.BrokerId) return null;
+        string? adapter = address.SessionId.StartsWith("codex:", StringComparison.Ordinal) ? "codex-native"
+            : address.SessionId.StartsWith("claude:", StringComparison.Ordinal) ? "claude-native" : null;
+        return adapter is not null && discoveryFailures.TryGetValue(adapter, out var failure) ? failure : null;
+    }
     public event Action? FatalError;
     public bool IsMuted(string sessionId) => sessionPreferences?.IsMuted(sessionId) == true;
     private DateTimeOffset Now => (clock ?? TimeProvider.System).GetUtcNow();
@@ -398,6 +413,8 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
                 adapterErrors[adapter.Id] = "adapter_failed";
                 passFailure = "adapter_failed";
             }
+            if (passFailure is null) discoveryFailures.TryRemove(adapter.Id, out _);
+            else discoveryFailures[adapter.Id] = passFailure;
             TraceDiscoveryPass(adapter.Id, trace, passRows, passCensus, passDiagnostics, passFailure);
             var pause = DiscoveryInterval - discoveryClock.GetElapsedTime(passStarted);
             if (pause >= TimeSpan.FromMilliseconds(1)) await Task.Delay(pause, stop);

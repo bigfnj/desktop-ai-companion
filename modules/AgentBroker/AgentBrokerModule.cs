@@ -536,9 +536,9 @@ public sealed partial class AgentBrokerModule : IModule
             : state.Code switch
             {
                 "worker_not_packaged" => "The worker is missing from this module package.",
-                "worker_exited" => "The worker exited. Retrying with a delay.",
+                "worker_exited" => WorkerExitText(state.LastExitCode, "The worker exited. Retrying with a delay.", "Retrying with a delay."),
                 "worker_start_failed" => "The worker could not start. Retrying with a delay.",
-                "restart_backoff" => "Waiting before restarting the worker.",
+                "restart_backoff" => WorkerExitText(state.LastExitCode, "Waiting before restarting the worker.", "Waiting before restarting it."),
                 "starting" => "Starting",
                 "worker_unresponsive" => "Worker is not responding to status requests. Retrying automatically.",
                 _ => "Worker status unavailable. Retrying automatically."
@@ -550,6 +550,19 @@ public sealed partial class AgentBrokerModule : IModule
         ReconcilePairingStatus();
         return true;
     }
+
+    // N-audit-1106-077: why the worker stopped, from its own exit code, on the exit and through the backoff after it. 73 is the
+    // worker's one code for a startup or storage failure (Program.cs, startup_or_storage_unavailable) and for a durable-state
+    // failure while running (WorkerLifetime.ShutdownExitCode, durable_state_unavailable), so the text names both. Another
+    // non-zero code is shown as it is, in hex when it is not a small number (an unhandled .NET exception exits 0xE0434352).
+    // A clean exit, or a code Windows did not give, keeps the plain text.
+    internal static string WorkerExitText(int? exitCode, string plain, string then) => exitCode switch
+    {
+        null or 0 => plain,
+        73 => "The worker stopped: it could not start or could not save its data (exit 73). " + then,
+        >= 1 and <= 255 => "The worker stopped with exit code " + exitCode.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) + ". " + then,
+        _ => "The worker stopped with exit code 0x" + unchecked((uint)exitCode.Value).ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + ". " + then
+    };
 
     private IEnumerable<TrayItem> BuildTray()
     {

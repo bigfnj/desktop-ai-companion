@@ -336,7 +336,8 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
     {
         if (http.HttpContext is { } context && context.Items["agentbroker.identity"] is Guid id && id == runtime.Store.BrokerId)
         {
-            context.Items[BrokerRecoveryGuidance.FailureKey] = new BrokerToolFailure(code, availability);
+            context.Items[BrokerRecoveryGuidance.FailureKey] = new BrokerToolFailure(code, availability,
+                availability is null ? null : runtime.NativeDiscoveryFailure(availability.Address));
             if (availability is not null) context.Items[BrokerRecoveryGuidance.AvailabilityKey] = availability;
         }
         return new McpException(code);

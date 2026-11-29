@@ -1109,6 +1109,29 @@ WITNESSES = (
     # (it does none of these today). Lane N round 1 grades that mutant with its own retained-output driver instead, which
     # runs only the focused one-check case (marathon-1106 evidence: lanes/N/r01/killers/postframe_timeout_killer.py;
     # CODEX_POSTFRAME_TIMEOUT_STAYS_UNCERTAIN in DiscoveryTimeoutChecks.cs is its label).
+    # ---- lane 1108-n ----
+    # N-broker-native-eligibility-reason-01: the pipe listing decides before any pipe is created, and a cancelled caller sees its
+    # cancellation. RouterPresenceChecks.cs passes a listing and a pipe factory that throws a sentinel, so no mutant run lists,
+    # creates or connects to a real pipe; it stops at its first failure, so each mutant fails its own label. Its checks run after
+    # the --existing-tests-only cut-off. Re-pointed after Codex's review 007 (codex_endpoint_not_listed; cancellation added).
+    Witness("lane1108n-endpoint-not-listed-unchecked", "desktop", "desktop", ("--router-presence-only",), "RouterPresenceChecks.cs", ((
+        "        if (routerListed() == false)\n", "        if (routerListed() == false && false)\n",
+    ),), failure_check="CODEX_ENDPOINT_NOT_LISTED_NAMED: an endpoint the pipe listing does not show refuses codex_endpoint_not_listed before any pipe is created"),
+    Witness("lane1108n-router-listing-failure-refused", "desktop", "desktop", ("--router-presence-only",), "RouterPresenceChecks.cs", ((
+        "        if (routerListed() == false)\n", "        if (routerListed() != true)\n",
+    ),), failure_check="CODEX_ENDPOINT_LISTING_FAILED_CONNECTS: a listing that failed goes on to the pipe connect, never to a refusal"),
+    Witness("lane1108n-router-listing-case-sensitive", "desktop", "desktop", ("--router-presence-only",), "RouterPresenceChecks.cs", ((
+        "            ? path[9..] : path, name, StringComparison.OrdinalIgnoreCase));",
+        "            ? path[9..] : path, name, StringComparison.Ordinal));",
+    ),), failure_check="CODEX_ENDPOINT_LISTING_MATCH: only the exact codex-ipc pipe name, in any letter case, counts as listed"),
+    Witness("lane1108n-endpoint-precancel-ignored", "desktop", "desktop", ("--router-presence-only",), "RouterPresenceChecks.cs", ((
+        "        token.ThrowIfCancellationRequested();\n        if (routerListed() == false)\n",
+        "        if (routerListed() == false)\n",
+    ),), failure_check="CODEX_ENDPOINT_PRECANCELLED: an already-cancelled call ends cancelled before any listing or pipe"),
+    Witness("lane1108n-endpoint-cancel-after-listing-ignored", "desktop", "desktop", ("--router-presence-only",), "RouterPresenceChecks.cs", ((
+        '            token.ThrowIfCancellationRequested();\n            throw new DesktopAdapterException("codex_endpoint_not_listed");\n',
+        '            throw new DesktopAdapterException("codex_endpoint_not_listed");\n',
+    ),), failure_check="CODEX_ENDPOINT_CANCELLED_DURING_LISTING: a call cancelled while the listing ran ends cancelled, never as an endpoint not listed"),
 )
 
 

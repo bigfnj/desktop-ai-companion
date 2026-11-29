@@ -61,6 +61,20 @@ public sealed partial class AgentBrokerModule
                 pane.Load()["status"] != "Starting" && pane.Load()["nativeStatus"] == "No worker status yet.",
                 "status: a live unresponsive worker has an explicit unavailable state and no stale adapter result");
 
+            // N-audit-1106-077: the owned worker's exit code reaches Status, on the exit and through the backoff after it.
+            module.ApplyStatus(new(false, true, "worker_exited", LastExitCode: 73));
+            string durableExit = pane.Load()["status"];
+            module.ApplyStatus(new(false, true, "restart_backoff", LastExitCode: 73));
+            string durableWait = pane.Load()["status"];
+            // The displayed Status appends the client summary (DisplayedStatus), so the sentence is its exact prefix.
+            check(durableExit.StartsWith("The worker stopped: it could not start or could not save its data (exit 73). Retrying with a delay.", StringComparison.Ordinal) &&
+                durableWait.StartsWith("The worker stopped: it could not start or could not save its data (exit 73). Waiting before restarting it.", StringComparison.Ordinal),
+                "STATUS_WORKER_EXIT_DURABLE: exit 73 names a startup or storage failure on the exit and through the backoff");
+            check(WorkerExitText(null, "plain", "then") == "plain" && WorkerExitText(0, "plain", "then") == "plain" &&
+                WorkerExitText(2, "plain", "then") == "The worker stopped with exit code 2. then" &&
+                WorkerExitText(unchecked((int)0xE0434352), "plain", "then") == "The worker stopped with exit code 0xE0434352. then",
+                "STATUS_WORKER_EXIT_OTHER_CODES: a clean or unread exit keeps the plain text; another code is shown, in hex past 255");
+
             PaneAction refresh = pane.Actions.Single(action => action.Label == "Refresh status");
             module.ApplyStatus(new(false, true, "starting"));
             control.Failure = new OperationCanceledException("Synthetic per-request timeout.");

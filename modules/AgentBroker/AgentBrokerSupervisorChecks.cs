@@ -3,7 +3,8 @@ using AgentBroker.Protocol;
 
 namespace DesktopAICompanion.AgentBroker;
 
-/// <summary>Failure-path lifecycle checks with synthetic children, without starting any process.</summary>
+/// <summary>Failure-path lifecycle checks with synthetic children. One check (WORKER_CHILD_EXIT_CODE) starts a short-lived
+/// cmd.exe to read a real exit code; nothing else starts a process.</summary>
 internal static class AgentBrokerSupervisorChecks
 {
     internal static async Task RunAsync(Action<bool, string> check)
@@ -144,6 +145,43 @@ internal static class AgentBrokerSupervisorChecks
         check(status.Connected && status.OwnsWorker && read is { Success: false, Code: "unknown_control_operation" } && failedRead is null &&
             control.WaitingMailReads.SequenceEqual(new int?[] { child.Id, child.Id }),
             "WAITING_READ_BOUND: the waiting-mail read is sent to the owned worker's exact PID, as its status is, and a failed read is no answer");
+
+        // N-audit-1106-077: an owned worker's exit code reaches the exited status and the backoff after it, and belongs to that
+        // child: the backoff after a later failed start names no code. No worker answers status here, so every poll that is
+        // not a launch observes the owned child.
+        clock = new Clock(); child = new Child(); launcher = new Launcher(child);
+        control = new Control();
+        supervisor = new WorkerSupervisor(control, launcher, clock);
+        await supervisor.RefreshAsync(Launch(), CancellationToken.None).ConfigureAwait(false);
+        child.Alive = false; child.Exit = 73;
+        WorkerStatus exited = await supervisor.RefreshAsync(Launch(), CancellationToken.None).ConfigureAwait(false);
+        WorkerStatus waiting = await supervisor.RefreshAsync(Launch(), CancellationToken.None).ConfigureAwait(false);
+        check(exited is { Code: "worker_exited", LastExitCode: 73 } && child.Disposals == 1,
+            "SUPERVISION_EXIT_CODE_REPORTED: an owned worker that exited reports its exit code with worker_exited, code=73");
+        check(waiting is { Code: "restart_backoff", LastExitCode: 73 } && launcher.Starts == 1,
+            "SUPERVISION_EXIT_CODE_IN_BACKOFF: the restart backoff after an exit keeps that exit's code, code=73");
+        launcher.StartFailures = 1;
+        clock.Advance(TimeSpan.FromSeconds(2));
+        status = await supervisor.RefreshAsync(Launch(), CancellationToken.None).ConfigureAwait(false);
+        WorkerStatus afterFailedStart = await supervisor.RefreshAsync(Launch(), CancellationToken.None).ConfigureAwait(false);
+        check(status.Code == "worker_start_failed" && afterFailedStart is { Code: "restart_backoff", LastExitCode: null } && launcher.Starts == 2,
+            "SUPERVISION_EXIT_CODE_PER_CHILD: the backoff after a later failed start names no earlier child's exit code");
+
+        // The production child reads the code from its retained CreateProcess handle. A real short-lived process is the only
+        // way to see that read: cmd.exe with AutoRun off exits at once with the code it is given. This check owns it by that
+        // handle, waits at most ten seconds, and its cleanup touches nothing else.
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
+        { UseShellExecute = false, CreateNoWindow = true, ArgumentList = { "/d", "/c", "exit 73" } };
+        IWorkerChild real = new WorkerChildLauncher().Start(start);
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try { await real.WaitForExitAsync(limit.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            check(!real.IsAlive && real.ExitCode == 73,
+                "WORKER_CHILD_EXIT_CODE: the launcher's child reads a real process's exit code from its retained handle, code=73");
+        }
+        finally { real.StopForcefully(); real.Dispose(); }
     }
 
     private sealed class Launcher(Child child) : IWorkerChildLauncher
@@ -163,7 +201,9 @@ internal static class AgentBrokerSupervisorChecks
         public bool Alive = true;
         public bool CancelWait, FailWait, FailLiveness;
         public int ForcedStops, Disposals;
+        public int? Exit;
         public bool IsAlive => FailLiveness ? throw new IOException("Synthetic metadata failure.") : Alive;
+        public int? ExitCode => Alive ? null : Exit;
         public Task WaitForExitAsync(CancellationToken token) => FailWait
             ? Task.FromException(new IOException("Synthetic exit-wait failure."))
             : CancelWait ? Task.FromCanceled(new CancellationToken(true)) : Task.CompletedTask;

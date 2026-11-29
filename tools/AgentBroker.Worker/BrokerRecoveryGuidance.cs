@@ -3,12 +3,18 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace AgentBroker.Worker;
 
+// NativeDiscoveryFailure (lane 1108-n, N-broker-native-eligibility-reason-01): when the refusal is about a local codex: or
+// claude: address and that adapter's latest discovery pass failed, its failure code (for example codex_endpoint_not_listed:
+// the configured Codex endpoint was not in the pipe listing on that pass). A recent adapter observation, never an instruction
+// to resend nor a diagnosis of that thread. Omitted otherwise, so earlier readers see no change.
 public sealed record RecoveryGuidance(string Code, string NextTool, string Advice, bool DeliveryMayHaveOccurred = false,
-    AvailabilityDiagnostic? Availability = null, string? Operation = null);
-internal sealed record BrokerToolFailure(string Code, AvailabilityDiagnostic? Availability);
+    AvailabilityDiagnostic? Availability = null, string? Operation = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NativeDiscoveryFailure = null);
+internal sealed record BrokerToolFailure(string Code, AvailabilityDiagnostic? Availability, string? NativeDiscoveryFailure = null);
 
 /// <summary>Fixed protocol advice, never a retry, a new authorization, or an inference from peer text.</summary>
 internal static class BrokerRecoveryGuidance
@@ -114,7 +120,8 @@ internal static class BrokerRecoveryGuidance
         guidance = guidance with
         {
             Availability = failure.Availability,
-            Operation = context.Items[OperationKey] as string
+            Operation = context.Items[OperationKey] as string,
+            NativeDiscoveryFailure = failure.NativeDiscoveryFailure
         };
         content.Add(new JsonObject
         {

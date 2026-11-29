@@ -585,6 +585,11 @@ public sealed class CodexNativeAdapter : ILocalAgentAdapter
             // Fails closed: not an exact-pin mismatch, so no publisher evidence stands in and nothing is observed or woken.
             "pin_document_invalid" => "AgentBroker's pin document was refused (" + (DesktopCompatibilityProfile.PinDocumentError ?? "unknown reason")
                 + "); Codex native discovery and wake are off until an AgentBroker module update replaces it.",
+            // Lane 1108-n (N-broker-native-eligibility-reason-01): the configured Codex endpoint was not in the pipe listing, named
+            // at once instead of a connect timeout read as adapter_unavailable (WindowsDesktopConnection.ConnectAsync). It says
+            // no more than that: not which Codex build runs, nor why the endpoint was missing.
+            "codex_endpoint_not_listed" => "AgentBroker did not find the Codex connection it needs. Native discovery and wake are "
+                + "unavailable for this pass. Use the chat's mailbox if it registered one.",
             _ => "Codex native discovery failed" + (error.InstalledVersion is { } known ? "; installed version " + known : "") + "."
         };
         return new(error.Code, description);
