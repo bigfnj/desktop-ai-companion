@@ -5692,7 +5692,7 @@ Assert-True (
     ([regex]::Matches($petStudioWindowCode, 'PackImport\.ConvertGuarded\(').Count -eq 2) -and
     ($spRecoverBody -cmatch '(?s)await Task\.Run\(delegate\s*\{[^}]*PackImport\.ConvertGuarded\(packRoot, recovering, PackImport\.ConvertWithEngine, out r\);') -and
     ($spPackBody -cmatch '(?s)await Task\.Run\(delegate\s*\{[^}]*PackImport\.ConvertGuarded\(packRoot, options, PackImport\.ConvertWithEngine, out r\);') -and
-    ($spPackBody -cmatch 'await Task\.Run\(delegate \{ return PackImport\.ListMemberKeys\(packRoot\); \}\)')
+    ($spPackBody -cmatch '(?s)await Task\.Run\(delegate\s*\{\s*List<string> listed = PackImport\.ListMemberKeys\(packRoot\);\s*helperShaped = PackImport\.HelperShapedKeys\(packRoot, listed, mainKey\);\s*return listed;\s*\}\);')
 ) 'studio-packs: the pack is listed and converted on a pool thread: ConvertGuarded is called twice in the window (the import, and the author''s Import with recovery), each inside an awaited Task.Run, and the window never calls ConvertPack itself'
 
 # ---- lane feature/host-pack-abi ----

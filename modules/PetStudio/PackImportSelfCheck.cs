@@ -30,12 +30,90 @@ namespace DesktopAICompanion.PetStudioModule
         internal static void SelfCheckPackImport(SelfTestProbe probe)
         {
             CheckOptions(probe);
+            CheckHelperDefault(probe);
             CheckGuard(probe);
             CheckIds(probe);
             CheckWithSyntheticPack(probe);
             CheckRecovery(probe);
             CheckSoundRecovery(probe);
             CheckRefusedRecovery(probe);
+        }
+
+        // ---- N-studio-helper-role-default-01: a member the source makes a helper starts as a hidden helper ----
+
+        /// <summary>
+        /// A SYNTHETIC pack (configuration only, generated here): Alpha, the main member, breeds Needle and Epsilon and
+        /// transforms into Gamma. Needle's behaviours are all Hidden and both its sequences end in a SelfDestruct (one through
+        /// a nested sequence), so it starts as a hidden helper. Gamma is a target with one visible behaviour, Delta has
+        /// Needle's shape but nothing names it, and Epsilon is a hidden target whose sequence ends in a Stay: each stays a
+        /// visible form. The author's choice for Needle is then sent as made.
+        /// </summary>
+        private static void CheckHelperDefault(SelfTestProbe probe)
+        {
+            string scratch = Path.Combine(Path.GetTempPath(), "dp-petstudio-helper-default-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string packRoot = Path.Combine(scratch, "Helper Pack");
+                Func<string, XElement> stay = name => new XElement("Action", new XAttribute("Name", name), new XAttribute("Type", "Stay"),
+                    new XElement("Animation", new XElement("Pose", new XAttribute("Image", "/p.png"), new XAttribute("ImageAnchor", "2,3"),
+                        new XAttribute("Duration", 2), new XAttribute("Velocity", "0,0"))));
+                Func<string, string, string, XElement> embedded = (name, cls, extra) =>
+                {
+                    XElement a = stay(name);
+                    a.SetAttributeValue("Type", "Embedded");
+                    a.SetAttributeValue("Class", "com.group_finity.mascot.action." + cls);
+                    if (extra != null) a.SetAttributeValue(cls == "Transform" ? "TransformMascot" : "BornMascot", extra);
+                    return a;
+                };
+                Func<string, string[], XElement> sequence = (name, steps) => new XElement("Action", new XAttribute("Name", name),
+                    new XAttribute("Type", "Sequence"), steps.Select(s => new XElement("ActionReference", new XAttribute("Name", s))));
+                Func<string, string, bool, XElement> behaviour = (name, action, hidden) => new XElement("Behavior", new XAttribute("Name", name),
+                    new XAttribute("Action", action), new XAttribute("Frequency", hidden ? 0 : 1), new XAttribute("Hidden", hidden ? "true" : "false"));
+                Action<string, XElement[], XElement[]> member = (key, actions, behaviours) =>
+                {
+                    string conf = Path.Combine(packRoot, "img", key, "conf");
+                    Directory.CreateDirectory(conf);
+                    File.WriteAllText(Path.Combine(conf, "actions.xml"), new XDocument(new XElement("Mascot", new XElement("ActionList", actions))).ToString());
+                    File.WriteAllText(Path.Combine(conf, "behaviors.xml"), new XDocument(new XElement("Mascot", new XElement("BehaviorList", behaviours))).ToString());
+                };
+                member("Alpha", new[] { stay("Stand"), embedded("Throw", "Breed", "Needle"), embedded("Toss", "Breed", "Epsilon"), embedded("Change", "Transform", "Gamma") },
+                    new[] { behaviour("Main", "Stand", false), behaviour("Throwing", "Throw", false), behaviour("Tossing", "Toss", false), behaviour("Changing", "Change", false) });
+                member("Needle", new[] { sequence("Fly", new[] { "Drift", "Finish" }), sequence("Finish", new[] { "Vanish" }), stay("Drift"), embedded("Vanish", "SelfDestruct", null) },
+                    new[] { behaviour("Fly", "Fly", true), behaviour("Finish", "Finish", true) });
+                member("Gamma", new[] { sequence("Fly", new[] { "Drift", "Vanish" }), stay("Drift"), embedded("Vanish", "SelfDestruct", null) },
+                    new[] { behaviour("Fly", "Fly", true), behaviour("Main", "Drift", false) });
+                member("Delta", new[] { sequence("Fly", new[] { "Drift", "Vanish" }), stay("Drift"), embedded("Vanish", "SelfDestruct", null) },
+                    new[] { behaviour("Fly", "Fly", true) });
+                member("Epsilon", new[] { sequence("Fly", new[] { "Vanish", "Drift" }), stay("Drift"), embedded("Vanish", "SelfDestruct", null) },
+                    new[] { behaviour("Fly", "Fly", true) });
+
+                List<string> keys = PackImport.ListMemberKeys(packRoot);
+                HashSet<string> shaped = PackImport.HelperShapedKeys(packRoot, keys, "Alpha");
+                List<PackMemberChoice> rows = PackImport.DefaultChoices(keys, "Alpha", shaped);
+                Func<string, PackMemberChoice> row = key => rows.FirstOrDefault(r => r.Key == key);
+                string seen = string.Join(", ", rows.Select(r => r.Key + "=" + r.Role + (r.Hidden ? "/hidden" : "")));
+                probe.Check("helper default: a member the source reaches only as a Breed or Transform target, all Hidden and ending in "
+                    + "SelfDestruct, starts as a hidden helper (" + seen + ")",
+                    row("Needle") != null && row("Needle").Role == PackImport.RoleHelper && row("Needle").Hidden);
+                probe.Check("helper default: WITNESS a target with a visible behaviour, one nothing names and one not ending in SelfDestruct "
+                    + "stay visible forms (" + seen + ")",
+                    keys.Count == 5 && row("Alpha").Role == PackImport.RoleMain && !row("Alpha").Hidden
+                    && new[] { "Gamma", "Delta", "Epsilon" }.All(k => row(k) != null && row(k).Role == PackImport.RoleForm && !row(k).Hidden));
+
+                // The author's choice wins: Needle put back to a visible form is sent as one, explicitly.
+                row("Needle").Role = PackImport.RoleForm;
+                row("Needle").Hidden = PackImport.DefaultHidden("Needle", PackImport.RoleForm);
+                string refusal;
+                PackConversionOptions chosen = PackImport.SelectPackOptions(rows, "Alpha", null, null, out refusal);
+                probe.Check("helper default: the author's override is kept: Needle changed to a visible form is sent as one ("
+                    + (refusal ?? "built") + ")",
+                    chosen != null && chosen.Members["Needle"].Role == PackImport.RoleForm && chosen.Members["Needle"].Hidden == false);
+            }
+            catch (Exception ex) { probe.Check("the helper default checks ran without an exception: " + ex.GetType().Name + ": " + ex.Message, false); }
+            finally
+            {
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
+            }
         }
 
         // ---- decision 64: strict by default; "Import with recovery" is the author's choice, shown before Install ----

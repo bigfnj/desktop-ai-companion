@@ -21838,10 +21838,12 @@ CASES = (
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
      "every other member defaults to a visible form"),
+    # Re-pointed by lane 1129-studio (N-studio-helper-role-default-01), whose helper-shaped members joined this branch:
+    # same intent, the source-hidden half of the condition gone.
     ("studio-packs: a source-hidden member is offered as a visible form",
      os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
-     b"                else if (SourceHidden(key))\n",
-     b"                else if (key == null)\n",
+     b"                else if (SourceHidden(key) || (helperShaped != null && helperShaped.Contains(key)))\n",
+     b"                else if (key == null || (helperShaped != null && helperShaped.Contains(key)))\n",
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
      "keeps the source's default, a hidden helper"),
@@ -32410,6 +32412,22 @@ CASES = (
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
      "beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it, with its id"),
+    # N-studio-helper-role-default-01: a member the source makes a helper (a Breed or Transform target, every behaviour
+    # Hidden, every sequence ending in SelfDestruct) starts as a hidden helper in the pack dialog; the author's choice is sent.
+    ("lane 1129-studio: a helper-shaped member starts as a visible form again (N-studio-helper-role-default-01)",
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                else if (SourceHidden(key) || (helperShaped != null && helperShaped.Contains(key)))\n',
+     b'                else if (SourceHidden(key))\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "helper default: a member the source reaches only as a Breed or Transform target, all Hidden and ending in SelfDestruct"),
+    ("lane 1129-studio: a target that does not remove itself is made a helper (N-studio-helper-role-default-01)",
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                    && AllBehavioursHidden(member.Value) && AllSequencesSelfDestruct(member.Value))\n',
+     b'                    && AllBehavioursHidden(member.Value))\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "helper default: WITNESS a target with a visible behaviour, one nothing names and one not ending in SelfDestruct"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

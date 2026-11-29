@@ -1376,7 +1376,14 @@ namespace DesktopAICompanion.PetStudioModule
                 SetStatus(PackImport.NotAPackLayout);
                 return;
             }
-            List<string> keys = await Task.Run(delegate { return PackImport.ListMemberKeys(packRoot); });
+            // The members the source makes helpers are read with the keys, off the UI thread (N-studio-helper-role-default-01).
+            HashSet<string> helperShaped = null;
+            List<string> keys = await Task.Run(delegate
+            {
+                List<string> listed = PackImport.ListMemberKeys(packRoot);
+                helperShaped = PackImport.HelperShapedKeys(packRoot, listed, mainKey);
+                return listed;
+            });
             if (_closed) return;
             if (!keys.Contains(mainKey))
             {
@@ -1384,7 +1391,7 @@ namespace DesktopAICompanion.PetStudioModule
                 SetStatus("Couldn't list this pack's image sets, so nothing was converted.");
                 return;
             }
-            PackConversionOptions options = PickPackOptions(keys, mainKey);
+            PackConversionOptions options = PickPackOptions(keys, mainKey, helperShaped);
             if (options == null)
             {
                 SetStatus("Pack import cancelled: nothing was converted.");
@@ -1476,9 +1483,9 @@ namespace DesktopAICompanion.PetStudioModule
         /// <see cref="PackImport.SelectPackOptions"/>, and a refusal is shown here, with the author's choices intact,
         /// rather than closing the dialog. Null on Cancel.
         /// </summary>
-        private PackConversionOptions PickPackOptions(IReadOnlyList<string> keys, string mainKey)
+        private PackConversionOptions PickPackOptions(IReadOnlyList<string> keys, string mainKey, ICollection<string> helperShaped)
         {
-            List<PackMemberChoice> rows = PackImport.DefaultChoices(keys, mainKey);
+            List<PackMemberChoice> rows = PackImport.DefaultChoices(keys, mainKey, helperShaped);
             var grid = new Grid { Margin = new Thickness(0, 6, 0, 6) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

@@ -848,6 +848,22 @@ CASES = (
         b'if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;',
         "the skin folder picker is owned by the Studio window that opened it",
     ),
+    # The listing clause of the studio-packs pool-thread check, re-pointed by lane 1129-studio when the helper read
+    # (N-studio-helper-role-default-01) joined the member listing in its Task.Run: both back on the UI thread.
+    (
+        "1129-studio: the pack's members and helpers are read on the UI thread again (N-studio-helper-role-default-01)",
+        PETSTUDIO_WINDOW,
+        b"            List<string> keys = await Task.Run(delegate\n"
+        b"            {\n"
+        b"                List<string> listed = PackImport.ListMemberKeys(packRoot);\n"
+        b"                helperShaped = PackImport.HelperShapedKeys(packRoot, listed, mainKey);\n"
+        b"                return listed;\n"
+        b"            });\n",
+        b"            List<string> keys = PackImport.ListMemberKeys(packRoot);\n"
+        b"            helperShaped = PackImport.HelperShapedKeys(packRoot, keys, mainKey);\n"
+        b"            await Task.Yield();\n",
+        "studio-packs: the pack is listed and converted on a pool thread",
+    ),
     (
         "ORDER: stamp the result before fetching it",
         APPUPDATE,
