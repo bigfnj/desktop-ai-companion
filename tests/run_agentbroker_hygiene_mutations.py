@@ -2613,7 +2613,7 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 101})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 102})
 # ---- lane 1109-q ---- round 2, Codex's recheck of be9d2502: retry rows only for stops that removed a grant. 86 -> 87, measured.
 LANE_1109_Q_ROUND2E_WITNESSES = (
     Witness("q1109-r7-phantom-retry-row", Q1109_GRANTS, "worker", Q1109_GROUP,
@@ -2664,10 +2664,11 @@ LANE_1109_Q_ROUND2_WITNESSES = (
     Witness("q1109-control-grant-ignored", Q1109_CONTROL, "worker", Q1109_GROUP,
             (("if (allowing.AllowStopped(request.Id) is { Outcome: not \"saved\" } refusedAllow)",
               "if (allowing.AllowStopped(Guid.Empty) is { Outcome: \"never\" } refusedAllow)", 1),),
-            "CODEX_WAKE_ALLOW_CONTROL: the control pipe wakes a stopped chat again, saved for a restart, and an unknown stop id is refused ok"),
+            "CODEX_WAKE_ALLOW_CONTROL: the control pipe wakes a stopped chat again, saved for a restart, and an unknown stop id is refused"),
     Witness("q1109-control-revoke-ignored", Q1109_CONTROL, "worker", Q1109_GROUP,
             (("if (revoking.RevokeOwner(request.Id, revokeHome) is { Outcome: not \"saved\" } unsavedRevoke)",
-              "if (revoking.AllowOwner(request.Id, revokeHome) is { Outcome: \"never\" } unsavedRevoke)", 1),),
+              # Round 2: draft 2 removed AllowOwner, so this mutant names RevokeGrant(thread), which matches no saved id: same intent.
+              "if (revoking.RevokeGrant(request.Id) is { Outcome: \"never\" } unsavedRevoke)", 1),),
             "CODEX_WAKE_OWNER_REVOKE_CONTROL: stopping over the control pipe lists the stop, removes the grant, and the next MCP call does not re-create one"),
     Witness("q1109-owner-grant-from-mcp", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (("string recorded = grants.RecordAutomatic(identity.Thread, identity.Target!.CodexHome, identity.Target.Engine, clock.GetUtcNow());",
@@ -2758,7 +2759,7 @@ LANE_1109_Q_ROUND4_WITNESSES = (
 )
 WITNESSES = WITNESSES + LANE_1109_Q_ROUND4_WITNESSES
 # ---- lane 1129-wake ---- N-codex-wake-default-on-01: every eligible chat is wakeable with no grant; the owner's Stop waking is
-# a durable opt-out keyed by thread and home. --codex-engine-queue-only 87 -> 96 (draft 1) -> 101 (draft 2), measured.
+# a durable opt-out keyed by thread and home. --codex-engine-queue-only 87 -> 96 (draft 1) -> 101 (draft 2) -> 102 (round 3), measured.
 LANE_1129_WAKE_WITNESSES = (
     Witness("w1129-grant-required-again", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (('        if (grants.IsStopped(thread, home)) return "stopped";',
@@ -2769,12 +2770,14 @@ LANE_1129_WAKE_WITNESSES = (
             "CODEX_WAKE_STOPPED_NOT_WOKEN: a stopped chat has no WakeIdle, is listed as stopped, starts nothing and keeps its mail readable"),
     Witness("w1129-prune-takes-stops", Q1109_GRANTS, "worker", Q1109_GROUP,
             (("            var keptTombstones = tombstones.Where(t => Alive(t.Pid, t.Created)).ToList();\n",
-              "            var keptTombstones = tombstones.Where(t => Alive(t.Pid, t.Created)).ToList();\n            if (live.Count == 0) stopped.Clear();\n", 1),),
+              "            var keptTombstones = tombstones.Where(t => Alive(t.Pid, t.Created)).ToList();\n            if (live.Count == 0 && unreadable.Count == 0) stopped.Clear();\n", 1),),
             "CODEX_WAKE_STOP_SURVIVES_PRUNE_AND_RESTART: a stop outlives engine-exit pruning, a worker restart and a new engine, and enrolment records nothing"),
     Witness("w1129-allow-keeps-stop", Q1109_GRANTS, "worker", Q1109_GROUP,
             (("            int removed = stopped.RemoveAll(s => s.Thread == thread && SameHome(s.Home, home));\n",
               "            int removed = stopped.Count(s => s.Thread == thread && SameHome(s.Home, home));\n", 1),),
-            "CODEX_WAKE_ALLOW_AGAIN: Wake this chat again ends the stop and its tombstones, the row is wakeable, and a restart agrees"),
+            # Round 2: an allow that leaves the stop is first seen by REVOKE_STICKS's wake-again leg (EnrollmentAsync runs before
+            # the default-on checks); re-pointed to that check, which names the same defect.
+            "CODEX_WAKE_REVOKE_STICKS: after Wake this chat again the chat enrols by its own call"),
     Witness("w1129-unsaved-allow-kept", Q1109_GRANTS, "worker", Q1109_GROUP,
             (("            (stopped, tombstones) = (previousStopped, previousTombstones);\n", "", 1),),
             "CODEX_WAKE_ALLOW_UNSAVED_UNDONE: a wake-again that cannot be saved leaves the chat stopped, in memory and after a restart"),
@@ -2805,6 +2808,11 @@ LANE_1129_WAKE_WITNESSES = (
     Witness("w1129-empty-stops-written", Q1109_GRANTS, "worker", Q1109_GROUP,
             (("Stopped = stopped.Count == 0 ? null : stopped.Select(", "Stopped = stopped.Select(", 1),),
             "CODEX_WAKE_ROLLBACK_1109_READER: the 0dcb3995 reader accepts a file with no stops, refuses one with stops without writing, and 1.10.10 reads every stop after"),
+    # Round 3, Codex code review finding 3: the cross-field invariant between a present stop list and the tombstones.
+    Witness("w1129-contradictory-file-read", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("            document.Tombstones.All(t => document.Stopped.Any(s => s!.Thread == t!.Thread && SameHome(s.Home!, t.Home!))));",
+              "            document.Tombstones.Count >= 0);", 1),),
+            "CODEX_WAKE_CONTRADICTORY_FILE_REFUSED: a stop list with a tombstone outside it wakes nothing and names the recovery; a consistent file and the empty file load"),
 )
 WITNESSES = WITNESSES + LANE_1129_WAKE_WITNESSES
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",

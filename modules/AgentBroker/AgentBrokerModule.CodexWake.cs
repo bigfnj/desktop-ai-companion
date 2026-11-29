@@ -25,7 +25,8 @@ public sealed partial class AgentBrokerModule
 
     // The pane's Codex lines, verbatim (CODEX_WAKE_PANE_LINES).
     internal const string CodexDesktopLine = "Desktop chats: found and readable; queued wake is not yet supported.";
-    internal const string CodexBridgeUnmatchedLine = "⚠ AgentBroker could not match the program some Codex chats use to reach it. Restart Codex so they can be enrolled for wake.";
+    // Lane 1129-wake (Codex code review, finding 4): enrolment is recorded evidence of who called; it no longer decides wake.
+    internal const string CodexBridgeUnmatchedLine = "⚠ AgentBroker could not match the program some Codex chats use to reach it. Restart Codex so their calls can be identified.";
     internal const string CodexEngineUnmatchedLine = "⚠ AgentBroker could not match the Codex program in a VS Code window. Restart that window so its chats can be woken.";
     internal const string CodexElevatedLine = "⚠ AgentBroker is running as administrator, so it does not wake Codex chats.";
     // P3: the direct HTTP route is not affected; only chats connected through the bridge (the worker's own program) are.
@@ -70,6 +71,13 @@ public sealed partial class AgentBrokerModule
 
     internal const string CodexWakeStaleChoice = "That choice is out of date. Press Refresh status and choose again.";
     internal const string CodexWakeAlreadyStopped = "That chat is already stopped.";
+    // Lane 1129-wake (Codex code review, finding 1): a 1.10.9 worker grants instead of stopping, and its "saved" for a Stop of a
+    // chat with no grant records nothing. Only a worker whose view says Stops (1.10.10 and later) gets stop or allow controls.
+    internal const string CodexWakeOlderWorker = "The running AgentBroker is older than this pane. Restart AgentBroker to finish the update.";
+    internal const string CodexWakeNotReported = "The running AgentBroker has not reported Codex wake yet. Press Refresh status.";
+    internal static bool CodexWakeStopsPolicy(CodexWakeView? view) => view?.Stops == true;
+    // The kinds a 1.10.10 worker sends; any other kind is never shown as a stop.
+    internal static bool CodexWakeStopKind(string? kind) => kind is "stopped" or "revocation_not_saved";
     // Lane 1129-wake (Codex review finding 5): Wake this chat again names a listed stop by its own id, never a home index.
     internal const string CodexWakeChooseStopped = "Choose the chat from the stopped list.";
 
@@ -85,7 +93,8 @@ public sealed partial class AgentBrokerModule
             .OrderBy(row => row.ThreadId).ThenBy(row => row.HomeIndex))
             result.TryAdd(CodexWakeChatPrefix + row.ThreadId.ToString("D") + (row.HomeIndex == 1 ? ", additional home" : ""),
                 new(row.ThreadId, row.HomeIndex, Guid.Empty));
-        foreach (var grant in (view?.Grants ?? []).Where(grant => grant is not null && grant.ThreadId != Guid.Empty && grant.GrantId != Guid.Empty)
+        foreach (var grant in (CodexWakeStopsPolicy(view) ? view!.Grants : []).Where(grant => grant is not null && grant.ThreadId != Guid.Empty &&
+            grant.GrantId != Guid.Empty && CodexWakeStopKind(grant.Kind))
             .OrderBy(grant => grant.ThreadId).ThenBy(grant => grant.GrantId))
             result.TryAdd(CodexWakeGrantChoice(grant), new(grant.ThreadId, grant.HomeIndex is 0 or 1 ? grant.HomeIndex : -1, grant.GrantId, grant.Kind));
         return result;
@@ -103,6 +112,7 @@ public sealed partial class AgentBrokerModule
     internal static CodexWakeOperation? CodexWakeResolve(IReadOnlyDictionary<string, string> values, CodexWakeView? current, bool grant, out string refusal)
     {
         refusal = "";
+        if (!CodexWakeStopsPolicy(current)) { refusal = current is null ? CodexWakeNotReported : CodexWakeOlderWorker; return null; }
         values.TryGetValue("codexWakeChat", out string? chosen);
         if (chosen == CodexWakePasteOption)
         {
@@ -180,6 +190,7 @@ public sealed partial class AgentBrokerModule
     {
         string chat = thread == Guid.Empty ? "That chat" : "Chat " + thread.ToString("N")[..8];
         if (response is null) return CodexWakeNoAnswer;
+        if (response.Success && response.Snapshot?.CodexWake is { } replied && !CodexWakeStopsPolicy(replied)) return CodexWakeOlderWorker;
         if (response.Success) return grant ? chat + " can be woken again." : chat + " is no longer woken.";
         return response.Code switch
         {
@@ -193,14 +204,18 @@ public sealed partial class AgentBrokerModule
         };
     }
 
+    internal const string CodexWakeStopsUnreadable = "Unknown: the saved stops could not be read, so no Codex chat is woken. See the Codex line for how to recover.";
+
     internal string CodexWakeGrantsText()
     {
         var view = snapshot?.CodexWake;
         // P8: "Off." only when neither the saved switch nor the running worker wakes chats and nothing is granted.
         if (!settings.CodexQueueWake && view is not { Enabled: true } && (view is null || view.Grants.Length == 0)) return "Off.";
         if (view is null) return "Unknown until the broker reports.";
-        var grants = view.Grants.Where(grant => grant is not null).ToArray();
-        if (grants.Length == 0) return "No chats are stopped.";
+        if (!CodexWakeStopsPolicy(view)) return CodexWakeOlderWorker;
+        var grants = view.Grants.Where(grant => grant is not null && CodexWakeStopKind(grant.Kind)).ToArray();
+        // Codex code review, finding 2: an unreadable list is not an empty one; the Codex line keeps the worker's recovery advice.
+        if (grants.Length == 0) return view.GrantsUnavailable ? CodexWakeStopsUnreadable : "No chats are stopped.";
         var lines = grants.Take(8).Select(grant => grant.ThreadId.ToString("N")[..8] + (grant.HomeIndex == 1 ? " (additional home)" : "") + ": " +
             (grant.Kind == "revocation_not_saved" ? "stop not saved" : "stopped"));
         return string.Join("; ", lines) + (grants.Length > 8 ? "; and " + (grants.Length - 8).ToString(CultureInfo.InvariantCulture) + " more." : ".");
@@ -220,6 +235,7 @@ public sealed partial class AgentBrokerModule
             yield return new ClientState(null, settings.CodexQueueWake ? CodexSavedOnRunningOffLine : CodexSavedOffRunningOnLine, NoAction: true);
         var view = snapshot?.CodexWake;
         if (view is null) yield break;
+        if (!CodexWakeStopsPolicy(view)) yield return new ClientState(null, CodexWakeOlderWorker);
         if (view.Rows.Any(row => row?.Host == "desktop")) yield return new ClientState(null, CodexDesktopLine, NoAction: true);
         if (view.Elevation == "worker_elevated") yield return new ClientState(null, CodexElevatedLine);
         else if (view.Elevation == "worker_elevation_unknown") yield return new ClientState(null, CodexElevationUnknownLine);

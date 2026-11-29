@@ -42,6 +42,14 @@ internal static class CodexEngineQueueWakeChecks
         await DefaultOnAsync(check);
     }
 
+    // Lane 1129-wake round 2: a label is a stable name the mutation harness matches exactly; the observed value goes to its own
+    // DETAIL line, printed only when the check fails.
+    private static void CheckDetail(Action<bool, string> check, bool ok, string label, Func<object?> detail)
+    {
+        if (!ok) Console.WriteLine("DETAIL " + label[..label.IndexOf(':')] + ": " + detail());
+        check(ok, label);
+    }
+
     // ---- lane 1129-wake: wake is on by default, every eligible chat is wakeable with no grant, and the owner's Stop waking is a
     // durable per-chat opt-out keyed by thread and Codex home ----
     private static async Task DefaultOnAsync(Action<bool, string> check)
@@ -54,9 +62,9 @@ internal static class CodexEngineQueueWakeChecks
             f.Send(row.Address);
             var result = await f.AttemptAsync();
             var saved = f.Grants.View(f.Clock.GetUtcNow());
-            check(saved.Owner.Count == 0 && saved.Automatic.Count == 0 && row.Capabilities.HasFlag(SessionCapabilities.WakeIdle) &&
+            CheckDetail(check, saved.Owner.Count == 0 && saved.Automatic.Count == 0 && row.Capabilities.HasFlag(SessionCapabilities.WakeIdle) &&
                 result?.Reason == "codex_wake_queued" && f.Gate.Runs == 1,
-                "CODEX_WAKE_NO_GRANT_NEEDED: an eligible VS Code chat with no grant of any kind is woken by one queue call " + result?.Reason + ":" + f.Gate.Runs);
+                "CODEX_WAKE_NO_GRANT_NEEDED: an eligible VS Code chat with no grant of any kind is woken by one queue call", () => result?.Reason + ":" + f.Gate.Runs);
         }
         // Stopped: no WakeIdle, the pane's cause says stopped, a send defers with zero queue calls and stays readable; a stop pressed
         // after the pass and before the launch boundary also starts nothing. Witness first: the same chat unstopped is woken.
@@ -71,18 +79,18 @@ internal static class CodexEngineQueueWakeChecks
             bool readable = f.Store.ReadPendingInbox(row.Address).Entries.Any(entry => entry.Receipt.Message.Id == message.Id);
             string note = f.Adapter.DiscoveryDiagnostics.FirstOrDefault(d => d.Code == "codex_wake_not_eligible")?.Description ?? "";
             var view = f.Adapter.View()!;
-            check(!row.Capabilities.HasFlag(SessionCapabilities.WakeIdle) && row.Capabilities.HasFlag(SessionCapabilities.Receive) &&
+            CheckDetail(check, !row.Capabilities.HasFlag(SessionCapabilities.WakeIdle) && row.Capabilities.HasFlag(SessionCapabilities.Receive) &&
                 f.Gate.Runs == 0 && (result is null || result.Outcome == AdapterAdmission.DeferredNotSubmitted) && readable &&
                 note == "Not wakeable: stopped 1." && view.Rows.Single(r => r.ThreadId == t).Eligible == false &&
                 view.Grants.Single(g => g.ThreadId == t).Kind == "stopped",
-                "CODEX_WAKE_STOPPED_NOT_WOKEN: a stopped chat has no WakeIdle, is listed as stopped, starts nothing and keeps its mail readable " + note);
+                "CODEX_WAKE_STOPPED_NOT_WOKEN: a stopped chat has no WakeIdle, is listed as stopped, starts nothing and keeps its mail readable", () => note);
             var u = Guid.NewGuid();
             var other = await f.EligibleRowAsync(u);
             f.Send(other.Address);
             f.Gate.OnAcquire = _ => { f.Adapter.RevokeOwner(u, 0); return Task.CompletedTask; };
             var late = await f.AttemptAsync();
-            check(f.Gate.Runs == 0 && late?.Reason == "codex_wake_unavailable",
-                "CODEX_WAKE_STOP_AT_LAUNCH: a stop pressed after the pass and before the launch boundary starts nothing " + late?.Reason);
+            CheckDetail(check, f.Gate.Runs == 0 && late?.Reason == "codex_wake_unavailable",
+                "CODEX_WAKE_STOP_AT_LAUNCH: a stop pressed after the pass and before the launch boundary starts nothing", () => late?.Reason);
         }
         // Durable: the stop survives engine-exit pruning (complete scan, nothing live), a worker restart, and a new engine for the same
         // thread; an MCP enrolment of the stopped chat records nothing and reports stopped.
@@ -103,15 +111,15 @@ internal static class CodexEngineQueueWakeChecks
             g.Evidence.Answer = _ => new(CodexEnrollmentRoute.DirectHttp, "ok");
             var call = g.Adapter.VerifyCall(new DefaultHttpContext(), g.Store.BrokerId, t, CancellationToken.None);
             string enrolled = g.Adapter.CompleteCall(call, true);
-            check(stop.Outcome == "saved" && f.Grants.IsStopped(t, HomeA) && restarted.IsStopped(t, HomeA) && !restarted.IsEligible(t, HomeA, newEngine, f.Clock.GetUtcNow()) &&
+            CheckDetail(check, stop.Outcome == "saved" && f.Grants.IsStopped(t, HomeA) && restarted.IsStopped(t, HomeA) && !restarted.IsEligible(t, HomeA, newEngine, f.Clock.GetUtcNow()) &&
                 !row.Capabilities.HasFlag(SessionCapabilities.WakeIdle) && enrolled == "stopped" && g.Grants.View(g.Clock.GetUtcNow()).Automatic.Count == 0,
-                "CODEX_WAKE_STOP_SURVIVES_PRUNE_AND_RESTART: a stop outlives engine-exit pruning, a worker restart and a new engine, and enrolment records nothing " + enrolled);
+                "CODEX_WAKE_STOP_SURVIVES_PRUNE_AND_RESTART: a stop outlives engine-exit pruning, a worker restart and a new engine, and enrolment records nothing", () => enrolled);
             // Wake this chat again: the stop and its tombstones go, saved for the next restart.
             var allowed = g.Adapter.AllowStopped(CodexQueueAdapter.GrantIdOf(t, HomeA));
             var again = (await g.PassAsync()).Single(r => r.Address.SessionId == "codex:" + t.ToString("D"));
-            check(allowed.Outcome == "saved" && allowed.Removed == 1 && again.Capabilities.HasFlag(SessionCapabilities.WakeIdle) &&
+            CheckDetail(check, allowed.Outcome == "saved" && allowed.Removed == 1 && again.Capabilities.HasFlag(SessionCapabilities.WakeIdle) &&
                 !new CodexWakeGrantStore(f.ScratchRoot).IsStopped(t, HomeA) && g.Grants.View(g.Clock.GetUtcNow()).Tombstones.Count == 0,
-                "CODEX_WAKE_ALLOW_AGAIN: Wake this chat again ends the stop and its tombstones, the row is wakeable, and a restart agrees " + allowed.Outcome);
+                "CODEX_WAKE_ALLOW_AGAIN: Wake this chat again ends the stop and its tombstones, the row is wakeable, and a restart agrees", () => allowed.Outcome);
         }
         // An allow that cannot be saved is undone: the chat stays stopped (R2).
         {
@@ -121,8 +129,8 @@ internal static class CodexEngineQueueWakeChecks
             store.Revoke(t, HomeA, DateTimeOffset.UtcNow);
             Directory.CreateDirectory(Path.Combine(scratch.Root, CodexWakeGrantStore.FileName + ".tmp"));
             var refused = store.Allow(t, HomeA);
-            check(refused.Outcome == "not_saved" && store.IsStopped(t, HomeA) && new CodexWakeGrantStore(scratch.Root).IsStopped(t, HomeA),
-                "CODEX_WAKE_ALLOW_UNSAVED_UNDONE: a wake-again that cannot be saved leaves the chat stopped, in memory and after a restart " + refused.Outcome);
+            CheckDetail(check, refused.Outcome == "not_saved" && store.IsStopped(t, HomeA) && new CodexWakeGrantStore(scratch.Root).IsStopped(t, HomeA),
+                "CODEX_WAKE_ALLOW_UNSAVED_UNDONE: a wake-again that cannot be saved leaves the chat stopped, in memory and after a restart", () => refused.Outcome);
         }
         // The bound: 256 stops are saved and round-trip; the 257th distinct stop is refused and changes nothing; stopping one already
         // stopped is still fine.
@@ -136,10 +144,10 @@ internal static class CodexEngineQueueWakeChecks
             var full = store.Revoke(extra, HomeA, now);
             var repeat = store.Revoke(threads[0], HomeA, now);
             var reopened = new CodexWakeGrantStore(scratch.Root);
-            check(saved == CodexWakeGrantStore.MaximumStopped && full.Outcome == "full" && !store.IsStopped(extra, HomeA) && store.Available &&
+            CheckDetail(check, saved == CodexWakeGrantStore.MaximumStopped && full.Outcome == "full" && !store.IsStopped(extra, HomeA) && store.Available &&
                 repeat.Outcome == "saved" && reopened.Available && reopened.View(now).Stopped.Count == CodexWakeGrantStore.MaximumStopped &&
                 threads.All(thread => reopened.IsStopped(thread, HomeA)),
-                "CODEX_WAKE_STOP_BOUND: 256 stops round-trip a restart; the next new stop is refused as full and nothing is evicted " + full.Outcome);
+                "CODEX_WAKE_STOP_BOUND: 256 stops round-trip a restart; the next new stop is refused as full and nothing is evicted", () => full.Outcome);
         }
         // 1.10.9 files: each tombstone (made only by the owner's Stop) becomes a durable stop; a file without tombstones has none.
         {
@@ -180,9 +188,9 @@ internal static class CodexEngineQueueWakeChecks
             var full = store.Revoke(Guid.NewGuid(), HomeA, now);
             store.PruneExited([], new HashSet<uint>());
             var restarted = new CodexWakeGrantStore(scratch.Root);
-            check(store.Available && store.View(now).Stopped.Count == 257 && full.Outcome == "full" && restarted.Available &&
+            CheckDetail(check, store.Available && store.View(now).Stopped.Count == 257 && full.Outcome == "full" && restarted.Available &&
                 restarted.View(now).Stopped.Count == 257 && restarted.IsStopped(pairs[0].Item1, HomeA) && pairs.All(pair => restarted.IsStopped(pair.Item1, HomeA)),
-                "CODEX_WAKE_LEGACY_257_PAIRS: every distinct 1.10.9 pair loads, a new stop is full, and the oldest survives prune and restart " + full.Outcome);
+                "CODEX_WAKE_LEGACY_257_PAIRS: every distinct 1.10.9 pair loads, a new stop is full, and the oldest survives prune and restart", () => full.Outcome);
         }
         // Finding 1: a 1.10.9 file near the 1 MiB cap (long homes) migrates losslessly and its new form stays under the cap.
         {
@@ -195,9 +203,9 @@ internal static class CodexEngineQueueWakeChecks
             var store = new CodexWakeGrantStore(scratch.Root);
             long after = new FileInfo(file).Length;
             var restarted = new CodexWakeGrantStore(scratch.Root);
-            check(before > 700 * 1024 && before <= CodexWakeGrantStore.MaximumFileBytes && store.Available && !store.MigrationUnsaved &&
+            CheckDetail(check, before > 700 * 1024 && before <= CodexWakeGrantStore.MaximumFileBytes && store.Available && !store.MigrationUnsaved &&
                 after <= before && restarted.View(now).Stopped.Count == 270 && pairs.All(pair => restarted.IsStopped(pair.Item1, longHome)),
-                "CODEX_WAKE_LEGACY_NEAR_BYTE_CAP: a 1.10.9 file near 1 MiB migrates every pair and its new form is no larger " + before + "->" + after);
+                "CODEX_WAKE_LEGACY_NEAR_BYTE_CAP: a 1.10.9 file near 1 MiB migrates every pair and its new form is no larger", () => before + "->" + after);
         }
         // Finding 1: a migration whose save fails wakes nothing, names its recovery, and keeps the 1.10.9 bytes for a retry.
         {
@@ -254,6 +262,33 @@ internal static class CodexEngineQueueWakeChecks
             check(controlReads && !old.Available && oldWrite == "unavailable" && oldGrant.Outcome == "unavailable" && unchanged &&
                 back.Available && back.IsStopped(t, HomeA),
                 "CODEX_WAKE_ROLLBACK_1109_READER: the 0dcb3995 reader accepts a file with no stops, refuses one with stops without writing, and 1.10.10 reads every stop after");
+        }
+        // Codex code review, finding 3: a present stop list with a tombstone outside it is a repaired or damaged file. It is refused
+        // (no chat is woken, the recovery line shows); a tombstone with its stop, and the empty file, still load.
+        {
+            using var scratch = OwnedScratch.Create("codex-wake-contradictory");
+            Guid stoppedThread = Guid.NewGuid(), orphanThread = Guid.NewGuid();
+            string home = HomeA.Replace(@"\", @"\\");
+            string Row(Guid thread, bool tombstone) => "{\"thread\":\"" + thread.ToString("D") + "\",\"home\":\"" + home + "\"," +
+                (tombstone ? "\"pid\":7,\"created\":8," : "") + "\"at\":\"2026-11-29T12:00:00+00:00\"}";
+            string Document(string tombstones, string stops) =>
+                "{\"schema\":1,\"automatic\":[],\"owner\":[],\"tombstones\":[" + tombstones + "],\"stopped\":[" + stops + "]}";
+            string file = Path.Combine(scratch.Root, CodexWakeGrantStore.FileName);
+            File.WriteAllText(file, Document(Row(stoppedThread, true), Row(stoppedThread, false)));
+            var consistent = new CodexWakeGrantStore(scratch.Root);
+            File.WriteAllText(file, Document(Row(orphanThread, true), Row(stoppedThread, false)));
+            var contradictory = new CodexWakeGrantStore(scratch.Root);
+            var locks = new Locks();
+            locks.Hold(orphanThread, Engine(2000, 20000));
+            await using var adapter = new CodexQueueAdapter(locks, new Gate(), contradictory, null, queueWake: true);
+            var rows = await adapter.DiscoverAsync(Guid.NewGuid(), CancellationToken.None);
+            File.WriteAllText(file, "{\"schema\":1,\"automatic\":[],\"owner\":[],\"tombstones\":[]}");
+            var empty = new CodexWakeGrantStore(scratch.Root);
+            check(consistent.Available && consistent.IsStopped(stoppedThread, HomeA) && !contradictory.Available &&
+                !contradictory.IsEligible(orphanThread, HomeA, Engine(2000, 20000), now) && rows.All(row => !row.Capabilities.HasFlag(SessionCapabilities.WakeIdle)) &&
+                adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_grants_unreadable" && d.Description.Contains("restore codex-wake-grants.json from a backup or repair it", StringComparison.Ordinal)) &&
+                empty.Available,
+                "CODEX_WAKE_CONTRADICTORY_FILE_REFUSED: a stop list with a tombstone outside it wakes nothing and names the recovery; a consistent file and the empty file load");
         }
     }
 
@@ -543,13 +578,13 @@ internal static class CodexEngineQueueWakeChecks
             // Lane 1129-wake: Wake this chat again over the control pipe ends the stop, by thread and home or by the stop's id.
             var allowed = await Control(options, new ControlRequest("codex-wake-allow", CodexQueueAdapter.GrantIdOf(t, HomeA)));
             var unknownStop = await Control(options, new ControlRequest("codex-wake-allow", Guid.NewGuid()));
-            check(allowed.Success && allowed.Snapshot?.CodexWake?.Grants.Any(g => g.ThreadId == t) == false && !grants.IsStopped(t, HomeA) &&
+            CheckDetail(check, allowed.Success && allowed.Snapshot?.CodexWake?.Grants.Any(g => g.ThreadId == t) == false && !grants.IsStopped(t, HomeA) &&
                 !grants.IsTombstoned(t, HomeA, e) && new CodexWakeGrantStore(scratch.Root).IsEligible(t, HomeA, e, DateTimeOffset.UtcNow) &&
                 !unknownStop.Success && unknownStop.Code == "codex_wake_unknown_grant",
-                "CODEX_WAKE_ALLOW_CONTROL: the control pipe wakes a stopped chat again, saved for a restart, and an unknown stop id is refused " + unknownStop.Code);
+                "CODEX_WAKE_ALLOW_CONTROL: the control pipe wakes a stopped chat again, saved for a restart, and an unknown stop id is refused", () => unknownStop.Code);
             var byIndex = await Control(options, new ControlRequest("codex-wake-allow", t, HomeIndex: 0));
-            check(!byIndex.Success && byIndex.Code == "unknown_control_operation",
-                "CODEX_WAKE_ALLOW_BY_ID_ONLY: wake again by thread and home index is refused, so a stale list never allows another pair " + byIndex.Code);
+            CheckDetail(check, !byIndex.Success && byIndex.Code == "unknown_control_operation",
+                "CODEX_WAKE_ALLOW_BY_ID_ONLY: wake again by thread and home index is refused, so a stale list never allows another pair", () => byIndex.Code);
             _ = argumentOnly;
         }
         finally
@@ -1024,10 +1059,10 @@ internal static class CodexEngineQueueWakeChecks
             f.Locks.Hold(t, Engine(620, 6300));
             string fresh = f.Adapter.CompleteCall(f.Adapter.VerifyCall(new DefaultHttpContext(), f.Store.BrokerId, t, CancellationToken.None), true);
             // Lane 1129-wake: a stop is the owner's, keyed by thread and home, so a new engine of the same chat stays stopped.
-            check(fresh == "stopped", "CODEX_WAKE_REVOKE_STICKS: a new engine incarnation of a stopped chat stays stopped " + fresh);
+            CheckDetail(check, fresh == "stopped", "CODEX_WAKE_REVOKE_STICKS: a new engine incarnation of a stopped chat stays stopped", () => fresh);
             f.Adapter.AllowStopped(CodexQueueAdapter.GrantIdOf(t, HomeA));
             string enrolled = f.Adapter.CompleteCall(f.Adapter.VerifyCall(new DefaultHttpContext(), f.Store.BrokerId, t, CancellationToken.None), true);
-            check(enrolled == "recorded", "CODEX_WAKE_REVOKE_STICKS: after Wake this chat again the chat enrols by its own call " + enrolled);
+            CheckDetail(check, enrolled == "recorded", "CODEX_WAKE_REVOKE_STICKS: after Wake this chat again the chat enrols by its own call", () => enrolled);
             var lines = f.Events.Where(line => line["event"]?.GetValue<string>() == CodexQueueAdapter.EnrollmentEvent).ToArray();
             check(lines.Length > 0 && lines.All(line => line.Select(p => p.Key).SequenceEqual(["event", "route", "result", "threadId", "home"])),
                 "CODEX_WAKE_LOG_NO_CONTENT: codex_enrollment has exactly its keys");

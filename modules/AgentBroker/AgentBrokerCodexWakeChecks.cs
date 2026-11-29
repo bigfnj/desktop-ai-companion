@@ -62,11 +62,17 @@ public sealed partial class AgentBrokerModule
         failingDisk.Fail = false;
         var restarted = failingDisk.Open();
         bool onAfterFailure = BrokerSettings.Read(restarted).CodexQueueWake;
-        BrokerSettings.TryEdit(BrokerSettings.Read(restarted), new Dictionary<string, string> { ["codexQueueWake"] = "false" }, out var offAfter);
-        BrokerSettings.SetChoice(restarted, offAfter);
-        bool offSaved = restarted.Save();
-        check(!failedSave && onAfterFailure && offSaved && !BrokerSettings.Read(failingDisk.Open()).CodexQueueWake,
-            "CODEX_WAKE_UPGRADE_SAVE_FAILS: after a failed save the next start still reads on, and an explicit off saved after it stays off");
+        // An unrelated save that succeeds writes the migrated on with the marker, so the legacy false never comes back.
+        BrokerSettings.TryEdit(BrokerSettings.Read(restarted), new Dictionary<string, string> { ["name"] = "Renamed again" }, out var renamedAgain);
+        BrokerSettings.SetChoice(restarted, renamedAgain);
+        bool renameSaved = restarted.Save();
+        var afterRename = failingDisk.Open();
+        bool onAfterRename = BrokerSettings.Read(afterRename).CodexQueueWake;
+        BrokerSettings.TryEdit(BrokerSettings.Read(afterRename), new Dictionary<string, string> { ["codexQueueWake"] = "false" }, out var offAfter);
+        BrokerSettings.SetChoice(afterRename, offAfter);
+        bool offSaved = afterRename.Save();
+        check(!failedSave && onAfterFailure && renameSaved && onAfterRename && offSaved && !BrokerSettings.Read(failingDisk.Open()).CodexQueueWake,
+            "CODEX_WAKE_UPGRADE_SAVE_FAILS: after a failed save the next start still reads on, an unrelated save keeps it on, and an explicit off saved after it stays off");
         check(BrokerSettings.TryEdit(defaults, new Dictionary<string, string> { ["codexQueueWake"] = "true" }, out var on) && on.CodexQueueWake &&
             on.Values()["codexQueueWake"] == "true" && Launch(on).SkipWhile(argument => argument != "--codex-queue-wake").Take(2).SequenceEqual(["--codex-queue-wake", "true"]),
             "CODEX_QUEUE_WAKE_FLAG_WHEN_ON: turning it on saves it and passes --codex-queue-wake true to the worker");
@@ -86,7 +92,7 @@ public sealed partial class AgentBrokerModule
             };
         }
         CodexWakeRowView[] rows = [new(Guid.Parse(wakeable.SessionId[6..]), "vscode", 0, true), new(Guid.Parse(readOnly.SessionId[6..]), "desktop", 0, false)];
-        var flagged = Module(new CodexWakeView(true, 1, rows, [], BridgeUnmatched: true, EngineUnmatched: true, GrantsUnavailable: false,
+        var flagged = Module(Current(true, 1, rows, [], BridgeUnmatched: true, EngineUnmatched: true, GrantsUnavailable: false,
             Elevation: "worker_elevated", WorkerImageUnverified: true));
         string[] lines = flagged.ClientStateLines("codex").ToArray();
         string pane = flagged.ClientDisplay("codex");
@@ -96,10 +102,10 @@ public sealed partial class AgentBrokerModule
             pane.Contains(CodexBridgeUnmatchedLine, StringComparison.Ordinal) && pane.Contains(CodexEngineUnmatchedLine, StringComparison.Ordinal) &&
             pane.Contains("wake 1/2", StringComparison.Ordinal),
             "CODEX_WAKE_PANE_LINES: the Codex lines keep discovery, reading and queued wake apart and name each cause the owner can act on");
-        var unknown = Module(new CodexWakeView(true, 1, rows, [], false, false, false, "worker_elevation_unknown")).ClientStateLines("codex").ToArray();
+        var unknown = Module(Current(true, 1, rows, [], false, false, false, "worker_elevation_unknown")).ClientStateLines("codex").ToArray();
         check(unknown.Contains(CodexElevationUnknownLine) && !unknown.Contains(CodexElevatedLine),
             "CODEX_WAKE_ELEVATION_LINES: worker_elevation_unknown has its own line, distinct from worker_elevated (A13, R3)");
-        var cleared = Module(new CodexWakeView(true, 1, rows, [], false, false, false)).ClientStateLines("codex").ToArray();
+        var cleared = Module(Current(true, 1, rows, [], false, false, false)).ClientStateLines("codex").ToArray();
         check(!cleared.Contains(CodexBridgeUnmatchedLine) && !cleared.Contains(CodexEngineUnmatchedLine) && !cleared.Contains(CodexWorkerImageLine) &&
             !cleared.Any(line => line.Contains("administrator", StringComparison.Ordinal)),
             "CODEX_WAKE_RESTART_LINES_CLEAR: with no cause reported now, no restart or administrator line is shown (A9)");
@@ -112,7 +118,7 @@ public sealed partial class AgentBrokerModule
         var expires = new DateTimeOffset(2026, 12, 5, 20, 0, 0, TimeSpan.Zero);
         Guid formerA = Guid.NewGuid(), formerB = Guid.NewGuid(), unsavedId = Guid.NewGuid(), liveGrant = Guid.NewGuid();
         var many = Enumerable.Range(0, 70).Select(_ => new CodexWakeGrantView(Guid.NewGuid(), 0, "stopped", null, Guid.NewGuid())).ToArray();
-        var wide = new CodexWakeView(true, 2, [new(first, "vscode", 0, false), new(second, "vscode", 0, false), new(third, "vscode", 1, false),
+        var wide = Current(true, 2, [new(first, "vscode", 0, false), new(second, "vscode", 0, false), new(third, "vscode", 1, false),
             new(Guid.NewGuid(), "desktop", 0, false)],
             [new(first, -1, "stopped", null, formerA), new(first, -1, "stopped", null, formerB), new(second, 0, "stopped", null, liveGrant),
                 new(third, 0, "revocation_not_saved", null, unsavedId), .. many], false, false, false);
@@ -127,8 +133,8 @@ public sealed partial class AgentBrokerModule
 
         // P4: a choice rendered from an older snapshot is resolved against the newest one; if its exact identity is gone, the
         // action does nothing and asks for Refresh status, even when another chat shares its first eight digits.
-        var renderedA = new CodexWakeView(true, 1, [new(first, "vscode", 0, false)], [new(first, 0, "stopped", null, formerA)], false, false, false);
-        var refreshedB = new CodexWakeView(true, 1, [new(second, "vscode", 0, false)], [new(second, 0, "stopped", null, liveGrant)], false, false, false);
+        var renderedA = Current(true, 1, [new(first, "vscode", 0, false)], [new(first, 0, "stopped", null, formerA)], false, false, false);
+        var refreshedB = Current(true, 1, [new(second, "vscode", 0, false)], [new(second, 0, "stopped", null, liveGrant)], false, false, false);
         string rowA = CodexWakeChoices(renderedA).Keys.First(key => key.StartsWith(CodexWakeChatPrefix, StringComparison.Ordinal));
         string grantA = CodexWakeChoices(renderedA).Keys.First(key => !key.StartsWith(CodexWakeChatPrefix, StringComparison.Ordinal));
         var staleGrant = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = rowA }, refreshedB, grant: true, out string staleText);
@@ -161,14 +167,14 @@ public sealed partial class AgentBrokerModule
             CodexWakeResultText(null, grant: true, first, 0) == "The broker did not answer, so the change may or may not have been made. Press Refresh status and check the list.",
             "CODEX_WAKE_RESULT_TEXT: a saved wake-again or stop says so, a full stop list says what to do, an unsaved change never reads as done, and no answer reads as unknown (R2, P2)");
         // P2 extra: a pending stop's Wake points to the retry; a status read after a lost reply says what happened.
-        var pendingHome = new CodexWakeView(true, 1, [], [new(third, 0, "revocation_not_saved", null, unsavedId)], false, false, false);
+        var pendingHome = Current(true, 1, [], [new(third, 0, "revocation_not_saved", null, unsavedId)], false, false, false);
         var pendingStop = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(pendingHome.Grants[0]) },
             pendingHome, grant: false, out _);
         var allowOp = new CodexWakeOperation("codex-wake-allow", first, 0, first, 0);
         var stopOp = new CodexWakeOperation("codex-wake-revoke", second, 0, second, 0);
-        var stillStopped = new CodexWakeView(true, 1, [], [new(first, 1, "stopped", null, formerB), new(first, 0, "stopped", null, formerA)], false, false, false);
-        var afterStop = new CodexWakeView(true, 1, [], [new(second, 0, "stopped", null, liveGrant)], false, false, false);
-        var none = new CodexWakeView(true, 1, [], [], false, false, false);
+        var stillStopped = Current(true, 1, [], [new(first, 1, "stopped", null, formerB), new(first, 0, "stopped", null, formerA)], false, false, false);
+        var afterStop = Current(true, 1, [], [new(second, 0, "stopped", null, liveGrant)], false, false, false);
+        var none = Current(true, 1, [], [], false, false, false);
         check(pendingStop is { Operation: "codex-wake-revoke-grant" } && pendingStop.Id == unsavedId &&
             CodexWakeRefreshedOutcome(stillStopped, allowOp, grant: true) == "No answer from the broker. The refreshed list still shows chat aaaaaaaa stopped." &&
             CodexWakeRefreshedOutcome(none, allowOp, grant: true) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa is no longer stopped." &&
@@ -177,22 +183,22 @@ public sealed partial class AgentBrokerModule
             CodexWakeRefreshedOutcome(null, stopOp, grant: false) is null,
             "CODEX_WAKE_LOST_REPLY_RESOLVED: a pending stop's Stop retries it by its id, and after a lost reply the pane reports what the refreshed list shows, never an outcome it cannot see (P2, DOCS-AUDIT-1109)");
         // P2-b: an unreadable ledger proves nothing by absence; an automatic grant is reported as what is seen now.
-        var unreadable = new CodexWakeView(true, 1, [], [], false, false, GrantsUnavailable: true);
-        var unreadableWithPending = new CodexWakeView(true, 1, [], [new(second, 0, "revocation_not_saved", null, liveGrant)], false, false, GrantsUnavailable: true);
+        var unreadable = Current(true, 1, [], [], false, false, GrantsUnavailable: true);
+        var unreadableWithPending = Current(true, 1, [], [new(second, 0, "revocation_not_saved", null, liveGrant)], false, false, GrantsUnavailable: true);
         check(CodexWakeRefreshedOutcome(unreadable, stopOp, grant: false) is null && CodexWakeRefreshedOutcome(unreadable, allowOp, grant: true) is null &&
             CodexWakeRefreshedOutcome(unreadableWithPending, stopOp, grant: false) == "Stopped for now, but not saved: it may come back after a restart.",
             "CODEX_WAKE_LOST_REPLY_LEDGER_SCOPED: with the stop list unreadable a missing entry stays unconfirmed and a pending stop still counts (P2-b)");
         check(CodexWorkerImageLine.Contains("Codex chats connected through it cannot enrol automatically", StringComparison.Ordinal),
             "CODEX_WAKE_WORKER_IMAGE_SCOPED: the worker-image line speaks of chats connected through the bridge only (P3)");
 
-        var listed = Module(new CodexWakeView(true, 2, rows, [new(first, 0, "stopped"), new(third, 1, "revocation_not_saved")], false, false, false));
+        var listed = Module(Current(true, 2, rows, [new(first, 0, "stopped"), new(third, 1, "revocation_not_saved")], false, false, false));
         check(listed.CodexWakeGrantsText() == "aaaaaaaa: stopped; bbbbbbbb (additional home): stop not saved." &&
-            Module(new CodexWakeView(true, 1, rows, [], false, false, false)).CodexWakeGrantsText() == "No chats are stopped.",
+            Module(Current(true, 1, rows, [], false, false, false)).CodexWakeGrantsText() == "No chats are stopped.",
             "CODEX_WAKE_GRANTS_LIST: the pane lists each stopped chat, and with none says no chats are stopped");
 
         // P7: with queued wake off by default, a healthy Codex client gives its count and that wake is off, with no warning,
         // in the pane and in the tray, and the Clients band stays folded.
-        var off = Module(new CodexWakeView(false, 1, rows, [], false, false, false));
+        var off = Module(Current(false, 1, rows, [], false, false, false));
         off.settings = off.settings with { CodexQueueWake = false };
         off.codexInspection = new(ClientConfiguration.Configured, "user", "stdio", "unknown", 0, now);
         string[] offTray = off.ClientStateLines("codex").ToArray();
@@ -208,7 +214,7 @@ public sealed partial class AgentBrokerModule
             "CODEX_WAKE_DEFAULT_OFF_SUMMARY: the rendered summary shows the plain wake-off token, and with both switches off there is no mismatch line (P7)");
 
         // P8: the Codex state is the reporting worker's, and a short line says when the saved switch differs from it.
-        var savedOffRunningOn = Module(new CodexWakeView(true, 1, rows, [], false, false, false));
+        var savedOffRunningOn = Module(Current(true, 1, rows, [], false, false, false));
         savedOffRunningOn.settings = savedOffRunningOn.settings with { CodexQueueWake = false };
         string[] onLines = savedOffRunningOn.ClientStateLines("codex").ToArray();
         var savedOnRunningOff = Module(null);
@@ -218,7 +224,7 @@ public sealed partial class AgentBrokerModule
             offLines.Contains("Codex: 2 open chats found; queued wake is off.") && offLines.Contains(CodexSavedOnRunningOffLine),
             "CODEX_WAKE_RUNNING_WORKER_STATE: the Codex line follows the running broker, and a short line says when the saved switch differs (P8)");
         // P8-b: with the saved switch off the chat list is still usable, so a grant the running broker holds can be stopped.
-        var picker = Module(new CodexWakeView(true, 1, rows, [], false, false, false));
+        var picker = Module(Current(true, 1, rows, [], false, false, false));
         picker.settings = picker.settings with { CodexQueueWake = false };
         check(picker.CodexWakeSchemaRows().Single(field => field.Id == "codexWakeChat").EnabledWhen is null or "",
             "CODEX_WAKE_PICKER_USABLE_WHEN_SAVED_OFF: the chat list does not depend on the saved switch, so a running grant can be stopped (P8-b)");
@@ -234,7 +240,7 @@ public sealed partial class AgentBrokerModule
         var b = Guid.Parse("cccccccc-2222-4222-8222-222222222222");
         Guid grantA = Guid.NewGuid(), grantB = Guid.NewGuid();
         BrokerSnapshot Snapshot(Guid thread, Guid grantId) => new(Guid.NewGuid(), "Synthetic Codex wake actions", "http://127.0.0.1:7432", null,
-            [], [], [], [], new Dictionary<string, string>(), CodexWake: new CodexWakeView(true, 1, [new(thread, "vscode", 0, true)],
+            [], [], [], [], new Dictionary<string, string>(), CodexWake: Current(true, 1, [new(thread, "vscode", 0, true)],
                 [new(thread, 0, "stopped", null, grantId)], false, false, false));
         var control = new PaneControl();
         var supervisor = new SwitchableSupervisor { View = Snapshot(a, grantA) };
@@ -298,6 +304,55 @@ public sealed partial class AgentBrokerModule
             foreach (var pair in values) disk.Values[pair.Key] = pair.Value;
             return true;
         }
+    }
+
+    // Lane 1129-wake: a view as a 1.10.10 worker sends it (Stops true). Named like the record's members, so the call sites read
+    // as before.
+    private static CodexWakeView Current(bool Enabled, int Homes, CodexWakeRowView[] Rows, CodexWakeGrantView[] Grants, bool BridgeUnmatched,
+        bool EngineUnmatched, bool GrantsUnavailable, string? Elevation = null, bool WorkerImageUnverified = false) =>
+        new(Enabled, Homes, Rows, Grants, BridgeUnmatched, EngineUnmatched, GrantsUnavailable, Elevation, WorkerImageUnverified, Stops: true);
+
+    // Lane 1129-wake round 3 (Codex code review, findings 1 and 2): a newer pane attached to a 1.10.9 worker, an unknown kind
+    // from a current worker, and an unreadable stop list. The 1.10.9 records are synthetic, shaped as old
+    // CodexQueueAdapter.View wrote them: kinds "owner" and "automatic", and no Stops member.
+    private static void RunCodexWakeMixedVersionChecks(Action<bool, string> check)
+    {
+        DateTimeOffset now = new(2026, 11, 29, 20, 0, 0, TimeSpan.Zero);
+        var chat = Guid.Parse("dddddddd-1111-4111-8111-111111111111");
+        var other = Guid.Parse("eeeeeeee-2222-4222-8222-222222222222");
+        var old = new CodexWakeView(true, 1, [new(chat, "vscode", 0, true)],
+            [new(chat, 0, "owner", now.AddDays(7), Guid.NewGuid()), new(other, 0, "automatic", null, Guid.NewGuid())], false, false, false);
+        AgentBrokerModule Attached(CodexWakeView view)
+        {
+            var reported = new BrokerSnapshot(Guid.NewGuid(), "Synthetic mixed versions", "http://127.0.0.1:7432", null, [], [], [], [],
+                new Dictionary<string, string>(), CodexWake: view);
+            return new(new PaneControl(), new StatusSupervisor(reported))
+            {
+                settings = new BrokerSettings(true, "Synthetic mixed versions", 7432, 7433, false, true, true, true, false, true),
+                snapshot = reported, ownsWorker = true
+            };
+        }
+        var oldPane = Attached(old);
+        var stopRow = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeChatPrefix + chat.ToString("D") }, old, grant: false, out string rowRefusal);
+        var stopPaste = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption, ["codexWakeThreadId"] = other.ToString("D") },
+            old, grant: false, out string pasteRefusal);
+        check(stopRow is null && stopPaste is null && rowRefusal == CodexWakeOlderWorker && pasteRefusal == CodexWakeOlderWorker &&
+            !CodexWakeChoices(old).Keys.Any(key => key.StartsWith("Stop", StringComparison.Ordinal)) &&
+            oldPane.CodexWakeGrantsText() == CodexWakeOlderWorker && oldPane.ClientStateLines("codex").Contains(CodexWakeOlderWorker),
+            "CODEX_WAKE_OLDER_WORKER_NO_CONTROLS: with a 1.10.9 worker's owner and automatic grants, nothing is listed as stopped, Stop sends nothing, and the pane asks for a restart");
+        // The 1.10.9 reply to a Stop of a chat with no grant: success, recording nothing, its view without Stops.
+        var oldReply = new ControlResponse(true, "ok", new BrokerSnapshot(Guid.NewGuid(), "x", "http://127.0.0.1:7432", null, [], [], [], [],
+            new Dictionary<string, string>(), CodexWake: new CodexWakeView(true, 1, [], [], false, false, false)));
+        check(CodexWakeResultText(oldReply, grant: false, chat, 0) == CodexWakeOlderWorker,
+            "CODEX_WAKE_OLDER_REPLY_NOT_SAVED: a 1.10.9 worker's success for a Stop that recorded nothing is never reported as saved");
+        var mixed = Current(true, 1, [], [new(chat, 0, "stopped", null, Guid.NewGuid()), new(other, 0, "owner", now.AddDays(7), Guid.NewGuid()),
+            new(other, 0, "future_kind", null, Guid.NewGuid())], false, false, false);
+        check(Attached(mixed).CodexWakeGrantsText() == "dddddddd: stopped." && CodexWakeChoices(mixed).Keys.Count(key => !key.StartsWith(CodexWakeChatPrefix, StringComparison.Ordinal)) == 1,
+            "CODEX_WAKE_UNKNOWN_KIND_NOT_A_STOP: a current worker's unknown or legacy grant kind is never listed or offered as a stop");
+        var unreadable = Attached(Current(true, 1, [], [], false, false, GrantsUnavailable: true));
+        var healthy = Attached(Current(true, 1, [], [], false, false, false));
+        check(unreadable.CodexWakeGrantsText() == CodexWakeStopsUnreadable && healthy.CodexWakeGrantsText() == "No chats are stopped.",
+            "CODEX_WAKE_UNREADABLE_NOT_EMPTY: an unreadable stop list says so and points at the recovery, never that no chats are stopped");
     }
 
     // A status source whose answer the check can change, so a background refresh brings the newer snapshot, not the first one.

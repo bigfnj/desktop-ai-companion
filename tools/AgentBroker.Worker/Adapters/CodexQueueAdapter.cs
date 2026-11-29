@@ -801,7 +801,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         bool bridge = BridgeImageUnmatched, engine = EngineImageUnmatched, selfImage = workerImageUnverified;
         string? elevation = workerElevation;
         if (!queueWake && granted.Length == 0 && !bridge && !engine && elevation is null && saved.Available && !selfImage) return null;
-        return new(queueWake, known.Count, listed, granted, bridge, engine, !saved.Available, elevation, selfImage);
+        return new(queueWake, known.Count, listed, granted, bridge, engine, !saved.Available, elevation, selfImage, Stops: true);
     }
 
     internal static AdapterDiscoveryDiagnostic DescribeFailure(string code) => code switch

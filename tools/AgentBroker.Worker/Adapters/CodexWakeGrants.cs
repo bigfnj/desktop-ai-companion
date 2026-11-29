@@ -333,7 +333,10 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         document.Owner.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home)) &&
         document.Tombstones.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home) && g.Pid > 0 && g.Created > 0) &&
         (document.Stopped is null || document.Stopped.Count <= MaximumStoppedRead &&
-            document.Stopped.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home)));
+            document.Stopped.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home)) &&
+            // Codex code review, finding 3: a tombstone is only ever written with its stop, so a tombstone whose (thread, home) is
+            // not in a present stop list means a repaired or damaged file: refused (fail closed), never read as fewer stops.
+            document.Tombstones.All(t => document.Stopped.Any(s => s!.Thread == t!.Thread && SameHome(s.Home!, t.Home!))));
 
     private static bool ValidHome(string? home) => home is { Length: > 2 and <= 1024 } && Path.IsPathFullyQualified(home) && !home.Any(char.IsControl);
 

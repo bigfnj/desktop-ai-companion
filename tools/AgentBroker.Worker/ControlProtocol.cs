@@ -69,7 +69,11 @@ public sealed record CodexWakeView(bool Enabled, int Homes, CodexWakeRowView[] R
     bool BridgeUnmatched, bool EngineUnmatched, bool GrantsUnavailable,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Elevation = null,
     // A15: lane V could not verify the worker's own program file, so automatic enrolment is off until the worker restarts.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WorkerImageUnverified = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WorkerImageUnverified = false,
+    // Lane 1129-wake (Codex code review, finding 1): true from a worker whose Grants are the owner's stops and whose stop and allow
+    // are durable (1.10.10 and later). Absent from a 1.10.9 worker, so a newer pane offers it no stop or allow controls. Like
+    // CodexWake itself in 1.10.9, a module that predates this member cannot read a view that carries it (Disallow).
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Stops = false);
 public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackEndpoint, string? LanEndpoint,
     PeerView[] Discovered, PeerView[] Paired, PairingView[] PairingOffers, SessionView[] Sessions,
     IReadOnlyDictionary<string, string> AdapterErrors, string? CertificateSha256 = null, McpStatusView? Mcp = null,

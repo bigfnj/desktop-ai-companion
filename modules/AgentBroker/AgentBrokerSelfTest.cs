@@ -43,6 +43,7 @@ public sealed partial class AgentBrokerModule
             // ---- lane 1109-q ---- queued Codex wake: the switch, the Codex lines, the owner's pick list and grant results.
             RunGroup(Check, nameof(RunCodexWakeChecks), () => RunCodexWakeChecks(Check));
             RunGroup(Check, nameof(RunCodexWakeActionChecks), () => RunCodexWakeActionChecks(Check, dispatcher));
+            RunGroup(Check, nameof(RunCodexWakeMixedVersionChecks), () => RunCodexWakeMixedVersionChecks(Check));
             var host = new TestHost();
             string directory = Path.Combine(Path.GetTempPath(), "agentbroker-synthetic-" + Guid.NewGuid().ToString("N"));
             host.UseStorage(Id, new TestStorage(directory));

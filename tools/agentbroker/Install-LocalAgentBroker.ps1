@@ -428,6 +428,14 @@ function Publish-UpdateMarker([string]$Path, $Snapshot) {
     }
 }
 
+# Lane 1129-wake (the owner's decisions of 2026-11-29): a fresh install wakes Codex and Claude sessions by default, as the
+# module does. codexQueueWake is not written: absent, it reads on. The self-test pins these values.
+function New-FreshAgentBrokerSettings {
+    [ordered]@{ enabled = 'true'; name = 'AgentBroker'; loopbackPort = '7432'; lanPort = '7433';
+        enableLan = 'true'; noAuthLoopback = 'true'; codexDiscovery = 'true'; claudeDiscovery = 'true';
+        codexPeerMessages = 'false'; claudePeerCredentials = 'true' }
+}
+
 function Publish-NewSettingsStage([string]$Source, [string]$Destination, [string]$Parent) {
     foreach ($path in @($Source, $Destination)) {
         [void](Assert-ContainedPath $path $Parent)
@@ -1688,6 +1696,11 @@ if ($SelfTest) {
     } catch { $fixtureFailed = $true; throw }
     finally { Complete-OwnedTestTree $testRoot $testArtifacts $fixtureFailed }
     if (Test-Path -LiteralPath $testRoot) { throw 'INSTALLER_FIXTURE_CLEANED' }
+    # Lane 1129-wake: the settings a fresh install writes wake both clients by default and never save Codex wake off.
+    $fresh = New-FreshAgentBrokerSettings
+    if ($fresh['claudePeerCredentials'] -cne 'true' -or ($fresh.Contains('codexQueueWake') -and $fresh['codexQueueWake'] -cne 'true') -or
+        $fresh['enabled'] -cne 'true') { throw 'FRESH_INSTALL_WAKE_DEFAULTS: a fresh install must wake Codex and Claude sessions by default.' }
+    $checks++
     Write-Host "PathPolicyChecks=$checks"
     Write-Host 'ReleasePayloadFilesOpened=False'
     Write-Host 'SyntheticFixturesCleaned=True'
@@ -1961,9 +1974,7 @@ try {
         if (Test-Path -LiteralPath $dataStage) { throw 'Unique settings staging already exists.' }
         [void][IO.Directory]::CreateDirectory($dataStage)
         $dataStageCreated = $true
-        $settings = [ordered]@{ enabled = 'true'; name = 'AgentBroker'; loopbackPort = '7432'; lanPort = '7433';
-            enableLan = 'true'; noAuthLoopback = 'true'; codexDiscovery = 'true'; claudeDiscovery = 'true';
-            codexPeerMessages = 'false'; claudePeerCredentials = 'false' }
+        $settings = New-FreshAgentBrokerSettings
         $settingsBytes = [Text.UTF8Encoding]::new($false).GetBytes(($settings | ConvertTo-Json -Compress))
         $settingsFile = [IO.File]::Open($stagedSettings, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try { $settingsFile.Write($settingsBytes, 0, $settingsBytes.Length); $settingsFile.Flush($true) } finally { $settingsFile.Dispose() }

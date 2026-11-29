@@ -23,7 +23,7 @@ public sealed partial class AgentBrokerModule
             var view = new BrokerSnapshot(Guid.NewGuid(), "Synthetic Clients", "http://127.0.0.1:7432", "https://192.0.2.10:7433/",
                 [], [], [], [claude, codex, claudeInbox, codexInbox], new Dictionary<string, string>(), new string('A', 64), Mcp: mcp,
                 // Lane 1109-q P8: the running worker reports queued Codex wake on, as the saved switch says.
-                CodexWake: new CodexWakeView(true, 1, [], [], false, false, false));
+                CodexWake: new CodexWakeView(true, 1, [], [], false, false, false, Stops: true));
             return new AgentBrokerModule(new PaneControl(), new StatusSupervisor(view))
             {
                 settings = new BrokerSettings(true, "Synthetic Clients", 7432, 7433, true, true, true, true, true, true) with { CodexQueueWake = true },
@@ -109,7 +109,7 @@ public sealed partial class AgentBrokerModule
         AgentBrokerModule desktop = Fixture();
         desktop.snapshot = desktop.snapshot! with { Sessions = desktop.snapshot.Sessions.Select(session => session.Adapter == "codex-native"
             ? session with { Engine = new EngineBindingView(false, "foreign_holder") } : session).ToArray(),
-            CodexWake = new CodexWakeView(true, 1, [new CodexWakeRowView(Guid.NewGuid(), "desktop", 0, false)], [], false, false, false) };
+            CodexWake = new CodexWakeView(true, 1, [new CodexWakeRowView(Guid.NewGuid(), "desktop", 0, false)], [], false, false, false, Stops: true) };
         check(desktop.ClientsAreHealthy() && desktop.ClientsSummaryText() == "2 OK, 0 notes" &&
             desktop.ClientStateLines("codex").Contains(CodexDesktopLine) &&
             !desktop.ClientStateLines("codex").Any(line => line.Contains("Engine binding", StringComparison.Ordinal)),

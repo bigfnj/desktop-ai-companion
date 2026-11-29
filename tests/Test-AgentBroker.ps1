@@ -296,8 +296,8 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # 1.10.9 integration (2026-11-29): with lane V's Codex provenance checks also in the normal run the measured Worker
 # inventory is 2544 (2496 + 48), and 2495 would not notice their removal, so the floor is the measured 2544.
 # Lane 1129-wake (2026-11-29): the default-on wake checks grew --codex-engine-queue-only 87 -> 101; the measured normal Worker
-# run is 2558 (2544 + 14), so the floor is the measured 2558.
-$assertionFloors = @{ Core = 643; Relay = 40; Claude = 212; Desktop = 594; Adapter = 84; Network = 250; Worker = 2558 }
+# run is 2558 (2544 + 14), so the floor is the measured 2558. Round 3 (CODEX_WAKE_CONTRADICTORY_FILE_REFUSED) measured 2559.
+$assertionFloors = @{ Core = 643; Relay = 40; Claude = 212; Desktop = 594; Adapter = 84; Network = 250; Worker = 2559 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
