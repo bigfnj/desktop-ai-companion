@@ -29,7 +29,10 @@ internal static class CodexProvenanceChecks
             !File.Exists(Path.Combine(home, "fixture"))) return 65;
         if (args is not ["queue", "--thread", var id, "--message", var notice] || !Guid.TryParseExact(id, "D", out var thread))
             return 64;
-        File.WriteAllText(Path.Combine(home, "ran"), Environment.ProcessId.ToString());
+        // Cancellation may stop this process as soon as "ran" exists. Publish only a complete PID.
+        string ready = Path.Combine(home, "ran"), writing = ready + "." + Environment.ProcessId;
+        File.WriteAllText(writing, Environment.ProcessId.ToString());
+        File.Move(writing, ready, overwrite: true);
         if (thread == Slow) { await Task.Delay(TimeSpan.FromMinutes(1)); return 98; }
         if (thread == Flood) { await Console.Error.WriteAsync(new string('e', 65536)); await Console.Out.WriteAsync(new string('o', 65536)); return 0; }
         if (thread == Nonzero) return 37;
@@ -175,6 +178,7 @@ internal static class CodexProvenanceChecks
         var stopped = await running;
         check(entered && responded && stopped.State == CodexQueueRunState.TimedOut && Gone(int.Parse(File.ReadAllText(ran))),
             "CODEX_WAKE_CANCEL_AFTER_START: cancelling a running fixture reaps it before the longer execution deadline");
+        await CheckAttemptDirectoriesAsync(check, exe, home);
         await CheckLeaseAsync(check, exe, home, cwd);
 
         Task<CodexQueueRun> Run(Guid id, TimeSpan? timeout = null, CancellationToken stop = default) =>
@@ -270,15 +274,100 @@ internal static class CodexProvenanceChecks
         finally { release.Set(); }
     }
 
+    private static async Task CheckAttemptDirectoriesAsync(Action<bool, string> check, string exe, string home)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(home, "attempts")).FullName;
+        string leftover = Path.Combine(root, "old-output");
+        File.WriteAllText(leftover, "previous run");
+        SafeFileHandle? Open(CodexQueueTarget _, out string reason)
+        {
+            reason = "ok";
+            return CodexImageFile.OpenImage(exe, FileShare.Read);
+        }
+        var gate = new WindowsCodexQueueImageGate(root, Open, () => false);
+        var target = new CodexQueueTarget(Guid.NewGuid(), home, new CodexEngine(42, 43, CodexEngineHost.Code), exe);
+        var acquired = await gate.AcquireAsync(target, default);
+        using var first = acquired.Image;
+        string? firstPath = Directory.EnumerateDirectories(root).SingleOrDefault();
+        check(first is not null && firstPath is not null && Guid.TryParseExact(Path.GetFileName(firstPath), "N", out _) &&
+            !Directory.EnumerateFileSystemEntries(firstPath).Any() && File.ReadAllText(leftover) == "previous run",
+            "CODEX_WAKE_FRESH_DIRECTORY: a leftover in the parent permits a new empty attempt directory");
+        using var second = (await gate.AcquireAsync(target, default)).Image;
+        string? secondPath = Directory.EnumerateDirectories(root).SingleOrDefault(path => path != firstPath);
+        check(second is not null && secondPath is not null && !Directory.EnumerateFileSystemEntries(secondPath).Any(),
+            "CODEX_WAKE_DISTINCT_DIRECTORIES: simultaneous leases hold distinct empty working directories");
+        File.WriteAllText(Path.Combine(secondPath!, "keep"), "fixture");
+        second!.Dispose();
+        var run = await first!.RunNoticeAsync(TimeSpan.FromSeconds(8), default);
+        string? actualCwd = null;
+        if (run is { State: CodexQueueRunState.Exited, ExitCode: 0 })
+        {
+            using var result = JsonDocument.Parse(run.StandardOutput);
+            actualCwd = result.RootElement.GetProperty("cwd").GetString();
+        }
+        check(actualCwd == firstPath && !Directory.Exists(firstPath) &&
+            File.ReadAllText(Path.Combine(secondPath!, "keep")) == "fixture",
+            "CODEX_WAKE_DIRECTORY_RELEASE: the child receives its own directory and cleanup preserves a nonempty sibling");
+        string replacement = Directory.CreateDirectory(Path.Combine(root, "replacement")).FullName;
+        CodexImageFile.FileId other;
+        using (var hold = CodexImageFile.HoldDirectory(secondPath!, out _))
+            if (!CodexImageFile.TryReadId(hold, out other)) throw new IOException("fixture_directory_id_unavailable");
+        CodexImageFile.DeleteEmptyAttempt(replacement, other);
+        check(Directory.Exists(replacement),
+            "CODEX_WAKE_DIRECTORY_ID: cleanup preserves an empty directory with a different file identity");
+
+        var missing = await gate.AcquireAsync(target with { CodexHome = Path.Combine(home, "absent-home") }, default);
+        using (missing.Image)
+            check(missing.Image is null && missing.Reason == "home_unverified",
+                "CODEX_WAKE_HOME_REASON: an unavailable home has its own refusal reason");
+        var blocked = new WindowsCodexQueueImageGate(leftover, Open, () => false);
+        var wrongCwd = await blocked.AcquireAsync(target, default);
+        using (wrongCwd.Image)
+            check(wrongCwd.Image is null && wrongCwd.Reason == "working_directory_unverified",
+                "CODEX_WAKE_CWD_REASON: an unavailable working directory has its own refusal reason");
+        using var workers = new CountdownEvent(2);
+        using var release = new ManualResetEventSlim();
+        SafeFileHandle? SlowOpen(CodexQueueTarget _, out string reason)
+        {
+            reason = "test_verification_finished";
+            workers.Signal();
+            release.Wait(TimeSpan.FromSeconds(8));
+            return null;
+        }
+        var busyGate = new WindowsCodexQueueImageGate(root, SlowOpen, () => false);
+        var a = busyGate.AcquireAsync(target, default);
+        var b = busyGate.AcquireAsync(target, default);
+        try
+        {
+            if (!workers.Wait(TimeSpan.FromSeconds(4))) throw new IOException("fixture_verifiers_unavailable");
+            var full = await busyGate.AcquireAsync(target, default);
+            using (full.Image)
+                check(full.Image is null && full.Reason == "image_check_busy",
+                    "CODEX_WAKE_QUEUE_BUSY: two active verifications cause a transient busy reason");
+        }
+        finally { release.Set(); (await a).Image?.Dispose(); (await b).Image?.Dispose(); }
+        using var saturated = new SemaphoreSlim(0, 2);
+        check(WindowsCodexEnrollmentEvidence.VerifyEngine(target, default, saturated, new(TimeProvider.System)) == "image_check_busy",
+            "CODEX_WAKE_ENROLLMENT_BUSY: saturated enrollment returns the same transient reason");
+    }
+
     private static async Task CheckTransportAsync(Action<bool, string> check)
     {
         var holder = new CodexEngine(43, 120, CodexEngineHost.Code);
         var header = new CodexStdinOrigin(43, 120).HeaderValue;
+        using var reference = CodexImageFile.OpenImage(Environment.ProcessPath!, FileShare.Read | FileShare.Delete);
         CodexEnrollmentCheck Route(int pid, ulong creation, StringValues h, string bridge = "ok", int parent = 43) =>
-            WindowsCodexEnrollmentEvidence.CheckRoute(holder, pid, creation, h, () => bridge, () => parent);
+            WindowsCodexEnrollmentEvidence.CheckRoute(holder, pid, creation, h, reference, _ => bridge, () => parent);
+        CodexEnrollmentCheck WithoutReference(int pid, ulong creation, StringValues h) =>
+            WindowsCodexEnrollmentEvidence.CheckRoute(holder, pid, creation, h, null,
+                _ => throw new InvalidOperationException("unexpected_bridge_check"), () => 43);
         check(Route(43, 120, StringValues.Empty).Route == CodexEnrollmentRoute.DirectHttp &&
             Route(87, 220, header).Route == CodexEnrollmentRoute.StdioBridge,
             "CODEX_WAKE_ENROLLMENT_ROUTES: direct holder and a verified holder-created bridge are distinguished");
+        check(WithoutReference(87, 220, header).Reason == "worker_image_unverified" &&
+            WithoutReference(43, 120, StringValues.Empty).Route == CodexEnrollmentRoute.DirectHttp &&
+            Route(87, 220, header, "bridge_unverified").Reason == "bridge_unverified",
+            "CODEX_WAKE_WORKER_IMAGE_REASON: an unavailable worker reference affects the bridge route only");
         check(Route(87, 220, "1/44/120").Reason == "stdin_origin_unverified" && Route(87, 220, "1/43/121").Reason == "stdin_origin_unverified",
             "CODEX_WAKE_PARENT_MATCH_CREATOR_DIFFERS: parent alone cannot establish stdin origin");
         check(Route(87, 220, header, "bridge_unverified").Route == CodexEnrollmentRoute.None &&

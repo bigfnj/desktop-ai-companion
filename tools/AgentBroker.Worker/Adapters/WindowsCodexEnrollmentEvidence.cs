@@ -30,10 +30,11 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
             using var peer = new KernelProcessImage(peerPid);
             if (!peer.IsCurrentUser || peer.HasExited) return Refuse("caller_unresolved");
             request.Request.Headers.TryGetValue(CodexStdinOrigin.HeaderName, out var header);
-            var route = CheckRoute(target.Engine, peerPid, peer.StartFileTime, header, () => CheckBridge(peer),
+            var route = CheckRoute(target.Engine, peerPid, peer.StartFileTime, header, workerImage,
+                reference => CheckBridge(peer, reference),
                 () => WindowsCallerProcessResolver.ParentOf(peerPid));
             if (route.Route == CodexEnrollmentRoute.None) return route;
-            string reason = VerifyEngine(target, stop);
+            string reason = VerifyEngine(target, stop, signatureChecks, publishers);
             if (reason != "ok") return Refuse(reason);
             if (stop.IsCancellationRequested || peer.HasExited || LoopbackConnectionOwner.Resolve(client, server) != peerPid)
                 return Refuse("caller_unresolved");
@@ -44,9 +45,10 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
 
     private static CodexEnrollmentCheck Refuse(string reason) => new(CodexEnrollmentRoute.None, reason);
 
-    private string VerifyEngine(CodexQueueTarget target, CancellationToken stop)
+    internal static string VerifyEngine(CodexQueueTarget target, CancellationToken stop, SemaphoreSlim signatureChecks,
+        CodexEnrollmentPublisherCache publishers)
     {
-        if (!signatureChecks.Wait(0)) return "image_identity_unavailable";
+        if (!signatureChecks.Wait(0)) return "image_check_busy";
         var verification = Task.Run(() =>
         {
             try
@@ -62,11 +64,12 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     }
 
     internal static CodexEnrollmentCheck CheckRoute(CodexEngine holder, int peerPid, ulong peerCreated, StringValues header,
-        Func<string> verifyBridge, Func<int> directParent)
+        SafeFileHandle? workerImage, Func<SafeFileHandle, string> verifyBridge, Func<int> directParent)
     {
         if (peerPid == holder.Pid && peerCreated == holder.CreationFileTime)
             return header.Count == 0 ? new(CodexEnrollmentRoute.DirectHttp, "ok") : Refuse("stdin_origin_unverified");
-        string bridge = verifyBridge();
+        if (workerImage is null) return Refuse("worker_image_unverified");
+        string bridge = verifyBridge(workerImage);
         if (bridge != "ok") return Refuse(bridge);
         var origin = CodexStdinOrigin.Parse(header);
         if (origin is null || origin.Pid != holder.Pid || origin.CreationFileTime != holder.CreationFileTime)
@@ -75,10 +78,9 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
         return new(CodexEnrollmentRoute.StdioBridge, "ok");
     }
 
-    private string CheckBridge(KernelProcessImage peer)
+    private static string CheckBridge(KernelProcessImage peer, SafeFileHandle workerImage)
     {
-        if (workerImage is null ||
-            !string.Equals(Path.GetFileName(peer.ImagePath), "AgentBroker.Worker.exe", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(Path.GetFileName(peer.ImagePath), "AgentBroker.Worker.exe", StringComparison.OrdinalIgnoreCase))
             return "bridge_unverified";
         using var process = CodexImageFile.OpenProcess((uint)peer.ProcessId);
         if (CodexImageFile.Created(process) != peer.StartFileTime) return "bridge_unverified";

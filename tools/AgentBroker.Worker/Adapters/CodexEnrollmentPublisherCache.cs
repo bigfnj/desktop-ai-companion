@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using AgentBroker.CodexDesktopAdapter;
 using Microsoft.Win32.SafeHandles;
 
@@ -14,7 +13,7 @@ internal sealed class CodexEnrollmentPublisherCache(TimeProvider clock)
     internal bool Verify(CodexEngine engine, string path, SafeFileHandle file)
     {
         if (!VsCodeCompatibilityProfile.IsQueueEngineLocation(path)) return false;
-        if (!GetFileInformationByHandleEx(file, 18, out var id, (uint)Marshal.SizeOf<FileIdInfo>()))
+        if (!CodexImageFile.TryReadId(file, out var id))
             return VsCodeCompatibilityProfile.VerifyHeldQueueImage(path, file);
         var key = new Key(engine.Pid, engine.CreationFileTime, path, id.Volume, id.IdLow, id.IdHigh);
         return Verify(key, () => VsCodeCompatibilityProfile.VerifyHeldQueueImage(path, file));
@@ -36,9 +35,4 @@ internal sealed class CodexEnrollmentPublisherCache(TimeProvider clock)
         }
         return true;
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FileIdInfo { internal ulong Volume, IdLow, IdHigh; }
-    [DllImport("kernel32.dll")] private static extern bool GetFileInformationByHandleEx(SafeFileHandle file,
-        int infoClass, out FileIdInfo data, uint size);
 }

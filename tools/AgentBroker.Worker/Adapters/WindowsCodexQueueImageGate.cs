@@ -16,8 +16,9 @@ internal sealed class WindowsCodexQueueImageGate(string workingDirectory, OpenCo
 
     public ValueTask<CodexImageCheck> AcquireAsync(CodexQueueTarget target, CancellationToken stop)
     {
-        if (!OperatingSystem.IsWindows() || stop.IsCancellationRequested || !verificationSlots.Wait(0))
+        if (!OperatingSystem.IsWindows() || stop.IsCancellationRequested)
             return ValueTask.FromResult(new CodexImageCheck(null, "image_identity_unavailable"));
+        if (!verificationSlots.Wait(0)) return ValueTask.FromResult(new CodexImageCheck(null, "image_check_busy"));
         var pending = Task.Run(() =>
         {
             try { return Acquire(target, stop); }
@@ -43,6 +44,7 @@ internal sealed class WindowsCodexQueueImageGate(string workingDirectory, OpenCo
     private CodexImageCheck Acquire(CodexQueueTarget target, CancellationToken stop)
     {
         SafeFileHandle? image = null, home = null, cwd = null;
+        string canonicalCwd = "", unavailable = "image_identity_unavailable";
         try
         {
             if (stop.IsCancellationRequested) return new(null, "image_identity_unavailable");
@@ -55,20 +57,22 @@ internal sealed class WindowsCodexQueueImageGate(string workingDirectory, OpenCo
             if (elevated) return new(null, "worker_elevated");
             image = openEngine(target, out string reason);
             if (image is null) return new(null, reason);
+            unavailable = "home_unverified";
             home = CodexImageFile.HoldDirectory(target.CodexHome, out string canonicalHome);
-            var parent = Path.GetDirectoryName(workingDirectory);
-            if (string.IsNullOrEmpty(parent)) return new(null, "working_directory_unverified");
-            using var heldParent = CodexImageFile.HoldDirectory(parent, out _);
-            Directory.CreateDirectory(workingDirectory);
-            cwd = CodexImageFile.HoldDirectory(workingDirectory, out string canonicalCwd);
+            unavailable = "working_directory_unverified";
+            cwd = CodexImageFile.CreateAttemptDirectory(workingDirectory, out canonicalCwd);
             if (Directory.EnumerateFileSystemEntries(canonicalCwd).Any()) return new(null, "working_directory_unverified");
             if (stop.IsCancellationRequested) return new(null, "image_identity_unavailable");
             var lease = new HeldCodexQueueImage(target.ThreadId, canonicalHome, canonicalCwd, image, home, cwd);
             image = home = cwd = null;
             return new(lease, "ok");
         }
-        catch (Exception error) when (CodexImageFile.ObservationError(error)) { return new(null, "image_identity_unavailable"); }
-        finally { image?.Dispose(); home?.Dispose(); cwd?.Dispose(); }
+        catch (Exception error) when (CodexImageFile.ObservationError(error)) { return new(null, unavailable); }
+        finally
+        {
+            if (cwd is not null) CodexImageFile.ReleaseAttemptDirectory(cwd, canonicalCwd);
+            image?.Dispose(); home?.Dispose();
+        }
     }
 }
 
@@ -93,5 +97,5 @@ internal sealed class HeldCodexQueueImage(Guid thread, string homePath, string c
     }
 
     public void Dispose() { if (Interlocked.Exchange(ref claimed, 1) == 0) Release(); }
-    private void Release() { image.Dispose(); home.Dispose(); cwd.Dispose(); }
+    private void Release() { image.Dispose(); home.Dispose(); CodexImageFile.ReleaseAttemptDirectory(cwd, cwdPath); }
 }

@@ -8465,6 +8465,15 @@ suspended counts as unsubmitted only after Windows confirms exit. The isolated f
 exercise the Windows paths. A visible turn in the intended GUI chat needs a separate
 installed acceptance.
 
+Each launch gets an empty directory under the worker's queue data root. On release the
+worker asks Windows to remove it only if its file identity still matches. A nonempty or
+unverifiable directory stays in place. A later launch gets a fresh directory.
+
+The child's handle list contains only its standard streams. A concurrent worker launch
+that broadly inherits handles during pipe setup can keep a client handle open. If the
+streams fail to reach EOF within the one-second drain limit, the result is indeterminate
+and the notice is never retried automatically.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

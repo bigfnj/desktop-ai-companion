@@ -80,6 +80,43 @@ internal static class CodexImageFile
         catch { handle.Dispose(); throw; }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly record struct FileId(ulong Volume, ulong IdLow, ulong IdHigh);
+
+    internal static bool TryReadId(SafeFileHandle file, out FileId id) =>
+        GetFileInformationByHandleEx(file, 18, out id, (uint)Marshal.SizeOf<FileId>());
+
+    internal static SafeFileHandle CreateAttemptDirectory(string root, out string path)
+    {
+        var parent = Path.GetDirectoryName(root) ?? throw new IOException("directory_unverified");
+        using var heldParent = HoldDirectory(parent, out _);
+        Directory.CreateDirectory(root);
+        using var heldRoot = HoldDirectory(root, out var canonicalRoot);
+        path = Path.Combine(canonicalRoot, Guid.NewGuid().ToString("N"));
+        if (!CreateDirectoryW(path, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastPInvokeError());
+        return HoldDirectory(path, out _);
+    }
+
+    internal static void ReleaseAttemptDirectory(SafeFileHandle directory, string path)
+    {
+        // The launch handle denies deletion. Reopen for DELETE, then compare the file ID so
+        // a replacement at the same path cannot be removed. Windows preserves nonempty directories.
+        bool identified;
+        FileId original;
+        try { identified = TryReadId(directory, out original); }
+        finally { directory.Dispose(); }
+        if (identified) DeleteEmptyAttempt(path, original);
+    }
+
+    internal static void DeleteEmptyAttempt(string path, FileId original)
+    {
+        using var cleanup = CreateFileW(path, 0x10000 | 0x80, FileShare.None, IntPtr.Zero, 3,
+            0x02000000 | 0x00200000, IntPtr.Zero);
+        if (cleanup.IsInvalid || !TryReadId(cleanup, out var current) || current != original) return;
+        byte delete = 1;
+        SetFileInformationByHandle(cleanup, 4, ref delete, 1);
+    }
+
     internal static string Compare(SafeProcessHandle process, SafeFileHandle file) => Compare(process, file, Query.Value);
 
     internal static string Compare(SafeProcessHandle process, SafeFileHandle file, QueryImage? query)
@@ -119,4 +156,10 @@ internal static class CodexImageFile
         uint creation, uint flags, IntPtr template);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern uint GetFinalPathNameByHandleW(
         SafeFileHandle file, StringBuilder path, uint capacity, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateDirectoryW(string path, IntPtr security);
+    [DllImport("kernel32.dll")] private static extern bool GetFileInformationByHandleEx(SafeFileHandle file,
+        int infoClass, out FileId data, uint size);
+    [DllImport("kernel32.dll")] private static extern bool SetFileInformationByHandle(SafeFileHandle file,
+        int infoClass, ref byte data, uint size);
 }
