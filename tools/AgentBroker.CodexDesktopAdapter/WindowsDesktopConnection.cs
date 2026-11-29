@@ -175,7 +175,8 @@ internal sealed class WindowsDesktopConnection : IVerifiedDesktopConnection
         var pipe = createPipe();
         try
         {
-            // The timeout bounds the pipe connect and the identity, ACL and image checks below, not the listing above.
+            // The timeout bounds only pipe.ConnectAsync: the listing above and the identity, ACL and image checks below run
+            // outside it (they take no token).
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(timeout);
             await pipe.ConnectAsync(deadline.Token);
