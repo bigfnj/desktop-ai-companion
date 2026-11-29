@@ -1960,6 +1960,57 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: AgentBroker 1.10.9 (2026-11-29)
+
+The Codex wake campaign. On 2026-11-28 a test on the maintainer's workstation showed that the Codex engine's own queue
+(`codex queue --thread <id> --message <text>`, run directly with the vendor CLI) started a turn in an open, idle VS Code
+chat, and the owner asked for 1.10.9 to use it. Only the AgentBroker payload changed; the other seven module zips stayed
+current, and the host is unchanged.
+
+What changes in use. With Codex discovery on, AgentBroker can find open VS Code Codex chats from the engines' thread
+writer locks (the production worker no longer constructs the old pipe route), and a listed chat can read and reply to mail
+on its own `codex:` address. A new switch, "Wake idle Codex chats with a queued notice", is off by default, and the old
+Codex wake switches opt nothing in. When it is on, a granted, eligible VS Code chat can be asked to take a turn: the broker
+checks the chat's engine (the single holder of the chat's writer lock, its running program against the file on disk, the
+OpenAI signature) and can queue one fixed notice asking the chat to check its inbox, never the sender's text. An eligible
+call can enroll its verified chat, or the owner can grant it in the pane, which lists chats and grants, grants or stops
+wake, and, once it has a report from the running broker, says when that broker and the saved switch differ. Discovered
+Codex Desktop app chats can read mail; queued wake currently supports VS Code only. A successful queue receipt reports that
+the notice was queued; an inbox read or a correlated reply shows the chat picked up its mail, and neither establishes what
+started the turn.
+
+Found on the way. An independent audit of the 1.10.9 documentation found 31 of 131 sentence rows in the technical guide,
+the in-app guide and the design register false or in need of narrower wording, and five adjacent agent-facing instructions
+needed the same care, among them the whoami description advertised to MCP clients and the card returned on initialize; all
+were corrected, and checks now refuse the old whoami wording. The candidate gate on 4da7282d found that the Worker test
+floor's contract still pinned an older value; the floor now covers both new check groups (2,544 assertions), and removing
+the 48 provenance checks from the normal run drops it to 2,496 and fails.
+
+How it was built and checked. A Claude design agent wrote the design and Codex reviewed it twice (rework, then approval
+with changes). Lane V, the Windows provenance (the stdio bridge's input channel, the loopback socket owner, the
+running-image comparison, the suspended launch in a private job), was written by Codex and reviewed by the lead; lane Q,
+the delivery side (discovery, grants, the gates, receipts, the switch, the pane and the docs), was written by a Claude
+agent and reviewed by Codex over five rounds. Codex also exercised the host's real WPF pane and the real module in a test
+process with synthetic data, including a stale selection that must never act on another chat. Before publication, the
+GUI's own codex.exe ran `queue --help` under the launch environment with an isolated home; all 13 re-pointed module
+mutation cases fired on the integration tree; and the final gate on e3744281 passed apart from the expected
+publish-freshness line (43.7 minutes; 22 builds with 0 warnings; the normal Worker run 2,544 assertions; the seven
+AgentBroker harnesses 4,586), read independently by Codex. It ran with two ShimejiConvert file-link controls degraded for
+lack of the symbolic-link privilege and the two real-key checks withheld. The payload went through the bound provenance
+route at e3744281: one stamped Build (357 files, receipt 5D9DD18B), VerifyOutput before and after a full snapshot, the
+module gate (800 assertions), the standalone packaging check, a bound repack reproducing the ZIP hash (31017EA2,
+51,756,021 bytes) and a full tree compare, and Codex independently matched the 219 source files the manifest declares to
+their Git blobs and all 357 ZIP members to the receipt. The release route is the one the owner chose for 1.10.7 and
+1.10.8, publication followed by the in-app module Update, taken again under the owner's standing approval. Before the push
+the range privacy check passed over 29 commits; master moved 79c73c88 to 6e6ac6c7, and the public catalog and ZIP were
+verified byte for byte against the committed ones. Master CI (build.yml 46265398114) passed every step on 6e6ac6c7 in about 37 minutes; its time-budget step reported 41% of the 90-minute budget.
+
+Still open in BACKLOG.md: the owner's installed two-chat acceptance in VS Code, which decides N-broker-codex-endpoint-absent-01;
+queued wake for Codex Desktop app chats; the owner's standby skill reading an old mailbox only once after a move; the
+exact-thread eligibility report; a test that can fail when its launching process exits early; and two coverage areas that
+run degraded on this workstation (two file-symlink checks, and a SourceLink positive witness that exists only as a
+synthetic fixture).
+
 ## 🚢 Released: AgentBroker 1.10.8 (2026-11-28)
 
 The AgentBroker backlog campaign. The 34 open AgentBroker items in BACKLOG.md at 6b371cd8, ModuleKit's held half of
