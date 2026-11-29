@@ -640,6 +640,9 @@ try
         await PinStatusChecks.RunAsync(Check);
         // Update-tolerant Claude delivery (the owner's decision of 2026-11-02); after the --existing-tests-only cut-off.
         await ClaudeUpdateTolerantChecks.RunAsync(Check);
+        // ---- lane 1109-q ---- P5: the Codex queue-wake checks run in every normal worker run, not only behind
+        // --codex-engine-queue-only, so the routine gates (Test-AgentBroker.ps1, run-gate.ps1) carry them.
+        await CodexEngineQueueWakeChecks.RunAsync(Check);
         fullOnlyAssertions = assertions - beforeFullOnly;
     }
     try { WorkerOptions.Parse(["--data", scratch, "--lan", "false", "--lan", "true"]); throw new Exception("Accepted duplicate option."); }
