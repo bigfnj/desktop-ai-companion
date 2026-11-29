@@ -1027,7 +1027,9 @@ internal static partial class RuntimeLifecycleChecks
     // reconnect's router verification is synchronous (WindowsDesktopConnection.ConnectAsync) and the initialize request after
     // it honours the token it is given. With the pass token, a reconnect outlasting the pass deadline failed at initialize and
     // was thrown away, so the next pass reconnected again: while a reconnect costs more than a pass, no pass renewed a row.
-    // Scaled down: pass deadline 400 ms, reconnect 700 ms (ignoring cancellation, as the verification does).
+    // Explicit phases, not timing (this comment used to describe a 400 ms pass and a 700 ms reconnect the code no longer has,
+    // N-bd-int-w3-30): the connect blocks until released, the pass waiting on it is cancelled first, and the passes after
+    // the release each renew the row. Their 5 s deadline is a bound on a hang, not a pace.
     private static async Task CodexReconnectAsync(Action<bool, string> check)
     {
         var owner = new ReconnectOwner();
@@ -1074,9 +1076,11 @@ internal static partial class RuntimeLifecycleChecks
     // N-broker-161-01, the rest of N-broker-next-03: one conversation whose owner lookup times out on every pass (the failed
     // lookup discards the connection, as it must) and a reconnect longer than a pass. The reconnect ran inside the next pass,
     // charged to whichever conversation came first, so the other rows were renewed on every other pass at best. Scaled down
-    // at the production ratio: pass deadline and pause 600 ms each, a reconnect of 700 ms that ignores cancellation (as the
+    // at the production ratio: pass deadline and pause 1800 ms each, a reconnect of 2100 ms that ignores cancellation (as the
     // router verification does) and then honours its token. This is a bounded timing scenario, not deterministic scheduling; no production timing
-    // is claimed.
+    // is claimed. Three times the 600/600/700 it ran at (N-bd-int-w3-30): the reconnect landed 100 ms into a 600 ms pass whose
+    // lookups must finish before its deadline, so a 500 ms stall of the box failed the counts below with nothing wrong; it now
+    // lands 300 ms into an 1800 ms pass, a 1.5 s margin at the same ratio, for about 14 s more per run.
     private static async Task CodexReconnectBetweenPassesAsync(Action<bool, string> check)
     {
         var owner = new ReconnectOwner { Hanging = Guid.NewGuid() };
@@ -1085,7 +1089,7 @@ internal static partial class RuntimeLifecycleChecks
         var provider = new CodexNativeProvider(true, async token =>
             {
                 Interlocked.Increment(ref connects);
-                await Task.Delay(TimeSpan.FromMilliseconds(700));
+                await Task.Delay(TimeSpan.FromMilliseconds(2100));
                 token.ThrowIfCancellationRequested(); // The initialize request the library sends after the verification.
                 return owner;
             }, () => { },
@@ -1100,14 +1104,14 @@ internal static partial class RuntimeLifecycleChecks
         const int passes = 6;
         for (int pass = 0; pass < passes; pass++)
         {
-            using (var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(600)))
+            using (var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(1800)))
             {
                 IReadOnlyList<BrokerSession> rows = [];
                 try { rows = await adapter.DiscoverAsync(brokerId, deadline.Token); } catch (OperationCanceledException) { }
                 renewedOwner += rows.Count(row => row.Address.SessionId == "codex:" + owner.Thread.ToString("D"));
                 renewedOther += rows.Count(row => row.Address.SessionId == "codex:" + other.ToString("D"));
             }
-            await Task.Delay(TimeSpan.FromMilliseconds(600)); // The discovery loop's pause.
+            await Task.Delay(TimeSpan.FromMilliseconds(1800)); // The discovery loop's pause.
         }
         // The first pass connects inside itself (nothing failed before it) and renews nothing. Since N-broker-162-01 the
         // conversation charged with that connect is not marked slow, so the second pass meets the timing-out conversation
@@ -1213,8 +1217,11 @@ internal static partial class RuntimeLifecycleChecks
     }
 
     // N-broker-162-02: a submission whose request failed retires the connection (A-broker-07), and the replacement used to be
-    // made inside the next discovery pass. It now starts as the connection is retired, so the next pass adopts it. Scaled
-    // down: pass deadline and pause 600 ms each, reconnect 700 ms (longer than a pass). Deterministic for this fake.
+    // made inside the next discovery pass. It now starts as the connection is retired, so the next pass adopts it. Pause 600 ms
+    // and reconnect 700 ms, so the next pass meets a reconnect still running. The defect is caught by `inside`, the connects
+    // counted while a pass runs, which no timing can satisfy; the pass deadline is 5 s, a bound on a hang (N-bd-int-w3-30: it
+    // was 600 ms, "deterministic for this fake", while the reconnect landed 100 ms into the pass and a 500 ms stall of the box
+    // left the pass with no rows).
     private static async Task CodexSubmitFailureReconnectAsync(Action<bool, string> check)
     {
         var owner = new ReconnectOwner();
@@ -1242,7 +1249,7 @@ internal static partial class RuntimeLifecycleChecks
             Volatile.Write(ref inPass, true);
             try
             {
-                using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 try { return await adapter.DiscoverAsync(brokerId, deadline.Token); }
                 catch (OperationCanceledException) { return []; }
             }
