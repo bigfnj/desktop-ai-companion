@@ -42,7 +42,12 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.8",  // When the Codex connection the broker uses is not found, Status and a refused sender say so at once;
+        Version = "1.10.9",  // AgentBroker can find open VS Code Codex chats from their writer locks, and a listed chat can read and
+                             //        reply to mail on its own address. "Wake idle Codex chats with a queued notice" is off by
+                             //        default; when on, it can use a granted chat's own signed Codex program to queue one fixed
+                             //        request to check its inbox. The pane lists chats and grants, lets you grant or stop wake, and
+                             //        says when the running broker and the saved switch differ (the Codex wake campaign of 2026-11-28).
+                             // 1.10.8: when the Codex connection the broker uses is not found, Status and a refused sender say so at once;
                              //        the pane shows the worker's exit code when available and explains exit 73, shows this
                              //        broker's short ID, gives shorter client lines that promise no wake and states the clock fix
                              //        once; a forward to a paired broker can be retried when its connection times out before
