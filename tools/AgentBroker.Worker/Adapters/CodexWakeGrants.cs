@@ -10,26 +10,35 @@ namespace AgentBroker.Worker.Adapters;
 // for seven days from the owner's action. Revoking an automatic grant writes a tombstone with the same key, so the next
 // unrelated tool call from that engine cannot silently re-create it; a new engine is a new key and may enrol again by its own
 // call. Turning the switch off deletes nothing. Local only (never broker-state.json, whose schema a 1.0.4 worker reads).
-// An unreadable or invalid file grants nothing and says so (Unavailable), never silently.
+// An unreadable, oversized or invalid file grants nothing and says so (Available false), never silently, and never stops
+// the worker from starting (round 2, R1).
+//
+// Round 2, R2: every change reports whether it was saved. A grant that could not be saved is undone in memory, so nothing
+// is live that a restart would not also see. A revocation that could not be saved stays in force in memory and stops all
+// granting in this process (fail closed), and the file on disk is left as it was: deleting it would also throw away the
+// tombstones of earlier revocations, letting those grants come back after a restart.
 
 internal sealed record CodexAutomaticGrant(Guid Thread, string Home, uint Pid, ulong Created, DateTimeOffset At);
 internal sealed record CodexOwnerGrant(Guid Thread, string Home, DateTimeOffset ExpiresAt);
 internal sealed record CodexWakeTombstone(Guid Thread, string Home, uint Pid, ulong Created, DateTimeOffset At);
 internal sealed record CodexWakeGrantsView(IReadOnlyList<CodexAutomaticGrant> Automatic, IReadOnlyList<CodexOwnerGrant> Owner,
     IReadOnlyList<CodexWakeTombstone> Tombstones, bool Available);
+// Outcome: saved, not_saved, unavailable or full. Expires is set only when saved.
+internal sealed record CodexOwnerGrantResult(DateTimeOffset? Expires, string Outcome);
+// Outcome: saved (also when nothing matched), not_saved (in force in memory, granting stopped) or unavailable.
+internal sealed record CodexRevokeResult(int Removed, string Outcome);
 
 internal interface ICodexWakeGrants
 {
-    // False when the file at start could not be read or validated: every query then grants nothing.
+    // False when the file at start could not be read or validated, or a revocation could not be saved: nothing is granted.
     bool Available { get; }
     bool IsEligible(Guid thread, string home, CodexEngine engine, DateTimeOffset now);
     bool IsTombstoned(Guid thread, string home, CodexEngine engine);
-    // granted, refreshed, tombstoned, full or unavailable.
+    // granted, refreshed, tombstoned, full, not_saved or unavailable.
     string RecordAutomatic(Guid thread, string home, CodexEngine engine, DateTimeOffset now);
-    // The new expiry, or null when the store is unavailable or full.
-    DateTimeOffset? GrantOwner(Guid thread, string home, DateTimeOffset now);
-    // Deletes the owner grant and every automatic grant of (thread, home), tombstoning each automatic key. Returns how many went.
-    int Revoke(Guid thread, string home, DateTimeOffset now);
+    CodexOwnerGrantResult GrantOwner(Guid thread, string home, DateTimeOffset now);
+    // Deletes the owner grant and every automatic grant of (thread, home), tombstoning each automatic key.
+    CodexRevokeResult Revoke(Guid thread, string home, DateTimeOffset now);
     // Automatic grants and tombstones whose engine is neither in the complete live set nor among the processes that could not be
     // read go (an engine that exited is a new key next time). A8: an unreadable process proves no exit.
     void PruneExited(IReadOnlyCollection<CodexEngine> live, IReadOnlySet<uint> unreadable);
@@ -41,6 +50,7 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
     internal const string FileName = "codex-wake-grants.json";
     internal const int SchemaVersion = 1;
     internal const int MaximumAutomatic = 256, MaximumOwner = 64, MaximumTombstones = 256;
+    internal const long MaximumFileBytes = 1024 * 1024;
     internal static readonly TimeSpan OwnerLifetime = TimeSpan.FromDays(7);
 
     private readonly string? path;
@@ -49,27 +59,30 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
     private List<CodexOwnerGrant> owner = [];
     private List<CodexWakeTombstone> tombstones = [];
     private bool available = true;
-    // A8: a revocation that could not be written durably. Fail closed: nothing is eligible and nothing new is granted in this
-    // process, and the file was removed if it could be, so a restart cannot bring the revoked grant back either.
+    // A8 and R2: a revocation that could not be saved. Fail closed in this process: nothing is eligible and nothing is granted
+    // until a later revocation's save succeeds.
     private bool revocationUnsaved;
 
-    // path null: in memory only (checks). Otherwise <data>\codex-wake-grants.json, read once here.
+    // path null: in memory only (checks). Otherwise <data>\codex-wake-grants.json, read once here. Never throws for the file.
     internal CodexWakeGrantStore(string? dataDirectory)
     {
         if (dataDirectory is null) return;
         path = Path.Combine(dataDirectory, FileName);
         try
         {
-            if (!File.Exists(path)) return;
+            var file = new FileInfo(path);
+            if (!file.Exists) return;
+            // R1: the size from the file's length, before any read.
+            if (file.Length > MaximumFileBytes) { available = false; return; }
             var bytes = File.ReadAllBytes(path);
-            if (bytes.Length > 1024 * 1024) { available = false; return; }
-            var document = JsonSerializer.Deserialize<GrantDocument>(bytes, Json);
+            var document = bytes.Length > MaximumFileBytes ? null : JsonSerializer.Deserialize<GrantDocument>(bytes, Json);
             if (document is null || document.Schema != SchemaVersion || !Valid(document)) { available = false; return; }
-            automatic = document.Automatic!.Select(g => new CodexAutomaticGrant(g.Thread, g.Home!, g.Pid, g.Created, g.At)).ToList();
-            owner = document.Owner!.Select(g => new CodexOwnerGrant(g.Thread, g.Home!, g.ExpiresAt)).ToList();
-            tombstones = document.Tombstones!.Select(g => new CodexWakeTombstone(g.Thread, g.Home!, g.Pid, g.Created, g.At)).ToList();
+            automatic = document.Automatic!.Select(g => new CodexAutomaticGrant(g!.Thread, g.Home!, g.Pid, g.Created, g.At)).ToList();
+            owner = document.Owner!.Select(g => new CodexOwnerGrant(g!.Thread, g.Home!, g.ExpiresAt)).ToList();
+            tombstones = document.Tombstones!.Select(g => new CodexWakeTombstone(g!.Thread, g.Home!, g.Pid, g.Created, g.At)).ToList();
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+        // R1: whatever the file holds, the worker starts with grants unavailable rather than failing to start.
+        catch (Exception error) when (error is not OutOfMemoryException)
         { available = false; automatic = []; owner = []; tombstones = []; }
     }
 
@@ -102,48 +115,54 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         {
             if (!available || revocationUnsaved) return "unavailable";
             if (tombstones.Any(t => Same(thread, home, engine, t.Thread, t.Home, t.Pid, t.Created))) return "tombstoned";
-            // A8: tombstones are never evicted to make room. While they are at their cap a later revocation could not be
-            // recorded, so no NEW automatic grant is made (existing ones may still refresh, below).
             int index = automatic.FindIndex(g => Same(thread, home, engine, g.Thread, g.Home, g.Pid, g.Created));
             if (index >= 0)
             {
                 // A refresh within the hour writes nothing: the key is what grants, and its time is only for eviction order.
                 if (now - automatic[index].At < TimeSpan.FromHours(1)) return "refreshed";
-                automatic[index] = automatic[index] with { At = now };
-                Save();
-                return "refreshed";
+                var before = automatic[index];
+                automatic[index] = before with { At = now };
+                if (Save()) return "refreshed";
+                automatic[index] = before;
+                return "not_saved";
             }
+            // A8: tombstones are never evicted to make room. While they are at their cap a later revocation could not be
+            // recorded, so no NEW automatic grant is made (existing ones may still refresh, above).
             if (tombstones.Count >= MaximumTombstones) return "full";
+            var previous = automatic.ToList();
             // Bounded: the least recently refreshed automatic grant gives way; its chat enrols again by its own next call.
             if (automatic.Count >= MaximumAutomatic) automatic.Remove(automatic.MinBy(g => g.At)!);
             automatic.Add(new(thread, home, engine.Pid, engine.CreationFileTime, now));
-            Save();
-            return "granted";
+            if (Save()) return "granted";
+            automatic = previous; // R2: nothing is live that a restart would not also see
+            return "not_saved";
         }
     }
 
-    public DateTimeOffset? GrantOwner(Guid thread, string home, DateTimeOffset now)
+    public CodexOwnerGrantResult GrantOwner(Guid thread, string home, DateTimeOffset now)
     {
-        if (thread == Guid.Empty || string.IsNullOrWhiteSpace(home)) return null;
+        if (thread == Guid.Empty || string.IsNullOrWhiteSpace(home)) return new(null, "unavailable");
         lock (gate)
         {
-            if (!available || revocationUnsaved) return null;
+            if (!available || revocationUnsaved) return new(null, "unavailable");
+            var previous = owner.ToList();
             owner.RemoveAll(g => g.ExpiresAt <= now);
             var expires = now + OwnerLifetime;
             int index = owner.FindIndex(g => g.Thread == thread && SameHome(g.Home, home));
             if (index >= 0) owner[index] = owner[index] with { ExpiresAt = expires };
-            else if (owner.Count >= MaximumOwner) return null;
+            else if (owner.Count >= MaximumOwner) { owner = previous; return new(null, "full"); }
             else owner.Add(new(thread, home, expires));
-            Save();
-            return expires;
+            if (Save()) return new(expires, "saved");
+            owner = previous; // R2: a grant the owner cannot rely on after a restart is not reported or kept
+            return new(null, "not_saved");
         }
     }
 
-    public int Revoke(Guid thread, string home, DateTimeOffset now)
+    public CodexRevokeResult Revoke(Guid thread, string home, DateTimeOffset now)
     {
         lock (gate)
         {
-            if (!available) return 0;
+            if (!available) return new(0, "unavailable");
             int removed = owner.RemoveAll(g => g.Thread == thread && SameHome(g.Home, home));
             foreach (var grant in automatic.Where(g => g.Thread == thread && SameHome(g.Home, home)).ToArray())
             {
@@ -154,15 +173,12 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
                 if (!tombstones.Any(t => t.Thread == grant.Thread && SameHome(t.Home, grant.Home) && t.Pid == grant.Pid && t.Created == grant.Created))
                     tombstones.Add(new(grant.Thread, grant.Home, grant.Pid, grant.Created, now));
             }
-            if (removed > 0 && !Save())
-            {
-                // A8: fail closed. The previous file still holds the revoked grant, so remove it if possible (a restart then
-                // grants nothing) and stop granting in this process either way.
-                revocationUnsaved = true;
-                try { if (path is not null) File.Delete(path); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            }
-            return removed;
+            // A revocation with nothing to remove still retries a save while an earlier one is unsaved.
+            if (removed == 0 && !revocationUnsaved) return new(0, "saved");
+            if (Save()) { revocationUnsaved = false; return new(removed, "saved"); }
+            // R2: in force in memory, granting stopped in this process, the file on disk left as it was.
+            revocationUnsaved = true;
+            return new(removed, "not_saved");
         }
     }
 
@@ -172,10 +188,13 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         {
             if (!available || revocationUnsaved) return;
             bool Alive(uint pid, ulong created) => unreadable.Contains(pid) || live.Any(e => e.Pid == pid && e.CreationFileTime == created);
-            int before = automatic.Count + tombstones.Count;
-            automatic.RemoveAll(g => !Alive(g.Pid, g.Created));
-            tombstones.RemoveAll(t => !Alive(t.Pid, t.Created));
-            if (automatic.Count + tombstones.Count != before) Save();
+            var keptAutomatic = automatic.Where(g => Alive(g.Pid, g.Created)).ToList();
+            var keptTombstones = tombstones.Where(t => Alive(t.Pid, t.Created)).ToList();
+            if (keptAutomatic.Count == automatic.Count && keptTombstones.Count == tombstones.Count) return;
+            var (previousAutomatic, previousTombstones) = (automatic, tombstones);
+            (automatic, tombstones) = (keptAutomatic, keptTombstones);
+            // An unsaved prune keeps everything, so memory never claims less than the file still holds.
+            if (!Save()) (automatic, tombstones) = (previousAutomatic, previousTombstones);
         }
     }
 
@@ -184,17 +203,16 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         lock (gate) return new(automatic.ToArray(), owner.Where(g => g.ExpiresAt > now).ToArray(), tombstones.ToArray(), available && !revocationUnsaved);
     }
 
-    // One writer (the gate), write-to-temp then replace. A write that fails leaves the in-memory state and the previous file;
-    // the next change writes the whole state again.
+    // One writer (the gate), write-to-temp then replace. True only when the new file is in place.
     private bool Save()
     {
         if (path is null) return true;
         var document = new GrantDocument
         {
             Schema = SchemaVersion,
-            Automatic = automatic.Select(g => new GrantRow { Thread = g.Thread, Home = g.Home, Pid = g.Pid, Created = g.Created, At = g.At }).ToList(),
-            Owner = owner.Select(g => new GrantRow { Thread = g.Thread, Home = g.Home, ExpiresAt = g.ExpiresAt }).ToList(),
-            Tombstones = tombstones.Select(g => new GrantRow { Thread = g.Thread, Home = g.Home, Pid = g.Pid, Created = g.Created, At = g.At }).ToList(),
+            Automatic = automatic.Select(g => (GrantRow?)new GrantRow { Thread = g.Thread, Home = g.Home, Pid = g.Pid, Created = g.Created, At = g.At }).ToList(),
+            Owner = owner.Select(g => (GrantRow?)new GrantRow { Thread = g.Thread, Home = g.Home, ExpiresAt = g.ExpiresAt }).ToList(),
+            Tombstones = tombstones.Select(g => (GrantRow?)new GrantRow { Thread = g.Thread, Home = g.Home, Pid = g.Pid, Created = g.Created, At = g.At }).ToList(),
         };
         string temp = path + ".tmp";
         try
@@ -210,13 +228,14 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         }
     }
 
+    // R1: a null element anywhere is invalid, not an exception.
     private static bool Valid(GrantDocument document) =>
         document.Automatic is { Count: <= MaximumAutomatic } && document.Owner is { Count: <= MaximumOwner } &&
         // Past MaximumTombstones only by revoking grants that already exist (A8), so the file can hold at most both bounds.
         document.Tombstones is { Count: <= MaximumTombstones + MaximumAutomatic } &&
-        document.Automatic.All(g => g.Thread != Guid.Empty && ValidHome(g.Home) && g.Pid > 0 && g.Created > 0) &&
-        document.Owner.All(g => g.Thread != Guid.Empty && ValidHome(g.Home)) &&
-        document.Tombstones.All(g => g.Thread != Guid.Empty && ValidHome(g.Home) && g.Pid > 0 && g.Created > 0);
+        document.Automatic.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home) && g.Pid > 0 && g.Created > 0) &&
+        document.Owner.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home)) &&
+        document.Tombstones.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home) && g.Pid > 0 && g.Created > 0);
 
     private static bool ValidHome(string? home) => home is { Length: > 2 and <= 1024 } && Path.IsPathFullyQualified(home) && !home.Any(char.IsControl);
 
@@ -230,9 +249,9 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
     private sealed class GrantDocument
     {
         public int Schema { get; set; }
-        public List<GrantRow>? Automatic { get; set; }
-        public List<GrantRow>? Owner { get; set; }
-        public List<GrantRow>? Tombstones { get; set; }
+        public List<GrantRow?>? Automatic { get; set; }
+        public List<GrantRow?>? Owner { get; set; }
+        public List<GrantRow?>? Tombstones { get; set; }
     }
 
     private sealed class GrantRow

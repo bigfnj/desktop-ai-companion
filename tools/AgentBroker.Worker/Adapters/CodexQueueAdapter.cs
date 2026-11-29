@@ -259,11 +259,13 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         reason is "image_mismatch_or_gone" or "image_identity_unavailable" or "preflight_busy" ||
         reason is not null && WorkerElevationReasons.Contains(reason) ? reason! : "image_unverified";
 
-    // A13: whether the last image check refused because the worker runs elevated (or could not tell), for the pane's own line.
-    internal bool WorkerElevationRefused => Volatile.Read(ref workerElevationRefused) != 0;
-    private int workerElevationRefused;
+    // A13: the elevation reason of the last image check that ended (worker_elevated or worker_elevation_unknown), or null, for
+    // the pane's own line. Any other answer, a success included, clears it.
+    internal bool WorkerElevationRefused => workerElevation is not null;
+    internal string? WorkerElevation => workerElevation;
+    private volatile string? workerElevation;
     private void NoteElevation(string? reason) =>
-        Volatile.Write(ref workerElevationRefused, reason is not null && WorkerElevationReasons.Contains(reason) ? 1 : 0);
+        workerElevation = reason is not null && WorkerElevationReasons.Contains(reason) ? reason : null;
 
     // A10: at most MaximumPreflights AcquireAsync calls outstanding, counting ones whose attempt already gave up on them. An
     // attempt waits at most AcquireBudget (or its own token); a lease that arrives after that is disposed by the continuation
@@ -541,7 +543,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
                     else
                     {
                         string recorded = grants.RecordAutomatic(identity.Thread, identity.Target!.CodexHome, identity.Target.Engine, clock.GetUtcNow());
-                        result = recorded is "granted" or "refreshed" or "tombstoned" or "full" ? recorded : "grants_unavailable";
+                        result = recorded is "granted" or "refreshed" or "tombstoned" or "full" or "not_saved" ? recorded : "grants_unavailable";
                     }
                 }
         }
@@ -554,24 +556,27 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
 
     // ---- the owner's route (DESIGN 1.5.3 and 1.5.4, over the control pipe) ----
 
-    internal DateTimeOffset? GrantOwner(Guid thread, int homeIndex)
+    // R2: the outcome says whether the grant was saved; only "saved" carries an expiry. unknown_home: no pass has observed a
+    // Codex home at that index (the additional home is not configured, or discovery has not run yet).
+    internal CodexOwnerGrantResult GrantOwner(Guid thread, int homeIndex)
     {
         var known = homes;
-        if (thread == Guid.Empty || homeIndex < 0 || homeIndex >= known.Count) return null;
-        DateTimeOffset? expires;
-        lock (admission) expires = grants.GrantOwner(thread, known[homeIndex], clock.GetUtcNow());
-        WriteEnrollment(thread, "owner", expires is null ? "grants_unavailable" : "granted", homeIndex == 0 ? "default" : "additional", force: true);
-        return expires;
+        if (thread == Guid.Empty || homeIndex < 0 || homeIndex >= known.Count) return new(null, "unknown_home");
+        CodexOwnerGrantResult result;
+        lock (admission) result = grants.GrantOwner(thread, known[homeIndex], clock.GetUtcNow());
+        WriteEnrollment(thread, "owner", result.Outcome == "saved" ? "granted" : result.Outcome, homeIndex == 0 ? "default" : "additional", force: true);
+        return result;
     }
 
-    internal int RevokeOwner(Guid thread, int homeIndex)
+    // R2: a revocation is in force at once; its outcome says whether it was also saved.
+    internal CodexRevokeResult RevokeOwner(Guid thread, int homeIndex)
     {
         var known = homes;
-        if (thread == Guid.Empty || homeIndex < 0 || homeIndex >= known.Count) return 0;
-        int removed;
-        lock (admission) removed = grants.Revoke(thread, known[homeIndex], clock.GetUtcNow());
-        WriteEnrollment(thread, "owner", "revoked", homeIndex == 0 ? "default" : "additional", force: true);
-        return removed;
+        if (thread == Guid.Empty || homeIndex < 0 || homeIndex >= known.Count) return new(0, "unknown_home");
+        CodexRevokeResult result;
+        lock (admission) result = grants.Revoke(thread, known[homeIndex], clock.GetUtcNow());
+        WriteEnrollment(thread, "owner", result.Outcome == "saved" ? "revoked" : "revoked_" + result.Outcome, homeIndex == 0 ? "default" : "additional", force: true);
+        return result;
     }
 
     // Section 4 with A9: whether an unmatched bridge or engine image was seen in the last 30 minutes and not since cleared by
@@ -672,8 +677,46 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         if (!grants.Available) result.Add(new("codex_wake_grants_unreadable", "The saved Codex wake grants could not be read; no chat is woken until they are granted again.") { Note = true });
         if (causes.Count > 0)
             result.Add(new("codex_wake_not_eligible", "Not wakeable: " + string.Join(", ", causes.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .Select(pair => pair.Key + " " + pair.Value)) + ".") { Note = true });
+                .Select(pair => CauseText(pair.Key) + " " + pair.Value)) + ".") { Note = true });
         return result;
+    }
+
+    // The not-wakeable note in plain words (the owner asked for less to read); one word or two per cause.
+    internal static string CauseText(string cause) => cause switch
+    {
+        "no_grant" => "no grant",
+        "desktop_gated" => "desktop",
+        "grants_unavailable" => "grants unreadable",
+        "image_unverified" => "program not verified",
+        "image_mismatch_or_gone" => "program not matched",
+        "image_identity_unavailable" => "program not checked",
+        "preflight_busy" => "check busy",
+        "worker_elevated" => "administrator",
+        "worker_elevation_unknown" => "administrator unknown",
+        _ => "other",
+    };
+
+    // The pane's view (ControlProtocol.CodexWakeView), or null while the switch is off and nothing is granted or flagged, so the
+    // snapshot an older module reads is unchanged. Bounded by the row and grant bounds.
+    internal AgentBroker.Protocol.CodexWakeView? View()
+    {
+        var now = clock.GetUtcNow();
+        var known = homes;
+        var saved = grants.View(now);
+        int IndexOf(string home)
+        {
+            for (int index = 0; index < known.Count; index++) if (HomeKey(known[index]) == HomeKey(home)) return index;
+            return -1;
+        }
+        var listed = rows.Values.OrderBy(row => row.Thread).Take(256).Select(row => new AgentBroker.Protocol.CodexWakeRowView(row.Thread,
+            row.Engine.Host == CodexEngineHost.Code ? "vscode" : "desktop", row.HomeIndex, row.Eligible)).ToArray();
+        var granted = saved.Owner.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "owner", g.ExpiresAt))
+            .Concat(saved.Automatic.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "automatic")))
+            .Take(320).ToArray();
+        bool bridge = BridgeImageUnmatched, engine = EngineImageUnmatched;
+        string? elevation = workerElevation;
+        if (!queueWake && granted.Length == 0 && !bridge && !engine && elevation is null && saved.Available) return null;
+        return new(queueWake, known.Count, listed, granted, bridge, engine, !saved.Available, elevation);
     }
 
     internal static AdapterDiscoveryDiagnostic DescribeFailure(string code) => code switch

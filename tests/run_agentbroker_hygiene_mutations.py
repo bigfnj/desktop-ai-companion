@@ -2406,7 +2406,61 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 60})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 73})
+# ---- lane 1109-q ---- round 2: Codex's review of round 1 (R1, R2), the owner's route over the control pipe, the retired router
+# and the end-to-end HTTP path. --codex-engine-queue-only 60 -> 73, measured.
+Q1109_WORKER_APP = "tools/AgentBroker.Worker/WorkerApplication.cs"
+Q1109_CONTROL = "tools/AgentBroker.Worker/LocalControlServer.cs"
+Q1109_FILTER = "tools/AgentBroker.Worker/McpActivityTracker.cs"
+LANE_1109_Q_ROUND2_WITNESSES = (
+    Witness("q1109-r1-null-element-throws", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("g is not null && g.Thread", "g!.Thread", 3),
+             ("catch (Exception error) when (error is not OutOfMemoryException)",
+              "catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)", 1)),
+            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: a null element, a 2 MiB file or a wrong-typed member leaves grants unavailable without a throw (R1) NullReferenceException,NullReferenceException,unavailable,unavailable"),
+    Witness("q1109-r1-size-unchecked", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("            if (file.Length > MaximumFileBytes) { available = false; return; }\n", "", 1),
+             ("var document = bytes.Length > MaximumFileBytes ? null : JsonSerializer.Deserialize<GrantDocument>(bytes, Json);",
+              "var document = JsonSerializer.Deserialize<GrantDocument>(bytes, Json);", 1)),
+            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: a null element, a 2 MiB file or a wrong-typed member leaves grants unavailable without a throw (R1) unavailable,unavailable,available,unavailable"),
+    Witness("q1109-r2-unsaved-grant-kept", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("            automatic = previous; // R2: nothing is live that a restart would not also see\n", "", 1),),
+            "CODEX_WAKE_GRANT_SAVE_FAILURE_REPORTED: a grant, an owner grant and a revocation that cannot be saved report not_saved and nothing stays live (R2) not_saved/not_saved/not_saved"),
+    Witness("q1109-r2-unsaved-revoke-reported-saved", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (('            revocationUnsaved = true;\n            return new(removed, "not_saved");', '            return new(removed, "saved");', 1),),
+            "CODEX_WAKE_GRANT_SAVE_FAILURE_REPORTED: a grant, an owner grant and a revocation that cannot be saved report not_saved and nothing stays live (R2) not_saved/not_saved/saved"),
+    Witness("q1109-r2-delete-file-on-failure", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (('            revocationUnsaved = true;\n            return new(removed, "not_saved");',
+              '            revocationUnsaved = true;\n            try { File.Delete(path!); } catch (IOException) { }\n            return new(removed, "not_saved");', 1),),
+            "CODEX_WAKE_FAILED_SAVE_KEEPS_FILE: after failed saves and a restart, an earlier revocation's tombstone survives and nothing unsaved is live (R2)"),
+    Witness("q1109-router-constructed", Q1109_WORKER_APP, "worker", Q1109_GROUP,
+            (("        if (options.EnableCodexNativeDiscovery) adapters.Add(new CodexQueueAdapter(",
+              "        if (options.EnableCodexNativeDiscovery) adapters.Add(new CodexNativeAdapter(options.EnableCodexPeerMessages));\n"
+              "        if (options.EnableCodexNativeDiscovery && options.Name.Length == 0) adapters.Add(new CodexQueueAdapter(", 1),),
+            "CODEX_WAKE_ROUTER_NOT_CONSTRUCTED: CreateNativeAdapters builds the queue adapter for codex-native, never the router adapter, even with the old switch on and a broken grants file"),
+    Witness("q1109-whoami-ignores-call", TOOLS, "worker", Q1109_GROUP,
+            (("runtime.CodexQueue?.AddressOf(verified as Adapters.CodexCallIdentity) is { } codexAddress",
+              "runtime.CodexQueue?.AddressOf(null) is { } codexAddress", 1),),
+            "CODEX_WAKE_E2E_WHOAMI_VERIFIED: whoami over HTTP with _meta.threadId and ok evidence returns that chat's row"),
+    Witness("q1109-thread-from-arguments", Q1109_FILTER, "worker", Q1109_GROUP,
+            (("Adapters.CodexQueueAdapter.MetadataThread(context.Params?.Meta) is { } thread &&",
+              "Adapters.CodexQueueAdapter.MetadataThread(context.Params?.Meta ?? (context.Params?.Arguments is { } mutantArguments && "
+              "mutantArguments.TryGetValue(\"threadId\", out var mutantThread) ? new System.Text.Json.Nodes.JsonObject { [\"threadId\"] = mutantThread.GetString() } : null)) is { } thread &&", 1),),
+            "CODEX_WAKE_E2E_ARGUMENT_THREAD_IGNORED: a thread only in the arguments, or no thread at all, identifies nothing"),
+    Witness("q1109-control-grant-ignored", Q1109_CONTROL, "worker", Q1109_GROUP,
+            (("if (granting.GrantOwner(request.Id, grantHome) is { Outcome: not \"saved\" } refusedGrant)",
+              "if (granting.RevokeOwner(request.Id, grantHome) is { Outcome: not \"saved\" } refusedGrant)", 1),),
+            "CODEX_WAKE_OWNER_GRANT_CONTROL: the control pipe grants a discovered chat for 7 days and lists the grant with its expiry"),
+    Witness("q1109-control-revoke-ignored", Q1109_CONTROL, "worker", Q1109_GROUP,
+            (("if (revoking.RevokeOwner(request.Id, revokeHome) is { Outcome: not \"saved\" } unsavedRevoke)",
+              "if (revoking.GrantOwner(request.Id, revokeHome) is { Outcome: \"never\" } unsavedRevoke)", 1),),
+            "CODEX_WAKE_OWNER_REVOKE_CONTROL: revoking over the control pipe removes both grants and the next MCP call does not re-create one"),
+    Witness("q1109-owner-grant-from-mcp", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("string recorded = grants.RecordAutomatic(identity.Thread, identity.Target!.CodexHome, identity.Target.Engine, clock.GetUtcNow());",
+              "string recorded = grants.GrantOwner(identity.Thread, identity.Target!.CodexHome, clock.GetUtcNow()).Outcome == \"saved\" ? \"granted\" : \"unavailable\";", 1),),
+            "CODEX_WAKE_OWNER_GRANT_MCP_NEVER: an MCP call's grant is automatic, never an owner grant DirectHttp"),
+)
+WITNESSES = WITNESSES + LANE_1109_Q_ROUND2_WITNESSES
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

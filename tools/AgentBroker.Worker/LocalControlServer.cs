@@ -117,6 +117,23 @@ public sealed class LocalControlServer : IAsyncDisposable
                 worker.Runtime.SetSessionPreference(request.SessionId, request.Value, null); break;
             case "session-muted" when request.SessionId is not null:
                 worker.Runtime.SetSessionPreference(request.SessionId, null, request.Value); break;
+            // Lane 1109-q (DESIGN 1.5.3, 1.5.4): the owner's grants. The control pipe admits the current Windows account
+            // (ControlPipeSecurity), so a grant authorizes the account, not a click. Granting (and renewing) needs the switch
+            // on; revoking never does, because it only narrows. No MCP tool reaches either.
+            case "codex-wake-grant" when request.Id != Guid.Empty && request.HomeIndex is { } grantHome:
+                if (worker.Runtime.CodexQueue is not { QueueWake: true } granting)
+                    throw new BrokerException("codex_wake_off", "Queued Codex wake is off.");
+                // R2: only a saved grant is success; the code names why not (codex_wake_not_saved, codex_wake_full,
+                // codex_wake_unknown_home, codex_wake_unavailable).
+                if (granting.GrantOwner(request.Id, grantHome) is { Outcome: not "saved" } refusedGrant)
+                    throw new BrokerException("codex_wake_" + refusedGrant.Outcome, "The grant was not saved.");
+                break;
+            case "codex-wake-revoke" when request.Id != Guid.Empty && request.HomeIndex is { } revokeHome:
+                if (worker.Runtime.CodexQueue is not { } revoking) throw new BrokerException("codex_wake_off", "Queued Codex wake is off.");
+                // In force in memory either way; not saved is reported, never shown as done.
+                if (revoking.RevokeOwner(request.Id, revokeHome) is { Outcome: not "saved" } unsavedRevoke)
+                    throw new BrokerException("codex_wake_revoke_" + unsavedRevoke.Outcome, "The revocation was not saved.");
+                break;
             case "approval-observation":
                 worker.Runtime.SetApprovalObservation(request.ApprovalPromptCount, request.ApprovalObservedAtUtc); break;
             case "stop": return new(true, "stopping");
@@ -152,7 +169,7 @@ public sealed class LocalControlServer : IAsyncDisposable
             runtime.AdapterNotes.Count == 0 ? null : new Dictionary<string, string>(runtime.AdapterNotes, StringComparer.Ordinal),
             runtime.Federation.ClockObservations is { Count: > 0 } clocks ? clocks.Take(32).ToArray() : null,
             runtime.ApprovalObservationView is { } approval ? new ApprovalPromptView(approval.State, approval.VisiblePromptCount, approval.ObservedAtUtc) : null,
-            AttachmentsSnapshot(runtime));
+            AttachmentsSnapshot(runtime), runtime.CodexQueue?.View());
     }
 
     // Absent while attachments are off and leave nothing behind, so that snapshot is exactly the one before lane F.

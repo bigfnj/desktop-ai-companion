@@ -2,7 +2,10 @@ using AgentBroker.CodexDesktopAdapter;
 using AgentBroker.Core;
 using AgentBroker.Worker;
 using AgentBroker.Worker.Adapters;
+using AgentBroker.Protocol;
 using Microsoft.AspNetCore.Http;
+using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 // Lane 1109-q (AgentBroker 1.10.9, Codex queue wake, the delivery side; DESIGN revision 2 section 6.2 and amendments A5-A11).
@@ -26,6 +29,135 @@ internal static class CodexEngineQueueWakeChecks
         GrantStore(check);
         await MigrationAsync(check);
         await PreflightAsync(check);
+        await RetiredRouterAsync(check);
+        await EndToEndAsync(check);
+    }
+
+    // Round 2, Q-retire (D1) with R1: the production composition builds the queue adapter for codex-native and never the router
+    // adapter, and a broken grants file does not stop it. Only constructed and disposed: no pass runs, so no real lock, engine
+    // or profile is read.
+    private static async Task RetiredRouterAsync(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("codex-router-retired");
+        File.WriteAllText(Path.Combine(scratch.Root, CodexWakeGrantStore.FileName), "{\"schema\":1,\"automatic\":[null],\"owner\":[],\"tombstones\":[]}");
+        var options = new WorkerOptions(scratch.Root, "Synthetic composition") { EnableClaudeNativeDiscovery = false, EnableCodexPeerMessages = true };
+        IReadOnlyList<ILocalAgentAdapter> adapters = [];
+        string failure = "";
+        try { adapters = WorkerApplication.CreateNativeAdapters(options); }
+        catch (Exception error) { failure = error.GetType().Name; }
+        try
+        {
+            check(failure.Length == 0 && adapters.Count == 1 && adapters[0] is CodexQueueAdapter { Id: "codex-native" } queue &&
+                !queue.QueueWake && !queue.Grants.Available && !adapters.OfType<CodexNativeAdapter>().Any(),
+                "CODEX_WAKE_ROUTER_NOT_CONSTRUCTED: CreateNativeAdapters builds the queue adapter for codex-native, never the router adapter, even with the old switch on and a broken grants file" + (failure.Length == 0 ? "" : " " + failure));
+        }
+        finally { foreach (var adapter in adapters) await adapter.DisposeAsync(); }
+    }
+
+    // Round 2, item 5: through the real HTTP endpoint, the MCP call-tool filter and whoami, with fake evidence and a fake lock
+    // source. Also the owner's route over the real control pipe. No real Codex, lock, engine or profile.
+    private static async Task EndToEndAsync(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("codex-engine-queue-e2e");
+        Guid brokerId;
+        using (var seed = new BrokerStore(Path.Combine(scratch.Root, "store"))) brokerId = seed.BrokerId;
+        string keyName = AgentBroker.Worker.Security.BrokerIdentity.KeyNameFor(scratch.Root, brokerId);
+        var t = Guid.NewGuid();
+        var e = Engine(950, 9500);
+        var locks = new Locks();
+        locks.Hold(t, e);
+        var evidence = new Evidence { Answer = _ => new(CodexEnrollmentRoute.StdioBridge, "ok") };
+        var grants = new CodexWakeGrantStore(scratch.Root);
+        var adapter = new CodexQueueAdapter(locks, new Gate(), grants, null, queueWake: true, evidence);
+        try
+        {
+            var options = new WorkerOptions(scratch.Root, "Synthetic queue wake end to end", LoopbackPort: 0, EnableLan: false) { EnableBrokerDiscovery = false };
+            await using var worker = await WorkerApplication.CreateAsync(options, [adapter]);
+            await worker.StartAsync();
+            var expected = new SessionAddress(worker.Runtime.Store.BrokerId, "codex:" + t.ToString("D"), CodexQueueAdapter.Incarnation(e, t, HomeA));
+            using (var wait = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+                while (!worker.Runtime.Store.Directory().Any(row => row.Address == expected)) await Task.Delay(50, wait.Token);
+            string endpoint = worker.Application.Urls.Single(url => url.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
+            using var client = new HttpClient { BaseAddress = new Uri(endpoint + "/mcp"), Timeout = TimeSpan.FromSeconds(10) };
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/json, text/event-stream");
+            await Rpc(client, "initialize", new { protocolVersion = "2025-11-25", capabilities = new { }, clientInfo = new { name = "synthetic-codex-queue", version = "1" } });
+            object Meta(object arguments, bool withThread, string tool = "whoami") => withThread
+                ? new { name = tool, arguments, _meta = new { threadId = t.ToString("D") } } : new { name = tool, arguments };
+
+            string verified = await Rpc(client, "tools/call", Meta(new { }, withThread: true));
+            check(verified.Contains(expected.Incarnation.ToString("D"), StringComparison.Ordinal) && !verified.Contains("\"isError\":true", StringComparison.Ordinal),
+                "CODEX_WAKE_E2E_WHOAMI_VERIFIED: whoami over HTTP with _meta.threadId and ok evidence returns that chat's row");
+            evidence.Answer = _ => new(CodexEnrollmentRoute.None, "stdin_origin_unverified");
+            string refused = await Rpc(client, "tools/call", Meta(new { }, withThread: true));
+            check(!refused.Contains(expected.Incarnation.ToString("D"), StringComparison.Ordinal) && refused.Contains("\"isError\":true", StringComparison.Ordinal),
+                "CODEX_WAKE_E2E_WHOAMI_REFUSED: the same call with refused evidence gets no row");
+            evidence.Answer = _ => new(CodexEnrollmentRoute.StdioBridge, "ok");
+            int checkedBefore = evidence.Targets.Count;
+            string argumentOnly = await Rpc(client, "tools/call", Meta(new { threadId = t.ToString("D") }, withThread: false, tool: "list_sessions"));
+            string whoamiArgumentOnly = await Rpc(client, "tools/call", Meta(new { }, withThread: false));
+            check(evidence.Targets.Count == checkedBefore && !whoamiArgumentOnly.Contains(expected.Incarnation.ToString("D"), StringComparison.Ordinal),
+                "CODEX_WAKE_E2E_ARGUMENT_THREAD_IGNORED: a thread only in the arguments, or no thread at all, identifies nothing");
+            await Rpc(client, "tools/call", Meta(new { }, withThread: true, tool: "list_sessions"));
+            check(grants.View(DateTimeOffset.UtcNow) is { Owner.Count: 0, Automatic.Count: 1 },
+                "CODEX_WAKE_OWNER_GRANT_MCP_NEVER: MCP calls create only the automatic grant, never an owner grant (end to end)");
+
+            var granted = await Control(options, new ControlRequest("codex-wake-grant", t, HomeIndex: 0));
+            var listed = granted.Snapshot?.CodexWake?.Grants.SingleOrDefault(g => g.ThreadId == t && g.Kind == "owner");
+            check(granted.Success && listed is { HomeIndex: 0, ExpiresAt: { } expiry } && expiry > DateTimeOffset.UtcNow.AddDays(6.9) &&
+                granted.Snapshot!.CodexWake!.Rows.Any(row => row.ThreadId == t && row.Host == "vscode" && row.HomeIndex == 0),
+                "CODEX_WAKE_OWNER_GRANT_CONTROL: the control pipe grants a discovered chat for 7 days and lists the grant with its expiry");
+            var revoked = await Control(options, new ControlRequest("codex-wake-revoke", t, HomeIndex: 0));
+            await Rpc(client, "tools/call", Meta(new { }, withThread: true, tool: "list_sessions"));
+            check(revoked.Success && revoked.Snapshot?.CodexWake?.Grants.Any(g => g.ThreadId == t) == false && grants.IsTombstoned(t, HomeA, e) &&
+                grants.View(DateTimeOffset.UtcNow).Automatic.Count == 0,
+                "CODEX_WAKE_OWNER_REVOKE_CONTROL: revoking over the control pipe removes both grants and the next MCP call does not re-create one");
+            var unknownHome = await Control(options, new ControlRequest("codex-wake-grant", t, HomeIndex: 2)); // the fake observes two homes
+            check(!unknownHome.Success && unknownHome.Code == "codex_wake_unknown_home",
+                "CODEX_WAKE_OWNER_GRANT_UNKNOWN_HOME: a grant for a home no pass observed is refused with its reason " + unknownHome.Code);
+            _ = argumentOnly;
+        }
+        finally
+        {
+            if (System.Security.Cryptography.CngKey.Exists(keyName, System.Security.Cryptography.CngProvider.MicrosoftSoftwareKeyStorageProvider,
+                System.Security.Cryptography.CngKeyOpenOptions.Silent))
+            {
+                using var key = System.Security.Cryptography.CngKey.Open(keyName, System.Security.Cryptography.CngProvider.MicrosoftSoftwareKeyStorageProvider,
+                    System.Security.Cryptography.CngKeyOpenOptions.Silent);
+                key.Delete();
+            }
+        }
+    }
+
+    private static async Task<string> Rpc(HttpClient client, string method, object parameters)
+    {
+        using var response = await client.PostAsJsonAsync("", new { jsonrpc = "2.0", id = Guid.NewGuid().ToString("N"), method, @params = parameters });
+        response.EnsureSuccessStatusCode();
+        string body = await response.Content.ReadAsStringAsync();
+        if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
+            body = string.Join("\n", body.Split('\n').Where(line => line.StartsWith("data: ", StringComparison.Ordinal)).Select(line => line[6..]));
+        using var document = JsonDocument.Parse(body);
+        AdvisoryKindChecks.ObserveResponse(document.RootElement);
+        return document.RootElement.GetRawText();
+    }
+
+    private static async Task<ControlResponse> Control(WorkerOptions options, ControlRequest request)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var pipe = ControlPipeSecurity.CreateClient(options.ControlPipeName);
+        await pipe.ConnectAsync(deadline.Token);
+        ControlPipeSecurity.ValidateConnectedServer(pipe, Environment.ProcessId);
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(request, ControlProtocol.Json);
+        await pipe.WriteAsync(json, deadline.Token);
+        await pipe.WriteAsync("\n"u8.ToArray(), deadline.Token);
+        await pipe.FlushAsync(deadline.Token);
+        using var frame = new MemoryStream();
+        var one = new byte[1];
+        while (await pipe.ReadAsync(one, deadline.Token) == 1 && one[0] != (byte)'\n')
+        {
+            if (frame.Length >= ControlProtocol.MaximumFrameBytes) throw new InvalidDataException();
+            frame.WriteByte(one[0]);
+        }
+        return JsonSerializer.Deserialize<ControlResponse>(frame.ToArray(), ControlProtocol.Json) ?? throw new InvalidDataException();
     }
 
     // ---- pure rules ----
@@ -278,9 +410,11 @@ internal static class CodexEngineQueueWakeChecks
                 var result = await f.AttemptAsync();
                 await f.PassAsync();
                 check(result is { Outcome: AdapterAdmission.DeferredNotSubmitted, Reason: "codex_wake_image_refused" } && f.Gate.Runs == 0 &&
+                    f.Store.FindReceipt(message.Id) is { Status: MessageStatus.Accepted } &&
                     f.Store.ReadPendingInbox(row.Address).Entries.Any(entry => entry.Receipt.Message.Id == message.Id) &&
-                    f.Adapter.WorkerElevationRefused &&
-                    f.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_not_eligible" && d.Description.Contains(elevation + " 1", StringComparison.Ordinal)),
+                    f.Adapter.WorkerElevationRefused && f.Adapter.View()?.Elevation == elevation &&
+                    f.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_not_eligible" &&
+                        d.Description.Contains(CodexQueueAdapter.CauseText(elevation) + " 1", StringComparison.Ordinal)),
                     "CODEX_WAKE_WORKER_ELEVATED_DEFERS: an elevated worker launches nothing, the mail stays pullable and the cause is counted (A13) " + elevation);
             }
     }
@@ -407,6 +541,8 @@ internal static class CodexEngineQueueWakeChecks
             check(ok.Verified && ok.Address == new SessionAddress(f.Store.BrokerId, "codex:" + t.ToString("D"), CodexQueueAdapter.Incarnation(e, t, HomeA)) &&
                 granted == "granted" && f.Grants.IsEligible(t, HomeA, e, f.Clock.GetUtcNow()) && f.Evidence.Targets.Last().ImagePath == EngineImage,
                 "CODEX_WAKE_STDIN_ORIGIN_REQUIRED: a verified " + route + " call grants and answers whoami");
+            check(f.Grants.View(f.Clock.GetUtcNow()) is { Owner.Count: 0, Automatic.Count: 1 },
+                "CODEX_WAKE_OWNER_GRANT_MCP_NEVER: an MCP call's grant is automatic, never an owner grant " + route);
             f.Evidence.Answer = _ => new(CodexEnrollmentRoute.None, "holder_mismatch");
             var wrongHolder = f.Adapter.VerifyCall(new DefaultHttpContext(), f.Store.BrokerId, t, CancellationToken.None);
             f.Evidence.Answer = _ => new(CodexEnrollmentRoute.None, "image_unverified");
@@ -475,7 +611,7 @@ internal static class CodexEngineQueueWakeChecks
         check(store.IsEligible(t, HomeA, e, now.AddDays(6)) && !store.IsEligible(t, HomeA, e, now.AddDays(7).AddSeconds(1)),
             "CODEX_WAKE_OWNER_GRANT_LIFETIME: an owner grant is eligible before 7 days and not after");
         store.GrantOwner(t, HomeA, now.AddDays(6));
-        check(expires == now.AddDays(7) && store.IsEligible(t, HomeA, e, now.AddDays(12)),
+        check(expires == new CodexOwnerGrantResult(now.AddDays(7), "saved") && store.IsEligible(t, HomeA, e, now.AddDays(12)),
             "CODEX_WAKE_OWNER_GRANT_LIFETIME: Renew extends the owner grant from the owner's action");
         store.RecordAutomatic(t, HomeB, e, now);
         store.Revoke(t, HomeB, now);
@@ -500,6 +636,62 @@ internal static class CodexEngineQueueWakeChecks
         var last = Guid.NewGuid();
         check(full.RecordAutomatic(last, HomeA, e, now) == "full" && full.View(now).Tombstones.Count == CodexWakeGrantStore.MaximumTombstones,
             "CODEX_WAKE_TOMBSTONE_CAP_REFUSES: at the tombstone cap a new automatic grant is refused, no tombstone evicted (A8)");
+        GrantFileFailures(check, t, e, now);
+    }
+
+    // Round 2, R1 and R2 (Codex's review of round 1): a grants file can never stop the worker from starting, and a change that
+    // could not be saved is never reported or kept as done.
+    private static void GrantFileFailures(Action<bool, string> check, Guid t, CodexEngine e, DateTimeOffset now)
+    {
+        using var scratch = OwnedScratch.Create("codex-wake-grant-files");
+        string file = Path.Combine(scratch.Root, CodexWakeGrantStore.FileName);
+        const string empty = "{\"schema\":1,\"automatic\":[],\"owner\":[],\"tombstones\":[]}";
+        string[] bad =
+        [
+            "{\"schema\":1,\"automatic\":[null],\"owner\":[],\"tombstones\":[]}",
+            "{\"schema\":1,\"automatic\":[],\"owner\":[null],\"tombstones\":[null]}",
+            empty + new string(' ', 2 * 1024 * 1024),
+            "{\"schema\":1,\"automatic\":[{\"thread\":5}],\"owner\":[],\"tombstones\":[]}",
+        ];
+        var verdicts = new List<string>();
+        foreach (string content in bad)
+        {
+            File.WriteAllText(file, content);
+            try
+            {
+                var store = new CodexWakeGrantStore(scratch.Root);
+                verdicts.Add(store.Available || store.IsEligible(t, HomeA, e, now) ? "available" : "unavailable");
+            }
+            catch (Exception error) { verdicts.Add(error.GetType().Name); }
+        }
+        File.WriteAllText(file, empty);
+        check(verdicts.All(verdict => verdict == "unavailable") && new CodexWakeGrantStore(scratch.Root).Available,
+            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: a null element, a 2 MiB file or a wrong-typed member leaves grants unavailable without a throw (R1) " +
+            string.Join(",", verdicts));
+
+        // Durable state before the failure: owner grant for t, and a saved revocation of another thread's automatic grant.
+        var durable = new CodexWakeGrantStore(scratch.Root);
+        var revoked = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        durable.GrantOwner(t, HomeA, now);
+        durable.RecordAutomatic(revoked, HomeA, e, now);
+        durable.Revoke(revoked, HomeA, now);
+        // Every save now fails: a directory stands where the temporary file is written.
+        string blocker = file + ".tmp";
+        Directory.CreateDirectory(blocker);
+        string automaticOutcome = durable.RecordAutomatic(other, HomeA, e, now);
+        var ownerOutcome = durable.GrantOwner(other, HomeB, now);
+        bool notLiveBeforeRevoke = !durable.IsEligible(other, HomeA, e, now) && !durable.IsEligible(other, HomeB, e, now);
+        var revokeOutcome = durable.Revoke(t, HomeA, now);
+        check(automaticOutcome == "not_saved" && ownerOutcome == new CodexOwnerGrantResult(null, "not_saved") && notLiveBeforeRevoke &&
+            revokeOutcome.Outcome == "not_saved" && !durable.Available && !durable.IsEligible(t, HomeA, e, now),
+            "CODEX_WAKE_GRANT_SAVE_FAILURE_REPORTED: a grant, an owner grant and a revocation that cannot be saved report not_saved and nothing stays live (R2) " +
+            automaticOutcome + "/" + ownerOutcome.Outcome + "/" + revokeOutcome.Outcome);
+        Directory.Delete(blocker);
+        var restarted = new CodexWakeGrantStore(scratch.Root);
+        check(restarted.Available && restarted.IsTombstoned(revoked, HomeA, e) && !restarted.IsEligible(revoked, HomeA, e, now) &&
+            !restarted.IsEligible(other, HomeA, e, now) && !restarted.IsEligible(other, HomeB, e, now),
+            "CODEX_WAKE_FAILED_SAVE_KEEPS_FILE: after failed saves and a restart, an earlier revocation's tombstone survives and nothing unsaved is live (R2)");
     }
 
     // ---- 1.6 and A11: mailbox to native row, exactly once ----
