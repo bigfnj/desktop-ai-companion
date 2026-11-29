@@ -8556,6 +8556,19 @@ N-codex-wake-default-on-01, the owner's decisions of 2026-11-29 (rows 1 and 2), 
 - Claude's stop stays the per-session Mute peer messages this release (no durable Claude store), by the lead's ruling.
 - A 1.10.9 worker refuses a file holding stops and writes nothing; checked against the 0dcb3995 reader compiled as a test
   fixture (tests/AgentBroker.Worker.Tests/Legacy1109).
+- Round 3 (Codex's code review). `CodexWakeView.Stops` is true from a 1.10.10 worker and absent from a 1.10.9 one; without it
+  the pane lists nothing as stopped, sends no stop or allow, and asks for a restart. The control protocol refuses unknown
+  members, so a module older than this member cannot read a 1.10.10 worker's Codex view. That is acceptable: the module and
+  its worker ship in one package and restart together, so the pair only differs while an update is half applied, and the
+  older-module side of that is the same trade 1.10.9 made when it added CodexWake. A newer pane beside an older worker is the
+  case that matters, and it is the one guarded.
+- A stops file whose stop list is present but leaves out a tombstone's thread and home is refused (unavailable, nothing
+  woken, the recovery line shown), not repaired. The writer never produces it, so it means a hand edit or damage, and
+  guessing which side is right could silently drop an opt-out.
+- With no Codex wake report from the running worker yet, the pane sends no stop or allow ("has not reported Codex wake yet"),
+  because it cannot tell which policy that worker runs, and a 1.10.9 worker answers "saved" to a stop it did not record.
+- The standalone installer writes fresh settings through New-FreshAgentBrokerSettings (Claude wake on; Codex wake not written,
+  so it reads on); its -SelfTest pins the values and runtime-hardening-selftest.ps1 pins the call at the install site.
 
 ## Known ABI gaps
 

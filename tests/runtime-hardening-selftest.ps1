@@ -8318,6 +8318,24 @@ Assert-True ($v1109Program -cmatch 'if \(args\.Length == 3 && args\[0\] == "--mc
             $v1109Bridge -cmatch '=> ForwardInputAsync\(directory, input, output, null, stop\)' -and
             $v1109Bridge -cmatch 'if \(origin is not null\) request\.Headers\.Add\(CodexStdinOrigin\.HeaderName, origin\.HeaderValue\)') 'lane 1109-v: only the standard input entry supplies a pipe observation for forwarding'
 
+# ---- lane 1129-wake ----
+# FRESH INSTALLS WAKE BY DEFAULT (the owner's ruling of 2026-11-29). Install-LocalAgentBroker.ps1 -SelfTest pins the values
+# New-FreshAgentBrokerSettings returns, but nothing failed if the install path stopped calling it and wrote its own literal.
+# Asserted as the exact statement at the fresh-settings site (between the settings stage being created and the settings
+# being serialized), with the function's literal the only settings literal left; comment-stripped. WITNESS first.
+$w1129Install = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tools\agentbroker\Install-LocalAgentBroker.ps1') -Raw)
+$w1129StageMarker = '$dataStageCreated = $true'
+$w1129Stage = $w1129Install.IndexOf($w1129StageMarker, [StringComparison]::Ordinal)
+$w1129Serialize = $w1129Install.IndexOf('$settingsBytes = [Text.UTF8Encoding]::new($false).GetBytes(($settings | ConvertTo-Json -Compress))', [StringComparison]::Ordinal)
+Assert-True ($w1129Stage -ge 0 -and $w1129Serialize -gt $w1129Stage -and
+             [regex]::Matches($w1129Install, 'function New-FreshAgentBrokerSettings \{').Count -eq 1) (
+    'lane 1129-wake: WITNESS Install-LocalAgentBroker.ps1 defines New-FreshAgentBrokerSettings once and has its fresh-settings site')
+$w1129Site = if ($w1129Stage -ge 0 -and $w1129Serialize -gt $w1129Stage) {
+    $w1129Install.Substring($w1129Stage + $w1129StageMarker.Length, $w1129Serialize - $w1129Stage - $w1129StageMarker.Length).Trim() } else { '' }
+Assert-True ($w1129Site -ceq '$settings = New-FreshAgentBrokerSettings' -and
+             [regex]::Matches($w1129Install, '\[ordered\]@\{ enabled = ').Count -eq 1) (
+    'lane 1129-wake: the install writes the settings New-FreshAgentBrokerSettings returns at its fresh-settings site, and no other settings literal exists')
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever
