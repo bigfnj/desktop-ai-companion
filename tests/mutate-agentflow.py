@@ -3094,6 +3094,53 @@ CASES = (
         "            pass.NoteFocusMoved(timeoutMs);\n",
         "a focus no in-page guard reaches (an extension's reveal) is reported on the press's",
     ),
+    # ---- lane 1108-t ---- N-bd-int-w3-21: the broker-observation checks AgentFlow 1.12.5 ships (BROKER_PROMPT_CENSUS and
+    # BROKER_PROMPT_MULTIPLE_CARDS, AgentFlowModule.BrokerObservation.cs) were proven only by the five hand-run controls
+    # docs/agentbroker-180-validation.md records (census handoff, directory completeness, target-row completeness, panel
+    # readability, card identity). Each is a case here, so a later harness run re-proves them. "lane 1108-t:" for one --only.
+    (
+        "lane 1108-t: the sweep never hands its census to the prompt count (N-bd-int-w3-21)",
+        MODULE,
+        "            pass.CompletePromptObservation(census.Complete);\n",
+        "            pass.CompletePromptObservation(true);\n",
+        ("BROKER_PROMPT_CENSUS: missing-browser distinguishes", "BROKER_PROMPT_CENSUS: bad-list distinguishes",
+         "BROKER_PROMPT_CENSUS: bad-target distinguishes", "BROKER_PROMPT_CENSUS: attach-refused distinguishes",
+         "BROKER_PROMPT_CENSUS: no-answer distinguishes", "BROKER_PROMPT_CENSUS: unreachable distinguishes",
+         "BROKER_PROMPT_CENSUS: evaluation-error distinguishes"),
+    ),
+    (
+        "lane 1108-t: a target directory that is not a list reads as complete (N-bd-int-w3-21)",
+        CDP,
+        "                    if (document.RootElement.ValueKind != JsonValueKind.Array) return claude;\n",
+        "                    if (document.RootElement.ValueKind != JsonValueKind.Array) { complete = true; return claude; }\n",
+        "BROKER_PROMPT_CENSUS: bad-list distinguishes",
+    ),
+    (
+        "lane 1108-t: a directory row without an id or url reads as complete (N-bd-int-w3-21)",
+        CDP,
+        "                        { validRows = false; continue; }\n",
+        "                        { continue; }\n",
+        "BROKER_PROMPT_CENSUS: bad-target distinguishes",
+    ),
+    # Panel readability: a panel that gave no answer or could not be reached counts as read. (The census's own
+    # !sawUnreadableCard term is not this case: removing it SURVIVED, since no scenario reads a panel whose card's options
+    # cannot be read; lane 1108-t's DISPOSITIONS records that gap.)
+    (
+        "lane 1108-t: an unanswered or unreachable panel counts as read (N-bd-int-w3-21)",
+        CDP,
+        "                            if (outcome == ReadOutcome.NoAnswer\n"
+        "                                || outcome == ReadOutcome.Unreachable) continue;\n",
+        "                            if (outcome == ReadOutcome.NoAnswer\n"
+        "                                || outcome == ReadOutcome.Unreachable) { if (census != null) census.Read.Add(targetId); continue; }\n",
+        ("BROKER_PROMPT_CENSUS: no-answer distinguishes", "BROKER_PROMPT_CENSUS: unreachable distinguishes"),
+    ),
+    (
+        "lane 1108-t: two cards in one panel count as one prompt (N-bd-int-w3-21)",
+        MODULE,
+        "                    else codexPromptCards.Add((view.TargetId, view.CardId));\n",
+        "                    else codexPromptCards.Add((view.TargetId, \"\"));\n",
+        "BROKER_PROMPT_MULTIPLE_CARDS: two distinct waiting cards in one panel count as two prompts",
+    ),
     # ---- lane bl/d ----
     # N-audit-1106-093: Shutdown removes the focus guard on its caller's thread again (the removal runs inline).
     (
