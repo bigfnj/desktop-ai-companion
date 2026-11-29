@@ -2664,7 +2664,7 @@ LANE_1109_Q_ROUND2_WITNESSES = (
     Witness("q1109-control-grant-ignored", Q1109_CONTROL, "worker", Q1109_GROUP,
             (("if (allowing.AllowStopped(request.Id) is { Outcome: not \"saved\" } refusedAllow)",
               "if (allowing.AllowStopped(Guid.Empty) is { Outcome: \"never\" } refusedAllow)", 1),),
-            "CODEX_WAKE_ALLOW_CONTROL: the control pipe wakes a stopped chat again, saved for a restart, and an unknown stop id is refused"),
+            "CODEX_WAKE_ALLOW_CONTROL: the control pipe wakes a stopped chat again, saved for a restart, and an unknown stop id is refused ok"),
     Witness("q1109-control-revoke-ignored", Q1109_CONTROL, "worker", Q1109_GROUP,
             (("if (revoking.RevokeOwner(request.Id, revokeHome) is { Outcome: not \"saved\" } unsavedRevoke)",
               "if (revoking.AllowOwner(request.Id, revokeHome) is { Outcome: \"never\" } unsavedRevoke)", 1),),
