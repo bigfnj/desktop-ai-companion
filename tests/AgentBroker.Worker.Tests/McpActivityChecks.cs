@@ -160,7 +160,8 @@ internal static class McpActivityChecks
     }
     private static async Task<ControlResponse> Control(WorkerOptions options, ControlRequest request)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var watch = ControlRoundTrip.Start();
+        using var deadline = new CancellationTokenSource(ControlRoundTrip.Budget);
         await using var pipe = ControlPipeSecurity.CreateClient(options.ControlPipeName);
         await pipe.ConnectAsync(deadline.Token);
         ControlPipeSecurity.ValidateConnectedServer(pipe, Environment.ProcessId);
@@ -171,7 +172,8 @@ internal static class McpActivityChecks
         while (line.Length <= ControlProtocol.MaximumFrameBytes)
         {
             if (await pipe.ReadAsync(single, deadline.Token) == 0) throw new IOException("Synthetic control response ended early.");
-            if (single[0] == (byte)'\n') return JsonSerializer.Deserialize<ControlResponse>(line.ToArray(), ControlProtocol.Json)!;
+            if (single[0] == (byte)'\n')
+                return ControlRoundTrip.Done(request.Operation, watch, JsonSerializer.Deserialize<ControlResponse>(line.ToArray(), ControlProtocol.Json)!);
             line.WriteByte(single[0]);
         }
         throw new IOException("Synthetic control response exceeded its bound.");
