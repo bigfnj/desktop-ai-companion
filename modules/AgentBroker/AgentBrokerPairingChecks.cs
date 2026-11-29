@@ -195,13 +195,31 @@ public sealed partial class AgentBrokerModule
                 new(peer.BrokerId, "observed", 20, 1.1, .2, DateTimeOffset.UtcNow, 1, true)] });
             string withClock = pane.Load()["pairingStatus"];
             check(withClock.Contains("+20.0 s", StringComparison.Ordinal) && !withClock.Contains("+999.0 s", StringComparison.Ordinal) &&
-                withClock.Contains("Check the time on both PCs", StringComparison.Ordinal),
+                withClock.Contains("The difference exceeds 5 seconds after uncertainty.", StringComparison.Ordinal),
                 "PEER_CLOCK_MATCHED_PANE: the pinned Pairing line shows only the matching paired identity's clock warning");
             Apply(paired with { PeerClocks = [new(peer.BrokerId, "unavailable", null, null, null, null, null, false)] });
             string unavailableClock = pane.Load()["pairingStatus"];
             check(unavailableClock.Contains(BrokerRowName(peer), StringComparison.Ordinal) &&
                 unavailableClock.Contains("unavailable", StringComparison.OrdinalIgnoreCase),
                 "PEER_CLOCK_MATCHED_PANE: a matching unavailable clock observation remains visible in the pinned Pairing line");
+            // Lane 1108-f (N-broker-clock-skew-01, review): two warned peers keep their own offsets and ages, the remedy
+            // follows them once with its service advice conditional, and a line with no warning (unavailable above) has none.
+            Apply(paired with { PeerClocks = [new(peer.BrokerId, "observed", 20, 1.1, .2, DateTimeOffset.UtcNow, 3, true),
+                new(other.BrokerId, "observed", -12, 1.1, .2, DateTimeOffset.UtcNow, 4, true)] });
+            string bothWarned = pane.Load()["pairingStatus"];
+            static int Occurrences(string text, string part)
+            { int count = 0; for (int at = text.IndexOf(part, StringComparison.Ordinal); at >= 0; at = text.IndexOf(part, at + 1, StringComparison.Ordinal)) count++; return count; }
+            int remedyAt = bothWarned.IndexOf("Check both clocks.", StringComparison.Ordinal);
+            check(bothWarned.Contains("+20.0 s", StringComparison.Ordinal) && bothWarned.Contains("Observed 3 s ago", StringComparison.Ordinal) &&
+                bothWarned.Contains("-12.0 s", StringComparison.Ordinal) && bothWarned.Contains("Observed 4 s ago", StringComparison.Ordinal) &&
+                Occurrences(bothWarned, "The difference exceeds 5 seconds after uncertainty.") == 2 &&
+                Occurrences(bothWarned, "Check both clocks.") == 1 && Occurrences(bothWarned, "w32tm") == 1 &&
+                remedyAt > bothWarned.LastIndexOf("The difference exceeds 5 seconds after uncertainty.", StringComparison.Ordinal) &&
+                bothWarned.Contains("On the PC with the wrong time, run w32tm /resync as administrator.", StringComparison.Ordinal) &&
+                bothWarned.Contains("If Windows Time is stopped, start it first.", StringComparison.Ordinal) &&
+                !bothWarned.Contains("Automatic", StringComparison.Ordinal) && !unavailableClock.Contains("w32tm", StringComparison.Ordinal) &&
+                !unavailableClock.Contains("Check both clocks.", StringComparison.Ordinal),
+                "PEER_CLOCK_PANE_FIX: the Pairing line gives the clock remedy once, after every warned peer's offset and age, and none without a warning");
             Apply(paired);
             int notifications = 0; pane.InfoChanged += () => notifications++;
             var moved = other with { Endpoint = "https://192.0.2.22:7433/" };

@@ -31860,18 +31860,50 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "whisper digest: the download is hashed BEFORE it gets the model's name"),
-    # ---- lane 1108-f ---- N-broker-clock-skew-01: the paired-broker clock warning names the fix, and only a warning does.
+    # ---- lane 1108-f ---- N-broker-clock-skew-01: each warned peer keeps its offset and age, and the Pairing line gives the
+    # remedy once after them, with conditional service advice, and only when there is a warning (re-pointed after Codex
+    # review 010, which moved the remedy out of the per-peer text).
     ("lane 1108-f: the clock warning keeps its alarm but names no fix (N-broker-clock-skew-01)",
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.PeerClocks.cs"),
-     b'"start the Windows Time service (set it to Automatic) and run w32tm /resync as administrator.";',
-     b'"fix its time settings.";',
+     b'internal const string PeerClockRemedy = "Check both clocks. On the PC with the wrong time, run w32tm /resync as administrator. " +\n'
+     b'        "If Windows Time is stopped, start it first.";',
+     b'internal const string PeerClockRemedy = "Check both clocks.";',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'PEER_CLOCK_PANE_FIX'),
-    ("lane 1108-f: an in-range observed offset shows the clock warning and its fix (N-broker-clock-skew-01)",
+    ("lane 1108-f: an in-range observed offset shows the clock warning (N-broker-clock-skew-01)",
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.PeerClocks.cs"),
-     b'        if (clock.Warning)\n            result +=',
-     b'        if (clock.Warning || clock.State == "observed")\n            result +=',
+     b'        if (clock.Warning)\n        {\n            result +=',
+     b'        if (clock.Warning || clock.State == "observed")\n        {\n            result +=',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'PEER_CLOCK_PANE_IN_RANGE'),
+    ("lane 1108-f: the clock remedy repeats on every warned peer's line (N-broker-clock-skew-01)",
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
+     b'                lines.Add(BrokerRowName(peer) + ": " + PeerClockText(clock, out bool peerWarned));\n'
+     b'                clockWarned |= peerWarned;\n            }\n        }\n'
+     b'        // Each peer keeps its own offset and age; the remedy follows them once, and only when one of them is a warning.\n'
+     b'        if (clockWarned) lines.Add(PeerClockRemedy);\n',
+     b'                lines.Add(BrokerRowName(peer) + ": " + PeerClockText(clock, out bool peerWarned) + (peerWarned ? " " + PeerClockRemedy : ""));\n'
+     b'                clockWarned |= peerWarned;\n            }\n        }\n'
+     b'        // Each peer keeps its own offset and age; the remedy follows them once, and only when one of them is a warning.\n'
+     b'        _ = clockWarned;\n',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'PEER_CLOCK_PANE_FIX'),
+    ("lane 1108-f: the clock remedy appears with no warning (N-broker-clock-skew-01)",
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
+     b'        if (clockWarned) lines.Add(PeerClockRemedy);\n',
+     b'        if (clockWarned || lines.Count > 0) lines.Add(PeerClockRemedy);\n',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'PEER_CLOCK_PANE_FIX'),
+    ("lane 1108-f: the clock remedy gives the service advice unconditionally (N-broker-clock-skew-01)",
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.PeerClocks.cs"),
+     b'"Check both clocks. On the PC with the wrong time, run w32tm /resync as administrator. " +\n'
+     b'        "If Windows Time is stopped, start it first.";',
+     b'"Check both clocks. On the PC with the wrong time, set Windows Time to Automatic, start it and run w32tm /resync as "'
+     b' +\n        "administrator.";',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'PEER_CLOCK_PANE_FIX'),

@@ -63,13 +63,19 @@ public sealed partial class AgentBrokerModule
     {
         if (snapshot is null) return "";
         var lines = new List<string>();
+        bool clockWarned = false;
         foreach (var peer in snapshot.Paired.OrderBy(SafeBrokerName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(peer => peer.BrokerId).Take(BrokerGroupLimit))
         {
             PeerClockView? clock = snapshot.PeerClocks?.FirstOrDefault(value => value.BrokerId == peer.BrokerId);
             if (clock is null || clock.Warning || clock.State != "observed")
-                lines.Add(BrokerRowName(peer) + ": " + PeerClockText(clock));
+            {
+                lines.Add(BrokerRowName(peer) + ": " + PeerClockText(clock, out bool peerWarned));
+                clockWarned |= peerWarned;
+            }
         }
+        // Each peer keeps its own offset and age; the remedy follows them once, and only when one of them is a warning.
+        if (clockWarned) lines.Add(PeerClockRemedy);
         if (snapshot.Paired.Length > BrokerGroupLimit)
             lines.Add("Showing " + BrokerGroupLimit + " of " + snapshot.Paired.Length + " saved brokers.");
         return string.Join(" ", lines);
