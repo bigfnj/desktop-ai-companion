@@ -122,25 +122,27 @@ public sealed class LocalControlServer : IAsyncDisposable
             // Lane 1129-wake: every eligible chat is wakeable unless stopped, so the owner's grant became Wake this chat again:
             // codex-wake-allow ends one stop named by its own id (never a home index, so a stale list cannot allow another pair).
             // It needs no switch, because it only ends an opt-out.
-            case "codex-wake-allow" when request.Id != Guid.Empty && request.HomeIndex is null:
+            case CodexWakeControl.Allow when request.Id != Guid.Empty && request.HomeIndex is null:
                 if (worker.Runtime.CodexQueue is not { } allowing) throw new BrokerException("codex_wake_off", "Queued Codex wake is off.");
                 // R2: only a saved change is success; the code names why not (codex_wake_not_saved, codex_wake_unknown_grant,
                 // codex_wake_unavailable).
                 if (allowing.AllowStopped(request.Id) is { Outcome: not "saved" } refusedAllow)
                     throw new BrokerException("codex_wake_" + refusedAllow.Outcome, "The change was not saved.");
-                break;
-            case "codex-wake-revoke" when request.Id != Guid.Empty && request.HomeIndex is { } revokeHome:
+                return new(true, CodexWakeControl.Allowed, Snapshot());
+            // Lane 1129-wake: the 1.10.9 names codex-wake-revoke and codex-wake-revoke-grant are gone. Only a 1.10.9 pane sent
+            // them, and it cannot read this worker's view anyway; a 1.10.9 worker rejects these new names.
+            case CodexWakeControl.Stop when request.Id != Guid.Empty && request.HomeIndex is { } revokeHome:
                 if (worker.Runtime.CodexQueue is not { } revoking) throw new BrokerException("codex_wake_off", "Queued Codex wake is off.");
                 // In force in memory either way; not saved is reported, never shown as done.
                 if (revoking.RevokeOwner(request.Id, revokeHome) is { Outcome: not "saved" } unsavedRevoke)
                     throw new BrokerException("codex_wake_revoke_" + unsavedRevoke.Outcome, "The revocation was not saved.");
-                break;
-            // R5: a saved grant by its own id, whatever homes are configured now; only that thread-and-home pair is touched.
-            case "codex-wake-revoke-grant" when request.Id != Guid.Empty:
+                return new(true, CodexWakeControl.Stopped, Snapshot());
+            // R5 and R7: a stop by its own id, whatever homes are configured now; only that thread-and-home pair is touched.
+            case CodexWakeControl.StopRetry when request.Id != Guid.Empty:
                 if (worker.Runtime.CodexQueue is not { } clearing) throw new BrokerException("codex_wake_off", "Queued Codex wake is off.");
                 if (clearing.RevokeGrant(request.Id) is { Outcome: not "saved" } unsavedClear)
                     throw new BrokerException("codex_wake_revoke_" + unsavedClear.Outcome, "The revocation was not saved.");
-                break;
+                return new(true, CodexWakeControl.Stopped, Snapshot());
             case "approval-observation":
                 worker.Runtime.SetApprovalObservation(request.ApprovalPromptCount, request.ApprovalObservedAtUtc); break;
             case "stop": return new(true, "stopping");

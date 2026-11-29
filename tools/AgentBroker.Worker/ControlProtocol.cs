@@ -61,7 +61,7 @@ public sealed record AttachmentsView(bool Enabled, Guid[] AllowedBrokers, int In
 // and nothing is stopped or flagged, so that snapshot is exactly the one before 1.10.9.
 public sealed record CodexWakeRowView(Guid ThreadId, string Host, int HomeIndex, bool Eligible);
 // GrantId (R5): a stable reference to the saved grant (its thread and canonical home as saved), so a grant whose home is no
-// longer configured (HomeIndex -1) can still be revoked with codex-wake-revoke-grant.
+// longer configured (HomeIndex -1) can still be named by its id (CodexWakeControl.StopRetry, CodexWakeControl.Allow).
 public sealed record CodexWakeGrantView(Guid ThreadId, int HomeIndex, string Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExpiresAt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid GrantId = default);
@@ -86,8 +86,19 @@ public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackE
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ApprovalPromptView? ApprovalPrompts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AttachmentsView? Attachments = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodexWakeView? CodexWake = null);
-// HomeIndex (lane 1109-q): codex-wake-revoke names the chat by Id (its thread) and its Codex home by index. Lane 1129-wake:
-// codex-wake-allow (it replaced codex-wake-grant) names one stop by its own id and takes no HomeIndex.
+// HomeIndex (lane 1109-q): the stop operation names the chat by Id (its thread) and its Codex home by index. Lane 1129-wake:
+// the operations are CodexWakeControl's; codex-wake-allow names one stop by its own id and takes no HomeIndex.
+// Lane 1129-wake (Codex's second code review): Stop and its retry have names a 1.10.9 worker does not know, so it answers
+// unknown_control_operation instead of "ok" for a stop it would not record, and a 1.10.10 worker confirms each change with its
+// own code, so a pane reads success only from that code, never from "ok" or from the shape of the view.
+public static class CodexWakeControl
+{
+    public const string Stop = "codex-wake-stop";
+    public const string StopRetry = "codex-wake-stop-retry";
+    public const string Allow = "codex-wake-allow";
+    public const string Stopped = "codex_wake_stopped";
+    public const string Allowed = "codex_wake_allowed";
+}
 public sealed record ControlRequest(string Operation, Guid Id = default, PeerView? Peer = null,
     string? SessionId = null, bool Value = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ApprovalPromptCount = null,

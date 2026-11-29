@@ -141,7 +141,7 @@ public sealed partial class AgentBrokerModule
         var staleStop = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = grantA }, refreshedB, grant: true, out _);
         var sameStillThere = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = rowA }, renderedA, grant: false, out _);
         check(staleGrant is null && staleStop is null && staleText == CodexWakeStaleChoice &&
-            sameStillThere is { Operation: "codex-wake-revoke", HomeIndex: 0 } && sameStillThere.Id == first,
+            sameStillThere is { Operation: CodexWakeControl.Stop, HomeIndex: 0 } && sameStillThere.Id == first,
             "CODEX_WAKE_STALE_CHOICE_REFUSED: a chat or grant choice whose identity left the newest snapshot does nothing, even beside a chat with the same prefix (P4)");
 
         var pastedUpper = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption,
@@ -152,15 +152,15 @@ public sealed partial class AgentBrokerModule
         var badPaste = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption, ["codexWakeThreadId"] = "aaaaaaaa" }, wide, grant: true, out string pasteRefusal);
         var nothing = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeChooseOption }, wide, grant: true, out string chooseRefusal);
         var stoppedAgain = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(wide.Grants[0]) }, wide, grant: false, out string stoppedRefusal);
-        check(pastedUpper is { Operation: "codex-wake-revoke", HomeIndex: 1 } && pastedUpper.Id == second && badPaste is null && nothing is null &&
+        check(pastedUpper is { Operation: CodexWakeControl.Stop, HomeIndex: 1 } && pastedUpper.Id == second && badPaste is null && nothing is null &&
             stoppedAgain is null && stoppedRefusal == CodexWakeAlreadyStopped && pastedWake is null && rowWake is null &&
             pastedWakeRefusal == CodexWakeChooseStopped && rowWakeRefusal == CodexWakeChooseStopped &&
             pasteRefusal == "Paste the chat's thread ID: 36 characters with hyphens." && chooseRefusal == "Choose a chat, or paste its thread ID.",
             "CODEX_WAKE_CHOICE: a pasted thread ID stops that chat in its home; wake again only names a listed stop by its id; anything else is refused with a reason");
 
         // R2 and P2: only a saved change reads as done; no answer after sending is an unknown outcome; the expiry is this home's.
-        check(CodexWakeResultText(new(true, "ok"), grant: true, first, 0) == "Chat aaaaaaaa can be woken again." &&
-            CodexWakeResultText(new(true, "ok"), grant: false, first, 0) == "Chat aaaaaaaa is no longer woken." &&
+        check(CodexWakeResultText(new(true, CodexWakeControl.Allowed), grant: true, first, 0) == "Chat aaaaaaaa can be woken again." &&
+            CodexWakeResultText(new(true, CodexWakeControl.Stopped), grant: false, first, 0) == "Chat aaaaaaaa is no longer woken." &&
             CodexWakeResultText(new(false, "codex_wake_revoke_not_saved"), grant: false, first, 0) == "Stopped for now, but not saved: it may come back after a restart." &&
             CodexWakeResultText(new(false, "codex_wake_revoke_full"), grant: false, first, 0) == "Too many chats are stopped. Wake one again first." &&
             CodexWakeResultText(new(false, "codex_wake_not_saved"), grant: true, first, 0) == "Not saved: the chat is still stopped." &&
@@ -170,12 +170,12 @@ public sealed partial class AgentBrokerModule
         var pendingHome = Current(true, 1, [], [new(third, 0, "revocation_not_saved", null, unsavedId)], false, false, false);
         var pendingStop = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(pendingHome.Grants[0]) },
             pendingHome, grant: false, out _);
-        var allowOp = new CodexWakeOperation("codex-wake-allow", first, 0, first, 0);
-        var stopOp = new CodexWakeOperation("codex-wake-revoke", second, 0, second, 0);
+        var allowOp = new CodexWakeOperation(CodexWakeControl.Allow, first, 0, first, 0);
+        var stopOp = new CodexWakeOperation(CodexWakeControl.Stop, second, 0, second, 0);
         var stillStopped = Current(true, 1, [], [new(first, 1, "stopped", null, formerB), new(first, 0, "stopped", null, formerA)], false, false, false);
         var afterStop = Current(true, 1, [], [new(second, 0, "stopped", null, liveGrant)], false, false, false);
         var none = Current(true, 1, [], [], false, false, false);
-        check(pendingStop is { Operation: "codex-wake-revoke-grant" } && pendingStop.Id == unsavedId &&
+        check(pendingStop is { Operation: CodexWakeControl.StopRetry } && pendingStop.Id == unsavedId &&
             CodexWakeRefreshedOutcome(stillStopped, allowOp, grant: true) == "No answer from the broker. The refreshed list still shows chat aaaaaaaa stopped." &&
             CodexWakeRefreshedOutcome(none, allowOp, grant: true) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa is no longer stopped." &&
             CodexWakeRefreshedOutcome(none, stopOp, grant: false) == "No answer from the broker. The refreshed list does not show chat aaaaaaaa stopped." &&
@@ -267,7 +267,7 @@ public sealed partial class AgentBrokerModule
             var stop = pane.Actions.Single(action => action.Label == CodexWakeRevokeLabel);
             int Operations() => control.Requests.Count(request => request.Operation.StartsWith("codex-wake-", StringComparison.Ordinal));
             Run(stop, rowA);
-            bool witness = Operations() == 1 && control.Requests.Last() is { Operation: "codex-wake-revoke", HomeIndex: 0 } sent && sent.Id == a;
+            bool witness = Operations() == 1 && control.Requests.Last() is { Operation: CodexWakeControl.Stop, HomeIndex: 0 } sent && sent.Id == a;
             supervisor.View = Snapshot(b, grantB);
             module.snapshot = supervisor.View;
             string staleWake = Run(stop, rowA);
@@ -353,6 +353,37 @@ public sealed partial class AgentBrokerModule
         var healthy = Attached(Current(true, 1, [], [], false, false, false));
         check(unreadable.CodexWakeGrantsText() == CodexWakeStopsUnreadable && healthy.CodexWakeGrantsText() == "No chats are stopped.",
             "CODEX_WAKE_UNREADABLE_NOT_EMPTY: an unreadable stop list says so and points at the recovery, never that no chats are stopped");
+
+        // Round 5, Codex's second code review. M: the unreadable list is reported with both switches off too (and on).
+        var offUnreadable = Attached(Current(false, 1, [], [], false, false, GrantsUnavailable: true));
+        offUnreadable.settings = offUnreadable.settings with { CodexQueueWake = false };
+        var onUnreadable = Attached(Current(true, 1, [], [], false, false, GrantsUnavailable: true));
+        var offHealthy = Attached(Current(false, 1, [], [], false, false, false));
+        offHealthy.settings = offHealthy.settings with { CodexQueueWake = false };
+        check(offUnreadable.CodexWakeGrantsText() == CodexWakeStopsUnreadable && onUnreadable.CodexWakeGrantsText() == CodexWakeStopsUnreadable &&
+            offHealthy.CodexWakeGrantsText() == "Off.",
+            "CODEX_WAKE_UNREADABLE_WHEN_OFF: with both switches off or on, an unreadable stop list is reported, and a healthy one with wake off reads Off.");
+        // H1: the lost-reply refresh follows the main list's rules, for Stop and for Allow.
+        Guid ownerId = Guid.NewGuid(), futureId = Guid.NewGuid();
+        var stopChat = new CodexWakeOperation(CodexWakeControl.Stop, chat, 0, chat, 0);
+        var oldRefresh = new CodexWakeView(true, 1, [], [new(chat, 0, "owner", now.AddDays(7), ownerId)], false, false, false);
+        var allowOld = new CodexWakeOperation(CodexWakeControl.Allow, ownerId, null, chat, 0);
+        check(CodexWakeRefreshedOutcome(oldRefresh, stopChat, grant: false) == CodexWakeOlderWorker &&
+            CodexWakeRefreshedOutcome(oldRefresh, allowOld, grant: true) == CodexWakeOlderWorker,
+            "CODEX_WAKE_LOST_REPLY_OLDER_WORKER: after a lost reply, an older worker's owner grant is read as neither a stop nor an allow");
+        var futureRefresh = Current(true, 1, [], [new(chat, 0, "future_kind", null, futureId)], false, false, false);
+        var allowFuture = new CodexWakeOperation(CodexWakeControl.Allow, futureId, null, chat, 0);
+        check(CodexWakeRefreshedOutcome(futureRefresh, stopChat, grant: false) is null && CodexWakeRefreshedOutcome(futureRefresh, allowFuture, grant: true) is null,
+            "CODEX_WAKE_LOST_REPLY_UNKNOWN_KIND: after a lost reply, an unknown row for the chat establishes neither a stop nor an allow");
+        // H2: success is the worker's own confirmation.
+        check(CodexWakeResultText(new(false, "unknown_control_operation"), grant: false, chat, 0) == CodexWakeOlderWorker &&
+            CodexWakeResultText(new(false, "unknown_control_operation"), grant: true, chat, 0) == CodexWakeOlderWorker,
+            "CODEX_WAKE_REPLY_WORKER_CHANGED: a worker replaced by an older one between showing the list and sending refuses the operation, and the pane asks for a restart");
+        check(CodexWakeResultText(new(true, "ok"), grant: false, chat, 0) == CodexWakeUnconfirmed &&
+            CodexWakeResultText(new(true, "ok"), grant: true, chat, 0) == CodexWakeUnconfirmed,
+            "CODEX_WAKE_REPLY_UNCONFIRMED_OLD: a success with no confirmation and no Codex view, as a 1.10.9 worker sends with wake off, never reads as stopped or allowed");
+        check(CodexWakeResultText(new(true, CodexWakeControl.Allowed), grant: true, chat, 0) == "Chat dddddddd can be woken again.",
+            "CODEX_WAKE_REPLY_FINAL_ALLOW: a confirmed final allow reads as done even when the worker omits its now-empty view");
     }
 
     // A status source whose answer the check can change, so a background refresh brings the newer snapshot, not the first one.

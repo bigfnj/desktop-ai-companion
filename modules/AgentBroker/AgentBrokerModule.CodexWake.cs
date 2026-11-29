@@ -65,7 +65,7 @@ public sealed partial class AgentBrokerModule
     // One choice in the Codex chat list. A live row (GrantId empty) names a discovered VS Code chat and its home index; a saved
     // grant names its own stable GrantId (R5) and, when its home is still configured, that home's index (else -1).
     internal sealed record CodexWakeChoiceTarget(Guid Thread, int Home, Guid GrantId, string Kind = "");
-    // What an action sends: the control operation, the request Id (thread, or GrantId for codex-wake-revoke-grant) and the
+    // What an action sends: the control operation, the request Id (thread, or GrantId for CodexWakeControl.StopRetry) and the
     // home index for the index routes.
     internal sealed record CodexWakeOperation(string Operation, Guid Id, int? HomeIndex, Guid Thread, int Home);
 
@@ -123,7 +123,7 @@ public sealed partial class AgentBrokerModule
             if (grant) { refusal = CodexWakeChooseStopped; return null; }
             values.TryGetValue("codexWakeHome", out string? home);
             int index = home == CodexWakeAdditionalHome ? 1 : 0;
-            return new("codex-wake-revoke", thread, index, thread, index);
+            return new(CodexWakeControl.Stop, thread, index, thread, index);
         }
         if (chosen is null || chosen == CodexWakeChooseOption || chosen.Length == 0) { refusal = "Choose a chat, or paste its thread ID."; return null; }
         if (!CodexWakeChoices(current).TryGetValue(chosen, out var target)) { refusal = CodexWakeStaleChoice; return null; }
@@ -131,13 +131,13 @@ public sealed partial class AgentBrokerModule
         {
             // Lane 1129-wake: a listed stop is woken again by its own id, whatever its home; a stop that was not saved is retried
             // with Stop by its id (R7); a saved stop needs nothing more.
-            if (grant) return new("codex-wake-allow", target.GrantId, null, target.Thread, target.Home);
-            if (target.Kind == "revocation_not_saved") return new("codex-wake-revoke-grant", target.GrantId, null, target.Thread, target.Home);
+            if (grant) return new(CodexWakeControl.Allow, target.GrantId, null, target.Thread, target.Home);
+            if (target.Kind == "revocation_not_saved") return new(CodexWakeControl.StopRetry, target.GrantId, null, target.Thread, target.Home);
             refusal = CodexWakeAlreadyStopped; return null;
         }
         if (grant) { refusal = CodexWakeChooseStopped; return null; }
         if (target.Home < 0) { refusal = "That chat's Codex home is no longer set up here."; return null; }
-        return new("codex-wake-revoke", target.Thread, target.Home, target.Thread, target.Home);
+        return new(CodexWakeControl.Stop, target.Thread, target.Home, target.Thread, target.Home);
     }
 
     private async Task<string> CodexWakeAsync(IReadOnlyDictionary<string, string> values, bool grant)
@@ -167,14 +167,17 @@ public sealed partial class AgentBrokerModule
     internal static string? CodexWakeRefreshedOutcome(CodexWakeView? view, CodexWakeOperation operation, bool grant)
     {
         if (view is null) return null;
+        // Codex's second code review (H1): the same rules as the main list. Only a worker with the stop policy is read at all,
+        // only the stop kinds count, and an unknown row for this chat establishes neither a stop nor an allow.
+        if (!CodexWakeStopsPolicy(view)) return CodexWakeOlderWorker;
         string chat = "chat " + operation.Thread.ToString("N")[..8];
-        var stops = view.Grants.Where(g => g is not null).ToArray();
+        bool Matches(CodexWakeGrantView g) => operation.HomeIndex is null ? g.GrantId == operation.Id : g.ThreadId == operation.Thread && g.HomeIndex == operation.Home;
+        if (view.Grants.Any(g => g is not null && !CodexWakeStopKind(g.Kind) && Matches(g))) return null;
+        var stops = view.Grants.Where(g => g is not null && CodexWakeStopKind(g.Kind)).ToArray();
         // P2-b (round 3): an unreadable ledger proves no absence; only an entry that is there counts.
         bool ledger = !view.GrantsUnavailable;
         // Lane 1129-wake: the list holds the owner's stops. An operation without a home index names a stop by its own id.
-        var here = operation.HomeIndex is null
-            ? stops.Where(g => g.GrantId == operation.Id).ToArray()
-            : stops.Where(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home).ToArray();
+        var here = stops.Where(Matches).ToArray();
         if (grant)
         {
             if (here.Length > 0) return "No answer from the broker. The refreshed list still shows " + chat + " stopped.";
@@ -186,12 +189,20 @@ public sealed partial class AgentBrokerModule
         return ledger ? "No answer from the broker. The refreshed list does not show " + chat + " stopped." : null;
     }
 
+    internal const string CodexWakeUnconfirmed = "The broker did not confirm the change. Press Refresh status and check again.";
+
     internal static string CodexWakeResultText(ControlResponse? response, bool grant, Guid thread, int home)
     {
         string chat = thread == Guid.Empty ? "That chat" : "Chat " + thread.ToString("N")[..8];
         if (response is null) return CodexWakeNoAnswer;
         if (response.Success && response.Snapshot?.CodexWake is { } replied && !CodexWakeStopsPolicy(replied)) return CodexWakeOlderWorker;
-        if (response.Success) return grant ? chat + " can be woken again." : chat + " is no longer woken.";
+        // Codex's second code review (H2): only the worker's own confirmation of this operation is success. "ok", or a success
+        // with no Codex view (what a 1.10.9 worker sends with wake off and no grants), confirms nothing.
+        if (response.Success && response.Code == (grant ? CodexWakeControl.Allowed : CodexWakeControl.Stopped))
+            return grant ? chat + " can be woken again." : chat + " is no longer woken.";
+        if (response.Success) return CodexWakeUnconfirmed;
+        // A worker that does not know the operation is older than this pane (it changed between showing the list and sending).
+        if (response.Code == "unknown_control_operation") return CodexWakeOlderWorker;
         return response.Code switch
         {
             "codex_wake_not_saved" => "Not saved: the chat is still stopped.",
@@ -209,6 +220,10 @@ public sealed partial class AgentBrokerModule
     internal string CodexWakeGrantsText()
     {
         var view = snapshot?.CodexWake;
+        // Codex's second code review (M): an unreadable list is reported whatever the switches say, so an owner can see before
+        // turning wake back on that the stops could not be read.
+        if (CodexWakeStopsPolicy(view) && view!.GrantsUnavailable && !view.Grants.Any(grant => grant is not null && CodexWakeStopKind(grant.Kind)))
+            return CodexWakeStopsUnreadable;
         // P8: "Off." only when neither the saved switch nor the running worker wakes chats and nothing is granted.
         if (!settings.CodexQueueWake && view is not { Enabled: true } && (view is null || view.Grants.Length == 0)) return "Off.";
         if (view is null) return "Unknown until the broker reports.";

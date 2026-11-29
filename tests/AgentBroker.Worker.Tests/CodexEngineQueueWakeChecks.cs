@@ -569,16 +569,19 @@ internal static class CodexEngineQueueWakeChecks
             check(grants.View(DateTimeOffset.UtcNow) is { Owner.Count: 0, Automatic.Count: 1 },
                 "CODEX_WAKE_OWNER_GRANT_MCP_NEVER: MCP calls create only the automatic grant, never an owner grant (end to end)");
 
-            var revoked = await Control(options, new ControlRequest("codex-wake-revoke", t, HomeIndex: 0));
+            var oldName = await Control(options, new ControlRequest("codex-wake-revoke", t, HomeIndex: 0));
+            var revoked = await Control(options, new ControlRequest(CodexWakeControl.Stop, t, HomeIndex: 0));
             await Rpc(client, "tools/call", Meta(new { }, withThread: true, tool: "list_sessions"));
             var stopListed = revoked.Snapshot?.CodexWake?.Grants.SingleOrDefault(g => g.ThreadId == t);
-            check(revoked.Success && stopListed is { Kind: "stopped", HomeIndex: 0 } && grants.IsTombstoned(t, HomeA, e) && grants.IsStopped(t, HomeA) &&
-                grants.View(DateTimeOffset.UtcNow).Automatic.Count == 0,
+            // Lane 1129-wake round 5: the stop is confirmed by its own code, and the 1.10.9 name is no longer an operation.
+            check(revoked.Success && revoked.Code == CodexWakeControl.Stopped && stopListed is { Kind: "stopped", HomeIndex: 0 } &&
+                grants.IsTombstoned(t, HomeA, e) && grants.IsStopped(t, HomeA) && grants.View(DateTimeOffset.UtcNow).Automatic.Count == 0 &&
+                !oldName.Success && oldName.Code == "unknown_control_operation",
                 "CODEX_WAKE_OWNER_REVOKE_CONTROL: stopping over the control pipe lists the stop, removes the grant, and the next MCP call does not re-create one");
             // Lane 1129-wake: Wake this chat again over the control pipe ends the stop, by thread and home or by the stop's id.
             var allowed = await Control(options, new ControlRequest("codex-wake-allow", CodexQueueAdapter.GrantIdOf(t, HomeA)));
             var unknownStop = await Control(options, new ControlRequest("codex-wake-allow", Guid.NewGuid()));
-            CheckDetail(check, allowed.Success && allowed.Snapshot?.CodexWake?.Grants.Any(g => g.ThreadId == t) == false && !grants.IsStopped(t, HomeA) &&
+            CheckDetail(check, allowed.Success && allowed.Code == CodexWakeControl.Allowed && allowed.Snapshot?.CodexWake?.Grants.Any(g => g.ThreadId == t) == false && !grants.IsStopped(t, HomeA) &&
                 !grants.IsTombstoned(t, HomeA, e) && new CodexWakeGrantStore(scratch.Root).IsEligible(t, HomeA, e, DateTimeOffset.UtcNow) &&
                 !unknownStop.Success && unknownStop.Code == "codex_wake_unknown_grant",
                 "CODEX_WAKE_ALLOW_CONTROL: the control pipe wakes a stopped chat again, saved for a restart, and an unknown stop id is refused", () => unknownStop.Code);

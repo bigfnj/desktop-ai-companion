@@ -8567,6 +8567,13 @@ N-codex-wake-default-on-01, the owner's decisions of 2026-11-29 (rows 1 and 2), 
   guessing which side is right could silently drop an opt-out.
 - With no Codex wake report from the running worker yet, the pane sends no stop or allow ("has not reported Codex wake yet"),
   because it cannot tell which policy that worker runs, and a 1.10.9 worker answers "saved" to a stop it did not record.
+- Round 5 (Codex's second code review). The response paths follow the same rule. Stop and its retry are sent as
+  `codex-wake-stop` and `codex-wake-stop-retry`, names a 1.10.9 worker answers with unknown_control_operation (the pane then
+  asks for a restart); the 1.10.9 names are gone. A 1.10.10 worker confirms each change with its own code
+  (`codex_wake_stopped`, `codex_wake_allowed`), and the pane reads success only from that code, so a 1.10.9 "ok" with no Codex
+  view never reads as stopped, while a confirmed final allow whose view is now omitted still reads as done. After a lost reply
+  the refreshed view is read only if it carries Stops, and only the stop kinds count; an unknown row for the chat proves
+  neither a stop nor an allow. An unreadable stop list is reported even with wake off.
 - The standalone installer writes fresh settings through New-FreshAgentBrokerSettings (Claude wake on; Codex wake not written,
   so it reads on); its -SelfTest pins the values and runtime-hardening-selftest.ps1 pins the call at the install site.
 
