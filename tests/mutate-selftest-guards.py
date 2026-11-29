@@ -31010,6 +31010,66 @@ CASES = (
      b"        expected = 1\n",
      None, None, MUTATION_UNITTESTS, None,
      ("test_PIN_CHECK_COUNTS_ARE_THE_WITNESS_OWN", "test_PIN_CHECK_WHOLE_INVENTORY_WITNESS")),
+    # N-shared-runner-exit-paths-01 (marathon-1106 DECISIONS 30, 31): each exit-path action put back to its old shape, or to
+    # the narrowest form of it, one per case, graded by test_mutation_harness_lifecycle.py's two exit-path classes.
+    ("lane 1108-t: pin exit path records the artefacts only after a successful rebuild (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'    report["finalArtifacts"] = final_artifacts(families)\n',
+     b'    report["finalArtifacts"] = final_artifacts(families) if rebuilt else {}\n',
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_pin_a_failed_restored_rebuild_still_records_the_artefacts",
+      "test_pin_a_failed_restore_refuses_the_rebuild_and_still_reports")),
+    ("lane 1108-t: pin exit path skips the rebuild after an interrupt again (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'                runner.build(family, "interrupted-restore-build-" + family)\n',
+     b'                pass\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_an_interrupt_rebuilds_before_it_reports"),
+    ("lane 1108-t: pin exit path rebuilds sources it could not restore (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'    if not restored:\n        report["restoredBuild"] = "REFUSED',
+     b'    if False:\n        report["restoredBuild"] = "REFUSED',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_failed_restore_refuses_the_rebuild_and_still_reports"),
+    ("lane 1108-t: pin exit path loses the report when results.json cannot be written (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'    except BaseException as error:\n        print("REPORT_WRITE_FAILED " + type(error).__name__',
+     b'    except ValueError as error:\n        print("REPORT_WRITE_FAILED " + type(error).__name__',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_report_that_cannot_be_written_goes_to_stdout"),
+    ("lane 1108-t: pin exit path releases its lock unguarded again (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'        for action, release in (("close", lambda: os.close(lock)), ("unlink", lock_path.unlink)):\n'
+     b'            try:\n'
+     b'                release()\n'
+     b'            except BaseException as error:\n'
+     b'                failed = True\n'
+     b'                print(f"LOCK_RELEASE_FAILED {action}: {type(error).__name__}: {error}", flush=True)\n',
+     b'        os.close(lock)\n'
+     b'        lock_path.unlink()\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_lock_that_cannot_be_removed_fails_the_run_after_the_report"),
+    ("lane 1108-t: hygiene exit path records the artefacts only after a successful rebuild (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'    report["finalArtifacts"] = final_artifacts(runner)\n',
+     b'    if report["artifactsRestored"] is True:\n        report["finalArtifacts"] = final_artifacts(runner)\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_failed_rebuild_still_records_the_artefacts"),
+    ("lane 1108-t: hygiene exit path loses the report when results.json cannot be written (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'    except BaseException as error:\n        print(f"REPORT_WRITE_FAILED',
+     b'    except ValueError as error:\n        print(f"REPORT_WRITE_FAILED',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_report_that_cannot_be_written_goes_to_stdout"),
+    ("lane 1108-t: hygiene exit path starts its runner outside the guarded block again (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'    runner = None\n    healthy = None\n    primary = None\n    try:\n'
+     b'        # Inside the guarded block (N-shared-runner-exit-paths-01): a runner that cannot write its source backups still\n'
+     b'        # leaves a report saying so.\n'
+     b'        runner = Runner(evidence, selected, inventory, extras)\n',
+     b'    runner = Runner(evidence, selected, inventory, extras)\n    healthy = None\n    primary = None\n    try:\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_runner_that_cannot_start_still_reports"),
     # ---- lane bl/d ----
     # Backlog burn-down 2026-11-25, lane D (host-modules). Classic window geometry in FormCompanion, graded by
     # --hardening-selftest's staged pets. "lane bl/d:" for one --only.

@@ -15,8 +15,10 @@ check starts one synthetic child of this interpreter and stops it by its process
 """
 
 import contextlib
+import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -557,6 +559,224 @@ class HarnessConsoleTests(unittest.TestCase):
     def test_agentflow_main_writes_utf8_under_cp1252(self):
         self.assert_utf8_after_main(load("mutate-agentflow"), ["mutate-agentflow.py", "--check-patterns"],
                                     check_patterns=lambda: 0)
+
+
+# ---- lane 1108-t ----
+# N-shared-runner-exit-paths-01 (marathon-1106 DECISIONS 30 and 31): the two AgentBroker mutation runners record their
+# artefacts' identities on every exit path, guard every action of their exit path on its own, and write their report
+# whatever happens. Each runner's REAL main() and exit path run here with its Runner replaced by a stand-in that fails
+# where a case says; nothing is built, no repository source is read or written, and the scratch is a temporary folder.
+class PinRunnerExitPathTests(unittest.TestCase):
+    HEALTHY = {"AgentBroker.Worker.Tests.dll": {"sha256": "healthy-tests"}, "AgentBroker.Worker.dll": {"sha256": "healthy-worker"}}
+    MUTANT = {"AgentBroker.Worker.Tests.dll": {"sha256": "healthy-tests"}, "AgentBroker.Worker.dll": {"sha256": "mutant-worker"}}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pin = load("run_agentbroker_pin_diagnostic_mutations")
+
+    def run_main(self, witness_error=None, restore_error=None, restored_error=None, write_error=None, unlink_error=None):
+        scratch = tempfile.TemporaryDirectory(prefix="pin-exit-path-")
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        (root / "src").mkdir()
+        (root / "src" / "A.cs").write_bytes(b"synthetic original")
+        disk = {"worker": dict(self.HEALTHY)}
+        calls = []
+        healthy_set, mutant_set = self.HEALTHY, self.MUTANT
+
+        class StandIn:
+            def __init__(self, evidence):
+                self.original = {"src/A.cs": b"synthetic original"}
+                self.steps = [{"label": "synthetic", "output": "not kept"}]
+                self.built_artifacts = {}
+                self.mutation_attempted = False
+
+            def healthy(self, prefix, families, witnesses):
+                calls.append(("healthy", prefix))
+                if prefix == "restored" and restored_error is not None:
+                    raise restored_error
+                for family in families:
+                    disk[family] = dict(healthy_set)
+                    self.built_artifacts[family] = dict(disk[family])
+
+            def witness(self, witness):
+                self.mutation_attempted = True
+                disk["worker"] = dict(mutant_set)
+                if witness_error is not None:
+                    raise witness_error
+                return {"name": witness.name, "verdict": "FIRED"}
+
+            def restore(self):
+                calls.append(("restore",))
+                if restore_error is not None:
+                    raise restore_error
+
+            def build(self, family, label):
+                calls.append(("build", label))
+                disk[family] = dict(healthy_set)
+
+        name = next(w.name for w in self.pin.WITNESSES if w.family == "worker")
+        evidence = root / "artifacts" / "pin-diagnostic-mutations-exitpath"
+        argv = ["run_agentbroker_pin_diagnostic_mutations.py", "--apply", "--case", name, "--output", str(evidence)]
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(self.pin, "ROOT", root))
+            stack.enter_context(patch.object(self.pin, "Runner", StandIn))
+            stack.enter_context(patch.object(self.pin, "artifact_snapshot", lambda family, missing_ok=False: dict(disk[family])))
+            stack.enter_context(patch.object(sys, "argv", argv))
+            if write_error is not None:
+                stack.enter_context(patch.object(Path, "write_text", side_effect=write_error))
+            if unlink_error is not None:
+                stack.enter_context(patch.object(Path, "unlink", side_effect=unlink_error))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            code = self.pin.main()
+        results = evidence / "results.json"
+        report = json.loads(results.read_text(encoding="utf-8")) if results.is_file() else None
+        return code, report, calls, out.getvalue(), root / "artifacts" / ".pin-diagnostics-mutation.lock"
+
+    def test_pin_a_clean_run_records_healthy_artefacts(self):
+        # WITNESS for the fault cases below: with nothing failing, the stand-in run passes and its final artefacts are the
+        # baseline's, so a case that fails is failing on its fault.
+        code, report, calls, out, lock = self.run_main()
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), out)
+        self.assertEqual(report["finalArtifacts"], {"worker": self.HEALTHY})
+        self.assertIs(report["finalArtifactsMatchBaseline"], True)
+        self.assertFalse(lock.exists())
+
+    def test_pin_a_failed_restored_rebuild_still_records_the_artefacts(self):
+        code, report, calls, out, lock = self.run_main(witness_error=RuntimeError("synthetic witness failure"),
+                                                       restored_error=RuntimeError("synthetic rebuild failure"))
+        self.assertEqual(code, 1)
+        self.assertIsNotNone(report, "pin runner: the report is written after a failed rebuild")
+        self.assertEqual(report["verdict"], "FAIL")
+        self.assertEqual(report["finalArtifacts"], {"worker": self.MUTANT},
+                         "pin runner: the artefacts a failed rebuild left behind are recorded")
+        self.assertIs(report["finalArtifactsMatchBaseline"], False)
+        self.assertIn("synthetic rebuild failure", report["restorationOrFinalCheckError"])
+        self.assertFalse(lock.exists())
+
+    def test_pin_an_interrupt_rebuilds_before_it_reports(self):
+        code, report, calls, out, lock = self.run_main(witness_error=KeyboardInterrupt())
+        self.assertEqual((code, report["verdict"]), (1, "INTERRUPTED"))
+        self.assertIn(("build", "interrupted-restore-build-worker"), calls,
+                      "pin runner: an interrupt still rebuilds the restored sources, so no mutant DLL is left")
+        self.assertNotIn(("healthy", "restored"), calls, "pin runner: no regression run after an interrupt")
+        self.assertTrue(report["restoredBuild"].startswith("REBUILT_AFTER_INTERRUPT"), report["restoredBuild"])
+        self.assertEqual(report["finalArtifacts"], {"worker": self.HEALTHY})
+        self.assertIs(report["finalArtifactsMatchBaseline"], True)
+
+    def test_pin_a_failed_restore_refuses_the_rebuild_and_still_reports(self):
+        code, report, calls, out, lock = self.run_main(witness_error=RuntimeError("synthetic witness failure"),
+                                                       restore_error=RuntimeError("synthetic restore failure"))
+        self.assertEqual(code, 1)
+        self.assertIs(report["sourceBytesRestored"], False)
+        self.assertTrue(report["restoredBuild"].startswith("REFUSED"), report["restoredBuild"])
+        self.assertNotIn(("healthy", "restored"), calls, "pin runner: sources not restored are never rebuilt")
+        self.assertEqual(report["finalArtifacts"], {"worker": self.MUTANT})
+        self.assertIn("synthetic restore failure", report["sourceRestoreError"])
+        self.assertFalse(lock.exists())
+
+    def test_pin_a_report_that_cannot_be_written_goes_to_stdout(self):
+        code, report, calls, out, lock = self.run_main(write_error=OSError("synthetic disk full"))
+        self.assertEqual(code, 1)
+        self.assertIn("REPORT_WRITE_FAILED OSError: synthetic disk full; the report follows", out)
+        self.assertIn('"finalArtifacts"', out, "pin runner: the unwritten report is printed whole")
+        self.assertFalse(lock.exists(), "pin runner: the lock is released after a failed report write")
+
+    def test_pin_a_lock_that_cannot_be_removed_fails_the_run_after_the_report(self):
+        code, report, calls, out, lock = self.run_main(unlink_error=PermissionError("synthetic lock held"))
+        self.assertEqual(code, 1, "pin runner: a lock left behind fails the run")
+        self.assertIsNotNone(report, "pin runner: the report is written before the lock is released")
+        self.assertIn("LOCK_RELEASE_FAILED unlink: PermissionError: synthetic lock held", out)
+
+
+class HygieneRunnerExitPathTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.hygiene = load("run_agentbroker_hygiene_mutations")
+
+    def scratch_root(self):
+        scratch = tempfile.TemporaryDirectory(prefix="hygiene-exit-path-")
+        self.addCleanup(scratch.cleanup)
+        return Path(scratch.name)
+
+    def stand_in(self, restored_error=None, start_error=None):
+        class StandIn:
+            groups = [("core", ("--hygiene-only",))]
+            sources = []
+            original = {}
+            steps = []
+            cleanup_errors = []
+            mutation_attempted = True
+
+            def __init__(self, *args):
+                if start_error is not None:
+                    raise start_error
+
+            def restore(self):
+                pass
+
+            def healthy(self, phase):
+                if phase == "restored" and restored_error is not None:
+                    raise restored_error
+                return {"artifacts": {"core": {}}, "groups": []}
+
+            def witness(self, witness, healthy):
+                return {"name": witness.name, "verdict": "FIRED"}
+        return StandIn
+
+    def run_main(self, runner_class, write_error=None):
+        root = self.scratch_root()
+        argv = ["run_agentbroker_hygiene_mutations.py", "--apply", "--case", self.hygiene.WITNESSES[0].name,
+                "--output", "artifacts/hygiene-exit-path"]
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(self.hygiene, "ROOT", root))
+            stack.enter_context(patch.object(self.hygiene, "Runner", runner_class))
+            stack.enter_context(patch.object(sys, "argv", argv))
+            if write_error is not None:
+                stack.enter_context(patch.object(Path, "write_text", side_effect=write_error))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            code = self.hygiene.main()
+        results = root / "artifacts" / "hygiene-exit-path" / "results.json"
+        return code, (json.loads(results.read_text(encoding="utf-8")) if results.is_file() else None), out.getvalue()
+
+    def test_hygiene_a_clean_run_reports_its_artefacts(self):
+        # WITNESS for the fault cases below.
+        code, report, out = self.run_main(self.stand_in())
+        self.assertEqual((code, report["verdict"]), (0, "PASS"), out)
+        self.assertIn("core", report["finalArtifacts"])
+
+    def test_hygiene_a_failed_rebuild_still_records_the_artefacts(self):
+        root = self.scratch_root()
+        folder = root / self.hygiene.PROJECTS["core"][1]
+        folder.mkdir(parents=True)
+        names = list(self.hygiene.PROOF_FIELDS["core"][1].values())
+        for name in names:
+            (folder / name).write_bytes(("mutant:" + name).encode("ascii"))
+        report = {}
+        with patch.object(self.hygiene, "ROOT", root):
+            ok = self.hygiene.cleanup_owned(self.stand_in(restored_error=RuntimeError("synthetic rebuild failure"))(),
+                                            {"artifacts": {"core": {}}}, report)
+        self.assertFalse(ok)
+        self.assertIs(report["artifactsRestored"], False)
+        self.assertIn("synthetic rebuild failure", report["artifactCleanupError"])
+        self.assertEqual({name: identity["sha256"] for name, identity in report["finalArtifacts"]["core"].items()},
+                         {name: hashlib.sha256(("mutant:" + name).encode("ascii")).hexdigest() for name in names},
+                         "hygiene runner: the artefacts a failed rebuild left behind are recorded")
+
+    def test_hygiene_a_report_that_cannot_be_written_goes_to_stdout(self):
+        code, report, out = self.run_main(self.stand_in(), write_error=OSError("synthetic disk full"))
+        self.assertEqual(code, 1)
+        self.assertIn("REPORT_WRITE_FAILED OSError: synthetic disk full; the report follows", out)
+        self.assertIn('"finalArtifacts"', out, "hygiene runner: the unwritten report is printed whole")
+
+    def test_hygiene_a_runner_that_cannot_start_still_reports(self):
+        code, report, out = self.run_main(self.stand_in(start_error=OSError("synthetic backup failure")))
+        self.assertEqual(code, 1)
+        self.assertIsNotNone(report, "hygiene runner: a run that could not start still writes its report")
+        self.assertEqual(report["verdict"], "FAIL")
+        self.assertIn("synthetic backup failure", report["error"])
 
 
 if __name__ == "__main__":

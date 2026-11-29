@@ -1229,6 +1229,7 @@ class Runner:
         self.serial = 0
         self.steps: list[dict] = []
         self.built_artifacts: dict[str, dict] = {}
+        self.mutation_attempted = False
         backups = []
         for index, (relative, raw) in enumerate(self.original.items(), start=1):
             name = f"source-{index:02d}.bytes"
@@ -1256,6 +1257,7 @@ class Runner:
         relative = SOURCES[witness.source]
         changed = mutated_source(witness, self.original[relative])
         self.owned_current[relative] = changed
+        self.mutation_attempted = True
         refuse_links(ROOT / relative)
         (ROOT / relative).write_bytes(changed)
 
@@ -1466,6 +1468,95 @@ class Runner:
             self.restore()
 
 
+def final_artifacts(families) -> dict:
+    """Each family's artefacts as they are on disk now, each family read on its own and a missing file recorded as None,
+    so whatever went wrong before, the record says what the bin folders hold (N-shared-runner-exit-paths-01)."""
+    result = {}
+    for family in families:
+        try:
+            result[family] = artifact_snapshot(family, missing_ok=True)
+        except BaseException as error:
+            result[family] = {"unreadable": type(error).__name__ + ": " + str(error)}
+    return result
+
+
+def artifacts_match(baseline: dict, final: dict) -> bool:
+    for family, components in baseline.items():
+        current = final.get(family) or {}
+        for name, identity in components.items():
+            observed = current.get(name)
+            if not isinstance(observed, dict) or observed.get("sha256") != identity["sha256"]:
+                return False
+    return True
+
+
+def finish_run(runner, report: dict, families, selected, interrupted: bool, baseline_artifacts) -> bool:
+    """main()'s exit path, one guarded action at a time; True when any of them failed. The sources first (a rebuild of
+    sources not at their initial bytes is refused); then the restored rebuild: the healthy build and regression run, or
+    after an interrupt the build alone, so a mutant's DLLs are not left behind; then, on every path, the artefacts'
+    identities, compared with the healthy baseline build when there was one; then the steps."""
+    failed = False
+    restored = False
+    try:
+        runner.restore()
+        restored = True
+    except BaseException as error:
+        failed = True
+        report["sourceRestoreError"] = type(error).__name__ + ": " + str(error)
+    report["sourceBytesRestored"] = restored
+    try:
+        report["sourceSha256After"] = {relative: sha256(read_source(relative)) for relative in runner.original}
+    except BaseException as error:
+        failed = True
+        report["sourceSha256AfterError"] = type(error).__name__ + ": " + str(error)
+    rebuilt = False
+    if not restored:
+        report["restoredBuild"] = "REFUSED: the sources are not at their initial bytes, so a rebuild would build what is there"
+    elif interrupted and not getattr(runner, "mutation_attempted", True):
+        report["restoredBuild"] = "NOT_NEEDED: interrupted before any mutation was written"
+    elif interrupted:
+        try:
+            for family in families:
+                runner.build(family, "interrupted-restore-build-" + family)
+            rebuilt = True
+            report["restoredBuild"] = "REBUILT_AFTER_INTERRUPT: built only, no regression run after an interrupt"
+        except BaseException as error:
+            failed = True
+            report["restoredBuild"] = "FAILED: " + type(error).__name__ + ": " + str(error)
+    else:
+        try:
+            runner.healthy("restored", families, selected)
+            rebuilt = True
+            report["restoredBuildAndRegression"] = "PASS"
+        except BaseException as error:
+            failed = True
+            report["restorationOrFinalCheckError"] = type(error).__name__ + ": " + str(error)
+    report["finalArtifacts"] = final_artifacts(families)
+    report["finalArtifactsMatchBaseline"] = None if baseline_artifacts is None else artifacts_match(baseline_artifacts, report["finalArtifacts"])
+    if rebuilt and report["finalArtifactsMatchBaseline"] is False:
+        failed = True
+        report["finalArtifactsError"] = "RESTORED_ARTIFACT_MISMATCH: the rebuilt artefacts differ from the healthy baseline build"
+    try:
+        report["steps"] = [{key: value for key, value in step.items() if key != "output"} for step in runner.steps]
+    except BaseException as error:
+        failed = True
+        report["stepsError"] = type(error).__name__ + ": " + str(error)
+    return failed
+
+
+def write_report(evidence: Path, report: dict) -> bool:
+    """results.json, or, when it cannot be written, the same report on stdout after a REPORT_WRITE_FAILED line: the report
+    is the run's only record, and its write was the one action whose failure lost it."""
+    text = json.dumps(report, indent=2, default=str) + "\n"
+    try:
+        (evidence / "results.json").write_text(text, encoding="utf-8")
+        return True
+    except BaseException as error:
+        print("REPORT_WRITE_FAILED " + type(error).__name__ + ": " + str(error) + "; the report follows", flush=True)
+        print(text, flush=True)
+        return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true", help="Run serial builds and temporary reporting-only mutations.")
@@ -1521,10 +1612,12 @@ def main() -> int:
     runner = None
     failed = False
     interrupted = False
+    baseline_artifacts = None
     try:
         runner = Runner(evidence)
         report["sourceSha256Before"] = {relative: sha256(raw) for relative, raw in runner.original.items()}
         runner.healthy("baseline", families, tuple(selected))
+        baseline_artifacts = {family: dict(runner.built_artifacts[family]) for family in families}
         for witness in selected:
             report["witnesses"].append(runner.witness(witness))
         report["verdict"] = "PASS"
@@ -1534,25 +1627,23 @@ def main() -> int:
         report["error"] = type(error).__name__ + ": " + str(error)
         report["verdict"] = "INTERRUPTED" if interrupted else "FAIL"
     finally:
-        if runner is not None:
+        # marathon-1106 DECISIONS 30 and 31 (N-shared-runner-exit-paths-01): every action from here on is guarded on its
+        # own, so one that fails cannot skip the next, the artefacts' identities are recorded on every exit path, and the
+        # report is written whatever happens. Restore and rebuild used to share one try (a failed rebuild recorded no
+        # identities), an interrupt skipped the rebuild and left a mutant's DLLs, and a failed report write lost the run.
+        if runner is not None and finish_run(runner, report, families, tuple(selected), interrupted, baseline_artifacts):
+            failed = True
+        if failed and report["verdict"] == "PASS":
+            report["verdict"] = "FAIL"
+        report["finishedUtc"] = utc_now()
+        if not write_report(evidence, report):
+            failed = True
+        for action, release in (("close", lambda: os.close(lock)), ("unlink", lock_path.unlink)):
             try:
-                runner.restore()
-                report["sourceBytesRestored"] = True
-                report["sourceSha256After"] = {relative: sha256(read_source(relative)) for relative in runner.original}
-                if not interrupted:
-                    runner.healthy("restored", families, tuple(selected))
-                    report["restoredBuildAndRegression"] = "PASS"
+                release()
             except BaseException as error:
                 failed = True
-                report["verdict"] = "FAIL"
-                report["restorationOrFinalCheckError"] = type(error).__name__ + ": " + str(error)
-            report["steps"] = [{key: value for key, value in step.items() if key != "output"} for step in runner.steps]
-        report["finishedUtc"] = utc_now()
-        try:
-            (evidence / "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        finally:
-            os.close(lock)
-            lock_path.unlink()
+                print(f"LOCK_RELEASE_FAILED {action}: {type(error).__name__}: {error}", flush=True)
     print(json.dumps({"verdict": report["verdict"], "witnesses": len(report["witnesses"]),
                       "sourceBytesRestored": report.get("sourceBytesRestored", False),
                       "report": str(evidence / "results.json")}, indent=2), flush=True)
