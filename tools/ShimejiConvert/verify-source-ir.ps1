@@ -79,7 +79,7 @@ $caseNames = @('ordered-reference-overrides', 'raw-parameters-and-images', 'scri
 $tickCaseNames = @('graph-bindings-and-origins', 'sprite-pixels-and-identity', 'lifecycle-parameters',
     'expression-refusal', 'mixed-pose-geometry', 'explicit-right-geometry', 'pair-anchor-cache', 'pair-anchor-preload-order', 'pair-anchor-identity',
     'right-only-refusal', 'right-path-refusal', 'existing-output-refusal', 'private-action-reference-refusal',
-    'private-behavior-action-refusal', 'java-literal-refusal', 'sprite-dpi72', 'declaration-order', 'missing-add-false',
+    'private-behavior-action-refusal', 'java-hex-literals', 'java-whitespace-literals', 'sprite-dpi72', 'declaration-order', 'missing-add-false',
     'duplicate-root-last-definition', 'enclosing-conditions', 'prepare-all-members', 'cross-schema-refusal',
     'toggle-refusal', 'information-refusal', 'own-set-binding-reset', 'action-schema-refusal',
     'ignored-reference-lists', 'cross-member-pack-metadata', 'composite-cycle-refusal', 'composite-depth-refusal',
@@ -573,9 +573,9 @@ $mutations = @(
     [pscustomobject]@{ Name = 'tick-private-behavior-action'; Path = $emitter; Witness = 'private-behavior-action-refusal'
         Old = '_globalActions.Contains(runs)'
         New = '_actions.ContainsKey(runs)' },
-    [pscustomobject]@{ Name = 'tick-java-only-literal'; Path = $emitter; Witness = 'java-literal-refusal'
-        Old = 'if (javaOnlyNumber) throw new InvalidDataException('
-        New = 'if (javaOnlyNumber && literal == "__never__") throw new InvalidDataException(' },
+    [pscustomobject]@{ Name = 'tick-java-only-literal'; Path = $emitter; Witness = 'java-hex-literals'
+        Old = 'return E(tag, new XAttribute("name", attribute.Name), new XAttribute("value", attribute.RawValue),'
+        New = 'if (attribute.RawValue == "0x1p4") throw new InvalidDataException("hex literal refused"); return E(tag, new XAttribute("name", attribute.Name), new XAttribute("value", attribute.RawValue),' },
     [pscustomobject]@{ Name = 'review-materialization-cumulative'; Path = $parser; Witness = 'source-materialization-budget'
         Old = 'materializationCharacters += 32 + keyPrefixCharacters + 2 * canonical + raw;'
         New = 'materializationCharacters = 32 + keyPrefixCharacters + 2 * canonical + raw;' },
