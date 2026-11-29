@@ -1,0 +1,113 @@
+using System.Net;
+using AgentBroker.ClaudeAdapter;
+using AgentBroker.CodexDesktopAdapter;
+using Microsoft.Extensions.Primitives;
+using Microsoft.Win32.SafeHandles;
+
+namespace AgentBroker.Worker.Adapters;
+
+internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
+{
+    // The broker's reference survives an installation replacement. FileShare.Delete lets the
+    // updater retire this version. A new worker gets a new reference at process startup.
+    private static readonly Lazy<SafeFileHandle?> WorkerImage = new(OpenWorkerImage);
+    private readonly SafeFileHandle? workerImage = WorkerImage.Value;
+    private readonly SemaphoreSlim signatureChecks = new(2);
+    private readonly CodexEnrollmentPublisherCache publishers = new(TimeProvider.System);
+
+    public CodexEnrollmentCheck Check(HttpContext request, Guid localBrokerId, Guid metadataThreadId,
+        CodexQueueTarget target, CancellationToken stop)
+    {
+        if (!OperatingSystem.IsWindows() || stop.IsCancellationRequested || localBrokerId == Guid.Empty ||
+            request.Items["agentbroker.identity"] is not Guid caller || caller != localBrokerId || request.Request.IsHttps ||
+            request.Connection.RemoteIpAddress is not { } remote || request.Connection.LocalIpAddress is not { } local ||
+            metadataThreadId == Guid.Empty || metadataThreadId != target.ThreadId) return Refuse("caller_unresolved");
+        try
+        {
+            var client = new IPEndPoint(remote, request.Connection.RemotePort);
+            var server = new IPEndPoint(local, request.Connection.LocalPort);
+            if (LoopbackConnectionOwner.Resolve(client, server) is not int peerPid) return Refuse("caller_unresolved");
+            using var peer = new KernelProcessImage(peerPid);
+            if (!peer.IsCurrentUser || peer.HasExited) return Refuse("caller_unresolved");
+            request.Request.Headers.TryGetValue(CodexStdinOrigin.HeaderName, out var header);
+            var route = CheckRoute(target.Engine, peerPid, peer.StartFileTime, header, () => CheckBridge(peer),
+                () => WindowsCallerProcessResolver.ParentOf(peerPid));
+            if (route.Route == CodexEnrollmentRoute.None) return route;
+            string reason = VerifyEngine(target, stop);
+            if (reason != "ok") return Refuse(reason);
+            if (stop.IsCancellationRequested || peer.HasExited || LoopbackConnectionOwner.Resolve(client, server) != peerPid)
+                return Refuse("caller_unresolved");
+            return route;
+        }
+        catch (Exception error) when (CodexImageFile.ObservationError(error)) { return Refuse("image_identity_unavailable"); }
+    }
+
+    private static CodexEnrollmentCheck Refuse(string reason) => new(CodexEnrollmentRoute.None, reason);
+
+    private string VerifyEngine(CodexQueueTarget target, CancellationToken stop)
+    {
+        if (!signatureChecks.Wait(0)) return "image_identity_unavailable";
+        var verification = Task.Run(() =>
+        {
+            try
+            {
+                using var image = CodexEngineImage.Open(target, (path, file) => publishers.Verify(target.Engine, path, file), out string reason);
+                return reason;
+            }
+            catch (Exception ex) when (CodexImageFile.ObservationError(ex)) { return "image_identity_unavailable"; }
+            finally { signatureChecks.Release(); }
+        });
+        try { return verification.WaitAsync(TimeSpan.FromSeconds(6), stop).GetAwaiter().GetResult(); }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException) { return "image_identity_unavailable"; }
+    }
+
+    internal static CodexEnrollmentCheck CheckRoute(CodexEngine holder, int peerPid, ulong peerCreated, StringValues header,
+        Func<string> verifyBridge, Func<int> directParent)
+    {
+        if (peerPid == holder.Pid && peerCreated == holder.CreationFileTime)
+            return header.Count == 0 ? new(CodexEnrollmentRoute.DirectHttp, "ok") : Refuse("stdin_origin_unverified");
+        string bridge = verifyBridge();
+        if (bridge != "ok") return Refuse(bridge);
+        var origin = CodexStdinOrigin.Parse(header);
+        if (origin is null || origin.Pid != holder.Pid || origin.CreationFileTime != holder.CreationFileTime)
+            return Refuse("stdin_origin_unverified");
+        if (directParent() != origin.Pid || origin.CreationFileTime > peerCreated) return Refuse("parent_mismatch");
+        return new(CodexEnrollmentRoute.StdioBridge, "ok");
+    }
+
+    private string CheckBridge(KernelProcessImage peer)
+    {
+        if (workerImage is null ||
+            !string.Equals(Path.GetFileName(peer.ImagePath), "AgentBroker.Worker.exe", StringComparison.OrdinalIgnoreCase))
+            return "bridge_unverified";
+        using var process = CodexImageFile.OpenProcess((uint)peer.ProcessId);
+        if (CodexImageFile.Created(process) != peer.StartFileTime) return "bridge_unverified";
+        return CompareBridgeImage(process, workerImage);
+    }
+
+    internal static string CompareBridgeImage(SafeProcessHandle process, SafeFileHandle workerImage) =>
+        CodexImageFile.Compare(process, workerImage) switch
+        {
+            "ok" => "ok",
+            "image_mismatch_or_gone" => "bridge_outdated",
+            _ => "bridge_unverified"
+        };
+
+    private static SafeFileHandle? OpenWorkerImage()
+    {
+        if (!OperatingSystem.IsWindows() || Environment.ProcessPath is not { } path ||
+            !string.Equals(Path.GetFileName(path), "AgentBroker.Worker.exe", StringComparison.OrdinalIgnoreCase)) return null;
+        SafeFileHandle? file = null;
+        try
+        {
+            using var process = CodexImageFile.OpenProcess((uint)Environment.ProcessId);
+            file = CodexImageFile.OpenImage(path, FileShare.Read | FileShare.Delete);
+            if (CodexImageFile.Compare(process, file) != "ok") return null;
+            var reference = file;
+            file = null;
+            return reference;
+        }
+        catch (Exception error) when (CodexImageFile.ObservationError(error)) { return null; }
+        finally { file?.Dispose(); }
+    }
+}

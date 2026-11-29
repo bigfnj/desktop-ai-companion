@@ -1,0 +1,122 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using AgentBroker.CodexDesktopAdapter;
+using AgentBroker.Pins;
+using Microsoft.Win32.SafeHandles;
+
+namespace AgentBroker.Worker.Adapters;
+
+internal static class CodexImageFile
+{
+    private const uint ProcessQueryInformation = 0x0400;
+    private const uint ReadExecute = 0x80000000 | 0x20 | 0x100000;
+    private static readonly Lazy<QueryImage?> Query = new(Bind);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    internal delegate int QueryImage(SafeProcessHandle process, int informationClass, ref IntPtr file,
+        int bytes, IntPtr returned);
+
+    private static QueryImage? Bind()
+    {
+        IntPtr module = GetModuleHandleW("ntdll.dll");
+        return module != IntPtr.Zero && NativeLibrary.TryGetExport(module, "NtQueryInformationProcess", out var symbol)
+            ? Marshal.GetDelegateForFunctionPointer<QueryImage>(symbol) : null;
+    }
+
+    internal static SafeProcessHandle OpenProcess(uint pid)
+    {
+        var handle = OpenProcess(ProcessQueryInformation, false, pid);
+        if (!handle.IsInvalid) return handle;
+        int error = Marshal.GetLastPInvokeError();
+        handle.Dispose();
+        throw new Win32Exception(error);
+    }
+
+    internal static SafeFileHandle OpenImage(string path, FileShare share)
+    {
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
+            !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new IOException("image_path_unavailable");
+        var file = CreateFileW(path, ReadExecute, share, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        if (file.IsInvalid)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            file.Dispose();
+            throw new Win32Exception(error);
+        }
+        try { WindowsAuthenticode.VerifyHeldPath(file, path); return file; }
+        catch { file.Dispose(); throw; }
+    }
+
+    internal static string FinalPath(SafeFileHandle file)
+    {
+        var path = new StringBuilder(32768);
+        uint size = GetFinalPathNameByHandleW(file, path, (uint)path.Capacity, 0);
+        if (size == 0 || size >= path.Capacity) throw new IOException("image_path_unavailable");
+        string value = path.ToString();
+        if (!value.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+            value.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) throw new IOException("image_path_unavailable");
+        return value[4..];
+    }
+
+    internal static SafeFileHandle HoldDirectory(string directory, out string canonical)
+    {
+        if (!Path.IsPathFullyQualified(directory) || directory.StartsWith(@"\\", StringComparison.Ordinal))
+            throw new IOException("directory_unverified");
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        for (string? part = full; part is not null; part = Path.GetDirectoryName(part))
+            if ((File.GetAttributes(part) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new IOException("directory_unverified");
+        // FILE_TRAVERSE participates in file sharing. Keep the directory open without delete sharing.
+        var handle = CreateFileW(full, 0x20 | 0x80, FileShare.ReadWrite, IntPtr.Zero, 3,
+            0x02000000 | 0x00200000, IntPtr.Zero);
+        try
+        {
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError());
+            canonical = Path.TrimEndingDirectorySeparator(FinalPath(handle));
+            if (!string.Equals(full, canonical, StringComparison.OrdinalIgnoreCase)) throw new IOException("directory_unverified");
+            return handle;
+        }
+        catch { handle.Dispose(); throw; }
+    }
+
+    internal static string Compare(SafeProcessHandle process, SafeFileHandle file) => Compare(process, file, Query.Value);
+
+    internal static string Compare(SafeProcessHandle process, SafeFileHandle file, QueryImage? query)
+    {
+        if (query is null) return "image_identity_unavailable";
+        bool borrowed = false;
+        try
+        {
+            file.DangerousAddRef(ref borrowed);
+            IntPtr value = file.DangerousGetHandle();
+            return Reason(query(process, 44, ref value, IntPtr.Size, IntPtr.Zero));
+        }
+        finally { if (borrowed) file.DangerousRelease(); }
+    }
+
+    internal static string Reason(int status) => status switch
+    {
+        0 => "ok",
+        unchecked((int)0xC0000001) => "image_mismatch_or_gone",
+        _ => "image_identity_unavailable"
+    };
+
+    internal static ulong Created(SafeProcessHandle process) =>
+        GetProcessTimes(process, out var created, out _, out _, out _) ? created : 0;
+
+    internal static bool ObservationError(Exception error) => error is IOException or UnauthorizedAccessException or
+        Win32Exception or ArgumentException or InvalidOperationException or NotSupportedException or
+        DllNotFoundException or EntryPointNotFoundException or System.Security.Cryptography.CryptographicException or
+        System.Formats.Asn1.AsnContentException or DesktopAdapterException;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandleW(string module);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(SafeProcessHandle process,
+        out ulong created, out ulong exited, out ulong kernel, out ulong user);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,
+        uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern uint GetFinalPathNameByHandleW(
+        SafeFileHandle file, StringBuilder path, uint capacity, uint flags);
+}

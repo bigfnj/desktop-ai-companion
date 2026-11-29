@@ -30,6 +30,15 @@ public sealed class KernelProcessImage : IDisposable, INativeImageProcess
 
     public KernelProcessImage(int processId) : this(processId, WindowsKernelProcessOperations.Instance) { }
 
+    /// <summary>Reads elevation from the current process's primary token. Unavailable evidence throws.</summary>
+    public static bool IsCurrentProcessElevated()
+    {
+        var operations = WindowsKernelProcessOperations.Instance;
+        using var current = operations.Open(Environment.ProcessId, 0x1000);
+        if (!operations.IsCurrentUser(current)) throw new Win32Exception(5);
+        return operations.IsElevated(current);
+    }
+
     internal KernelProcessImage(int processId, IKernelProcessOperations operations)
     {
         ArgumentNullException.ThrowIfNull(operations);

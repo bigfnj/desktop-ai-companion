@@ -1,4 +1,5 @@
 using AgentBroker.Protocol;
+using AgentBroker.Worker.Adapters;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Net.Http.Headers;
@@ -13,8 +14,15 @@ public static class McpStdioBridge
     private const int MaximumInputBytes = 128 * 1024;
     private const int MaximumResponseBytes = 8 * 1024 * 1024;
 
-    public static async Task<int> RunAsync(string directory, Stream input, Stream output,
+    internal static Task<int> RunStandardInputAsync(string directory)
+        => ForwardInputAsync(directory, Console.OpenStandardInput(), Console.OpenStandardOutput(), CodexStdinOrigin.Observe(), default);
+
+    public static Task<int> RunAsync(string directory, Stream input, Stream output,
         CancellationToken stop = default)
+        => ForwardInputAsync(directory, input, output, null, stop);
+
+    private static async Task<int> ForwardInputAsync(string directory, Stream input, Stream output,
+        CodexStdinOrigin? origin, CancellationToken stop)
     {
         if (!Path.IsPathFullyQualified(directory)) throw new ArgumentException("An absolute broker data directory is required.");
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -74,6 +82,7 @@ public static class McpStdioBridge
                 request.Content.Headers.ContentType = new("application/json");
                 request.Headers.Accept.ParseAdd("application/json, text/event-stream");
                 request.Headers.Add("MCP-Protocol-Version", protocolVersion);
+                if (origin is not null) request.Headers.Add(CodexStdinOrigin.HeaderName, origin.HeaderValue);
                 if (connection.BearerToken is not null) request.Headers.Authorization = new("Bearer", connection.BearerToken);
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
                 response.EnsureSuccessStatusCode();

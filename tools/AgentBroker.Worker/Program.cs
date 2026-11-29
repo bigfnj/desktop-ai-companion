@@ -29,7 +29,7 @@ try
     if (args.Length > 0 && args[0] == HandoffPrepareClient.Command)
         return await HandoffPrepareClient.RunCommandAsync(args, Console.OpenStandardOutput());
     if (args.Length == 3 && args[0] == "--mcp-stdio" && args[1] == "--data")
-        return await McpStdioBridge.RunAsync(args[2], Console.OpenStandardInput(), Console.OpenStandardOutput());
+        return await McpStdioBridge.RunStandardInputAsync(args[2]);
     // Opt-in only: nothing configures this mode. Claude Code starts it when the owner adds it as an MCP server
     // and names it in --dangerously-load-development-channels for an interactive session.
     if (args.Length > 0 && args[0] == ChannelBridgeOptions.Command)
