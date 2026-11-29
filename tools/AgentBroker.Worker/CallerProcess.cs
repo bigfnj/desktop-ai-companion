@@ -149,6 +149,8 @@ public sealed class WindowsCallerProcessResolver : ICallerProcessResolver
 
     private static int Port(int value) => ((value & 0xFF) << 8) | ((value >> 8) & 0xFF);
 
+    internal static int ParentOf(int pid) => Snapshot().TryGetValue(pid, out var entry) ? entry.Parent : 0;
+
     private static Dictionary<int, (int Parent, string Image)> Snapshot()
     {
         var result = new Dictionary<int, (int Parent, string Image)>();
@@ -160,7 +162,7 @@ public sealed class WindowsCallerProcessResolver : ICallerProcessResolver
         return result;
     }
 
-    private static ulong StartTime(int processId)
+    internal static ulong StartTime(int processId)
     {
         using var process = OpenProcess(ProcessQueryLimitedInformation, false, processId);
         if (process.IsInvalid || !GetProcessTimes(process, out ulong created, out _, out _, out _)) return 0;

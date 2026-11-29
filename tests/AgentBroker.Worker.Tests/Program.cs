@@ -13,6 +13,9 @@ using System.Text.Json;
 if (args.Length == 3 && args[0] == "--durable-failure-child")
     return await DurableFailureChecks.RunChildAsync(args[1], args[2]);
 
+if (args is ["--codex-provenance-stdin"] || args is ["queue", ..])
+    return await CodexProvenanceChecks.FixtureAsync(args);
+
 if (args.Contains("--inbox-watch-parent-child", StringComparer.Ordinal))
 {
     if (!args.SequenceEqual(["--inbox-watch-parent-child"])) { Console.WriteLine("INBOX_WATCH_PARENT_MODE_REFUSED"); return 2; }
@@ -22,12 +25,19 @@ if (args.Contains("--inbox-watch-parent-child", StringComparer.Ordinal))
 using var scratchAudit = new ScratchAudit();
 Console.WriteLine("WITNESS: POSTPUSH_WORKER_EXECUTED");
 Console.WriteLine("WORKER_PRODUCT_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerRuntime).Assembly.Location))));
+Console.WriteLine("WORKER_CODEX_DESKTOP_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(AgentBroker.CodexDesktopAdapter.VsCodeCompatibilityProfile).Assembly.Location))));
+Console.WriteLine("WORKER_TOKEN_ADAPTER_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(AgentBroker.ClaudeAdapter.KernelProcessImage).Assembly.Location))));
 Console.WriteLine("WORKER_ADAPTER_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(AgentBroker.Worker.Adapters.CodexNativeAdapter).Assembly.Location))));
 Console.WriteLine("WORKER_CORE_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerStore).Assembly.Location))));
 Console.WriteLine("WORKER_HARNESS_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(System.Reflection.Assembly.GetExecutingAssembly().Location))));
 int assertions = 0;
 void Check(bool value, string name)
 { if (!value) { scratchAudit.PrimaryFailureReported = true; throw new InvalidOperationException(name); } assertions++; Console.WriteLine("PASS: " + name); }
+if (args.SequenceEqual(["--codex-provenance-only"]))
+{
+    try { await CodexProvenanceChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.SequenceEqual(["--inbox-watch-only"]))
 {
     try { await InboxWatchChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
@@ -566,6 +576,7 @@ try
     await PaginationChecks.RunAsync(Check);
     await McpActivityChecks.RunAsync(Check);
     await CodexQueueChecks.RunAsync(Check);
+    await CodexProvenanceChecks.RunAsync(Check);
     if (!args.SequenceEqual(new[] { "--existing-tests-only" }))
     {
         int beforeFullOnly = assertions;

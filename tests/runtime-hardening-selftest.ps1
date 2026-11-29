@@ -8301,6 +8301,23 @@ Assert-True ($bld2Snapshot -ge 0 -and $bld2FirstAwait -gt $bld2Snapshot -and
              [regex]::Matches($bld2Download, '_refusedOnDisk').Count -eq 1) (
     'lane bl/d r2: Download selected binds each repair to the digest shown when it was pressed (N-audit-1106-216)')
 
+# ---- lane 1109-v ----
+$v1109LaunchSource = Remove-LineComments (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'tools\AgentBroker.Worker\Adapters\CodexNoticeProcess.cs'))
+$v1109Launch = Get-MethodBody $v1109LaunchSource 'internal static async Task<CodexQueueRun> RunAsync(' @("`n    private static ")
+$v1109Create = $v1109Launch.IndexOf('CodexNoticeNative.CreateProcessW(path, commandLine', [StringComparison]::Ordinal)
+$v1109Compare = $v1109Launch.IndexOf('(compareChild ?? CodexImageFile.Compare)(child, image)', [StringComparison]::Ordinal)
+$v1109Resume = $v1109Launch.IndexOf('CodexNoticeNative.ResumeThread(thread)', [StringComparison]::Ordinal)
+Assert-True ($v1109Create -ge 0 -and $v1109Compare -gt $v1109Create -and $v1109Resume -gt $v1109Compare -and
+            $v1109Launch -cmatch 'CreateProcessW\(path, commandLine,\s*0, 0, true,\s*CodexNoticeNative\.CreateSuspended \|' -and
+            $v1109Launch -cmatch 'if \(match != "ok"\)\s*return await AbortSuspendedAsync\(child,' -and
+            $v1109Launch -cnotmatch 'UseShellExecute|\.Arguments\s*=') 'lane 1109-v: the fixed queue child stays suspended until its held image matches'
+$v1109Program = Remove-LineComments (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'tools\AgentBroker.Worker\Program.cs'))
+$v1109Bridge = Remove-LineComments (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'tools\AgentBroker.Worker\McpStdioBridge.cs'))
+Assert-True ($v1109Program -cmatch 'if \(args\.Length == 3 && args\[0\] == "--mcp-stdio" && args\[1\] == "--data"\)\s*return await McpStdioBridge\.RunStandardInputAsync\(args\[2\]\);' -and
+            $v1109Bridge -cmatch 'RunStandardInputAsync\(string directory\)\s*=> ForwardInputAsync\(directory, Console\.OpenStandardInput\(\), Console\.OpenStandardOutput\(\), CodexStdinOrigin\.Observe\(\), default\)' -and
+            $v1109Bridge -cmatch '=> ForwardInputAsync\(directory, input, output, null, stop\)' -and
+            $v1109Bridge -cmatch 'if \(origin is not null\) request\.Headers\.Add\(CodexStdinOrigin\.HeaderName, origin\.HeaderValue\)') 'lane 1109-v: only the standard input entry supplies a pipe observation for forwarding'
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

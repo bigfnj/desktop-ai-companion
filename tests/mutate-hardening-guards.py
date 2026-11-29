@@ -825,6 +825,21 @@ def nuget_v7_span_variant(match, kind):
 
 
 CASES = (
+    # ---- lane 1109-v ----
+    (
+        "1109-v suspended child verification is required",
+        os.path.join(REPO, "tools", "AgentBroker.Worker", "Adapters", "CodexNoticeProcess.cs"),
+        b'if (match != "ok")',
+        b'if (match == "ok")',
+        "the fixed queue child stays suspended until its held image matches",
+    ),
+    (
+        "1109-v standard input evidence is attached at its entry point",
+        os.path.join(REPO, "tools", "AgentBroker.Worker", "McpStdioBridge.cs"),
+        b'Console.OpenStandardOutput(), CodexStdinOrigin.Observe(), default)',
+        b'Console.OpenStandardOutput(), null, default)',
+        "only the standard input entry supplies a pipe observation for forwarding",
+    ),
     (
         "ORDER: stamp the result before fetching it",
         APPUPDATE,

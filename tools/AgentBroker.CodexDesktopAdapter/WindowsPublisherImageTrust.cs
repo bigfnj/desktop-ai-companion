@@ -120,6 +120,14 @@ internal static class WindowsPublisherImageTrust
             _ => PublisherImageTrust.Unavailable,
         };
 
+    internal static bool VerifyHeldPublisher(SafeFileHandle file, string path)
+    {
+        VerifyHeldPath(file, path);
+        if (VerifyAuthenticode(file, path, OpenAIPublisher) != PublisherImageTrust.ExpectedPublisher) return false;
+        VerifyHeldPath(file, path);
+        return true;
+    }
+
     internal static bool IsExpectedPublisher(X500DistinguishedName subject, string expectedPublisher)
     {
         // Exactly one common name and one organization, both equal to the expected legal name; duplicates or other

@@ -175,6 +175,21 @@ public static class VsCodeCompatibilityProfile
 
     public static void ForgetDiscoveryVerification() => PublisherDiscovery.Forget();
 
+    /// <summary>Checks the extension layout and OpenAI signature on the caller's already-held queue image.</summary>
+    public static bool VerifyHeldQueueImage(string image, Microsoft.Win32.SafeHandles.SafeFileHandle file)
+    {
+        if (!IsQueueEngineLocation(image)) return false;
+        return WindowsPublisherImageTrust.VerifyHeldPublisher(file, image);
+    }
+
+    /// <summary>Checks the local extension layout, including the current directory chain.</summary>
+    public static bool IsQueueEngineLocation(string image)
+    {
+        if (PublisherEngineVersion(image, ExtensionsRoot) is null) return false;
+        DesktopCompatibilityProfile.VerifyRegularPath(image);
+        return true;
+    }
+
     public static int VerifyRunningClientsByPublisherForDiscovery()
     {
         if (!OperatingSystem.IsWindows()) throw new DesktopAdapterException("native_windows_required");
