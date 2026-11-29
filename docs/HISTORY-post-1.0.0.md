@@ -1960,6 +1960,62 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: AgentBroker 1.10.8 (2026-11-28)
+
+The AgentBroker backlog campaign. The 34 open AgentBroker items in BACKLOG.md at 6b371cd8, ModuleKit's held half of
+N-fulltier-1123-06 and three carried CI and gate items (CI-1106-02, CI-1106-01, RS-1106-03) went through six lanes, and each
+came out with one disposition: 24 closed in docs/BACKLOG-CLOSED.md with the entry as filed, 11 still open with what
+remains written down, the three carried items closed on their own lines, and 14 new findings filed. Only the AgentBroker
+payload changed; the other seven module zips stayed current, and the host is unchanged.
+
+What changes in use. When the Codex connection endpoint the broker uses is not in the pipe listing, Status reports
+`codex_endpoint_not_listed` at once, and a refusal about a `codex:` or `claude:` address carries the adapter's latest
+discovery failure (`guidance.nativeDiscoveryFailure`), instead of a generic `adapter_unavailable` after a timeout; the
+report claims no cause and the next pass looks again. The pane shows the worker's exit code when it stops and explains
+exit 73, shows this broker's short ID and name in a "This broker" row as other workstations list it, gives four ordinary
+client states as the state (the tray keeps the full sentence) without promising a wake, and gives a paired broker's clock
+remedy once after the warnings. A forward to a paired broker whose connection times out before connecting is deferred
+and retried instead of settling Uncertain, and a paired broker's own refusal no longer reads as the recipient's. A shared
+attachment pull disposes its cancellation source once, and attachment quotas recount when the attachments folder comes
+back after being a junction or missing.
+
+Found on the way. On 2026-11-28 the private `\\.\pipe\codex-ipc` endpoint the Codex native adapter connects to was not
+in the pipe listing on the maintainer's workstation in three snapshots taken with Codex running in VS Code (the desktop
+app was not running), matching an upstream report for current desktop builds. If the endpoint is gone on current Codex
+builds, native Codex discovery and idle wake are unavailable even for open chats; it is filed as
+N-broker-codex-endpoint-absent-01, and 1.10.8 reports it rather than working around it. The native lease-gap question was
+answered from the live broker's event trace: for the Codex row lapses that returned within an hour, an admission grace of
+10 s would have covered 8.82% of the unaddressable row-seconds and 30 s 21.47%, so the grace was declined and a rule that
+keeps a router-listed row addressable for Receive is recorded as the next step, to be verified live once Codex rows are
+discovered again.
+
+Tooling. The CI readiness test that failed master CI three times (twice at 905c03b9, once at 6b371cd8) gives each node child a 60 s budget and names a timeout,
+an unexpected exit and a failed teardown without one hiding another; build.yml reports the job's share of its time budget
+and warns past two thirds; the isolated gate removes inherited Git identity variables for its run; both AgentBroker
+mutation runners record their final artefacts on every exit path and print a verdict that agrees with their exit code.
+
+How it was built and checked. Lanes N (native delivery), F (federation), U (the owner's pane requests) and T (tests,
+tooling, CI) were written by Claude agents and reviewed read-only by Codex; lane P (attachments) was written by Codex and
+reviewed by a Claude agent; lane R (research on reopening a closed Codex chat) was read by Codex. Every code lane went
+through at least one follow-up round, lanes N and T a full rework. ModuleKit's half of N-fulltier-1123-06 was held: it
+leaves the shipped ModuleKit bytes unchanged, and landing it would have republished seven modules for nothing. The gate on
+51384e87 passed apart from the expected publish-freshness line (40 minutes; 22 builds with 0 warnings; the seven AgentBroker
+harnesses 4,449 assertions), with a script read and Codex's read of the raw log; it ran with the opt-in rollback
+compatibility check not run, two file-link controls degraded for lack of the symbolic-link privilege, and the two real-key
+checks withheld. A records and version-note correction after it was checked at its scope. The payload went through the
+bound provenance route at 3b913820: Prepare, one stamped Build (357 files, receipt 03ECB438), VerifyOutput before and after
+a full snapshot, the module gate (780 assertions), the standalone packaging check (54), a bound repack reproducing the ZIP
+hash (7E868CDC, 51,683,944 bytes) and a 357 of 357 tree compare, and Codex independently matched 203 of 203 frozen sources
+to their Git blobs. The owner chose installed acceptance through the in-app module Update after publication, as for
+1.10.7. Before the push, the range privacy check passed over 50 commits; master moved 6b371cd8 to 4077c818, and the public
+catalog and ZIP were verified byte for byte against the committed ones. Master CI (build.yml 46220374560) passed every step on 4077c818 in 38.7 minutes; its new time-budget step reported 42% of the 90-minute budget, and the reworked readiness test's slowest child took 2.5 s of its 60 s budget.
+
+Still open in BACKLOG.md: the four pane items' installed and two-workstation acceptance; Claude Code's own reconnect after
+a long worker outage; the waiting-mail handler measurement; the whole guards catalogue under the strict grader; the
+native lease-gap rule and the eligibility observations, which need Codex native rows to be discovered here again; and
+ModuleKit's held half. Outside it, the 1.10.6 owner checks N-2a and the cross-process attachment smoke still wait on the
+owner's app.
+
 ## 🚢 Released: v1.13.0 and six module updates (2026-11-28)
 
 The backlog burn-down release. Every open BACKLOG.md item outside AgentBroker at bfbdda9f, 111 in all, went through six
