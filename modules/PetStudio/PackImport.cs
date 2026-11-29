@@ -523,6 +523,16 @@ namespace DesktopAICompanion.PetStudioModule
         internal static string EarlierCopyNote(IReadOnlyList<CompanionTypeInfo> installed, PackConversionResult pack, string packTitle,
             string libraryDirectory)
         {
+            return EarlierCopyNote(installed, pack, packTitle, libraryDirectory, true);
+        }
+
+        /// <param name="current">Whether <paramref name="installed"/> is the listing as it is now, after the install. Only
+        /// then is a card named by its caption (<see cref="CardName"/>); otherwise each earlier visible member is named by
+        /// its installed id, since the caption the pane shows now cannot be known from an older listing (Codex's review of
+        /// ade70ae9: the fallback named the card 'Alpha' while the pane showed 'Alpha (id)').</param>
+        internal static string EarlierCopyNote(IReadOnlyList<CompanionTypeInfo> installed, PackConversionResult pack, string packTitle,
+            string libraryDirectory, bool current)
+        {
             if (installed == null || pack == null || string.IsNullOrEmpty(pack.MainMember)) return "";
             List<string> others = installed
                 .Where(t => t != null && !t.IsBuiltIn && !string.IsNullOrEmpty(t.PackId) && !string.Equals(t.PackId, pack.PackId, StringComparison.Ordinal)
@@ -538,10 +548,14 @@ namespace DesktopAICompanion.PetStudioModule
                 string listed = string.Join(", ", members.Select(t => "'" + t.PackMember + "' as '" + t.TypeId + "'"));
                 // Each visible member by its card, named as Options, Companions names it (N-studio-pack-beside-cards-01): the
                 // earlier copy's main card shares its name with this pack's, so both cards show their ids, and so does this.
-                List<string> visible = members.Where(t => !t.PackHidden).Select(t => "'" + CardName(t, installed) + "'").ToList();
+                // With no current listing, by id instead: the caption is not guessed.
+                List<string> visible = members.Where(t => !t.PackHidden)
+                    .Select(t => "'" + (current ? CardName(t, installed) : t.TypeId) + "'").ToList();
                 List<string> hidden = members.Where(t => t.PackHidden).Select(t => "'" + t.TypeId + "'").ToList();
-                string remove = "To remove it, uninstall the card" + (visible.Count == 1 ? " " : "s ") + string.Join(", ", visible)
-                    + " in Options, Companions";
+                string remove = current
+                    ? "To remove it, uninstall the card" + (visible.Count == 1 ? " " : "s ") + string.Join(", ", visible) + " in Options, Companions"
+                    : "To remove it, uninstall the companion" + (visible.Count == 1 ? " with id " : "s with ids ") + string.Join(", ", visible)
+                      + " in Options, Companions";
                 if (hidden.Count > 0)
                     remove += ", and delete the folder" + (hidden.Count == 1 ? " " : "s ") + string.Join(", ", hidden) + " of its hidden "
                         + (hidden.Count == 1 ? "member, which has" : "members, which have") + " no card there, from "
@@ -870,11 +884,12 @@ namespace DesktopAICompanion.PetStudioModule
                 catch (Exception) { directory = null; }
                 // Listed again AFTER the writes, so the note names each card as Options, Companions now shows it, with this
                 // pack's main card beside the earlier copy's (N-studio-pack-beside-cards-01). A listing that cannot be read
-                // now falls back to the one the ids were allocated from; the note is text, and nothing is written from it.
-                IReadOnlyList<CompanionTypeInfo> listedNow = Listing(pets, library) ?? types;
+                // now falls back to the one the ids were allocated from, and then the note names the earlier members by id,
+                // not by a caption that listing cannot know; the note is text, and nothing is written from it.
+                IReadOnlyList<CompanionTypeInfo> listedNow = Listing(pets, library);
                 outcome.Message = "Installed the pack: " + outcome.InstalledKeys.Count + " member(s). Add '" + result.MainMember +
                     "' (installed as '" + mainId + "') from Add a companion; its other members arrive through it."
-                    + EarlierCopyNote(listedNow, result, packTitle, directory);
+                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, listedNow != null);
                 return outcome;
             }
             // A same-pack replace: the pack id is a hash of every member's name and source, so the install it replaces has

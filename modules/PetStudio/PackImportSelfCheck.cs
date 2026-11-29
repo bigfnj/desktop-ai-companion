@@ -887,6 +887,16 @@ namespace DesktopAICompanion.PetStudioModule
                 new CompanionTypeInfo { TypeId = "beside-gamma-2", DisplayName = " gamma " },
             };
             string beta = PackImport.CardName(cards[1], cards), gamma = PackImport.CardName(cards[3], cards), sheep = PackImport.CardName(cards[0], cards);
+            // Codex's review of ade70ae9: the install goes in, and only the listing read AFTER it fails. The note cannot know the
+            // caption the pane shows now, so it names the earlier visible member by its id and guesses no card caption.
+            RecordingCompanionManager unrefreshed = OlderInstall(accepted, "Synthetic Pack", accepted.PackId + "-older");
+            unrefreshed.AfterInstall = id => { if (id == "synthetic-pack-alpha-2") unrefreshed.ThrowOnList = true; };
+            PackInstallOutcome blind = PackImport.InstallPackAsked(accepted, "Synthetic Pack", unrefreshed, delegate { return true; }, delegate { return accepted; });
+            string bm = blind.Message ?? "";
+            probe.Check("beside cards: with no listing after the install, the note names the earlier member by its id, not a card caption: " + bm,
+                blind.Complete && unrefreshed.Installs.Count == 3
+                && bm.IndexOf("To remove it, uninstall the companion with id 'synthetic-pack-alpha' in Options, Companions, and delete the folders 'synthetic-pack-gone', 'synthetic-pack-helper'", StringComparison.Ordinal) >= 0
+                && bm.IndexOf("uninstall the card", StringComparison.Ordinal) < 0);
             probe.Check("beside cards: WITNESS a card no other card shares a name with is named alone, as is the built-in, a hidden "
                 + "member has no card to share one, and two of one name ignoring case and spaces show the id (" + beta + " / " + sheep + " / " + gamma + ")",
                 beta == "Beta" && sheep == "eSheep (default)" && gamma == "Gamma (beside-gamma)");

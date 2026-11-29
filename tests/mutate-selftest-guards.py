@@ -30678,16 +30678,19 @@ CASES = (
      '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', ('option (c): an updated pack installs beside the earlier one under fresh ids',
       'option (c): the install says the earlier copy stays installed and how to remove it',
       'beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it')),
-    # A documented two-label owner since lane 1129-studio (measured with --only: FIRED-IN-GROUP with exactly the second
-    # label): with no note, the note's card name (N-studio-pack-beside-cards-01) is missing too. Re-pointed there from
-    # `types` to `listedNow`, the listing taken after the install.
+    # A documented three-label owner since lane 1129-studio (the second measured with --only as FIRED-IN-GROUP with exactly
+    # that label; the third declared from its check, which asserts the note's by-id text, and graded FIRED with all three):
+    # with no note, the note's card name (N-studio-pack-beside-cards-01) and its by-id form when the listing after the
+    # install fails (Codex's review of ade70ae9) are missing too. Re-pointed there from `types` to `listedNow`,
+    # the listing taken after the install, and then to its fallback form.
     ("bl/b: an updated pack's install leaves the earlier copy unnamed (N-audit-1106-309 option (c))",
      os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
-     b'                    + EarlierCopyNote(listedNow, result, packTitle, directory);\n',
+     b'                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, listedNow != null);\n',
      b'                    ;\n',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', ('option (c): the install says the earlier copy stays installed and how to remove it',
-      'beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it')),
+      'beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it',
+      'beside cards: with no listing after the install, the note names the earlier member by its id')),
     ('bl/b: a paged sheet\'s thumbnails cut the first page only again (N-shimeji-pages-thumbnails-01)',
      os.path.join(REPO, "modules", "PetStudio", "PetSprite.cs"),
      b'                    sheets.Add(next);\n',
@@ -32407,11 +32410,20 @@ CASES = (
      "beside cards: a card whose name another card in the pane shows is drawn with its id"),
     ("lane 1129-studio: the earlier-copy note names cards from the listing before the install again (N-studio-pack-beside-cards-01)",
      os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
-     b'                    + EarlierCopyNote(listedNow, result, packTitle, directory);\n',
-     b'                    + EarlierCopyNote(types, result, packTitle, directory);\n',
+     b'                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, listedNow != null);\n',
+     b'                    + EarlierCopyNote(types ?? listedNow, result, packTitle, directory, listedNow != null);\n',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
      "beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it, with its id"),
+    # Codex's review of ade70ae9: when the listing after the install fails, the note names the earlier member by its id,
+    # never by a caption the older listing cannot know. The mutant treats the fallback as current.
+    ("lane 1129-studio: the earlier-copy note guesses a card caption from the listing before the install again (review of ade70ae9)",
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, listedNow != null);\n',
+     b'                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, true);\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "beside cards: with no listing after the install, the note names the earlier member by its id, not a card caption"),
     # N-studio-helper-role-default-01: a member the source makes a helper (a Breed or Transform target, every behaviour
     # Hidden, every sequence ending in SelfDestruct) starts as a hidden helper in the pack dialog; the author's choice is sent.
     ("lane 1129-studio: a helper-shaped member starts as a visible form again (N-studio-helper-role-default-01)",
