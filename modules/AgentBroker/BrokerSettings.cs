@@ -8,21 +8,36 @@ internal sealed record BrokerSettings(bool Enabled, string Name, int LoopbackPor
     bool EnableLan, bool NoAuthLoopback, bool CodexDiscovery, bool ClaudeDiscovery,
     bool CodexPeerMessages, bool ClaudePeerCredentials, int MessageLifetimeHours = 24,
     bool CodexUpdateTolerantDelivery = true, bool ClaudeUpdateTolerantDelivery = true, string AdditionalCodexHome = "",
-    bool AttachmentsEnabled = false, bool CodexQueueWake = false)
+    bool AttachmentsEnabled = false, bool CodexQueueWake = true)
 {
     // Off by default (lane F, 1.10.5): file attachments between paired brokers are an explicit owner choice.
-    // Lane 1109-q (D5): queued Codex wake has its own key, off by default, so an upgrade with the retired "Wake existing Codex
-    // sessions" (codexPeerMessages) on does not opt in. The retired keys are still read and saved for rollback.
+    // Lane 1109-q: queued Codex wake has its own key; the retired "Wake existing Codex sessions" (codexPeerMessages) opts nothing
+    // in. The retired keys are still read and saved for rollback.
+    // Lane 1129-wake (the owner's decisions of 2026-11-29, reversing D5): queued Codex wake and Claude wake default ON. A saved
+    // claudePeerCredentials stands. codexQueueWake: 1.10.9's Values() saved every switch, so a saved value without the marker is
+    // an ambiguous one the owner decided to migrate, and it READS as on. Nothing is written here or at Init (Codex review of
+    // draft 1, finding 3: a second settings handle must never overwrite a newer choice); the marker is saved with the user's
+    // next explicit save (SetChoice), and from then on the saved value is theirs.
     internal static BrokerSettings Read(IModuleSettings settings) =>
         ReadCore(settings) with { AttachmentsEnabled = settings.GetBool("attachmentsEnabled", false),
-            CodexQueueWake = settings.GetBool("codexQueueWake", false) };
+            CodexQueueWake = settings.Get(WakeDefaultsMarker, "") != "1" || settings.GetBool("codexQueueWake", true) };
+
+    internal const string WakeDefaultsMarker = "wakeDefaultsOn";
+
+    // What the pane saves (AgentBrokerModule.SaveOptions): every value and the marker together, so the user's choice and the
+    // marker reach the disk in one save or not at all. The caller saves.
+    internal static void SetChoice(IModuleSettings settings, BrokerSettings edited)
+    {
+        foreach (var pair in edited.Values()) settings.Set(pair.Key, pair.Value);
+        settings.Set(WakeDefaultsMarker, "1");
+    }
 
     private static BrokerSettings ReadCore(IModuleSettings settings) => new(
         settings.GetBool("enabled", false), settings.Get("name", Environment.MachineName),
         settings.GetInt("loopbackPort", 7432), settings.GetInt("lanPort", 7433),
         settings.GetBool("enableLan", true), settings.GetBool("noAuthLoopback", true),
         settings.GetBool("codexDiscovery", true), settings.GetBool("claudeDiscovery", true),
-        settings.GetBool("codexPeerMessages", false), settings.GetBool("claudePeerCredentials", false),
+        settings.GetBool("codexPeerMessages", false), settings.GetBool("claudePeerCredentials", true),
         settings.GetInt("messageLifetimeHours", 24),
         // On by default since 1.5.0 (the owner's decision of 2026-10-29): publisher trust plus the runtime checks is the
         // normal Codex policy once Codex delivery is on. Off is the strict mode, exact pins only.

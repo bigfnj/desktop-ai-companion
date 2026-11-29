@@ -54,13 +54,14 @@ public sealed record AttachmentsView(bool Enabled, Guid[] AllowedBrokers, int In
     // Round 2b: a change to the allow list is in force but not yet saved; the worker retries every minute.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PolicyUnsaved = null);
 // Lane 1109-q (AgentBroker 1.10.9): queued Codex wake for the pane. Rows are the discovered codex: chats (host "vscode" or
-// "desktop", the index of the Codex home their lock is in: 0 the default home, 1 the configured additional one); grants are
-// "owner" (with the expiry) or "automatic" (while its engine runs). The three flags are the actionable causes the pane names;
+// "desktop", the index of the Codex home their lock is in: 0 the default home, 1 the configured additional one). Grants were
+// "owner" (with the expiry) or "automatic" in 1.10.9; since lane 1129-wake they are the owner's stops, "stopped", or a stop whose
+// save failed, "revocation_not_saved" (the record is unchanged). The three flags are the actionable causes the pane names;
 // Elevation is lane V's worker_elevated or worker_elevation_unknown. Local control pipe only; absent while the switch is off
-// and nothing is granted or flagged, so that snapshot is exactly the one before 1.10.9.
+// and nothing is stopped or flagged, so that snapshot is exactly the one before 1.10.9.
 public sealed record CodexWakeRowView(Guid ThreadId, string Host, int HomeIndex, bool Eligible);
 // GrantId (R5): a stable reference to the saved grant (its thread and canonical home as saved), so a grant whose home is no
-// longer configured (HomeIndex -1) can still be revoked with codex-wake-revoke-grant.
+// longer configured (HomeIndex -1) can still be named by its id (CodexWakeControl.StopRetry, CodexWakeControl.Allow).
 public sealed record CodexWakeGrantView(Guid ThreadId, int HomeIndex, string Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExpiresAt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid GrantId = default);
@@ -68,7 +69,11 @@ public sealed record CodexWakeView(bool Enabled, int Homes, CodexWakeRowView[] R
     bool BridgeUnmatched, bool EngineUnmatched, bool GrantsUnavailable,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Elevation = null,
     // A15: lane V could not verify the worker's own program file, so automatic enrolment is off until the worker restarts.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WorkerImageUnverified = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WorkerImageUnverified = false,
+    // Lane 1129-wake (Codex code review, finding 1): true from a worker whose Grants are the owner's stops and whose stop and allow
+    // are durable (1.10.10 and later). Absent from a 1.10.9 worker, so a newer pane offers it no stop or allow controls. Like
+    // CodexWake itself in 1.10.9, a module that predates this member cannot read a view that carries it (Disallow).
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Stops = false);
 public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackEndpoint, string? LanEndpoint,
     PeerView[] Discovered, PeerView[] Paired, PairingView[] PairingOffers, SessionView[] Sessions,
     IReadOnlyDictionary<string, string> AdapterErrors, string? CertificateSha256 = null, McpStatusView? Mcp = null,
@@ -81,7 +86,19 @@ public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackE
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ApprovalPromptView? ApprovalPrompts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AttachmentsView? Attachments = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodexWakeView? CodexWake = null);
-// HomeIndex (lane 1109-q): codex-wake-grant and codex-wake-revoke name the chat by Id (its thread) and its Codex home by index.
+// HomeIndex (lane 1109-q): the stop operation names the chat by Id (its thread) and its Codex home by index. Lane 1129-wake:
+// the operations are CodexWakeControl's; codex-wake-allow names one stop by its own id and takes no HomeIndex.
+// Lane 1129-wake (Codex's second code review): Stop and its retry have names a 1.10.9 worker does not know, so it answers
+// unknown_control_operation instead of "ok" for a stop it would not record, and a 1.10.10 worker confirms each change with its
+// own code, so a pane reads success only from that code, never from "ok" or from the shape of the view.
+public static class CodexWakeControl
+{
+    public const string Stop = "codex-wake-stop";
+    public const string StopRetry = "codex-wake-stop-retry";
+    public const string Allow = "codex-wake-allow";
+    public const string Stopped = "codex_wake_stopped";
+    public const string Allowed = "codex_wake_allowed";
+}
 public sealed record ControlRequest(string Operation, Guid Id = default, PeerView? Peer = null,
     string? SessionId = null, bool Value = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ApprovalPromptCount = null,

@@ -43,6 +43,7 @@ public sealed partial class AgentBrokerModule
             // ---- lane 1109-q ---- queued Codex wake: the switch, the Codex lines, the owner's pick list and grant results.
             RunGroup(Check, nameof(RunCodexWakeChecks), () => RunCodexWakeChecks(Check));
             RunGroup(Check, nameof(RunCodexWakeActionChecks), () => RunCodexWakeActionChecks(Check, dispatcher));
+            RunGroup(Check, nameof(RunCodexWakeMixedVersionChecks), () => RunCodexWakeMixedVersionChecks(Check));
             var host = new TestHost();
             string directory = Path.Combine(Path.GetTempPath(), "agentbroker-synthetic-" + Guid.NewGuid().ToString("N"));
             host.UseStorage(Id, new TestStorage(directory));
@@ -56,7 +57,7 @@ public sealed partial class AgentBrokerModule
             OptionsPane pane = host.OptionsPanes.Single();
             var defaults = pane.Load();
             Check(defaults["enabled"] == "false" && defaults["codexPeerMessages"] == "false" &&
-                defaults["claudePeerCredentials"] == "false", "broker and native delivery default off");
+                defaults["claudePeerCredentials"] == "true", "broker off by default; Claude wake on by default (lane 1129-wake)");
             Check(defaults["codexDiscovery"] == "true" && defaults["claudeDiscovery"] == "true",
                 "metadata discovery defaults on");
             Check(supervisor.Launches.Count == 0 && control.Requests.Count == 0, "disabled Init does no worker or pipe work");

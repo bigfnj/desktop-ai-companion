@@ -2565,16 +2565,19 @@ LANE_1109_Q_WITNESSES = (
             (("if (!queueWake || !grants.IsEligible(row.Thread, target.CodexHome, target.Engine, clock.GetUtcNow()))",
               "if (token.IsCancellationRequested)", 1),),
             "CODEX_WAKE_SWITCH_OFF_AFTER_CLAIM: switch during verification starts nothing, the mail stays pullable and the row keeps Receive"),
+    # Lane 1129-wake: a stopped chat's enrolment answers "stopped" before the tombstone is read, so the store-level restart check
+    # is the first to see a tombstone ignored, and the store-level A8 check the first to see an unreadable engine pruned.
     Witness("q1109-tombstone-unchecked", Q1109_GRANTS, "worker", Q1109_GROUP,
             (('            if (tombstones.Any(t => Same(thread, home, engine, t.Thread, t.Home, t.Pid, t.Created))) return "tombstoned";\n', "", 1),),
-            "CODEX_WAKE_REVOKE_STICKS: after revocation and an unreadable engine scan, the same engine's next call stays revoked"),
+            "CODEX_WAKE_RESTART_WINDOW: grants and tombstones survive a restart"),
     Witness("q1109-prune-unreadable", Q1109_GRANTS, "worker", Q1109_GROUP,
             (("bool Alive(uint pid, ulong created) => unreadable.Contains(pid) || live.Any(", "bool Alive(uint pid, ulong created) => live.Any(", 1),),
-            "CODEX_WAKE_REVOKE_STICKS: after revocation and an unreadable engine scan, the same engine's next call stays revoked"),
+            "CODEX_WAKE_TOMBSTONE_KEPT_UNREADABLE: an unreadable process keeps its tombstone (A8)"),
+    # Lane 1129-wake: re-pointed from the owner grant's home scope to the stop's: same intent, the opt-out is per (thread, home).
     Witness("q1109-owner-grant-thread-only", Q1109_GRANTS, "worker", Q1109_GROUP,
-            (("if (owner.Any(g => g.Thread == thread && SameHome(g.Home, home) && g.ExpiresAt > now)) return true;",
-              "if (owner.Any(g => g.Thread == thread && g.ExpiresAt > now)) return true;", 1),),
-            "CODEX_WAKE_GRANT_SCOPE_TWO_HOMES: an owner grant for (T, homeA) does not make T eligible when its holder is in homeB"),
+            (("private bool StoppedLocked(Guid thread, string home) => stopped.Any(s => s.Thread == thread && SameHome(s.Home, home));",
+              "private bool StoppedLocked(Guid thread, string home) => stopped.Any(s => s.Thread == thread);", 1),),
+            "CODEX_WAKE_STOP_SCOPE_TWO_HOMES: a stop of (T, homeB) stops T only while its holder is in homeB, never in homeA"),
     Witness("q1109-outstanding-ignored", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (("receipt.UpdatedAt > since && CodexQueueAdapter.Outstanding(receipt.Status, receipt.Reason));",
               "receipt.UpdatedAt > since && receipt.Status == MessageStatus.Held);", 1),),
@@ -2610,12 +2613,12 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 87})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 102})
 # ---- lane 1109-q ---- round 2, Codex's recheck of be9d2502: retry rows only for stops that removed a grant. 86 -> 87, measured.
 LANE_1109_Q_ROUND2E_WITNESSES = (
     Witness("q1109-r7-phantom-retry-row", Q1109_GRANTS, "worker", Q1109_GROUP,
-            (("if (removed > 0 && !unsavedRevocations.Any(", "if (!unsavedRevocations.Any(", 1),),
-            "CODEX_WAKE_RETRY_ROWS_ONLY_FOR_REAL_STOPS: while saves fail, stopping a chat with no grant adds no retry row and a repeated stop keeps one 2"),
+            (("if ((removed > 0 || !already) && !unsavedRevocations.Any(", "if (!unsavedRevocations.Any(", 1),),
+            "CODEX_WAKE_RETRY_ROWS_ONLY_FOR_REAL_STOPS: while saves fail, stopping a chat whose stop is already saved adds no retry row and a repeated stop keeps one 2"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_ROUND2E_WITNESSES
 # ---- lane 1109-q ---- round 2: Codex's review of round 1 (R1, R2), the owner's route over the control pipe, the retired router
@@ -2625,7 +2628,7 @@ Q1109_CONTROL = "tools/AgentBroker.Worker/LocalControlServer.cs"
 Q1109_FILTER = "tools/AgentBroker.Worker/McpActivityTracker.cs"
 LANE_1109_Q_ROUND2_WITNESSES = (
     Witness("q1109-r1-null-element-throws", Q1109_GRANTS, "worker", Q1109_GROUP,
-            (("g is not null && g.Thread", "g!.Thread", 3),
+            (("g is not null && g.Thread", "g!.Thread", 4),
              ("catch (Exception error) when (error is not OutOfMemoryException)",
               "catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)", 1)),
             "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: null rows in each list, a 2 MiB file, a wrong-typed member, a folder or a locked file leave grants unavailable without a throw; a missing file starts empty (R1) NullReferenceException,NullReferenceException,NullReferenceException,unavailable,unavailable,unavailable,unavailable"),
@@ -2657,14 +2660,16 @@ LANE_1109_Q_ROUND2_WITNESSES = (
               "Adapters.CodexQueueAdapter.MetadataThread(context.Params?.Meta ?? (context.Params?.Arguments is { } mutantArguments && "
               "mutantArguments.TryGetValue(\"threadId\", out var mutantThread) ? new System.Text.Json.Nodes.JsonObject { [\"threadId\"] = mutantThread.GetString() } : null)) is { } thread &&", 1),),
             "CODEX_WAKE_E2E_ARGUMENT_THREAD_IGNORED: a thread only in the arguments, or no thread at all, identifies nothing"),
+    # Lane 1129-wake: the owner's grant became Wake this chat again (codex-wake-allow); re-pointed, same intent.
     Witness("q1109-control-grant-ignored", Q1109_CONTROL, "worker", Q1109_GROUP,
-            (("if (granting.GrantOwner(request.Id, grantHome) is { Outcome: not \"saved\" } refusedGrant)",
-              "if (granting.RevokeOwner(request.Id, grantHome) is { Outcome: not \"saved\" } refusedGrant)", 1),),
-            "CODEX_WAKE_OWNER_GRANT_CONTROL: the control pipe grants a discovered chat for 7 days and lists the grant with its expiry"),
+            (("if (allowing.AllowStopped(request.Id) is { Outcome: not \"saved\" } refusedAllow)",
+              "if (allowing.AllowStopped(Guid.Empty) is { Outcome: \"never\" } refusedAllow)", 1),),
+            "CODEX_WAKE_ALLOW_CONTROL: the control pipe wakes a stopped chat again, saved for a restart, and an unknown stop id is refused"),
     Witness("q1109-control-revoke-ignored", Q1109_CONTROL, "worker", Q1109_GROUP,
             (("if (revoking.RevokeOwner(request.Id, revokeHome) is { Outcome: not \"saved\" } unsavedRevoke)",
-              "if (revoking.GrantOwner(request.Id, revokeHome) is { Outcome: \"never\" } unsavedRevoke)", 1),),
-            "CODEX_WAKE_OWNER_REVOKE_CONTROL: revoking over the control pipe removes both grants and the next MCP call does not re-create one"),
+              # Round 2: draft 2 removed AllowOwner, so this mutant names RevokeGrant(thread), which matches no saved id: same intent.
+              "if (revoking.RevokeGrant(request.Id) is { Outcome: \"never\" } unsavedRevoke)", 1),),
+            "CODEX_WAKE_OWNER_REVOKE_CONTROL: stopping over the control pipe lists the stop, removes the grant, and the next MCP call does not re-create one"),
     Witness("q1109-owner-grant-from-mcp", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (("string recorded = grants.RecordAutomatic(identity.Thread, identity.Target!.CodexHome, identity.Target.Engine, clock.GetUtcNow());",
               "string recorded = grants.GrantOwner(identity.Thread, identity.Target!.CodexHome, clock.GetUtcNow()).Outcome == \"saved\" ? \"granted\" : \"unavailable\";", 1),),
@@ -2678,17 +2683,16 @@ LANE_1109_Q_ROUND2B_WITNESSES = (
               "catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException) { return null; }", 1),),
             "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: null rows in each list, a 2 MiB file, a wrong-typed member, a folder or a locked file leave grants unavailable without a throw; a missing file starts empty (R1) unavailable,unavailable,unavailable,unavailable,unavailable,available,unavailable"),
     Witness("q1109-r2-recovery-grant-again", Q1109_ADAPTER, "worker", Q1109_GROUP,
-            (("The saved Codex wake grants could not be read, so no Codex chat is woken. Remove or repair codex-wake-grants.json in AgentBroker's data folder, then restart AgentBroker.",
+            # Re-pointed by lane 1129-wake (Codex review finding 2: restore or repair with wake off, never delete): same intent.
+            (("The saved Codex wake stops could not be read, so no Codex chat is woken. Turn off Wake idle Codex chats, restore codex-wake-grants.json from a backup or repair it, then restart AgentBroker. Deleting it forgets every stop.",
               "The saved Codex wake grants could not be read; no chat is woken until they are granted again.", 1),),
             "CODEX_WAKE_RECOVERY_TEXT: an unsaved revocation and an unreadable file each name their own recovery, never granting again (R2)"),
     Witness("q1109-r4-preflight-home-unscoped", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (("new ImageKey(engine.Pid, engine.CreationFileTime, image, HomeKey(home))", "new ImageKey(engine.Pid, engine.CreationFileTime, image, \"\")", 1),
              ("imageReuse.Remove(new(engine.Pid, engine.CreationFileTime, image, HomeKey(home)));", "imageReuse.Remove(new(engine.Pid, engine.CreationFileTime, image, \"\"));", 1)),
             "CODEX_WAKE_PREFLIGHT_SCOPED_BY_HOME: a check that passed for home A never stands in for home B on the same engine, in either order (R4) A-first:AB,B-first:A-"),
-    Witness("q1109-r4-unverified-home-grantable", Q1109_ADAPTER, "worker", Q1109_GROUP,
-            # Re-pointed after R6 (one HomeState snapshot): same guard, new bytes.
-            (("        if (state.Unverified.Contains(homeIndex)) return new(null, CodexLaneVReasons.HomeUnverified);\n", "", 1),),
-            "CODEX_WAKE_UNVERIFIED_HOME_OUTSIDE_GRANTS: a home whose canonical path could not be read wakes nothing, takes no grant and reaches no evidence check (R4)"),
+    # q1109-r4-unverified-home-grantable RETIRED by lane 1129-wake: owner grants are no longer made, so there is no grant to keep
+    # out of an unverified home; Wake this chat again only ends an opt-out. The rest of R4 keeps its witnesses above and below.
     Witness("q1109-f1-accounting-unpruned", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (("                foreach (var pair in threadLaunches.ToArray())\n                {\n                    pair.Value.RemoveAll(at => clock.GetElapsedTime(at, now) >= hour);\n"
               "                    if (pair.Value.Count == 0) threadLaunches.Remove(pair.Key);\n                }",
@@ -2715,7 +2719,7 @@ LANE_1109_Q_ROUND2C_WITNESSES = (
             "CODEX_WAKE_SAVE_ADMITS_WHAT_RESTART_READS: grants up to the 1 MiB bound round-trip a restart and the next is refused at save time (R2) 256"),
     Witness("q1109-r5-grant-id-ignores-home", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (('+ "|" + HomeKey(home))).AsSpan(0, 16));', ')).AsSpan(0, 16));', 1),),
-            "CODEX_WAKE_ORPHAN_GRANT_REVOCABLE: a grant whose home left the settings is revoked by its own id; the same chat's grant in the other home stays (R5)"),
+            "CODEX_WAKE_ORPHAN_STOP_ALLOWED: a stop whose home left the settings is ended by its own id; the same chat's stop in the other home stays (R5)"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_ROUND2C_WITNESSES
 # ---- lane 1109-q ---- round 2, Codex's review of 7e77a8cb (R6, R7, F1 minor). --codex-engine-queue-only 83 -> 86, measured.
@@ -2754,6 +2758,71 @@ LANE_1109_Q_ROUND4_WITNESSES = (
             'CARD_CODEX_ROW_DESCRIPTIONS: tools/list says a Codex call gets its row only from its own verified identity, a Receive row without WakeIdle still takes mail and replies, and send names the Codex advisory'),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_ROUND4_WITNESSES
+# ---- lane 1129-wake ---- N-codex-wake-default-on-01: every eligible chat is wakeable with no grant; the owner's Stop waking is
+# a durable opt-out keyed by thread and home. --codex-engine-queue-only 87 -> 96 (draft 1) -> 101 (draft 2) -> 102 (round 3), measured.
+LANE_1129_WAKE_WITNESSES = (
+    Witness("w1129-grant-required-again", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('        if (grants.IsStopped(thread, home)) return "stopped";',
+              '        if (grants.IsStopped(thread, home) || !grants.View(now).Owner.Any(g => g.Thread == thread)) return "stopped";', 1),),
+            "CODEX_WAKE_ELIGIBLE_ROW: a VS Code chat with no grant and the switch on lists Receive, Reply, WakeIdle and NativeIdleGuard (lane 1129-wake)"),
+    Witness("w1129-stopped-cause-unnamed", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('        "stopped" => "stopped",\n', "", 1),),
+            "CODEX_WAKE_STOPPED_NOT_WOKEN: a stopped chat has no WakeIdle, is listed as stopped, starts nothing and keeps its mail readable"),
+    Witness("w1129-prune-takes-stops", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("            var keptTombstones = tombstones.Where(t => Alive(t.Pid, t.Created)).ToList();\n",
+              "            var keptTombstones = tombstones.Where(t => Alive(t.Pid, t.Created)).ToList();\n            if (live.Count == 0 && unreadable.Count == 0) stopped.Clear();\n", 1),),
+            "CODEX_WAKE_STOP_SURVIVES_PRUNE_AND_RESTART: a stop outlives engine-exit pruning, a worker restart and a new engine, and enrolment records nothing"),
+    Witness("w1129-allow-keeps-stop", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("            int removed = stopped.RemoveAll(s => s.Thread == thread && SameHome(s.Home, home));\n",
+              "            int removed = stopped.Count(s => s.Thread == thread && SameHome(s.Home, home));\n", 1),),
+            # Round 2: an allow that leaves the stop is first seen by REVOKE_STICKS's wake-again leg (EnrollmentAsync runs before
+            # the default-on checks); re-pointed to that check, which names the same defect.
+            "CODEX_WAKE_REVOKE_STICKS: after Wake this chat again the chat enrols by its own call"),
+    Witness("w1129-unsaved-allow-kept", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("            (stopped, tombstones) = (previousStopped, previousTombstones);\n", "", 1),),
+            "CODEX_WAKE_ALLOW_UNSAVED_UNDONE: a wake-again that cannot be saved leaves the chat stopped, in memory and after a restart"),
+    Witness("w1129-stop-bound-unchecked", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (('            if (!already && stopped.Count >= MaximumStopped) return new(0, "full");\n', "", 1),),
+            "CODEX_WAKE_STOP_BOUND: 256 stops round-trip a restart; the next new stop is refused as full and nothing is evicted"),
+    Witness("w1129-tombstones-not-migrated", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("            else if (tombstones.Count > 0)", "            else if (tombstones.Count > 0 && false)", 1),),
+            "CODEX_WAKE_TOMBSTONE_MIGRATES: a 1.10.9 file's revoked chat stays stopped and a chat it never stopped is wakeable"),
+    # Draft 2, Codex review of draft 1 (findings 1, 5 and 6).
+    Witness("w1129-legacy-truncated", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("stopped = tombstones.GroupBy(t => (t.Thread, CodexQueueAdapter.HomeKey(t.Home)))",
+              "stopped = tombstones.Take(MaximumStopped).GroupBy(t => (t.Thread, CodexQueueAdapter.HomeKey(t.Home)))", 1),),
+            "CODEX_WAKE_LEGACY_257_PAIRS: every distinct 1.10.9 pair loads, a new stop is full, and the oldest survives prune and restart"),
+    Witness("w1129-legacy-tombstones-kept", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("                tombstones = [];\n                migrationUnsaved = !Save();", "                migrationUnsaved = !Save();", 1),),
+            "CODEX_WAKE_LEGACY_NEAR_BYTE_CAP: a 1.10.9 file near 1 MiB migrates every pair and its new form is no larger"),
+    Witness("w1129-migration-unsaved-ignored", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("                migrationUnsaved = !Save();", "                Save();", 1),),
+            "CODEX_WAKE_MIGRATION_SAVE_FAILS: an unsaved migration wakes nothing, says how to recover, and the next start migrates the kept file"),
+    Witness("w1129-failed-allow-drops-retry", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("            if (removed == 0 && tombstones.Count == previousTombstones.Count && !revocationUnsaved && !migrationUnsaved) return new(0, \"saved\");\n",
+              "            if (removed == 0 && tombstones.Count == previousTombstones.Count && !revocationUnsaved && !migrationUnsaved) return new(0, \"saved\");\n            unsavedRevocations.Clear();\n", 1),),
+            "CODEX_WAKE_ALLOW_UNSAVED_KEEPS_EVERY_STOP: a failed allow keeps every stop, saved or not, and the unsaved one stays listed"),
+    Witness("w1129-allow-by-index", Q1109_CONTROL, "worker", Q1109_GROUP,
+            (('case CodexWakeControl.Allow when request.Id != Guid.Empty && request.HomeIndex is null:', 'case CodexWakeControl.Allow when request.Id != Guid.Empty:', 1),),
+            "CODEX_WAKE_ALLOW_BY_ID_ONLY: wake again by thread and home index is refused, so a stale list never allows another pair"),
+    Witness("w1129-empty-stops-written", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("Stopped = stopped.Count == 0 ? null : stopped.Select(", "Stopped = stopped.Select(", 1),),
+            "CODEX_WAKE_ROLLBACK_1109_READER: the 0dcb3995 reader accepts a file with no stops, refuses one with stops without writing, and 1.10.10 reads every stop after"),
+    # Round 5, Codex's second code review (H2): the worker confirms each change with its own code.
+    Witness("w1129-stop-unconfirmed", Q1109_CONTROL, "worker", Q1109_GROUP,
+            (('"The revocation was not saved.");\n                return new(true, CodexWakeControl.Stopped, Snapshot());\n            // R5 and R7',
+              '"The revocation was not saved.");\n                return new(true, "ok", Snapshot());\n            // R5 and R7', 1),),
+            "CODEX_WAKE_OWNER_REVOKE_CONTROL: stopping over the control pipe lists the stop, removes the grant, and the next MCP call does not re-create one"),
+    Witness("w1129-allow-unconfirmed", Q1109_CONTROL, "worker", Q1109_GROUP,
+            (("                return new(true, CodexWakeControl.Allowed, Snapshot());\n", "                break;\n", 1),),
+            "CODEX_WAKE_ALLOW_CONTROL: the control pipe wakes a stopped chat again, saved for a restart, and an unknown stop id is refused"),
+    # Round 3, Codex code review finding 3: the cross-field invariant between a present stop list and the tombstones.
+    Witness("w1129-contradictory-file-read", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("            document.Tombstones.All(t => document.Stopped.Any(s => s!.Thread == t!.Thread && SameHome(s.Home!, t.Home!))));",
+              "            document.Tombstones.Count >= 0);", 1),),
+            "CODEX_WAKE_CONTRADICTORY_FILE_REFUSED: a stop list with a tombstone outside it wakes nothing and names the recovery; a consistent file and the empty file load"),
+)
+WITNESSES = WITNESSES + LANE_1129_WAKE_WITNESSES
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

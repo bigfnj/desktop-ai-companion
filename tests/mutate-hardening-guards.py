@@ -7120,6 +7120,13 @@ CASES = (
      b'        Publish-NewSettingsStage $dataStage $moduleData $dataParent\n',
      b'        [IO.Directory]::Move($dataStage, $moduleData)\n',
      "lane 1108-t: the install publishes its new settings stage through Publish-NewSettingsStage"),
+    # ---- lane 1129-wake ----
+    # The install bypasses New-FreshAgentBrokerSettings with its own literal again. "lane 1129-wake:" for one --only.
+    ('lane 1129-wake: the install writes its own settings literal instead of New-FreshAgentBrokerSettings',
+     os.path.join(REPO, "tools", "agentbroker", "Install-LocalAgentBroker.ps1"),
+     b"        $settings = New-FreshAgentBrokerSettings\n",
+     b"        $settings = [ordered]@{ enabled = 'true'; name = 'AgentBroker'; claudePeerCredentials = 'false' }\n",
+     "lane 1129-wake: the install writes the settings New-FreshAgentBrokerSettings returns at its fresh-settings site"),
     # ---- lane bl/d round 2 ----
     # N-audit-1106-233 (revised 2026-11-28): LoadFrom no longer names the legacy folders, or a move comes back.
     ('lane bl/d r2: LoadFrom never moves a legacy data folder (N-audit-1106-233)',

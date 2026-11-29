@@ -8537,6 +8537,46 @@ amendments A1-A15: A1-A12 before the build, A13-A15 during it). Decisions a late
   inject fakes of the gate and evidence contracts; lane V's provenance checks (`CodexProvenanceChecks`) construct the real
   Windows gate.
 
+#### lane/1129-wake
+
+N-codex-wake-default-on-01, the owner's decisions of 2026-11-29 (rows 1 and 2), reversing 1.10.9's D5.
+
+- Wake is on by default for Codex and Claude, and a VS Code Codex chat needs no grant. This is deliberate, not a lost check:
+  the only per-chat block is the owner's stop (CodexWakeGrants.cs, IsEligible and IsStopped). Every other gate stays: single
+  holder, signed held image, claim, notice, rate limits, durable outcomes, desktop gated, elevation refusals.
+- A saved `codexQueueWake=false` without the `wakeDefaultsOn` marker reads as on (BrokerSettings.Read). 1.10.9 saved every
+  switch, so that value is ambiguous and the owner decided to migrate it. Nothing is written at Init or on a read, so a second
+  settings handle can never overwrite a newer choice; the marker is saved with the next explicit save (SetChoice).
+- A stop is keyed by thread and canonical home, never by engine, so engine-exit pruning never removes it. New distinct stops
+  stop at 256 and are refused ("full") rather than evicting one; up to 512 load, so every pair a 1.10.9 file can hold survives
+  migration. A migration that cannot be saved wakes nothing until it is saved.
+- Wake this chat again names a stop by its own id, never a home index, so a pick list rendered before the additional home
+  changed cannot allow a different pair. Allow and Stop take the adapter's admission lock, like the launch boundary.
+- Automatic enrolment is still recorded and its event says `recorded`: evidence of a verified call, not permission to wake.
+- Claude's stop stays the per-session Mute peer messages this release (no durable Claude store), by the lead's ruling.
+- A 1.10.9 worker refuses a file holding stops and writes nothing; checked against the 0dcb3995 reader compiled as a test
+  fixture (tests/AgentBroker.Worker.Tests/Legacy1109).
+- Round 3 (Codex's code review). `CodexWakeView.Stops` is true from a 1.10.10 worker and absent from a 1.10.9 one; without it
+  the pane lists nothing as stopped, sends no stop or allow, and asks for a restart. The control protocol refuses unknown
+  members, so a module older than this member cannot read a 1.10.10 worker's Codex view. That is acceptable: the module and
+  its worker ship in one package and restart together, so the pair only differs while an update is half applied, and the
+  older-module side of that is the same trade 1.10.9 made when it added CodexWake. A newer pane beside an older worker is the
+  case that matters, and it is the one guarded.
+- A stops file whose stop list is present but leaves out a tombstone's thread and home is refused (unavailable, nothing
+  woken, the recovery line shown), not repaired. The writer never produces it, so it means a hand edit or damage, and
+  guessing which side is right could silently drop an opt-out.
+- With no Codex wake report from the running worker yet, the pane sends no stop or allow ("has not reported Codex wake yet"),
+  because it cannot tell which policy that worker runs, and a 1.10.9 worker answers "saved" to a stop it did not record.
+- Round 5 (Codex's second code review). The response paths follow the same rule. Stop and its retry are sent as
+  `codex-wake-stop` and `codex-wake-stop-retry`, names a 1.10.9 worker answers with unknown_control_operation (the pane then
+  asks for a restart); the 1.10.9 names are gone. A 1.10.10 worker confirms each change with its own code
+  (`codex_wake_stopped`, `codex_wake_allowed`), and the pane reads success only from that code, so a 1.10.9 "ok" with no Codex
+  view never reads as stopped, while a confirmed final allow whose view is now omitted still reads as done. After a lost reply
+  the refreshed view is read only if it carries Stops, and only the stop kinds count; an unknown row for the chat proves
+  neither a stop nor an allow. An unreadable stop list is reported even with wake off.
+- The standalone installer writes fresh settings through New-FreshAgentBrokerSettings (Claude wake on; Codex wake not written,
+  so it reads on); its -SelfTest pins the values and runtime-hardening-selftest.ps1 pins the call at the install site.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

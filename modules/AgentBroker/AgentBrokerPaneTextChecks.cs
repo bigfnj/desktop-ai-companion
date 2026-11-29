@@ -71,6 +71,8 @@ public sealed partial class AgentBrokerModule
         host.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), folder)));
         host.SettingsFor(Id).Set("enabled", "true");
         host.SettingsFor(Id).Set("codexDiscovery", codexDiscovery ? "true" : "false");
+        // Lane 1129-wake: Claude wake defaults on since 1.10.10; these fixtures show the wake-off states, so the owner's off is saved.
+        host.SettingsFor(Id).Set("claudePeerCredentials", "false");
         var module = new AgentBrokerModule(new StatusControl(), new StatusSupervisor(view)) { ClientSetup = new(new TestClientCommand()) };
         try
         {

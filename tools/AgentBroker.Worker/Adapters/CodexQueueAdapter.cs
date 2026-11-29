@@ -250,7 +250,8 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         if (!queueWake) return "switch_off";
         if (engine.Host != CodexEngineHost.Code) return "desktop_gated";
         if (!grants.Available) return "grants_unavailable";
-        if (!grants.IsEligible(thread, home, engine, now)) return "no_grant";
+        // Lane 1129-wake: no grant is needed; the owner's Stop waking is the only per-chat block.
+        if (grants.IsStopped(thread, home)) return "stopped";
         if (image is null) return "image_unverified";
         var key = new ImageKey(engine.Pid, engine.CreationFileTime, image, HomeKey(home));
         lock (imageGate) if (imageReuse.ContainsKey(key)) return null;
@@ -404,7 +405,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             Task<CodexQueueRun>? run = null;
             lock (admission)
             {
-                // Gate 8, the launch boundary: switch, grant and tombstone, holder and the claim, read again after the
+                // Gate 8, the launch boundary: switch, the owner's stop, holder and the claim, read again after the
                 // expensive verification and immediately before the process is created. A token that ended while verifying
                 // launches nothing: the lease is disposed by the using above.
                 if (token.IsCancellationRequested) return Deferred("codex_wake_unavailable");
@@ -568,8 +569,9 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             new(brokerId, SessionIdOf(thread), Incarnation(target.Engine, thread, target.CodexHome)));
     }
 
-    // After the tool call: a verified identity records or refreshes the automatic grant when the switch is on and the key is not
-    // tombstoned; every call carrying a thread writes codex_enrollment under the A2 rule. Returns the result written.
+    // After the tool call: a verified identity records or refreshes the automatic grant when the switch is on, the chat is not
+    // stopped and the key is not tombstoned; every call carrying a thread writes codex_enrollment under the A2 rule. Returns the
+    // result written. Lane 1129-wake: the automatic grant is only the record of a verified enrolment; it decides no wake.
     internal string CompleteCall(CodexCallIdentity identity, bool callSucceeded)
     {
         string result = identity.Result;
@@ -580,10 +582,14 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
                 lock (admission)
                 {
                     if (!queueWake) result = "switch_off";
+                    // Lane 1129-wake: an automatic grant no longer decides wake; a stopped chat records none and says so.
+                    else if (grants.IsStopped(identity.Thread, identity.Target!.CodexHome)) result = "stopped";
                     else
                     {
                         string recorded = grants.RecordAutomatic(identity.Thread, identity.Target!.CodexHome, identity.Target.Engine, clock.GetUtcNow());
-                        result = recorded is "granted" or "refreshed" or "tombstoned" or "full" or "not_saved" ? recorded : "grants_unavailable";
+                        // Lane 1129-wake: the record is evidence of a verified call, not permission to wake, so the event says "recorded".
+                        result = recorded == "granted" ? "recorded"
+                            : recorded is "refreshed" or "tombstoned" or "full" or "not_saved" ? recorded : "grants_unavailable";
                     }
                 }
         }
@@ -596,17 +602,18 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
 
     // ---- the owner's route (DESIGN 1.5.3 and 1.5.4, over the control pipe) ----
 
-    // R2: the outcome says whether the grant was saved; only "saved" carries an expiry. unknown_home: no pass has observed a
-    // Codex home at that index (the additional home is not configured, or discovery has not run yet).
-    internal CodexOwnerGrantResult GrantOwner(Guid thread, int homeIndex)
+    // Lane 1129-wake: the owner's Wake this chat again ends one stop, named by its own id (GrantIdOf: thread and canonical home as
+    // saved), never by a home index, so a list rendered before the additional home changed can never allow another pair, and a
+    // stop whose home is no longer configured can still be ended. R2: an allow that could not be saved is undone. It needs no
+    // switch: it only ends an opt-out. Under the admission lock, like Stop and gate 8.
+    internal CodexRevokeResult AllowStopped(Guid stopId)
     {
-        var state = homeState;
-        var known = state.Homes;
-        if (thread == Guid.Empty || homeIndex < 0 || homeIndex >= known.Count) return new(null, "unknown_home");
-        if (state.Unverified.Contains(homeIndex)) return new(null, CodexLaneVReasons.HomeUnverified);
-        CodexOwnerGrantResult result;
-        lock (admission) result = grants.GrantOwner(thread, known[homeIndex], clock.GetUtcNow());
-        WriteEnrollment(thread, "owner", result.Outcome == "saved" ? "granted" : result.Outcome, homeIndex == 0 ? "default" : "additional", force: true);
+        var saved = grants.View(clock.GetUtcNow());
+        var match = saved.Stopped.FirstOrDefault(stop => GrantIdOf(stop.Thread, stop.Home) == stopId);
+        if (match is null) return new(0, "unknown_grant");
+        CodexRevokeResult result;
+        lock (admission) result = grants.Allow(match.Thread, match.Home);
+        WriteEnrollment(match.Thread, "owner", result.Outcome == "saved" ? "allowed" : "allowed_" + result.Outcome, "unknown", force: true);
         return result;
     }
 
@@ -620,6 +627,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     {
         var saved = grants.View(clock.GetUtcNow());
         var match = saved.Owner.Select(g => (g.Thread, g.Home)).Concat(saved.Automatic.Select(g => (g.Thread, g.Home)))
+            .Concat(saved.Stopped.Select(g => (g.Thread, g.Home)))
             .FirstOrDefault(pair => GrantIdOf(pair.Thread, pair.Home) == grantId);
         if (match.Home is null)
         {
@@ -741,9 +749,11 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             " not checked this pass; each keeps its row for one more pass."));
         if (listing.Truncated > 0) result.Add(new("codex_lock_bound", listing.Truncated + " more Codex chats were left out at the 256-chat bound.") { Note = true });
         if (grants is CodexWakeGrantStore { RevocationUnsaved: true })
-            result.Add(new("codex_wake_grants_unsaved", "A Stop waking change could not be saved, so no Codex chat is woken now. Once AgentBroker's data folder can be written, choose the chat marked stop not saved and press Stop waking this chat again; a restart before that brings its grant back.") { Note = true });
+            result.Add(new("codex_wake_grants_unsaved", "A Stop waking change could not be saved, so no Codex chat is woken now. Once AgentBroker's data folder can be written, choose the chat marked stop not saved and press Stop waking this chat again; a restart before that lets it be woken again.") { Note = true });
+        else if (grants is CodexWakeGrantStore { MigrationUnsaved: true })
+            result.Add(new("codex_wake_stops_unsaved", "AgentBroker could not save the Codex stops in their new form, so no Codex chat is woken. Make AgentBroker's data folder writable, then restart AgentBroker.") { Note = true });
         else if (!grants.Available)
-            result.Add(new("codex_wake_grants_unreadable", "The saved Codex wake grants could not be read, so no Codex chat is woken. Remove or repair codex-wake-grants.json in AgentBroker's data folder, then restart AgentBroker.") { Note = true });
+            result.Add(new("codex_wake_grants_unreadable", "The saved Codex wake stops could not be read, so no Codex chat is woken. Turn off Wake idle Codex chats, restore codex-wake-grants.json from a backup or repair it, then restart AgentBroker. Deleting it forgets every stop.") { Note = true });
         if (causes.Count > 0)
             result.Add(new("codex_wake_not_eligible", "Not wakeable: " + string.Join(", ", causes.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => CauseText(pair.Key) + " " + pair.Value)) + ".") { Note = true });
@@ -753,7 +763,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     // The not-wakeable note in plain words (the owner asked for less to read); one word or two per cause.
     internal static string CauseText(string cause) => cause switch
     {
-        "no_grant" => "no grant",
+        "stopped" => "stopped",
         "desktop_gated" => "desktop",
         "grants_unavailable" => "grants unreadable",
         "image_unverified" => "program not verified",
@@ -781,15 +791,17 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         }
         var listed = rows.Values.OrderBy(row => row.Thread).Take(256).Select(row => new AgentBroker.Protocol.CodexWakeRowView(row.Thread,
             row.Engine.Host == CodexEngineHost.Code ? "vscode" : "desktop", row.HomeIndex, row.Eligible)).ToArray();
-        var granted = saved.Owner.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "owner", g.ExpiresAt, GrantIdOf(g.Thread, g.Home)))
-            .Concat(saved.Automatic.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "automatic", null, GrantIdOf(g.Thread, g.Home))))
+        // Lane 1129-wake: the owner's stops, each with its own id so it can be allowed again whatever homes are configured now.
+        // Grants decide nothing any more and are not listed. A stop whose save failed is listed once, as not saved.
+        var granted = saved.Stopped.Where(stop => !saved.UnsavedRevocations.Any(pair => pair.Thread == stop.Thread && HomeKey(pair.Home) == HomeKey(stop.Home)))
+            .Select(stop => new AgentBroker.Protocol.CodexWakeGrantView(stop.Thread, IndexOf(stop.Home), "stopped", null, GrantIdOf(stop.Thread, stop.Home)))
             // R7: listed until a save succeeds, so the owner can retry the stop by the same id.
             .Concat(saved.UnsavedRevocations.Select(pair => new AgentBroker.Protocol.CodexWakeGrantView(pair.Thread, IndexOf(pair.Home), "revocation_not_saved", null, GrantIdOf(pair.Thread, pair.Home))))
-            .Take(320).ToArray();
+            .Take(CodexWakeGrantStore.MaximumStopped + CodexWakeGrantStore.MaximumAutomatic).ToArray();
         bool bridge = BridgeImageUnmatched, engine = EngineImageUnmatched, selfImage = workerImageUnverified;
         string? elevation = workerElevation;
         if (!queueWake && granted.Length == 0 && !bridge && !engine && elevation is null && saved.Available && !selfImage) return null;
-        return new(queueWake, known.Count, listed, granted, bridge, engine, !saved.Available, elevation, selfImage);
+        return new(queueWake, known.Count, listed, granted, bridge, engine, !saved.Available, elevation, selfImage, Stops: true);
     }
 
     internal static AdapterDiscoveryDiagnostic DescribeFailure(string code) => code switch

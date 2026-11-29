@@ -17,34 +17,51 @@ namespace AgentBroker.Worker.Adapters;
 // is live that a restart would not also see. A revocation that could not be saved stays in force in memory and stops all
 // granting in this process (fail closed), and the file on disk is left as it was: deleting it would also throw away the
 // tombstones of earlier revocations, letting those grants come back after a restart.
+//
+// Lane 1129-wake (the owner's decisions of 2026-11-29): grants no longer decide wake. Every eligible VS Code chat is wakeable
+// unless the owner stopped it. A stop is keyed by thread and canonical home only (never by engine), so engine-exit pruning
+// never removes it and it holds across worker and Codex engine restarts; only Allow (the pane's Wake this chat again) ends it.
+// A new distinct stop is refused ("full") while MaximumStopped are held, never evicting one, because eviction would silently wake
+// a chat the owner stopped. Up to MaximumStoppedRead load, so every pair a 1.10.9 file can hold survives migration (Codex review
+// of draft 1, finding 1). Automatic grants are still recorded as the record of a verified enrolment (evidence, not permission);
+// owner grants are no longer made, and existing ones load and lapse as before.
 
 internal sealed record CodexAutomaticGrant(Guid Thread, string Home, uint Pid, ulong Created, DateTimeOffset At);
 internal sealed record CodexOwnerGrant(Guid Thread, string Home, DateTimeOffset ExpiresAt);
 internal sealed record CodexWakeTombstone(Guid Thread, string Home, uint Pid, ulong Created, DateTimeOffset At);
+// Lane 1129-wake: the owner's durable opt-out for one chat in one Codex home.
+internal sealed record CodexWakeStop(Guid Thread, string Home, DateTimeOffset At);
 internal sealed record CodexWakeGrantsView(IReadOnlyList<CodexAutomaticGrant> Automatic, IReadOnlyList<CodexOwnerGrant> Owner,
     IReadOnlyList<CodexWakeTombstone> Tombstones, bool Available)
 {
     // R7: revocations in force in memory whose save failed, until a later save succeeds.
     public IReadOnlyList<(Guid Thread, string Home)> UnsavedRevocations { get; init; } = [];
+    public IReadOnlyList<CodexWakeStop> Stopped { get; init; } = [];
 }
 // Outcome: saved, not_saved, unavailable or full. Expires is set only when saved.
 internal sealed record CodexOwnerGrantResult(DateTimeOffset? Expires, string Outcome);
-// Outcome: saved (also when nothing matched), not_saved (in force in memory, granting stopped) or unavailable.
+// Outcome: saved (also when nothing matched), not_saved (in force in memory, granting stopped), full (at MaximumStopped, nothing
+// changed) or unavailable. Allow: saved, not_saved (undone: the chat stays stopped) or unavailable.
 internal sealed record CodexRevokeResult(int Removed, string Outcome);
 
 internal interface ICodexWakeGrants
 {
     // False when the file at start could not be read or validated, or a revocation could not be saved: nothing is granted.
     bool Available { get; }
+    // Lane 1129-wake: Available and not stopped by the owner. No grant is needed; engine and now no longer decide anything.
     bool IsEligible(Guid thread, string home, CodexEngine engine, DateTimeOffset now);
+    bool IsStopped(Guid thread, string home);
+    // Ends the owner's stop of (thread, home) and that pair's tombstones.
+    CodexRevokeResult Allow(Guid thread, string home);
     bool IsTombstoned(Guid thread, string home, CodexEngine engine);
     // granted, refreshed, tombstoned, full, not_saved or unavailable.
     string RecordAutomatic(Guid thread, string home, CodexEngine engine, DateTimeOffset now);
     CodexOwnerGrantResult GrantOwner(Guid thread, string home, DateTimeOffset now);
-    // Deletes the owner grant and every automatic grant of (thread, home), tombstoning each automatic key.
+    // Deletes the owner grant and every automatic grant of (thread, home), tombstoning each automatic key, and records the
+    // durable stop of (thread, home).
     CodexRevokeResult Revoke(Guid thread, string home, DateTimeOffset now);
     // Automatic grants and tombstones whose engine is neither in the complete live set nor among the processes that could not be
-    // read go (an engine that exited is a new key next time). A8: an unreadable process proves no exit.
+    // read go (an engine that exited is a new key next time). A8: an unreadable process proves no exit. Stops never go here.
     void PruneExited(IReadOnlyCollection<CodexEngine> live, IReadOnlySet<uint> unreadable);
     CodexWakeGrantsView View(DateTimeOffset now);
 }
@@ -53,7 +70,9 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
 {
     internal const string FileName = "codex-wake-grants.json";
     internal const int SchemaVersion = 1;
-    internal const int MaximumAutomatic = 256, MaximumOwner = 64, MaximumTombstones = 256;
+    internal const int MaximumAutomatic = 256, MaximumOwner = 64, MaximumTombstones = 256, MaximumStopped = 256;
+    // Lane 1129-wake: the most tombstones a valid 1.10.9 file holds (see Valid), so a migration never drops a legacy stop.
+    internal const int MaximumStoppedRead = MaximumTombstones + MaximumAutomatic;
     internal const long MaximumFileBytes = 1024 * 1024;
     internal static readonly TimeSpan OwnerLifetime = TimeSpan.FromDays(7);
 
@@ -62,10 +81,14 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
     private List<CodexAutomaticGrant> automatic = [];
     private List<CodexOwnerGrant> owner = [];
     private List<CodexWakeTombstone> tombstones = [];
+    private List<CodexWakeStop> stopped = [];
     private bool available = true;
     // A8 and R2: a revocation that could not be saved. Fail closed in this process: nothing is eligible and nothing is granted
     // until a later revocation's save succeeds.
     private bool revocationUnsaved;
+    // Lane 1129-wake: a 1.10.9 file's tombstones became stops but the new form could not be saved. Fail closed like an unsaved
+    // revocation (nothing is woken) until a save succeeds; a restart retries the migration from the unchanged file.
+    private bool migrationUnsaved;
     private readonly List<(Guid Thread, string Home)> unsavedRevocations = [];
 
     // path null: in memory only (checks). Otherwise <data>\codex-wake-grants.json, read once here. Never throws for the file.
@@ -82,13 +105,27 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
             automatic = document.Automatic!.Select(g => new CodexAutomaticGrant(g!.Thread, g.Home!, g.Pid, g.Created, g.At)).ToList();
             owner = document.Owner!.Select(g => new CodexOwnerGrant(g!.Thread, g.Home!, g.ExpiresAt)).ToList();
             tombstones = document.Tombstones!.Select(g => new CodexWakeTombstone(g!.Thread, g.Home!, g.Pid, g.Created, g.At)).ToList();
+            // Lane 1129-wake: a file written before stops existed (1.10.9) has no "stopped" member. Tombstones are made only by the
+            // owner's Stop, so each tombstoned chat becomes a stop and stays stopped now that no grant is needed. Idempotent: every
+            // later Stop writes a stop with its tombstone, and Allow removes both.
+            if (document.Stopped is { } saved) stopped = saved.Select(g => new CodexWakeStop(g!.Thread, g.Home!, g.At)).ToList();
+            else if (tombstones.Count > 0)
+            {
+                // Every distinct (thread, canonical home), none dropped; the converted tombstones leave the file, so the new form is
+                // never larger than the 1.10.9 file. Saved at once: a store that could not save it wakes nothing (finding 1).
+                stopped = tombstones.GroupBy(t => (t.Thread, CodexQueueAdapter.HomeKey(t.Home)))
+                    .Select(group => group.MaxBy(t => t.At)!).Select(t => new CodexWakeStop(t.Thread, t.Home, t.At)).ToList();
+                tombstones = [];
+                migrationUnsaved = !Save();
+            }
         }
         // R1: whatever the file holds, the worker starts with grants unavailable rather than failing to start.
         catch (Exception error) when (error is not OutOfMemoryException)
-        { available = false; automatic = []; owner = []; tombstones = []; }
+        { available = false; automatic = []; owner = []; tombstones = []; stopped = []; }
     }
 
-    public bool Available { get { lock (gate) return available && !revocationUnsaved; } }
+    public bool Available { get { lock (gate) return available && !revocationUnsaved && !migrationUnsaved; } }
+    internal bool MigrationUnsaved { get { lock (gate) return migrationUnsaved; } }
     // R2: which unavailable state, for the recovery text: a file that could not be read at start, or a revocation not saved.
     internal bool RevocationUnsaved { get { lock (gate) return revocationUnsaved; } }
 
@@ -116,12 +153,34 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
 
     public bool IsEligible(Guid thread, string home, CodexEngine engine, DateTimeOffset now)
     {
+        lock (gate) return available && !revocationUnsaved && !migrationUnsaved && !StoppedLocked(thread, home);
+    }
+
+    public bool IsStopped(Guid thread, string home)
+    {
+        lock (gate) return StoppedLocked(thread, home);
+    }
+
+    private bool StoppedLocked(Guid thread, string home) => stopped.Any(s => s.Thread == thread && SameHome(s.Home, home));
+
+    public CodexRevokeResult Allow(Guid thread, string home)
+    {
         lock (gate)
         {
-            if (!available || revocationUnsaved) return false;
-            if (owner.Any(g => g.Thread == thread && SameHome(g.Home, home) && g.ExpiresAt > now)) return true;
-            return automatic.Any(g => Same(thread, home, engine, g.Thread, g.Home, g.Pid, g.Created)) &&
-                !tombstones.Any(t => Same(thread, home, engine, t.Thread, t.Home, t.Pid, t.Created));
+            if (!available) return new(0, "unavailable");
+            var (previousStopped, previousTombstones) = (stopped.ToList(), tombstones.ToList());
+            int removed = stopped.RemoveAll(s => s.Thread == thread && SameHome(s.Home, home));
+            tombstones.RemoveAll(t => t.Thread == thread && SameHome(t.Home, home));
+            if (removed == 0 && tombstones.Count == previousTombstones.Count && !revocationUnsaved && !migrationUnsaved) return new(0, "saved");
+            if (Save())
+            {
+                // A successful save writes every stop still in memory, so no earlier stop is unsaved any more.
+                revocationUnsaved = false; migrationUnsaved = false; unsavedRevocations.Clear();
+                return new(removed, "saved");
+            }
+            // R2: nothing is live that a restart would not also see: the chat stays stopped.
+            (stopped, tombstones) = (previousStopped, previousTombstones);
+            return new(0, "not_saved");
         }
     }
 
@@ -134,7 +193,7 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
     {
         lock (gate)
         {
-            if (!available || revocationUnsaved) return "unavailable";
+            if (!available || revocationUnsaved || migrationUnsaved) return "unavailable";
             if (tombstones.Any(t => Same(thread, home, engine, t.Thread, t.Home, t.Pid, t.Created))) return "tombstoned";
             int index = automatic.FindIndex(g => Same(thread, home, engine, g.Thread, g.Home, g.Pid, g.Created));
             if (index >= 0)
@@ -165,7 +224,7 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         if (thread == Guid.Empty || string.IsNullOrWhiteSpace(home)) return new(null, "unavailable");
         lock (gate)
         {
-            if (!available || revocationUnsaved) return new(null, "unavailable");
+            if (!available || revocationUnsaved || migrationUnsaved) return new(null, "unavailable");
             var previous = owner.ToList();
             owner.RemoveAll(g => g.ExpiresAt <= now);
             var expires = now + OwnerLifetime;
@@ -184,6 +243,10 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         lock (gate)
         {
             if (!available) return new(0, "unavailable");
+            // Lane 1129-wake: at the bound a new stop is refused and nothing changes (no eviction: that would wake a stopped chat).
+            bool already = StoppedLocked(thread, home);
+            if (!already && stopped.Count >= MaximumStopped) return new(0, "full");
+            if (!already) stopped.Add(new(thread, home, now));
             int removed = owner.RemoveAll(g => g.Thread == thread && SameHome(g.Home, home));
             foreach (var grant in automatic.Where(g => g.Thread == thread && SameHome(g.Home, home)).ToArray())
             {
@@ -195,11 +258,11 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
                     tombstones.Add(new(grant.Thread, grant.Home, grant.Pid, grant.Created, now));
             }
             // A revocation with nothing to remove still retries a save while an earlier one is unsaved (R7: the retry).
-            if (removed == 0 && !revocationUnsaved) return new(0, "saved");
-            if (Save()) { revocationUnsaved = false; unsavedRevocations.Clear(); return new(removed, "saved"); }
-            // A retry reference only for a stop that removed a grant, and one per (thread, home): a stop of a chat with no grant,
-            // or a failed retry, adds nothing.
-            if (removed > 0 && !unsavedRevocations.Any(pair => pair.Thread == thread && SameHome(pair.Home, home))) unsavedRevocations.Add((thread, home));
+            if (removed == 0 && already && !revocationUnsaved && !migrationUnsaved) return new(0, "saved");
+            if (Save()) { revocationUnsaved = false; migrationUnsaved = false; unsavedRevocations.Clear(); return new(removed, "saved"); }
+            // A retry reference only for a stop that changed something (lane 1129-wake: a new stop always does), and one per
+            // (thread, home): a failed retry of the same stop adds nothing.
+            if ((removed > 0 || !already) && !unsavedRevocations.Any(pair => pair.Thread == thread && SameHome(pair.Home, home))) unsavedRevocations.Add((thread, home));
             // R2: in force in memory, granting stopped in this process, the file on disk left as it was.
             revocationUnsaved = true;
             return new(removed, "not_saved");
@@ -210,7 +273,7 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
     {
         lock (gate)
         {
-            if (!available || revocationUnsaved) return;
+            if (!available || revocationUnsaved || migrationUnsaved) return;
             bool Alive(uint pid, ulong created) => unreadable.Contains(pid) || live.Any(e => e.Pid == pid && e.CreationFileTime == created);
             var keptAutomatic = automatic.Where(g => Alive(g.Pid, g.Created)).ToList();
             var keptTombstones = tombstones.Where(t => Alive(t.Pid, t.Created)).ToList();
@@ -224,8 +287,8 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
 
     public CodexWakeGrantsView View(DateTimeOffset now)
     {
-        lock (gate) return new(automatic.ToArray(), owner.Where(g => g.ExpiresAt > now).ToArray(), tombstones.ToArray(), available && !revocationUnsaved)
-        { UnsavedRevocations = unsavedRevocations.ToArray() };
+        lock (gate) return new(automatic.ToArray(), owner.Where(g => g.ExpiresAt > now).ToArray(), tombstones.ToArray(), available && !revocationUnsaved && !migrationUnsaved)
+        { UnsavedRevocations = unsavedRevocations.ToArray(), Stopped = stopped.ToArray() };
     }
 
     // One writer (the gate), write-to-temp then replace. True only when the new file is in place. Round 2 (R2, writer and reader
@@ -239,6 +302,9 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
             Automatic = automatic.Select(g => (GrantRow?)new GrantRow { Thread = g.Thread, Home = g.Home, Pid = g.Pid, Created = g.Created, At = g.At }).ToList(),
             Owner = owner.Select(g => (GrantRow?)new GrantRow { Thread = g.Thread, Home = g.Home, ExpiresAt = g.ExpiresAt }).ToList(),
             Tombstones = tombstones.Select(g => (GrantRow?)new GrantRow { Thread = g.Thread, Home = g.Home, Pid = g.Pid, Created = g.Created, At = g.At }).ToList(),
+            // Lane 1129-wake: absent while empty, so a file with no stops is exactly a 1.10.9 file. A 1.10.9 worker refuses a file
+            // holding stops (it disallows unknown members) and then wakes nothing: a rollback fails closed.
+            Stopped = stopped.Count == 0 ? null : stopped.Select(g => (GrantRow?)new GrantRow { Thread = g.Thread, Home = g.Home, At = g.At }).ToList(),
         };
         if (!Valid(document)) return false;
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(document, Json);
@@ -265,7 +331,12 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         document.Tombstones is { Count: <= MaximumTombstones + MaximumAutomatic } &&
         document.Automatic.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home) && g.Pid > 0 && g.Created > 0) &&
         document.Owner.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home)) &&
-        document.Tombstones.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home) && g.Pid > 0 && g.Created > 0);
+        document.Tombstones.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home) && g.Pid > 0 && g.Created > 0) &&
+        (document.Stopped is null || document.Stopped.Count <= MaximumStoppedRead &&
+            document.Stopped.All(g => g is not null && g.Thread != Guid.Empty && ValidHome(g.Home)) &&
+            // Codex code review, finding 3: a tombstone is only ever written with its stop, so a tombstone whose (thread, home) is
+            // not in a present stop list means a repaired or damaged file: refused (fail closed), never read as fewer stops.
+            document.Tombstones.All(t => document.Stopped.Any(s => s!.Thread == t!.Thread && SameHome(s.Home!, t.Home!))));
 
     private static bool ValidHome(string? home) => home is { Length: > 2 and <= 1024 } && Path.IsPathFullyQualified(home) && !home.Any(char.IsControl);
 
@@ -282,6 +353,7 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         public List<GrantRow?>? Automatic { get; set; }
         public List<GrantRow?>? Owner { get; set; }
         public List<GrantRow?>? Tombstones { get; set; }
+        public List<GrantRow?>? Stopped { get; set; }
     }
 
     private sealed class GrantRow
