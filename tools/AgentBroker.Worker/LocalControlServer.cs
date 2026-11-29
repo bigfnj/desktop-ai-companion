@@ -134,6 +134,12 @@ public sealed class LocalControlServer : IAsyncDisposable
                 if (revoking.RevokeOwner(request.Id, revokeHome) is { Outcome: not "saved" } unsavedRevoke)
                     throw new BrokerException("codex_wake_revoke_" + unsavedRevoke.Outcome, "The revocation was not saved.");
                 break;
+            // R5: a saved grant by its own id, whatever homes are configured now; only that thread-and-home pair is touched.
+            case "codex-wake-revoke-grant" when request.Id != Guid.Empty:
+                if (worker.Runtime.CodexQueue is not { } clearing) throw new BrokerException("codex_wake_off", "Queued Codex wake is off.");
+                if (clearing.RevokeGrant(request.Id) is { Outcome: not "saved" } unsavedClear)
+                    throw new BrokerException("codex_wake_revoke_" + unsavedClear.Outcome, "The revocation was not saved.");
+                break;
             case "approval-observation":
                 worker.Runtime.SetApprovalObservation(request.ApprovalPromptCount, request.ApprovalObservedAtUtc); break;
             case "stop": return new(true, "stopping");

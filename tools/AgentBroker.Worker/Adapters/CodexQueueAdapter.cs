@@ -37,6 +37,20 @@ internal sealed class CodexQueueStoreView(BrokerStore store) : ICodexQueueStoreV
     public void AppendEvent(JsonObject line) => store.AppendEvent(line);
 }
 
+// Lane V's reason codes this lane acts on, in one place (A13, A15). ImageSide: the AcquireAsync refusals the pane and the
+// events name as they are; any other refusal reads image_unverified.
+internal static class CodexLaneVReasons
+{
+    internal const string WorkerElevated = "worker_elevated";
+    internal const string WorkerElevationUnknown = "worker_elevation_unknown";
+    internal const string ImageCheckBusy = "image_check_busy";
+    internal const string HomeUnverified = "home_unverified";
+    internal const string WorkingDirectoryUnverified = "working_directory_unverified";
+    internal const string WorkerImageUnverified = "worker_image_unverified";
+    internal static readonly string[] ImageSide = ["image_mismatch_or_gone", "image_identity_unavailable", "preflight_busy", ImageCheckBusy,
+        WorkerElevated, WorkerElevationUnknown, HomeUnverified, WorkingDirectoryUnverified];
+}
+
 // One call's verified identity (DESIGN 1.5.2, D8): never stored, never reused for another call.
 internal sealed record CodexCallIdentity(Guid Thread, CodexEnrollmentRoute Route, string Result, string HomeLabel,
     CodexQueueTarget? Target, SessionAddress? Address)
@@ -80,10 +94,13 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         string? Image, bool Eligible, string? Cause, DateTimeOffset ObservedAt, int Unreached = 0);
     private volatile IReadOnlyDictionary<SessionAddress, QueueRow> rows = new Dictionary<SessionAddress, QueueRow>();
     private volatile IReadOnlyList<string> homes = [];
+    // R4: indexes of homes whose canonical path could not be read on the last pass: never a grant, a target or a row's wake.
+    private volatile IReadOnlySet<int> unverifiedHomes = new HashSet<int>();
     private readonly Dictionary<Guid, DateTimeOffset> lastObserved = [];
     // DESIGN 1.5.1: the discovery-time image check, reused while the engine's PID, creation time and image path are unchanged
     // (the DiscoveryReuse shape). A refusal is never reused; a refusal at gate 7 forgets the success.
-    private readonly record struct ImageKey(uint Pid, ulong Created, string Image);
+    // R4: V's AcquireAsync also verifies the target home, so a success is reused only for the same canonical home.
+    private readonly record struct ImageKey(uint Pid, ulong Created, string Image, string Home);
     private readonly Dictionary<ImageKey, bool> imageReuse = [];
     private readonly object imageGate = new();
     private int unreachedLastPass;
@@ -159,6 +176,8 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             var query = locks.Query(order, token);
             if (query.Failure == "codex_lock_query_failed") throw new AdapterDiscoveryException(DescribeFailure(query.Failure));
             homes = query.Homes.ToArray();
+            unverifiedHomes = query.UnverifiedHomes ?? new HashSet<int>();
+            var previousRows = rows;
             var now = clock.GetUtcNow();
             var previous = rows.Values.GroupBy(row => row.Thread).ToDictionary(group => group.Key, group => group.First());
             var next = new Dictionary<SessionAddress, QueueRow>();
@@ -191,9 +210,14 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
                 var engine = holding.Holder!;
                 string home = query.Homes[holding.HomeIndex];
                 var address = new SessionAddress(brokerId, SessionIdOf(thread), Incarnation(engine, thread, home));
-                string? cause = await IneligibleAsync(thread, home, engine, holding.HolderImage, now, token);
-                if (cause is not null && queueWake) causes[cause] = causes.GetValueOrDefault(cause) + 1;
-                var row = new QueueRow(address, thread, holding.HomeIndex, home, engine, holding.HolderImage, cause is null, cause, now);
+                // R4: a home whose canonical path could not be read is never part of a grant or a target.
+                string? cause = query.UnverifiedHomes?.Contains(holding.HomeIndex) == true ? CodexLaneVReasons.HomeUnverified
+                    : await IneligibleAsync(thread, home, engine, holding.HolderImage, now, token);
+                bool eligible = cause is null;
+                // A15: a busy check is no verdict: the row keeps what the previous pass decided and no cause is counted.
+                if (Busy(cause)) { eligible = previousRows.TryGetValue(address, out var before) && before.Eligible; cause = eligible ? null : cause; }
+                else if (cause is not null && queueWake) causes[cause] = causes.GetValueOrDefault(cause) + 1;
+                var row = new QueueRow(address, thread, holding.HomeIndex, home, engine, holding.HolderImage, eligible, cause, now);
                 next[address] = row;
                 sessions.Add(Session(row));
                 trace.Add(new(address.SessionId, address.Incarnation, "renewed"));
@@ -228,13 +252,13 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         if (!grants.Available) return "grants_unavailable";
         if (!grants.IsEligible(thread, home, engine, now)) return "no_grant";
         if (image is null) return "image_unverified";
-        var key = new ImageKey(engine.Pid, engine.CreationFileTime, image);
+        var key = new ImageKey(engine.Pid, engine.CreationFileTime, image, HomeKey(home));
         lock (imageGate) if (imageReuse.ContainsKey(key)) return null;
         // The lease is disposed at once: discovery decides eligibility, never launch (INTERFACE.md: a cached discovery pass
         // cannot authorize launch). V creates no process at acquire time.
         var check = await AcquireBoundedAsync(new CodexQueueTarget(thread, home, engine, image), token);
         check.Image?.Dispose();
-        if (check.Reason != "preflight_busy") NoteElevation(check.Image is null ? check.Reason : null);
+        if (!Busy(check.Reason)) NoteElevation(check.Image is null ? check.Reason : null);
         if (check.Image is null)
         {
             string reason = ImageCause(check.Reason);
@@ -251,26 +275,31 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     }
 
     // A13: lane V refuses every image while the worker itself runs elevated (the queue child would run above the unelevated GUI
-    // engine), or when it cannot tell. Exact strings pending Codex's confirmation; kept here only.
-    internal static readonly string[] WorkerElevationReasons = ["worker_elevated", "worker_elevation_unknown"];
+    // engine), or when it cannot tell (both confirmed by Codex).
+    internal static readonly string[] WorkerElevationReasons = [CodexLaneVReasons.WorkerElevated, CodexLaneVReasons.WorkerElevationUnknown];
 
     // The cause a refused image is counted and written under: V's own code where the pane or events tell them apart.
-    private static string ImageCause(string? reason) =>
-        reason is "image_mismatch_or_gone" or "image_identity_unavailable" or "preflight_busy" ||
-        reason is not null && WorkerElevationReasons.Contains(reason) ? reason! : "image_unverified";
+    private static string ImageCause(string? reason) => reason is not null && CodexLaneVReasons.ImageSide.Contains(reason) ? reason : "image_unverified";
+
+    // A15: V's image_check_busy (two verifications at a time) and this adapter's own preflight bound are not verdicts.
+    internal static bool Busy(string? reason) => reason is "preflight_busy" or CodexLaneVReasons.ImageCheckBusy;
 
     // A13: the elevation reason of the last image check that ended (worker_elevated or worker_elevation_unknown), or null, for
     // the pane's own line. Any other answer, a success included, clears it.
     internal bool WorkerElevationRefused => workerElevation is not null;
     internal string? WorkerElevation => workerElevation;
     private volatile string? workerElevation;
+    // A15: lane V could not hold or match the worker's own executable, so automatic (stdio) enrolment is off for this worker's
+    // lifetime. Owner grants still work. The pane says so.
+    private volatile bool workerImageUnverified;
+    internal bool WorkerImageUnverified => workerImageUnverified;
     private void NoteElevation(string? reason) =>
         workerElevation = reason is not null && WorkerElevationReasons.Contains(reason) ? reason : null;
 
     // A10: at most MaximumPreflights AcquireAsync calls outstanding, counting ones whose attempt already gave up on them. An
     // attempt waits at most AcquireBudget (or its own token); a lease that arrives after that is disposed by the continuation
     // below and never reaches a launch. The bound keeps a gate that ignores cancellation from piling up held images.
-    internal const int MaximumPreflights = 4;
+    internal const int MaximumPreflights = 2; // A15: V allows two concurrent verifications
     private int outstandingPreflights;
     internal int OutstandingPreflights => Volatile.Read(ref outstandingPreflights);
 
@@ -323,10 +352,10 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         lock (seen) return seen.Values.Any(at => clock.GetElapsedTime(at) < TimeSpan.FromMinutes(30));
     }
 
-    private void ForgetImage(CodexEngine engine, string? image)
+    private void ForgetImage(CodexEngine engine, string? image, string home)
     {
         if (image is null) return;
-        lock (imageGate) imageReuse.Remove(new(engine.Pid, engine.CreationFileTime, image));
+        lock (imageGate) imageReuse.Remove(new(engine.Pid, engine.CreationFileTime, image, HomeKey(home)));
     }
 
     public Task<AdapterResult> SubmitAsync(BrokerMessage message, CancellationToken token) =>
@@ -361,12 +390,12 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             if (target is null) return Deferred("codex_wake_not_loaded");
             // Gate 7: lane V's verified, held image, bounded (A10).
             var check = await AcquireBoundedAsync(target, token);
-            if (check.Reason != "preflight_busy") NoteElevation(check.Image is null ? check.Reason : null);
+            if (!Busy(check.Reason)) NoteElevation(check.Image is null ? check.Reason : null);
             if (check.Image is null)
             {
-                ForgetImage(row.Engine, row.Image);
+                if (!Busy(check.Reason)) ForgetImage(row.Engine, row.Image, row.Home);
                 if (ImageCause(check.Reason) == "image_mismatch_or_gone") MarkSeen(imageGone, row.Engine);
-                var refused = Deferred(check.Reason == "preflight_busy" ? "codex_wake_preflight_busy" : "codex_wake_image_refused");
+                var refused = Deferred(Busy(check.Reason) ? "codex_wake_preflight_busy" : "codex_wake_image_refused");
                 WriteWake(message, row, refused.Reason!, "ImageRefused", ImageCause(check.Reason), null, false, started);
                 return refused;
             }
@@ -457,7 +486,10 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         return Guid.TryParseExact(id, "D", out var parsed) && parsed != Guid.Empty && string.Equals(parsed.ToString("D"), id, StringComparison.Ordinal);
     }
 
-    private long? Reserve(Guid thread)
+    // F1: for the checks, how many threads the accounting map holds.
+    internal int AccountingThreads { get { lock (accounting) return threadLaunches.Count; } }
+
+    internal long? Reserve(Guid thread)
     {
         lock (accounting)
         {
@@ -470,7 +502,11 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
                 mine.Any(at => clock.GetElapsedTime(at, now) < PerThreadSpacing)) return null;
             globalLaunches.Add(now); mine.Add(now);
             if (threadLaunches.Count > 1024)
-                foreach (var idle in threadLaunches.Where(pair => pair.Value.Count == 0).Select(pair => pair.Key).ToArray()) threadLaunches.Remove(idle);
+                foreach (var pair in threadLaunches.ToArray())
+                {
+                    pair.Value.RemoveAll(at => clock.GetElapsedTime(at, now) >= hour);
+                    if (pair.Value.Count == 0) threadLaunches.Remove(pair.Key);
+                }
             return now;
         }
     }
@@ -509,6 +545,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             // "unknown": no lock names this thread as held, so A9's bound on unknown-thread diagnostics applies to its event.
             return Refused(holding?.Reason == "ambiguous_homes" ? "home_ambiguous" : "holder_mismatch", "unknown");
         string label = holding.HomeIndex == 0 ? "default" : "additional";
+        if (query.UnverifiedHomes?.Contains(holding.HomeIndex) == true) return Refused(CodexLaneVReasons.HomeUnverified, label);
         if (holding.Holder!.Host != CodexEngineHost.Code) return Refused("not_vscode_engine", label);
         if (holding.HolderImage is null) return Refused("holder_mismatch", label);
         var target = new CodexQueueTarget(thread, query.Homes[holding.HomeIndex], holding.Holder, holding.HolderImage);
@@ -521,6 +558,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         {
             string reason = check.Route == CodexEnrollmentRoute.None ? BoundedCode(check.Reason) : "caller_unresolved";
             if (reason == "bridge_outdated") MarkSeen(bridgeOutdated, target.Engine);
+            if (reason == CodexLaneVReasons.WorkerImageUnverified) workerImageUnverified = true;
             return Refused(reason, label);
         }
         ClearSeen(bridgeOutdated, target.Engine); // A9: fresh evidence for this engine clears its line at once.
@@ -562,9 +600,28 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     {
         var known = homes;
         if (thread == Guid.Empty || homeIndex < 0 || homeIndex >= known.Count) return new(null, "unknown_home");
+        if (unverifiedHomes.Contains(homeIndex)) return new(null, CodexLaneVReasons.HomeUnverified);
         CodexOwnerGrantResult result;
         lock (admission) result = grants.GrantOwner(thread, known[homeIndex], clock.GetUtcNow());
         WriteEnrollment(thread, "owner", result.Outcome == "saved" ? "granted" : result.Outcome, homeIndex == 0 ? "default" : "additional", force: true);
+        return result;
+    }
+
+    // R5: a stable id for one saved grant: its thread and its canonical home as saved (HomeKey), never a settings index.
+    internal static Guid GrantIdOf(Guid thread, string home) =>
+        new(SHA256.HashData(Encoding.UTF8.GetBytes("codex-wake-grant-v1|" + thread.ToString("D") + "|" + HomeKey(home))).AsSpan(0, 16));
+
+    // R5: revoke the saved grants of exactly one (thread, home) pair named by GrantIdOf, even when that home is no longer
+    // configured; the same thread's grants in other homes are untouched.
+    internal CodexRevokeResult RevokeGrant(Guid grantId)
+    {
+        var saved = grants.View(clock.GetUtcNow());
+        var match = saved.Owner.Select(g => (g.Thread, g.Home)).Concat(saved.Automatic.Select(g => (g.Thread, g.Home)))
+            .FirstOrDefault(pair => GrantIdOf(pair.Thread, pair.Home) == grantId);
+        if (match.Home is null) return new(0, "unknown_grant");
+        CodexRevokeResult result;
+        lock (admission) result = grants.Revoke(match.Thread, match.Home, clock.GetUtcNow());
+        WriteEnrollment(match.Thread, "owner", result.Outcome == "saved" ? "revoked" : "revoked_" + result.Outcome, "unknown", force: true);
         return result;
     }
 
@@ -674,7 +731,10 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         if (unreached > 0) result.Add(new("codex_lock_query_unreached", unreached + " Codex chat" + (unreached == 1 ? " was" : "s were") +
             " not checked this pass; each keeps its row for one more pass."));
         if (listing.Truncated > 0) result.Add(new("codex_lock_bound", listing.Truncated + " more Codex chats were left out at the 256-chat bound.") { Note = true });
-        if (!grants.Available) result.Add(new("codex_wake_grants_unreadable", "The saved Codex wake grants could not be read; no chat is woken until they are granted again.") { Note = true });
+        if (grants is CodexWakeGrantStore { RevocationUnsaved: true })
+            result.Add(new("codex_wake_grants_unsaved", "A Stop waking change could not be saved, so no Codex chat is woken now. Stop waking that chat again once AgentBroker's data folder can be written; a restart before that brings its grant back.") { Note = true });
+        else if (!grants.Available)
+            result.Add(new("codex_wake_grants_unreadable", "The saved Codex wake grants could not be read, so no Codex chat is woken. Remove or repair codex-wake-grants.json in AgentBroker's data folder, then restart AgentBroker.") { Note = true });
         if (causes.Count > 0)
             result.Add(new("codex_wake_not_eligible", "Not wakeable: " + string.Join(", ", causes.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => CauseText(pair.Key) + " " + pair.Value)) + ".") { Note = true });
@@ -693,6 +753,8 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         "preflight_busy" => "check busy",
         "worker_elevated" => "administrator",
         "worker_elevation_unknown" => "administrator unknown",
+        "home_unverified" => "home not verified",
+        "working_directory_unverified" => "work folder not verified",
         _ => "other",
     };
 
@@ -710,13 +772,13 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         }
         var listed = rows.Values.OrderBy(row => row.Thread).Take(256).Select(row => new AgentBroker.Protocol.CodexWakeRowView(row.Thread,
             row.Engine.Host == CodexEngineHost.Code ? "vscode" : "desktop", row.HomeIndex, row.Eligible)).ToArray();
-        var granted = saved.Owner.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "owner", g.ExpiresAt))
-            .Concat(saved.Automatic.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "automatic")))
+        var granted = saved.Owner.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "owner", g.ExpiresAt, GrantIdOf(g.Thread, g.Home)))
+            .Concat(saved.Automatic.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "automatic", null, GrantIdOf(g.Thread, g.Home))))
             .Take(320).ToArray();
-        bool bridge = BridgeImageUnmatched, engine = EngineImageUnmatched;
+        bool bridge = BridgeImageUnmatched, engine = EngineImageUnmatched, selfImage = workerImageUnverified;
         string? elevation = workerElevation;
-        if (!queueWake && granted.Length == 0 && !bridge && !engine && elevation is null && saved.Available) return null;
-        return new(queueWake, known.Count, listed, granted, bridge, engine, !saved.Available, elevation);
+        if (!queueWake && granted.Length == 0 && !bridge && !engine && elevation is null && saved.Available && !selfImage) return null;
+        return new(queueWake, known.Count, listed, granted, bridge, engine, !saved.Available, elevation, selfImage);
     }
 
     internal static AdapterDiscoveryDiagnostic DescribeFailure(string code) => code switch

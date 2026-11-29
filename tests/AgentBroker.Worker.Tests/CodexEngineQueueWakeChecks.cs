@@ -31,6 +31,164 @@ internal static class CodexEngineQueueWakeChecks
         await PreflightAsync(check);
         await RetiredRouterAsync(check);
         await EndToEndAsync(check);
+        await RecoveryTextAsync(check);
+        await HomeScopedPreflightAsync(check);
+        AccountingReclaimed(check);
+        await BusyAndSelfImageAsync(check);
+        SaveAdmitsWhatRestartReads(check);
+        await OrphanGrantRevokeAsync(check);
+    }
+
+    // Round 2, R2 (writer and reader limits): what is saved is exactly what a restart reads. Long non-ASCII homes fill the
+    // 1 MiB bound; the grants saved before it round-trip, and the one past it is refused at save time, never at restart.
+    private static void SaveAdmitsWhatRestartReads(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("codex-wake-grant-limit");
+        string longHome = @"C:\" + new string('\u754C', 697);
+        var now = DateTimeOffset.Parse("2026-11-28T12:00:00Z");
+        var store = new CodexWakeGrantStore(scratch.Root);
+        var engine = Engine(1500, 15000);
+        int saved = 0;
+        string last = "";
+        for (int index = 0; index < CodexWakeGrantStore.MaximumAutomatic; index++)
+        {
+            last = store.RecordAutomatic(Guid.NewGuid(), longHome, engine, now);
+            if (last != "granted") break;
+            saved++;
+        }
+        var reopened = new CodexWakeGrantStore(scratch.Root);
+        check(last == "not_saved" && saved > 0 && reopened.Available && reopened.View(now).Automatic.Count == saved && store.View(now).Automatic.Count == saved,
+            "CODEX_WAKE_SAVE_ADMITS_WHAT_RESTART_READS: grants up to the 1 MiB bound round-trip a restart and the next is refused at save time (R2) " + saved);
+    }
+
+    // Round 2, R5: a saved owner grant whose additional home was removed from settings can still be stopped by its own id; the
+    // same thread's grant in another home stays.
+    private static async Task OrphanGrantRevokeAsync(Action<bool, string> check)
+    {
+        var t = Guid.NewGuid();
+        await using var f = Fixture.Create();
+        f.Locks.Hold(t, Engine(1600, 16000));
+        f.Grants.GrantOwner(t, HomeA, f.Clock.GetUtcNow());
+        f.Grants.GrantOwner(t, HomeB, f.Clock.GetUtcNow());
+        f.Locks.Homes.Remove(HomeB); // the additional home left the settings
+        await f.PassAsync();
+        var orphan = f.Adapter.View()!.Grants.Single(g => g.ThreadId == t && g.HomeIndex == -1);
+        var byIndex = f.Adapter.RevokeOwner(t, -1);
+        var byId = f.Adapter.RevokeGrant(orphan.GrantId);
+        var after = f.Grants.View(f.Clock.GetUtcNow()).Owner;
+        check(byIndex.Outcome == "unknown_home" && byId == new CodexRevokeResult(1, "saved") &&
+            after.Count == 1 && after[0].Thread == t && CodexQueueAdapter.HomeKey(after[0].Home) == CodexQueueAdapter.HomeKey(HomeA),
+            "CODEX_WAKE_ORPHAN_GRANT_REVOCABLE: a grant whose home left the settings is revoked by its own id; the same chat's grant in the other home stays (R5)");
+    }
+
+    // A15: image_check_busy is a plain deferral: no reuse is forgotten, no row loses wake, no cause is counted. And
+    // worker_image_unverified from the evidence turns the pane's own line on.
+    private static async Task BusyAndSelfImageAsync(Action<bool, string> check)
+    {
+        var t = Guid.NewGuid();
+        var fresh = Guid.NewGuid();
+        await using var f = Fixture.Create();
+        var row = await f.EligibleRowAsync(t);
+        f.Send(row.Address);
+        f.Gate.Refuse = "image_check_busy";
+        var attempt = await f.AttemptAsync();
+        int acquiresBefore = f.Gate.Targets.Count;
+        var again = (await f.PassAsync()).Single(r => r.Address == row.Address);
+        bool reused = f.Gate.Targets.Count == acquiresBefore;
+        f.Locks.Hold(fresh, Engine(1400, 14000));
+        f.Grants.GrantOwner(fresh, HomeA, f.Clock.GetUtcNow());
+        var busyNew = (await f.PassAsync()).Single(r => r.Address.SessionId == "codex:" + fresh.ToString("D"));
+        check(attempt is { Outcome: AdapterAdmission.DeferredNotSubmitted, Reason: "codex_wake_preflight_busy" } && f.Gate.Runs == 0 && reused &&
+            again.Capabilities.HasFlag(SessionCapabilities.WakeIdle) && !busyNew.Capabilities.HasFlag(SessionCapabilities.WakeIdle) &&
+            !f.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_not_eligible"),
+            "CODEX_WAKE_BUSY_IS_NO_VERDICT: image_check_busy defers, forgets no reuse, keeps a row's wake and counts no cause (A15)");
+        f.Evidence.Answer = _ => new(CodexEnrollmentRoute.None, "worker_image_unverified");
+        f.Gate.Refuse = null;
+        var call = f.Adapter.VerifyCall(new DefaultHttpContext(), f.Store.BrokerId, t, CancellationToken.None);
+        check(!call.Verified && call.Result == "worker_image_unverified" && f.Adapter.View() is { WorkerImageUnverified: true },
+            "CODEX_WAKE_WORKER_IMAGE_UNVERIFIED: the worker-image refusal reaches the pane's view (A15)");
+    }
+
+    // Round 2, R2 extra: the diagnostic names the real recovery for each unavailable state, never "grant again".
+    private static async Task RecoveryTextAsync(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("codex-wake-recovery");
+        string file = Path.Combine(scratch.Root, CodexWakeGrantStore.FileName);
+        var e = Engine(1200, 12000);
+        var t = Guid.NewGuid();
+        File.WriteAllText(file, "{\"schema\":1,\"automatic\":[],\"owner\":[],\"tombstones\":[]}");
+        var store = new CodexWakeGrantStore(scratch.Root);
+        store.GrantOwner(t, HomeA, DateTimeOffset.UtcNow);
+        Directory.CreateDirectory(file + ".tmp");
+        store.Revoke(t, HomeA, DateTimeOffset.UtcNow);
+        Directory.Delete(file + ".tmp");
+        var locks = new Locks();
+        locks.Hold(t, e);
+        await using var unsaved = new CodexQueueAdapter(locks, new Gate(), store, null, queueWake: true);
+        await unsaved.DiscoverAsync(Guid.NewGuid(), CancellationToken.None);
+        File.WriteAllText(file, "{not json");
+        await using var unreadable = new CodexQueueAdapter(locks, new Gate(), new CodexWakeGrantStore(scratch.Root), null, queueWake: true);
+        await unreadable.DiscoverAsync(Guid.NewGuid(), CancellationToken.None);
+        check(unsaved.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_grants_unsaved" && d.Description.Contains("Stop waking that chat again", StringComparison.Ordinal)) &&
+            unreadable.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_grants_unreadable" && d.Description.Contains("Remove or repair codex-wake-grants.json", StringComparison.Ordinal)) &&
+            !unsaved.DiscoveryDiagnostics.Concat(unreadable.DiscoveryDiagnostics).Any(d => d.Description.Contains("granted again", StringComparison.Ordinal)),
+            "CODEX_WAKE_RECOVERY_TEXT: an unsaved revocation and an unreadable file each name their own recovery, never granting again (R2)");
+    }
+
+    // Round 2, R4: a preflight success for one home never stands in for another home on the same engine, in either discovery
+    // order; a home whose canonical path could not be read is outside every grant and target.
+    private static async Task HomeScopedPreflightAsync(Action<bool, string> check)
+    {
+        var inA = Guid.NewGuid();
+        var inB = Guid.NewGuid();
+        var e = Engine(1300, 13000);
+        var verdicts = new List<string>();
+        foreach (bool aFirst in new[] { true, false })
+            await using (var f = Fixture.Create())
+            {
+                f.Gate.RefuseFor = target => target.CodexHome == HomeB ? "home_unverified" : null;
+                if (aFirst) { f.Locks.Hold(inA, e, home: 0); f.Locks.Hold(inB, e, home: 1); }
+                else { f.Locks.Hold(inB, e, home: 1); f.Locks.Hold(inA, e, home: 0); }
+                f.Grants.GrantOwner(inA, HomeA, f.Clock.GetUtcNow());
+                f.Grants.GrantOwner(inB, HomeB, f.Clock.GetUtcNow());
+                var rows = await f.PassAsync();
+                bool a = rows.Single(r => r.Address.SessionId == "codex:" + inA.ToString("D")).Capabilities.HasFlag(SessionCapabilities.WakeIdle);
+                bool b = rows.Single(r => r.Address.SessionId == "codex:" + inB.ToString("D")).Capabilities.HasFlag(SessionCapabilities.WakeIdle);
+                verdicts.Add((aFirst ? "A-first:" : "B-first:") + (a ? "A" : "-") + (b ? "B" : "-"));
+            }
+        check(verdicts.SequenceEqual(["A-first:A-", "B-first:A-"]),
+            "CODEX_WAKE_PREFLIGHT_SCOPED_BY_HOME: a check that passed for home A never stands in for home B on the same engine, in either order (R4) " +
+            string.Join(",", verdicts));
+        await using (var f = Fixture.Create())
+        {
+            f.Locks.UnverifiedHomes = [1];
+            f.Locks.Hold(inB, e, home: 1);
+            f.Grants.GrantOwner(inB, HomeB, f.Clock.GetUtcNow());
+            f.Evidence.Answer = _ => new(CodexEnrollmentRoute.StdioBridge, "ok");
+            var row = (await f.PassAsync()).Single();
+            var grant = f.Adapter.GrantOwner(Guid.NewGuid(), 1);
+            var call = f.Adapter.VerifyCall(new DefaultHttpContext(), f.Store.BrokerId, inB, CancellationToken.None);
+            check(!row.Capabilities.HasFlag(SessionCapabilities.WakeIdle) && grant.Outcome == "home_unverified" && !call.Verified &&
+                call.Result == "home_unverified" && f.Evidence.Targets.Count == 0 &&
+                f.Adapter.DiscoveryDiagnostics.Any(d => d.Description.Contains("home not verified 1", StringComparison.Ordinal)),
+                "CODEX_WAKE_UNVERIFIED_HOME_OUTSIDE_GRANTS: a home whose canonical path could not be read wakes nothing, takes no grant and reaches no evidence check (R4)");
+        }
+    }
+
+    // Round 2, F1: expired reservations of one-off threads are reclaimed across the map; live ones stay.
+    private static void AccountingReclaimed(Action<bool, string> check)
+    {
+        var clock = new Clock();
+        var adapter = new CodexQueueAdapter(new Locks(), new Gate(), new CodexWakeGrantStore(null), null, queueWake: true, clock: clock);
+        Guid last = Guid.Empty;
+        for (int index = 0; index < 1100; index++)
+        {
+            last = Guid.NewGuid();
+            if (adapter.Reserve(last) is null) { clock.Advance(TimeSpan.FromHours(1)); adapter.Reserve(last); }
+        }
+        int size = adapter.AccountingThreads;
+        check(size <= 1025 && adapter.Reserve(last) is null,
+            "CODEX_WAKE_ACCOUNTING_RECLAIMED: thousands of one-off threads leave the accounting map bounded while a live reservation still holds (F1) " + size);
     }
 
     // Round 2, Q-retire (D1) with R1: the production composition builds the queue adapter for codex-native and never the router
@@ -649,24 +807,36 @@ internal static class CodexEngineQueueWakeChecks
         string[] bad =
         [
             "{\"schema\":1,\"automatic\":[null],\"owner\":[],\"tombstones\":[]}",
-            "{\"schema\":1,\"automatic\":[],\"owner\":[null],\"tombstones\":[null]}",
+            "{\"schema\":1,\"automatic\":[],\"owner\":[null],\"tombstones\":[]}",
+            "{\"schema\":1,\"automatic\":[],\"owner\":[],\"tombstones\":[null]}",
             empty + new string(' ', 2 * 1024 * 1024),
             "{\"schema\":1,\"automatic\":[{\"thread\":5}],\"owner\":[],\"tombstones\":[]}",
+            "directory", "locked",
         ];
         var verdicts = new List<string>();
         foreach (string content in bad)
         {
-            File.WriteAllText(file, content);
+            FileStream? held = null;
+            if (content == "directory") { File.Delete(file); Directory.CreateDirectory(file); }
+            else
+            {
+                if (Directory.Exists(file)) Directory.Delete(file);
+                File.WriteAllText(file, content == "locked" ? empty : content);
+                if (content == "locked") held = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None);
+            }
             try
             {
                 var store = new CodexWakeGrantStore(scratch.Root);
                 verdicts.Add(store.Available || store.IsEligible(t, HomeA, e, now) ? "available" : "unavailable");
             }
             catch (Exception error) { verdicts.Add(error.GetType().Name); }
+            finally { held?.Dispose(); }
         }
+        if (Directory.Exists(file)) Directory.Delete(file);
+        bool missingIsEmpty = new CodexWakeGrantStore(scratch.Root).Available;
         File.WriteAllText(file, empty);
-        check(verdicts.All(verdict => verdict == "unavailable") && new CodexWakeGrantStore(scratch.Root).Available,
-            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: a null element, a 2 MiB file or a wrong-typed member leaves grants unavailable without a throw (R1) " +
+        check(verdicts.All(verdict => verdict == "unavailable") && missingIsEmpty && new CodexWakeGrantStore(scratch.Root).Available,
+            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: null rows in each list, a 2 MiB file, a wrong-typed member, a folder or a locked file leave grants unavailable without a throw; a missing file starts empty (R1) " +
             string.Join(",", verdicts));
 
         // Durable state before the failure: owner grant for t, and a saved revocation of another thread's automatic grant.
@@ -676,6 +846,7 @@ internal static class CodexEngineQueueWakeChecks
         durable.GrantOwner(t, HomeA, now);
         durable.RecordAutomatic(revoked, HomeA, e, now);
         durable.Revoke(revoked, HomeA, now);
+        byte[] onDisk = File.ReadAllBytes(file);
         // Every save now fails: a directory stands where the temporary file is written.
         string blocker = file + ".tmp";
         Directory.CreateDirectory(blocker);
@@ -687,11 +858,17 @@ internal static class CodexEngineQueueWakeChecks
             revokeOutcome.Outcome == "not_saved" && !durable.Available && !durable.IsEligible(t, HomeA, e, now),
             "CODEX_WAKE_GRANT_SAVE_FAILURE_REPORTED: a grant, an owner grant and a revocation that cannot be saved report not_saved and nothing stays live (R2) " +
             automaticOutcome + "/" + ownerOutcome.Outcome + "/" + revokeOutcome.Outcome);
+        bool kept = File.Exists(file) && File.ReadAllBytes(file).AsSpan().SequenceEqual(onDisk);
         Directory.Delete(blocker);
+        check(kept && durable.RevocationUnsaved,
+            "CODEX_WAKE_FAILED_SAVE_KEEPS_BYTES: after failed saves the previous document is on disk byte for byte, and the store says the revocation is unsaved (R2)");
         var restarted = new CodexWakeGrantStore(scratch.Root);
         check(restarted.Available && restarted.IsTombstoned(revoked, HomeA, e) && !restarted.IsEligible(revoked, HomeA, e, now) &&
             !restarted.IsEligible(other, HomeA, e, now) && !restarted.IsEligible(other, HomeB, e, now),
             "CODEX_WAKE_FAILED_SAVE_KEEPS_FILE: after failed saves and a restart, an earlier revocation's tombstone survives and nothing unsaved is live (R2)");
+        // Pinned, and what the pane's "may come back after a restart" says: the unsaved revocation's grant is on disk still.
+        check(restarted.IsEligible(t, HomeA, e, now),
+            "CODEX_WAKE_UNSAVED_REVOKE_RETURNS_AT_RESTART: a revocation that was never saved is not in the file, so its grant is back after a restart (R2)");
     }
 
     // ---- 1.6 and A11: mailbox to native row, exactly once ----
@@ -794,6 +971,7 @@ internal static class CodexEngineQueueWakeChecks
         internal readonly Dictionary<Guid, CodexLockHolding> Holdings = [];
         internal List<CodexEngine>? Live;
         internal HashSet<uint>? Unreadable;
+        internal HashSet<int>? UnverifiedHomes;
         internal void Hold(Guid thread, CodexEngine engine, int home = 0)
         { lock (Holdings) Holdings[thread] = new(thread, home, engine, EngineImage, engine.Host == CodexEngineHost.Code ? "code_engine" : "desktop_engine"); }
         public CodexLockListing List(CancellationToken token) { lock (Holdings) return new(Holdings.Keys.ToList(), Homes.ToList(), null); }
@@ -803,7 +981,7 @@ internal static class CodexEngineQueueWakeChecks
             {
                 var found = threads.Where(Holdings.ContainsKey).ToDictionary(thread => thread, thread => Holdings[thread]);
                 var live = Live ?? Holdings.Values.Where(h => h.Holder is not null).Select(h => h.Holder!).Distinct().ToList();
-                return new(found, Homes.ToList(), live, null, Unreadable);
+                return new(found, Homes.ToList(), live, null, Unreadable, UnverifiedHomes);
             }
         }
     }
@@ -812,6 +990,7 @@ internal static class CodexEngineQueueWakeChecks
     {
         internal int Runs, LeasesIssued, LeasesDisposed;
         internal string? Refuse;
+        internal Func<CodexQueueTarget, string?>? RefuseFor;
         internal Func<CancellationToken, Task>? OnAcquire;
         internal Func<CodexQueueTarget, CodexQueueRun> Result = target => new(CodexQueueRunState.Exited, 0,
             $"Queued message {Guid.NewGuid():D} for thread {target.ThreadId:D}.\n", false, "exited");
@@ -822,6 +1001,7 @@ internal static class CodexEngineQueueWakeChecks
             lock (Targets) Targets.Add(target);
             if (OnAcquire is { } hook) await hook(stop);
             if (Refuse is { } reason) return new(null, reason);
+            if (RefuseFor?.Invoke(target) is { } scoped) return new(null, scoped);
             Interlocked.Increment(ref LeasesIssued);
             return new(new Lease(this, target), "ok");
         }

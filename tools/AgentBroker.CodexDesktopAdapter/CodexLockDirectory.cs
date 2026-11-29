@@ -20,7 +20,10 @@ public sealed record CodexLockListing(IReadOnlyList<Guid> Threads, IReadOnlyList
 /// the token ended. LiveEngines is the engine selection the holders were matched against, or null when it was not read or
 /// failed (then nothing may be concluded about which engines exited).</summary>
 public sealed record CodexLockQuery(IReadOnlyDictionary<Guid, CodexLockHolding> Holdings, IReadOnlyList<string> Homes,
-    IReadOnlyList<CodexEngine>? LiveEngines, string? Failure = null, IReadOnlySet<uint>? Unreadable = null);
+    IReadOnlyList<CodexEngine>? LiveEngines, string? Failure = null, IReadOnlySet<uint>? Unreadable = null,
+    IReadOnlySet<int>? UnverifiedHomes = null);
+// UnverifiedHomes (round 2, R4): indexes of configured homes whose canonical path could not be read; Homes then holds their
+// lexical spelling only so indexes line up. Such a home is never part of a grant, a target or a row's wake.
 // Unreadable: codex.exe processes that looked like engines but could not be read. Their grants and tombstones are kept: an
 // unreadable process proves no exit (amendment A8).
 
@@ -65,12 +68,22 @@ public sealed class WindowsCodexLockSource : ICodexLockSource
     public WindowsCodexLockSource(IReadOnlyList<string>? additionalHomes = null)
         => this.additionalHomes = CodexHomePaths.NormalizeAdditional(additionalHomes ?? []);
 
-    private string[]? ConfiguredHomes()
+    private string[]? ConfiguredHomes() => ConfiguredHomes(out _);
+
+    private string[]? ConfiguredHomes(out HashSet<int> unverified)
     {
+        unverified = [];
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(profile)) return null;
-        return new[] { Path.Combine(profile, ".codex") }.Concat(additionalHomes).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(home => CanonicalHome(home) ?? Path.TrimEndingDirectorySeparator(Path.GetFullPath(home))).ToArray();
+        var configured = new[] { Path.Combine(profile, ".codex") }.Concat(additionalHomes).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var result = new string[configured.Length];
+        for (int index = 0; index < configured.Length; index++)
+        {
+            string? canonical = CanonicalHome(configured[index]);
+            if (canonical is null) unverified.Add(index);
+            result[index] = canonical ?? Path.TrimEndingDirectorySeparator(Path.GetFullPath(configured[index]));
+        }
+        return result;
     }
 
     public CodexLockListing List(CancellationToken token)
@@ -106,7 +119,7 @@ public sealed class WindowsCodexLockSource : ICodexLockSource
 
     public CodexLockQuery Query(IReadOnlyList<Guid> threads, CancellationToken token)
     {
-        var homes = ConfiguredHomes();
+        var homes = ConfiguredHomes(out var unverified);
         var holdings = new Dictionary<Guid, CodexLockHolding>();
         if (homes is null) return new(holdings, [], null, "codex_lock_query_failed");
         CodexEngineSet? engines = null;
@@ -139,7 +152,7 @@ public sealed class WindowsCodexLockSource : ICodexLockSource
             { snapshotFailed = true; }
         }
         return new(holdings, homes, snapshotFailed || engines is null || engines.Incomplete ? null : engines.Engines,
-            snapshotFailed ? "codex_engine_snapshot_failed" : null, engines?.Unreadable);
+            snapshotFailed ? "codex_engine_snapshot_failed" : null, engines?.Unreadable, unverified);
     }
 
     /// <summary>The home's canonical path (DESIGN 1.5.3): null unless no component of it is a reparse point (the CheckPath

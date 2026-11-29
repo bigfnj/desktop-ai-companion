@@ -59,11 +59,16 @@ public sealed record AttachmentsView(bool Enabled, Guid[] AllowedBrokers, int In
 // Elevation is lane V's worker_elevated or worker_elevation_unknown. Local control pipe only; absent while the switch is off
 // and nothing is granted or flagged, so that snapshot is exactly the one before 1.10.9.
 public sealed record CodexWakeRowView(Guid ThreadId, string Host, int HomeIndex, bool Eligible);
+// GrantId (R5): a stable reference to the saved grant (its thread and canonical home as saved), so a grant whose home is no
+// longer configured (HomeIndex -1) can still be revoked with codex-wake-revoke-grant.
 public sealed record CodexWakeGrantView(Guid ThreadId, int HomeIndex, string Kind,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExpiresAt = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExpiresAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid GrantId = default);
 public sealed record CodexWakeView(bool Enabled, int Homes, CodexWakeRowView[] Rows, CodexWakeGrantView[] Grants,
     bool BridgeUnmatched, bool EngineUnmatched, bool GrantsUnavailable,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Elevation = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Elevation = null,
+    // A15: lane V could not verify the worker's own program file, so automatic enrolment is off until the worker restarts.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WorkerImageUnverified = false);
 public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackEndpoint, string? LanEndpoint,
     PeerView[] Discovered, PeerView[] Paired, PairingView[] PairingOffers, SessionView[] Sessions,
     IReadOnlyDictionary<string, string> AdapterErrors, string? CertificateSha256 = null, McpStatusView? Mcp = null,

@@ -2396,8 +2396,8 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_ROUTE_NOT_ENOUGH: a wrong holder, a rejected image, or a route without ok verifies nothing on DirectHttp"),
     # A13: an elevated worker's refusal is counted under its own cause, not folded into image_unverified.
     Witness("q1109-elevation-folded", Q1109_ADAPTER, "worker", Q1109_GROUP,
-            (('reason is "image_mismatch_or_gone" or "image_identity_unavailable" or "preflight_busy" ||\n        reason is not null && WorkerElevationReasons.Contains(reason) ? reason! : "image_unverified";',
-              'reason is "image_mismatch_or_gone" or "image_identity_unavailable" or "preflight_busy" ? reason! : "image_unverified";', 1),),
+            (("        WorkerElevated, WorkerElevationUnknown, HomeUnverified, WorkingDirectoryUnverified];",
+              "        HomeUnverified, WorkingDirectoryUnverified];", 1),),
             "CODEX_WAKE_WORKER_ELEVATED_DEFERS: an elevated worker launches nothing, the mail stays pullable and the cause is counted (A13) worker_elevated"),
     # DESIGN 1.6 item 6: a send to a Codex row without WakeIdle states the limitation (SendAdvisoryChecks; --advisory-kinds-only
     # 6 -> 7, measured).
@@ -2406,7 +2406,7 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 73})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 83})
 # ---- lane 1109-q ---- round 2: Codex's review of round 1 (R1, R2), the owner's route over the control pipe, the retired router
 # and the end-to-end HTTP path. --codex-engine-queue-only 60 -> 73, measured.
 Q1109_WORKER_APP = "tools/AgentBroker.Worker/WorkerApplication.cs"
@@ -2417,12 +2417,11 @@ LANE_1109_Q_ROUND2_WITNESSES = (
             (("g is not null && g.Thread", "g!.Thread", 3),
              ("catch (Exception error) when (error is not OutOfMemoryException)",
               "catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)", 1)),
-            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: a null element, a 2 MiB file or a wrong-typed member leaves grants unavailable without a throw (R1) NullReferenceException,NullReferenceException,unavailable,unavailable"),
+            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: null rows in each list, a 2 MiB file, a wrong-typed member, a folder or a locked file leave grants unavailable without a throw; a missing file starts empty (R1) NullReferenceException,NullReferenceException,NullReferenceException,unavailable,unavailable,unavailable,unavailable"),
     Witness("q1109-r1-size-unchecked", Q1109_GRANTS, "worker", Q1109_GROUP,
-            (("            if (file.Length > MaximumFileBytes) { available = false; return; }\n", "", 1),
-             ("var document = bytes.Length > MaximumFileBytes ? null : JsonSerializer.Deserialize<GrantDocument>(bytes, Json);",
-              "var document = JsonSerializer.Deserialize<GrantDocument>(bytes, Json);", 1)),
-            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: a null element, a 2 MiB file or a wrong-typed member leaves grants unavailable without a throw (R1) unavailable,unavailable,available,unavailable"),
+            (("var document = bytes.Length > MaximumFileBytes ? null : JsonSerializer.Deserialize<GrantDocument>(bytes, Json);",
+              "var document = JsonSerializer.Deserialize<GrantDocument>(File.ReadAllBytes(path), Json);", 1),),
+            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: null rows in each list, a 2 MiB file, a wrong-typed member, a folder or a locked file leave grants unavailable without a throw; a missing file starts empty (R1) unavailable,unavailable,unavailable,available,unavailable,unavailable,unavailable"),
     Witness("q1109-r2-unsaved-grant-kept", Q1109_GRANTS, "worker", Q1109_GROUP,
             (("            automatic = previous; // R2: nothing is live that a restart would not also see\n", "", 1),),
             "CODEX_WAKE_GRANT_SAVE_FAILURE_REPORTED: a grant, an owner grant and a revocation that cannot be saved report not_saved and nothing stays live (R2) not_saved/not_saved/not_saved"),
@@ -2432,7 +2431,7 @@ LANE_1109_Q_ROUND2_WITNESSES = (
     Witness("q1109-r2-delete-file-on-failure", Q1109_GRANTS, "worker", Q1109_GROUP,
             (('            revocationUnsaved = true;\n            return new(removed, "not_saved");',
               '            revocationUnsaved = true;\n            try { File.Delete(path!); } catch (IOException) { }\n            return new(removed, "not_saved");', 1),),
-            "CODEX_WAKE_FAILED_SAVE_KEEPS_FILE: after failed saves and a restart, an earlier revocation's tombstone survives and nothing unsaved is live (R2)"),
+            "CODEX_WAKE_FAILED_SAVE_KEEPS_BYTES: after failed saves the previous document is on disk byte for byte, and the store says the revocation is unsaved (R2)"),
     Witness("q1109-router-constructed", Q1109_WORKER_APP, "worker", Q1109_GROUP,
             (("        if (options.EnableCodexNativeDiscovery) adapters.Add(new CodexQueueAdapter(",
               "        if (options.EnableCodexNativeDiscovery) adapters.Add(new CodexNativeAdapter(options.EnableCodexPeerMessages));\n"
@@ -2461,6 +2460,52 @@ LANE_1109_Q_ROUND2_WITNESSES = (
             "CODEX_WAKE_OWNER_GRANT_MCP_NEVER: an MCP call's grant is automatic, never an owner grant DirectHttp"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_ROUND2_WITNESSES
+# ---- lane 1109-q ---- round 2, Codex's full review (R1 and R2 extra, R4, F1) and A15. --codex-engine-queue-only 73 -> 81, measured.
+LANE_1109_Q_ROUND2B_WITNESSES = (
+    Witness("q1109-r1-exists-hides-error", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }",
+              "catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException) { return null; }", 1),),
+            "CODEX_WAKE_GRANTS_FILE_NEVER_STOPS_START: null rows in each list, a 2 MiB file, a wrong-typed member, a folder or a locked file leave grants unavailable without a throw; a missing file starts empty (R1) unavailable,unavailable,unavailable,unavailable,unavailable,available,unavailable"),
+    Witness("q1109-r2-recovery-grant-again", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("The saved Codex wake grants could not be read, so no Codex chat is woken. Remove or repair codex-wake-grants.json in AgentBroker's data folder, then restart AgentBroker.",
+              "The saved Codex wake grants could not be read; no chat is woken until they are granted again.", 1),),
+            "CODEX_WAKE_RECOVERY_TEXT: an unsaved revocation and an unreadable file each name their own recovery, never granting again (R2)"),
+    Witness("q1109-r4-preflight-home-unscoped", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("new ImageKey(engine.Pid, engine.CreationFileTime, image, HomeKey(home))", "new ImageKey(engine.Pid, engine.CreationFileTime, image, \"\")", 1),
+             ("imageReuse.Remove(new(engine.Pid, engine.CreationFileTime, image, HomeKey(home)));", "imageReuse.Remove(new(engine.Pid, engine.CreationFileTime, image, \"\"));", 1)),
+            "CODEX_WAKE_PREFLIGHT_SCOPED_BY_HOME: a check that passed for home A never stands in for home B on the same engine, in either order (R4) A-first:AB,B-first:A-"),
+    Witness("q1109-r4-unverified-home-grantable", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("        if (unverifiedHomes.Contains(homeIndex)) return new(null, CodexLaneVReasons.HomeUnverified);\n", "", 1),),
+            "CODEX_WAKE_UNVERIFIED_HOME_OUTSIDE_GRANTS: a home whose canonical path could not be read wakes nothing, takes no grant and reaches no evidence check (R4)"),
+    Witness("q1109-f1-accounting-unpruned", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("                foreach (var pair in threadLaunches.ToArray())\n                {\n                    pair.Value.RemoveAll(at => clock.GetElapsedTime(at, now) >= hour);\n"
+              "                    if (pair.Value.Count == 0) threadLaunches.Remove(pair.Key);\n                }",
+              "                foreach (var idle in threadLaunches.Where(pair => pair.Value.Count == 0).Select(pair => pair.Key).ToArray()) threadLaunches.Remove(idle);", 1),),
+            "CODEX_WAKE_ACCOUNTING_RECLAIMED: thousands of one-off threads leave the accounting map bounded while a live reservation still holds (F1) 1100"),
+    Witness("q1109-a15-busy-forgets-reuse", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("if (!Busy(check.Reason)) ForgetImage(row.Engine, row.Image, row.Home);", "ForgetImage(row.Engine, row.Image, row.Home);", 1),),
+            "CODEX_WAKE_BUSY_IS_NO_VERDICT: image_check_busy defers, forgets no reuse, keeps a row's wake and counts no cause (A15)"),
+    Witness("q1109-a15-busy-counted", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("                if (Busy(cause)) { eligible = previousRows.TryGetValue(address, out var before) && before.Eligible; cause = eligible ? null : cause; }\n"
+              "                else if (cause is not null && queueWake)", "                if (cause is not null && queueWake)", 1),),
+            "CODEX_WAKE_BUSY_IS_NO_VERDICT: image_check_busy defers, forgets no reuse, keeps a row's wake and counts no cause (A15)"),
+    Witness("q1109-a15-self-image-dropped", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            # Re-pointed after r6: removing the only write left the field never assigned (CS0649); the mutant never matches instead.
+            (("if (reason == CodexLaneVReasons.WorkerImageUnverified) workerImageUnverified = true;",
+              "if (reason == CodexLaneVReasons.WorkerImageUnverified + \"_mutant\") workerImageUnverified = true;", 1),),
+            "CODEX_WAKE_WORKER_IMAGE_UNVERIFIED: the worker-image refusal reaches the pane's view (A15)"),
+)
+WITNESSES = WITNESSES + LANE_1109_Q_ROUND2B_WITNESSES
+# ---- lane 1109-q ---- round 2, Codex's interim review of a8b40ae0 (R2 writer limits, R5). --codex-engine-queue-only 81 -> 83, measured.
+LANE_1109_Q_ROUND2C_WITNESSES = (
+    Witness("q1109-r2-save-unbounded", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("        if (bytes.Length > MaximumFileBytes) return false;\n", "", 1),),
+            "CODEX_WAKE_SAVE_ADMITS_WHAT_RESTART_READS: grants up to the 1 MiB bound round-trip a restart and the next is refused at save time (R2) 256"),
+    Witness("q1109-r5-grant-id-ignores-home", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('+ "|" + HomeKey(home))).AsSpan(0, 16));', ')).AsSpan(0, 16));', 1),),
+            "CODEX_WAKE_ORPHAN_GRANT_REVOCABLE: a grant whose home left the settings is revoked by its own id; the same chat's grant in the other home stays (R5)"),
+)
+WITNESSES = WITNESSES + LANE_1109_Q_ROUND2C_WITNESSES
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

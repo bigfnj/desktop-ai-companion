@@ -70,11 +70,8 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         path = Path.Combine(dataDirectory, FileName);
         try
         {
-            var file = new FileInfo(path);
-            if (!file.Exists) return;
-            // R1: the size from the file's length, before any read.
-            if (file.Length > MaximumFileBytes) { available = false; return; }
-            var bytes = File.ReadAllBytes(path);
+            byte[]? bytes = ReadBounded(path);
+            if (bytes is null) return; // genuinely absent: an empty store
             var document = bytes.Length > MaximumFileBytes ? null : JsonSerializer.Deserialize<GrantDocument>(bytes, Json);
             if (document is null || document.Schema != SchemaVersion || !Valid(document)) { available = false; return; }
             automatic = document.Automatic!.Select(g => new CodexAutomaticGrant(g!.Thread, g.Home!, g.Pid, g.Created, g.At)).ToList();
@@ -87,6 +84,25 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
     }
 
     public bool Available { get { lock (gate) return available && !revocationUnsaved; } }
+    // R2: which unavailable state, for the recovery text: a file that could not be read at start, or a revocation not saved.
+    internal bool RevocationUnsaved { get { lock (gate) return revocationUnsaved; } }
+
+    // R1: null only when the file (or its folder) does not exist. Any other failure to open or read throws, and the caller
+    // reads that as unavailable. At most MaximumFileBytes + 1 bytes are ever read, so an oversized file costs no more than that.
+    private static byte[]? ReadBounded(string path)
+    {
+        FileStream stream;
+        try { stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        using (stream)
+        {
+            var buffer = new byte[MaximumFileBytes + 1];
+            int total = 0, read;
+            while (total < buffer.Length && (read = stream.Read(buffer, total, buffer.Length - total)) > 0) total += read;
+            // One byte past the bound is enough to know the file is too large; the rest is never read.
+            return total > MaximumFileBytes ? buffer : buffer.AsSpan(0, total).ToArray();
+        }
+    }
 
     // A5: one home identity for grants and incarnations (CodexQueueAdapter.HomeKey).
     private static bool SameHome(string a, string b) => string.Equals(CodexQueueAdapter.HomeKey(a), CodexQueueAdapter.HomeKey(b), StringComparison.Ordinal);
@@ -203,10 +219,11 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
         lock (gate) return new(automatic.ToArray(), owner.Where(g => g.ExpiresAt > now).ToArray(), tombstones.ToArray(), available && !revocationUnsaved);
     }
 
-    // One writer (the gate), write-to-temp then replace. True only when the new file is in place.
+    // One writer (the gate), write-to-temp then replace. True only when the new file is in place. Round 2 (R2, writer and reader
+    // limits): a state the constructor would refuse at the next start (a row it rejects, or more than MaximumFileBytes once
+    // serialized) is never written; the previous file stays and the caller reports not saved.
     private bool Save()
     {
-        if (path is null) return true;
         var document = new GrantDocument
         {
             Schema = SchemaVersion,
@@ -214,10 +231,14 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
             Owner = owner.Select(g => (GrantRow?)new GrantRow { Thread = g.Thread, Home = g.Home, ExpiresAt = g.ExpiresAt }).ToList(),
             Tombstones = tombstones.Select(g => (GrantRow?)new GrantRow { Thread = g.Thread, Home = g.Home, Pid = g.Pid, Created = g.Created, At = g.At }).ToList(),
         };
+        if (!Valid(document)) return false;
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(document, Json);
+        if (bytes.Length > MaximumFileBytes) return false;
+        if (path is null) return true;
         string temp = path + ".tmp";
         try
         {
-            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(document, Json));
+            File.WriteAllBytes(temp, bytes);
             File.Move(temp, path, overwrite: true);
             return true;
         }
