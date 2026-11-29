@@ -271,6 +271,7 @@ public sealed partial class AgentBrokerModule : IModule
             new() { Id = "codexClient", Label = "Codex", Kind = SettingKind.Info, Group = "Clients" },
             new() { Id = "nativeStatus", Label = "Native adapters", Kind = SettingKind.Info, Group = "Clients" },
             new() { Id = "name", Label = "Broker name", Kind = SettingKind.Text, Group = "Connections" },
+            new() { Id = "brokerIdentity", Label = BrokerIdentityLabel, Kind = SettingKind.Info, Group = "Connections" },
             new() { Id = "loopbackPort", Label = "Local port", Kind = SettingKind.Int, Min = 1, Max = 65535, Group = "Connections" },
             new() { Id = "messageLifetimeHours", Label = "Default message delivery window (hours)", Kind = SettingKind.Int, Min = 1, Max = 24, Group = "Connections" },
             new() { Id = "noAuthLoopback", Label = "Allow local connections without a token", Kind = SettingKind.Bool, Group = "Connections" },
@@ -323,6 +324,7 @@ public sealed partial class AgentBrokerModule : IModule
         values["pairingStatus"] = PairingDisplayText();
         values["clientsSummary"] = ClientsSummaryText();
         values["lanAccess"] = LanAccessText();
+        values["brokerIdentity"] = BrokerIdentityText();
         // PANE-TEXT (1.10.5): each static explanation is at most two sentences (PaneTextRows); the full text is in the guide.
         // Publisher verification stays in the switch labels; credential consent stays directly under Claude wake-up.
         values["claudeWakeConsent"] = ClaudeWakeConsent;
@@ -367,6 +369,7 @@ public sealed partial class AgentBrokerModule : IModule
     [
         DisplayedStatus(), NativeStatusText(), PairingDisplayText(), ClientsSummaryText(), McpDisplay().Detail, AgentInboxDisplay().Detail, LanAccessText(),
         ClientDisplay("claude"), ClientDisplay("codex"), AttachmentsText(),
+        BrokerIdentityText(),
         ApprovalPromptText(), WaitingMailText()
     ];
 

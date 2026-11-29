@@ -8316,6 +8316,32 @@ the next sweep, incoming reservation or outbound staging decision refreshes the 
 a new reservation. Staging uses the same `attachment_storage_unavailable` result for unavailable quota totals and a
 staging write failure. A later staging attempt retries the refresh. In-flight reservations retain their own lifetime.
 
+#### lane/1108-u
+
+Lane U of the AgentBroker 1.10.8 campaign (the owner's pane requests of 2026-11-11). Decisions a later reader could take
+for defects:
+
+- **"This broker" shows the name the running worker advertises, not the Broker name box (N-broker-pane-pairing-01).**
+  The row is there so the owner can match a short ID seen on the other workstation's Brokers list to this machine, so it
+  renders exactly what that list renders (`BrokerRowLabel` over the worker's own ID and name). An edited but unapplied
+  name never shows, and after Apply the row reads "Shown while the broker is running." until the restarted worker's first
+  status, because until then no other workstation can see the new name either.
+- **The pane says less than the tray for four client states (N-broker-pane-text-01).** Configuration not checked, no
+  registered inbox, native discovery off and native wake off show in the pane as the state, and the next step where the
+  owner has one, only
+  (`ClientState.Pane`); the tray keeps the whole sentence (`ClientState.Line`), and the guide and docs/agentbroker.md keep
+  the explanation the pane drops (that the check runs only the client's read-only `mcp get`, that an MCP connection alone
+  is not an inbox, that MCP agents still wait or poll without wake). These four are the states seen in ordinary use: every
+  worker start until Check client setup is pressed, every native-only setup, and the owner's own switch choices. Other
+  states keep their whole sentence in the pane: they are rarer, and several carry their action or live counts in the
+  second sentence (Absent, managed policy, an unverified HTTP entry, an inbox without a client identity).
+- **Native wake off names no outcome (N-broker-pane-text-01, Codex review 005).** The two native states are the owner's own
+  choice, so the pane shows their fact alone ("Native wake off: 1 open Claude session discovered."). The tray names the
+  switch and stops there ("Enable Wake existing Claude sessions to allow idle wake."), and the guide gives the conditions
+  for a wake (a verified build, an unelevated session, and for Codex the app's coordination pipe). A discovered session can
+  have no wake route at all, and the count can be zero, so no surface says that turning the switch on would wake anything
+  or deliver automatically; once wake is on, the wake count (`wake 1/2`) reports how many can actually be woken.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

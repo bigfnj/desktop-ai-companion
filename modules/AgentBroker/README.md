@@ -18,7 +18,8 @@ the folded Reopen card follow together; the single Brokers card contains all pai
 For invitation pairing, use **Copy my invitation** on one workstation and **Pair from copied invitation**
 on the other. The first press previews the name, short ID and HTTPS authority; the second within 30 seconds
 requests pairing. Clipboard text is never echoed, and this broker's own or an already-paired identity is refused.
-Both workstations must still compare and approve the complete code.
+Both workstations must still compare and approve the complete code. **This broker**, under Broker name, shows this
+broker's short ID and name as the other workstation's Brokers list shows them.
 
 File attachments (1.10.5) are another opt-in, off by default: "Allow file attachments with paired brokers" under
 Connections, then "Allow or stop attachments" on one ticked Paired row of the Brokers card for each broker that may send
