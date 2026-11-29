@@ -825,6 +825,15 @@ namespace DesktopAICompanion.PetStudioModule
         private bool _importing;
         private const string StillConverting = "Still converting the last skin…";
 
+        /// <summary>A WPF window as the owner of a WinForms common dialog, which takes an IWin32Window. The dialog disables
+        /// its owner while it is open, as a WPF dialog shown with ShowDialog(this) does.</summary>
+        private sealed class DialogOwner : System.Windows.Forms.IWin32Window
+        {
+            private readonly IntPtr _handle;
+            internal DialogOwner(Window window) { _handle = new System.Windows.Interop.WindowInteropHelper(window).Handle; }
+            public IntPtr Handle { get { return _handle; } }
+        }
+
         private async void ImportShimeji()
         {
             // BEFORE the dialog. Refusing after it would open a file picker only to throw the
@@ -836,7 +845,9 @@ namespace DesktopAICompanion.PetStudioModule
                 dlg.Description = "Choose a Shimeji skin folder (or a folder that contains skins)";
                 string start = InitialSkinDir();
                 if (!string.IsNullOrEmpty(start) && Directory.Exists(start)) dlg.SelectedPath = start;
-                if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+                // Owned by this window (N-studio-picker-owner-01): with no owner, Studio stayed enabled behind the picker,
+                // and a second press opened a second one. The zip picker and Open pass `this` for the same reason.
+                if (dlg.ShowDialog(new DialogOwner(this)) != System.Windows.Forms.DialogResult.OK) return;
                 root = dlg.SelectedPath;
             }
             // The pack title, when this folder is itself a pack (1.3.0). Not while another import holds the window: the

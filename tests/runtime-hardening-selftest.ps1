@@ -8318,6 +8318,18 @@ Assert-True ($v1109Program -cmatch 'if \(args\.Length == 3 && args\[0\] == "--mc
             $v1109Bridge -cmatch '=> ForwardInputAsync\(directory, input, output, null, stop\)' -and
             $v1109Bridge -cmatch 'if \(origin is not null\) request\.Headers\.Add\(CodexStdinOrigin\.HeaderName, origin\.HeaderValue\)') 'lane 1109-v: only the standard input entry supplies a pipe observation for forwarding'
 
+# ---- lane 1129-studio ----
+# N-studio-picker-owner-01: Studio's "Import skin folder" picker is a WinForms FolderBrowserDialog, and with no owner Studio
+# stayed enabled behind it, so a second press opened a second picker. A modal picker cannot be shown headless, so the
+# ARGUMENT is asserted: the one ShowDialog in ImportShimeji takes a DialogOwner built from `this`, and DialogOwner hands
+# the dialog this window's handle. Non-vacuity first: the method was sliced out and holds exactly one ShowDialog call.
+$s1129WindowCode = Remove-LineComments (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'modules\PetStudio\PetStudioWindow.cs'))
+$s1129ImportFolder = Get-MethodBody $s1129WindowCode 'private async void ImportShimeji()' @("`n        private ", "`n        internal ")
+Assert-True ($s1129ImportFolder.Length -gt 0 -and [regex]::Matches($s1129ImportFolder, 'ShowDialog\(').Count -eq 1 -and
+            $s1129ImportFolder -cmatch 'if \(dlg\.ShowDialog\(new DialogOwner\(this\)\) != System\.Windows\.Forms\.DialogResult\.OK\) return;' -and
+            $s1129WindowCode -cmatch 'internal DialogOwner\(Window window\) \{ _handle = new System\.Windows\.Interop\.WindowInteropHelper\(window\)\.Handle; \}' -and
+            $s1129WindowCode -cmatch 'public IntPtr Handle \{ get \{ return _handle; \} \}') 'lane 1129-studio: the skin folder picker is owned by the Studio window that opened it (N-studio-picker-owner-01)'
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

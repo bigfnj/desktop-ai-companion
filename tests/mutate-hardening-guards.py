@@ -840,6 +840,14 @@ CASES = (
         b'Console.OpenStandardOutput(), null, default)',
         "only the standard input entry supplies a pipe observation for forwarding",
     ),
+    # ---- lane 1129-studio ----
+    (
+        "1129-studio: the skin folder picker opens with no owner again (N-studio-picker-owner-01)",
+        PETSTUDIO_WINDOW,
+        b'if (dlg.ShowDialog(new DialogOwner(this)) != System.Windows.Forms.DialogResult.OK) return;',
+        b'if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;',
+        "the skin folder picker is owned by the Studio window that opened it",
+    ),
     (
         "ORDER: stamp the result before fetching it",
         APPUPDATE,
