@@ -134,6 +134,14 @@ public sealed partial class AgentBrokerModule
             CodexWakeRefreshedOutcome(afterStop, stopOp, grant: false) == "No answer from the broker, and the refreshed list still shows chat aaaaaaaa: it was not stopped." &&
             CodexWakeRefreshedOutcome(null, stopOp, grant: false) is null,
             "CODEX_WAKE_LOST_REPLY_RESOLVED: a pending stop's Wake points to the retry, and after a lost reply a refreshed list gives the definite outcome (P2)");
+        // P2-b: an unreadable ledger proves nothing by absence; an automatic grant is reported as what is seen now.
+        var unreadable = new CodexWakeView(true, 1, [], [], false, false, GrantsUnavailable: true);
+        var unreadableWithPending = new CodexWakeView(true, 1, [], [new(second, 0, "revocation_not_saved", null, liveGrant)], false, false, GrantsUnavailable: true);
+        var automaticOnly = new CodexWakeView(true, 1, [], [new(first, 0, "automatic", null, Guid.NewGuid())], false, false, false);
+        check(CodexWakeRefreshedOutcome(unreadable, stopOp, grant: false) is null && CodexWakeRefreshedOutcome(unreadable, grantOp, grant: true) is null &&
+            CodexWakeRefreshedOutcome(unreadableWithPending, stopOp, grant: false) == "Stopped for now, but not saved: it may come back after a restart." &&
+            CodexWakeRefreshedOutcome(automaticOnly, grantOp, grant: true) == "No answer from the broker. The refreshed list shows only an automatic grant for chat aaaaaaaa, not yours.",
+            "CODEX_WAKE_LOST_REPLY_LEDGER_SCOPED: with the grant ledger unreadable a missing entry stays unconfirmed, a pending stop still counts, and an automatic grant is named as such (P2-b)");
         check(CodexWorkerImageLine.Contains("Codex chats connected through it cannot enrol automatically", StringComparison.Ordinal),
             "CODEX_WAKE_WORKER_IMAGE_SCOPED: the worker-image line speaks of chats connected through the bridge only (P3)");
 
@@ -170,6 +178,11 @@ public sealed partial class AgentBrokerModule
             onLines.Contains(CodexSavedOffRunningOnLine) && savedOffRunningOn.CodexWakeGrantsText() != "Off." &&
             offLines.Contains("Codex: 2 open chats found; queued wake is off.") && offLines.Contains(CodexSavedOnRunningOffLine),
             "CODEX_WAKE_RUNNING_WORKER_STATE: the Codex line follows the running broker, and a short line says when the saved switch differs (P8)");
+        // P8-b: with the saved switch off the chat list is still usable, so a grant the running broker holds can be stopped.
+        var picker = Module(new CodexWakeView(true, 1, rows, [], false, false, false));
+        picker.settings = picker.settings with { CodexQueueWake = false };
+        check(picker.CodexWakeSchemaRows().Single(field => field.Id == "codexWakeChat").EnabledWhen is null or "",
+            "CODEX_WAKE_PICKER_USABLE_WHEN_SAVED_OFF: the chat list does not depend on the saved switch, so a running grant can be stopped (P8-b)");
     }
 
     // P4 through the real pane action (round 3): render chat A, a background refresh replaces it with chat B that shares A's

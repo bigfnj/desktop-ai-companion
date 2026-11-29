@@ -36,7 +36,7 @@ public sealed partial class AgentBrokerModule
     [
         new() { Id = "codexWakeGrants", Label = "Woken Codex chats", Kind = SettingKind.Info, Group = CodexWakeGroup },
         codexWakeChatField = new() { Id = "codexWakeChat", Label = "Codex chat", Kind = SettingKind.Enum,
-            Options = [CodexWakeChooseOption, CodexWakePasteOption], Group = CodexWakeGroup, EnabledWhen = "codexQueueWake=true" },
+            Options = [CodexWakeChooseOption, CodexWakePasteOption], Group = CodexWakeGroup },
         new() { Id = "codexWakeThreadId", Label = "Thread ID", Kind = SettingKind.Text, Group = CodexWakeGroup,
             EnabledWhen = "codexWakeChat=" + CodexWakePasteOption },
         new() { Id = "codexWakeHome", Label = "Codex home", Kind = SettingKind.Enum, Options = [CodexWakeDefaultHome, CodexWakeAdditionalHome],
@@ -150,17 +150,23 @@ public sealed partial class AgentBrokerModule
         if (view is null) return null;
         string chat = "chat " + operation.Thread.ToString("N")[..8];
         var grants = view.Grants.Where(g => g is not null).ToArray();
+        // P2-b (round 3): an unreadable grant ledger proves no absence; only an entry that is there counts.
+        bool ledger = !view.GrantsUnavailable;
         if (grant)
-            return grants.FirstOrDefault(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home && g.Kind == "owner")?.ExpiresAt is { } until
-                ? "No answer from the broker, but the refreshed list shows " + chat + " can be woken until " + LocalTime(until) + "."
-                : "No answer from the broker, and the refreshed list shows no grant for " + chat + ": it was not made.";
+        {
+            var here = grants.Where(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home).ToArray();
+            if (here.FirstOrDefault(g => g.Kind == "owner")?.ExpiresAt is { } until)
+                return "No answer from the broker, but the refreshed list shows " + chat + " can be woken until " + LocalTime(until) + ".";
+            if (here.Any(g => g.Kind == "automatic"))
+                return "No answer from the broker. The refreshed list shows only an automatic grant for " + chat + ", not yours.";
+            return ledger ? "No answer from the broker, and the refreshed list shows no grant for " + chat + ": it was not made." : null;
+        }
         var left = operation.Operation == "codex-wake-revoke-grant"
             ? grants.Where(g => g.GrantId == operation.Id).ToArray()
             : grants.Where(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home).ToArray();
-        if (left.Length == 0) return "No answer from the broker, but the refreshed list shows " + chat + " is no longer woken.";
-        return left.All(g => g.Kind == "revocation_not_saved")
-            ? "Stopped for now, but not saved: it may come back after a restart."
-            : "No answer from the broker, and the refreshed list still shows " + chat + ": it was not stopped.";
+        if (left.Length > 0 && left.All(g => g.Kind == "revocation_not_saved")) return "Stopped for now, but not saved: it may come back after a restart.";
+        if (left.Length > 0) return "No answer from the broker, and the refreshed list still shows " + chat + ": it was not stopped.";
+        return ledger ? "No answer from the broker, but the refreshed list shows " + chat + " is no longer woken." : null;
     }
 
     internal static string CodexWakeResultText(ControlResponse? response, bool grant, Guid thread, int home)
