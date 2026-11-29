@@ -8537,6 +8537,24 @@ amendments A1-A15: A1-A12 before the build, A13-A15 during it). Decisions a late
   inject fakes of the gate and evidence contracts; lane V's provenance checks (`CodexProvenanceChecks`) construct the real
   Windows gate.
 
+#### lane/1129-studio
+
+Three Companion Studio items of the 2026-11-29 backlog run. Decisions a later reader could take for defects:
+
+- **A card shows its id only when its name is shared (N-studio-pack-beside-cards-01).** `CompanionsPaneControl.CardName`
+  adds "(id)" to a card whose display name another card in the pane shows, ignoring case and surrounding spaces; a unique
+  name stays alone, so the common case reads as before. Studio's earlier-copy note mirrors that rule in
+  `PackImport.CardName` instead of asking the host (no ABI for it), over a listing read AFTER the install, because before
+  the install this pack's main card does not exist yet and the earlier card's name is not shared.
+- **The helper default is read from the source's behaviour, never from a name (N-studio-helper-role-default-01).** A member
+  starts as a hidden helper when another member names it, by a literal value, as a BornMascot or TransformMascot target,
+  every behaviour it has is Hidden and every Sequence it has ends in SelfDestruct. It is only the dialog's starting row: the
+  author's role and Hidden choices are sent as made, and the converter still guesses nothing. A target named only through a
+  script is not counted, because the value is not known before it runs.
+- **The skin folder picker keeps the WinForms FolderBrowserDialog (N-studio-picker-owner-01).** It is given Studio's window
+  as its owner through a small IWin32Window wrapper rather than replaced by WPF's OpenFolderDialog, so the dialog the author
+  sees and its starting folder do not change.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of
