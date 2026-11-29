@@ -3,7 +3,8 @@ using AgentBroker.Worker.Security;
 
 internal static partial class AttachmentFederationChecks
 {
-    // Exercise the shared state directly so the ordering comes from task completion, independent of network deadlines.
+    // The ownership checks drive task completion directly. The active-cancellation check uses two paired loopback nodes
+    // and a bounded wait for the file request.
     internal static async Task RunLifecycleAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
         using var parent = new CancellationTokenSource();

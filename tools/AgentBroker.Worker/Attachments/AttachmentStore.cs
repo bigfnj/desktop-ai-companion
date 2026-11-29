@@ -100,6 +100,8 @@ public sealed class AttachmentStore
     // so a deletion never lands between the manifest check and the file's rename (which left a file without its manifest).
     // Striped: two folders may share a gate, which only serializes them, and nothing holds two of these at once. Lock order:
     // AdmissionGate, then a folder gate, then gate; a folder gate's holder never waits for AdmissionGate.
+    // Reserve runs under the federation's attachmentGate. Its recovery recount reads the store, then publishes under gate.
+    // It does not take stagingGate. Stage already holds stagingGate when it checks quota and takes gate in that order.
     private readonly object[] folderGates = Enumerable.Range(0, 64).Select(_ => new object()).ToArray();
     private object FolderGate(Guid senderBroker, Guid messageId) =>
         folderGates[(int)((uint)HashCode.Combine(senderBroker, messageId) % (uint)folderGates.Length)];
@@ -665,10 +667,7 @@ public sealed class AttachmentStore
 
     private void RefreshRestoredQuota()
     {
-        if (!RestoredQuotaNeedsRecount) return;
-        // Serialize recovery with staging. Only a skipped snapshot needs this work before a quota decision.
-        lock (stagingGate)
-            if (RestoredQuotaNeedsRecount) TryRecount();
+        if (RestoredQuotaNeedsRecount) TryRecount();
     }
 
     private void Recount()

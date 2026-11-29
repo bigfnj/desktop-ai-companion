@@ -218,7 +218,11 @@ internal static partial class AttachmentChecks
         var waiting = forReservation.Reserve(peer, id, 1);
         forReservation.RecountFault = null;
         var reserved = forReservation.Reserve(peer, id, 1);
-        check(waiting == ReserveResult.Defer && reserved == ReserveResult.Reserved && Totals(forReservation) == before,
+        var reservationTotals = Totals(forReservation);
+        bool recovered = waiting == ReserveResult.Defer && reserved == ReserveResult.Reserved && reservationTotals == before;
+        if (!recovered)
+            Console.WriteLine($"OBSERVED: ATTACHMENT_RESERVE_REFRESHES_RESTORED_ROOT waiting={waiting} reserved={reserved} totals={reservationTotals} expected={before}");
+        check(recovered,
             "ATTACHMENT_RESERVE_REFRESHES_RESTORED_ROOT: a reservation waits for a readable disk snapshot and includes restored files before the next sweep");
         forReservation.Release(peer, id);
 
@@ -228,14 +232,17 @@ internal static partial class AttachmentChecks
         try { forStaging.Stage(id, "quota", [source], out var undo); undo(); }
         catch (BrokerException error) when (error.Code == AttachmentCodes.StorageUnavailable) { waited = true; }
         forStaging.RecountFault = null;
-        bool included = false;
+        (int, long, long)? stagedTotals = null;
         try
         {
             forStaging.Stage(id, "quota", [source], out var discard);
-            try { included = Totals(forStaging) == (1, 3, 6); }
+            try { stagedTotals = Totals(forStaging); }
             finally { discard(); }
         }
         catch (BrokerException error) when (error.Code == AttachmentCodes.StorageUnavailable) { }
+        bool included = stagedTotals is { } actual && actual == (1, 3, 6);
+        if (!(waited && included))
+            Console.WriteLine($"OBSERVED: ATTACHMENT_STAGE_REFRESHES_RESTORED_ROOT waited={waited} included={included} totals={stagedTotals?.ToString() ?? "unavailable"} expected=(1, 3, 6)");
         check(waited && included,
             "ATTACHMENT_STAGE_REFRESHES_RESTORED_ROOT: staging waits for a readable disk snapshot and includes earlier staged bytes before the next sweep");
     }
