@@ -385,7 +385,8 @@ public sealed partial class AgentBrokerModule
 
     private string NativeLine(string client) => NativeLine(client, out _);
 
-    // The pane's short form of the two owner-chosen native states (lane 1108-u); null where the tray line is the pane's line.
+    // The pane's short form of the two owner-chosen native states (lane 1108-u): the fact alone, since the owner chose it;
+    // null where the tray line is the pane's line.
     private string? NativePane(string client)
     {
         NativeLine(client, out string? pane);
@@ -410,11 +411,14 @@ public sealed partial class AgentBrokerModule
             return "\u2717 Native: the " + name + " adapter reports " + Safe(error, 160) + ".";
         var native = snapshot.Sessions.Where(session => session?.Adapter == adapter).ToArray();
         int wakeable = native.Count(session => session.CanWake);
+        // Codex review 005: wake off states the fact only. A discovered session can have no wake route (the worker's CanWake,
+        // counted below once wake is on), and the count can be zero, so neither line says the switch would wake anything; the
+        // tray names the switch, at most 120 characters so the tray item shows all of it, and the guide gives its conditions.
         if (!wake)
         {
-            string wakeOff = "\u26A0 Native wake off: " + Count(native.Length) + " open " + name + " session" + (native.Length == 1 ? "" : "s") + " discovered";
-            pane = wakeOff + ". Turn on Wake existing " + name + " sessions to wake them.";
-            return wakeOff + "; MCP agents still wait or poll. Turn on Wake existing " + name + " sessions for automatic delivery.";
+            string wakeOff = "\u26A0 Native wake off: " + Count(native.Length) + " open " + name + " session" + (native.Length == 1 ? "" : "s") + " discovered.";
+            pane = wakeOff;
+            return wakeOff + " Enable Wake existing " + name + " sessions to allow idle wake.";
         }
         return native.Length == 0 ? "\u26A0 Native wake on; no open " + name + " session is discovered yet."
             : "\u2713 Native wake on: " + Count(wakeable) + " of " + Count(native.Length) + " discovered " + name + " sessions can be woken.";

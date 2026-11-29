@@ -21,45 +21,65 @@ public sealed partial class AgentBrokerModule
         RunGuideChecks(check, dispatcher);
     }
 
-    // Lane 1108-u (N-broker-pane-text-01): four client states the owner meets in ordinary use show in the pane as the fact
-    // and the next step only, and the tray keeps each whole sentence. One fixture per state; each has one killing mutation
-    // in tests/mutate-selftest-guards.py ("broker-pane: short: ..."), and the tray WITNESS has its own.
+    // Lane 1108-u (N-broker-pane-text-01): ordinary client states show in the pane as the fact (and, where the owner has
+    // something to do, the next step) only, and the tray keeps the whole sentence. The owner-chosen native states promise
+    // nothing (Codex review 005, finding 1): a discovered session can lack any wake route (CanWake false, as a Codex session
+    // does when its IPC pipe is absent), and zero sessions can be discovered, so neither surface says the switch would wake
+    // anything; the tray names the real switch. One fixture per state; each has a killing mutation in
+    // tests/mutate-selftest-guards.py ("broker-pane: short: ..."), and the tray WITNESS has its own.
     private static void RunClientPaneShortChecks(Action<bool, string> check, TestDispatcher dispatcher)
     {
         string warn = ((char)0x26A0).ToString(), cross = ((char)0x2717).ToString();
-        var claudeSession = new SessionView("claude:" + Guid.NewGuid().ToString("D"), Guid.NewGuid(), "Synthetic Claude", "claude-native", "Idle", true, true, false, false);
-        var view = new BrokerSnapshot(Guid.NewGuid(), "Synthetic", "http://127.0.0.1:7432", null, [], [], [], [claudeSession],
+        // Setup A: Claude wake at its default (off) with one discovered Claude session that has no wake route; Codex discovery
+        // on, Codex wake at its default (off) and no Codex session discovered.
+        var noRoute = new SessionView("claude:" + Guid.NewGuid().ToString("D"), Guid.NewGuid(), "Synthetic Claude", "claude-native", "Idle",
+            CanReceive: true, CanWake: false, IsPrivate: false, IsMuted: false);
+        var a = RenderClients(dispatcher, [noRoute], codexDiscovery: true, "agentbroker-client-short-synthetic");
+        // Setup B: Codex discovery off.
+        var b = RenderClients(dispatcher, [], codexDiscovery: false, "agentbroker-client-short-off-synthetic");
+        var fixtures = new (string Name, string[] Pane, string[] Tray, string Short, string Whole)[]
+        {
+            ("config-not-checked", a.Claude, a.Tray, warn + " Configuration: not checked. Choose Check client setup.",
+                warn + " Configuration: not checked. Choose Check client setup; it runs Claude Code's read-only mcp get for this entry only."),
+            ("inbox-none", a.Codex, a.Tray, cross + " Inbox: none registered. An agent registers with register_agent.",
+                cross + " Inbox: none registered. An agent registers with register_agent; an MCP connection alone is not an inbox."),
+            ("wake-off-no-route", a.Claude, a.Tray, warn + " Native wake off: 1 open Claude session discovered.",
+                warn + " Native wake off: 1 open Claude session discovered. Enable Wake existing Claude sessions to allow idle wake."),
+            ("wake-off-zero", a.Codex, a.Tray, warn + " Native wake off: 0 open Codex sessions discovered.",
+                warn + " Native wake off: 0 open Codex sessions discovered. Enable Wake existing Codex sessions to allow idle wake."),
+            ("discovery-off", b.Codex, b.Tray, warn + " Native: discovery of open Codex sessions is off.",
+                warn + " Native: discovery of open Codex sessions is off; MCP agents still wait or poll."),
+        };
+        string[] failed = fixtures.Where(fixture => !fixture.Pane.Contains(fixture.Short) || fixture.Pane.Contains(fixture.Whole))
+            .Select(fixture => fixture.Name).ToArray();
+        check(failed.Length == 0,
+            "CLIENT_PANE_LINES_SHORT[" + string.Join(",", failed) + "]: the pane gives these client states as the fact and the next step, without the tray's explanation");
+        // The tray keeps each whole sentence, exactly, and so carries no delivery promise either; it is at most the 120
+        // characters a tray item shows, so its last words are never cut.
+        string[] lost = fixtures.Where(fixture => !fixture.Tray.Contains(fixture.Whole) || fixture.Whole.Length > 120)
+            .Select(fixture => fixture.Name).ToArray();
+        check(lost.Length == 0,
+            "WITNESS: CLIENT_PANE_LINES_SHORT: the tray keeps each whole sentence" + (lost.Length == 0 ? "" : " (lost: " + string.Join(", ", lost) + ")"));
+    }
+
+    // One module with the given sessions and Codex discovery switch; its two client rows as the pane draws them and both
+    // clients' tray state lines.
+    private static (string[] Claude, string[] Codex, string[] Tray) RenderClients(TestDispatcher dispatcher, SessionView[] sessions,
+        bool codexDiscovery, string folder)
+    {
+        var view = new BrokerSnapshot(Guid.NewGuid(), "Synthetic", "http://127.0.0.1:7432", null, [], [], [], sessions,
             new Dictionary<string, string>());
         var host = new TestHost();
-        host.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), "agentbroker-client-short-synthetic")));
+        host.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), folder)));
         host.SettingsFor(Id).Set("enabled", "true");
-        // Claude wake stays at its default (off) with one Claude session discovered; Codex discovery is turned off.
-        host.SettingsFor(Id).Set("codexDiscovery", "false");
+        host.SettingsFor(Id).Set("codexDiscovery", codexDiscovery ? "true" : "false");
         var module = new AgentBrokerModule(new StatusControl(), new StatusSupervisor(view)) { ClientSetup = new(new TestClientCommand()) };
         try
         {
             module.Init(host); Pump(() => module.snapshot is not null, dispatcher);
             var values = host.OptionsPanes.Single().Load();
-            string[] claude = values["claudeClient"].Split('\n'), codex = values["codexClient"].Split('\n');
-            var fixtures = new (string Name, string[] Pane, string Short, string Whole)[]
-            {
-                ("config-not-checked", claude, warn + " Configuration: not checked. Choose Check client setup.",
-                    warn + " Configuration: not checked. Choose Check client setup; it runs Claude Code's read-only mcp get for this entry only."),
-                ("inbox-none", codex, cross + " Inbox: none registered. An agent registers with register_agent.",
-                    cross + " Inbox: none registered. An agent registers with register_agent; an MCP connection alone is not an inbox."),
-                ("wake-off", claude, warn + " Native wake off: 1 open Claude session discovered. Turn on Wake existing Claude sessions to wake them.",
-                    warn + " Native wake off: 1 open Claude session discovered; MCP agents still wait or poll. Turn on Wake existing Claude sessions for automatic delivery."),
-                ("discovery-off", codex, warn + " Native: discovery of open Codex sessions is off.",
-                    warn + " Native: discovery of open Codex sessions is off; MCP agents still wait or poll."),
-            };
-            string[] failed = fixtures.Where(fixture => !fixture.Pane.Contains(fixture.Short) || fixture.Pane.Contains(fixture.Whole))
-                .Select(fixture => fixture.Name).ToArray();
-            check(failed.Length == 0,
-                "CLIENT_PANE_LINES_SHORT[" + string.Join(",", failed) + "]: the pane gives these client states as the fact and the next step, without the tray's explanation");
-            string[] tray = module.ClientStateLines("claude").Concat(module.ClientStateLines("codex")).ToArray();
-            string[] lost = fixtures.Where(fixture => !tray.Contains(fixture.Whole)).Select(fixture => fixture.Name).ToArray();
-            check(lost.Length == 0,
-                "WITNESS: CLIENT_PANE_LINES_SHORT: the tray keeps each whole sentence" + (lost.Length == 0 ? "" : " (lost: " + string.Join(", ", lost) + ")"));
+            return (values["claudeClient"].Split('\n'), values["codexClient"].Split('\n'),
+                module.ClientStateLines("claude").Concat(module.ClientStateLines("codex")).ToArray());
         }
         finally
         {
