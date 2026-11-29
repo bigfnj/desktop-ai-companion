@@ -8537,6 +8537,10 @@ amendments A1-A15: A1-A12 before the build, A13-A15 during it). Decisions a late
   inject fakes of the gate and evidence contracts; lane V's provenance checks (`CodexProvenanceChecks`) construct the real
   Windows gate.
 
+#### lane/1129-mcp
+
+The stdio bridge gives one MCP initialize request six seconds from dispatch, leaving four seconds of the default Codex startup window for process launch and client setup. It rediscovers the endpoint and credentials after an unavailable control listener or a failed HTTP connection. Each new connection undergoes the usual identity checks. Explicit refusals end the attempt. Tool submissions get one attempt because a lost response can follow a successful write. The regression uses a stale port on the first discovery and starts a real token-required worker for the next attempt. [Codex MCP configuration](https://developers.openai.com/codex/mcp/)
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

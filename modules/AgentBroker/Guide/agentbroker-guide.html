@@ -45,7 +45,7 @@ a { color: inherit; }
 <p>Connect MCP once per client for the receipt and reply tools. <b>Connect Claude MCP</b> and <b>Connect Codex MCP</b> add the user-scoped <code>desktop-ai-companion-agentbroker</code> entry through the client's own CLI. An existing entry is never silently replaced.</p>
 <p>Claude Code uses the local HTTP endpoint when the connection needs no token; other connections use the stdio bridge. Client policy can require administrator approval: if registration is refused, ask the policy owner to approve the exact local server. AgentBroker does not override a policy refusal.</p>
 <p>For Claude Code in VS Code, start a new conversation after connecting and check <code>/mcp</code>.</p>
-<p>A session that started while the broker was down, including during a companion restart, has no broker tools until you reconnect its MCP server (Claude Code: <code>/mcp</code>) or restart the session.</p>
+<p>If the broker tools are missing, check that AgentBroker shows MCP ready. In Claude Code, reconnect with <code>/mcp</code>. In VS Code, save your work, quit every VS Code window, then reopen VS Code and check the tools in a Codex chat. Reload Window can keep the shared Codex engine running.</p>
 <p>The full-width <b>Clients</b> card shows one summary line per client: its name, a short headline, then a glyph for each state. A check mark means verified evidence, a warning or cross identifies a state or note to read. Each state that is not ok adds one line with its next step, and supplementary notes or a stored setup result (Last setup action) add lines too, so a healthy client is a single line only when it has neither. The card starts folded when no actionable warning or error remains. Publisher-verified update-tolerant delivery notes and owner-chosen wake-off or discovery-off states do not keep it open; configuration not checked, unattributed tools, an unregistered inbox, adapter errors and unknown or truncated notes do. The always-visible Clients line beside Pairing counts OK clients, notes and any clients whose native opt-in is off. The tray menu lists every state in full.</p>
 <table>
 <tr><th>State</th><th>What it shows</th></tr>
@@ -125,7 +125,7 @@ Never pass an empty value. The worker refuses an empty --cursor on any shell, an
 <p>With <b>Wake idle Codex chats with a queued notice</b> on, AgentBroker can queue a short notice in an idle VS Code chat that asks it to take a turn and read its inbox. AgentBroker knows only that the notice was queued. The chat may read its inbox and reply later. A read or reply shows it checked its mail; AgentBroker cannot tell whether the notice started the turn. Only a granted chat is woken. A VS Code chat can be granted automatically when its own call to AgentBroker is verified while the switch is on, or you can grant it for 7 days with <b>Wake this chat for 7 days</b>. <b>Stop waking this chat</b> ends either kind. Desktop chats are listed and readable, but not woken yet.</p>
 <p>AgentBroker does not wake Codex chats while it runs as administrator, or when it cannot check whether it does.</p>
 <h3 id="codex-after-update">After updating AgentBroker or the Codex extension</h3>
-<p>AgentBroker may not be able to match the program Codex is running for some chats until Codex restarts. The Codex line under Clients then says so. Restart Codex, or that VS Code window. Mail to a listed chat keeps working meanwhile. A fresh successful check of that Codex clears its warning; a warning about a Codex that has since restarted can stay for up to 30 minutes.</p>
+<p>AgentBroker may not be able to match the program Codex is running for some chats until Codex restarts. The Codex line under Clients then says so. Save your work and quit all VS Code windows before reopening Codex. Mail to a listed chat keeps working meanwhile. A fresh successful check of that Codex clears its warning; a warning about a Codex that has since restarted can stay for up to 30 minutes.</p>
 </section>
 
 <section id="pairing">
@@ -152,7 +152,7 @@ Never pass an empty value. The worker refuses an empty --cursor on any shell, an
 <section id="troubleshooting">
 <h2>Troubleshooting</h2>
 <ul>
-<li>A session has no broker tools: reconnect its MCP server (Claude Code: <code>/mcp</code>) or restart the session.</li>
+<li>Missing broker tools? Reconnect with <code>/mcp</code> in Claude Code. In VS Code, save your work, close all windows and reopen Codex.</li>
 <li>Configuration absent: use <b>Connect Claude MCP</b> or <b>Connect Codex MCP</b>. Not checked: choose <b>Check client setup</b>.</li>
 <li>Blocked by managed policy: ask the policy owner to approve this exact local server.</li>
 <li>CLI not found: the companion starts <code>claude.exe</code> or <code>codex.exe</code> itself and never runs a script shim such as <code>claude.cmd</code>.</li>

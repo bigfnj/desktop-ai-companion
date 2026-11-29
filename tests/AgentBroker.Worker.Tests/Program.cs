@@ -102,6 +102,11 @@ if (args.SequenceEqual(["--stdio-bridge-restart-only"]))
     try { await StdioBridgeRestartChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+if (args.SequenceEqual(["--stdio-initialize-only"]))
+{
+    try { await StdioInitializeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.SequenceEqual(["--certificate-continuity-only"]) ||
     args.SequenceEqual(["--certificate-renewal-only"]) ||
     args.SequenceEqual(["--certificate-renewal-lifecycle-only"]))
@@ -604,6 +609,7 @@ try
         await RuntimeLifecycleChecks.DiscoveryTraceAsync(Check);
         await NativeStageEventChecks.RunAsync(Check);
         await StdioBridgeRestartChecks.RunAsync(Check);
+        await StdioInitializeChecks.RunAsync(Check);
         await RuntimeLifecycleChecks.NativeEligibilityAsync(Check);
         await HttpRestartChecks.RunAsync(Check);
         await AdapterDiagnosticChecks.RunAsync(Check);

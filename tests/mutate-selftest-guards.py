@@ -18554,11 +18554,18 @@ CASES = (
     # the broker was down how to get its tools back. Named "broker-next: ..." so --only=broker-next: runs the lane.
     ("broker-next: the guide drops the reconnect advice",
      AGENTBROKER_GUIDE_HTML,
-     b"<p>A session that started while the broker was down, including during a companion restart, has no broker tools until you reconnect its MCP server (Claude Code: <code>/mcp</code>) or restart the session.</p>",
+     b"<p>If the broker tools are missing, check that AgentBroker shows MCP ready. In Claude Code, reconnect with <code>/mcp</code>. In VS Code, save your work, quit every VS Code window, then reopen VS Code and check the tools in a Codex chat. Reload Window can keep the shared Codex engine running.</p>",
      b"<p>A session that started while the broker was down automatically regains its tools without reconnecting.</p>",
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "the guide keeps MCP reconnect advice for a session started while the broker was down"),
+    ("broker-1129: the guide recommends reloading one window after an update",
+     AGENTBROKER_GUIDE_HTML,
+     b"Save your work and quit all VS Code windows before reopening Codex.",
+     b"Restart Codex, or that VS Code window.",
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     "GUIDE_CODEX_WAKE: the Codex chats section separates listing, reading and queued wake"),
     # ---- lane feature/audit-host ----
     # The 2026-10-29 host audit's store, Modules row and Init-rollback findings (N-audit-20261029-11, -12, -13), graded by
     # --module-host-selftest's "audit-host: ..." checks. Named "audit-host: ..." so --only=audit-host: runs the lane. Each

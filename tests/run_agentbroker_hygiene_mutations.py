@@ -1817,8 +1817,8 @@ NATIVE_R2_OUTAGE_GROUP = ("--stdio-bridge-restart-only",)
 NATIVE_R2_OUTAGE_WITNESSES = (
     Witness('native-r2-stdio-bridge-connection-cached', 'tools/AgentBroker.Worker/McpStdioBridge.cs', "worker", NATIVE_R2_OUTAGE_GROUP,
             (('        string protocolVersion = "2025-11-25";\n',
-              '        string protocolVersion = "2025-11-25";\n        LocalConnection? cachedConnection = null;\n', 1),('                LocalConnection connection = await GetConnectionAsync(directory, deadline.Token);\n',
-              '                LocalConnection connection = cachedConnection ??= await GetConnectionAsync(directory, deadline.Token);\n', 1),),
+              '        string protocolVersion = "2025-11-25";\n        LocalConnection? cachedConnection = null;\n', 1),('                    LocalConnection connection = await GetConnectionAsync(directory, token, initializing);\n',
+              '                    LocalConnection connection = cachedConnection ??= await GetConnectionAsync(directory, token, initializing);\n', 1),),
             'STDIO_BRIDGE_RECOVERS_AFTER_WORKER_RESTART: the same running bridge relays the next request to the restarted worker through its new connection and token'),
     Witness('native-r2-stdio-bridge-exits-on-error', 'tools/AgentBroker.Worker/McpStdioBridge.cs', "worker", NATIVE_R2_OUTAGE_GROUP,
             (('                    try { await WriteJsonAsync(error, lifetime.Token); }\n',
@@ -2754,6 +2754,30 @@ LANE_1109_Q_ROUND4_WITNESSES = (
             'CARD_CODEX_ROW_DESCRIPTIONS: tools/list says a Codex call gets its row only from its own verified identity, a Receive row without WakeIdle still takes mail and replies, and send names the Codex advisory'),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_ROUND4_WITNESSES
+
+# 1.10.10 MCP startup. The group exercises real stdio, owner-validated control pipes and a token-required worker.
+STDIO_STARTUP_GROUP = ("--stdio-initialize-only",)
+STDIO_STARTUP_SOURCE = "tools/AgentBroker.Worker/McpStdioBridge.cs"
+WITNESSES += tuple(
+    Witness("stdio-startup-" + case, STDIO_STARTUP_SOURCE, "worker", STDIO_STARTUP_GROUP, ((old, new, 1),), label)
+    for case, old, new, label in (
+        ("no-retry", "when (initializing && (error is WorkerUnreachableException",
+         "when (!initializing && (error is WorkerUnreachableException",
+         "STDIO_INITIALIZE_RECOVERS: the original initialize reaches the worker that started after its first discovery"),
+        ("wrong-error", '(-32002, "AgentBroker could not reach', '(-32001, "AgentBroker could not reach',
+         "STDIO_INITIALIZE_UNREACHABLE: an absent worker returns the original ID and startup-specific error inside the client budget"),
+        ("over-budget", "InitializeTimeout = TimeSpan.FromSeconds(6)", "InitializeTimeout = TimeSpan.FromSeconds(12)",
+         "STDIO_INITIALIZE_UNREACHABLE: an absent worker returns the original ID and startup-specific error inside the client budget"),
+        ("refusal", '(-32003, "AgentBroker initialization was refused', '(-32002, "AgentBroker initialization was refused',
+         "STDIO_INITIALIZE_REFUSED: an explicit control refusal is final and distinct from an outage"),
+        ("replay-call", 'method.GetString() == "initialize"', 'method.GetString() is "initialize" or "tools/call"',
+         "STDIO_CALL_SINGLE_ATTEMPT: a failed tool submission performs one discovery and keeps receipt guidance"),
+    )
+)
+WITNESSES += (Witness("stdio-startup-drop-control", STDIO_STARTUP_SOURCE, "worker", STDIO_STARTUP_GROUP,
+                      (("catch (IOException error) when (initializing)", "catch (IOException error) when (!initializing)", 1),),
+                      "STDIO_INITIALIZE_DROPPED_CONTROL: a worker exit during discovery retries and returns the next worker's refusal"),)
+EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 5
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",
