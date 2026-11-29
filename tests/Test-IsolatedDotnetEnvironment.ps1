@@ -196,7 +196,12 @@ if ([IO.Path]::GetFullPath($UnderPath) -cne $expected) { throw 'synthetic_tray_c
 $probePath = Join-Path $scratch 'child-probe.ps1'
 $probeSource = @'
 #requires -Version 5.1
-param([string]$ExpectedHome, [ValidateSet('Success','Failure')][string]$Outcome)
+param([string]$ExpectedHome, [ValidateSet('Success','Failure')][string]$Outcome, [switch]$RefuseGitIdentity)
+if ($RefuseGitIdentity) {
+    $inherited = @(@('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_DATE') |
+        Where-Object { $null -ne [Environment]::GetEnvironmentVariable($_, 'Process') })
+    if ($inherited.Count -gt 0) { Write-Output ('InheritedGitIdentity=' + ($inherited -join ',')); exit 76 }
+}
 $guard = [Environment]::GetEnvironmentVariable('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'Process')
 $cliHome = [Environment]::GetEnvironmentVariable('DOTNET_CLI_HOME', 'Process')
 if ($guard -cne '0') { Write-Output 'GuardRefusedBeforeSdk=True'; exit 74 }
@@ -208,13 +213,14 @@ exit 0
 [IO.File]::WriteAllText($probePath, $probeSource, $utf8)
 $shellName = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
 $shell = Join-Path $PSHOME $shellName
-function Invoke-Probe([string]$CliHome, [string]$Outcome) {
+function Invoke-Probe([string]$CliHome, [string]$Outcome, [switch]$RefuseGitIdentity) {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $shell
     $info.UseShellExecute = $false; $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
-    $info.Arguments = (@('-NoProfile', '-File', $probePath, '-ExpectedHome', $CliHome, '-Outcome', $Outcome) |
-        ForEach-Object { ConvertTo-WindowsProcessArgument $_ }) -join ' '
+    $probeArguments = @('-NoProfile', '-File', $probePath, '-ExpectedHome', $CliHome, '-Outcome', $Outcome)
+    if ($RefuseGitIdentity) { $probeArguments += '-RefuseGitIdentity' }
+    $info.Arguments = ($probeArguments | ForEach-Object { ConvertTo-WindowsProcessArgument $_ }) -join ' '
     $child = New-Object Diagnostics.Process
     $child.StartInfo = $info
     try {
@@ -237,11 +243,25 @@ function Assert-ProbeResult($Result, [string]$Outcome, [string]$Lane) {
     Check ($Result.Text.Trim() -ceq 'Guard=0;ExpectedCliHome=True;SdkCommandsExecuted=0;PersistentPathWrites=0') ($Lane + ' child observed guard and isolated home')
 }
 
+# ---- lane 1108-t ----
+# NO INHERITED GIT IDENTITY (RS-1106-03, marathon-1106 DECISIONS 287). Every Gate scenario below runs with all six identity
+# variables seeded in this caller, as a release launcher sets them; the gate's child must see none of them, and the caller
+# gets its own values back. WITNESS first: the same probe started directly, without the gate, reports all six, so the
+# child's "none" is not a probe that cannot see them.
+$gitIdentity = @('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_DATE')
+$gitSeed = @{ GIT_AUTHOR_NAME = 'Inherited Publisher'; GIT_AUTHOR_EMAIL = 'inherited-publisher'; GIT_AUTHOR_DATE = '2001-02-03T04:05:06Z'
+    GIT_COMMITTER_NAME = 'Inherited Publisher'; GIT_COMMITTER_EMAIL = 'inherited-publisher'; GIT_COMMITTER_DATE = '2001-02-03T04:05:06Z' }
 $caller = @{}
-foreach ($name in @('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_HOME', 'PATH')) {
+foreach ($name in @('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_HOME', 'PATH') + $gitIdentity) {
     $caller[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 try {
+    if ($Case -ne 'Controller') {
+        foreach ($name in $gitIdentity) { Set-ProcessValue $name $gitSeed[$name] }
+        $direct = Invoke-Probe (Join-Path $scratch 'witness-home') 'Success' -RefuseGitIdentity
+        Check ($direct.Code -eq 76 -and $direct.Text.Trim() -ceq ('InheritedGitIdentity=' + ($gitIdentity -join ','))) ('WITNESS a child started outside the gate sees the seeded Git identity: exit ' + $direct.Code + ' ' + $direct.Text.Trim())
+        foreach ($name in $gitIdentity) { Set-ProcessValue $name $caller[$name] }
+    }
     foreach ($seed in @('Absent', 'Enabled', 'Disabled')) {
         $seedGuard = if ($seed -ceq 'Absent') { $null } elseif ($seed -ceq 'Enabled') { '1' } else { '0' }
         $seedHome = if ($seed -ceq 'Absent') { $null } else { Join-Path $scratch ('caller-' + $seed) }
@@ -253,11 +273,15 @@ try {
                 $overrides = New-IsolatedGateEnvironment $gateRun (Join-Path $gateRun 'tmp')
                 $previous = @{}; $record = @{}; $message = ''
                 $ProbeAction = {
-                    $record.Child = Invoke-Probe $overrides.DOTNET_CLI_HOME $outcome
+                    $record.Child = Invoke-Probe $overrides.DOTNET_CLI_HOME $outcome -RefuseGitIdentity
                     if ($record.Child.Code -ne 0) { throw 'owned_probe_requested_failure' }
                 }
+                foreach ($name in $gitIdentity) { Set-ProcessValue $name $gitSeed[$name] }
                 try { & $gateProbe } catch { $message = $_.Exception.Message }
                 Check ($record.ContainsKey('Child')) ('Gate executed owned child: ' + $message)
+                Check ($record.Child.Code -ne 76) ('Gate child inherited no Git identity: ' + $record.Child.Text.Trim())
+                Check (@($gitIdentity | Where-Object { -not (Same-Value ([Environment]::GetEnvironmentVariable($_, 'Process')) $gitSeed[$_]) }).Count -eq 0) 'Gate restored the caller''s Git identity variables'
+                foreach ($name in $gitIdentity) { Set-ProcessValue $name $caller[$name] }
                 Assert-ProbeResult $record.Child $outcome 'Gate'
                 Check ($message -ceq $(if ($outcome -ceq 'Failure') { 'owned_probe_requested_failure' } else { '' })) 'Gate preserved success or failure'
                 Check (Same-Value ([Environment]::GetEnvironmentVariable('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'Process')) $seedGuard) 'Gate restored caller guard including absence'

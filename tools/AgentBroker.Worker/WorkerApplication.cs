@@ -124,25 +124,30 @@ public sealed class WorkerApplication : IAsyncDisposable
         }
         catch
         {
-            if (worker is not null) await CleanupAsync(() => worker.DisposeAsync().AsTask());
+            if (worker is not null) await CleanupAsync("worker", () => worker.DisposeAsync().AsTask());
             else
             {
-                if (app is not null) await CleanupAsync(() => app.DisposeAsync().AsTask());
-                if (runtime is not null) await CleanupAsync(() => runtime.DisposeAsync().AsTask());
+                if (app is not null) await CleanupAsync("web-app", () => app.DisposeAsync().AsTask());
+                if (runtime is not null) await CleanupAsync("runtime", () => runtime.DisposeAsync().AsTask());
                 else if (nativeAdapters is not null)
-                    foreach (var adapter in nativeAdapters) await CleanupAsync(() => adapter.DisposeAsync().AsTask());
-                if (federation is not null) await CleanupAsync(() => federation.DisposeAsync().AsTask());
+                    foreach (var adapter in nativeAdapters) await CleanupAsync("adapter:" + adapter.Id, () => adapter.DisposeAsync().AsTask());
+                if (federation is not null) await CleanupAsync("federation", () => federation.DisposeAsync().AsTask());
                 identity?.Dispose(); store.Dispose();
             }
             throw;
         }
 
-        static async Task CleanupAsync(Func<Task> action)
+        static async Task CleanupAsync(string component, Func<Task> action)
         {
             try { await action(); }
-            catch (Exception) { Console.Error.WriteLine("agentbroker: startup_cleanup_failed"); }
+            catch (Exception error) { Console.Error.WriteLine(StartupCleanupFailure(component, error)); }
         }
     }
+
+    // The component and the exception's type, never its message (which can carry a path). The bare line read the same for
+    // the startup-cleanup test's deliberate adapter failure and for a real dispose defect (N-bd-w4-coordinator-01).
+    internal static string StartupCleanupFailure(string component, Exception error) =>
+        "agentbroker: startup_cleanup_failed component=" + component + " type=" + error.GetType().Name;
 
     internal static IReadOnlyList<ILocalAgentAdapter> CreateNativeAdapters(WorkerOptions options)
     {

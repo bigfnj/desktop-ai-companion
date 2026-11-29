@@ -1,6 +1,7 @@
 """Synthetic witnesses that the two pattern-staleness checks can FAIL (AgentBroker 1.10.5 marathon, lane T).
 
-mutate-selftest-guards.py --check-patterns and run_agentbroker_hygiene_mutations.py --check run in the offline gate
+mutate-selftest-guards.py --check-patterns, run_agentbroker_hygiene_mutations.py --check and (since the AgentBroker 1.10.8
+campaign, lane T) run_agentbroker_pin_diagnostic_mutations.py --check run in the offline gate
 (Invoke-OfflineScriptChecks.ps1) against the real harnesses, where a clean tree only ever shows them passing. These cases
 feed each check sources it must refuse, on temporary files: nothing is built and no product file is read or written.
 Run through tests/run_mutation_capture_checks.py.
@@ -898,6 +899,131 @@ class HygieneAnchorCheck(ScratchCase):
                                "--check", "--apply"], capture_output=True, text=True, timeout=300)
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("--check reads only", proc.stderr)
+
+    # ---- lane 1108-t ---- N-bd-int-w3-16: --check reads every witness, so a selection or an ignored argument is refused
+    # before a single anchor is counted (no "witnesses, 0 stale" summary the offline row would accept).
+    def check_refusal(self, *extra):
+        proc = subprocess.run([sys.executable, "-B", "-X", "utf8", str(TESTS / "run_agentbroker_hygiene_mutations.py"),
+                               "--check", *extra], capture_output=True, text=True, timeout=300)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def test_HYGIENE_CHECK_CASE_REFUSED(self):
+        code, out, err = self.check_refusal("--case", self.hygiene.WITNESSES[0].name)
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("--check reads every witness", err)
+        self.assertNotIn("stale", out)
+
+    def test_HYGIENE_CHECK_OUTPUT_REFUSED(self):
+        code, out, err = self.check_refusal("--output", str(self.scratch / "never-written"))
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("--check reads every witness", err)
+        self.assertNotIn("stale", out)
+        self.assertFalse((self.scratch / "never-written").exists())
+
+    def test_HYGIENE_CHECK_HEALTHY_GROUP_REFUSED(self):
+        code, out, err = self.check_refusal("--healthy-group", "worker:--instructions-only")
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("--check reads every witness", err)
+        self.assertNotIn("stale", out)
+
+    def test_HYGIENE_CHECK_WHOLE_INVENTORY_WITNESS(self):
+        # WITNESS for the three refusals: --check alone still runs and prints its summary for every witness.
+        code, out, err = self.check_refusal()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("%d witnesses, 0 stale" % len(self.hygiene.WITNESSES), out)
+
+
+class PinAnchorCheck(ScratchCase):
+    """---- lane 1108-t ---- N-bd-int-w3-15 (S-012): run_agentbroker_pin_diagnostic_mutations.py --check counts every
+    witness's anchors as --apply meets them (mutated_source, in order, against each expected count) and builds, writes
+    and starts nothing. Synthetic sources under a scratch ROOT; the real inventory only through the WITNESS below."""
+
+    RELATIVE = "tools/AgentBroker.Worker/Synthetic.cs"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pin = load("run_agentbroker_pin_diagnostic_mutations.py", "pattern_check_pin_under_test")
+
+    def witness(self, name, replacements, counts=(), source="synthetic", family="worker"):
+        return self.pin.Witness(name, source, family, ("--pin-diagnostics-only",), "SyntheticChecks.cs",
+                                tuple(replacements), tuple(counts))
+
+    def check_witnesses(self, data, witnesses):
+        path = self.scratch / self.RELATIVE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if data is not None:
+            path.write_bytes(data)
+        out = io.StringIO()
+        with mock.patch.object(self.pin, "ROOT", self.scratch), \
+                mock.patch.object(self.pin, "SOURCES", {"synthetic": self.RELATIVE}), contextlib.redirect_stdout(out):
+            code = self.pin.check_anchors(witnesses)
+        return code, out.getvalue()
+
+    def test_PIN_CHECK_HEALTHY_SUMMARY(self):
+        code, out = self.check_witnesses(b"one\ntwo\n", [self.witness("healthy", [("one\n", "uno\n")])])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[-1], "1 witnesses, 0 stale")
+
+    def test_PIN_CHECK_STALE_ANCHOR_FAILS(self):
+        # The mutant the item asks for: one anchor rewritten in its source, and only --check (not --apply) sees it.
+        code, out = self.check_witnesses(b"one rewritten\n", [self.witness("broken-anchor", [("one\n", "uno\n")])])
+        self.assertEqual(code, 1, out)
+        self.assertIn("STALE broken-anchor: Mutation anchor did not match its exact expected occurrence count: expected 1, found 0", out)
+        self.assertEqual(out.splitlines()[-1], "1 witnesses, 1 stale")
+
+    def test_PIN_CHECK_COUNTS_ARE_THE_WITNESS_OWN(self):
+        # replacement_counts is honoured: twice where two are declared, refused where one is.
+        declared, out_declared = self.check_witnesses(b"a\na\n", [self.witness("two-declared", [("a\n", "b\n")], counts=(2,))])
+        default, out_default = self.check_witnesses(b"a\na\n", [self.witness("one-by-default", [("a\n", "b\n")])])
+        self.assertEqual((declared, default), (0, 1), out_declared + out_default)
+        self.assertIn("expected 1, found 2", out_default)
+
+    def test_PIN_CHECK_SECOND_ANCHOR_COUNTED_IN_ORDER(self):
+        made, out_made = self.check_witnesses(b"alpha beta\n", [self.witness("made", [("alpha", "gamma"), ("gamma beta", "delta")])])
+        doubled, out_doubled = self.check_witnesses(b"alpha beta\n", [self.witness("doubled", [("alpha", "beta"), ("beta", "x")])])
+        self.assertEqual((made, doubled), (0, 1), out_made + out_doubled)
+        self.assertIn("STALE doubled", out_doubled)
+
+    def test_PIN_CHECK_SECOND_WITNESS_STALE_FAILS(self):
+        code, out = self.check_witnesses(b"one\n", [self.witness("healthy-first", [("one\n", "x\n")]),
+                                                    self.witness("stale-second", [("two\n", "x\n")])])
+        self.assertEqual(code, 1, out)
+        self.assertIn("STALE stale-second", out)
+        self.assertNotIn("healthy-first", out)
+
+    def test_PIN_CHECK_UNPAIRED_COUNTS_FAIL(self):
+        code, out = self.check_witnesses(b"a\nb\n", [self.witness("unpaired", [("a\n", "x\n"), ("b\n", "y\n")], counts=(1,))])
+        self.assertEqual(code, 1, out)
+        self.assertIn("STALE unpaired: 2 replacements but 1 counts", out)
+
+    def test_PIN_CHECK_MISSING_SOURCE_AND_FAMILY_FAIL(self):
+        missing, out_missing = self.check_witnesses(None, [self.witness("missing", [("a\n", "b\n")])])
+        unknown, out_unknown = self.check_witnesses(b"a\n", [self.witness("unknown-key", [("a\n", "b\n")], source="absent")])
+        family, out_family = self.check_witnesses(b"a\n", [self.witness("odd-family", [("a\n", "b\n")], family="nowhere")])
+        self.assertEqual((missing, unknown, family), (1, 1, 1), out_missing + out_unknown + out_family)
+        self.assertIn("NO_SOURCE missing", out_missing)
+        self.assertIn("NO_SOURCE unknown-key", out_unknown)
+        self.assertIn("UNKNOWN_FAMILY odd-family: nowhere", out_family)
+
+    def run_cli(self, *extra):
+        proc = subprocess.run([sys.executable, "-B", "-X", "utf8", str(TESTS / "run_agentbroker_pin_diagnostic_mutations.py"),
+                               "--check", *extra], capture_output=True, text=True, timeout=300)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def test_PIN_CHECK_REFUSES_APPLY_CASE_AND_OUTPUT(self):
+        for extra in (("--apply",), ("--case", self.pin.WITNESSES[0].name), ("--output", str(self.scratch / "never"))):
+            with self.subTest(extra=extra[0]):
+                code, out, err = self.run_cli(*extra)
+                self.assertNotEqual(code, 0, out + err)
+                self.assertIn("--check reads every witness", err)
+                self.assertNotIn("stale", out)
+        self.assertFalse((self.scratch / "never").exists())
+
+    def test_PIN_CHECK_WHOLE_INVENTORY_WITNESS(self):
+        # WITNESS: the real inventory, read only; the same line tests/Invoke-OfflineScriptChecks.ps1 requires.
+        code, out, err = self.run_cli()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(out.splitlines()[-1], "%d witnesses, 0 stale" % len(self.pin.WITNESSES))
 
 
 if __name__ == "__main__":

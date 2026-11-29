@@ -8164,6 +8164,49 @@ Assert-True ($bldBalloonAt -gt $bldStaleAt -and
              $bldPetCheck -cmatch 'if \(balloon != null\)\s*PostToUi\(delegate\s*\{\s*if \(pi != null\)\s*pi\.ShowBalloon\(balloon\[0\], balloon\[1\], delegate \{ DesktopAICompanion\.Wpf\.OptionsShell\.Open\("Companions"\); \}\);') (
     'lane bl/d: the weekly companion check shows its count in a balloon that opens Settings, Companions (N-bd-w6-docs-1-04)')
 
+# ---- lane 1108-t ----
+# THE MCP TRANSPORT PROBE'S PASS RECEIPT HOLDS NO CONSTANT VERDICT (N-bd-int-w3-29, after N-audit-1106-375). A member set to a
+# bare true or false reads the same whatever the run observed: MixedRevisionUsedForNegotiation = false said nothing and was
+# removed, as the receipt's earlier constants were. On comment-stripped Program.cs, the anonymous object of the first
+# JsonSerializer.Serialize call, the PASS receipt (the FAIL one is built in the catch). WITNESS first: the slice was found
+# and holds observed members, and the measure finds the removed member's shape.
+$l8tProbe = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tools\AgentBroker.McpTransportProbe\Program.cs') -Raw)
+$l8tPassAt = $l8tProbe.IndexOf('JsonSerializer.Serialize(new', [StringComparison]::Ordinal)
+$l8tPassEnd = if ($l8tPassAt -ge 0) { $l8tProbe.IndexOf('}));', $l8tPassAt, [StringComparison]::Ordinal) } else { -1 }
+$l8tPass = if ($l8tPassEnd -gt $l8tPassAt) { $l8tProbe.Substring($l8tPassAt, $l8tPassEnd - $l8tPassAt) } else { '' }
+$l8tConstant = '\b[A-Z][A-Za-z0-9]* = (?:true|false)\s*[,}]'
+Assert-True ($l8tPass -cmatch 'Status = "PASS"' -and $l8tPass -cmatch 'MixedInitializeSessionIssued = observed\.MixedSessionIssued' -and
+             'Status = "PASS", MixedRevisionUsedForNegotiation = false,' -cmatch $l8tConstant) (
+    'lane 1108-t: WITNESS the MCP transport probe''s PASS receipt was found in comment-stripped Program.cs and the measure finds a constant member')
+$l8tFound = @([regex]::Matches($l8tPass, $l8tConstant) | ForEach-Object { $_.Value.Trim() })
+Assert-True ($l8tFound.Count -eq 0) (
+    'lane 1108-t: the MCP transport probe''s PASS receipt sets no member to a literal true or false (N-bd-int-w3-29)' +
+    $(if ($l8tFound.Count) { ' -- ' + ($l8tFound -join ', ') } else { '' }))
+# THE CLAUDE SMOKE PROBE OPENS THE NATIVE PIPE AT IDENTIFICATION, AS THE PRODUCTION CLIENT DOES (N-bd-int-w3-31 (4)). Opened
+# without a level, the pipe's server could impersonate the probe's user at the system default. Asserted as the ARGUMENT of
+# the probe's one pipe-client construction, comment-stripped. WITNESS first: there is exactly one, and the production client
+# it must match still asks for Identification.
+$l8tSmoke = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tools\AgentBroker.ClaudeSmokeProbe\PipeOwnerProbe.cs') -Raw)
+$l8tClient = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tools\AgentBroker.ClaudeAdapter\WindowsNativePeerConnection.cs') -Raw)
+$l8tSmokeOpens = @([regex]::Matches($l8tSmoke, 'new NamedPipeClientStream\(([^;]*)\);'))
+Assert-True ($l8tSmokeOpens.Count -eq 1 -and
+             $l8tClient -cmatch 'new NamedPipeClientStream\("\.", pipeName, PipeDirection\.InOut, PipeOptions\.Asynchronous,\s*TokenImpersonationLevel\.Identification\)') (
+    'lane 1108-t: WITNESS the Claude smoke probe constructs one pipe client and the production client opens its own at Identification')
+Assert-True ($l8tSmokeOpens.Count -eq 1 -and $l8tSmokeOpens[0].Groups[1].Value -cmatch ',\s*TokenImpersonationLevel\.Identification\s*\z') (
+    'lane 1108-t: the Claude smoke probe opens the native pipe at Identification, as the production client does (N-bd-int-w3-31)')
+# THE INSTALL STILL PUBLISHES ITS SETTINGS STAGE THROUGH Publish-NewSettingsStage (N-bd-int-w3-31 (1)). Its -SelfTest calls the
+# function directly, so nothing failed if the install stopped calling it. Asserted as the call with its arguments, once, in
+# ORDER after the install's destination check and before it records the data installed; comment-stripped. WITNESS first.
+$l8tInstall = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tools\agentbroker\Install-LocalAgentBroker.ps1') -Raw)
+$l8tGuard = $l8tInstall.IndexOf('[void](Assert-ContainedPath $moduleData $dataParent)', [StringComparison]::Ordinal)
+$l8tPublish = $l8tInstall.IndexOf('Publish-NewSettingsStage $dataStage $moduleData $dataParent', [StringComparison]::Ordinal)
+$l8tDone = $l8tInstall.IndexOf('$dataInstalled = $true', [StringComparison]::Ordinal)
+Assert-True ($l8tGuard -ge 0 -and $l8tDone -gt $l8tGuard -and [regex]::Matches($l8tInstall, 'function Publish-NewSettingsStage\(').Count -eq 1) (
+    'lane 1108-t: WITNESS Install-LocalAgentBroker.ps1 defines Publish-NewSettingsStage once, and its install path checks the data destination and records the data installed')
+Assert-True ($l8tPublish -gt $l8tGuard -and $l8tDone -gt $l8tPublish -and
+             [regex]::Matches($l8tInstall, [regex]::Escape('Publish-NewSettingsStage $dataStage $moduleData $dataParent')).Count -eq 1) (
+    'lane 1108-t: the install publishes its new settings stage through Publish-NewSettingsStage, after the destination check and before it records the data installed (N-bd-int-w3-31)')
+
 # ---- lane bl/d round 2 ----
 # THE LEGACY DATA FOLDER IS NAMED, NEVER MOVED (N-audit-1106-233, revised 2026-11-28). Who owns a folder ids used to share
 # cannot be proved from one launch's admitted modules, so LoadFrom only names it, once, after every module is admitted and

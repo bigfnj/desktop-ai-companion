@@ -15,15 +15,27 @@ internal static class StartupCleanupChecks
         var first = new StartupAdapter(true);
         var second = new StartupAdapter(false);
         bool rejected = false;
+        // The worker's startup-cleanup line goes to stderr. Captured here so it is asserted, not left in the gate's output
+        // where the expected failure of this case read like a real one (N-bd-w4-coordinator-01).
+        var standardError = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
         try
         {
             await using var unexpected = await WorkerApplication.CreateAsync(new(directory, "Synthetic startup failure",
                 EnableLan: false) { EnableBrokerDiscovery = false }, [first, second]);
         }
         catch (InvalidDataException) { rejected = true; }
+        finally { Console.SetError(standardError); }
         check(rejected, "malformed startup preferences preserve the original startup failure");
         check(first.Disposals == 1 && second.Disposals == 1,
             "partial startup cleans every adapter even when one cleanup throws");
+        string[] cleanupLines = captured.ToString().Split('\n').Select(line => line.TrimEnd('\r'))
+            .Where(line => line.StartsWith("agentbroker: startup_cleanup_failed", StringComparison.Ordinal)).ToArray();
+        bool named = cleanupLines.Length == 1 &&
+            cleanupLines[0] == "agentbroker: startup_cleanup_failed component=adapter:synthetic-startup type=IOException";
+        if (!named) Console.WriteLine("STARTUP_CLEANUP_LINES=" + string.Join(" | ", cleanupLines));
+        check(named, "partial startup names the one cleanup that failed, by component and exception type");
         using (var reopened = new BrokerStore(Path.Combine(directory, "store")))
             check(reopened.BrokerId == brokerId, "partial startup releases durable ownership for recovery");
         check(await File.ReadAllTextAsync(preferences) == "not-json",

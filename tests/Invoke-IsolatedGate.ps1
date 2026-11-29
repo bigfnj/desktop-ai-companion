@@ -92,6 +92,15 @@ function New-IsolatedGateEnvironment([string]$RunRoot, [string]$TempRoot) {
     PYTHONUNBUFFERED = '1'
     TEMP = $TempRoot
     TMP = $TempRoot
+    # NO INHERITED GIT IDENTITY (RS-1106-03). A launcher that sets these for its own commits hands them to every gate child,
+    # and Test-PublicCommitPrivacy.ps1 -SelfTest then commits its synthetic author as that identity and fails its range
+    # check (marathon-1106 DECISIONS 287, twice). $null removes each for the run; the finally below restores the caller's.
+    GIT_AUTHOR_NAME = $null
+    GIT_AUTHOR_EMAIL = $null
+    GIT_AUTHOR_DATE = $null
+    GIT_COMMITTER_NAME = $null
+    GIT_COMMITTER_EMAIL = $null
+    GIT_COMMITTER_DATE = $null
     }
 }
 $run = Reserve-IsolatedGateRun $repoRoot ([IO.Path]::GetTempPath()) { [guid]::NewGuid().ToString('N').Substring(0, 8) }
@@ -127,7 +136,11 @@ $gateExit = 1
 try {
     foreach ($name in $overrides.Keys) {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-        [Environment]::SetEnvironmentVariable($name, $overrides[$name], 'Process')
+        # A $null override REMOVES the variable. SetEnvironmentVariable cannot do that under pwsh: PowerShell passes '' for
+        # $null to a .NET string parameter, and .NET 10 then sets an empty variable that every child still inherits
+        # (measured: pwsh 7.6.5 kept the name, Windows PowerShell 5.1 removed it).
+        if ($null -eq $overrides[$name]) { Remove-Item -LiteralPath ('Env:' + $name) -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($name, $overrides[$name], 'Process') }
     }
     switch ($Check) {
         'Broker' {

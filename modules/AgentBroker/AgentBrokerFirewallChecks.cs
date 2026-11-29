@@ -213,7 +213,8 @@ public sealed partial class AgentBrokerModule
         async Task WaitForExit(LanFirewallLauncher launcher)
         {
             var watch = Stopwatch.StartNew();
-            while (launcher.IsPending && watch.Elapsed < TimeSpan.FromSeconds(2))
+            // A bound, not a pace: the loop ends as soon as the child completes, so a loaded box costs time, not the check.
+            while (launcher.IsPending && watch.Elapsed < TimeSpan.FromSeconds(30))
                 await Task.Delay(1).ConfigureAwait(false);
             if (launcher.IsPending) throw new TimeoutException("Synthetic elevated child did not complete.");
         }
@@ -234,7 +235,11 @@ public sealed partial class AgentBrokerModule
             "firewall: only actual child completion permits a later explicitly requested elevation");
 
         runner = new TestFirewallElevationRunner();
-        launcher = new LanFirewallLauncher(runner, TimeSpan.FromMilliseconds(15), _ => true);
+        // A caller wait far longer than the cancel below takes, so only the cancellation can end this wait. With the 15 ms
+        // of the timeout case above, a box that stalled this thread for 15 ms between the call and the cancel ended it as
+        // TimedOut, and this check failed under load with nothing wrong (N-bd-w6-reminder-1-02; a 50 ms stall there failed
+        // it every time). The timeout case keeps 15 ms: nothing completes its runner, so its timeout cannot lose a race.
+        launcher = new LanFirewallLauncher(runner, TimeSpan.FromSeconds(30), _ => true);
         using var cancelled = new CancellationTokenSource();
         var action = launcher.AllowAsync(request, cancelled.Token); cancelled.Cancel();
         bool observedCancellation = false;

@@ -17,6 +17,11 @@ jobs:
     timeout-minutes: 90
 
     steps:
+      - name: Record when the job started
+        # Read by the last step, which reports this run's share of timeout-minutes above (CI-1106-01).
+        shell: pwsh
+        run: Add-Content -LiteralPath $env:GITHUB_ENV -Value ('CI_JOB_STARTED_UTC=' + [DateTime]::UtcNow.ToString('o'))
+
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
@@ -319,6 +324,17 @@ jobs:
             dist/DesktopAICompanion.msi
             dist/nuget/*.nupkg
           if-no-files-found: error
+
+      - name: Report the job's share of its time budget
+        # CI-1106-01: the budget was outgrown for two days before a run was cancelled at it (marathon-1106 DECISIONS 293),
+        # because nothing reported how close the job ran. This prints elapsed against timeout-minutes, read from this file,
+        # and adds a warning past two thirds of it. The self-test runs first, so a reader that cannot find the budget fails
+        # here instead of printing nothing. After a failed step too: a red run's duration is still a measurement.
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          .\tests\Measure-CiJobBudget.ps1 -SelfTest
+          .\tests\Measure-CiJobBudget.ps1
 
   resource-soak:
     name: Leak soak (manual)

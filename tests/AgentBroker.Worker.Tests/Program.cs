@@ -522,6 +522,26 @@ if (args.Length >= 1 && args[0] is "--pin-diagnostics-only" or "--claude-pin-dia
     }
     catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+// The startup-cleanup group alone (N-bd-w4-coordinator-01, AgentBroker 1.10.8 lane T), so a mutation witness grades the line
+// that names a failed startup cleanup without the whole suite. Its own scratch, and the same owned-key cleanup as below.
+if (args.Length == 1 && args[0] == "--startup-cleanup-only")
+{
+    using var startupScratch = OwnedScratch.Create("worker-startup-cleanup");
+    var startupKeys = new HashSet<string>(StringComparer.Ordinal);
+    int startupExit = 1;
+    try { await StartupCleanupChecks.RunAsync(Check, startupScratch.Root, startupKeys); startupExit = 0; }
+    catch (Exception ex) { Console.Error.WriteLine(ex); }
+    finally
+    {
+        foreach (string name in startupKeys)
+        {
+            try { using var key = CngKey.Open(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); key.Delete(); }
+            catch (Exception ex) { Console.Error.WriteLine("Owned test key cleanup failed: " + ex.GetType().Name); startupExit = 1; }
+        }
+    }
+    Console.WriteLine(startupExit == 0 ? $"RESULT=PASS assertions={assertions}" : "RESULT=FAIL");
+    return startupExit;
+}
 using var scratchOwner = OwnedScratch.Create("worker");
 string scratch = scratchOwner.Root;
 var keys = new HashSet<string>(StringComparer.Ordinal);
@@ -805,7 +825,8 @@ return exit;
 
 static async Task<ControlResponse> Control(WorkerOptions options, ControlRequest request)
 {
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    var watch = ControlRoundTrip.Start();
+    using var deadline = new CancellationTokenSource(ControlRoundTrip.Budget);
     await using var pipe = ControlPipeSecurity.CreateClient(options.ControlPipeName);
     await pipe.ConnectAsync(deadline.Token);
     ControlPipeSecurity.ValidateConnectedServer(pipe, Environment.ProcessId);
@@ -814,7 +835,8 @@ static async Task<ControlResponse> Control(WorkerOptions options, ControlRequest
     using var frame = new MemoryStream(); var b = new byte[1];
     while (await pipe.ReadAsync(b, deadline.Token) == 1 && b[0] != (byte)'\n')
     { if (frame.Length >= ControlProtocol.MaximumFrameBytes) throw new InvalidDataException(); frame.WriteByte(b[0]); }
-    return JsonSerializer.Deserialize<ControlResponse>(frame.ToArray(), ControlProtocol.Json) ?? throw new InvalidDataException();
+    return ControlRoundTrip.Done(request.Operation, watch,
+        JsonSerializer.Deserialize<ControlResponse>(frame.ToArray(), ControlProtocol.Json) ?? throw new InvalidDataException());
 }
 static async Task<JsonElement> Rpc(HttpClient client, string method, object parameters)
 {

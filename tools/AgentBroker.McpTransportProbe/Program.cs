@@ -126,7 +126,9 @@ try
     observed.MixedResultRevision = mixed.ResultRevision;
     observed.MixedSessionIssued = mixed.SessionIssued;
     Require(!mixed.SessionIssued, "mixed_revision_request_does_not_mint_legacy_session", checks);
-    // This observation is never used to claim valid negotiation or migrate a client.
+    // This observation is never used to claim valid negotiation or migrate a client. The receipt carries only what was
+    // observed: a field that restated this as a constant (MixedRevisionUsedForNegotiation = false) read the same whatever
+    // happened, so it was removed (N-bd-int-w3-29), as N-audit-1106-375 removed the receipt's other constants.
 
     phase = "shutdown";
     Task<ClientCompletionDetails> completion = sdkClient.Completion;
@@ -151,7 +153,7 @@ try
     {
         Status = "PASS", SdkVersion = "2.2.0", Checks = checks, RequestCount = observed.Requests,
         MixedInitializeHttpStatus = observed.MixedStatus, MixedInitializeResultRevision = observed.MixedResultRevision,
-        MixedInitializeSessionIssued = observed.MixedSessionIssued, MixedRevisionUsedForNegotiation = false,
+        MixedInitializeSessionIssued = observed.MixedSessionIssued,
         AuditedRequestCount = audit.RequestCount,
         ClientSessionCompletedAfterDispose = clientSessionCompletedAfterDispose,
         ListenerAbsentAfterDispose = listenerClosedAfterDispose

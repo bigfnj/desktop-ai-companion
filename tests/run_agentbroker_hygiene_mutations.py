@@ -2108,6 +2108,20 @@ LANE_1108_N_OUTAGE_WITNESSES = (
             "HTTP_RESTART_NO_SESSION_TO_LOSE: a worker restarted on the same data root answers the same client's next tools/list with no new initialize"),
 )
 WITNESSES = WITNESSES + LANE_1108_N_OUTAGE_WITNESSES
+# ---- lane 1108-t ---- AgentBroker 1.10.8, N-bd-w4-coordinator-01: the worker's startup-cleanup line names the component
+# and the exception type, and StartupCleanupChecks asserts it (--startup-cleanup-only). Its own statement, as above.
+LANE_1108T_STARTUP_CLEANUP = "tools/AgentBroker.Worker/WorkerApplication.cs"
+LANE_1108T_WITNESSES = (
+    Witness("startup-cleanup-line-bare-again", LANE_1108T_STARTUP_CLEANUP, "worker", ("--startup-cleanup-only",),
+            (('        "agentbroker: startup_cleanup_failed component=" + component + " type=" + error.GetType().Name;',
+              '        "agentbroker: startup_cleanup_failed";', 1),),
+            "partial startup names the one cleanup that failed, by component and exception type"),
+    Witness("startup-cleanup-adapter-unnamed", LANE_1108T_STARTUP_CLEANUP, "worker", ("--startup-cleanup-only",),
+            (('await CleanupAsync("adapter:" + adapter.Id, () => adapter.DisposeAsync().AsTask());',
+              'await CleanupAsync("adapter", () => adapter.DisposeAsync().AsTask());', 1),),
+            "partial startup names the one cleanup that failed, by component and exception type"),
+)
+WITNESSES = WITNESSES + LANE_1108T_WITNESSES
 
 
 def sha256(data: bytes) -> str:
@@ -2319,6 +2333,8 @@ LANE_1108_F_DRAIN_WITNESSES = (
 )
 WITNESSES = WITNESSES + LANE_1108_F_DRAIN_WITNESSES
 EXPECTED_COUNTS.update({("worker", ("--runtime-lifecycle-only",)): 123})
+# AgentBroker 1.10.8 lane T: --startup-cleanup-only measured 5 (exit 0) on the lane's build.
+EXPECTED_COUNTS.update({("worker", ("--startup-cleanup-only",)): 5})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",
@@ -2578,8 +2594,46 @@ def cleanup_owned(runner: Runner, baseline: dict | None, report: dict) -> bool:
                 report["artifactsRestored"] = True
             except BaseException as restore_error:
                 report["artifactCleanupError"] = f"{type(restore_error).__name__}: {restore_error}"
+    # On every exit path, a failed rebuild included (N-shared-runner-exit-paths-01, marathon-1106 DECISIONS 30 and 31): what
+    # the bin folders hold now, each project read on its own, compared by the reader with report["baseline"].
+    report["finalArtifacts"] = final_artifacts(runner.groups)
     report["witnessCleanupErrors"] = runner.cleanup_errors
     return sources_ready and (not runner.mutation_attempted or report["artifactsRestored"] is True)
+
+
+def final_artifacts(groups) -> dict:
+    """The groups' projects' artefacts as they are on disk now, each file read on its own: present ones by SHA-256, and a
+    missing or unreadable one recorded as such ({"state": "missing"}, {"state": "unreadable", "error": ...}), never left
+    out. Takes the groups, not the Runner, so a run whose Runner could not start records them too (Codex's review)."""
+    result = {}
+    for project in sorted({group[0] for group in groups}):
+        identities = {}
+        for name in PROOF_FIELDS[project][1].values():
+            path = ROOT / PROJECTS[project][1] / name
+            try:
+                identities[name] = ({"name": name, "sha256": sha256(path.read_bytes()), "mtimeNs": path.stat().st_mtime_ns}
+                                    if path.is_file() else {"name": name, "state": "missing"})
+            except BaseException as error:
+                identities[name] = {"name": name, "state": "unreadable", "error": f"{type(error).__name__}: {error}"}
+        result[project] = identities
+    return result
+
+
+def write_report(evidence: Path, report: dict) -> bool:
+    """results.json, or, when it cannot be written, the same report on stdout after a REPORT_WRITE_FAILED line: the report
+    is the run's only record, and its write was unguarded (N-shared-runner-exit-paths-01)."""
+    text = json.dumps(report, indent=2, default=str)
+    try:
+        (evidence / "results.json").write_text(text, encoding="utf-8")
+        return True
+    except BaseException as error:
+        print(f"REPORT_WRITE_FAILED {type(error).__name__}: {error}; the report follows", flush=True)
+        # The printed report is the record now, and the run exits 1, so it must not say PASS (Codex's review, finding 2).
+        report["reportWriteError"] = f"{type(error).__name__}: {error}"
+        if report.get("verdict") == "PASS":
+            report["verdict"] = "FAIL"
+        print(json.dumps(report, indent=2, default=str), flush=True)
+        return False
 
 
 def check_anchors(selected: list[Witness]) -> int:
@@ -2627,6 +2681,11 @@ def main() -> int:
     if options.check:
         if options.apply:
             raise SystemExit("--check reads only; it cannot be combined with --apply")
+        # N-bd-int-w3-16: --check reads every witness. A --case narrowed it to the selection and still printed the
+        # "N witnesses, 0 stale" summary the offline row accepts for the whole inventory, and --output and --healthy-group
+        # were ignored; each is refused, as mutate-selftest-guards.py --check-patterns refuses --only.
+        if options.case or options.output is not None or options.healthy_group:
+            raise SystemExit("--check reads every witness; it cannot be combined with --case, --output or --healthy-group")
         return check_anchors(selected)
     extras = []
     for text in options.healthy_group:
@@ -2651,12 +2710,16 @@ def main() -> int:
     if evidence.exists():
         raise SystemExit("--output must be a new directory")
     evidence.mkdir(parents=True)
-    runner = Runner(evidence, selected, inventory, extras)
-    report = {"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "witnesses": [], "expectedInventory": inventory,
-              "sourcesBefore": {s: sha256(b) for s, b in runner.original.items()}, "groups": [group_key(*g) for g in runner.groups]}
+    report = {"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "witnesses": [], "expectedInventory": inventory}
+    runner = None
     healthy = None
     primary = None
     try:
+        # Inside the guarded block (N-shared-runner-exit-paths-01): a runner that cannot write its source backups still
+        # leaves a report saying so.
+        runner = Runner(evidence, selected, inventory, extras)
+        report["sourcesBefore"] = {s: sha256(b) for s, b in runner.original.items()}
+        report["groups"] = [group_key(*g) for g in runner.groups]
         healthy = runner.healthy("baseline")
         report["baseline"] = healthy
         for w in selected:
@@ -2665,23 +2728,32 @@ def main() -> int:
     except BaseException as error:
         primary = error
         report["error"] = f"{type(error).__name__}: {error}"
-    cleanup_ok = cleanup_owned(runner, healthy, report)
+    cleanup_ok = False
+    if runner is None:
+        # The Runner failed while it backed the sources up, so nothing was mutated or rebuilt; its groups are known, and
+        # their artefacts are recorded as on every other exit path (Codex's review of lane 1108-t, finding 1).
+        report.update(finalArtifacts=final_artifacts(groups))
+    else:
+        try:
+            cleanup_ok = cleanup_owned(runner, healthy, report)
+        except BaseException as error:
+            report["cleanupError"] = f"{type(error).__name__}: {error}"
     fired = len(report["witnesses"]) == len(selected) and all(item["verdict"] == "FIRED" for item in report["witnesses"])
     verdict = "PASS" if primary is None and cleanup_ok and fired else "FAIL"
     report["sourcesAfter"] = {}
-    for source in runner.sources:
+    for source in (runner.sources if runner is not None else ()):
         try:
             report["sourcesAfter"][source] = sha256((ROOT / source).read_bytes())
         except OSError as error:
             report["sourcesAfter"][source] = "UNREADABLE: " + repr(error)
-    report["sourcesRestored"] = report["sourcesAfter"] == report["sourcesBefore"]
-    report["steps"] = runner.steps
+    report["sourcesRestored"] = runner is not None and report["sourcesAfter"] == report.get("sourcesBefore")
+    report["steps"] = runner.steps if runner is not None else []
     report["verdict"] = verdict if report["sourcesRestored"] else "FAIL"
     report["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    (evidence / "results.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    written = write_report(evidence, report)
     print(json.dumps({"verdict": report["verdict"], "witnesses": len(report["witnesses"]), "fired": sum(item["verdict"] == "FIRED" for item in report["witnesses"]),
-                      "sourcesRestored": report["sourcesRestored"], "report": str(evidence / "results.json")}, indent=2))
-    return 0 if report["verdict"] == "PASS" else 1
+                      "sourcesRestored": report["sourcesRestored"], "report": str(evidence / "results.json") if written else None}, indent=2))
+    return 0 if report["verdict"] == "PASS" and written else 1
 
 
 if __name__ == "__main__":

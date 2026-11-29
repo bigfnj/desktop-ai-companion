@@ -22,7 +22,10 @@ internal static class PipeOwnerProbe
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var name = CanonicalPeerTarget.Parse(selected.Native.PipePath).PipeName;
-            await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            // Identification, as the production client asks (WindowsNativePeerConnection): opened without a level, the pipe's
+            // server could impersonate this user at the system default (N-bd-int-w3-31).
+            await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous,
+                TokenImpersonationLevel.Identification);
             await pipe.ConnectAsync(5000, deadline.Token);
             connected = true;
             stage = "server_identity";

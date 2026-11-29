@@ -8428,6 +8428,18 @@ could take for defects:
   not known from the offset, hence "both". Setting the service to Automatic is in the guide only, for a service that
   keeps stopping (Codex review 010).
 
+#### lane/1108-t
+
+Lane T of the AgentBroker 1.10.8 campaign (tests, tooling, CI and docs). Decisions a later reader could take for defects:
+
+- **release.yml runs tests/Test-AgentBroker.ps1 without -CheckPayload (N-bd-int-w3-22).** The payload half reads
+  modules\agentbroker\ in the build output, and the host release publishes no byte of it: the portable ZIP and the MSI
+  both carry exactly packaging\runtime-files.txt, the host's own files. The AgentBroker payload is released as
+  modules-dist\agentbroker.zip through docs\agentbroker-release-provenance.md, whose step 3 runs
+  Test-AgentBrokerPackaging.ps1 -CheckPayload on that release's stamped output, and build.yml and the gate run the
+  payload half on every push. Passing it in release.yml would let a payload the host release does not ship stop that
+  release.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

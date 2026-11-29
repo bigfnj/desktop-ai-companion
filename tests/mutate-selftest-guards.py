@@ -30966,6 +30966,161 @@ CASES = (
      b"    if False:\n",
      None, None, MUTATION_UNITTESTS, None,
      "test_GUARDS_NOT_RUN_REAL_INPUT_OUTCOME"),
+    # ---- lane 1108-t ----
+    # AgentBroker 1.10.8 campaign, lane T (tests, tooling, CI). The two AgentBroker mutation runners' own Python, graded
+    # through the mutation-infrastructure unit tests. "lane 1108-t:" for one --only.
+    # N-bd-int-w3-16: the hygiene runner's --check accepts each argument it would ignore again, one per case.
+    ("lane 1108-t: hygiene --check accepts --case again (N-bd-int-w3-16)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b"        if options.case or options.output is not None or options.healthy_group:\n",
+     b"        if options.output is not None or options.healthy_group:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_HYGIENE_CHECK_CASE_REFUSED"),
+    ("lane 1108-t: hygiene --check accepts --output again (N-bd-int-w3-16)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b"        if options.case or options.output is not None or options.healthy_group:\n",
+     b"        if options.case or options.healthy_group:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_HYGIENE_CHECK_OUTPUT_REFUSED"),
+    ("lane 1108-t: hygiene --check accepts --healthy-group again (N-bd-int-w3-16)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b"        if options.case or options.output is not None or options.healthy_group:\n",
+     b"        if options.case or options.output is not None:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_HYGIENE_CHECK_HEALTHY_GROUP_REFUSED"),
+    # N-bd-int-w3-15: the pin-diagnostic runner's --check. A stale anchor is printed but not counted, so the summary says
+    # 0 stale; a selection is accepted again; the witness's own counts are ignored (this one changes --apply's count too,
+    # through the shared mutated_source, so the real inventory's 3-count witness reads stale as well).
+    ("lane 1108-t: pin --check prints a stale anchor but does not count it (N-bd-int-w3-15)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'            print(f"STALE {witness.name}: {error}")\n            bad += 1\n',
+     b'            print(f"STALE {witness.name}: {error}")\n',
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_PIN_CHECK_STALE_ANCHOR_FAILS", "test_PIN_CHECK_COUNTS_ARE_THE_WITNESS_OWN",
+      "test_PIN_CHECK_SECOND_ANCHOR_COUNTED_IN_ORDER", "test_PIN_CHECK_SECOND_WITNESS_STALE_FAILS")),
+    ("lane 1108-t: pin --check accepts --case again (N-bd-int-w3-15)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b"        if args.apply or args.case or args.output is not None:\n",
+     b"        if args.apply or args.output is not None:\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_PIN_CHECK_REFUSES_APPLY_CASE_AND_OUTPUT"),
+    ("lane 1108-t: pin --check and --apply ignore a witness's own anchor counts (N-bd-int-w3-15)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b"        expected = witness.replacement_counts[index] if witness.replacement_counts else 1\n",
+     b"        expected = 1\n",
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_PIN_CHECK_COUNTS_ARE_THE_WITNESS_OWN", "test_PIN_CHECK_WHOLE_INVENTORY_WITNESS")),
+    # N-shared-runner-exit-paths-01 (marathon-1106 DECISIONS 30, 31): each exit-path action put back to its old shape, or to
+    # the narrowest form of it, one per case, graded by test_mutation_harness_lifecycle.py's two exit-path classes.
+    ("lane 1108-t: pin exit path records the artefacts only after a successful rebuild (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'    report["finalArtifacts"] = final_artifacts(families)\n',
+     b'    report["finalArtifacts"] = final_artifacts(families) if rebuilt else {}\n',
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_pin_a_failed_restored_rebuild_still_records_the_artefacts",
+      "test_pin_a_failed_restore_refuses_the_rebuild_and_still_reports")),
+    ("lane 1108-t: pin exit path skips the rebuild after an interrupt again (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'                runner.build(family, "interrupted-restore-build-" + family)\n',
+     b'                pass\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_an_interrupt_rebuilds_before_it_reports"),
+    ("lane 1108-t: pin exit path rebuilds sources it could not restore (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'    if not restored:\n        report["restoredBuild"] = "REFUSED',
+     b'    if False:\n        report["restoredBuild"] = "REFUSED',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_failed_restore_refuses_the_rebuild_and_still_reports"),
+    ("lane 1108-t: pin exit path loses the report when results.json cannot be written (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'    except BaseException as error:\n        print("REPORT_WRITE_FAILED " + type(error).__name__',
+     b'    except ValueError as error:\n        print("REPORT_WRITE_FAILED " + type(error).__name__',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_report_that_cannot_be_written_goes_to_stdout"),
+    # Re-pointed on lane/1108-t2 (Codex's review, finding 2): the release moved into release_lock(), which records its
+    # outcome before the report is written. Same intent: the release runs unguarded again.
+    ("lane 1108-t: pin exit path releases its lock unguarded again (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'        try:\n'
+     b'            release()\n'
+     b'        except BaseException as error:\n'
+     b'            errors.append(f"{action}: {type(error).__name__}: {error}")\n'
+     b'            print(f"LOCK_RELEASE_FAILED {action}: {type(error).__name__}: {error}", flush=True)\n',
+     b'        release()\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_lock_that_cannot_be_removed_fails_every_verdict"),
+    # Re-pointed on lane/1108-t2: final_artifacts takes the groups (so a Runner that never started can be recorded).
+    ("lane 1108-t: hygiene exit path records the artefacts only after a successful rebuild (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'    report["finalArtifacts"] = final_artifacts(runner.groups)\n',
+     b'    if report["artifactsRestored"] is True:\n        report["finalArtifacts"] = final_artifacts(runner.groups)\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_failed_rebuild_still_records_the_artefacts"),
+    # Codex's review of lane 1108-t (lane/1108-t2). Finding 1: a Runner that could not start records no artefacts again.
+    # Finding 2: the lock's outcome or a failed report write leaves PASS in the saved or printed verdict again.
+    ("lane 1108-t2: pin records no artefacts when its Runner cannot start (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'            report.update(finalArtifacts=final_artifacts(families), finalArtifactsMatchBaseline=None)\n',
+     b'            report.update(finalArtifactsMatchBaseline=None)\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_runner_that_cannot_start_still_records_the_artefacts"),
+    ("lane 1108-t2: hygiene records no artefacts when its Runner cannot start (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'        report.update(finalArtifacts=final_artifacts(groups))\n',
+     b'        pass\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_runner_that_cannot_start_still_reports"),
+    ("lane 1108-t2: pin folds the verdict before the lock is released, so it saves PASS (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'        if not release_lock(lock, lock_path, report):\n'
+     b'            failed = True\n'
+     b'        if failed and report["verdict"] == "PASS":\n'
+     b'            report["verdict"] = "FAIL"\n',
+     b'        if failed and report["verdict"] == "PASS":\n'
+     b'            report["verdict"] = "FAIL"\n'
+     b'        if not release_lock(lock, lock_path, report):\n'
+     b'            failed = True\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_lock_that_cannot_be_removed_fails_every_verdict"),
+    ("lane 1108-t2: pin prints PASS in the report it could not write (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'        if report.get("verdict") == "PASS":\n            report["verdict"] = "FAIL"\n',
+     b'',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_report_that_cannot_be_written_goes_to_stdout"),
+    ("lane 1108-t2: hygiene prints PASS in the report it could not write (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'        if report.get("verdict") == "PASS":\n            report["verdict"] = "FAIL"\n',
+     b'',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_report_that_cannot_be_written_goes_to_stdout"),
+    ("lane 1108-t: hygiene exit path loses the report when results.json cannot be written (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'    except BaseException as error:\n        print(f"REPORT_WRITE_FAILED',
+     b'    except ValueError as error:\n        print(f"REPORT_WRITE_FAILED',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_report_that_cannot_be_written_goes_to_stdout"),
+    ("lane 1108-t: hygiene exit path starts its runner outside the guarded block again (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'    runner = None\n    healthy = None\n    primary = None\n    try:\n'
+     b'        # Inside the guarded block (N-shared-runner-exit-paths-01): a runner that cannot write its source backups still\n'
+     b'        # leaves a report saying so.\n'
+     b'        runner = Runner(evidence, selected, inventory, extras)\n',
+     b'    runner = Runner(evidence, selected, inventory, extras)\n    healthy = None\n    primary = None\n    try:\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_runner_that_cannot_start_still_reports"),
+    # N-bd-w6-reminder-1-02: the cancellation check's fixture now waits 30 s, so only the cancellation ends the wait (a 50 ms
+    # stall failed the old 15 ms fixture every time). This puts back the defect the check exists for: a cancelled caller
+    # discards the UAC operation it already submitted. A documented two-label owner: the retry after that cancellation then
+    # submits a second elevation, which the next check names.
+    ("lane 1108-t: firewall: a cancelled caller discards the submitted UAC operation (N-bd-w6-reminder-1-02)",
+     os.path.join(REPO, "modules", "AgentBroker", "LanFirewallLauncher.cs"),
+     b"                if (ReferenceEquals(inFlight, launch) && launch.IsCompleted) inFlight = null;\n",
+     b"                if (ReferenceEquals(inFlight, launch) && (launch.IsCompleted || token.IsCancellationRequested)) inFlight = null;\n",
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     ("firewall: caller cancellation does not discard an already-submitted UAC operation",
+      "firewall: retries after caller timeout or cancellation cannot submit a second elevation")),
     # ---- lane bl/d ----
     # Backlog burn-down 2026-11-25, lane D (host-modules). Classic window geometry in FormCompanion, graded by
     # --hardening-selftest's staged pets. "lane bl/d:" for one --only.

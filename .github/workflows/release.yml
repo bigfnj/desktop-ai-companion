@@ -229,17 +229,22 @@ jobs:
       # WHAT THIS STEP RUNS IS A SUBSET of build.yml, not a copy (N-cxr-w2-05). This comment used to say the
       # freshness check was the only build.yml step left out; it was one of several. Run here: the CoreTests,
       # Invoke-SelfTests.ps1, Test-ModuleSelfTests.ps1, Invoke-OfflineScriptChecks.ps1, Test-AtomicPublish.ps1,
-      # Test-StagingPathSafety.ps1, the source invariants, and the three checks that judge shipped bytes:
-      # Test-AgentBroker.ps1 (the broker, TLS and worker harnesses, at its default Release configuration, as the gate
-      # passes it), Invoke-ShimejiConvertChecks.ps1 (the converter's verify and selftest over Companions\) and
-      # companion-border-invariants.ps1. In their own steps above: the native installer shutdown checks and
+      # Test-StagingPathSafety.ps1, the source invariants, Test-AgentBroker.ps1 (the broker, TLS and worker harnesses, at
+      # its default Release configuration) and the two checks that judge shipped bytes, Invoke-ShimejiConvertChecks.ps1
+      # (the converter's verify and selftest over Companions\, which the portable ZIP bundles) and
+      # companion-border-invariants.ps1. Test-AgentBroker.ps1 runs WITHOUT -CheckPayload here, on purpose
+      # (N-bd-int-w3-22): that half reads modules\agentbroker\ in the build output, and neither asset this release
+      # publishes carries it, since the ZIP and the MSI are both built from packaging\runtime-files.txt, the host's own
+      # files. The AgentBroker payload ships as modules-dist\agentbroker.zip through docs\agentbroker-release-provenance.md,
+      # whose step 3 runs Test-AgentBrokerPackaging.ps1 -CheckPayload on that release's stamped output; build.yml and the
+      # gate run it on every push. In their own steps above: the native installer shutdown checks and
       # Test-IsolatedMsiLifecycle.ps1. Left to build.yml and the local gate:
       #   - the repository's publish state and records: Test-ModuleSourceDiscovery.ps1, Test-ModulePublishFreshness.ps1
       #     (red by design on the MinHostVersion release above), Test-ContentCatalogIntegrity.ps1 and
       #     Test-BacklogClosingCriteria.ps1;
       #   - the test tooling itself: the isolated-environment and cleanup checks, the two out-of-gate harness
       #     compiles and Test-ModuleTemplate.ps1.
-      # Until N-bd-w5-packaging-ci-1-02 the three shipped-bytes checks were left to build.yml as well, so a tag on a
+      # Until N-bd-w5-packaging-ci-1-02 these three checks were left to build.yml as well, so a tag on a
       # commit build.yml never ran shipped without them. The converter block was inline in build.yml and the gate,
       # which is why it became one shared runner before it could be called here rather than a third copy.
       #
