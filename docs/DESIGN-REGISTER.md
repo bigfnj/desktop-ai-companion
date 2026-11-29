@@ -8440,6 +8440,46 @@ Lane T of the AgentBroker 1.10.8 campaign (tests, tooling, CI and docs). Decisio
   payload half on every push. Passing it in release.yml would let a payload the host release does not ship stop that
   release.
 
+#### lane/1109-q
+
+Lane Q of the AgentBroker 1.10.9 campaign (Codex wake through the engine queue, the delivery side; design revision 2 with
+amendments A1-A12). Decisions a later reader could take for defects:
+
+- **The codex-ipc router adapter is no longer constructed (D1).** `WorkerApplication.CreateNativeAdapters` builds
+  `CodexQueueAdapter` for `codex-native` instead of `CodexNativeAdapter`. No current Codex build serves the router's pipe
+  (marathon-1107 RESEARCH Q1), so every pass failed `codex_endpoint_not_listed` and no Codex row existed. The router code,
+  its pins and its checks stay in the tree, unconstructed, for rollback and reference. Windows Desktop chats are listed and
+  readable but not woken: Desktop queue wake is gated until a Desktop acceptance (D4). That is a loss for a Desktop build that
+  still served the router, recorded here rather than described as unaffected.
+- **The 2026-10-30 report-only choice for the writer lock is revisited on this route (D10).** `CodexEngineBinding.cs` says
+  the lock binding is reported, never enforced. On the queue route it is enforced: a row exists only for a thread whose lock
+  has exactly one holder in exactly one configured home and that holder is a recognised engine, and every launch re-reads the
+  holder twice (gates 6 and 8). Reason: with the router retired there is no other tie between a thread and an engine, and the
+  queue command is run with the holder engine's own image and home. The report-only binding of the retired router route is
+  unchanged in its code.
+- **The old switches opt nothing in (D5).** `codexPeerMessages` ("Wake existing Codex sessions") and
+  `codexUpdateTolerantDelivery` are still read, saved and passed to the worker for rollback, and the worker still parses
+  `--codex-peer-messages`, but no Codex wake follows from them. Queue wake has its own default-off switch,
+  `--codex-queue-wake`, so an upgrade from 1.10.8 with the old switch on does not start running the vendor queue command.
+- **Wake unavailable never refuses mail.** Every reason not to launch, including the switch turned off or a grant revoked
+  after the claim, is `DeferredNotSubmitted`: the message stays Accepted, readable through `read_inbox_page`, and the row
+  keeps Receive. Revision 1's `Refused native_delivery_disabled` would have dropped unread mail from the pending inbox.
+- **The claim check and the launch share the store's lock (A7).** `BrokerStore.RunIfClaimCurrent` runs the synchronous part
+  of `RunNoticeAsync` under the store gate that acknowledgement takes, nested inside the adapter's admission lock that
+  revocation and the switch take. Lock order: admission, store gate, accounting. Process creation under the store gate is
+  deliberate: a separate unlocked claim read followed by the launch left a window where an acknowledged message still woke
+  the chat. Neither lock is held while the child runs.
+- **Caps reset at a worker restart (O2).** Per thread 1 launch per 60 s and 12 per hour, 30 per hour in all, process-local.
+  Across a restart only the durable outstanding rule bounds wakes: no launch for a thread while a recent (10 minutes),
+  unacknowledged wake of it is Submitted `codex_wake_queued` or Uncertain `codex_wake_*` or `restart_during_submission`.
+- **Tombstones outlive unreadable scans (A8).** A revoked automatic grant's tombstone is deleted only when a complete engine
+  scan does not find its engine and no process was unreadable. At the tombstone cap new automatic grants are refused rather
+  than a tombstone evicted, and a revocation that cannot be saved deletes the grants file and stops granting in the process.
+- **Until lane V's Windows evidence and image gate are merged, production wiring refuses (lane split).**
+  `CodexQueueWiring` returns a gate that answers `image_identity_unavailable` and evidence that answers
+  `caller_unresolved`, so the queue route launches nothing and grants nothing on this branch alone. The integration replaces
+  the two bodies with lane V's constructors.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of
