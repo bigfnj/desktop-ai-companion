@@ -376,8 +376,8 @@ CARD_1105_WITNESSES = (
             (('If not replying or reply does not acknowledge, ', 'Without replying ', 1),),
             'CARD_REPLY_ACK_FALLBACK: remote or otherwise ineligible replies still need an explicit receipt without overriding Held'),
     Witness('card-active-fetch-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',),
-            (('active turns fetch read_inbox_page on that address. ', '', 1),),
-            'CARD_WHOAMI_FIRST: native idle wake needs no mailbox or heartbeat and active work can fetch its exact inbox'),
+            (('active turns read_inbox_page on that address; ', '', 1),),
+            'CARD_WHOAMI_FIRST: WakeIdle only requests an idle turn, so active turns and rows without WakeIdle read their exact inbox'),
     Witness('card-held-finish-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',),
             (('; mark Delivered before expiry', '', 1),),
             'CARD_RECOVERY_AND_RETENTION: retain before reply or acknowledgement, Held preserves text and recovery grants no predecessor rights'),
@@ -385,13 +385,14 @@ CARD_1105_WITNESSES = (
             (('Held does not extend the deadline. ', '', 1),),
             'CARD_RECOVERY_AND_RETENTION: retain before reply or acknowledgement, Held preserves text and recovery grants no predecessor rights'),
     Witness('card-preserve-held-restored', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',),
-            # Keep the positive ACK sentence intact and fit the final card's seven-character headroom: the unasserted
+            # Keep the positive ACK sentence intact and fit the card's headroom (seven characters until 1.10.9, fourteen since
+            # lane 1109-q round 4; this mutant adds seven): the unasserted
             # tail keeps its 16 KiB/path/SHA guidance while restoring the forbidden Held instruction for this control.
             (('Text <=16 KiB; use paths + SHA-256.', 'Text:16 KiB; paths+SHA-256; preserve Held.', 1),),
             'CARD_REPLY_ACK_FALLBACK: remote or otherwise ineligible replies still need an explicit receipt without overriding Held'),
     Witness('card-capability-paragraph-split', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',),
-            (('With no such row (none, or observation-only)', '\\nWith no such row (none, or observation-only)', 1),),
-            'CARD_CAPABILITY_GATE: no mailbox only for a row with Receive and WakeIdle; an observation-only row registers one; Codex uses CODEX_THREAD_ID'),
+            (('With no such row, register_agent', '\\nWith no such row, register_agent', 1),),
+            'CARD_CAPABILITY_GATE: no mailbox for a native row with Receive, WakeIdle or not; a row without Receive registers one; Codex tries whoami, then CODEX_THREAD_ID'),
     Witness('envelope-held-finish-omitted', 'tools/AgentBroker.Worker/PeerMessageFormatter.cs', 'worker', ('--instructions-only',),
             ((', then mark Delivered before expiry', '', 1),),
             'ENVELOPE_REPLY_RECEIPT_GUIDANCE: the quoted envelope allows conditional reply receipts while preserving explicit receipt and task boundaries'),
@@ -2177,7 +2178,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    ("core", ("--commit-timing-only",)): 9, ("worker", ("--receipt-wait-only",)): 24,
                    # A10 re-pinned 11/23/37: E/lanes/D2/r2/checks focused scope/instructions/pagination receipts; 10/23/36 is historical.
                    ("worker", ("--list-sessions-scope-only",)): 11, ("worker", ("--pagination-only",)): 37,
-                   ("worker", ("--instructions-only",)): 23, ("worker", ("--recovery-guidance-only",)): 38,
+                   ("worker", ("--instructions-only",)): 24, ("worker", ("--recovery-guidance-only",)): 38,
                    ("worker", ("--first-contact-only",)): 43,
                    ("worker", ("--directory-stop-core-only",)): 3, ("worker", ("--directory-host-stop-only",)): 3,
                    ("worker", ("--directory-stop-only",)): 6, ("worker", ("--reply-only",)): 21,
@@ -2529,6 +2530,27 @@ LANE_1109_Q_ROUND2D_WITNESSES = (
             "CODEX_WAKE_CAPPED_RESERVE_LEAVES_NO_ENTRY: a reservation refused by the global cap leaves no per-thread entry behind (F1)"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_ROUND2D_WITNESSES
+# ---- lane 1109-q ---- round 4, DOCS-AUDIT-1109: the card, whoami and send say what a Codex row really is. Each case puts back
+# the false text the audit named, within the card's 2,048 characters and its 512-character opening. --instructions-only 23 -> 24.
+LANE_1109_Q_ROUND4_WITNESSES = (
+    Witness('q1109-r4-card-wakeidle-gate-restored', CARD, 'worker', ('--instructions-only',),
+            (('use a native Receive row or stable mailbox.', 'use a native Receive+WakeIdle row or mailbox.', 1),),
+            'CARD_CAPABILITY_GATE: no mailbox for a native row with Receive, WakeIdle or not; a row without Receive registers one; Codex tries whoami, then CODEX_THREAD_ID'),
+    Witness('q1109-r4-card-idle-wake-guarantee-restored', CARD, 'worker', ('--instructions-only',),
+            (('Presence: 1 min/call (chain 25s waits); ', 'Native idle wake needs no mailbox or heartbeat; ', 1),),
+            'CARD_WHOAMI_FIRST: WakeIdle only requests an idle turn, so active turns and rows without WakeIdle read their exact inbox'),
+    Witness('q1109-r4-whoami-codex-refused-restored', 'tools/AgentBroker.Worker/BrokerTools.cs', 'worker', ('--instructions-only',),
+            (("A Codex caller gets its codex: row only from this call's own verified identity: ", "A Codex caller gets no_native_session, "
+              "because one Codex server hosts many chats; otherwise this call's own verified identity: ", 1),),
+            'CARD_CODEX_ROW_DESCRIPTIONS: tools/list says a Codex call gets its row only from its own verified identity, a Receive row without WakeIdle still takes mail and replies, and send names the Codex advisory'),
+    Witness('q1109-r4-whoami-receive-only-observation', 'tools/AgentBroker.Worker/BrokerTools.cs', 'worker', ('--instructions-only',),
+            (('A row without Receive is observation-only and cannot take replies', 'A row without them is observation-only and cannot take replies', 1),),
+            'CARD_CODEX_ROW_DESCRIPTIONS: tools/list says a Codex call gets its row only from its own verified identity, a Receive row without WakeIdle still takes mail and replies, and send names the Codex advisory'),
+    Witness('q1109-r4-send-codex-advisory-omitted', 'tools/AgentBroker.Worker/BrokerTools.cs', 'worker', ('--instructions-only',),
+            ((', and a codex: row with Receive but no WakeIdle only if that chat reads its own row', '', 1),),
+            'CARD_CODEX_ROW_DESCRIPTIONS: tools/list says a Codex call gets its row only from its own verified identity, a Receive row without WakeIdle still takes mail and replies, and send names the Codex advisory'),
+)
+WITNESSES = WITNESSES + LANE_1109_Q_ROUND4_WITNESSES
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

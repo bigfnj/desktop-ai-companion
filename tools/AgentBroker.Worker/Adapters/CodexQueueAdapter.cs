@@ -225,8 +225,8 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             // Threads no longer listed lose their observation time, so the map stays within the listing's bound.
             foreach (var gone in lastObserved.Keys.Where(thread => !listing.Threads.Contains(thread)).ToArray()) lastObserved.Remove(gone);
             // DESIGN 1.5.3 with A8: a pass that does not find an engine running deletes its automatic grants and tombstones. Only
-            // from a complete engine selection, and never for a process that could not be read: a failed, cut or partly unreadable
-            // scan proves no exit.
+            // from a complete engine selection, and never for an entry whose own process could not be read: a failed or cut scan
+            // proves no exit, and an unreadable process keeps only its own entries (CodexWakeGrants.PruneExited).
             if (query.LiveEngines is { } live) grants.PruneExited(live, query.Unreadable ?? new HashSet<uint>());
             rows = next;
             unreachedLastPass = unreached;

@@ -153,8 +153,9 @@ public sealed class WorkerApplication : IAsyncDisposable
     internal static IReadOnlyList<ILocalAgentAdapter> CreateNativeAdapters(WorkerOptions options, BrokerStore? store = null)
     {
         var adapters = new List<ILocalAgentAdapter>();
-        // Lane 1109-q (D1): the codex-ipc router adapter (CodexNativeAdapter) is no longer constructed. No current Codex build
-        // serves its pipe; its code and checks stay in the tree, unconstructed (docs/DESIGN-REGISTER.md, lane/1109-q). Codex
+        // Lane 1109-q (D1): production no longer constructs the codex-ipc router adapter (CodexNativeAdapter). The Codex builds
+        // observed in the marathon-1107 research did not serve its pipe; its code and checks stay in the tree, and tests still
+        // construct it (docs/DESIGN-REGISTER.md, lane/1109-q). Codex
         // chats are addressed by their writer locks and woken only through the engine's queue command, behind the
         // default-off queue-wake switch (D5); the old switches opt nothing in.
         if (options.EnableCodexNativeDiscovery) adapters.Add(new CodexQueueAdapter(

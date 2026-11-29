@@ -8443,42 +8443,62 @@ Lane T of the AgentBroker 1.10.8 campaign (tests, tooling, CI and docs). Decisio
 #### lane/1109-q
 
 Lane Q of the AgentBroker 1.10.9 campaign (Codex wake through the engine queue, the delivery side; design revision 2 with
-amendments A1-A12). Decisions a later reader could take for defects:
+amendments A1-A15: A1-A12 before the build, A13-A15 during it). Decisions a later reader could take for defects:
 
-- **The codex-ipc router adapter is no longer constructed (D1).** `WorkerApplication.CreateNativeAdapters` builds
-  `CodexQueueAdapter` for `codex-native` instead of `CodexNativeAdapter`. No current Codex build serves the router's pipe
-  (marathon-1107 RESEARCH Q1), so every pass failed `codex_endpoint_not_listed` and no Codex row existed. The router code,
-  its pins and its checks stay in the tree, unconstructed, for rollback and reference. Windows Desktop chats are listed and
-  readable but not woken: Desktop queue wake is gated until a Desktop acceptance (D4). That is a loss for a Desktop build that
-  still served the router, recorded here rather than described as unaffected.
-- **The 2026-10-30 report-only choice for the writer lock is revisited on this route (D10).** `CodexEngineBinding.cs` says
-  the lock binding is reported, never enforced. On the queue route it is enforced: a row exists only for a thread whose lock
-  has exactly one holder in exactly one configured home and that holder is a recognised engine, and every launch re-reads the
-  holder twice (gates 6 and 8). Reason: with the router retired there is no other tie between a thread and an engine, and the
-  queue command is run with the holder engine's own image and home. The report-only binding of the retired router route is
-  unchanged in its code.
+- **The production worker no longer constructs the codex-ipc router adapter (D1).** `WorkerApplication.CreateNativeAdapters`
+  builds `CodexQueueAdapter` for `codex-native` instead of `CodexNativeAdapter`. The evidence is specific (marathon-1107
+  research, lanes/r/MEMO.md, row 8): on this workstation on 2026-11-28 no `codex-ipc` pipe was listed while VS Code 1.148.0
+  and its Codex extension engine ran, neither the extension (26.1120.50957) nor the desktop app bundle (26.1120.5083)
+  contains the router's method names, and openai/codex#62712 reports the pipe absent on Desktop 26.1117.x. The discovery
+  passes observed there failed `codex_endpoint_not_listed` and produced no Codex row. A check with the desktop app running
+  stayed open, so this does not show that no Codex build serves the pipe. The router code, its pins and its checks stay in
+  the tree for rollback and reference, and tests still construct the router adapter (`tests/AgentBroker.Adapter.Tests`);
+  production no longer selects it. Windows Desktop chats that discovery binds are listed and readable but not woken: Desktop
+  queue wake is gated until a Desktop acceptance (D4). That would be a loss for a Desktop build that still served the router,
+  recorded here rather than described as unaffected; no tested Desktop build is known to have lost a working route.
+- **The 2026-10-30 report-only choice for the writer lock is revisited on this route (D10).** `CodexEngineBinding.cs` records
+  that the router route reported the lock binding and never enforced it. On the queue route it is enforced: a new row is
+  published only for a thread whose lock is occupied in exactly one of the configured homes (several can be configured) and
+  has exactly one holder, a recognised engine. A row published earlier can be carried, with its previous observation, for
+  one pass that did not reach it. Every launch re-reads the holder, before the launch and at it (gates 6 and 8). Reason: with
+  the router retired, this route has no other tie between a thread and an engine, and it runs the queue command with the
+  holder engine's own image and home. The report-only binding of the retired router route is unchanged in its code.
 - **The old switches opt nothing in (D5).** `codexPeerMessages` ("Wake existing Codex sessions") and
   `codexUpdateTolerantDelivery` are still read, saved and passed to the worker for rollback, and the worker still parses
   `--codex-peer-messages`, but no Codex wake follows from them. Queue wake has its own default-off switch,
   `--codex-queue-wake`, so an upgrade from 1.10.8 with the old switch on does not start running the vendor queue command.
-- **Wake unavailable never refuses mail.** Every reason not to launch, including the switch turned off or a grant revoked
-  after the claim, is `DeferredNotSubmitted`: the message stays Accepted, readable through `read_inbox_page`, and the row
-  keeps Receive. Revision 1's `Refused native_delivery_disabled` would have dropped unread mail from the pending inbox.
+- **An ordinary reason not to wake does not refuse mail.** A switch turned off, no grant, or a grant revoked after the claim
+  is `DeferredNotSubmitted`: while the message is pending and its exact row is listed, it stays Accepted and readable through
+  `read_inbox_page`, and the row keeps Receive. Not every non-launch is that deferral: a second admission of one message in
+  one admission epoch is Uncertain `codex_wake_already_attempted`, a claim lost because the message was acknowledged meanwhile
+  defers with nothing left to read, and a row can disappear between passes. Revision 1's proposed `Refused
+  native_delivery_disabled` would have dropped unread mail from the pending inbox.
 - **The claim check and the launch share the store's lock (A7).** `BrokerStore.RunIfClaimCurrent` runs the synchronous part
   of `RunNoticeAsync` under the store gate that acknowledgement takes, nested inside the adapter's admission lock that
   revocation and the switch take. Lock order: admission, store gate, accounting. Process creation under the store gate is
-  deliberate: a separate unlocked claim read followed by the launch left a window where an acknowledged message still woke
-  the chat. Neither lock is held while the child runs.
-- **Caps reset at a worker restart (O2).** Per thread 1 launch per 60 s and 12 per hour, 30 per hour in all, process-local.
-  Across a restart only the durable outstanding rule bounds wakes: no launch for a thread while a recent (10 minutes),
-  unacknowledged wake of it is Submitted `codex_wake_queued` or Uncertain `codex_wake_*` or `restart_during_submission`.
-- **Tombstones outlive unreadable scans (A8).** A revoked automatic grant's tombstone is deleted only when a complete engine
-  scan does not find its engine and no process was unreadable. At the tombstone cap new automatic grants are refused rather
-  than a tombstone evicted, and a revocation that cannot be saved deletes the grants file and stops granting in the process.
-- **Until lane V's Windows evidence and image gate are merged, production wiring refuses (lane split).**
-  `CodexQueueWiring` returns a gate that answers `image_identity_unavailable` and evidence that answers
-  `caller_unresolved`, so the queue route launches nothing and grants nothing on this branch alone. The integration replaces
-  the two bodies with lane V's constructors.
+  deliberate: a separate unlocked claim read followed by the launch left a window in which the queue command could be
+  submitted for a message already acknowledged (whether the chat would visibly wake is a separate observation). Both locks
+  are released before the broker awaits the child's completion; the synchronous part resumes the child, so it can already be
+  running when they are released.
+- **Caps reset at a worker restart (O2).** Per thread 1 launch per 60 s and 12 per hour, 30 per hour in all, process-local,
+  as ceilings on reserved attempts: a reservation proven not to have started still uses its slot. Across a restart the
+  duplicate-wake window is bounded by the durable outstanding rule: no launch for a thread while a recent (10 minutes),
+  unacknowledged wake of it is Submitted `codex_wake_queued` or Uncertain `codex_wake_*` or `restart_during_submission`. Grant
+  eligibility and the current claim still gate every launch.
+- **Tombstones are pruned per engine (A8).** A revoked automatic grant's tombstone is kept while its own engine (process ID
+  and creation time) still runs or its own process ID cannot be read, and is deleted only when a complete engine scan finds
+  that engine gone; another unreadable process does not keep it, and a prune that cannot be saved restores the previous
+  state. At the tombstone cap new automatic grants are refused rather than a tombstone evicted. A revocation that actually
+  removes a grant and cannot be saved keeps the previous grants file (it also holds unrelated tombstones), holds in memory,
+  stops all granting in the process and stays listed as not saved with a retry until a save succeeds; a stop that removed
+  nothing leaves no retry row. After a restart the unsaved revocation is lost and the old grant, as the previous file holds
+  it, can return, which the pane says (campaign DECISIONS 16: deleting the file instead would silently discard every
+  tombstone).
+- **One wiring point picks lane V's implementations.** `CodexQueueWiring` is the only production construction of
+  `WindowsCodexQueueImageGate` and `WindowsCodexEnrollmentEvidence`; on lane Q alone it returned refusing stand-ins, and the
+  1.10.9 integration replaced them with lane V's constructors. The delivery policy checks (`CodexEngineQueueWakeChecks`)
+  inject fakes of the gate and evidence contracts; lane V's provenance checks (`CodexProvenanceChecks`) construct the real
+  Windows gate.
 
 ## Known ABI gaps
 
