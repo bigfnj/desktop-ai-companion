@@ -62,42 +62,64 @@ public sealed partial class AgentBrokerModule
             !cleared.Any(line => line.Contains("administrator", StringComparison.Ordinal)),
             "CODEX_WAKE_RESTART_LINES_CLEAR: with no cause reported now, no restart or administrator line is shown (A9)");
 
-        // A3: the pick list. Two chats whose first 8 hex digits collide read differently; desktop chats are not offered.
+        // P1 (round 3): every discovered VS Code chat and every saved grant has its own choice naming its full identity: the
+        // same thread in two former homes, two threads alike in eight digits, and grants past the 64th all stay reachable.
         var first = Guid.Parse("aaaaaaaa-1111-4111-8111-111111111111");
         var second = Guid.Parse("aaaaaaaa-2222-4222-8222-222222222222");
         var third = Guid.Parse("bbbbbbbb-3333-4333-8333-333333333333");
-        var picker = CodexWakePicker(new CodexWakeView(true, 2, [new(first, "vscode", 0, false), new(second, "vscode", 0, false),
-            new(third, "vscode", 1, false), new(Guid.NewGuid(), "desktop", 0, false)], [], false, false, false));
-        check(picker.Count == 3 && picker["VS Code chat aaaaaaaa1"] == (first, 0) && picker["VS Code chat aaaaaaaa2"] == (second, 0) &&
-            picker["VS Code chat bbbbbbbb, additional home"] == (third, 1),
-            "CODEX_WAKE_PICKER: discovered VS Code chats are offered by a prefix no other chat shares, with their home; desktop chats are not");
-        var pastedUpper = CodexWakeChoice(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption,
-            ["codexWakeThreadId"] = " " + second.ToString("D").ToUpperInvariant() + " ", ["codexWakeHome"] = CodexWakeAdditionalHome }, picker, out _);
-        var picked = CodexWakeChoice(new Dictionary<string, string> { ["codexWakeChat"] = "VS Code chat aaaaaaaa1" }, picker, out _);
-        var badPaste = CodexWakeChoice(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption, ["codexWakeThreadId"] = "aaaaaaaa" }, picker, out string pasteRefusal);
-        var nothing = CodexWakeChoice(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeChooseOption }, picker, out string chooseRefusal);
-        check(pastedUpper == (second, 1) && picked == (first, 0) && badPaste is null && nothing is null &&
-            pasteRefusal == "Paste the chat's thread ID: 36 characters with hyphens." && chooseRefusal == "Choose a chat, or paste its thread ID.",
-            "CODEX_WAKE_CHOICE: a pick or an exact pasted thread ID names the chat and its home; anything else is refused with a reason");
-
-        // R2: only a saved change reads as done, and an unsaved revocation reads differently from a saved one.
         var expires = new DateTimeOffset(2026, 12, 5, 20, 0, 0, TimeSpan.Zero);
-        var savedGrant = new ControlResponse(true, "ok", new BrokerSnapshot(Guid.NewGuid(), "x", "http://127.0.0.1:7432", null, [], [], [], [],
-            new Dictionary<string, string>(), CodexWake: new CodexWakeView(true, 1, [], [new(first, 0, "owner", expires)], false, false, false)));
-        string granted = CodexWakeResultText(savedGrant, grant: true, first);
-        check(granted == "Chat aaaaaaaa can be woken until " + expires.ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.InvariantCulture) + "." &&
-            CodexWakeResultText(new(true, "ok"), grant: false, first) == "Chat aaaaaaaa is no longer woken." &&
-            CodexWakeResultText(new(false, "codex_wake_revoke_not_saved"), grant: false, first) == "Stopped for now, but not saved: it may come back after a restart." &&
-            CodexWakeResultText(new(false, "codex_wake_not_saved"), grant: true, first) == "Not saved: the grant could not be written. Nothing changed." &&
-            CodexWakeResultText(null, grant: true, first) == "The broker is not running here. Nothing changed.",
-            "CODEX_WAKE_RESULT_TEXT: a saved grant names its expiry, a saved revocation says so, and an unsaved change never reads as done (R2)");
+        Guid formerA = Guid.NewGuid(), formerB = Guid.NewGuid(), unsavedId = Guid.NewGuid(), liveGrant = Guid.NewGuid();
+        var many = Enumerable.Range(0, 70).Select(_ => new CodexWakeGrantView(Guid.NewGuid(), 0, "owner", expires, Guid.NewGuid())).ToArray();
+        var wide = new CodexWakeView(true, 2, [new(first, "vscode", 0, false), new(second, "vscode", 0, false), new(third, "vscode", 1, false),
+            new(Guid.NewGuid(), "desktop", 0, false)],
+            [new(first, -1, "owner", expires, formerA), new(first, -1, "owner", expires, formerB), new(second, 0, "owner", expires, liveGrant),
+                new(third, 0, "revocation_not_saved", null, unsavedId), .. many], false, false, false);
+        var choices = CodexWakeChoices(wide);
+        CodexWakeOperation? Stop(CodexWakeGrantView grant) =>
+            CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(grant) }, wide, grant: false, out _);
+        var everyGrant = wide.Grants.Select(Stop).ToArray();
+        check(choices.Count == 3 + wide.Grants.Length && choices.ContainsKey("VS Code chat " + first.ToString("D")) &&
+            choices.ContainsKey("VS Code chat " + third.ToString("D") + ", additional home") &&
+            everyGrant.Zip(wide.Grants).All(pair => pair.First is { Operation: "codex-wake-revoke-grant" } op && op.Id == pair.Second.GrantId),
+            "CODEX_WAKE_CHOICES_DISTINCT: every discovered chat and every saved grant has its own choice, and Stop on a grant routes by its id (P1) " + choices.Count);
 
-        var orphanId = Guid.NewGuid();
-        var unsavedId = Guid.NewGuid();
-        var orphans = CodexWakeOrphans(new CodexWakeView(true, 1, [], [new(first, -1, "owner", expires, orphanId), new(second, 0, "owner", expires, Guid.NewGuid()),
-            new(third, 0, "revocation_not_saved", null, unsavedId)], false, false, false));
-        check(orphans.Count == 2 && orphans["Granted chat aaaaaaaa (home no longer set up)"] == orphanId && orphans["Chat bbbbbbbb (stop not saved)"] == unsavedId,
-            "CODEX_WAKE_ORPHAN_GRANT_OFFERED: a saved grant whose home is no longer set up, and a stop not saved, are offered so each can be stopped or retried (R5, R7)");
+        // P4: a choice rendered from an older snapshot is resolved against the newest one; if its exact identity is gone, the
+        // action does nothing and asks for Refresh status, even when another chat shares its first eight digits.
+        var renderedA = new CodexWakeView(true, 1, [new(first, "vscode", 0, false)], [new(first, 0, "owner", expires, formerA)], false, false, false);
+        var refreshedB = new CodexWakeView(true, 1, [new(second, "vscode", 0, false)], [new(second, 0, "owner", expires, liveGrant)], false, false, false);
+        string rowA = CodexWakeChoices(renderedA).Keys.First(key => key.StartsWith(CodexWakeChatPrefix, StringComparison.Ordinal));
+        string grantA = CodexWakeChoices(renderedA).Keys.First(key => !key.StartsWith(CodexWakeChatPrefix, StringComparison.Ordinal));
+        var staleGrant = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = rowA }, refreshedB, grant: true, out string staleText);
+        var staleStop = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = grantA }, refreshedB, grant: false, out _);
+        var sameStillThere = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = rowA }, renderedA, grant: true, out _);
+        check(staleGrant is null && staleStop is null && staleText == CodexWakeStaleChoice &&
+            sameStillThere is { Operation: "codex-wake-grant", HomeIndex: 0 } && sameStillThere.Id == first,
+            "CODEX_WAKE_STALE_CHOICE_REFUSED: a chat or grant choice whose identity left the newest snapshot does nothing, even beside a chat with the same prefix (P4)");
+
+        var pastedUpper = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption,
+            ["codexWakeThreadId"] = " " + second.ToString("D").ToUpperInvariant() + " ", ["codexWakeHome"] = CodexWakeAdditionalHome }, wide, grant: true, out _);
+        var badPaste = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption, ["codexWakeThreadId"] = "aaaaaaaa" }, wide, grant: true, out string pasteRefusal);
+        var nothing = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeChooseOption }, wide, grant: true, out string chooseRefusal);
+        var formerGrant = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(wide.Grants[0]) }, wide, grant: true, out string formerRefusal);
+        check(pastedUpper is { Operation: "codex-wake-grant", HomeIndex: 1 } && pastedUpper.Id == second && badPaste is null && nothing is null &&
+            formerGrant is null && formerRefusal == "That chat's Codex home is no longer set up here." &&
+            pasteRefusal == "Paste the chat's thread ID: 36 characters with hyphens." && chooseRefusal == "Choose a chat, or paste its thread ID.",
+            "CODEX_WAKE_CHOICE: a pasted thread ID names the chat and its home; a former home cannot be granted; anything else is refused with a reason");
+
+        // R2 and P2: only a saved change reads as done; no answer after sending is an unknown outcome; the expiry is this home's.
+        var otherHome = new DateTimeOffset(2026, 12, 1, 20, 0, 0, TimeSpan.Zero);
+        var savedGrant = new ControlResponse(true, "ok", new BrokerSnapshot(Guid.NewGuid(), "x", "http://127.0.0.1:7432", null, [], [], [], [],
+            new Dictionary<string, string>(), CodexWake: new CodexWakeView(true, 2, [], [new(first, 1, "owner", otherHome), new(first, 0, "owner", expires)], false, false, false)));
+        string granted = CodexWakeResultText(savedGrant, grant: true, first, 0);
+        check(granted == "Chat aaaaaaaa can be woken until " + expires.ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.InvariantCulture) + "." &&
+            CodexWakeResultText(new(true, "ok"), grant: false, first, 0) == "Chat aaaaaaaa is no longer woken." &&
+            CodexWakeResultText(new(false, "codex_wake_revoke_not_saved"), grant: false, first, 0) == "Stopped for now, but not saved: it may come back after a restart." &&
+            CodexWakeResultText(new(false, "codex_wake_not_saved"), grant: true, first, 0) == "Not saved: the grant could not be written. Nothing changed." &&
+            CodexWakeResultText(null, grant: true, first, 0) == "The broker did not answer, so the change may or may not have been made. Press Refresh status and check the list.",
+            "CODEX_WAKE_RESULT_TEXT: a saved grant names its own home's expiry, a saved revocation says so, an unsaved change never reads as done, and no answer reads as unknown (R2, P2)");
+        check(CodexWorkerImageLine.Contains("Codex chats connected through it cannot enrol automatically", StringComparison.Ordinal),
+            "CODEX_WAKE_WORKER_IMAGE_SCOPED: the worker-image line speaks of chats connected through the bridge only (P3)");
+
         var listed = Module(new CodexWakeView(true, 2, rows, [new(first, 0, "owner", expires), new(third, 1, "automatic")], false, false, false));
         check(listed.CodexWakeGrantsText() == "aaaaaaaa: until " + expires.ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.InvariantCulture) +
                 "; bbbbbbbb (additional home): while its Codex runs." &&
