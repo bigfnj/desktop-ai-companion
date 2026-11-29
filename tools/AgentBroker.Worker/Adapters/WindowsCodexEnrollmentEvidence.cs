@@ -68,11 +68,9 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
             int parent = WindowsCallerProcessResolver.ParentOf(pid);
             if (parent <= 4) return SenderPrincipal.Unverified;
             var observed = hasOrigin ? CodexStdinOrigin.Parse(header) : null;
-            if (hasOrigin && (observed is null || observed.Pid != parent)) return SenderPrincipal.Unverified;
             using var origin = new KernelProcessImage(parent);
-            ulong created = origin.StartFileTime;
-            if (!origin.IsCurrentUser || created == 0 || created > peer.StartFileTime ||
-                observed is not null && observed.CreationFileTime != created) return SenderPrincipal.Unverified;
+            if (!origin.IsCurrentUser || !MatchesBridgeParent(hasOrigin, observed, parent, origin.StartFileTime, peer.StartFileTime))
+                return SenderPrincipal.Unverified;
             // Older bridges may have no observation of stdin. The running file, creator and socket
             // still have independent OS evidence. Only an observed stdin identity earns StdioOrigin.
             bool stable = !origin.HasExited && WindowsCallerProcessResolver.ParentOf(pid) == parent && StableSocket();
@@ -80,6 +78,11 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
         }
         catch (Exception error) when (CodexImageFile.ObservationError(error)) { return SenderPrincipal.Unverified; }
     }
+
+    internal static bool MatchesBridgeParent(bool hasOrigin, CodexStdinOrigin? observation, int parent,
+        ulong parentCreated, ulong bridgeCreated) =>
+        parent > 4 && parentCreated != 0 && parentCreated <= bridgeCreated &&
+        (hasOrigin ? observation is not null && observation.Pid == parent && observation.CreationFileTime == parentCreated : observation is null);
 
     internal static SenderPrincipal LocalAccountPrincipal(KernelProcessImage peer, bool stableEvidence, bool observedStdin) =>
         !stableEvidence || !peer.IsCurrentUser ? SenderPrincipal.Unverified :

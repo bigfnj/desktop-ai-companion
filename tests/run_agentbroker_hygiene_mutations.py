@@ -1200,7 +1200,7 @@ ATTACHMENT_R2_WITNESSES = (
             "ATTACHMENT_MISMATCH_REFUSED: a file that does not hash to its declared value is refused and nothing is kept"),
     Witness("attachment-r2-transient-refuses", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             (("                // Transient: the next forward starts a fresh pull (verified files are kept), within the deferral bound.\n"
-              "                Drop(key, state, attachments);\n                return Defer(key, message, caller);\n",
+              "                Drop(key, state, attachments);\n                return Defer(key, message, caller, principal);\n",
               "                // Transient: the next forward starts a fresh pull (verified files are kept), within the deferral bound.\n"
               "                Abandon(key, attachments);\n                throw new BrokerException(AttachmentCodes.Unavailable, \"Synthetic mutant.\");\n", 1),),
             "ATTACHMENT_FETCH_FAILED_DEFERS_THEN_SUCCEEDS: the deferred message reaches Submitted on a later forward (not reached within 40 s)"),
@@ -1372,7 +1372,7 @@ ATTACHMENT_R2B_WITNESSES = (
               "    private void DisposeWhenDone(PullState state) { }\n", 1),),
             "ATTACHMENT_PULL_STATES_BOUNDED: 50 aborted forwards never hold more than the pull-state cap, finished states go once their grace passes, and every linked source is released"),
     Witness("attachment-r2b-retry-no-pull", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);\n", "", 1),),
+            (("        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller, principal), Json);\n", "", 1),),
             "ATTACHMENT_IDEMPOTENT_RETRY: a retry of an admitted message is answered by the store and never pulls again"),
     Witness("attachment-r2b-policy-before-invalid", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             (("        if (attachments is not { Enabled: true } || !attachments.Policy.Allows(peer))\n"
@@ -1401,8 +1401,8 @@ ATTACHMENT_R2B_WITNESSES = (
             "ATTACHMENT_PREVALIDATED_TRANSIT: an envelope for a session on a third broker is refused transit_refused before any file request"),
     # M2: the one-text check runs before plain text goes straight to the store (check-coverage audit, wf_03b67994-abe).
     Witness("attachment-r2b-one-text-order", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("        if (attachments is not null) RequireOneText(key, textSha256, attachments);\n        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);\n",
-              "        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);\n        if (attachments is not null) RequireOneText(key, textSha256, attachments);\n", 1),),
+            (("        if (attachments is not null) RequireOneText(key, textSha256, attachments);\n        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, principal), Json);\n",
+              "        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, principal), Json);\n        if (attachments is not null) RequireOneText(key, textSha256, attachments);\n", 1),),
             "ATTACHMENT_ONE_TEXT_PLAIN_DURING_PULL: plain text under a message ID whose envelope is still pulling is refused attachment_envelope_invalid"),
     # DECISIONS 64: the sender's own bound, live end to end, never refuses a slow but serving recipient early.
     Witness("attachment-r2b-sender-bound-early-network", ATTACHMENT_RUNTIME, "network", ATTACHMENT_GROUP,
@@ -1493,7 +1493,7 @@ ATTACHMENT_R6_WITNESSES = (
             (("            if (AdmittedHere(senderBroker, messageId)) return true;\n", "            if (AdmittedHere(Guid.Empty, messageId)) return true;\n", 1),),
             R6_ABANDON_WAITS),
     Witness("attachment-r6-defer-answers-receipt", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);\n",
+            (("        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller, principal), Json);\n",
               "        if (Attachments is { } attachments) Abandon(key, attachments);\n", 1),),
             R6_ABANDON_WAITS),
     # Item 10: the R0 test again inside the admission gate, before the allow check.
@@ -2812,7 +2812,31 @@ WITNESSES += tuple(
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 64
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 73
+
+MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
+WITNESSES += (
+    Witness("sender-recovered-status-reason", STORE, "worker", SENDER_REVIEW_GROUP,
+            (('UpdatedAt = now, Reason = "restart_during_submission"', 'UpdatedAt = now, Reason = "restart_status_unknown"', 1),),
+            "ADMISSION_CONFLICT_RESTART: interrupted read-only receipts release their recipient without another submission"),
+    Witness("sender-bridge-parent-timestamp-bound", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs", "worker", SENDER_REVIEW_GROUP,
+            (("parentCreated <= bridgeCreated", "parentCreated < bridgeCreated", 1),),
+            "ADMISSION_BRIDGE_PARENT: synthetic process observations must agree with the live parent's identity and creation order"),
+    Witness("mailbox-old-peer-hold", STORE, "network", MAILBOX_NETWORK_GROUP,
+            (("receipt = receipt with { Reason = SenderAdmission.PeerSupportRequired };",
+              "receipt = receipt with { Status = MessageStatus.Refused, Reason = SenderAdmission.PeerSupportRequired };", 1),),
+            "MAILBOX_OLD_PEER_HOLDS: an authenticated peer without the v1 endpoint receives a capability check and zero message submissions"),
+    Witness("mailbox-upgrade-manual", "src/AgentBroker.Core/SenderAdmission.cs", "network", MAILBOX_NETWORK_GROUP,
+            (("principal == SenderPrincipal.PairedMailboxOnly ? PairedMailboxReason", "principal == SenderPrincipal.PairedMailboxOnly ? UnverifiedReason", 1),),
+            "MAILBOX_UPGRADED_MANUAL: the very same message crosses the protected route and remains available only for manual reading"),
+    Witness("mailbox-hold-restart", SENDER_REVIEW_TESTS, "worker", SENDER_REVIEW_GROUP,
+            (("using var reopened = new BrokerStore(folder, clock: clock);", 'using var reopened = new BrokerStore(Path.Combine(folder, "empty-control"), clock: clock);', 1),),
+            "MAILBOX_HOLD_RESTART: the complete private hold survives reopening while prior capability evidence does not"),
+    Witness("mailbox-hold-expiry", SENDER_REVIEW_TESTS, "worker", SENDER_REVIEW_GROUP,
+            (("clock.Advance(TimeSpan.FromMinutes(2));", "clock.Advance(TimeSpan.FromSeconds(30));", 1),),
+            "MAILBOX_HOLD_EXPIRES: the original deadline ends an unsupported hold without forwarding or restarting its lifetime"),
+)
+EXPECTED_COUNTS[("network", MAILBOX_NETWORK_GROUP)] = 12
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

@@ -5,12 +5,13 @@ using System.Text.Json;
 namespace AgentBroker.Core;
 
 // Local admission evidence. It is never taken from a BrokerMessage, a session registration or a peer's receipt.
-public enum SenderPrincipal { Legacy, Unverified, SameWindowsUser, StdioOrigin, BrokerToken, PairedBroker }
+public enum SenderPrincipal { Legacy, Unverified, SameWindowsUser, StdioOrigin, BrokerToken, PairedBroker, PairedMailboxOnly }
 
 public static class SenderAdmission
 {
     public const string UnverifiedReason = "sender_unverified_mailbox_only";
-    public const string UnverifiedRemote = "sender_unverified_remote";
+    public const string PeerSupportRequired = "peer_mailbox_only_required";
+    public const string PairedMailboxReason = "peer_mailbox_only";
     public const string UnverifiedRefusal = "recipient_receipt_unverified";
     public const string LegacyReason = "sender_legacy_mailbox_only";
     public const string ConversationReason = "reply_to_mailbox_only";
@@ -21,7 +22,8 @@ public static class SenderAdmission
         or SenderPrincipal.StdioOrigin or SenderPrincipal.BrokerToken or SenderPrincipal.PairedBroker;
 
     internal static string? MailboxReason(SenderPrincipal principal, bool protectedConversation = false) =>
-        principal == SenderPrincipal.Legacy ? LegacyReason : !CanActuate(principal) ? UnverifiedReason :
+        principal == SenderPrincipal.Legacy ? LegacyReason : principal == SenderPrincipal.PairedMailboxOnly ? PairedMailboxReason :
+        !CanActuate(principal) ? UnverifiedReason :
         protectedConversation ? ConversationReason : null;
 
     // An admission belongs to one broker and the complete original message. Length-delimited JSON fields

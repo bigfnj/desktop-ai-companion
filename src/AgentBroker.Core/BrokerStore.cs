@@ -152,11 +152,8 @@ public sealed partial class BrokerStore : IDisposable
             // Submission interrupted between adapter admission and receipt is ambiguous. Never
             // blindly re-submit a native client prompt after a crash and claim exactly-once delivery.
             bool RemovedPeer(Guid broker) => broker != state.BrokerId && !peerAuthorizations.ContainsKey(broker);
-            var recovered = state.Messages.Select(r =>
-                IsConflicted(r.Message.Id) ? r :
-                r.InPrivateMailbox && (RemovedPeer(r.Message.Sender.BrokerId) || RemovedPeer(r.Message.Recipient.BrokerId)) ? AfterPeerRevocation(r) :
-                r.Status is MessageStatus.Submitting or MessageStatus.Submitted
-                    ? r with { Status = MessageStatus.Uncertain, UpdatedAt = Now, Reason = "restart_during_submission" } : r).ToList();
+            var recovered = state.Messages.Select(r => RecoverReceiptOnOpen(r, IsConflicted(r.Message.Id),
+                RemovedPeer(r.Message.Sender.BrokerId) || RemovedPeer(r.Message.Recipient.BrokerId), Now)).ToList();
             // A state an older worker wrote (1.0.4, or this one during a rollback) still holds acknowledged messages
             // with their text. The commit below moves them to tombstones before anything else can read them.
             bool upgraded = recovered.Any(Tombstoned);
@@ -414,16 +411,27 @@ public sealed partial class BrokerStore : IDisposable
                     r.Message.Sender.BrokerId == brokerId || r.Message.Recipient.BrokerId == brokerId ? AfterPeerRevocation(r) : r).ToList()
             });
             peerAuthorizations.Remove(brokerId);
+            mailboxForwardSupport.Remove(brokerId);
         }
     }
 
-    private MessageReceipt AfterPeerRevocation(MessageReceipt receipt)
+    internal static MessageReceipt RecoverReceiptOnOpen(MessageReceipt receipt, bool conflicted, bool peerRemoved, DateTimeOffset now)
     {
-        if (IsConflicted(receipt.Message.Id)) return receipt;
+        if (receipt.InPrivateMailbox && peerRemoved && !conflicted) return RevokedReceipt(receipt, now);
+        // Recording an interrupted submission never dispatches it. Even a read-only conflict must release its recipient.
+        return receipt.Status is MessageStatus.Submitting or MessageStatus.Submitted
+            ? receipt with { Status = MessageStatus.Uncertain, UpdatedAt = now, Reason = "restart_during_submission" } : receipt;
+    }
+
+    private MessageReceipt AfterPeerRevocation(MessageReceipt receipt) =>
+        IsConflicted(receipt.Message.Id) ? receipt : RevokedReceipt(receipt, Now);
+
+    private static MessageReceipt RevokedReceipt(MessageReceipt receipt, DateTimeOffset now)
+    {
         if (receipt.Status is MessageStatus.Submitting or MessageStatus.Submitted)
-            return receipt with { Status = MessageStatus.Uncertain, Reason = "peer_revoked_during_submission", UpdatedAt = Now };
+            return receipt with { Status = MessageStatus.Uncertain, Reason = "peer_revoked_during_submission", UpdatedAt = now };
         return IsPending(receipt.Status)
-            ? receipt with { Status = MessageStatus.Refused, Reason = "peer_revoked", UpdatedAt = Now }
+            ? receipt with { Status = MessageStatus.Refused, Reason = "peer_revoked", UpdatedAt = now }
             : receipt;
     }
 
@@ -446,7 +454,7 @@ public sealed partial class BrokerStore : IDisposable
             if (IsNoticeId(message.Id)) Fail("reserved_message_id");
             if (authenticatedBroker != message.Sender.BrokerId) Fail("sender_mismatch");
             if (!Enum.IsDefined(principal) || principal == SenderPrincipal.Legacy ||
-                (principal == SenderPrincipal.PairedBroker) != (authenticatedBroker != state.BrokerId)) Fail("invalid_sender_principal");
+                (principal is SenderPrincipal.PairedBroker or SenderPrincipal.PairedMailboxOnly) != (authenticatedBroker != state.BrokerId)) Fail("invalid_sender_principal");
             if (authenticatedBroker != state.BrokerId && !state.Peers.Any(p => p.BrokerId == authenticatedBroker))
                 Fail("unpaired_peer");
             if (IsConflicted(message.Id) || message.ReplyTo is Guid parentKeyConflict && IsConflicted(parentKeyConflict)) Fail(IdentityConflict);
@@ -457,7 +465,9 @@ public sealed partial class BrokerStore : IDisposable
             var existing = Stored(message.Id, message.Text, out bool sameText);
             if (existing is not null)
             {
-                if (!sameText || existing.Message != message) Fail("message_id_collision");
+                if (!sameText || existing.Message != message ||
+                    principal == SenderPrincipal.PairedMailboxOnly && (!existing.InPrivateMailbox || existing.IncompletePublication))
+                    Fail("message_id_collision");
                 if (IsPending(existing.Status) && existing.Message.ExpiresAt <= Now)
                 {
                     var expired = existing with { Status = MessageStatus.Expired, UpdatedAt = Now, Reason = "expired" };
@@ -479,8 +489,7 @@ public sealed partial class BrokerStore : IDisposable
             if (authenticatedBroker != state.BrokerId && message.Recipient.BrokerId != state.BrokerId) Fail("transit_refused");
             if (message.Recipient.BrokerId != state.BrokerId && !state.Peers.Any(p => p.BrokerId == message.Recipient.BrokerId))
                 Fail("unpaired_peer");
-            if (message.Recipient.BrokerId != state.BrokerId && !SenderAdmission.CanActuate(principal))
-                Fail(SenderAdmission.UnverifiedRemote);
+
             // A retained generic mailbox (lapsed presence) still sends and receives; native sessions must be live.
             if (authenticatedBroker == state.BrokerId && !Addressable(message.Sender)) FailAvailability("sender_unavailable", message.Sender, senderSubject);
             if (authenticatedBroker == state.BrokerId && message.ReplyTo is not null &&
@@ -505,6 +514,15 @@ public sealed partial class BrokerStore : IDisposable
             else if (message.RemainingReplies != limits.MaximumReplies) Fail("invalid_reply_budget");
             var retained = Expire(state.Messages);
             var receipt = PendingMessage(message, Now, principal, parentReceipt is { InPrivateMailbox: true });
+            if (IsMailboxOnlyOutbound(receipt))
+            {
+                // A new batch must not inherit a capability reported for an earlier, completed batch.
+                Guid peer = message.Recipient.BrokerId;
+                if (!retained.Any(r => r.Status is MessageStatus.Accepted or MessageStatus.Submitting &&
+                    r.Message.Recipient.BrokerId == peer && IsMailboxOnlyOutbound(r))) mailboxForwardSupport.Remove(peer);
+                if (!MailboxPeerSupported(peer))
+                    receipt = receipt with { Reason = SenderAdmission.PeerSupportRequired };
+            }
             bool separateStores = parentReceipt is not null && receipt.InPrivateMailbox != parentReceipt.InPrivateMailbox;
             if (implicitReplyParent is Guid parentId && !separateStores) StageLocalReplyReceipt(retained, parentId);
             // Only messages that still carry their text count here; acknowledged ones are tombstones.
@@ -696,7 +714,7 @@ public sealed partial class BrokerStore : IDisposable
             for (int i = 0; i < messages.Count; i++)
             {
                 var r = messages[i];
-                if (r.Status != MessageStatus.Accepted || !MayDispatch(r) ||
+                if (r.Status != MessageStatus.Accepted || !MayStartDelivery(r) ||
                     waiting.Contains((r.Message.Sender, r.Message.Recipient))) continue;
                 if (excludedMessageIds?.Contains(r.Message.Id) != true && !inflight.Contains(r.Message.Recipient) &&
                     (r.Message.Recipient.BrokerId != state.BrokerId || Ready(r.Message.Recipient))) { index = i; break; }
@@ -715,7 +733,7 @@ public sealed partial class BrokerStore : IDisposable
             if (!messages.SequenceEqual(state.Messages) || owed.Count > 0 && OwedReady(messages)) Commit(state with { Messages = messages });
             if (next is null) return null;
             evidence.CheckAvailability();
-            if (MayDispatch(next)) return next;
+            if (MayStartDelivery(next)) return next;
             // This claim never left the store. An evidence failure during the commit cannot
             // strand it in Submitting or hold up the next eligible message for this recipient.
             ReleaseUnsubmittedClaim(next, SenderAdmission.EvidenceReason);
@@ -764,7 +782,7 @@ public sealed partial class BrokerStore : IDisposable
             EnsureOpen();
             evidence.CheckAvailability();
             var current = state.Messages.Find(r => r.Message.Id == claim.Message.Id);
-            return current is not null && MayDispatch(current) && claim.Matches(current);
+            return current is not null && MayStartDelivery(current) && claim.Matches(current);
         }
     }
 
@@ -1132,6 +1150,7 @@ public sealed partial class BrokerStore : IDisposable
     private void CommitCore(State next)
     {
         BeginCommitStage(NoticesStage);
+        if (publicationCleanupPending) CompletePublication();
         PruneRollbackIds();
         (next, var owing, var dropped, var timers, var withheld) = WithSenderNotices(next);
         var previousIds = state.Messages.Select(r => r.Message.Id).ToHashSet();
@@ -1507,7 +1526,9 @@ public sealed partial class BrokerStore : IDisposable
         var lifetime = m.ExpiresAt - m.CreatedAt;
         string span = lifetime.TotalMinutes < 120 ? $"{Math.Round(lifetime.TotalMinutes)}-minute" : $"{Math.Round(lifetime.TotalHours)}-hour";
         // Expired means no Delivered receipt, not unseen: a generic recipient can read a message it never acknowledges.
-        string outcome = ended.Status == MessageStatus.Expired
+        string outcome = ended.Status == MessageStatus.Expired && IsMailboxOnlyOutbound(ended) && ended.Attempts == 0
+            ? $"expired at {m.ExpiresAt:u} before the paired broker admitted it for delivery."
+            : ended.Status == MessageStatus.Expired
             ? $"reached its {span} delivery deadline at {m.ExpiresAt:u} without a Delivered receipt ({ended.Attempts} delivery attempts). " +
               "The broker cannot tell whether the recipient read it. A native claude: or codex: session is woken only while idle, and a " +
               "generic mcp: mailbox is read only while its owner polls; check with the recipient before sending it again."
@@ -1772,6 +1793,7 @@ public sealed partial class BrokerStore : IDisposable
         lock (gate)
         {
             if (disposed) return;
+            if (publicationCleanupPending) CompletePublication();
             disposed = true; sessions.Clear(); mailboxActivity.Clear(); ownership.Dispose();
             changeSignal.TrySetResult(); // A waiter wakes and meets the disposed store instead of its deadline.
         }

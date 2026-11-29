@@ -25,8 +25,10 @@ internal static class SenderAdmissionChecks
             LiveEvidenceFailure(check);
             EvidenceLostDuringClaim(check);
             PublicationCleanup(check);
+            CleanupBeforeRestart(check);
             InterruptedPeerRevocation(check);
             PeerAdmissionAcrossUpgrade(check);
+            HeldPeerMailLifetime(check);
             LegacyNoticeDurability(check);
             RefusalNoticeAfterRestart(check);
             SeparateJournalCompaction(check);
@@ -70,6 +72,14 @@ internal static class SenderAdmissionChecks
             classify(different, true, false) == SenderPrincipal.Unverified && classify(different, true, true) == SenderPrincipal.Unverified &&
             classify(same, false, false) == SenderPrincipal.Unverified && classify(same, false, true) == SenderPrincipal.Unverified,
             "ADMISSION_LOCAL_ACCOUNT: account ownership and stable OS evidence are required with or without a stdin observation");
+        var matches = AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.MatchesBridgeParent;
+        var observed = new AgentBroker.Worker.Adapters.CodexStdinOrigin(42, 100);
+        check(matches(true, observed, 42, 100, 101) && matches(true, observed, 42, 100, 100) &&
+            matches(false, null, 42, 100, 101) &&
+            !matches(true, observed, 43, 100, 101) && !matches(true, observed, 42, 99, 101) &&
+            !matches(true, observed, 42, 100, 99) && !matches(true, null, 42, 100, 101) &&
+            !matches(false, null, 42, 0, 101),
+            "ADMISSION_BRIDGE_PARENT: synthetic process observations must agree with the live parent's identity and creation order");
         if (!OperatingSystem.IsWindows()) return;
         using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         listener.Start();
@@ -467,6 +477,41 @@ internal static class SenderAdmissionChecks
             "ADMISSION_CLEANUP_RETIRED: the next admission retires the staging file and both verified messages survive a restart");
     }
 
+    private static void CleanupBeforeRestart(Action<bool, string> check)
+    {
+        foreach (bool commitFirst in new[] { true, false })
+        {
+            using var scratch = OwnedScratch.Create("sender-cleanup-reopen");
+            string folder = Path.Combine(scratch.Root, "store");
+            string staged = Path.Combine(folder, "broker-publishing.json");
+            Guid id = Guid.NewGuid();
+            using (var store = new BrokerStore(folder))
+            {
+                var (sender, target) = RegisterPair(store);
+                FileStream? lockFile = null;
+                try
+                {
+                    store.CommitStageProbe = stage =>
+                    {
+                        if (stage == "admission-confirmed") lockFile ??= File.Open(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    };
+                    store.Send(sender.Address, target.Address, id, "Already published", null, 0, store.BrokerId, SenderPrincipal.BrokerToken);
+                    if (!File.Exists(staged) || lockFile is null) throw new InvalidOperationException("Fixture did not retain staging.");
+                }
+                finally { store.CommitStageProbe = null; lockFile?.Dispose(); }
+                if (commitFirst)
+                {
+                    store.Send(sender.Address, target.Address, Guid.NewGuid(), "Manual mail", null, 0, store.BrokerId, SenderPrincipal.Unverified);
+                    check(!File.Exists(staged), "ADMISSION_CLEANUP_COMMIT: an unrelated commit retires leftover completed staging");
+                }
+            }
+            using var reopened = new BrokerStore(folder);
+            check(!File.Exists(staged) && reopened.FindReceipt(id) is { CanActuate: true } &&
+                reopened.SenderVerificationDiagnostic is null,
+                "ADMISSION_CLEANUP_REOPEN: a clean stop keeps published mail verified even without another verified admission");
+        }
+    }
+
     private static void SeparateJournalCompaction(Action<bool, string> check)
     {
         using var scratch = OwnedScratch.Create("sender-journal-compaction");
@@ -552,16 +597,50 @@ internal static class SenderAdmissionChecks
         File.Copy(Path.Combine(seed, "broker-state.json"), Path.Combine(directory, "broker-state.json"));
         using var upgraded = new BrokerStore(directory);
         upgraded.Register(sender); upgraded.Register(target);
-        Guid refused = Guid.NewGuid();
-        bool blocked = false;
-        try { upgraded.Send(sender.Address, remote, refused, "Synthetic unsent", null, 0, upgraded.BrokerId, SenderPrincipal.Unverified); }
-        catch (BrokerException error) when (error.Code == SenderAdmission.UnverifiedRemote) { blocked = true; }
-        check(blocked && upgraded.FindReceipt(refused) is null,
-            "ADMISSION_REMOTE_REFUSAL: the paired destination never receives a stored admission for an unverified local sender");
+        Guid held = Guid.NewGuid();
+        MessageReceipt? outbound = null;
+        try { outbound = upgraded.Send(sender.Address, remote, held, "Synthetic held mail", null, 0, upgraded.BrokerId, SenderPrincipal.Unverified); }
+        catch (BrokerException error) when (error.Code == "sender_unverified_remote") { }
+        check(outbound is { InPrivateMailbox: true, Status: MessageStatus.Accepted, Reason: "peer_mailbox_only_required", Attempts: 0 } &&
+            upgraded.FindReceipt(held)?.Reason == "peer_mailbox_only_required" && upgraded.BeginDelivery() is null &&
+            !File.ReadAllText(Path.Combine(directory, "broker-state.json")).Contains(held.ToString("D"), StringComparison.OrdinalIgnoreCase),
+            "ADMISSION_REMOTE_HOLD: a paired destination without confirmed mailbox-only support leaves mail readable on the sender, private and unattempted");
         var reply = upgraded.AcceptReply(incoming, Guid.NewGuid(), "Synthetic verified reply", upgraded.BrokerId, SenderPrincipal.BrokerToken);
         check(upgraded.FindReceipt(incoming) is { Principal: SenderPrincipal.Legacy, InPrivateMailbox: false } &&
             reply is { InPrivateMailbox: false, CanActuate: true } && upgraded.BeginDelivery()?.Message.Id == reply.Message.Id,
             "ADMISSION_LEGACY_PAIRED_REPLY: a verified reply to ordinary peer mail from before upgrade is available for forwarding");
+    }
+
+    private static void HeldPeerMailLifetime(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-peer-hold-restart");
+        string folder = Path.Combine(scratch.Root, "store");
+        var clock = new ToolFixture.ManualClock();
+        clock.Advance(DateTimeOffset.UtcNow - clock.GetUtcNow());
+        var trust = new PeerTrust(Guid.NewGuid(), "Fixture peer", "https://192.0.2.3/", new string('D', 64), clock.GetUtcNow());
+        var remote = new SessionAddress(trust.BrokerId, "fixture-remote", Guid.NewGuid());
+        MessageReceipt sent;
+        using (var first = new BrokerStore(folder, clock: clock))
+        {
+            var (sender, _) = RegisterPair(first);
+            first.AuthorizePeer(trust);
+            sent = first.Send(sender.Address, remote, Guid.NewGuid(), "Protected outbound body", null, 1, first.BrokerId, SenderPrincipal.Unverified);
+            first.ObserveMailboxPeer(first.CapturePeerAuthorization(trust)!, true);
+        }
+        using var reopened = new BrokerStore(folder, clock: clock);
+        var held = reopened.FindReceipt(sent.Message.Id);
+        check(held?.Message == sent.Message && held is { InPrivateMailbox: true, Status: MessageStatus.Accepted, Reason: SenderAdmission.PeerSupportRequired } &&
+            reopened.PeersWithWaitingMailboxMail().Single() == trust && reopened.BeginDeliveryClaim() is null &&
+            !File.ReadAllText(Path.Combine(folder, "broker-state.json")).Contains(sent.Message.Id.ToString("D"), StringComparison.OrdinalIgnoreCase),
+            "MAILBOX_HOLD_RESTART: the complete private hold survives reopening while prior capability evidence does not");
+        clock.Advance(TimeSpan.FromMinutes(2));
+        reopened.Register(new(sent.Message.Sender, "Sender", "synthetic", SessionCapabilities.Receive | SessionCapabilities.Reply,
+            SessionActivity.Idle, clock.GetUtcNow().AddMinutes(1)));
+        check(reopened.FindReceipt(sent.Message.Id) is { Status: MessageStatus.Expired, Reason: "expired", Attempts: 0 } &&
+            reopened.PeersWithWaitingMailboxMail().Count == 0 && reopened.BeginDeliveryClaim() is null &&
+            reopened.FindReceipt(BrokerStore.NoticeId(sent.Message.Id))?.Message.Text.Contains(
+                "before the paired broker admitted it for delivery", StringComparison.Ordinal) == true,
+            "MAILBOX_HOLD_EXPIRES: the original deadline ends an unsupported hold without forwarding or restarting its lifetime");
     }
 
     private static void LegacyNoticeDurability(Action<bool, string> check)

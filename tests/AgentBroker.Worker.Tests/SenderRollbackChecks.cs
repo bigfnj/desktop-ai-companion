@@ -7,7 +7,9 @@ internal static class SenderRollbackChecks
     {
         OlderReader(check);
         CombinedCapacity(check);
+        PublicationAtCapacity(check);
         ConflictRetention(check);
+        RecoverInterruptedStatus(check);
         AmbiguousReplacement(check);
     }
 
@@ -94,6 +96,42 @@ internal static class SenderRollbackChecks
             "ADMISSION_RESTORED_CAPACITY_FREED: explicit receipts make room for a new verified admission");
     }
 
+    private static void PublicationAtCapacity(Action<bool, string> check)
+    {
+        var limits = new BrokerLimits(MaximumMessages: 1, MaximumTombstones: 5);
+        check(BrokerStore.FitsPrivateFile(limits, 1, 4, 2) && !BrokerStore.FitsPrivateFile(limits, 2, 0, 2) &&
+            !BrokerStore.FitsPrivateFile(limits, 1, 5, 2) && !BrokerStore.FitsPrivateFile(limits, 1, 4, 3),
+            "ADMISSION_PRIVATE_BOUNDS: independent limits cover private messages, history and combined inbox ordering");
+
+        using var scratch = OwnedScratch.Create("sender-retry-full-ordinary");
+        string folder = Path.Combine(scratch.Root, "store");
+        var clock = new ToolFixture.ManualClock();
+        Guid staged = Guid.NewGuid(), older = Guid.NewGuid();
+        BrokerSession sender, recipient;
+        using (var first = new BrokerStore(folder, limits, clock))
+        {
+            sender = Register(first, "sender", clock); recipient = Register(first, "recipient", clock);
+            first.CommitStageProbe = stage => { if (stage == "admission-staged") throw new IOException("Synthetic staged admission"); };
+            try { first.Send(sender.Address, recipient.Address, staged, "Staged", null, 0, first.BrokerId, SenderPrincipal.BrokerToken); }
+            catch (IOException error) when (error.Message == "Synthetic staged admission") { }
+        }
+        using (var old = new Older.BrokerStore(folder, new Older.BrokerLimits(MaximumMessages: 1), clock))
+        {
+            Register(old, sender.Address, clock); Register(old, recipient.Address, clock);
+            var now = clock.GetUtcNow();
+            old.Accept(new(older, older, null, OlderAddress(sender.Address), OlderAddress(recipient.Address),
+                "Ordinary slot", now, now.AddMinutes(30)), old.BrokerId);
+        }
+        using var store = new BrokerStore(folder, limits, clock);
+        store.Register(sender); store.Register(recipient);
+        MessageReceipt Retry() => store.Send(sender.Address, recipient.Address, staged, "Staged", null, 0, store.BrokerId, SenderPrincipal.BrokerToken);
+        var full = Retry();
+        store.RecordRecipientReceipt(older, recipient.Address, store.BrokerId, MessageStatus.Delivered);
+        check(full is { InPrivateMailbox: true, IncompletePublication: true } &&
+            Retry() is { InPrivateMailbox: false, CanActuate: true },
+            "ADMISSION_RETRY_FILE_BOUND: an exact retry stays private while the ordinary file is full and publishes after a slot is freed");
+    }
+
     private static void AmbiguousReplacement(Action<bool, string> check)
     {
         using var scratch = OwnedScratch.Create("sender-ambiguous-replace");
@@ -140,6 +178,25 @@ internal static class SenderRollbackChecks
             catch (IOException error) when (error.Message.Contains("Reopen", StringComparison.Ordinal)) { return true; }
             return false;
         }
+    }
+
+    private static void RecoverInterruptedStatus(Action<bool, string> check)
+    {
+        var clock = new ToolFixture.ManualClock();
+        var now = clock.GetUtcNow();
+        Guid broker = Guid.NewGuid();
+        var message = new BrokerMessage(Guid.NewGuid(), Guid.NewGuid(), null, new(broker, "sender", Guid.NewGuid()),
+            new(broker, "recipient", Guid.NewGuid()), "Synthetic historical receipt", now, now.AddHours(1));
+        bool recovered = new[] { MessageStatus.Submitting, MessageStatus.Submitted }.All(status =>
+        {
+            var original = new MessageReceipt(message, status, now, Attempts: 1);
+            var result = BrokerStore.RecoverReceiptOnOpen(original, conflicted: true, peerRemoved: false, now.AddMinutes(1));
+            return result.Message == original.Message && result.Attempts == 1 &&
+                result is { Status: MessageStatus.Uncertain, Reason: "restart_during_submission" };
+        });
+        var pending = new MessageReceipt(message, MessageStatus.Accepted, now);
+        check(recovered && BrokerStore.RecoverReceiptOnOpen(pending, conflicted: true, peerRemoved: false, now) == pending,
+            "ADMISSION_CONFLICT_RESTART: interrupted read-only receipts release their recipient without another submission");
     }
 
     private static void ConflictRetention(Action<bool, string> check)

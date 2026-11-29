@@ -156,10 +156,11 @@ public sealed partial class PeerFederation : IPeerFederation
         // A tombstoned (acknowledged) ID answers 404 like an unknown one, never a receipt with an empty Text: a 1.0.4
         // peer compares the whole message before recording an outcome, so the record shape on this route is unchanged.
         application.MapGet("/federation/receipts/{id:guid}", (HttpContext c, Guid id) => Handle(c, () => {
-            Guid caller = RequirePeer(c); var receipt = store.FindReceiptWithText(id);
-            return Task.FromResult<IResult>(receipt is not null && (receipt.Message.Sender.BrokerId == caller || receipt.Message.Recipient.BrokerId == caller)
+            Guid caller = RequirePeer(c); var receipt = store.PeerReceiptWithText(id, caller);
+            return Task.FromResult<IResult>(receipt is not null
                 ? Results.Json(receipt, Json) : Results.NotFound());
         }));
+        MapMailboxOnlyEndpoints(application);
         MapAttachmentEndpoints(application);
     }
     private Guid RequirePeer(HttpContext c) => AuthenticatePeer(c) ?? throw new UnauthorizedAccessException("An explicitly paired TLS identity is required.");
@@ -257,13 +258,16 @@ public sealed partial class PeerFederation : IPeerFederation
             throw new InvalidDataException("Peer directory contains invalid or transitive identities.");
         return directory;
     }
-    public async Task<MessageReceipt> SubmitAsync(PeerTrust peer, BrokerMessage message, CancellationToken token)
+    public Task<MessageReceipt> SubmitAsync(PeerTrust peer, BrokerMessage message, CancellationToken token) =>
+        SubmitToRouteAsync(peer, message, "federation/messages", token);
+
+    private async Task<MessageReceipt> SubmitToRouteAsync(PeerTrust peer, BrokerMessage message, string route, CancellationToken token)
     {
         var authorization = Current(peer); if (message.Sender.BrokerId != store.BrokerId || message.Recipient.BrokerId != peer.BrokerId) throw new InvalidDataException("Only direct local-to-peer submission is allowed.");
         var attempt = new ConnectionAttempt();
         using var client = Client(Advert(peer), attempt: attempt);
         MessageReceipt receipt;
-        try { receipt = await Exchange<MessageReceipt>(client, HttpMethod.Post, "federation/messages", message, token,
+        try { receipt = await Exchange<MessageReceipt>(client, HttpMethod.Post, route, message, token,
             maximum: MaximumMessageBodyBytes, authorization: authorization, peerBrokerId: peer.BrokerId, submission: true,
             maximumRequest: MaximumMessageBodyBytes, attempt: attempt); }
         catch (PeerAdmissionRefusedException) { Current(authorization); throw; }

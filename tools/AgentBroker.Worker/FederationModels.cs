@@ -10,6 +10,13 @@ public sealed record PairingOffer(Guid RequestId, BrokerAdvertisement Peer,
     bool LocalApproved = false, bool RemoteApproved = false);
 public sealed record PeerDirectory(Guid BrokerId, IReadOnlyList<BrokerSession> Sessions);
 
+public interface IMailboxOnlyPeerFederation
+{
+    Task<bool> SupportsMailboxOnlyAsync(PeerTrust peer, CancellationToken token);
+    Task<MessageReceipt?> SubmitMailboxOnlyAsync(PeerTrust peer, BrokerMessage message, CancellationToken token);
+
+}
+
 public interface IPeerFederation : IAsyncDisposable
 {
     IReadOnlyList<PeerClockView> ClockObservations => [];
