@@ -8318,10 +8318,15 @@ could take for defects:
   stop that does not await the loop is seen by construction. `RECONNECT_SHUTDOWN_JOINED` now reads the task as federation
   shutdown returns; on an in-flight probe the same defect is a race there (it failed the mutant 5 of 5, and passed it
   3 of 3 when it was read after the whole node). The deterministic one runs first, so the registered witness names it.
-- **The late-directory check catches a late publisher that runs as the lookup completes (N-audit-1106-333).** The fake
-  now answers each abandoned lookup late with a live public session of its own peer, and the drain waits for the lookup
-  tasks with a synchronous continuation registered after the runtime's own. A publisher the runtime ran synchronously
-  or through an await has run by then; one it queued to the thread pool could still race the read.
+- **The late-directory check joins a late publisher that runs as the lookup completes, not one queued to the thread
+  pool (N-audit-1106-333).** The fake answers each abandoned lookup late with a live public session of its own peer,
+  and completes it inline on the releasing thread (its completion source runs continuations synchronously), so every
+  continuation that runs as a lookup completes, the runtime's included, has finished before `ReleasePending` returns,
+  however long it holds after the completion. `RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER` proves it with a writer held
+  300 ms after its lookup completed. The first version instead attached a new synchronous continuation in the drain and
+  relied on it running after the runtime's; that holds only while the lookup is still incomplete, since one attached
+  to a completed task runs at once, even while an earlier continuation is still writing on another thread (Codex review
+  010). A publisher the runtime queued to the thread pool is not joined by this fixture and could still race the read.
 - **A forward is proven not submitted when no connect succeeded, whatever ended the request (N-audit-1106-003).** The
   proof used to be a mark the connect callback set when its own connect failed. SocketsHttpHandler does not end a pending
   connect when the request that started it ends, so for a connect nobody answers the request's 10 s timeout and the

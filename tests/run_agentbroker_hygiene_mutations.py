@@ -2190,6 +2190,19 @@ LANE_1108_F_PEER_REFUSAL_WITNESSES = (
 )
 WITNESSES = WITNESSES + LANE_1108_F_PEER_REFUSAL_WITNESSES
 EXPECTED_COUNTS.update({("core", ("--peer-receipt-only",)): 31, ("network", ("--paired-admission-only",)): 30})
+# N-audit-1106-333, after Codex review 010: the drain must join a late writer that is still running after its lookup
+# completed. The fixture now completes abandoned lookups inline on the releasing thread; putting back the asynchronous
+# completion lets ReleasePending and the drain return while a writer held 300 ms after completion still runs, and
+# RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER fails. --runtime-lifecycle-only 122 -> 123, measured.
+LANE_1108_F_DRAIN_WITNESSES = (
+    Witness("f1108-directory-drain-unjoined", "tests/AgentBroker.Worker.Tests/RuntimeLifecycleChecks.cs", "worker", ("--runtime-lifecycle-only",),
+            (("                var completion = new TaskCompletionSource<PeerDirectory>();\n",
+              "                var completion = new TaskCompletionSource<PeerDirectory>(TaskCreationOptions.RunContinuationsAsynchronously);\n", 1),),
+            "RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER: a late writer still running 300 ms after its lookup completed has finished "
+            "before the directory is compared"),
+)
+WITNESSES = WITNESSES + LANE_1108_F_DRAIN_WITNESSES
+EXPECTED_COUNTS.update({("worker", ("--runtime-lifecycle-only",)): 123})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

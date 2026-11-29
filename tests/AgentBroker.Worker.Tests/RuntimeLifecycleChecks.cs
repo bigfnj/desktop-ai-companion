@@ -41,12 +41,18 @@ internal static partial class RuntimeLifecycleChecks
             // (it used to complete with an empty directory for Guid.Empty, so a late publication had nothing to add and a
             // mutant appending abandoned lookups' sessions to the returned list stayed green). The witness proves the late
             // answers would pass the listing's own shape policy.
+            // Lane 1108-f review (Codex 010): the fake completes abandoned lookups on this thread, so a continuation that runs
+            // as a lookup completes, a late writer the runtime attached included, has finished before ReleasePending returns,
+            // however long it holds after the completion. heldWriter is such a writer, held 300 ms after its lookup completed.
+            var heldWriter = federation.HoldAfterCompletion(TimeSpan.FromMilliseconds(300));
             var released = federation.ReleasePending();
             check(released.Count > 0 && released.All(late => AgentBroker.Worker.Federation.PeerDirectoryPolicy.HasValidShape(late, late.BrokerId,
                     AgentBroker.Worker.Federation.PeerDirectoryPolicy.ListingMaximumSessions) && late.Sessions.Count == 1 &&
                     late.Sessions[0].Address.BrokerId == late.BrokerId && !late.Sessions[0].IsPrivate && late.Sessions[0].LeaseUntil > DateTimeOffset.UtcNow),
                 "RUNTIME_DIRECTORY_LATE_WITNESS: every abandoned lookup completes late with a live public session of its own peer");
             await federation.DrainAsync();
+            check(heldWriter.IsCompletedSuccessfully && heldWriter.Result,
+                "RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER: a late writer still running 300 ms after its lookup completed has finished before the directory is compared");
             check(federation.Active == 0, "late transport completions drain");
             check(System.Text.Json.JsonSerializer.Serialize(directory) == published,
                 "RUNTIME_DIRECTORY_LATE_IMMUTABLE: late peer completions do not alter the already published directory");
@@ -1521,8 +1527,10 @@ internal static partial class RuntimeLifecycleChecks
                         session with { Address = session.Address with { BrokerId = Guid.NewGuid() } }]);
                 }
                 if (UnavailablePeersReturnEmpty) return new(peer.BrokerId, []);
-                // Intentionally ignores cancellation to exercise the public directory's hard wait bound.
-                var completion = new TaskCompletionSource<PeerDirectory>(TaskCreationOptions.RunContinuationsAsynchronously);
+                // Intentionally ignores cancellation to exercise the public directory's hard wait bound. Completed inline by
+                // ReleasePending (no RunContinuationsAsynchronously): this lookup then completes on the releasing thread, and
+                // every continuation that runs as it completes has finished before ReleasePending returns.
+                var completion = new TaskCompletionSource<PeerDirectory>();
                 pending.Add((peer.BrokerId, completion));
                 return await completion.Task;
             }
@@ -1542,9 +1550,14 @@ internal static partial class RuntimeLifecycleChecks
             }
             return released;
         }
-        // Waits for the lookup tasks themselves, not only the counter their bodies decrement before they complete. The
-        // continuation here is synchronous and registered after any the runtime attached when it started the lookup, so
-        // the runtime's synchronous ones (ContinueWith ExecuteSynchronously, an await) have run before it does.
+        // A late writer of the kind the runtime could attach: a synchronous continuation on one abandoned lookup that holds
+        // for `hold` once the lookup has completed. Its result says whether the lookup had completed when it began.
+        internal Task<bool> HoldAfterCompletion(TimeSpan hold) => lookups.First(lookup => !lookup.IsCompleted).ContinueWith(done =>
+            { bool completed = done.IsCompleted; Thread.Sleep(hold); return completed; },
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        // The abandoned lookups and their synchronous continuations already finished inside ReleasePending; this waits for the
+        // counter and for every other lookup task (a cancelled ready-peer lookup ends on its own). A continuation the runtime
+        // queued to the thread pool is not joined here or anywhere else in this fixture.
         internal async Task DrainAsync()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
