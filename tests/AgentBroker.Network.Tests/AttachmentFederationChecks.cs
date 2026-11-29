@@ -25,6 +25,7 @@ internal static partial class AttachmentFederationChecks
         await HeadOfLineAsync(scratch, identity, check);
         await UnavailableAsync(scratch, identity, check);
         await RoundTwoAsync(scratch, identity, check);
+        await RunLifecycleAsync(scratch, identity, check);
     }
 
     private static async Task Pair(Node a, Node b)

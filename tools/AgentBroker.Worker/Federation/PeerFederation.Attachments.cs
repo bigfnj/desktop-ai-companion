@@ -32,14 +32,32 @@ public sealed partial class PeerFederation
     internal static readonly TimeSpan AttachmentFileTimeout = TimeSpan.FromSeconds(30);
     // F-8: a finished pull's state waits this long for the sender's next forward (normally 5 s away), then goes.
     internal static readonly TimeSpan CompletedPullGrace = TimeSpan.FromMinutes(2);
-    private enum PullOutcome { Verified, Mismatch, Unavailable, Transient, Revoked, QuarantineUnavailable }
-    private sealed class PullState(Guid peer, string textSha256, CancellationTokenSource cancel)
+    internal enum PullOutcome { Verified, Mismatch, Unavailable, Transient, Revoked, QuarantineUnavailable }
+    internal sealed class PullState(Guid peer, string textSha256, CancellationTokenSource cancel)
     {
+        private int disposalScheduled;
         internal Guid Peer { get; } = peer;
         internal string TextSha256 { get; } = textSha256;
-        internal CancellationTokenSource Cancel { get; } = cancel;
         internal Task<PullOutcome> Task { get; set; } = System.Threading.Tasks.Task.FromResult(PullOutcome.Transient);
         internal long? CompletedAt { get; set; }
+
+        internal void RequestCancellation()
+        {
+            // Another forward may have finished the same pull after Abandon released attachmentGate.
+            // This is safe only after the pull is done. DisposeWhenDone keeps an active source alive and cancellable.
+            try { cancel.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        internal void DisposeWhenDone(Action released)
+        {
+            if (Interlocked.Exchange(ref disposalScheduled, 1) != 0) return;
+            Task.ContinueWith(_ =>
+            {
+                cancel.Dispose();
+                released();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
     }
     private readonly object attachmentGate = new();
     private readonly Dictionary<(Guid Peer, Guid Message), PullState> pulls = new();
@@ -358,21 +376,17 @@ public sealed partial class PeerFederation
 
     // A definite refusal: the pull is cancelled and its folder deleted (which ends its reservation). Round 6 (S-017): true when
     // the folder was kept instead because another forward of the message admitted it (AttachmentStore.DeleteInbox).
-    private bool Abandon((Guid Peer, Guid Message) key, AttachmentStore attachments)
+    internal bool Abandon((Guid Peer, Guid Message) key, AttachmentStore attachments)
     {
         PullState? state;
         lock (attachmentGate) { pulls.Remove(key, out state); firstPull.Remove(key); }
-        if (state is not null) { state.Cancel.Cancel(); DisposeWhenDone(state); }
+        if (state is not null) { state.RequestCancellation(); DisposeWhenDone(state); }
         return attachments.DeleteInbox(key.Peer, key.Message);
     }
 
-    // F-8: the linked source is disposed only once its pull has finished using it.
+    // Each shared pull owns one linked source, even when several forwards retire it.
     private void DisposeWhenDone(PullState state) =>
-        state.Task.ContinueWith((_, source) =>
-        {
-            ((CancellationTokenSource)source!).Dispose();
-            Interlocked.Decrement(ref AttachmentLinkedSourcesLive);
-        }, state.Cancel, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        state.DisposeWhenDone(() => Interlocked.Decrement(ref AttachmentLinkedSourcesLive));
 
     private async Task<PullOutcome> PullAsync(PeerTrust peer, Guid messageId, AttachmentEnvelopeData envelope, string envelopeText,
         AttachmentStore attachments, CancellationToken stop)

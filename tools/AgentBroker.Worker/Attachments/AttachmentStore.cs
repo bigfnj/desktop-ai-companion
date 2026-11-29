@@ -68,6 +68,7 @@ public sealed class AttachmentStore
     private readonly Dictionary<(Guid Peer, Guid Message), long> reservations = new();
     private long outboxBytes;
     private int inboxFiles;
+    private volatile bool diskSnapshotUnavailable;
     private long? lastSweep;
     private long publishedFiles, publishedBytes;
 
@@ -99,6 +100,8 @@ public sealed class AttachmentStore
     // so a deletion never lands between the manifest check and the file's rename (which left a file without its manifest).
     // Striped: two folders may share a gate, which only serializes them, and nothing holds two of these at once. Lock order:
     // AdmissionGate, then a folder gate, then gate; a folder gate's holder never waits for AdmissionGate.
+    // Reserve runs under the federation's attachmentGate. Its recovery recount reads the store, then publishes under gate.
+    // It does not take stagingGate. Stage already holds stagingGate when it checks quota and takes gate in that order.
     private readonly object[] folderGates = Enumerable.Range(0, 64).Select(_ => new object()).ToArray();
     private object FolderGate(Guid senderBroker, Guid messageId) =>
         folderGates[(int)((uint)HashCode.Combine(senderBroker, messageId) % (uint)folderGates.Length)];
@@ -201,9 +204,14 @@ public sealed class AttachmentStore
                     throw new BrokerException("message_id_collision", "That message ID already carries other attachments.");
                 DeleteFolder(folder);
             }
+            RefreshRestoredQuota();
             lock (gate)
+            {
+                if (RestoredQuotaNeedsRecount)
+                    throw new BrokerException(AttachmentCodes.StorageUnavailable, "The attachment could not be staged.");
                 if (outboxBytes + total > Limits.OutboxBytes)
                     throw new BrokerException(AttachmentCodes.OutboxFull, "The attachment outbox is full.");
+            }
             var created = new List<string>();
             try
             {
@@ -377,9 +385,11 @@ public sealed class AttachmentStore
     internal ReserveResult Reserve(Guid senderBroker, Guid messageId, long bytes)
     {
         var key = (senderBroker, messageId);
+        RefreshRestoredQuota();
         lock (gate)
         {
             if (reservations.ContainsKey(key)) return ReserveResult.Reserved;
+            if (RestoredQuotaNeedsRecount) return ReserveResult.Defer;
             long admitted = 0, admittedPeer = 0, orphan = 0, orphanPeer = 0;
             foreach (var (folder, size) in inboxFolderBytes)
             {
@@ -544,6 +554,12 @@ public sealed class AttachmentStore
     {
         // Round 2b: an allow removal whose save failed is retried here until it holds on disk too.
         Policy.RetryIfDirty();
+        SweepFolders();
+        Recount();
+    }
+
+    private void SweepFolders()
+    {
         // Round 6 (item 18, DECISIONS 120): an attachments root that is itself a reparse point is never walked, or the sweep
         // would delete aged folders in whatever tree it points to. GuidFolders refuses one at outbox or inbox, a level down.
         if (RootIsReparsePoint()) return;
@@ -575,7 +591,6 @@ public sealed class AttachmentStore
             }
             TryDeleteEmpty(brokerFolder.FullName);
         }
-        Recount();
     }
 
     // True when Root exists and is a reparse point (a read of its attributes that fails after the existence check counts as one).
@@ -647,6 +662,14 @@ public sealed class AttachmentStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or BrokerException) { }
     }
 
+    private bool PlainQuotaRoot => Directory.Exists(Root) && !RootIsReparsePoint();
+    private bool RestoredQuotaNeedsRecount => diskSnapshotUnavailable && PlainQuotaRoot;
+
+    private void RefreshRestoredQuota()
+    {
+        if (RestoredQuotaNeedsRecount) TryRecount();
+    }
+
     private void Recount()
     {
         if (RecountFault?.Invoke() is { } fault) throw fault;
@@ -654,17 +677,29 @@ public sealed class AttachmentStore
         var admitted = new HashSet<(Guid Peer, Guid Message)>();
         long outbox = 0;
         int files = 0;
-        foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot))
-            foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName))
-            {
-                long bytes = 0;
-                foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) { bytes += file.Length; files++; }
-                folders[(senderBroker, messageId)] = bytes;
-                if (AdmittedHere(senderBroker, messageId)) admitted.Add((senderBroker, messageId));
-            }
-        foreach (var (_, folder) in GuidFolders(OutboxRoot))
-            foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) outbox += file.Length;
-        lock (gate) { inboxFolderBytes = folders; admittedFolders = admitted; inboxFiles = files; outboxBytes = outbox; }
+        // Publish an empty disk snapshot when the managed root points elsewhere. Reservations track live pulls separately.
+        bool plainRoot = PlainQuotaRoot;
+        if (plainRoot)
+        {
+            foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot))
+                foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName))
+                {
+                    long bytes = 0;
+                    foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) { bytes += file.Length; files++; }
+                    folders[(senderBroker, messageId)] = bytes;
+                    if (AdmittedHere(senderBroker, messageId)) admitted.Add((senderBroker, messageId));
+                }
+            foreach (var (_, folder) in GuidFolders(OutboxRoot))
+                foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) outbox += file.Length;
+        }
+        lock (gate)
+        {
+            inboxFolderBytes = folders;
+            admittedFolders = admitted;
+            inboxFiles = files;
+            outboxBytes = outbox;
+            diskSnapshotUnavailable = !plainRoot;
+        }
     }
 
     // Round 5 (DECISIONS 96, item 15): only a stored attachment, "<index>-<name>" as AttachmentEnvelope.StoredFileName writes

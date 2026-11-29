@@ -892,6 +892,24 @@ L2_PEER_DIRECTORY_WITNESSES = (
 # real paired nodes over mutual TLS; four of them wait out a 40 s bounded state, so this set takes about 35-40 minutes.
 ATTACHMENT_FED = "tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs"
 ATTACHMENT_GROUP = ("--attachments-only",)
+# ---- lane 1108-p: attachment pull lifetime ----
+ATTACHMENT_LIFECYCLE_GROUP = ("--attachment-lifecycle-only",)
+ATTACHMENT_LIFECYCLE_WITNESSES = (
+    Witness("attachment-abandon-disposed-source", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
+            (("            try { cancel.Cancel(); }\n            catch (ObjectDisposedException) { }\n",
+              "            cancel.Cancel();\n", 1),),
+            "ATTACHMENT_ABANDON_DISPOSED_SOURCE: cancellation after another owner retired the pull returns normally"),
+    Witness("attachment-shared-source-dispose-once", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
+            (("if (Interlocked.Exchange(ref disposalScheduled, 1) != 0) return;",
+              "Interlocked.Exchange(ref disposalScheduled, 1);", 1),),
+            "ATTACHMENT_SHARED_SOURCE_DISPOSED_ONCE: two owners retiring a completed pull release its linked source once"),
+    Witness("attachment-dispose-before-pull-finishes", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
+            (("            Task.ContinueWith(_ =>", "            System.Threading.Tasks.Task.CompletedTask.ContinueWith(_ =>", 1),),
+            "ATTACHMENT_SOURCE_LIVES_THROUGH_PULL: the linked source stays usable until its task finishes and is then disposed"),
+    Witness("attachment-abandon-active-cancel", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
+            (("state.RequestCancellation(); DisposeWhenDone(state);", "DisposeWhenDone(state);", 1),),
+            "ATTACHMENT_ABANDON_CANCELS_ACTIVE_PULL: Abandon cancels the outstanding file request for the registered pull"),
+)
 ATTACHMENT_WITNESSES = (
     Witness("attachment-file-count", "src/AgentBroker.Core/AttachmentEnvelope.cs", "core", ATTACHMENT_GROUP,
             (("    public const int MaximumFiles = 4;", "    public const int MaximumFiles = 5;", 1),),
@@ -1344,9 +1362,8 @@ ATTACHMENT_R2B_WITNESSES = (
             (("                case ReserveResult.RefuseFull:\n                    throw new BrokerException(AttachmentCodes.QuarantineFull, \"The attachment quarantine is full.\");\n", "", 1),),
             "ATTACHMENT_QUARANTINE_FULL_NO_GET: with admitted files filling the quarantine an envelope is refused attachment_quarantine_full before any file request"),
     Witness("attachment-r2b-linked-dispose", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("    private void DisposeWhenDone(PullState state) =>\n        state.Task.ContinueWith((_, source) =>\n        {\n"
-              "            ((CancellationTokenSource)source!).Dispose();\n            Interlocked.Decrement(ref AttachmentLinkedSourcesLive);\n"
-              "        }, state.Cancel, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);\n",
+            (("    private void DisposeWhenDone(PullState state) =>\n"
+              "        state.DisposeWhenDone(() => Interlocked.Decrement(ref AttachmentLinkedSourcesLive));\n",
               "    private void DisposeWhenDone(PullState state) { }\n", 1),),
             "ATTACHMENT_PULL_STATES_BOUNDED: 50 aborted forwards never hold more than the pull-state cap, finished states go once their grace passes, and every linked source is released"),
     Witness("attachment-r2b-retry-no-pull", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
@@ -2000,6 +2017,32 @@ WITNESSES = (
 ) + ATTACHMENT_WITNESSES + ATTACHMENT_R2_WITNESSES + ATTACHMENT_R2B_WITNESSES + ATTACHMENT_R5_WITNESSES + ATTACHMENT_R6_WITNESSES + ATTACHMENT_R7_WITNESSES + NATIVE_R1_WITNESSES + NATIVE_R1_GRACE_WITNESSES
 # 1.10.6 lane N round 2: appended as its own statement, so no line above changes (DEC 237).
 WITNESSES = WITNESSES + NATIVE_R2_TRACE_WITNESSES + NATIVE_R2_STAGE_WITNESSES + NATIVE_R2_ADVISORY_WITNESSES + NATIVE_R2_OUTAGE_WITNESSES
+WITNESSES += ATTACHMENT_LIFECYCLE_WITNESSES
+
+# Lane 1108-P: startup and refresh see the same quota snapshot.
+_QUOTA_ROOT_LABEL = "ATTACHMENT_RECOUNT_ROOT_JUNCTION: restart and sweep report zero through a junction and count both folders under the restored plain root"
+_RESERVE_RESTORE_LABEL = "ATTACHMENT_RESERVE_REFRESHES_RESTORED_ROOT: a reservation waits for a readable disk snapshot and includes restored files before the next sweep"
+_STAGE_RESTORE_LABEL = "ATTACHMENT_STAGE_REFRESHES_RESTORED_ROOT: staging waits for a readable disk snapshot and includes earlier staged bytes before the next sweep"
+WITNESSES += (
+    Witness("attachment-recount-root-junction", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("bool plainRoot = PlainQuotaRoot;", "bool plainRoot = Directory.Exists(Root);", 1),),
+            _QUOTA_ROOT_LABEL),
+    Witness("attachment-reserve-refresh-restored-root", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("var key = (senderBroker, messageId);\n        RefreshRestoredQuota();",
+              "var key = (senderBroker, messageId);", 1),), _RESERVE_RESTORE_LABEL),
+    Witness("attachment-stage-refresh-restored-root", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("            RefreshRestoredQuota();\n            lock (gate)", "            lock (gate)", 1),),
+            _STAGE_RESTORE_LABEL),
+    Witness("attachment-reserve-quota-refresh-fault", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("            if (RestoredQuotaNeedsRecount) return ReserveResult.Defer;\n", "", 1),), _RESERVE_RESTORE_LABEL),
+    Witness("attachment-stage-quota-refresh-fault", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("                if (RestoredQuotaNeedsRecount)\n                    throw new BrokerException(AttachmentCodes.StorageUnavailable, \"The attachment could not be staged.\");\n",
+              "", 1),), _STAGE_RESTORE_LABEL),
+    Witness("attachment-sweep-refresh-quota", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
+            (("        SweepFolders();\n        Recount();",
+              "        SweepFolders();\n        if (!RootIsReparsePoint()) Recount();", 1),),
+            _QUOTA_ROOT_LABEL),
+)
 
 
 def sha256(data: bytes) -> str:
@@ -2081,8 +2124,9 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # S-013b); measured 69 and 63 by the campaign-6 baselines (lanes/F/round6). F round 7 (DECISIONS 127):
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 69,
-                   ("network", ("--attachments-only",)): 64}
+                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 72,
+                   ("network", ("--attachments-only",)): 68,
+                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 4}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).

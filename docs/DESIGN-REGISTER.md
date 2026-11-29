@@ -8303,6 +8303,19 @@ reader could take for defects:
 - **Shutdown's focus-guard removal may not finish before the process ends (N-audit-1106-093).** It runs on a worker, as
   the tick's does; what it does not reach lapses with the guard's lease, the fallback the module already had.
 
+#### lane/1108-p
+
+An attachment pull can have several callers. The pull owns its linked cancellation source and schedules its
+disposal once, after its task completes. A caller that abandons a retired pull continues to the inbox cleanup.
+That cleanup still consults the admission state before removing files. The lifecycle checks use controlled task
+completion for ownership and a paired loopback transfer to observe cancellation of an active request.
+
+Quota accounting covers stored files under an ordinary attachments directory. When that directory is missing or is a reparse point,
+startup and the next sweep report zero inbox files, inbox bytes and outbox bytes. When the ordinary directory returns,
+the next sweep, incoming reservation or outbound staging decision refreshes the disk totals. A failed refresh defers
+a new reservation. Staging uses the same `attachment_storage_unavailable` result for unavailable quota totals and a
+staging write failure. A later staging attempt retries the refresh. In-flight reservations retain their own lifetime.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of
