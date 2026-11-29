@@ -2003,7 +2003,7 @@ module gate (800 assertions), the standalone packaging check, a bound repack rep
 their Git blobs and all 357 ZIP members to the receipt. The release route is the one the owner chose for 1.10.7 and
 1.10.8, publication followed by the in-app module Update, taken again under the owner's standing approval. Before the push
 the range privacy check passed over 29 commits; master moved 79c73c88 to 6e6ac6c7, and the public catalog and ZIP were
-verified byte for byte against the committed ones. Master CI (build.yml 46265398114) passed every step on 6e6ac6c7 in about 37 minutes; its time-budget step reported 41% of the 90-minute budget.
+verified byte for byte against the committed ones. Master CI (build.yml 46265398114) passed on 6e6ac6c7 in about 37 minutes, with only the failure-only diagnostic step skipped, as on any green run; its time-budget step reported 41% of the 90-minute budget.
 
 Still open in BACKLOG.md: the owner's installed two-chat acceptance in VS Code, which decides N-broker-codex-endpoint-absent-01;
 queued wake for Codex Desktop app chats; the owner's standby skill reading an old mailbox only once after a move; the
@@ -2059,7 +2059,7 @@ a full snapshot, the module gate (780 assertions), the standalone packaging chec
 hash (7E868CDC, 51,683,944 bytes) and a 357 of 357 tree compare, and Codex independently matched 203 of 203 frozen sources
 to their Git blobs. The owner chose installed acceptance through the in-app module Update after publication, as for
 1.10.7. Before the push, the range privacy check passed over 50 commits; master moved 6b371cd8 to 4077c818, and the public
-catalog and ZIP were verified byte for byte against the committed ones. Master CI (build.yml 46220374560) passed every step on 4077c818 in 38.7 minutes; its new time-budget step reported 42% of the 90-minute budget, and the reworked readiness test's slowest child took 2.5 s of its 60 s budget.
+catalog and ZIP were verified byte for byte against the committed ones. Master CI (build.yml 46220374560) passed on 4077c818 in 38.7 minutes, with only the failure-only diagnostic step skipped, as on any green run; its new time-budget step reported 42% of the 90-minute budget, and the reworked readiness test's slowest child took 2.5 s of its 60 s budget.
 
 Still open in BACKLOG.md: the four pane items' installed and two-workstation acceptance; Claude Code's own reconnect after
 a long worker outage; the waiting-mail handler measurement; the whole guards catalogue under the strict grader; the
