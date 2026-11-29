@@ -9,8 +9,15 @@ public sealed partial class AgentBrokerModule
         var clock = new PeerClockView(Guid.NewGuid(), "observed", 20, 1.1, .2, DateTimeOffset.UtcNow, 2, true);
         string text = PeerClockText(clock);
         check(text.Contains("+20.0 s", StringComparison.Ordinal) && text.Contains("uncertainty 1.1 s", StringComparison.Ordinal) &&
-            text.Contains("Observed 2 s ago", StringComparison.Ordinal) && text.Contains("Check time settings on both PCs", StringComparison.Ordinal),
+            text.Contains("Observed 2 s ago", StringComparison.Ordinal) && text.Contains("Check the time on both PCs", StringComparison.Ordinal),
             "PEER_CLOCK_PANE_OBSERVED: local display shows signed offset, uncertainty, age and qualified guidance");
+        // Lane 1108-f (N-broker-clock-skew-01): the warning names the fix, and only a warning does.
+        string calm = PeerClockText(clock with { OffsetSeconds = 0.4, Warning = false });
+        check(text.Contains("start the Windows Time service (set it to Automatic)", StringComparison.Ordinal) &&
+            text.Contains("run w32tm /resync as administrator", StringComparison.Ordinal) &&
+            calm.Contains("+0.4 s", StringComparison.Ordinal) && !calm.Contains("w32tm", StringComparison.Ordinal) &&
+            !calm.Contains("Windows Time", StringComparison.Ordinal),
+            "PEER_CLOCK_PANE_FIX: a clock warning names the fix, the Windows Time service and w32tm /resync, and an in-range offset does not");
         check(!PeerClockText(clock with { State = "stale", Warning = false }).Contains("+20.0", StringComparison.Ordinal) &&
             PeerClockText(clock with { State = "stale" }).Contains("stale", StringComparison.Ordinal) &&
             PeerClockText(null).Contains("not checked", StringComparison.Ordinal),

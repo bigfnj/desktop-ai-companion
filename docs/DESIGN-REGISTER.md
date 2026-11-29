@@ -8342,6 +8342,10 @@ could take for defects:
   paired broker. The allow-list is not extended with adapter codes: there are a dozen and they change by release, and
   the fixed fallback already keeps peer text out of receipts. A recipient refusal reported by a peer with no reason at
   all now reads as the paired broker's; no release sends one.
+- **The clock warning names the fix and the broker never sets the clock (N-broker-clock-skew-01).** Setting the time
+  needs administrator rights and the app runs unelevated (the owner's answer of 2026-11-02), so the pane says what to
+  do instead: start the Windows Time service, set to Automatic, and run `w32tm /resync` as administrator, on the PC
+  that is wrong. Which PC is wrong is not known from the offset, so the text asks for both to be checked.
 
 ## Known ABI gaps
 

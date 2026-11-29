@@ -26,8 +26,11 @@ public sealed partial class AgentBrokerModule
             return "Clock: " + state + "." + age;
         string result = "Clock: peer minus this PC " + offset.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) +
             " s, uncertainty " + uncertainty.ToString("0.0", CultureInfo.InvariantCulture) + " s." + age;
+        // The fix is named because the broker never sets the clock: setting the time needs administrator rights and the app
+        // runs unelevated (owner, 2026-11-02, N-broker-clock-skew-01). A stopped Windows Time service is the cause seen.
         if (clock.Warning)
-            result += " The difference exceeds 5 seconds after uncertainty. Check time settings on both PCs.";
+            result += " The difference exceeds 5 seconds after uncertainty. Check the time on both PCs; on the wrong one, " +
+                "start the Windows Time service (set it to Automatic) and run w32tm /resync as administrator.";
         return result;
     }
 }

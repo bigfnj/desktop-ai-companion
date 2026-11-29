@@ -31860,6 +31860,21 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "whisper digest: the download is hashed BEFORE it gets the model's name"),
+    # ---- lane 1108-f ---- N-broker-clock-skew-01: the paired-broker clock warning names the fix, and only a warning does.
+    ("lane 1108-f: the clock warning keeps its alarm but names no fix (N-broker-clock-skew-01)",
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.PeerClocks.cs"),
+     b'"start the Windows Time service (set it to Automatic) and run w32tm /resync as administrator.";',
+     b'"fix its time settings.";',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'PEER_CLOCK_PANE_FIX'),
+    ("lane 1108-f: an in-range observed offset shows the clock warning and its fix (N-broker-clock-skew-01)",
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.PeerClocks.cs"),
+     b'        if (clock.Warning)\n            result +=',
+     b'        if (clock.Warning || clock.State == "observed")\n            result +=',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'PEER_CLOCK_PANE_FIX'),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

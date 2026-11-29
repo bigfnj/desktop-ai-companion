@@ -195,7 +195,7 @@ public sealed partial class AgentBrokerModule
                 new(peer.BrokerId, "observed", 20, 1.1, .2, DateTimeOffset.UtcNow, 1, true)] });
             string withClock = pane.Load()["pairingStatus"];
             check(withClock.Contains("+20.0 s", StringComparison.Ordinal) && !withClock.Contains("+999.0 s", StringComparison.Ordinal) &&
-                withClock.Contains("Check time settings on both PCs", StringComparison.Ordinal),
+                withClock.Contains("Check the time on both PCs", StringComparison.Ordinal),
                 "PEER_CLOCK_MATCHED_PANE: the pinned Pairing line shows only the matching paired identity's clock warning");
             Apply(paired with { PeerClocks = [new(peer.BrokerId, "unavailable", null, null, null, null, null, false)] });
             string unavailableClock = pane.Load()["pairingStatus"];
