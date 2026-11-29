@@ -2019,27 +2019,27 @@ LANE_1108_N_WITNESSES = (
 WITNESSES = WITNESSES + LANE_1108_N_WITNESSES
 
 # ---- lane 1108-n ----
-# N-broker-native-eligibility-reason-01: an absent Codex router is described as such, and an adapter's latest failed pass is
-# carried to a refusal about its native address (RuntimeLifecycleChecks.NativeEligibility.cs, --native-eligibility-only,
-# which stops at its first failure, so each mutant fails its own label).
+# N-broker-native-eligibility-reason-01: a configured Codex endpoint missing from the pipe listing is described as such, and an
+# adapter's latest failed pass is carried to a refusal about its native address, omitted when there is none
+# (RuntimeLifecycleChecks.NativeEligibility.cs, --native-eligibility-only, which stops at its first failure, so each mutant
+# fails its own label). Re-pointed after Codex's review 007 (codex_router_absent became codex_endpoint_not_listed).
 ELIGIBILITY_GROUP = ("--native-eligibility-only",)
 RUNTIME = "tools/AgentBroker.Worker/BrokerRuntime.cs"
 LANE_1108_N_ELIGIBILITY_WITNESSES = (
-    Witness("lane1108n-elig-router-absent-undescribed", CODEX_ADAPTER, "worker", ELIGIBILITY_GROUP,
-            (('            "codex_router_absent" => "No Codex router is running on this PC (the codex-ipc pipe is absent), so Codex native "\n'
-              '                + "discovery and wake are unavailable; Codex chats are reachable only through a generic mailbox.",\n', "", 1),),
-            "CODEX_ROUTER_ABSENT_DESCRIBED: an absent router fails the Codex pass as codex_router_absent, described as no router rather than a failed discovery"),
+    Witness("lane1108n-elig-endpoint-undescribed", CODEX_ADAPTER, "worker", ELIGIBILITY_GROUP,
+            (('"codex_endpoint_not_listed" => "AgentBroker did not find', '"codex_endpoint_unlisted_mutant" => "AgentBroker did not find', 1),),
+            "CODEX_ENDPOINT_NOT_LISTED_DESCRIBED: an endpoint missing from the listing fails the Codex pass as codex_endpoint_not_listed with its own text, not the generic failure"),
     Witness("lane1108n-elig-failure-not-recorded", RUNTIME, "worker", ELIGIBILITY_GROUP,
             (("            else discoveryFailures[adapter.Id] = passFailure;\n", "            else _ = passFailure;\n", 1),),
             "NATIVE_DISCOVERY_FAILURE_ON_REFUSAL: a refusal for a codex: address while the Codex adapter's latest pass failed names that failure code"),
     Witness("lane1108n-elig-failure-not-cleared", RUNTIME, "worker", ELIGIBILITY_GROUP,
             (("            if (passFailure is null) discoveryFailures.TryRemove(adapter.Id, out _);\n",
               "            if (passFailure is null) _ = adapter;\n", 1),),
-            "NATIVE_DISCOVERY_FAILURE_CLEARED: after a completed Codex pass the same refusal names no failure"),
+            "NATIVE_DISCOVERY_FAILURE_CLEARED: after a completed Codex pass the same refusal carries no nativeDiscoveryFailure member"),
     Witness("lane1108n-elig-any-adapter", RUNTIME, "worker", ELIGIBILITY_GROUP,
             (("discoveryFailures.TryGetValue(adapter, out var failure) ? failure : null;",
               'discoveryFailures.TryGetValue("codex-native", out var failure) ? failure : null;', 1),),
-            "NATIVE_DISCOVERY_FAILURE_OWN_ADAPTER: a refusal for a claude: address names no failure of the Codex adapter"),
+            "NATIVE_DISCOVERY_FAILURE_OWN_ADAPTER: a refusal for a claude: address carries no nativeDiscoveryFailure member while only the Codex adapter failed"),
     Witness("lane1108n-elig-capture-dropped", TOOLS, "worker", ELIGIBILITY_GROUP,
             (("                availability is null ? null : runtime.NativeDiscoveryFailure(availability.Address));\n",
               "                null);\n", 1),),
@@ -2048,6 +2048,11 @@ LANE_1108_N_ELIGIBILITY_WITNESSES = (
             (("            Operation = context.Items[OperationKey] as string,\n            NativeDiscoveryFailure = failure.NativeDiscoveryFailure\n",
               "            Operation = context.Items[OperationKey] as string\n", 1),),
             "NATIVE_DISCOVERY_FAILURE_ON_REFUSAL: a refusal for a codex: address while the Codex adapter's latest pass failed names that failure code"),
+    # Review 007: omission is the wire contract when there is nothing to say; a written null is a new member for strict readers.
+    Witness("lane1108n-elig-null-written", GUIDANCE, "worker", ELIGIBILITY_GROUP,
+            (("[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NativeDiscoveryFailure",
+              "[property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? NativeDiscoveryFailure", 1),),
+            "NATIVE_DISCOVERY_FAILURE_OWN_ADAPTER: a refusal for a claude: address carries no nativeDiscoveryFailure member while only the Codex adapter failed"),
 )
 WITNESSES = WITNESSES + LANE_1108_N_ELIGIBILITY_WITNESSES
 

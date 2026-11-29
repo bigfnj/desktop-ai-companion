@@ -61,7 +61,7 @@ if (args.SequenceEqual(["--http-restart-only"]))
     try { await HttpRestartChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
-// Lane 1108-n: an absent Codex router named, and an adapter's failed pass carried to a refusal (N-broker-native-eligibility-reason-01).
+// Lane 1108-n: an unlisted Codex endpoint described, and an adapter's failed pass carried to a refusal (N-broker-native-eligibility-reason-01).
 if (args.SequenceEqual(["--native-eligibility-only"]))
 {
     try { await RuntimeLifecycleChecks.NativeEligibilityAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }

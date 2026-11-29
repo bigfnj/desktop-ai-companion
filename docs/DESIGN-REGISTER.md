@@ -8320,13 +8320,17 @@ reader could take for defects:
   Exit 73 is the worker's one code for a startup or storage failure (`startup_or_storage_unavailable`) and for a durable
   failure while running (`durable_state_unavailable`), so the text names both; the stderr line that tells them apart is
   not read, because the supervisor redirects no output and a pipe it must drain would be a new way to hang a launch.
-- **The Codex router connect lists the pipe namespace first (N-broker-native-eligibility-reason-01).**
-  `WindowsDesktopConnection.ConnectAsync` enumerates `\\.\pipe\` and refuses `codex_router_absent` when no `codex-ipc`
-  entry is listed, before it creates a pipe. Before, an absent router and a slow one both waited out the 5-second connect
-  deadline and reached Status and the events file as `adapter_unavailable`; from 2026-11-21 every Codex pass on the
-  owner's workstation failed that way (the live trace), because the Codex VS Code build in use hosts no router. A listing
-  opens no pipe instance, so it cannot take a router's free instance. A listing that fails connects as before, and a
-  listed router that is slow to accept still ends as the timeout: only an absence the listing shows is named.
+- **The Codex connect lists the pipe namespace first, and says no more than the listing shows
+  (N-broker-native-eligibility-reason-01).** `WindowsDesktopConnection.ConnectAsync` enumerates `\\.\pipe\` and refuses
+  `codex_endpoint_not_listed` when its configured endpoint name, `codex-ipc`, is not listed, before it creates a pipe.
+  Before, an endpoint that was not there and a router slow to accept both waited out the 5-second connect deadline and
+  reached Status and the events file as `adapter_unavailable`. The new code means only that this worker did not see its
+  configured endpoint name at that moment: it does not identify the Codex build, exclude a router under another name or in
+  another context, or explain an earlier failure, and a positive listing can go stale before the connect. A listing opens
+  no pipe instance, so it cannot take a router's free instance. A listing that fails connects as before, a listed endpoint
+  that is slow to accept still ends as the timeout, and a cancelled caller gets its cancellation, checked before the
+  listing and again before a negative listing becomes the refusal. The listing runs outside the connect timeout, on every
+  new connection; its cost is not measured.
 - **A refusal names the adapter's failed pass, not why its row is absent (same item).** `guidance.nativeDiscoveryFailure`
   is the latest discovery pass failure of the adapter that owns a refused `codex:` or `claude:` address on this broker, and
   is absent while that adapter's latest pass completed. A completed pass that skipped, could not resolve or never observed

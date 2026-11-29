@@ -151,21 +151,31 @@ internal sealed class WindowsDesktopConnection : IVerifiedDesktopConnection
     private static NamedPipeClientStream CreateRouterPipe() => new(".", RouterPipeName, PipeDirection.InOut,
         PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
 
-    // N-broker-native-eligibility-reason-01 (lane 1108-n): a router that does not exist and a router slow to accept both ended
+    // N-broker-native-eligibility-reason-01 (lane 1108-n): an endpoint that is not there and a router slow to accept both ended
     // as this connect's deadline cancellation, which the worker reports as adapter_unavailable, after waiting the whole
-    // deadline on every pass. Codex VS Code builds seen from 2026-11-21 host no codex-ipc router at all (openai/codex#62712),
-    // so the broker waited for a pipe that never appears and named no reason. The pipe namespace is now listed first, and a
-    // router that is not listed refuses at once as codex_router_absent. A listed router, or a listing that fails (null), is
-    // connected exactly as before, so a slow router still times out as it did. Internal seams: the checks pass a listing and
-    // a pipe factory, so no check creates or opens a real pipe.
+    // deadline. The pipe namespace is now listed first, and when the configured endpoint name is not in the listing the
+    // connect refuses at once as codex_endpoint_not_listed. That says only that this worker did not see its configured
+    // endpoint name at that moment: it does not identify the Codex build or a cause, nor exclude a router under another name
+    // or in another context, and the next pass lists again. A listed endpoint, or a listing that fails (null), is connected
+    // exactly as before, so a slow router still times out; a positive listing can also go stale before the connect.
+    // Cancellation is honoured before the listing and again before a negative listing becomes a refusal, so a cancelled
+    // caller always sees its cancellation. The listing runs before and outside the connect timeout below; its cost, one
+    // directory query of the pipe namespace on every new connection, has not been measured. Internal seams: the checks pass a
+    // listing and a pipe factory, so no check creates, opens or lists a real pipe.
     internal static async Task<IVerifiedDesktopConnection> ConnectAsync(TimeSpan timeout, bool allowPublisherSigned, bool observationOnly,
         Func<bool?> routerListed, Func<NamedPipeClientStream> createPipe, CancellationToken token)
     {
         if (!OperatingSystem.IsWindows()) throw new DesktopAdapterException("native_windows_required");
-        if (routerListed() == false) throw new DesktopAdapterException("codex_router_absent");
+        token.ThrowIfCancellationRequested();
+        if (routerListed() == false)
+        {
+            token.ThrowIfCancellationRequested();
+            throw new DesktopAdapterException("codex_endpoint_not_listed");
+        }
         var pipe = createPipe();
         try
         {
+            // The timeout bounds the pipe connect and the identity, ACL and image checks below, not the listing above.
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(timeout);
             await pipe.ConnectAsync(deadline.Token);

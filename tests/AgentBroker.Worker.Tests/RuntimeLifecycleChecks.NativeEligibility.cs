@@ -7,40 +7,44 @@ using Microsoft.AspNetCore.Http;
 using ModelContextProtocol;
 
 // N-broker-native-eligibility-reason-01 (lane 1108-n). Label 1: the real Codex adapter's catch turns an observer that fails as
-// WindowsDesktopConnection fails it for an absent router into the codex_router_absent pass failure, with its own description.
-// Labels 2 to 4: the runtime keeps each adapter's latest pass failure, and a refusal about a local native address of that
-// adapter carries it as nativeDiscoveryFailure on the recovery guidance, through the production capture (BrokerTools) and
-// AppendError; a completed pass clears it. Synthetic addresses only. Every runtime is disposed before the checks that follow
-// it, and this file stops at its first failure, one label per check in this order. Timing as the discovery-trace checks:
-// pass deadline 300 ms, interval 100 ms.
+// WindowsDesktopConnection fails it when the configured endpoint is not in the pipe listing into the codex_endpoint_not_listed
+// pass failure, with its own description (exact text). Labels 2 to 4: the runtime keeps each adapter's latest pass failure, and
+// a refusal about a local native address of that adapter carries it as nativeDiscoveryFailure on the recovery guidance, through
+// the production capture (BrokerTools) and AppendError; a completed pass clears it. Omission is the wire contract when there is
+// nothing to say (earlier readers see no new member), so presence is asserted apart from the value: a JSON null would fail.
+// Synthetic addresses only. Every runtime is disposed before the checks that follow it, and this file stops at its first
+// failure, one label per check in this order. Timing as the discovery-trace checks: pass deadline 300 ms, interval 100 ms.
 internal static partial class RuntimeLifecycleChecks
 {
-    private const string RouterAbsentDescribed = "CODEX_ROUTER_ABSENT_DESCRIBED: an absent router fails the Codex pass as codex_router_absent, described as no router rather than a failed discovery";
+    private const string EndpointNotListedDescribed = "CODEX_ENDPOINT_NOT_LISTED_DESCRIBED: an endpoint missing from the listing fails the Codex pass as codex_endpoint_not_listed with its own text, not the generic failure";
     private const string FailureOnRefusal = "NATIVE_DISCOVERY_FAILURE_ON_REFUSAL: a refusal for a codex: address while the Codex adapter's latest pass failed names that failure code";
-    private const string FailureOwnAdapter = "NATIVE_DISCOVERY_FAILURE_OWN_ADAPTER: a refusal for a claude: address names no failure of the Codex adapter";
-    private const string FailureCleared = "NATIVE_DISCOVERY_FAILURE_CLEARED: after a completed Codex pass the same refusal names no failure";
+    private const string FailureOwnAdapter = "NATIVE_DISCOVERY_FAILURE_OWN_ADAPTER: a refusal for a claude: address carries no nativeDiscoveryFailure member while only the Codex adapter failed";
+    private const string FailureCleared = "NATIVE_DISCOVERY_FAILURE_CLEARED: after a completed Codex pass the same refusal carries no nativeDiscoveryFailure member";
+
+    private const string EndpointNotListedText = "AgentBroker did not find the Codex connection it needs. Native discovery and wake are " +
+        "unavailable for this pass. Use the chat's mailbox if it registered one.";
 
     internal static async Task NativeEligibilityAsync(Action<bool, string> check)
     {
         Console.WriteLine("WITNESS: NATIVE_ELIGIBILITY_EXECUTED");
-        var provider = new TraceRowProvider { ObserveFailure = "codex_router_absent" };
+        var provider = new TraceRowProvider { ObserveFailure = "codex_endpoint_not_listed" };
         AdapterDiscoveryDiagnostic? described = null;
         await using (var codex = new CodexNativeAdapter(provider))
         {
             try { await codex.DiscoverAsync(Guid.NewGuid(), default); }
             catch (AdapterDiscoveryException error) { described = error.Diagnostic; }
         }
-        check(described is { Code: "codex_router_absent" } diagnostic && diagnostic.Description.Contains("codex-ipc", StringComparison.Ordinal),
-            RouterAbsentDescribed);
+        check(described is { Code: "codex_endpoint_not_listed" } diagnostic && diagnostic.Description == EndpointNotListedText,
+            EndpointNotListedDescribed);
 
         using var scratchOwner = OwnedScratch.Create("native-eligibility");
         bool failed = false, cleared = false;
-        (bool Refused, string? Failure) codexFailing = (false, "unset"), claudeFailing = (false, "unset"), codexCleared = (false, "unset");
+        EligibilityHint codexFailing = default, claudeFailing = default, codexCleared = default;
         using (var store = new BrokerStore(Path.Combine(scratchOwner.Root, "store")))
         {
             await using var federation = new SlowDirectoryFederation(Guid.Empty);
             var adapter = new TraceAdapter("codex-native");
-            adapter.FailWith(new AdapterDiscoveryDiagnostic("codex_router_absent", "Synthetic router absent description"));
+            adapter.FailWith(new AdapterDiscoveryDiagnostic("codex_endpoint_not_listed", "Synthetic endpoint description"));
             var runtime = TraceRuntime(store, federation, adapter);
             runtime.Start(default);
             try
@@ -58,14 +62,17 @@ internal static partial class RuntimeLifecycleChecks
             }
             finally { await TraceDisposeAsync(runtime); }
         }
-        check(failed && codexFailing is (true, "codex_router_absent"), FailureOnRefusal);
-        check(claudeFailing is (true, null), FailureOwnAdapter);
-        check(cleared && codexCleared is (true, null), FailureCleared);
+        check(failed && codexFailing is { Refused: true, Guidance: true, Present: true, Value: "codex_endpoint_not_listed" }, FailureOnRefusal);
+        check(claudeFailing is { Refused: true, Guidance: true, Present: false }, FailureOwnAdapter);
+        check(cleared && codexCleared is { Refused: true, Guidance: true, Present: false }, FailureCleared);
     }
 
-    // One send through the production tool class, then the production error-result helper. Refused is whether the send was
-    // refused recipient_unavailable; Failure is the guidance's nativeDiscoveryFailure, null when the member is absent.
-    private static (bool Refused, string? Failure) EligibilityRefusal(BrokerRuntime runtime, Guid brokerId, SessionAddress sender, SessionAddress recipient)
+    // Refused: the send was refused recipient_unavailable. Guidance: AppendError added the guidance block. Present: the guidance
+    // object has a nativeDiscoveryFailure property at all (a JSON null counts as present). Value: its string value.
+    private readonly record struct EligibilityHint(bool Refused, bool Guidance, bool Present, string? Value);
+
+    // One send through the production tool class, then the production error-result helper.
+    private static EligibilityHint EligibilityRefusal(BrokerRuntime runtime, Guid brokerId, SessionAddress sender, SessionAddress recipient)
     {
         var context = new DefaultHttpContext();
         context.Items["agentbroker.identity"] = brokerId;
@@ -79,9 +86,10 @@ internal static partial class RuntimeLifecycleChecks
             ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "Synthetic refusal." })
         };
         BrokerRecoveryGuidance.AppendError(response, context);
-        if (response["content"]!.AsArray().Count != 2) return (refused, "no guidance");
+        if (response["content"]!.AsArray().Count != 2) return new(refused, false, false, null);
         using var hint = JsonDocument.Parse(response["content"]![1]!["text"]!.GetValue<string>());
-        return (refused, hint.RootElement.GetProperty("guidance").TryGetProperty("nativeDiscoveryFailure", out var value) ? value.GetString() : null);
+        bool present = hint.RootElement.GetProperty("guidance").TryGetProperty("nativeDiscoveryFailure", out var value);
+        return new(refused, true, present, present && value.ValueKind == JsonValueKind.String ? value.GetString() : null);
     }
 
     private sealed class EligibilityHttpContext : IHttpContextAccessor

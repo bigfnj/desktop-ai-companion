@@ -35,9 +35,9 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
 
     // Lane 1108-n (N-broker-native-eligibility-reason-01): each adapter's latest discovery pass failure code, absent while its
     // latest pass completed. Before this a sender refused for a native address learned only that the address was unavailable,
-    // never that the adapter could observe no session at all (from 2026-11-21 every Codex pass failed, the codex-ipc router
-    // being absent). A tool refusal about a local codex: or claude: address now carries its adapter's entry
-    // (BrokerRecoveryGuidance, nativeDiscoveryFailure). Codes only, as the events file holds them; never a description.
+    // never that the adapter's latest pass had failed and so observed no session. A tool refusal about a local codex: or
+    // claude: address now carries its adapter's entry (BrokerRecoveryGuidance, nativeDiscoveryFailure): a recent adapter
+    // observation, not a diagnosis of that thread. Codes only, as the events file holds them; never a description.
     private readonly ConcurrentDictionary<string, string> discoveryFailures = new(StringComparer.Ordinal);
 
     internal string? NativeDiscoveryFailure(SessionAddress address)

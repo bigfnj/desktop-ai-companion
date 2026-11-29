@@ -8,8 +8,9 @@ using System.Text.Json.Serialization;
 namespace AgentBroker.Worker;
 
 // NativeDiscoveryFailure (lane 1108-n, N-broker-native-eligibility-reason-01): when the refusal is about a local codex: or
-// claude: address and that adapter's latest discovery pass failed, its failure code (for example codex_router_absent:
-// no Codex router on this PC, so no Codex chat can be observed or woken). Absent otherwise, so earlier readers see no change.
+// claude: address and that adapter's latest discovery pass failed, its failure code (for example codex_endpoint_not_listed:
+// the configured Codex endpoint was not in the pipe listing on that pass). A recent adapter observation, never an instruction
+// to resend nor a diagnosis of that thread. Omitted otherwise, so earlier readers see no change.
 public sealed record RecoveryGuidance(string Code, string NextTool, string Advice, bool DeliveryMayHaveOccurred = false,
     AvailabilityDiagnostic? Availability = null, string? Operation = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NativeDiscoveryFailure = null);

@@ -25,7 +25,8 @@ if (args.SequenceEqual(new[] { "--discovery-invalidation-only" }))
     try { await DiscoveryInvalidationChecks.RunAsync(Check); Console.WriteLine($"AgentBroker discovery invalidation checks passed: {passed}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
-// Lane 1108-n (N-broker-native-eligibility-reason-01): an absent codex-ipc router is named before any pipe is created.
+// Lane 1108-n (N-broker-native-eligibility-reason-01): an endpoint missing from the pipe listing is named before any pipe is
+// created, and a cancelled caller sees its cancellation.
 if (args.SequenceEqual(new[] { "--router-presence-only" }))
 {
     try { await RouterPresenceChecks.RunAsync(Check); Console.WriteLine($"AgentBroker router presence checks passed: {passed}"); return 0; }
