@@ -20,7 +20,7 @@ Since 1.10.5 the pane keeps each explanation to one or two sentences. **Open the
 
 Metadata discovery defaults on. Native Codex peer delivery and Claude peer credential access default off. Enable a native adapter only after reviewing its [compatibility requirements](agentbroker-client-compatibility.md). Claude uses its peer-class token locally and delegates inbound acceptance, holding and refusal to the recipient's own policy. It never forwards that credential to another agent or workstation.
 
-Since 1.10.9 **Wake existing Codex sessions** and **Also wake updated Codex builds** opt nothing in: the router route they governed is retired, and Codex chats are woken only through the engine queue ("Codex chats: discovery, reading and queued wake", below). The rest of this paragraph describes Claude, and Codex before 1.10.9. The **Wake existing Codex sessions** and **Wake existing Claude sessions** switches allow idle wake into normally opened idle client sessions the broker can reach (a row with `Receive` and `WakeIdle`, below); a discovered session can still have no wake route, which the pane's wake count (`wake 1/2`) shows. They are needed for that behavior. MCP discovery, inbox polling and replies work without native wake, so the switches are separate opt-ins. Beneath each, **Also wake updated Codex builds** and **Also wake updated Claude builds** (both on by default; Claude's since the owner's decision of 2026-11-02) let a client build that is not exactly pinned be woken when Windows verifies its publisher's signature, so a client's own update does not stop wake-ups until a re-pin ships; off keeps exact pins only (`docs/agentbroker-client-compatibility.md`, "Update-tolerant native delivery contract"). Host 1.6.1 and module 1.0.2 refresh status in place without resetting pending edits; a worker that misses its startup deadline reports an unavailable state rather than remaining indefinitely at Starting.
+Since 1.10.9 **Wake existing Codex sessions** and **Also wake updated Codex builds** are no longer in the pane and opt nothing in: the router route they governed is retired, and Codex chats are woken only through the engine queue ("Codex chats: discovery, reading and queued wake", below). The rest of this paragraph describes Claude, and Codex before 1.10.9. The **Wake existing Codex sessions** and **Wake existing Claude sessions** switches allow idle wake into normally opened idle client sessions the broker can reach (a row with `Receive` and `WakeIdle`, below); a discovered session can still have no wake route, which the pane's wake count (`wake 1/2`) shows. They are needed for that behavior. MCP discovery, inbox polling and replies work without native wake, so the switches are separate opt-ins. Beneath each, **Also wake updated Codex builds** and **Also wake updated Claude builds** (both on by default; Claude's since the owner's decision of 2026-11-02) let a client build that is not exactly pinned be woken when Windows verifies its publisher's signature, so a client's own update does not stop wake-ups until a re-pin ships; off keeps exact pins only (`docs/agentbroker-client-compatibility.md`, "Update-tolerant native delivery contract"). Host 1.6.1 and module 1.0.2 refresh status in place without resetting pending edits; a worker that misses its startup deadline reports an unavailable state rather than remaining indefinitely at Starting.
 
 ### MCP connection status
 
@@ -148,8 +148,8 @@ moved to the new one.
 
 Three things are kept apart. Discovery: every such chat is listed. Reading: every row has `Receive` and `Reply`, so mail
 sent to it waits and the chat can read it with `read_inbox_page` on its own address. Queued wake: a row also gets `WakeIdle`
-only when the worker's queue-wake switch is on (`--codex-queue-wake true`; off by default, and the pane row that sets it is
-not in this build), the chat is in VS Code (desktop chats are listed and readable but not woken yet), its engine's image was verified, and the chat holds a grant. A send to a Codex row
+only when **Wake idle Codex chats with a queued notice** is on (off by default; the module then starts the worker with
+`--codex-queue-wake true`), the chat is in VS Code (desktop chats are listed and readable but not woken yet), its engine's image was verified, and the chat holds a grant. A send to a Codex row
 without `WakeIdle` returns a second block saying the chat cannot be woken and sees the message only if it reads its own
 `codex:` row.
 
@@ -164,11 +164,13 @@ lifetime, one wake per chat per minute, 12 per chat per hour and 30 per hour in 
 
 Grants. A chat is granted automatically when its own tool call carries the engine's `_meta.threadId` and the broker verifies,
 for that call, the connection's process, the bridge's input channel and the holder engine's image; the grant lasts while that
-engine runs. The worker also holds owner grants, seven days from the owner's action, and revokes either kind; a revoked
-automatic grant is not re-created by that engine's later calls. The pane controls for owner grants are not in this build.
-Grants are scoped to the chat and its Codex home and kept in `<data>\codex-wake-grants.json`. An owner grant will authorize
-the current Windows account, as every action over the control pipe does; it does not prove a click. Turning the switch off
-deletes no grant.
+engine runs. The owner can also grant a chat for seven days in the pane (pick a listed VS Code chat, or paste its thread ID
+and choose its Codex home) and stop either kind, including a grant whose Codex home is no longer set up; a revoked automatic
+grant is not re-created by that engine's later calls. A grant or a stop that could not be saved is reported as not saved; a
+stop that could not be saved still holds until the worker restarts. Grants are scoped to the chat and its Codex home and kept
+in `<data>\codex-wake-grants.json`; a file that cannot be read grants nothing and the Codex line says how to recover. An
+owner grant authorizes the current Windows account, as every action over the control pipe does; it does not prove a click.
+Turning the switch off deletes no grant.
 
 `whoami` answers a Codex chat only from that call's own verified identity, whether or not wake is on; otherwise a Codex caller
 still gets `no_native_session` and finds `codex:<CODEX_THREAD_ID>` in `list_sessions`.
@@ -180,7 +182,9 @@ new message. The broker never moves or copies mail between the two.
 
 After an AgentBroker or Codex update, the broker may be unable to match the image Codex is running for some chats
 (`bridge_outdated` or `image_mismatch_or_gone` in the events file). Those chats are not enrolled or woken until Codex, or that
-VS Code window, is restarted and a fresh check succeeds. Mail keeps working meanwhile.
+VS Code window, is restarted and a fresh check succeeds; the Codex line under Clients says so and clears on that fresh check.
+Mail keeps working meanwhile. AgentBroker also wakes no Codex chat while it runs as administrator, or when it cannot check
+whether it does.
 
 ### Display hints
 

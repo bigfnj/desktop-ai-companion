@@ -86,8 +86,15 @@ public sealed partial class AgentBrokerModule
             claudeDefault.Contains("Turn it off to wake exactly verified builds only.", StringComparison.Ordinal),
             "GUIDE_WAKE_DEFAULT_CLAUDE: the Claude paragraph binds the default-on disclosure and exact-build opt-out to that switch");
         string codexDefault = Block("p", "codex-update-tolerant");
-        check(codexDefault.Contains("For Codex, \"Also wake updated Codex builds\" (on by default)", StringComparison.Ordinal) &&
-            codexDefault.Contains("Turn it off to wake exactly verified builds only.", StringComparison.Ordinal),
-            "GUIDE_WAKE_DEFAULT_CODEX: the Codex paragraph binds the default-on disclosure and exact-build opt-out to that switch");
+        // Lane 1109-q (D5), re-pointed: the retired Codex rows opt nothing in, and the queued wake keeps the publisher check.
+        check(codexDefault.Contains("are no longer in the pane, and they opt nothing in.", StringComparison.Ordinal) &&
+            codexDefault.Contains("checks the OpenAI signature", StringComparison.Ordinal),
+            "GUIDE_WAKE_DEFAULT_CODEX: the Codex paragraph says the retired switches opt nothing in and the queued wake keeps the publisher check");
+        string codexWake = Block("section", "codex-wake");
+        check(codexWake.Contains("After updating AgentBroker or the Codex extension AgentBroker may not be able to match", StringComparison.Ordinal) &&
+            codexWake.Contains("Restart Codex, or that VS Code window.", StringComparison.Ordinal) &&
+            codexWake.Contains("Every listed chat can read its mail when it checks its inbox.", StringComparison.Ordinal) &&
+            codexWake.Contains("Desktop chats are listed and readable, but not woken yet.", StringComparison.Ordinal),
+            "GUIDE_CODEX_WAKE: the Codex chats section separates listing, reading and queued wake, and says what to do after an update");
     }
 }

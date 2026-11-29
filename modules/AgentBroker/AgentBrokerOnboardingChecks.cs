@@ -205,9 +205,10 @@ public sealed partial class AgentBrokerModule
             module.ApplyStatus(new(true, true, "running", view with { Sessions = [native, Codex(new(true, "code_engine")),
                 Codex(new(false, "foreign_holder")), Codex(new(false, "foreign_holder")), Codex(null)] }));
             string engines = pane.Load()["codexClient"];
-            check(engines.Contains("\u26A0 Engine binding (report only): 1 of 3 Codex sessions held by a Code or desktop engine; unbound: foreign_holder 2. Nothing is refused on it.", StringComparison.Ordinal) &&
+            // Lane 1109-q: the engine-binding line left the Codex client in 1.10.9 (rows exist only for a bound holder).
+            check(!engines.Contains("Engine binding", StringComparison.Ordinal) &&
                 !pane.Load()["claudeClient"].Contains("Engine binding", StringComparison.Ordinal),
-                "ENGINE_BINDING_LINE: the Codex client shows how many observed rows are bound, and the unbound reasons by count");
+                "ENGINE_BINDING_LINE: the Codex client no longer shows the report-only engine-binding line");
             module.ApplyStatus(new(true, true, "running", view with { Sessions = [native, Codex(null)] }));
             check(!pane.Load()["codexClient"].Contains("Engine binding", StringComparison.Ordinal),
                 "ENGINE_BINDING_LINE_ABSENT: with no observation reported there is no engine line");

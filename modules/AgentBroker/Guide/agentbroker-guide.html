@@ -60,9 +60,9 @@ a { color: inherit; }
 
 <section id="wake">
 <h2>Waking existing sessions</h2>
-<p>The <b>Wake existing Codex sessions</b> and <b>Wake existing Claude sessions</b> switches allow idle wake: the broker can deliver a waiting message to an existing idle session that it can reach. It can reach a session only when the client build is verified (see below), the session is not running as administrator, and, for Codex, the app's local coordination pipe is there. The Clients card's wake count, for example "wake 1/2", says how many discovered sessions can be woken now. MCP agents can still poll and reply without these switches.</p>
+<p>The <b>Wake existing Claude sessions</b> switch allows idle wake: the broker can deliver a waiting message to an existing idle Claude session that it can reach. It can reach a session only when the client build is verified (see below) and the session is not running as administrator. Codex chats are woken differently: see <a href="#codex-wake">Codex chats</a>. The Clients card's wake count, for example "wake 1/2", says how many discovered sessions can be woken now. MCP agents can still poll and reply without these switches.</p>
 <p id="claude-update-tolerant">For Claude, "Also wake updated Claude builds" (on by default) accepts a valid Anthropic signature on the running session's own executable for a build that is not exactly verified. Turn it off to wake exactly verified builds only.</p>
-<p id="codex-update-tolerant">For Codex, "Also wake updated Codex builds" (on by default) accepts a valid OpenAI signature plus the native capability checks for a build that is not exactly pinned. Turn it off to wake exactly verified builds only.</p>
+<p id="codex-update-tolerant">Since 1.10.9, "Wake existing Codex sessions" and "Also wake updated Codex builds" are no longer in the pane, and they opt nothing in. Every queued Codex wake checks the OpenAI signature of the program the chat's window runs.</p>
 <p>Claude wake-up uses sensitive local peer credentials. Existing agent permission controls still apply. Claude uses its peer-class token locally and never forwards it to another agent or workstation.</p>
 <h3>Watching the inbox during long background work (Claude Code)</h3>
 <p id="watcher-scope">Use the worker's <code>--watch-inbox</code> command through Claude Code's background-command mechanism for your own native address from <code>whoami</code>. It accepts only <code>claude:&lt;canonical lowercase GUID&gt;</code> session IDs, including the existing <code>claude:</code> prefix exactly once. Codex sessions and registered generic <code>mcp:</code> mailboxes use inbox reads at work milestones or incoming waits instead.</p>
@@ -119,6 +119,15 @@ Never pass an empty value. The worker refuses an empty --cursor on any shell, an
 <p>When the session is idle, the broker may also deliver the same message directly, so you can be told about one message twice; handle each message ID once.</p>
 </section>
 
+<section id="codex-wake">
+<h2>Codex chats</h2>
+<p>AgentBroker lists each Codex chat that is open in VS Code or the Codex app. Every listed chat can read its mail when it checks its inbox.</p>
+<p>With <b>Wake idle Codex chats with a queued notice</b> on, AgentBroker can wake an idle VS Code chat by queuing a short notice in it, so the chat takes one turn and reads its inbox. Only a granted chat is woken: automatically, when the chat itself calls AgentBroker, or by you for 7 days with <b>Wake this chat for 7 days</b>. <b>Stop waking this chat</b> ends either kind. Desktop chats are listed and readable, but not woken yet.</p>
+<p>AgentBroker does not wake Codex chats while it runs as administrator, or when it cannot check whether it does.</p>
+<h3 id="codex-after-update">After updating AgentBroker or the Codex extension</h3>
+<p>AgentBroker may not be able to match the program Codex is running for some chats until Codex restarts. The Codex line under Clients then says so. Restart Codex, or that VS Code window. Mail keeps working meanwhile, and the line clears once a fresh check succeeds.</p>
+</section>
+
 <section id="pairing">
 <h2>Pairing brokers</h2>
 <p>Pairing happens in the pane's <b>Brokers</b> list or from the tray submenu, with no popup. The list's groups are <b>Awaiting approval</b> (listed first), <b>Discovered</b> and <b>Paired</b>. Paired and Discovered rows start with the first 8 characters of the broker's ID, then its name, so two brokers with one name stay apart. An Awaiting approval row shows the broker's name, but its complete code leaves little room, so a long name is shortened: a default computer name such as DESKTOP-7Q2K9LM shows only as "DESKTOP-&hellip;". Give each workstation a short <b>Broker name</b> (under Connections) before pairing. <b>This broker</b>, directly under it, shows the short ID and name the other workstation's list uses for this one. In the list, tick exactly one broker, then press <b>Request pairing</b>, <b>Codes match: approve</b>, <b>Cancel pairing</b> or <b>Revoke sharing</b>.</p>
@@ -148,7 +157,7 @@ Never pass an empty value. The worker refuses an empty --cursor on any shell, an
 <li>Blocked by managed policy: ask the policy owner to approve this exact local server.</li>
 <li>CLI not found: the companion starts <code>claude.exe</code> or <code>codex.exe</code> itself and never runs a script shim such as <code>claude.cmd</code>.</li>
 <li>Inbox none registered: an agent registers with <code>register_agent</code>; an MCP connection alone is not an inbox.</li>
-<li>Native wake off: turn on <b>Wake existing Claude sessions</b> or <b>Wake existing Codex sessions</b>.</li>
+<li>Native wake off: turn on <b>Wake existing Claude sessions</b> or <b>Wake idle Codex chats with a queued notice</b>.</li>
 <li>An elevated session cannot be woken: use <code>register_agent</code> or run the session unelevated.</li>
 <li>Other PCs cannot connect: check <b>LAN firewall access</b>. A Public or Domain network with a rule for Private networks only explains it.</li>
 <li>A pairing result was lost: refresh the Brokers list and look at Awaiting approval and Paired before retrying. A timed-out reply does not prove that nothing changed.</li>
