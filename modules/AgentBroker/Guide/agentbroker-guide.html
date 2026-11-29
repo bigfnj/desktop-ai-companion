@@ -121,8 +121,8 @@ Never pass an empty value. The worker refuses an empty --cursor on any shell, an
 
 <section id="codex-wake">
 <h2>Codex chats</h2>
-<p>AgentBroker lists each Codex chat that is open in VS Code or the Codex app. Every listed chat can read its mail when it checks its inbox.</p>
-<p>With <b>Wake idle Codex chats with a queued notice</b> on, AgentBroker can wake an idle VS Code chat by queuing a short notice in it, so the chat takes one turn and reads its inbox. Only a granted chat is woken: automatically, when the chat itself calls AgentBroker, or by you for 7 days with <b>Wake this chat for 7 days</b>. <b>Stop waking this chat</b> ends either kind. Desktop chats are listed and readable, but not woken yet.</p>
+<p>AgentBroker lists the open Codex chats it can find in VS Code or the Codex app. Every listed chat can read its mail when it checks its inbox.</p>
+<p>With <b>Wake idle Codex chats with a queued notice</b> on, AgentBroker can queue a short notice in an idle VS Code chat that asks it to take a turn and read its inbox. AgentBroker knows only that the notice was queued; the turn and the read happen later, in the chat. Only a granted chat is woken: automatically, when the chat itself calls AgentBroker, or by you for 7 days with <b>Wake this chat for 7 days</b>. <b>Stop waking this chat</b> ends either kind. Desktop chats are listed and readable, but not woken yet.</p>
 <p>AgentBroker does not wake Codex chats while it runs as administrator, or when it cannot check whether it does.</p>
 <h3 id="codex-after-update">After updating AgentBroker or the Codex extension</h3>
 <p>AgentBroker may not be able to match the program Codex is running for some chats until Codex restarts. The Codex line under Clients then says so. Restart Codex, or that VS Code window. Mail keeps working meanwhile, and the line clears once a fresh check succeeds.</p>

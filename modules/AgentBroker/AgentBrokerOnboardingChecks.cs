@@ -193,7 +193,7 @@ public sealed partial class AgentBrokerModule
             command.Throw = null; command.ThrowFor = null;
 
             check(claude.Contains("\u26A0 Native wake off: 1 open Claude session discovered", StringComparison.Ordinal) &&
-                codex.Contains("\u26A0 Native wake off: 0 open Codex sessions discovered", StringComparison.Ordinal),
+                codex.Contains("Codex: 0 open chats found; queued wake is off.", StringComparison.Ordinal),
                 "onboarding: native wake support is its own line per client and defaults to off");
             module.ApplyStatus(new(true, true, "running", view with { AdapterErrors = new Dictionary<string, string> { ["codex-native"] = "unsupported_vscode_router 9.9.9" } }));
             check(pane.Load()["codexClient"].Contains("\u2717 Native: the Codex adapter reports unsupported_vscode_router 9.9.9.", StringComparison.Ordinal) &&
@@ -244,7 +244,7 @@ public sealed partial class AgentBrokerModule
             string codexNoted = pane.Load()["codexClient"];
             string[] codexNoteLines = codexNoted.Split('\n');
             paneNoteRendering.Add(("codex-combined", codexNoteLines.Contains("\u26A0 " + codexTolerant) && codexNoteLines.Contains("\u26A0 " + codexOtherNote) &&
-                codexNoted.Contains("Native wake off: 1 open Codex session", StringComparison.Ordinal) &&
+                codexNoted.Contains("Codex: 1 open chat found; queued wake is off.", StringComparison.Ordinal) &&
                 !codexNoted.Contains("\u2717 Native", StringComparison.Ordinal) &&
                 !codexNoted.Contains("codex_update_tolerant_delivery", StringComparison.Ordinal) &&
                 !pane.Load()["claudeClient"].Contains("Known unreviewed builds", StringComparison.Ordinal) &&
@@ -263,7 +263,7 @@ public sealed partial class AgentBrokerModule
             check(wrappedNote.Length > 1 && wrappedNote.Skip(1).All(label => label.StartsWith("  ", StringComparison.Ordinal)) &&
                 string.Join(" ", wrappedNote.Select(label => label[2..])) == codexTolerant &&
                 codexTrayNotes.All(label => label.Length <= 120) &&
-                codexTrayNotes.Any(label => label.Contains("Native wake off: 1 open Codex session", StringComparison.Ordinal)) &&
+                codexTrayNotes.Any(label => label.Contains("Codex: 1 open chat found; queued wake is off.", StringComparison.Ordinal)) &&
                 !codexTrayNotes.Any(label => label.Contains("codex_update_tolerant_delivery", StringComparison.Ordinal)),
                 "CODEX_TOLERANT_TRAY_NOTE_WHOLE: actual Codex tray children preserve both build names and the complete signature sentence in bounded continuation items");
             module.ApplyStatus(new(true, true, "running", view));

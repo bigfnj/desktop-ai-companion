@@ -45,8 +45,6 @@ public sealed partial class AgentBrokerModule
                 cross + " Inbox: none registered. An agent registers with register_agent; an MCP connection alone is not an inbox."),
             ("wake-off-no-route", a.Claude, a.Tray, warn + " Native wake off: 1 open Claude session discovered.",
                 warn + " Native wake off: 1 open Claude session discovered. Enable Wake existing Claude sessions to allow idle wake."),
-            ("wake-off-zero", a.Codex, a.Tray, warn + " Native wake off: 0 open Codex sessions discovered.",
-                warn + " Native wake off: 0 open Codex sessions discovered. Turn on Wake idle Codex chats with a queued notice."),
             ("discovery-off", b.Codex, b.Tray, warn + " Native: discovery of open Codex sessions is off.",
                 warn + " Native: discovery of open Codex sessions is off; MCP agents still wait or poll."),
         };
