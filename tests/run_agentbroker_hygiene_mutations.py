@@ -2000,6 +2000,20 @@ WITNESSES = (
 ) + ATTACHMENT_WITNESSES + ATTACHMENT_R2_WITNESSES + ATTACHMENT_R2B_WITNESSES + ATTACHMENT_R5_WITNESSES + ATTACHMENT_R6_WITNESSES + ATTACHMENT_R7_WITNESSES + NATIVE_R1_WITNESSES + NATIVE_R1_GRACE_WITNESSES
 # 1.10.6 lane N round 2: appended as its own statement, so no line above changes (DEC 237).
 WITNESSES = WITNESSES + NATIVE_R2_TRACE_WITNESSES + NATIVE_R2_STAGE_WITNESSES + NATIVE_R2_ADVISORY_WITNESSES + NATIVE_R2_OUTAGE_WITNESSES
+# ---- lane 1108-t ---- AgentBroker 1.10.8, N-bd-w4-coordinator-01: the worker's startup-cleanup line names the component
+# and the exception type, and StartupCleanupChecks asserts it (--startup-cleanup-only). Its own statement, as above.
+LANE_1108T_STARTUP_CLEANUP = "tools/AgentBroker.Worker/WorkerApplication.cs"
+LANE_1108T_WITNESSES = (
+    Witness("startup-cleanup-line-bare-again", LANE_1108T_STARTUP_CLEANUP, "worker", ("--startup-cleanup-only",),
+            (('        "agentbroker: startup_cleanup_failed component=" + component + " type=" + error.GetType().Name;',
+              '        "agentbroker: startup_cleanup_failed";', 1),),
+            "partial startup names the one cleanup that failed, by component and exception type"),
+    Witness("startup-cleanup-adapter-unnamed", LANE_1108T_STARTUP_CLEANUP, "worker", ("--startup-cleanup-only",),
+            (('await CleanupAsync("adapter:" + adapter.Id, () => adapter.DisposeAsync().AsTask());',
+              'await CleanupAsync("adapter", () => adapter.DisposeAsync().AsTask());', 1),),
+            "partial startup names the one cleanup that failed, by component and exception type"),
+)
+WITNESSES = WITNESSES + LANE_1108T_WITNESSES
 
 
 def sha256(data: bytes) -> str:
@@ -2088,6 +2102,8 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
 EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", ("--native-stage-events-only",)): 9,
                         ("worker", ("--advisory-kinds-only",)): 6, ("worker", ("--stdio-bridge-restart-only",)): 3})
+# AgentBroker 1.10.8 lane T: --startup-cleanup-only measured 5 (exit 0) on the lane's build.
+EXPECTED_COUNTS.update({("worker", ("--startup-cleanup-only",)): 5})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

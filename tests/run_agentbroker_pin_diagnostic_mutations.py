@@ -163,7 +163,9 @@ def mutation_artifact(source: str) -> str:
 # Evidence: E/lanes/D2/r2/checks/worker-existing-measured-20261114T105100028Z-6f80d159.stdout.log,
 # SHA256 53A58005EB6265895347FF5D850EB94BEF0464D81685EECBBAF5DA3ADD616B40; reported to the lead first.
 # The +10 comprises seven benchmark diagnostics and three pagination assertions before the cut-off.
-EXISTING_COUNTS = {"worker": 986, "desktop": 157}
+# 986 -> 987 (2026-11-28, AgentBroker 1.10.8 lane T, N-bd-w4-coordinator-01): StartupCleanupChecks, which the existing suite
+# runs, asserts which startup cleanup failed; --existing-tests-only measured 987 (exit 0, 131 s) on the lane's build.
+EXISTING_COUNTS = {"worker": 987, "desktop": 157}
 FOCUSED_COUNTS = {"worker": 92, "desktop": 23}  # desktop 15 -> 23: installed-version image-mismatch witnesses and layout controls
 CLAUDE_SCENARIOS = ("early-reject", "unsupported-version", "hash-mismatch", "mixed", "recovery", "bounded-snapshot")
 
