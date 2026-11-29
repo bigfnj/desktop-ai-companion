@@ -165,7 +165,9 @@ def mutation_artifact(source: str) -> str:
 # The +10 comprises seven benchmark diagnostics and three pagination assertions before the cut-off.
 # 986 -> 987 (2026-11-28, AgentBroker 1.10.8 lane T, N-bd-w4-coordinator-01): StartupCleanupChecks, which the existing suite
 # runs, asserts which startup cleanup failed; --existing-tests-only measured 987 (exit 0, 131 s) on the lane's build.
-EXISTING_COUNTS = {"worker": 987, "desktop": 157}
+# 987 -> 988 (same lane, N-bd-int-w3-31): ScratchLifetimeChecks asserts a throwing ToolFixture constructor removes its scratch;
+# --existing-tests-only measured 988 (exit 0) on the lane's build.
+EXISTING_COUNTS = {"worker": 988, "desktop": 157}
 FOCUSED_COUNTS = {"worker": 92, "desktop": 23}  # desktop 15 -> 23: installed-version image-mismatch witnesses and layout controls
 CLAUDE_SCENARIOS = ("early-reject", "unsupported-version", "hash-mismatch", "mixed", "recovery", "bounded-snapshot")
 

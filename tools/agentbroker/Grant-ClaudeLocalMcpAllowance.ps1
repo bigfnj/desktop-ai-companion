@@ -423,7 +423,14 @@ public static class ClaudeUserGrant {
 '@
 
 if ($SelfTest) {
-    $fixtureRoot = [IO.Path]::Combine($PSScriptRoot, 'user-grant-selftest-' + [Guid]::NewGuid().ToString('N'))
+    # Under TEMP, never the checkout (N-bd-int-w3-31): created beside this script, a cleanup that failed left an untracked
+    # user-grant-selftest-* folder in tools\agentbroker, which .gitignore does not cover, reported only as FixtureCleaned false.
+    $fixtureParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+    $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')).TrimEnd('\') + '\'
+    if (($fixtureParent.TrimEnd('\') + '\').StartsWith($checkout, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'GRANT_SELFTEST_FIXTURE_INSIDE_CHECKOUT: TEMP is inside the repository; start the self-test with TEMP outside it.'
+    }
+    $fixtureRoot = [IO.Path]::Combine($fixtureParent, 'user-grant-selftest-' + [Guid]::NewGuid().ToString('N'))
     [void] [IO.Directory]::CreateDirectory($fixtureRoot)
     $count = 0
     $selfTestError = $null
@@ -434,7 +441,7 @@ if ($SelfTest) {
         $selfTestError = $_
     } finally {
         # Only direct ordinary files in our exact newly created fixture; never traverse links.
-        try { [ClaudeUserGrant]::CleanupSelfTest($fixtureRoot, $PSScriptRoot) }
+        try { [ClaudeUserGrant]::CleanupSelfTest($fixtureRoot, $fixtureParent) }
         catch { $cleanupError = $_ }
     }
     $cleaned = -not [IO.Directory]::Exists($fixtureRoot)

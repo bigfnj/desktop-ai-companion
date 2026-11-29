@@ -212,14 +212,19 @@ function Find-ArchiveMarkers([string]$Archive, $Markers, [scriptblock]$Inspect =
     $found = @{}
     foreach ($key in $Markers.Keys) { $found[$key] = $false }
     $pattern = (@($Markers.Values) | ForEach-Object { [regex]::Escape($_) }) -join '|'
+    $scanCut = $false
     foreach ($member in $members) {
         $inspected = & $Inspect -Arguments @('--member', $member, '--pattern', $pattern, '--context', '0', '--limit', '64')
         if ($inspected.ExitCode -ne 0) { return $null }
+        # The inspector returns at most 64 matching lines per member, so a member with more can hide a marker past the cut
+        # (N-bd-int-w3-31). A marker still missing after such a scan is unproven, as an uninspected archive tail is above.
+        if (@($inspected.Lines).Count -ge 64) { $scanCut = $true }
         foreach ($line in @($inspected.Lines)) {
             try { $excerpt = ($line | ConvertFrom-Json).excerpt } catch { return $null }
             foreach ($key in $Markers.Keys) { if ([string]$excerpt -ceq [string]$Markers[$key]) { $found[$key] = $true } }
         }
     }
+    if ($scanCut -and @($found.Values | Where-Object { -not $_ }).Count -gt 0) { return $null }
     return $found
 }
 
@@ -1024,6 +1029,17 @@ function Invoke-SelfTest {
             else { [pscustomobject]@{ ExitCode = 0; Lines = @() } }
         }
         Assert ($null -eq $archiveBound) 'REPIN_ARCHIVE_MEMBER_BOUND: an uninspected archive tail remains unavailable coverage'
+        # N-bd-int-w3-31: a member scan that reached the inspector's 64-line limit with a marker still missing is unproven,
+        # not a missing marker. WITNESS: 63 lines, below the limit, still establish genuine absence.
+        $scanAt = { param([int]$Count) Find-ArchiveMarkers 'synthetic.asar' $script:CodexDesktopMarkers {
+            param($Arguments)
+            if ($Arguments -contains '--list-prefix') { [pscustomobject]@{ ExitCode = 0; Lines = @('{"member":".vite/build/synthetic.js"}') } }
+            else { [pscustomobject]@{ ExitCode = 0; Lines = @(1..$Count | ForEach-Object { '{"excerpt":"synthetic unrelated line ' + $_ + '"}' }) } }
+        }.GetNewClosure() }
+        $belowLimit = & $scanAt 63
+        Assert ($null -ne $belowLimit -and @($belowLimit.Values | Where-Object { $_ }).Count -eq 0) 'REPIN_ARCHIVE_SCAN_BELOW_LIMIT_WITNESS: a member scan below the 64-line limit establishes absence'
+        $atLimit = & $scanAt 64
+        Assert ($null -eq $atLimit) 'REPIN_ARCHIVE_SCAN_CUT: a member scan that reached its 64-line limit with a marker missing is unproven coverage'
         $state = @{ Signature = [pscustomobject]@{ Status = 'Valid'; Subject = 'CN="Anthropic, PBC", O="Anthropic, PBC", C=US' }
             Version = '2.1.310'; Hash = $hexC; Markers = $all; Protected = $true; ArchiveMarkers = $null }
         $providers = @{

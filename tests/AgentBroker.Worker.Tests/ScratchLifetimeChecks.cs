@@ -18,6 +18,20 @@ internal static class ScratchLifetimeChecks
         fixture.Register("Synthetic cleanup witness");
         await fixture.DisposeAsync();
         check(!Path.Exists(fixtureRoot), "SCRATCH_FIXTURE_WIRING: the real shared fixture closes the store and removes its root");
+        // N-bd-int-w3-31 (2): limits the store refuses make the fixture's constructor throw after it created its scratch root;
+        // that root is gone afterwards. WITNESS in the same check: the constructor did throw, so the count is not unchanged
+        // because nothing was created.
+        string scratchParent = Path.GetDirectoryName(fixtureRoot)!;
+        int refusedBefore = Directory.GetDirectories(scratchParent, "fixture-refused-*").Length;
+        bool constructorThrew = false;
+        try
+        {
+            var unexpected = new ToolFixture("fixture-refused", new AgentBroker.Core.BrokerLimits(MaximumMessages: 0));
+            await unexpected.DisposeAsync();
+        }
+        catch (ArgumentOutOfRangeException) { constructorThrew = true; }
+        check(constructorThrew && Directory.GetDirectories(scratchParent, "fixture-refused-*").Length == refusedBefore,
+            "SCRATCH_FIXTURE_CONSTRUCTOR_FAILURE: a fixture whose constructor throws removes the scratch root it created");
 
         using (var audit = new ScratchAudit())
         {

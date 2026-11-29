@@ -7092,6 +7092,19 @@ CASES = (
      b'        MixedInitializeSessionIssued = observed.MixedSessionIssued,\n',
      b'        MixedInitializeSessionIssued = observed.MixedSessionIssued, MixedRevisionUsedForNegotiation = false,\n',
      "lane 1108-t: the MCP transport probe's PASS receipt sets no member to a literal true or false"),
+    # N-bd-int-w3-31 (4): the Claude smoke probe opens the native pipe with no impersonation level again.
+    ('lane 1108-t: the Claude smoke probe opens the native pipe with no impersonation level again (N-bd-int-w3-31)',
+     os.path.join(REPO, "tools", "AgentBroker.ClaudeSmokeProbe", "PipeOwnerProbe.cs"),
+     b'            await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous,\n'
+     b'                TokenImpersonationLevel.Identification);\n',
+     b'            await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);\n',
+     "lane 1108-t: the Claude smoke probe opens the native pipe at Identification, as the production client does"),
+    # N-bd-int-w3-31 (1): the install stops publishing its settings stage through Publish-NewSettingsStage.
+    ('lane 1108-t: the install moves its settings stage itself instead of through Publish-NewSettingsStage (N-bd-int-w3-31)',
+     os.path.join(REPO, "tools", "agentbroker", "Install-LocalAgentBroker.ps1"),
+     b'        Publish-NewSettingsStage $dataStage $moduleData $dataParent\n',
+     b'        [IO.Directory]::Move($dataStage, $moduleData)\n',
+     "lane 1108-t: the install publishes its new settings stage through Publish-NewSettingsStage"),
     # ---- lane bl/d round 2 ----
     # N-audit-1106-233 (revised 2026-11-28): LoadFrom no longer names the legacy folders, or a move comes back.
     ('lane bl/d r2: LoadFrom never moves a legacy data folder (N-audit-1106-233)',

@@ -27,13 +27,24 @@ internal sealed class ToolFixture : IAsyncDisposable
     {
         scratch = OwnedScratch.Create(name);
         Root = scratch.Root;
-        Store = new BrokerStore(Path.Combine(Root, "store"), limits, clock ?? Clock);
-        Attachments = attachments is { } enabled
-            ? new AgentBroker.Worker.Attachments.AttachmentStore(Path.Combine(Root, "data"), Store, enabled, clock ?? Clock, attachmentLimits) : null;
-        Runtime = new BrokerRuntime(Store, federation ?? new NoPeers(), adapters ?? [], new SessionPreferences(Root), clock ?? Clock, callers)
-            { Attachments = Attachments };
-        Context.Items["agentbroker.identity"] = Store.BrokerId;
-        Tools = new BrokerTools(Runtime, new FixedHttpContextAccessor { HttpContext = Context });
+        try
+        {
+            Store = new BrokerStore(Path.Combine(Root, "store"), limits, clock ?? Clock);
+            Attachments = attachments is { } enabled
+                ? new AgentBroker.Worker.Attachments.AttachmentStore(Path.Combine(Root, "data"), Store, enabled, clock ?? Clock, attachmentLimits) : null;
+            Runtime = new BrokerRuntime(Store, federation ?? new NoPeers(), adapters ?? [], new SessionPreferences(Root), clock ?? Clock, callers)
+                { Attachments = Attachments };
+            Context.Items["agentbroker.identity"] = Store.BrokerId;
+            Tools = new BrokerTools(Runtime, new FixedHttpContextAccessor { HttpContext = Context });
+        }
+        catch
+        {
+            // N-bd-int-w3-31 (2): a throw while the store, attachments or runtime were built left the scratch root created
+            // above behind. What was built is released and the root removed before the throw goes on.
+            try { if (Runtime is not null) Runtime.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            finally { try { Store?.Dispose(); } finally { scratch.Dispose(); } }
+            throw;
+        }
     }
     // Each concurrent request owns its transport metadata. HttpContextAccessor uses a static
     // AsyncLocal holder, so separate instances still interfere when tests share one execution flow.
