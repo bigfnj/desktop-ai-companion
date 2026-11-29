@@ -19,7 +19,9 @@ allows three times in a row per message before the fourth settles `Uncertain` (`
 The busy error and a missing owner restart that count; the three provider deferrals neither count toward it nor restart
 it (`CodexNativeAdapter.ResetsPreFrameCount`). Generic failures after the message ID is reserved remain uncertain. Native acceptance remains `Submitted` until a separate exact recipient receipt.
 
-Codex delivery needs the `codexPeerMessages` opt-in. In strict mode (the worker's own default, and the module's when
+This paragraph describes the retired router adapter: since 1.10.9 queued Codex wake follows the `codexQueueWake` switch
+instead (off by default), and `codexPeerMessages` opts nothing in. The router's Codex delivery needed the
+`codexPeerMessages` opt-in. In strict mode (the worker's own default, and the module's when
 "Also wake updated Codex builds" is off), `CodexNativeProvider.Authorize`
 admits a binding only when its router matched an exact reviewed image and every running Code-owned engine matched
 its exact extension profile. A router that fails its exact pin but passes Windows-verified publisher trust is
