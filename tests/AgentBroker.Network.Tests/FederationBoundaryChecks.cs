@@ -127,14 +127,24 @@ internal static class FederationBoundaryChecks
         BrokerMessage Message(string text) => new(Guid.NewGuid(), Guid.NewGuid(), null, sender.Address, recipient.Address, text,
             clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(5));
         int connects = 0;
-        a.Federation.SocketConnect = (_, _, token) => { Interlocked.Increment(ref connects); return new ValueTask(Task.Delay(Timeout.Infinite, token)); };
+        var connecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        a.Federation.SocketConnect = (_, _, token) =>
+        {
+            Interlocked.Increment(ref connects); connecting.TrySetResult();
+            return new ValueTask(Task.Delay(Timeout.Infinite, token));
+        };
 
-        // The request's end, here its caller's cancellation, arrives while its connect is still unanswered.
+        // The request's end, here its caller's cancellation, arrives once its connect is pending and unanswered.
         var direct = Message("Synthetic unanswered-connect submission.");
         Exception? thrown = null;
-        using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(500)))
-            try { await a.Federation.SubmitAsync(peer, direct, cancel.Token); }
+        using (var cancel = new CancellationTokenSource())
+        {
+            var submitting = a.Federation.SubmitAsync(peer, direct, cancel.Token);
+            await Task.WhenAny(connecting.Task, submitting).WaitAsync(TimeSpan.FromSeconds(10));
+            cancel.Cancel();
+            try { await submitting; }
             catch (Exception error) { thrown = error; }
+        }
         check(thrown is PeerSubmissionNotStartedException { BrokerId: var notStarted } && notStarted == peer.BrokerId &&
             Volatile.Read(ref connects) == 1 && b.Store.FindReceipt(direct.Id) is null,
             "FEDERATION_UNANSWERED_CONNECT_NOT_STARTED: a request that ends while its connect is unanswered is proven not submitted");
