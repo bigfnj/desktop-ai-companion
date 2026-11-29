@@ -61,12 +61,13 @@ public sealed partial class AgentBrokerModule
 
     // One choice in the Codex chat list. A live row (GrantId empty) names a discovered VS Code chat and its home index; a saved
     // grant names its own stable GrantId (R5) and, when its home is still configured, that home's index (else -1).
-    internal sealed record CodexWakeChoiceTarget(Guid Thread, int Home, Guid GrantId);
+    internal sealed record CodexWakeChoiceTarget(Guid Thread, int Home, Guid GrantId, string Kind = "");
     // What an action sends: the control operation, the request Id (thread, or GrantId for codex-wake-revoke-grant) and the
     // home index for the index routes.
     internal sealed record CodexWakeOperation(string Operation, Guid Id, int? HomeIndex, Guid Thread, int Home);
 
     internal const string CodexWakeStaleChoice = "That choice is out of date. Press Refresh status and choose again.";
+    internal const string CodexWakePendingStop = "Stopping this chat was not saved yet. Press Stop waking this chat to try again.";
 
     // P1 and P4 (round 3): every choice's text names its exact identity: the full thread ID, the home, and for a saved grant
     // its own id, so no two saved grants share a choice (two former homes of one thread, two threads alike in eight digits)
@@ -82,7 +83,7 @@ public sealed partial class AgentBrokerModule
                 new(row.ThreadId, row.HomeIndex, Guid.Empty));
         foreach (var grant in (view?.Grants ?? []).Where(grant => grant is not null && grant.ThreadId != Guid.Empty && grant.GrantId != Guid.Empty)
             .OrderBy(grant => grant.ThreadId).ThenBy(grant => grant.GrantId))
-            result.TryAdd(CodexWakeGrantChoice(grant), new(grant.ThreadId, grant.HomeIndex is 0 or 1 ? grant.HomeIndex : -1, grant.GrantId));
+            result.TryAdd(CodexWakeGrantChoice(grant), new(grant.ThreadId, grant.HomeIndex is 0 or 1 ? grant.HomeIndex : -1, grant.GrantId, grant.Kind));
         return result;
     }
 
@@ -112,6 +113,8 @@ public sealed partial class AgentBrokerModule
         if (chosen is null || chosen == CodexWakeChooseOption || chosen.Length == 0) { refusal = "Choose a chat, or paste its thread ID."; return null; }
         if (!CodexWakeChoices(current).TryGetValue(chosen, out var target)) { refusal = CodexWakeStaleChoice; return null; }
         if (target.GrantId != Guid.Empty && !grant) return new("codex-wake-revoke-grant", target.GrantId, null, target.Thread, target.Home);
+        // P2 extra (round 3): a stop that was not saved is retried with Stop, whatever its home.
+        if (target.Kind == "revocation_not_saved") { refusal = CodexWakePendingStop; return null; }
         if (target.Home < 0) { refusal = "That chat's Codex home is no longer set up here."; return null; }
         return new(grant ? "codex-wake-grant" : "codex-wake-revoke", target.Thread, target.Home, target.Thread, target.Home);
     }
@@ -120,17 +123,45 @@ public sealed partial class AgentBrokerModule
     {
         // Nothing is sent unless the broker can be reached; past this point a missing answer means the outcome is unknown (P2).
         if (BrokerActionUnavailable() is { } unavailable) return unavailable;
-        if (grant && !settings.CodexQueueWake) return "Turn on " + CodexQueueWakeLabel + ", save, then try again.";
+        // P8: what decides is the running worker; saving the switch never changes one that is already running.
+        if (grant && !RunningCodexWake)
+            return settings.CodexQueueWake ? CodexSavedOnRunningOffLine : "Turn on " + CodexQueueWakeLabel + ", save, then try again.";
         if (CodexWakeResolve(values, snapshot?.CodexWake, grant, out string refusal) is not { } operation) return refusal;
         int current = generation;
         ControlResponse? response = await SendAsync(new(operation.Operation, operation.Id, HomeIndex: operation.HomeIndex));
         if (shutDown || generation != current) return BrokerActionRestarted;
+        if (response is null)
+        {
+            // P2 extra: the change may have been saved before the reply was lost; a fresh status can say which.
+            ControlResponse? status = await SendAsync(new("status"));
+            if (shutDown || generation != current) return BrokerActionRestarted;
+            return CodexWakeRefreshedOutcome(status?.Snapshot?.CodexWake, operation, grant) ?? CodexWakeNoAnswer;
+        }
         return CodexWakeResultText(response, grant, operation.Thread, operation.Home);
     }
 
     // R2 and P2: only a saved change reads as done; a missing answer after sending is an unknown outcome, never "nothing
     // changed"; a grant's expiry is read for this thread AND this home.
     internal const string CodexWakeNoAnswer = "The broker did not answer, so the change may or may not have been made. Press Refresh status and check the list.";
+
+    // P2 extra: what a status read after a lost reply shows, or null when it cannot say (no status, no Codex view).
+    internal static string? CodexWakeRefreshedOutcome(CodexWakeView? view, CodexWakeOperation operation, bool grant)
+    {
+        if (view is null) return null;
+        string chat = "chat " + operation.Thread.ToString("N")[..8];
+        var grants = view.Grants.Where(g => g is not null).ToArray();
+        if (grant)
+            return grants.FirstOrDefault(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home && g.Kind == "owner")?.ExpiresAt is { } until
+                ? "No answer from the broker, but the refreshed list shows " + chat + " can be woken until " + LocalTime(until) + "."
+                : "No answer from the broker, and the refreshed list shows no grant for " + chat + ": it was not made.";
+        var left = operation.Operation == "codex-wake-revoke-grant"
+            ? grants.Where(g => g.GrantId == operation.Id).ToArray()
+            : grants.Where(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home).ToArray();
+        if (left.Length == 0) return "No answer from the broker, but the refreshed list shows " + chat + " is no longer woken.";
+        return left.All(g => g.Kind == "revocation_not_saved")
+            ? "Stopped for now, but not saved: it may come back after a restart."
+            : "No answer from the broker, and the refreshed list still shows " + chat + ": it was not stopped.";
+    }
 
     internal static string CodexWakeResultText(ControlResponse? response, bool grant, Guid thread, int home)
     {
@@ -148,7 +179,7 @@ public sealed partial class AgentBrokerModule
             "codex_wake_revoke_not_saved" => "Stopped for now, but not saved: it may come back after a restart.",
             "codex_wake_full" => "Too many chats are granted. Stop one first.",
             "codex_wake_unknown_home" => "That Codex home is not set up here.",
-            "codex_wake_off" => "Turn on " + CodexQueueWakeLabel + " first.",
+            "codex_wake_off" => "The running broker does not wake Codex chats. It does after it restarts with " + CodexQueueWakeLabel + " on.",
             _ => "The broker did not confirm the change. Press Refresh status and check again.",
         };
     }
@@ -156,7 +187,8 @@ public sealed partial class AgentBrokerModule
     internal string CodexWakeGrantsText()
     {
         var view = snapshot?.CodexWake;
-        if (!settings.CodexQueueWake) return "Off.";
+        // P8: "Off." only when neither the saved switch nor the running worker wakes chats and nothing is granted.
+        if (!settings.CodexQueueWake && view is not { Enabled: true } && (view is null || view.Grants.Length == 0)) return "Off.";
         if (view is null) return "Unknown until the broker reports.";
         var grants = view.Grants.Where(grant => grant is not null).ToArray();
         if (grants.Length == 0) return "None yet. Choose a chat, then " + CodexWakeGrantLabel + ".";
@@ -169,9 +201,18 @@ public sealed partial class AgentBrokerModule
     private static string LocalTime(DateTimeOffset value) =>
         value.ToLocalTime().ToString("MMM d, h:mm tt", CultureInfo.InvariantCulture);
 
+    // P8 (round 3): whether the REPORTING worker wakes Codex chats. An attached standby worker, or one not yet restarted after a
+    // settings change, can differ from the saved switch; with no report yet the saved switch stands in.
+    internal bool RunningCodexWake => snapshot is null ? settings.CodexQueueWake : snapshot.CodexWake?.Enabled == true;
+
+    internal const string CodexSavedOffRunningOnLine = "Saved off, but the running broker still wakes Codex chats until it restarts.";
+    internal const string CodexSavedOnRunningOffLine = "Saved on, but the running broker does not wake Codex chats until it restarts.";
+
     // The Codex client's queued-wake lines after its native line. Desktop and restart lines name what the owner can do.
     private IEnumerable<ClientState> CodexWakeStates()
     {
+        if (snapshot is not null && settings.CodexQueueWake != RunningCodexWake)
+            yield return new ClientState(null, settings.CodexQueueWake ? CodexSavedOnRunningOffLine : CodexSavedOffRunningOnLine, NoAction: true);
         var view = snapshot?.CodexWake;
         if (view is null) yield break;
         if (view.Rows.Any(row => row?.Host == "desktop")) yield return new ClientState(null, CodexDesktopLine, NoAction: true);

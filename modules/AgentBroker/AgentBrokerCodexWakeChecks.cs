@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AgentBroker.Protocol;
+using DesktopAICompanion.Modules;
 
 namespace DesktopAICompanion.AgentBroker;
 
@@ -117,6 +118,22 @@ public sealed partial class AgentBrokerModule
             CodexWakeResultText(new(false, "codex_wake_not_saved"), grant: true, first, 0) == "Not saved: the grant could not be written. Nothing changed." &&
             CodexWakeResultText(null, grant: true, first, 0) == "The broker did not answer, so the change may or may not have been made. Press Refresh status and check the list.",
             "CODEX_WAKE_RESULT_TEXT: a saved grant names its own home's expiry, a saved revocation says so, an unsaved change never reads as done, and no answer reads as unknown (R2, P2)");
+        // P2 extra: a pending stop's Wake points to the retry; a status read after a lost reply says what happened.
+        var pendingHome = new CodexWakeView(true, 1, [], [new(third, 0, "revocation_not_saved", null, unsavedId)], false, false, false);
+        var pendingGrant = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(pendingHome.Grants[0]) },
+            pendingHome, grant: true, out string pendingRefusal);
+        var grantOp = new CodexWakeOperation("codex-wake-grant", first, 0, first, 0);
+        var stopOp = new CodexWakeOperation("codex-wake-revoke-grant", liveGrant, null, second, 0);
+        var afterGrant = new CodexWakeView(true, 1, [], [new(first, 1, "owner", otherHome), new(first, 0, "owner", expires)], false, false, false);
+        var afterStop = new CodexWakeView(true, 1, [], [new(second, 0, "owner", expires, liveGrant)], false, false, false);
+        string localExpiry = expires.ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
+        check(pendingGrant is null && pendingRefusal == CodexWakePendingStop &&
+            CodexWakeRefreshedOutcome(afterGrant, grantOp, grant: true) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa can be woken until " + localExpiry + "." &&
+            CodexWakeRefreshedOutcome(new CodexWakeView(true, 1, [], [], false, false, false), grantOp, grant: true) == "No answer from the broker, and the refreshed list shows no grant for chat aaaaaaaa: it was not made." &&
+            CodexWakeRefreshedOutcome(new CodexWakeView(true, 1, [], [], false, false, false), stopOp, grant: false) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa is no longer woken." &&
+            CodexWakeRefreshedOutcome(afterStop, stopOp, grant: false) == "No answer from the broker, and the refreshed list still shows chat aaaaaaaa: it was not stopped." &&
+            CodexWakeRefreshedOutcome(null, stopOp, grant: false) is null,
+            "CODEX_WAKE_LOST_REPLY_RESOLVED: a pending stop's Wake points to the retry, and after a lost reply a refreshed list gives the definite outcome (P2)");
         check(CodexWorkerImageLine.Contains("Codex chats connected through it cannot enrol automatically", StringComparison.Ordinal),
             "CODEX_WAKE_WORKER_IMAGE_SCOPED: the worker-image line speaks of chats connected through the bridge only (P3)");
 
@@ -125,5 +142,90 @@ public sealed partial class AgentBrokerModule
                 "; bbbbbbbb (additional home): while its Codex runs." &&
             Module(new CodexWakeView(true, 1, rows, [], false, false, false)).CodexWakeGrantsText() == "None yet. Choose a chat, then " + CodexWakeGrantLabel + ".",
             "CODEX_WAKE_GRANTS_LIST: the pane lists each grant with its expiry or engine lifetime");
+
+        // P7: with queued wake off by default, a healthy Codex client gives its count and that wake is off, with no warning,
+        // in the pane and in the tray, and the Clients band stays folded.
+        var off = Module(new CodexWakeView(false, 1, rows, [], false, false, false));
+        off.settings = off.settings with { CodexQueueWake = false };
+        off.codexInspection = new(ClientConfiguration.Configured, "user", "stdio", "unknown", 0, now);
+        string[] offTray = off.ClientStateLines("codex").ToArray();
+        string offPane = off.ClientDisplay("codex");
+        const string offLine = "Codex: 2 open chats found; queued wake is off.";
+        check(offTray.Contains(offLine) && offPane.Contains(offLine, StringComparison.Ordinal) &&
+            offPane.Contains(" wake off", StringComparison.Ordinal) && !offPane.Contains("\u26A0 wake off", StringComparison.Ordinal) &&
+            !offTray.Any(line => line.Contains("Native wake off", StringComparison.Ordinal) || line.Contains("Turn on " + CodexQueueWakeLabel, StringComparison.Ordinal)) &&
+            !off.ClientStates("codex").Any(state => state.NeedsAttention && state.Line == offLine),
+            "CODEX_WAKE_DEFAULT_OFF_PLAIN: a healthy Codex client with queued wake off says so without a warning, in the pane and the tray (P7)");
+        check(!offPane.Contains("C wake off", StringComparison.Ordinal) && offPane.Split('\n')[0].Contains("\u00B7 wake off", StringComparison.Ordinal) &&
+            !offTray.Contains(CodexSavedOnRunningOffLine) && !offTray.Contains(CodexSavedOffRunningOnLine),
+            "CODEX_WAKE_DEFAULT_OFF_SUMMARY: the rendered summary shows the plain wake-off token, and with both switches off there is no mismatch line (P7)");
+
+        // P8: the Codex state is the reporting worker's, and a short line says when the saved switch differs from it.
+        var savedOffRunningOn = Module(new CodexWakeView(true, 1, rows, [], false, false, false));
+        savedOffRunningOn.settings = savedOffRunningOn.settings with { CodexQueueWake = false };
+        string[] onLines = savedOffRunningOn.ClientStateLines("codex").ToArray();
+        var savedOnRunningOff = Module(null);
+        string[] offLines = savedOnRunningOff.ClientStateLines("codex").ToArray();
+        check(onLines.Contains("\u2713 Codex: 2 open chats found; 1 can be woken by a queued notice; the rest read mail when they check.") &&
+            onLines.Contains(CodexSavedOffRunningOnLine) && savedOffRunningOn.CodexWakeGrantsText() != "Off." &&
+            offLines.Contains("Codex: 2 open chats found; queued wake is off.") && offLines.Contains(CodexSavedOnRunningOffLine),
+            "CODEX_WAKE_RUNNING_WORKER_STATE: the Codex line follows the running broker, and a short line says when the saved switch differs (P8)");
+    }
+
+    // P4 through the real pane action (round 3): render chat A, a background refresh replaces it with chat B that shares A's
+    // first eight digits, then both buttons are pressed with the list as rendered. Positive witness first: while A is current,
+    // the button sends exactly one operation, for A.
+    private static void RunCodexWakeActionChecks(Action<bool, string> check, TestDispatcher dispatcher)
+    {
+        DateTimeOffset now = new(2026, 11, 28, 20, 0, 0, TimeSpan.Zero);
+        var a = Guid.Parse("cccccccc-1111-4111-8111-111111111111");
+        var b = Guid.Parse("cccccccc-2222-4222-8222-222222222222");
+        Guid grantA = Guid.NewGuid(), grantB = Guid.NewGuid();
+        BrokerSnapshot Snapshot(Guid thread, Guid grantId) => new(Guid.NewGuid(), "Synthetic Codex wake actions", "http://127.0.0.1:7432", null,
+            [], [], [], [], new Dictionary<string, string>(), CodexWake: new CodexWakeView(true, 1, [new(thread, "vscode", 0, true)],
+                [new(thread, 0, "owner", now.AddDays(7), grantId)], false, false, false));
+        var control = new PaneControl();
+        var supervisor = new SwitchableSupervisor { View = Snapshot(a, grantA) };
+        var host = new TestHost();
+        host.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), "agentbroker-codex-wake-actions-synthetic")));
+        host.SettingsFor(Id).Set("enabled", "true");
+        host.SettingsFor(Id).Set("codexQueueWake", "true");
+        var module = new AgentBrokerModule(control, supervisor) { McpNow = () => now, ClientSetup = new(new TestClientCommand()) };
+        string Run(PaneAction action, string choice)
+        {
+            var task = action.InvokeWithPendingAsync(new Dictionary<string, string> { ["codexWakeChat"] = choice });
+            Pump(() => task.IsCompleted, dispatcher);
+            return task.Result;
+        }
+        try
+        {
+            module.Init(host); Pump(() => module.snapshot is not null, dispatcher);
+            OptionsPane pane = host.OptionsPanes.Single();
+            pane.Load();
+            string[] options = pane.Schema.Single(field => field.Id == "codexWakeChat").Options;
+            string rowA = options.Single(option => option == CodexWakeChatPrefix + a.ToString("D"));
+            string grantChoiceA = options.Single(option => option.EndsWith(", id " + grantA.ToString("N"), StringComparison.Ordinal));
+            var wake = pane.Actions.Single(action => action.Label == CodexWakeGrantLabel);
+            var stop = pane.Actions.Single(action => action.Label == CodexWakeRevokeLabel);
+            int Operations() => control.Requests.Count(request => request.Operation.StartsWith("codex-wake-", StringComparison.Ordinal));
+            Run(wake, rowA);
+            bool witness = Operations() == 1 && control.Requests.Last() is { Operation: "codex-wake-grant", HomeIndex: 0 } sent && sent.Id == a;
+            supervisor.View = Snapshot(b, grantB);
+            module.snapshot = supervisor.View;
+            string staleWake = Run(wake, rowA);
+            string staleStop = Run(stop, grantChoiceA);
+            check(witness && Operations() == 1 && staleWake == CodexWakeStaleChoice && staleStop == CodexWakeStaleChoice,
+                "CODEX_WAKE_STALE_BUTTON_NO_OPERATION: after a background refresh replaces a rendered chat with one sharing its prefix, neither button sends anything (P4)");
+        }
+        finally { module.Shutdown(); Pump(() => module.pending.IsCompleted, dispatcher); }
+    }
+
+    // A status source whose answer the check can change, so a background refresh brings the newer snapshot, not the first one.
+    private sealed class SwitchableSupervisor : IWorkerSupervisor
+    {
+        internal BrokerSnapshot? View;
+        public Task<WorkerStatus> RefreshAsync(WorkerLaunch launch, CancellationToken token)
+        { token.ThrowIfCancellationRequested(); return Task.FromResult(new WorkerStatus(true, true, "running", View)); }
+        public Task StopOwnedAsync(string directory, CancellationToken token) => Task.CompletedTask;
     }
 }

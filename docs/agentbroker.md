@@ -146,15 +146,17 @@ content is read. The incarnation is a hash of the holder engine, the thread and 
 engine runs and changes when the engine restarts or the chat is found in another home; mail to an old incarnation is never
 moved to the new one.
 
-Three things are kept apart. Discovery: every such chat is listed. Reading: every row has `Receive` and `Reply`, so mail
+Three things are kept apart. Discovery: every chat AgentBroker can find this way is listed (a chat whose lock it cannot
+read, or whose holder it does not recognise, is not). Reading: every row has `Receive` and `Reply`, so mail
 sent to it waits and the chat can read it with `read_inbox_page` on its own address. Queued wake: a row also gets `WakeIdle`
 only when **Wake idle Codex chats with a queued notice** is on (off by default; the module then starts the worker with
 `--codex-queue-wake true`), the chat is in VS Code (desktop chats are listed and readable but not woken yet), its engine's image was verified, and the chat holds a grant. A send to a Codex row
 without `WakeIdle` returns a second block saying the chat cannot be woken and sees the message only if it reads its own
 `codex:` row.
 
-A wake runs the holder engine's own `codex.exe` with `queue --thread <thread ID> --message <fixed notice>`, so the chat takes
-one turn and checks its inbox. The notice never carries the sender, the text or any address. Before the process starts the
+A wake runs the holder engine's own `codex.exe` with `queue --thread <thread ID> --message <fixed notice>`, so the chat can take
+a turn and check its inbox. AgentBroker learns only that the notice was queued; the turn and the read happen later, in the
+chat. The notice never carries the sender, the text or any address. Before the process starts the
 broker checks again that the switch is on, the grant is live, the same engine still holds the lock and the message is still
 this attempt's; any failure defers and the message stays readable. The receipt is `Submitted` with `codex_wake_queued` only
 when the command printed its exact success line for that thread; any other result after the process could have run is
@@ -163,7 +165,8 @@ for a chat while a wake of it from the last 10 minutes is unacknowledged (this s
 lifetime, one wake per chat per minute, 12 per chat per hour and 30 per hour in all.
 
 Grants. A chat is granted automatically when its own tool call carries the engine's `_meta.threadId` and the broker verifies,
-for that call, the connection's process, the bridge's input channel and the holder engine's image; the grant lasts while that
+for that call, the connection's process and the holder engine's image (and, when the chat reaches AgentBroker through the
+stdio bridge, the bridge's input channel; a verified direct connection needs no bridge); the grant lasts while that
 engine runs. The owner can also grant a chat for seven days in the pane (pick a listed VS Code chat, or paste its thread ID
 and choose its Codex home) and stop either kind, including a grant whose Codex home is no longer set up; a revoked automatic
 grant is not re-created by that engine's later calls. A grant or a stop that could not be saved is reported as not saved; a

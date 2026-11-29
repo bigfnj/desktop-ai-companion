@@ -21,7 +21,9 @@ public sealed partial class AgentBrokerModule
                 [new(claudeInbox.SessionId, claudeInbox.Incarnation, McpClientFamily.Claude),
                     new(codexInbox.SessionId, codexInbox.Incarnation, McpClientFamily.Codex)]);
             var view = new BrokerSnapshot(Guid.NewGuid(), "Synthetic Clients", "http://127.0.0.1:7432", "https://192.0.2.10:7433/",
-                [], [], [], [claude, codex, claudeInbox, codexInbox], new Dictionary<string, string>(), new string('A', 64), Mcp: mcp);
+                [], [], [], [claude, codex, claudeInbox, codexInbox], new Dictionary<string, string>(), new string('A', 64), Mcp: mcp,
+                // Lane 1109-q P8: the running worker reports queued Codex wake on, as the saved switch says.
+                CodexWake: new CodexWakeView(true, 1, [], [], false, false, false));
             return new AgentBrokerModule(new PaneControl(), new StatusSupervisor(view))
             {
                 settings = new BrokerSettings(true, "Synthetic Clients", 7432, 7433, true, true, true, true, true, true) with { CodexQueueWake = true },

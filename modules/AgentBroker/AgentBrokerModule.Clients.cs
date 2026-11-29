@@ -148,7 +148,9 @@ public sealed partial class AgentBrokerModule
     private string ClientDisplay(string client)
     {
         var states = ClientStates(client).ToList();
-        string tokens = string.Join(" \u00B7 ", states.Where(state => state.Token is not null).Select(state => state.Line[..1] + " " + state.Token));
+        // A plain line (no glyph, P7) shows its token without one.
+        string tokens = string.Join(" \u00B7 ", states.Where(state => state.Token is not null).Select(state =>
+            (state.Line[0] is '\u2713' or '\u26A0' or '\u2717' ? state.Line[..1] + " " : "") + state.Token));
         var lines = new List<string> { ClientName(client) + ": " + ClientHeadline(client) + (tokens.Length == 0 ? "" : " " + tokens) };
         lines.AddRange(states.Where(state => !state.Ok).Select(state => (state.Pane ?? state.Line) + (state.Action is null ? "" : " " + state.Action)));
         return string.Join("\n", lines);
@@ -370,7 +372,7 @@ public sealed partial class AgentBrokerModule
         string line = NativeLine(client);
         bool claude = client == "claude";
         bool discovery = claude ? settings.ClaudeDiscovery : settings.CodexDiscovery;
-        bool wake = claude ? settings.ClaudePeerCredentials : settings.CodexQueueWake;
+        bool wake = claude ? settings.ClaudePeerCredentials : RunningCodexWake;
         string adapter = claude ? "claude-native" : "codex-native";
         if (!discovery) return new("discovery off", line, NoAction: true);
         if (snapshot is null || snapshot.AdapterErrors.ContainsKey(adapter)) return new("wake", line);
@@ -398,7 +400,7 @@ public sealed partial class AgentBrokerModule
         pane = null;
         bool claude = client == "claude";
         bool discovery = claude ? settings.ClaudeDiscovery : settings.CodexDiscovery;
-        bool wake = claude ? settings.ClaudePeerCredentials : settings.CodexQueueWake;
+        bool wake = claude ? settings.ClaudePeerCredentials : RunningCodexWake;
         string adapter = claude ? "claude-native" : "codex-native", name = claude ? "Claude" : "Codex";
         if (!discovery)
         {
@@ -414,6 +416,13 @@ public sealed partial class AgentBrokerModule
         // Codex review 005: wake off states the fact only. A discovered session can have no wake route (the worker's CanWake,
         // counted below once wake is on), and the count can be zero, so neither line says the switch would wake anything; the
         // tray names the switch, at most 120 characters so the tray item shows all of it, and the guide gives its conditions.
+        if (!wake && !claude)
+        {
+            // P7 (round 3): Codex's queued wake is off by default and asks for nothing; a real fault still warns above.
+            string off = "Codex: " + Count(native.Length) + (native.Length == 1 ? " open chat found" : " open chats found") + "; queued wake is off.";
+            pane = off;
+            return off;
+        }
         if (!wake)
         {
             string wakeOff = "\u26A0 Native wake off: " + Count(native.Length) + " open " + name + " session" + (native.Length == 1 ? "" : "s") + " discovered.";
