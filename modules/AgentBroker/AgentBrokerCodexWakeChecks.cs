@@ -129,11 +129,11 @@ public sealed partial class AgentBrokerModule
         string localExpiry = expires.ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
         check(pendingGrant is null && pendingRefusal == CodexWakePendingStop &&
             CodexWakeRefreshedOutcome(afterGrant, grantOp, grant: true) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa can be woken until " + localExpiry + "." &&
-            CodexWakeRefreshedOutcome(new CodexWakeView(true, 1, [], [], false, false, false), grantOp, grant: true) == "No answer from the broker, and the refreshed list shows no grant for chat aaaaaaaa: it was not made." &&
+            CodexWakeRefreshedOutcome(new CodexWakeView(true, 1, [], [], false, false, false), grantOp, grant: true) == "No answer from the broker. The refreshed list shows no grant for chat aaaaaaaa." &&
             CodexWakeRefreshedOutcome(new CodexWakeView(true, 1, [], [], false, false, false), stopOp, grant: false) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa is no longer woken." &&
-            CodexWakeRefreshedOutcome(afterStop, stopOp, grant: false) == "No answer from the broker, and the refreshed list still shows chat aaaaaaaa: it was not stopped." &&
+            CodexWakeRefreshedOutcome(afterStop, stopOp, grant: false) == "No answer from the broker. The refreshed list still shows a grant for chat aaaaaaaa." &&
             CodexWakeRefreshedOutcome(null, stopOp, grant: false) is null,
-            "CODEX_WAKE_LOST_REPLY_RESOLVED: a pending stop's Wake points to the retry, and after a lost reply a refreshed list gives the definite outcome (P2)");
+            "CODEX_WAKE_LOST_REPLY_RESOLVED: a pending stop's Wake points to the retry, and after a lost reply the pane reports what the refreshed list shows, never an outcome it cannot see (P2, DOCS-AUDIT-1109)");
         // P2-b: an unreadable ledger proves nothing by absence; an automatic grant is reported as what is seen now.
         var unreadable = new CodexWakeView(true, 1, [], [], false, false, GrantsUnavailable: true);
         var unreadableWithPending = new CodexWakeView(true, 1, [], [new(second, 0, "revocation_not_saved", null, liveGrant)], false, false, GrantsUnavailable: true);

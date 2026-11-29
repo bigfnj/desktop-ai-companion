@@ -4,8 +4,11 @@ Both wrappers implement `ILocalAgentAdapter`, retain exact recipient incarnation
 providers. The deterministic harness never instantiates production providers, opens a vendor pipe,
 accesses live registry metadata, or invokes a credential reader.
 
-Codex directory observations resolve the exact owner on a persistent version-pinned native connection.
-Broker incarnation hashes the native server PID/creation time and conversation ID (`codex-thread-v2`; the owner client ID left it on 2026-10-29, so a view taking ownership keeps the address while each submission still targets the owner rediscovered for that attempt);
+Since 1.10.9 the worker constructs `CodexQueueAdapter` for `codex-native`: rows come from the engines' thread writer locks,
+and the incarnation hashes the holder engine's PID and creation time, the thread and the canonical Codex home (`codex-queue-v1`).
+The router-based `CodexNativeAdapter` this paragraph describes is no longer constructed by the worker; tests still build it.
+Its Codex directory observations resolved the exact owner on a persistent version-pinned native connection.
+Its broker incarnation hashed the native server PID/creation time and conversation ID (`codex-thread-v2`; the owner client ID left it on 2026-10-29, so a view taking ownership kept the address while each submission still targeted the owner rediscovered for that attempt);
 the native adapter's ephemeral connection-binding UUID is never used as durable identity. Only typed
 no-input results yield `DeferredNotSubmitted`: native busy admission, an owner missing at rediscovery, a fresh check
 that could not complete (`native_verification_unavailable`), the attempt token found spent after the provider's fresh

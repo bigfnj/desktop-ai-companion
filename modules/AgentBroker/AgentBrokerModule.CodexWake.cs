@@ -159,13 +159,14 @@ public sealed partial class AgentBrokerModule
                 return "No answer from the broker, but the refreshed list shows " + chat + " can be woken until " + LocalTime(until) + ".";
             if (here.Any(g => g.Kind == "automatic"))
                 return "No answer from the broker. The refreshed list shows only an automatic grant for " + chat + ", not yours.";
-            return ledger ? "No answer from the broker, and the refreshed list shows no grant for " + chat + ": it was not made." : null;
+            // DOCS-AUDIT-1109 (lane 1109-q round 4): a list without the grant does not prove the request was never made.
+            return ledger ? "No answer from the broker. The refreshed list shows no grant for " + chat + "." : null;
         }
         var left = operation.Operation == "codex-wake-revoke-grant"
             ? grants.Where(g => g.GrantId == operation.Id).ToArray()
             : grants.Where(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home).ToArray();
         if (left.Length > 0 && left.All(g => g.Kind == "revocation_not_saved")) return "Stopped for now, but not saved: it may come back after a restart.";
-        if (left.Length > 0) return "No answer from the broker, and the refreshed list still shows " + chat + ": it was not stopped.";
+        if (left.Length > 0) return "No answer from the broker. The refreshed list still shows a grant for " + chat + ".";
         return ledger ? "No answer from the broker, but the refreshed list shows " + chat + " is no longer woken." : null;
     }
 
