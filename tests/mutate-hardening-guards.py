@@ -7085,6 +7085,13 @@ CASES = (
      b'                if (balloon != null && balloon == null)\n'
      b'                    PostToUi(delegate\n',
      'lane bl/d: the weekly companion check shows its count in a balloon'),
+    # ---- lane 1108-t ----
+    # N-bd-int-w3-29: the MCP transport probe's PASS receipt carries a constant verdict again. "lane 1108-t:" for one --only.
+    ('lane 1108-t: the MCP transport probe reports a constant MixedRevisionUsedForNegotiation again (N-bd-int-w3-29)',
+     os.path.join(REPO, "tools", "AgentBroker.McpTransportProbe", "Program.cs"),
+     b'        MixedInitializeSessionIssued = observed.MixedSessionIssued,\n',
+     b'        MixedInitializeSessionIssued = observed.MixedSessionIssued, MixedRevisionUsedForNegotiation = false,\n',
+     "lane 1108-t: the MCP transport probe's PASS receipt sets no member to a literal true or false"),
     # ---- lane bl/d round 2 ----
     # N-audit-1106-233 (revised 2026-11-28): LoadFrom no longer names the legacy folders, or a move comes back.
     ('lane bl/d r2: LoadFrom never moves a legacy data folder (N-audit-1106-233)',

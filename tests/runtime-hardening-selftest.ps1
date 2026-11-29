@@ -8164,6 +8164,25 @@ Assert-True ($bldBalloonAt -gt $bldStaleAt -and
              $bldPetCheck -cmatch 'if \(balloon != null\)\s*PostToUi\(delegate\s*\{\s*if \(pi != null\)\s*pi\.ShowBalloon\(balloon\[0\], balloon\[1\], delegate \{ DesktopAICompanion\.Wpf\.OptionsShell\.Open\("Companions"\); \}\);') (
     'lane bl/d: the weekly companion check shows its count in a balloon that opens Settings, Companions (N-bd-w6-docs-1-04)')
 
+# ---- lane 1108-t ----
+# THE MCP TRANSPORT PROBE'S PASS RECEIPT HOLDS NO CONSTANT VERDICT (N-bd-int-w3-29, after N-audit-1106-375). A member set to a
+# bare true or false reads the same whatever the run observed: MixedRevisionUsedForNegotiation = false said nothing and was
+# removed, as the receipt's earlier constants were. On comment-stripped Program.cs, the anonymous object of the first
+# JsonSerializer.Serialize call, the PASS receipt (the FAIL one is built in the catch). WITNESS first: the slice was found
+# and holds observed members, and the measure finds the removed member's shape.
+$l8tProbe = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tools\AgentBroker.McpTransportProbe\Program.cs') -Raw)
+$l8tPassAt = $l8tProbe.IndexOf('JsonSerializer.Serialize(new', [StringComparison]::Ordinal)
+$l8tPassEnd = if ($l8tPassAt -ge 0) { $l8tProbe.IndexOf('}));', $l8tPassAt, [StringComparison]::Ordinal) } else { -1 }
+$l8tPass = if ($l8tPassEnd -gt $l8tPassAt) { $l8tProbe.Substring($l8tPassAt, $l8tPassEnd - $l8tPassAt) } else { '' }
+$l8tConstant = '\b[A-Z][A-Za-z0-9]* = (?:true|false)\s*[,}]'
+Assert-True ($l8tPass -cmatch 'Status = "PASS"' -and $l8tPass -cmatch 'MixedInitializeSessionIssued = observed\.MixedSessionIssued' -and
+             'Status = "PASS", MixedRevisionUsedForNegotiation = false,' -cmatch $l8tConstant) (
+    'lane 1108-t: WITNESS the MCP transport probe''s PASS receipt was found in comment-stripped Program.cs and the measure finds a constant member')
+$l8tFound = @([regex]::Matches($l8tPass, $l8tConstant) | ForEach-Object { $_.Value.Trim() })
+Assert-True ($l8tFound.Count -eq 0) (
+    'lane 1108-t: the MCP transport probe''s PASS receipt sets no member to a literal true or false (N-bd-int-w3-29)' +
+    $(if ($l8tFound.Count) { ' -- ' + ($l8tFound -join ', ') } else { '' }))
+
 # ---- lane bl/d round 2 ----
 # THE LEGACY DATA FOLDER IS NAMED, NEVER MOVED (N-audit-1106-233, revised 2026-11-28). Who owns a folder ids used to share
 # cannot be proved from one launch's admitted modules, so LoadFrom only names it, once, after every module is admitted and
