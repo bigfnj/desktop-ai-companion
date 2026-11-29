@@ -475,7 +475,7 @@ internal static class ClaudeUpdateTolerantChecks
         }
     }
 
-    private sealed class DiscoveryKernelOperations(string image, ulong started) : IKernelProcessOperations
+    internal sealed class DiscoveryKernelOperations(string image, ulong started) : IKernelProcessOperations
     {
         internal readonly SafeProcessHandle Handle = new(new IntPtr(1234), ownsHandle: false);
         internal int Opens, ElevationReads, Queries;
@@ -490,7 +490,8 @@ internal static class ClaudeUpdateTolerantChecks
         }
         public ulong StartFileTime(SafeProcessHandle handle) { Observe(handle); return started; }
         public uint ExitCode(SafeProcessHandle handle) { Observe(handle); return 259; }
-        public bool IsCurrentUser(SafeProcessHandle handle) { Observe(handle); return true; }
+        internal bool SameAccount { get; init; } = true;
+        public bool IsCurrentUser(SafeProcessHandle handle) { Observe(handle); return SameAccount; }
         public bool IsElevated(SafeProcessHandle handle)
         {
             Observe(handle); ElevationReads++;

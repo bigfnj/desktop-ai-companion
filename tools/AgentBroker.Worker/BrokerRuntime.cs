@@ -578,7 +578,7 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
         : new(null, "paired broker \"" + (store.Peers().SingleOrDefault(peer => peer.BrokerId == sender.BrokerId)?.Name ?? "unknown") + "\" " +
             sender.BrokerId.ToString("D"));
 
-    private async Task DeliverAsync(DeliveryClaim claim, CancellationToken stop)
+    internal async Task DeliverAsync(DeliveryClaim claim, CancellationToken stop)
     {
         var receipt = claim.Receipt;
         // Report only (BrokerRuntime.NativeStage.cs): the attempt's monotonic start on the runtime clock, and the native adapter
@@ -591,7 +591,8 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
-            if (receipt.Message.Recipient.BrokerId != store.BrokerId)
+            if (!store.CanStartSubmission(claim)) result = new(AdapterAdmission.DeferredNotSubmitted, "sender_admission_unavailable");
+            else if (receipt.Message.Recipient.BrokerId != store.BrokerId)
             {
                 var peer = store.Peers().SingleOrDefault(p => p.BrokerId == receipt.Message.Recipient.BrokerId);
                 if (peer is null) return; // RevokePeer already resolves this claim truthfully.

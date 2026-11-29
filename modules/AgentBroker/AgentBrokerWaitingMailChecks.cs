@@ -591,7 +591,7 @@ public sealed partial class AgentBrokerModule
                 guide.Contains("stays pending in its recipient's inbox until the recipient acknowledges it, an eligible fresh local reply settles it, or its deadline passes.", StringComparison.Ordinal) &&
                 guide.Contains("both peers are local", StringComparison.Ordinal) && guide.Contains("current row has <code>Receive</code>", StringComparison.Ordinal) &&
                 guide.Contains("the unexpired parent is <code>Accepted</code>, <code>Submitting</code>, <code>Submitted</code> or <code>Uncertain</code>", StringComparison.Ordinal) &&
-                guide.Contains("A retry of an existing reply, a reply to a paired broker, or a reply to <code>Held</code> leaves that parent's receipt unchanged.", StringComparison.Ordinal),
+                guide.Contains("Retrying an interrupted publication can finish the reply and settle its pending parent. A retry of a published reply, a reply to a paired broker, or a reply to <code>Held</code> leaves that parent's receipt unchanged.", StringComparison.Ordinal),
                 "WORDING_DELIVERY_STATES: the guide keeps delivery-state meanings and the pane removes duplicate help rows");
             // FU-3: a client row is one summary line only without supplementary notes or a stored setup result.
             check(guide.Contains("supplementary notes or a stored setup result (Last setup action) add lines too, so a healthy client is a single line only when it has neither", StringComparison.Ordinal),

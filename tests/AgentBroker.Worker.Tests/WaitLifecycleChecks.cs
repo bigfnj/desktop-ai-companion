@@ -48,18 +48,22 @@ internal static class WaitLifecycleChecks
         var second = fixture.NewRequest();
         check(!ReferenceEquals(first.Context, second.Context) && !ReferenceEquals(first.Context, fixture.Context) &&
             !ReferenceEquals(first.Context.Items, second.Context.Items) && !ReferenceEquals(first.Context.Items, fixture.Context.Items) &&
-            first.Context.Items.Count == 1 && second.Context.Items.Count == 1 &&
+            first.Context.Items.Count == 2 && second.Context.Items.Count == 2 &&
+            first.Context.Items[WorkerApplication.AdmissionKey] is SenderPrincipal.SameWindowsUser &&
+            second.Context.Items[WorkerApplication.AdmissionKey] is SenderPrincipal.SameWindowsUser &&
             first.Context.Items["agentbroker.identity"] is Guid firstIdentity && firstIdentity == fixture.Store.BrokerId &&
             second.Context.Items["agentbroker.identity"] is Guid secondIdentity && secondIdentity == fixture.Store.BrokerId,
-            "WAIT_REQUEST_SCOPES_DISTINCT: requests own distinct contexts and metadata dictionaries and copy only transport identity");
+            "WAIT_REQUEST_SCOPES_DISTINCT: each request copies only the broker identity and transport-verified sender into a separate context");
         var owner = fixture.Register("Synthetic isolated request owner");
         first.Context.Items["agentbroker.identity"] = Guid.NewGuid();
+        first.Context.Items[WorkerApplication.AdmissionKey] = SenderPrincipal.Unverified;
         bool foreignRefused = await ToolFixture.RefusedAsync(() => first.Tools.WaitForMessages(owner.Address, default, timeoutSeconds: 0),
             "The session must belong to the authenticated broker.");
         bool localAccepted = false;
         try { localAccepted = (await second.Tools.WaitForMessages(owner.Address, default, timeoutSeconds: 0)).Count == 0; }
         catch (McpException) { }
-        check(foreignRefused && localAccepted && second.Context.Items["agentbroker.identity"] is Guid local && local == fixture.Store.BrokerId,
+        check(foreignRefused && localAccepted && second.Context.Items["agentbroker.identity"] is Guid local && local == fixture.Store.BrokerId &&
+            second.Context.Items[WorkerApplication.AdmissionKey] is SenderPrincipal.SameWindowsUser,
             "WAIT_REQUEST_SCOPES_IDENTITY: changing one request's identity cannot change another request's caller or ambient holder");
     }
 

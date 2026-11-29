@@ -38,6 +38,11 @@ if (args.SequenceEqual(["--codex-provenance-only"]))
     try { await CodexProvenanceChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+if (args is ["--sender-admission-only"] or ["--sender-admission-only", "transport"])
+{
+    try { await SenderAdmissionChecks.RunAsync(Check, includeRestart: args.Length == 1); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.SequenceEqual(["--inbox-watch-only"]))
 {
     try { await InboxWatchChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
@@ -649,6 +654,7 @@ try
         await CodexTolerantNoteChecks.RunAsync(Check);
         // Opt-in Claude Code channel bridge: push, explicit receipts, reply, mute and pairing gates.
         await ChannelBridgeChecks.RunAsync(Check);
+        await SenderAdmissionChecks.RunAsync(Check);
         // The loopback listener's two authorities, localhost included (lane feature/agentbroker-backlog-d, N-bus-04).
         await LoopbackHostChecks.RunAsync(Check);
         // Tombstone on acknowledgement, rollback to 1.0.4 and the unchanged federation wire (lane broker-e, N-broker-a-02).

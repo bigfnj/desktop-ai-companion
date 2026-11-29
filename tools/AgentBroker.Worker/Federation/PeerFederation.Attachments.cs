@@ -144,7 +144,7 @@ public sealed partial class PeerFederation
     private async Task<IResult> AcceptMessageAsync(HttpContext c, Guid caller, BrokerMessage message)
     {
         // R0: a retry of an admitted message never pulls again; the store's idempotent path answers it.
-        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller), Json);
+        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);
         var parse = AttachmentEnvelope.TryParse(message.Text, out var envelope);
         var attachments = Attachments;
         string textSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(message.Text)));
@@ -152,7 +152,7 @@ public sealed partial class PeerFederation
         // F-15 and round 2b (M2, M3): one message ID, one text. While a pull for this ID runs, or a received folder holds files
         // for it, any other text under the ID from the same broker, another envelope or plain text, is refused.
         if (attachments is not null) RequireOneText(key, textSha256, attachments);
-        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller), Json);
+        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);
         var peer = store.Peers().SingleOrDefault(candidate => candidate.BrokerId == caller);
         // R3, before anything else: a broker the owner has not allowed learns only that.
         if (attachments is not { Enabled: true } || !attachments.Policy.Allows(peer))
@@ -193,7 +193,7 @@ public sealed partial class PeerFederation
                     otherText = !known && attachments.ReceivedEnvelopeSha256(caller, message.Id) is { } recorded && recorded != textSha256;
                     if (known || present && allowed && !otherText)
                     {
-                        try { admitted = store.Accept(message, caller); }
+                        try { admitted = store.Accept(message, caller, SenderPrincipal.PairedBroker); }
                         catch (BrokerException)
                         {
                             Abandon(key, attachments);
@@ -278,7 +278,7 @@ public sealed partial class PeerFederation
         lock (attachmentGate) first = firstPull.TryGetValue(key, out long started) ? started : null;
         if (first is null || clock.GetElapsedTime(first.Value) < AttachmentDeferralBound)
             throw new BrokerException(AttachmentCodes.FetchPending, "The attachments are still being fetched; retry later.");
-        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller), Json);
+        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);
         throw new BrokerException(AttachmentCodes.FetchFailed, "The attachments could not be fetched in time.");
     }
 

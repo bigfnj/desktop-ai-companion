@@ -38,7 +38,7 @@ public sealed partial class BrokerTools
         {
             string envelope = attachments.Stage(messageId, text, files ?? [], out var discard);
             MessageReceipt receipt;
-            try { receipt = runtime.Store.Send(sender, recipient, messageId, envelope, conversationId, ttlMinutes, Caller); }
+            try { receipt = runtime.Store.Send(sender, recipient, messageId, envelope, conversationId, ttlMinutes, Caller, Principal); }
             catch (BrokerException) { discard(); throw; }
             runtime.RenewPollingAgent(receipt.Message.Sender, Caller);
             ObserveInboxParticipant(receipt.Message.Sender);

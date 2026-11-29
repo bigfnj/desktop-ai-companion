@@ -1,0 +1,184 @@
+using AgentBroker.Core;
+using Older = AgentBrokerRollback104;
+
+internal static class SenderRollbackChecks
+{
+    internal static void Run(Action<bool, string> check)
+    {
+        OlderReader(check);
+        CombinedCapacity(check);
+        ConflictRetention(check);
+        AmbiguousReplacement(check);
+    }
+
+    private static BrokerSession Register(BrokerStore store, string label, TimeProvider clock)
+    {
+        var row = new BrokerSession(new(store.BrokerId, label, Guid.NewGuid()), label, "synthetic",
+            SessionCapabilities.Receive | SessionCapabilities.Reply | SessionCapabilities.WakeIdle, SessionActivity.Idle, clock.GetUtcNow().AddMinutes(1));
+        store.Register(row);
+        return row;
+    }
+
+    private static Older.SessionAddress OlderAddress(SessionAddress value) => new(value.BrokerId, value.SessionId, value.Incarnation);
+
+    private static void Register(Older.BrokerStore store, SessionAddress address, TimeProvider clock) =>
+        store.Register(new(OlderAddress(address), "Synthetic", "synthetic", Older.SessionCapabilities.Receive | Older.SessionCapabilities.Reply,
+            Older.SessionActivity.Idle, clock.GetUtcNow().AddMinutes(1)));
+
+    private static void OlderReader(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-schema-older-reader");
+        string directory = Path.Combine(scratch.Root, "store");
+        var clock = new ToolFixture.ManualClock();
+        Guid eligible = Guid.NewGuid(), restricted = Guid.NewGuid(), reply = Guid.NewGuid(), incomplete = Guid.NewGuid();
+        using (var current = new BrokerStore(directory, clock: clock))
+        {
+            var sender = Register(current, "sender", clock).Address;
+            var target = Register(current, "target", clock).Address;
+            current.Send(sender, target, eligible, "Visible in old version", null, 0, current.BrokerId, SenderPrincipal.BrokerToken);
+            var parent = current.Send(sender, target, restricted, "Local reading only", null, 0, current.BrokerId, SenderPrincipal.Unverified);
+            var now = clock.GetUtcNow();
+            current.Accept(new(reply, parent.Message.ConversationId, restricted, target, sender, "Private reply", now,
+                now.AddMinutes(5), parent.Message.RemainingReplies - 1), current.BrokerId, SenderPrincipal.BrokerToken);
+            current.CommitStageProbe = stage => { if (stage == "admission-confirmed") throw new IOException("Synthetic cut before ordinary publication"); };
+            try { current.Send(sender, target, incomplete, "Incomplete", null, 0, current.BrokerId, SenderPrincipal.BrokerToken); }
+            catch (IOException error) when (error.Message == "Synthetic cut before ordinary publication") { }
+        }
+        using (var old = new Older.BrokerStore(directory, clock: clock))
+        {
+            check(old.FindReceipt(eligible) is { Status: Older.MessageStatus.Accepted } &&
+                new[] { restricted, reply, incomplete }.All(id => old.FindReceipt(id) is null),
+                "ADMISSION_SCHEMA_PROJECTION: the shipped older schema reader sees the eligible ordinary message and none of the three private messages");
+        }
+        using var reopened = new BrokerStore(directory, clock: clock);
+        check(reopened.FindReceipt(eligible) is { CanActuate: true } &&
+            reopened.FindReceipt(restricted) is { InPrivateMailbox: true, Status: MessageStatus.Accepted } &&
+            reopened.FindReceipt(reply) is { InPrivateMailbox: true, ProtectedConversation: true } &&
+            reopened.FindReceipt(incomplete) is { InPrivateMailbox: true, IncompletePublication: true },
+            "ADMISSION_SCHEMA_REUPGRADE: all four original messages keep their availability on re-upgrade");
+    }
+
+    private static void CombinedCapacity(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-restored-capacity");
+        string directory = Path.Combine(scratch.Root, "store");
+        var clock = new ToolFixture.ManualClock();
+        var limits = new BrokerLimits(MaximumMessages: 2);
+        Guid privateId = Guid.NewGuid(), first = Guid.NewGuid(), last = Guid.NewGuid();
+        BrokerSession sender, target;
+        using (var current = new BrokerStore(directory, limits, clock))
+        {
+            sender = Register(current, "sender", clock);
+            target = Register(current, "recipient", clock);
+            current.Send(sender.Address, target.Address, privateId, "Private", null, 0, current.BrokerId, SenderPrincipal.Unverified);
+            current.Send(sender.Address, target.Address, first, "Ordinary", null, 0, current.BrokerId, SenderPrincipal.BrokerToken);
+        }
+        using (var old = new Older.BrokerStore(directory, new Older.BrokerLimits(MaximumMessages: 2), clock))
+        {
+            Register(old, sender.Address, clock); Register(old, target.Address, clock);
+            var now = clock.GetUtcNow();
+            old.Accept(new(last, last, null, OlderAddress(sender.Address), OlderAddress(target.Address), "Older admission",
+                now, now.AddMinutes(30)), old.BrokerId);
+        }
+        using var reopened = new BrokerStore(directory, limits, clock);
+        reopened.Register(sender); reopened.Register(target);
+        bool full = false;
+        try { reopened.Send(sender.Address, target.Address, Guid.NewGuid(), "New admission", null, 0, reopened.BrokerId, SenderPrincipal.BrokerToken); }
+        catch (BrokerException error) when (error.Code == "message_limit") { full = true; }
+        check(full && reopened.Messages(sender.Address).Select(r => r.Message.Id).ToHashSet().SetEquals([privateId, first, last]) &&
+            reopened.SenderVerificationDiagnostic?.Contains("message_limit", StringComparison.Ordinal) == true,
+            "ADMISSION_RESTORED_CAPACITY: an older worker fills the ordinary file and all three receipts stay readable under the combined two-message limit");
+        reopened.RecordRecipientReceipt(privateId, target.Address, reopened.BrokerId, MessageStatus.Delivered);
+        reopened.RecordRecipientReceipt(first, target.Address, reopened.BrokerId, MessageStatus.Delivered);
+        check(reopened.Send(sender.Address, target.Address, Guid.NewGuid(), "Room restored", null, 0, reopened.BrokerId, SenderPrincipal.BrokerToken).CanActuate,
+            "ADMISSION_RESTORED_CAPACITY_FREED: explicit receipts make room for a new verified admission");
+    }
+
+    private static void AmbiguousReplacement(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-ambiguous-replace");
+        string directory = Path.Combine(scratch.Root, "store");
+        string ordinary = Path.Combine(directory, "broker-state.json");
+        Guid peer = Guid.NewGuid(), privateId = Guid.NewGuid();
+        var clock = new ToolFixture.ManualClock();
+        using (var current = new BrokerStore(directory, clock: clock))
+        {
+            current.CommitStageProbe = stage =>
+            {
+                // Publish the actual preflight bytes and consume the scratch file. The normal replacement
+                // then reports failure although the new ordinary snapshot reached disk.
+                if (stage == "snapshot-replace") File.Move(ordinary + ".next", ordinary, overwrite: true);
+            };
+            bool error = false;
+            try { current.AuthorizePeer(new(peer, "Synthetic peer", "https://192.0.2.7/", new string('E', 64), clock.GetUtcNow())); }
+            catch (IOException) { error = true; }
+            check(error && MustReopen(current),
+                "ADMISSION_AMBIGUOUS_PUBLIC: an unstaged ordinary replacement with a changed destination requires reopen");
+        }
+        using (var current = new BrokerStore(directory, clock: clock))
+        {
+            if (current.Peers().Single().BrokerId != peer) throw new InvalidOperationException("The published synthetic peer was lost.");
+            var sender = Register(current, "sender", clock).Address;
+            var target = Register(current, "target", clock).Address;
+            current.Send(sender, target, privateId, "Private receipt", null, 0, current.BrokerId, SenderPrincipal.Unverified);
+            bool error = false;
+            using (var held = new FileStream(Path.Combine(directory, "broker-private-mail.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try { current.RecordRecipientReceipt(privateId, target, current.BrokerId, MessageStatus.Delivered, SenderPrincipal.BrokerToken); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { error = true; }
+            }
+            check(error && MustReopen(current),
+                "ADMISSION_AMBIGUOUS_PRIVATE: a failed replacement of only the private destination requires reopen");
+        }
+        using var reopened = new BrokerStore(directory, clock: clock);
+        check(reopened.Peers().Single().BrokerId == peer && reopened.FindReceipt(privateId) is { InPrivateMailbox: true, Status: MessageStatus.Accepted },
+            "ADMISSION_AMBIGUOUS_RELOAD: reopening reads the published public change and the surviving original private receipt");
+
+        static bool MustReopen(BrokerStore store)
+        {
+            try { store.Peers(); }
+            catch (IOException error) when (error.Message.Contains("Reopen", StringComparison.Ordinal)) { return true; }
+            return false;
+        }
+    }
+
+    private static void ConflictRetention(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-conflict-retention");
+        string directory = Path.Combine(scratch.Root, "store");
+        var clock = new ToolFixture.ManualClock();
+        Guid peer = Guid.NewGuid(), id = Guid.NewGuid();
+        BrokerSession sender, target;
+        using (var current = new BrokerStore(directory, clock: clock))
+        {
+            sender = Register(current, "sender", clock); target = Register(current, "target", clock);
+            current.AuthorizePeer(new(peer, "Fixture", "https://192.0.2.7/", new string('D', 64), clock.GetUtcNow()));
+            current.Send(sender.Address, target.Address, id, "Private variant", null, 1, current.BrokerId, SenderPrincipal.Unverified);
+        }
+        using (var old = new Older.BrokerStore(directory, clock: clock))
+        {
+            Register(old, target.Address, clock);
+            var now = clock.GetUtcNow();
+            old.Accept(new(id, id, null, new(peer, "peer-sender", Guid.NewGuid()), OlderAddress(target.Address),
+                "Ordinary variant", now, now.AddHours(23)), peer);
+        }
+        clock.Advance(TimeSpan.FromMinutes(2));
+        using (var current = new BrokerStore(directory, clock: clock))
+        {
+            current.RevokePeer(peer);
+            var ordinary = current.Messages(target.Address).Single(r => r.Message.Id == id);
+            string variants = Path.Combine(directory, "broker-mail-conflicts.json");
+            check(ordinary is { Status: MessageStatus.Accepted, Reason: "sender_identity_conflict", Message.Text: "Ordinary variant" } &&
+                File.ReadAllText(variants).Contains("Private variant", StringComparison.Ordinal) &&
+                current.SenderVerificationDiagnostic?.Contains("broker-mail-conflicts.json", StringComparison.Ordinal) == true,
+                "ADMISSION_CONFLICT_GRACE: an already-expired private variant is recoverable while its ordinary counterpart stays read-only through peer revocation");
+        }
+        clock.Advance(TimeSpan.FromHours(24));
+        using var reopened = new BrokerStore(directory, clock: clock);
+        string? diagnostic = reopened.SenderVerificationDiagnostic;
+        check(diagnostic?.Contains("retention period has ended", StringComparison.Ordinal) == true &&
+            !diagnostic.Contains("broker-mail-conflicts.json", StringComparison.Ordinal) &&
+            !File.ReadAllText(Path.Combine(directory, "broker-mail-conflicts.json")).Contains("Private variant", StringComparison.Ordinal),
+            "ADMISSION_CONFLICT_PURGED: after the private grace period Status identifies the still-conflicted ID without claiming that its private payload is recoverable");
+    }
+}
