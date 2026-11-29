@@ -2406,7 +2406,14 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 86})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 87})
+# ---- lane 1109-q ---- round 2, Codex's recheck of be9d2502: retry rows only for stops that removed a grant. 86 -> 87, measured.
+LANE_1109_Q_ROUND2E_WITNESSES = (
+    Witness("q1109-r7-phantom-retry-row", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("if (removed > 0 && !unsavedRevocations.Any(", "if (!unsavedRevocations.Any(", 1),),
+            "CODEX_WAKE_RETRY_ROWS_ONLY_FOR_REAL_STOPS: while saves fail, stopping a chat with no grant adds no retry row and a repeated stop keeps one 2"),
+)
+WITNESSES = WITNESSES + LANE_1109_Q_ROUND2E_WITNESSES
 # ---- lane 1109-q ---- round 2: Codex's review of round 1 (R1, R2), the owner's route over the control pipe, the retired router
 # and the end-to-end HTTP path. --codex-engine-queue-only 60 -> 73, measured.
 Q1109_WORKER_APP = "tools/AgentBroker.Worker/WorkerApplication.cs"

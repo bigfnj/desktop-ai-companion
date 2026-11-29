@@ -197,7 +197,9 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
             // A revocation with nothing to remove still retries a save while an earlier one is unsaved (R7: the retry).
             if (removed == 0 && !revocationUnsaved) return new(0, "saved");
             if (Save()) { revocationUnsaved = false; unsavedRevocations.Clear(); return new(removed, "saved"); }
-            if (!unsavedRevocations.Any(pair => pair.Thread == thread && SameHome(pair.Home, home))) unsavedRevocations.Add((thread, home));
+            // A retry reference only for a stop that removed a grant, and one per (thread, home): a stop of a chat with no grant,
+            // or a failed retry, adds nothing.
+            if (removed > 0 && !unsavedRevocations.Any(pair => pair.Thread == thread && SameHome(pair.Home, home))) unsavedRevocations.Add((thread, home));
             // R2: in force in memory, granting stopped in this process, the file on disk left as it was.
             revocationUnsaved = true;
             return new(removed, "not_saved");

@@ -75,6 +75,13 @@ internal static class CodexEngineQueueWakeChecks
         var listed = f.Adapter.View()!.Grants.Where(g => g.GrantId == id).Select(g => g.Kind).ToArray();
         var stillFailing = f.Adapter.RevokeGrant(id);
         bool listedAfterSecondFailure = f.Adapter.View()!.Grants.Any(g => g.GrantId == id && g.Kind == "revocation_not_saved");
+        var phantom = Guid.NewGuid();
+        f.Adapter.RevokeOwner(phantom, 0);
+        f.Adapter.RevokeOwner(phantom, 0);
+        int retryRows = f.Adapter.View()!.Grants.Count(g => g.Kind == "revocation_not_saved");
+        bool phantomListed = f.Adapter.View()!.Grants.Any(g => g.ThreadId == phantom);
+        check(retryRows == 1 && !phantomListed,
+            "CODEX_WAKE_RETRY_ROWS_ONLY_FOR_REAL_STOPS: while saves fail, stopping a chat with no grant adds no retry row and a repeated stop keeps one " + retryRows);
         Directory.Delete(file + ".tmp");
         var retried = f.Adapter.RevokeGrant(id);
         bool goneFromList = !f.Adapter.View()!.Grants.Any(g => g.GrantId == id);
