@@ -2210,7 +2210,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
 EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", ("--native-stage-events-only",)): 9,
-                        ("worker", ("--advisory-kinds-only",)): 6, ("worker", ("--stdio-bridge-restart-only",)): 3})
+                        ("worker", ("--advisory-kinds-only",)): 7, ("worker", ("--stdio-bridge-restart-only",)): 3})
 # ---- lane 1108-n ----
 # AdapterSafetyChecks (CodexIsolationChecks with it): measured 64 on the lane's healthy focused run at 6b371cd8 (2026-11-28).
 EXPECTED_COUNTS.update({("worker", ("--adapter-safety-only",)): 64})
@@ -2335,6 +2335,78 @@ WITNESSES = WITNESSES + LANE_1108_F_DRAIN_WITNESSES
 EXPECTED_COUNTS.update({("worker", ("--runtime-lifecycle-only",)): 123})
 # AgentBroker 1.10.8 lane T: --startup-cleanup-only measured 5 (exit 0) on the lane's build.
 EXPECTED_COUNTS.update({("worker", ("--startup-cleanup-only",)): 5})
+# ---- lane 1109-q ---- AgentBroker 1.10.9, Codex wake through the engine queue, the delivery side (DESIGN revision 2
+# section 6.2, amendments A5-A11). CodexEngineQueueWakeChecks.cs (--codex-engine-queue-only) stops at its first failure, so each
+# mutant names the first check it breaks. Measured 60 on the lane's healthy focused run (2026-11-28; 58 before A13's two).
+Q1109_ADAPTER = "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs"
+Q1109_GRANTS = "tools/AgentBroker.Worker/Adapters/CodexWakeGrants.cs"
+Q1109_GROUP = ("--codex-engine-queue-only",)
+LANE_1109_Q_WITNESSES = (
+    Witness("q1109-incarnation-no-home", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('            "|" + HomeKey(home)));', '            ""));', 1),),
+            "CODEX_WAKE_INCARNATION: the hash takes engine PID, creation time, thread and the case-insensitive home (A5)"),
+    Witness("q1109-any-exit-zero-submitted", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("CodexQueueRunState.Exited when run.ExitCode == 0 && !run.OutputTruncated && SuccessLine(run.StandardOutput, thread)",
+              "CodexQueueRunState.Exited when run.ExitCode == 0", 1),),
+            "CODEX_WAKE_OUTPUT_PARSE: exit 0 with another thread's line, two lines, 8 KiB, truncation or no line is Uncertain codex_wake_unconfirmed"),
+    Witness("q1109-nonzero-deferred", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('CodexQueueRunState.Exited => new(AdapterAdmission.Uncertain, "codex_wake_exit_nonzero"),',
+              'CodexQueueRunState.Exited => Deferred("codex_wake_exit_nonzero"),', 1),),
+            "CODEX_WAKE_NO_RETRY_NONZERO: every post-start ambiguity is Uncertain (non-zero, timeout, indeterminate)"),
+    Witness("q1109-boundary-claim-unchecked", STORE, "worker", Q1109_GROUP,
+            (("            if (!claim.Matches(state.Messages.Find(current => current.Message.Id == claim.Message.Id))) return false;\n            action();",
+              "            action();", 1),),
+            "CODEX_WAKE_CLAIM_LOST_AT_BOUNDARY: an acknowledgement during verification starts nothing"),
+    Witness("q1109-gate8-switch-unchecked", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("if (!queueWake || !grants.IsEligible(row.Thread, target.CodexHome, target.Engine, clock.GetUtcNow()))",
+              "if (token.IsCancellationRequested)", 1),),
+            "CODEX_WAKE_SWITCH_OFF_AFTER_CLAIM: switch during verification starts nothing, the mail stays pullable and the row keeps Receive"),
+    Witness("q1109-tombstone-unchecked", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (('            if (tombstones.Any(t => Same(thread, home, engine, t.Thread, t.Home, t.Pid, t.Created))) return "tombstoned";\n', "", 1),),
+            "CODEX_WAKE_REVOKE_STICKS: after revocation and an unreadable engine scan, the same engine's next call stays revoked"),
+    Witness("q1109-prune-unreadable", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("bool Alive(uint pid, ulong created) => unreadable.Contains(pid) || live.Any(", "bool Alive(uint pid, ulong created) => live.Any(", 1),),
+            "CODEX_WAKE_REVOKE_STICKS: after revocation and an unreadable engine scan, the same engine's next call stays revoked"),
+    Witness("q1109-owner-grant-thread-only", Q1109_GRANTS, "worker", Q1109_GROUP,
+            (("if (owner.Any(g => g.Thread == thread && SameHome(g.Home, home) && g.ExpiresAt > now)) return true;",
+              "if (owner.Any(g => g.Thread == thread && g.ExpiresAt > now)) return true;", 1),),
+            "CODEX_WAKE_GRANT_SCOPE_TWO_HOMES: an owner grant for (T, homeA) does not make T eligible when its holder is in homeB"),
+    Witness("q1109-outstanding-ignored", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("receipt.UpdatedAt > since && CodexQueueAdapter.Outstanding(receipt.Status, receipt.Reason));",
+              "receipt.UpdatedAt > since && receipt.Status == MessageStatus.Held);", 1),),
+            "CODEX_WAKE_OUTSTANDING_COALESCES: a second message within 10 minutes of an unacknowledged wake is deferred"),
+    Witness("q1109-reader-waiting-ignored", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('if (store.IsListening(message.Recipient)) return Deferred("codex_wake_reader_waiting");', "_ = store.IsListening(message.Recipient);", 1),),
+            "CODEX_WAKE_READER_WAITING: an active incoming wait starts nothing and the waiter still gets the message"),
+    Witness("q1109-holder-engine-unchecked", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("!SameEngine(holding.Holder!, row.Engine) || ", "", 1),),
+            "CODEX_WAKE_HOLDER_RECHECK: a holder replaced between pass and attempt starts nothing, codex_wake_not_loaded"),
+    Witness("q1109-late-lease-kept", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("if (task.IsCompletedSuccessfully) task.Result.Image?.Dispose();", "if (task.IsCompletedSuccessfully) _ = task.Result.Image;", 1),),
+            "CODEX_WAKE_LATE_PREFLIGHT_DISPOSED: a lease that arrives after the attempt gave up is disposed and never runs (A10)"),
+    Witness("q1109-meta-any-case", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((' ||\n            !string.Equals(thread.ToString("D"), text, StringComparison.Ordinal)) return null;', ") return null;", 1),),
+            "CODEX_WAKE_META_THREAD_CANONICAL: only a canonical lowercase non-empty threadId in _meta is read"),
+    Witness("q1109-desktop-as-code", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('        if (engine.Host != CodexEngineHost.Code) return "desktop_gated";\n', "", 1),),
+            "CODEX_WAKE_DESKTOP_GATED: a desktop_engine holder lists Receive and Reply only"),
+    Witness("q1109-route-without-ok", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('if (check.Route is not (CodexEnrollmentRoute.DirectHttp or CodexEnrollmentRoute.StdioBridge) || check.Reason != "ok")',
+              "if (check.Route is not (CodexEnrollmentRoute.DirectHttp or CodexEnrollmentRoute.StdioBridge))", 1),),
+            "CODEX_WAKE_ROUTE_NOT_ENOUGH: a wrong holder, a rejected image, or a route without ok verifies nothing on DirectHttp"),
+    # A13: an elevated worker's refusal is counted under its own cause, not folded into image_unverified.
+    Witness("q1109-elevation-folded", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('reason is "image_mismatch_or_gone" or "image_identity_unavailable" or "preflight_busy" ||\n        reason is not null && WorkerElevationReasons.Contains(reason) ? reason! : "image_unverified";',
+              'reason is "image_mismatch_or_gone" or "image_identity_unavailable" or "preflight_busy" ? reason! : "image_unverified";', 1),),
+            "CODEX_WAKE_WORKER_ELEVATED_DEFERS: an elevated worker launches nothing, the mail stays pullable and the cause is counted (A13) worker_elevated"),
+    # DESIGN 1.6 item 6: a send to a Codex row without WakeIdle states the limitation (SendAdvisoryChecks; --advisory-kinds-only
+    # 6 -> 7, measured).
+    Witness("q1109-receive-only-advisory-dropped", TOOLS, "worker", ("--advisory-kinds-only",),
+            (("        else if (CodexUnwakeable(receipt.Message.Recipient)) blocks.Add(new TextContentBlock { Text = CodexReceiveOnlyAdvisory });\n", "", 1),),
+            "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
+)
+WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 60})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

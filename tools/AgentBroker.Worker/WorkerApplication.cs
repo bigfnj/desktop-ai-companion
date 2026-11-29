@@ -3,6 +3,7 @@ using AgentBroker.Protocol;
 using AgentBroker.Worker.Federation;
 using AgentBroker.Worker.Security;
 using AgentBroker.Worker.Adapters;
+using AgentBroker.CodexDesktopAdapter;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using ModelContextProtocol.AspNetCore;
 using System.Net;
@@ -78,7 +79,7 @@ public sealed class WorkerApplication : IAsyncDisposable
             // Lane F: one attachment store for the federation routes, the tools and the retention sweep.
             var attachments = new AgentBroker.Worker.Attachments.AttachmentStore(options.DataDirectory, store, options.EnableAttachments, clock);
             federation = new PeerFederation(store, identity, options, enableDiscovery: options.EnableBrokerDiscovery) { Attachments = attachments };
-            nativeAdapters = adapters ?? CreateNativeAdapters(options);
+            nativeAdapters = adapters ?? CreateNativeAdapters(options, store);
             runtime = new BrokerRuntime(store, federation, nativeAdapters, new SessionPreferences(options.DataDirectory), clock);
             runtime.Attachments = attachments;
             var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
@@ -149,11 +150,20 @@ public sealed class WorkerApplication : IAsyncDisposable
     internal static string StartupCleanupFailure(string component, Exception error) =>
         "agentbroker: startup_cleanup_failed component=" + component + " type=" + error.GetType().Name;
 
-    internal static IReadOnlyList<ILocalAgentAdapter> CreateNativeAdapters(WorkerOptions options)
+    internal static IReadOnlyList<ILocalAgentAdapter> CreateNativeAdapters(WorkerOptions options, BrokerStore? store = null)
     {
         var adapters = new List<ILocalAgentAdapter>();
-        if (options.EnableCodexNativeDiscovery) adapters.Add(new CodexNativeAdapter(options.EnableCodexPeerMessages,
-            options.EnableCodexUpdateTolerantDelivery, options.AdditionalCodexHomes));
+        // Lane 1109-q (D1): the codex-ipc router adapter (CodexNativeAdapter) is no longer constructed. No current Codex build
+        // serves its pipe; its code and checks stay in the tree, unconstructed (docs/DESIGN-REGISTER.md, lane/1109-q). Codex
+        // chats are addressed by their writer locks and woken only through the engine's queue command, behind the
+        // default-off queue-wake switch (D5); the old switches opt nothing in.
+        if (options.EnableCodexNativeDiscovery) adapters.Add(new CodexQueueAdapter(
+            new WindowsCodexLockSource(options.AdditionalCodexHomes),
+            CodexQueueWiring.ImageGate(Path.Combine(options.DataDirectory, "codex-queue")),
+            new CodexWakeGrantStore(options.DataDirectory),
+            store is null ? null : new CodexQueueStoreView(store),
+            options.EnableCodexQueueWake,
+            CodexQueueWiring.EnrollmentEvidence()));
         if (options.EnableClaudeNativeDiscovery) adapters.Add(new ClaudeNativeAdapter(options.EnableClaudePeerCredentials,
             options.EnableClaudeUpdateTolerantDelivery));
         return adapters;

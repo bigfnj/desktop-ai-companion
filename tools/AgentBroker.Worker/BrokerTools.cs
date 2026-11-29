@@ -69,6 +69,16 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
         var context = http.HttpContext ?? throw new McpException("The broker transport identity is unavailable.");
         if (Caller != runtime.Store.BrokerId || context.Request.IsHttps || context.Connection.RemoteIpAddress is not { } address)
             throw new McpException("whoami is a local operation.");
+        // Lane 1109-q (D8): a Codex call verified for itself (its _meta.threadId, a fresh unique holder and lane V's evidence,
+        // all for THIS request) gets that thread's row. Never a stored grant, never a shared process; otherwise unchanged.
+        if (context.Items.TryGetValue(Adapters.CodexQueueAdapter.CallIdentityKey, out var verified) &&
+            runtime.CodexQueue?.AddressOf(verified as Adapters.CodexCallIdentity) is { } codexAddress)
+        {
+            var codexRow = runtime.Store.Directory().SingleOrDefault(row => row.Address == codexAddress)
+                ?? throw new McpException("no_native_session");
+            ObserveInboxParticipant(codexRow.Address);
+            return codexRow;
+        }
         var (session, code) = runtime.WhoAmI(address, context.Connection.RemotePort, context.Connection.LocalPort);
         if (session is null) throw new McpException(code);
         ObserveInboxParticipant(session.Address);
@@ -96,8 +106,18 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
         // without the text it just sent (N-broker-compact-receipts-01).
         var blocks = new List<ContentBlock> { new TextContentBlock { Text = JsonSerializer.Serialize(View(receipt), McpJsonUtilities.DefaultOptions) } };
         if (PollingOnly(receipt.Message.Recipient)) blocks.Add(new TextContentBlock { Text = SendAdvisory });
+        else if (CodexUnwakeable(receipt.Message.Recipient)) blocks.Add(new TextContentBlock { Text = CodexReceiveOnlyAdvisory });
         return blocks;
     }
+
+    // Lane 1109-q (DESIGN 1.6 item 6): a Codex row without WakeIdle is a chat AgentBroker cannot wake (no grant, the switch off,
+    // a desktop chat, an unmatched image). Its limitation is stated, not hidden, the way a mailbox's is.
+    public const string CodexReceiveOnlyAdvisory = "Advisory: the recipient is a Codex chat AgentBroker cannot wake. It sees this " +
+        "message only if it reads its own codex: row.";
+
+    private bool CodexUnwakeable(SessionAddress recipient) => recipient.BrokerId == runtime.Store.BrokerId &&
+        runtime.Store.Directory().SingleOrDefault(session => session.Address == recipient) is { Adapter: "codex-native" } row &&
+        row.Capabilities.HasFlag(SessionCapabilities.Receive) && !row.Capabilities.HasFlag(SessionCapabilities.WakeIdle);
 
     public const string SendAdvisory = "Advisory: the recipient is a generic mailbox (Receive without WakeIdle), so nothing " +
         "wakes it: it sees this message only when its owner next waits or reads its inbox. A mailbox lists as Idle only while its " +
