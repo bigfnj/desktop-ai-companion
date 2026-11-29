@@ -20,7 +20,7 @@ public sealed partial class AgentBrokerModule : IModule
     private string[]? notifiedInfo;
     private ITrayQuestions? questions;
     private SynchronizationContext? ui;
-    private BrokerSettings settings = new(false, "AgentBroker", 7432, 7433, true, true, true, true, false, false);
+    private BrokerSettings settings = new(false, "AgentBroker", 7432, 7433, true, true, true, true, false, true);
     private BrokerSnapshot? snapshot;
     private CancellationTokenSource? run;
     private Task pending = Task.CompletedTask;
@@ -401,7 +401,7 @@ public sealed partial class AgentBrokerModule : IModule
         if (shutDown || settingsStore is null || !BrokerSettings.TryEdit(settings, values, out var edited)) return false;
         if (edited == settings) return true;
         var previous = settings.Values();
-        foreach (var pair in edited.Values()) settingsStore.Set(pair.Key, pair.Value);
+        BrokerSettings.SetChoice(settingsStore, edited);
         if (!settingsStore.Save())
         {
             foreach (var pair in previous) settingsStore.Set(pair.Key, pair.Value);

@@ -20,7 +20,7 @@ The busy error and a missing owner restart that count; the three provider deferr
 it (`CodexNativeAdapter.ResetsPreFrameCount`). Generic failures after the message ID is reserved remain uncertain. Native acceptance remains `Submitted` until a separate exact recipient receipt.
 
 This paragraph describes the retired router adapter: since 1.10.9 queued Codex wake follows the `codexQueueWake` switch
-instead (off by default), and `codexPeerMessages` opts nothing in. The router's Codex delivery needed the
+instead (on by default since 1.10.10), and `codexPeerMessages` opts nothing in. The router's Codex delivery needed the
 `codexPeerMessages` opt-in. In strict mode (the worker's own default, and the module's when
 "Also wake updated Codex builds" is off), `CodexNativeProvider.Authorize`
 admits a binding only when its router matched an exact reviewed image and every running Code-owned engine matched

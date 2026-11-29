@@ -22,10 +22,51 @@ public sealed partial class AgentBrokerModule
             WorkerSupervisor.AddArguments(start, new("worker.exe", @"C:\synthetic-data", value, 1, 1));
             return start.ArgumentList.ToArray();
         }
-        check(!defaults.CodexQueueWake && defaults.Values()["codexQueueWake"] == "false" && !Launch(defaults).Contains("--codex-queue-wake"),
-            "CODEX_QUEUE_WAKE_DEFAULT_OFF: queued Codex wake defaults off and its flag is absent from the worker launch");
-        check(upgraded.CodexPeerMessages && !upgraded.CodexQueueWake && !Launch(upgraded).Contains("--codex-queue-wake"),
-            "CODEX_QUEUE_WAKE_UPGRADE_STAYS_OFF: an upgrade with the retired Codex wake switch on does not opt in");
+        // Lane 1129-wake (the owner's decisions of 2026-11-29, reversing D5): both wake switches default on for fresh settings.
+        string[] fresh = Launch(defaults);
+        check(defaults.CodexQueueWake && defaults.ClaudePeerCredentials && defaults.Values()["codexQueueWake"] == "true" &&
+            defaults.Values()["claudePeerCredentials"] == "true" &&
+            fresh.SkipWhile(argument => argument != "--codex-queue-wake").Take(2).SequenceEqual(["--codex-queue-wake", "true"]) &&
+            fresh.SkipWhile(argument => argument != "--claude-peer-credentials").Take(2).SequenceEqual(["--claude-peer-credentials", "true"]),
+            "CODEX_QUEUE_WAKE_DEFAULT_ON: fresh settings wake Codex and Claude sessions and pass both flags on to the worker");
+        check(upgraded.CodexPeerMessages && upgraded.CodexQueueWake,
+            "CODEX_QUEUE_WAKE_UPGRADE_RETIRED_SWITCH: an upgrade with the retired Codex switch on reads the new default, on");
+        // Lane 1129-wake, Codex review of draft 1 finding 3: no write at Init or on read. A saved false without the marker (1.10.9
+        // saved every switch) READS as on; Claude's saved value stands; a read writes nothing.
+        var legacy = new DiskSettings.Disk();
+        legacy.Values["codexQueueWake"] = "false";
+        legacy.Values["claudePeerCredentials"] = "false";
+        var handleOne = legacy.Open();
+        var readLegacy = BrokerSettings.Read(handleOne);
+        check(readLegacy.CodexQueueWake && !readLegacy.ClaudePeerCredentials && handleOne.Sets == 0 && handleOne.Saves == 0 &&
+            Launch(readLegacy).Contains("--codex-queue-wake"),
+            "CODEX_WAKE_UPGRADE_READS_ON: an upgrader's saved Codex off without the marker reads on, Claude keeps its saved value, and reading writes nothing");
+        // Two handles: the first read the legacy false; the owner then saves an explicit off through a second handle (with the
+        // marker); a third handle reads off, and the first handle wrote nothing in between.
+        var handleTwo = legacy.Open();
+        bool savedOff = BrokerSettings.TryEdit(BrokerSettings.Read(handleTwo), new Dictionary<string, string> { ["codexQueueWake"] = "false" }, out var chosenOff);
+        BrokerSettings.SetChoice(handleTwo, chosenOff);
+        savedOff &= handleTwo.Save();
+        var handleThree = BrokerSettings.Read(legacy.Open());
+        check(savedOff && !handleThree.CodexQueueWake && handleOne.Saves == 0 && legacy.Values[BrokerSettings.WakeDefaultsMarker] == "1" &&
+            !Launch(handleThree).Contains("--codex-queue-wake"),
+            "CODEX_WAKE_UPGRADE_TWO_HANDLES: an explicit off saved through another handle stays off, and the handle that read the legacy value wrote nothing");
+        // A failed explicit save changes nothing on disk, so the next start still reads on; an explicit off saved after it stays off.
+        var failingDisk = new DiskSettings.Disk();
+        failingDisk.Values["codexQueueWake"] = "false";
+        var failing = failingDisk.Open();
+        failingDisk.Fail = true;
+        BrokerSettings.TryEdit(BrokerSettings.Read(failing), new Dictionary<string, string> { ["name"] = "Renamed" }, out var renamed);
+        BrokerSettings.SetChoice(failing, renamed);
+        bool failedSave = failing.Save();
+        failingDisk.Fail = false;
+        var restarted = failingDisk.Open();
+        bool onAfterFailure = BrokerSettings.Read(restarted).CodexQueueWake;
+        BrokerSettings.TryEdit(BrokerSettings.Read(restarted), new Dictionary<string, string> { ["codexQueueWake"] = "false" }, out var offAfter);
+        BrokerSettings.SetChoice(restarted, offAfter);
+        bool offSaved = restarted.Save();
+        check(!failedSave && onAfterFailure && offSaved && !BrokerSettings.Read(failingDisk.Open()).CodexQueueWake,
+            "CODEX_WAKE_UPGRADE_SAVE_FAILS: after a failed save the next start still reads on, and an explicit off saved after it stays off");
         check(BrokerSettings.TryEdit(defaults, new Dictionary<string, string> { ["codexQueueWake"] = "true" }, out var on) && on.CodexQueueWake &&
             on.Values()["codexQueueWake"] == "true" && Launch(on).SkipWhile(argument => argument != "--codex-queue-wake").Take(2).SequenceEqual(["--codex-queue-wake", "true"]),
             "CODEX_QUEUE_WAKE_FLAG_WHEN_ON: turning it on saves it and passes --codex-queue-wake true to the worker");
@@ -70,86 +111,84 @@ public sealed partial class AgentBrokerModule
         var third = Guid.Parse("bbbbbbbb-3333-4333-8333-333333333333");
         var expires = new DateTimeOffset(2026, 12, 5, 20, 0, 0, TimeSpan.Zero);
         Guid formerA = Guid.NewGuid(), formerB = Guid.NewGuid(), unsavedId = Guid.NewGuid(), liveGrant = Guid.NewGuid();
-        var many = Enumerable.Range(0, 70).Select(_ => new CodexWakeGrantView(Guid.NewGuid(), 0, "owner", expires, Guid.NewGuid())).ToArray();
+        var many = Enumerable.Range(0, 70).Select(_ => new CodexWakeGrantView(Guid.NewGuid(), 0, "stopped", null, Guid.NewGuid())).ToArray();
         var wide = new CodexWakeView(true, 2, [new(first, "vscode", 0, false), new(second, "vscode", 0, false), new(third, "vscode", 1, false),
             new(Guid.NewGuid(), "desktop", 0, false)],
-            [new(first, -1, "owner", expires, formerA), new(first, -1, "owner", expires, formerB), new(second, 0, "owner", expires, liveGrant),
+            [new(first, -1, "stopped", null, formerA), new(first, -1, "stopped", null, formerB), new(second, 0, "stopped", null, liveGrant),
                 new(third, 0, "revocation_not_saved", null, unsavedId), .. many], false, false, false);
         var choices = CodexWakeChoices(wide);
-        CodexWakeOperation? Stop(CodexWakeGrantView grant) =>
-            CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(grant) }, wide, grant: false, out _);
-        var everyGrant = wide.Grants.Select(Stop).ToArray();
+        CodexWakeOperation? Wake(CodexWakeGrantView grant) =>
+            CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(grant) }, wide, grant: true, out _);
+        var everyStop = wide.Grants.Select(Wake).ToArray();
         check(choices.Count == 3 + wide.Grants.Length && choices.ContainsKey("VS Code chat " + first.ToString("D")) &&
             choices.ContainsKey("VS Code chat " + third.ToString("D") + ", additional home") &&
-            everyGrant.Zip(wide.Grants).All(pair => pair.First is { Operation: "codex-wake-revoke-grant" } op && op.Id == pair.Second.GrantId),
-            "CODEX_WAKE_CHOICES_DISTINCT: every discovered chat and every saved grant has its own choice, and Stop on a grant routes by its id (P1) " + choices.Count);
+            everyStop.Zip(wide.Grants).All(pair => pair.First is { Operation: "codex-wake-allow", HomeIndex: null } op && op.Id == pair.Second.GrantId),
+            "CODEX_WAKE_CHOICES_DISTINCT: every discovered chat and every stop has its own choice, and Wake again on a stop routes by its id (P1) " + choices.Count);
 
         // P4: a choice rendered from an older snapshot is resolved against the newest one; if its exact identity is gone, the
         // action does nothing and asks for Refresh status, even when another chat shares its first eight digits.
-        var renderedA = new CodexWakeView(true, 1, [new(first, "vscode", 0, false)], [new(first, 0, "owner", expires, formerA)], false, false, false);
-        var refreshedB = new CodexWakeView(true, 1, [new(second, "vscode", 0, false)], [new(second, 0, "owner", expires, liveGrant)], false, false, false);
+        var renderedA = new CodexWakeView(true, 1, [new(first, "vscode", 0, false)], [new(first, 0, "stopped", null, formerA)], false, false, false);
+        var refreshedB = new CodexWakeView(true, 1, [new(second, "vscode", 0, false)], [new(second, 0, "stopped", null, liveGrant)], false, false, false);
         string rowA = CodexWakeChoices(renderedA).Keys.First(key => key.StartsWith(CodexWakeChatPrefix, StringComparison.Ordinal));
         string grantA = CodexWakeChoices(renderedA).Keys.First(key => !key.StartsWith(CodexWakeChatPrefix, StringComparison.Ordinal));
         var staleGrant = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = rowA }, refreshedB, grant: true, out string staleText);
-        var staleStop = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = grantA }, refreshedB, grant: false, out _);
-        var sameStillThere = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = rowA }, renderedA, grant: true, out _);
+        var staleStop = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = grantA }, refreshedB, grant: true, out _);
+        var sameStillThere = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = rowA }, renderedA, grant: false, out _);
         check(staleGrant is null && staleStop is null && staleText == CodexWakeStaleChoice &&
-            sameStillThere is { Operation: "codex-wake-grant", HomeIndex: 0 } && sameStillThere.Id == first,
+            sameStillThere is { Operation: "codex-wake-revoke", HomeIndex: 0 } && sameStillThere.Id == first,
             "CODEX_WAKE_STALE_CHOICE_REFUSED: a chat or grant choice whose identity left the newest snapshot does nothing, even beside a chat with the same prefix (P4)");
 
         var pastedUpper = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption,
-            ["codexWakeThreadId"] = " " + second.ToString("D").ToUpperInvariant() + " ", ["codexWakeHome"] = CodexWakeAdditionalHome }, wide, grant: true, out _);
+            ["codexWakeThreadId"] = " " + second.ToString("D").ToUpperInvariant() + " ", ["codexWakeHome"] = CodexWakeAdditionalHome }, wide, grant: false, out _);
+        var pastedWake = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption,
+            ["codexWakeThreadId"] = second.ToString("D"), ["codexWakeHome"] = CodexWakeAdditionalHome }, wide, grant: true, out string pastedWakeRefusal);
+        var rowWake = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeChatPrefix + first.ToString("D") }, wide, grant: true, out string rowWakeRefusal);
         var badPaste = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakePasteOption, ["codexWakeThreadId"] = "aaaaaaaa" }, wide, grant: true, out string pasteRefusal);
         var nothing = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeChooseOption }, wide, grant: true, out string chooseRefusal);
-        var formerGrant = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(wide.Grants[0]) }, wide, grant: true, out string formerRefusal);
-        check(pastedUpper is { Operation: "codex-wake-grant", HomeIndex: 1 } && pastedUpper.Id == second && badPaste is null && nothing is null &&
-            formerGrant is null && formerRefusal == "That chat's Codex home is no longer set up here." &&
+        var stoppedAgain = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(wide.Grants[0]) }, wide, grant: false, out string stoppedRefusal);
+        check(pastedUpper is { Operation: "codex-wake-revoke", HomeIndex: 1 } && pastedUpper.Id == second && badPaste is null && nothing is null &&
+            stoppedAgain is null && stoppedRefusal == CodexWakeAlreadyStopped && pastedWake is null && rowWake is null &&
+            pastedWakeRefusal == CodexWakeChooseStopped && rowWakeRefusal == CodexWakeChooseStopped &&
             pasteRefusal == "Paste the chat's thread ID: 36 characters with hyphens." && chooseRefusal == "Choose a chat, or paste its thread ID.",
-            "CODEX_WAKE_CHOICE: a pasted thread ID names the chat and its home; a former home cannot be granted; anything else is refused with a reason");
+            "CODEX_WAKE_CHOICE: a pasted thread ID stops that chat in its home; wake again only names a listed stop by its id; anything else is refused with a reason");
 
         // R2 and P2: only a saved change reads as done; no answer after sending is an unknown outcome; the expiry is this home's.
-        var otherHome = new DateTimeOffset(2026, 12, 1, 20, 0, 0, TimeSpan.Zero);
-        var savedGrant = new ControlResponse(true, "ok", new BrokerSnapshot(Guid.NewGuid(), "x", "http://127.0.0.1:7432", null, [], [], [], [],
-            new Dictionary<string, string>(), CodexWake: new CodexWakeView(true, 2, [], [new(first, 1, "owner", otherHome), new(first, 0, "owner", expires)], false, false, false)));
-        string granted = CodexWakeResultText(savedGrant, grant: true, first, 0);
-        check(granted == "Chat aaaaaaaa can be woken until " + expires.ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.InvariantCulture) + "." &&
+        check(CodexWakeResultText(new(true, "ok"), grant: true, first, 0) == "Chat aaaaaaaa can be woken again." &&
             CodexWakeResultText(new(true, "ok"), grant: false, first, 0) == "Chat aaaaaaaa is no longer woken." &&
             CodexWakeResultText(new(false, "codex_wake_revoke_not_saved"), grant: false, first, 0) == "Stopped for now, but not saved: it may come back after a restart." &&
-            CodexWakeResultText(new(false, "codex_wake_not_saved"), grant: true, first, 0) == "Not saved: the grant could not be written. Nothing changed." &&
+            CodexWakeResultText(new(false, "codex_wake_revoke_full"), grant: false, first, 0) == "Too many chats are stopped. Wake one again first." &&
+            CodexWakeResultText(new(false, "codex_wake_not_saved"), grant: true, first, 0) == "Not saved: the chat is still stopped." &&
             CodexWakeResultText(null, grant: true, first, 0) == "The broker did not answer, so the change may or may not have been made. Press Refresh status and check the list.",
-            "CODEX_WAKE_RESULT_TEXT: a saved grant names its own home's expiry, a saved revocation says so, an unsaved change never reads as done, and no answer reads as unknown (R2, P2)");
+            "CODEX_WAKE_RESULT_TEXT: a saved wake-again or stop says so, a full stop list says what to do, an unsaved change never reads as done, and no answer reads as unknown (R2, P2)");
         // P2 extra: a pending stop's Wake points to the retry; a status read after a lost reply says what happened.
         var pendingHome = new CodexWakeView(true, 1, [], [new(third, 0, "revocation_not_saved", null, unsavedId)], false, false, false);
-        var pendingGrant = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(pendingHome.Grants[0]) },
-            pendingHome, grant: true, out string pendingRefusal);
-        var grantOp = new CodexWakeOperation("codex-wake-grant", first, 0, first, 0);
-        var stopOp = new CodexWakeOperation("codex-wake-revoke-grant", liveGrant, null, second, 0);
-        var afterGrant = new CodexWakeView(true, 1, [], [new(first, 1, "owner", otherHome), new(first, 0, "owner", expires)], false, false, false);
-        var afterStop = new CodexWakeView(true, 1, [], [new(second, 0, "owner", expires, liveGrant)], false, false, false);
-        string localExpiry = expires.ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
-        check(pendingGrant is null && pendingRefusal == CodexWakePendingStop &&
-            CodexWakeRefreshedOutcome(afterGrant, grantOp, grant: true) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa can be woken until " + localExpiry + "." &&
-            CodexWakeRefreshedOutcome(new CodexWakeView(true, 1, [], [], false, false, false), grantOp, grant: true) == "No answer from the broker. The refreshed list shows no grant for chat aaaaaaaa." &&
-            CodexWakeRefreshedOutcome(new CodexWakeView(true, 1, [], [], false, false, false), stopOp, grant: false) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa is no longer woken." &&
-            CodexWakeRefreshedOutcome(afterStop, stopOp, grant: false) == "No answer from the broker. The refreshed list still shows a grant for chat aaaaaaaa." &&
+        var pendingStop = CodexWakeResolve(new Dictionary<string, string> { ["codexWakeChat"] = CodexWakeGrantChoice(pendingHome.Grants[0]) },
+            pendingHome, grant: false, out _);
+        var allowOp = new CodexWakeOperation("codex-wake-allow", first, 0, first, 0);
+        var stopOp = new CodexWakeOperation("codex-wake-revoke", second, 0, second, 0);
+        var stillStopped = new CodexWakeView(true, 1, [], [new(first, 1, "stopped", null, formerB), new(first, 0, "stopped", null, formerA)], false, false, false);
+        var afterStop = new CodexWakeView(true, 1, [], [new(second, 0, "stopped", null, liveGrant)], false, false, false);
+        var none = new CodexWakeView(true, 1, [], [], false, false, false);
+        check(pendingStop is { Operation: "codex-wake-revoke-grant" } && pendingStop.Id == unsavedId &&
+            CodexWakeRefreshedOutcome(stillStopped, allowOp, grant: true) == "No answer from the broker. The refreshed list still shows chat aaaaaaaa stopped." &&
+            CodexWakeRefreshedOutcome(none, allowOp, grant: true) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa is no longer stopped." &&
+            CodexWakeRefreshedOutcome(none, stopOp, grant: false) == "No answer from the broker. The refreshed list does not show chat aaaaaaaa stopped." &&
+            CodexWakeRefreshedOutcome(afterStop, stopOp, grant: false) == "No answer from the broker, but the refreshed list shows chat aaaaaaaa is stopped." &&
             CodexWakeRefreshedOutcome(null, stopOp, grant: false) is null,
-            "CODEX_WAKE_LOST_REPLY_RESOLVED: a pending stop's Wake points to the retry, and after a lost reply the pane reports what the refreshed list shows, never an outcome it cannot see (P2, DOCS-AUDIT-1109)");
+            "CODEX_WAKE_LOST_REPLY_RESOLVED: a pending stop's Stop retries it by its id, and after a lost reply the pane reports what the refreshed list shows, never an outcome it cannot see (P2, DOCS-AUDIT-1109)");
         // P2-b: an unreadable ledger proves nothing by absence; an automatic grant is reported as what is seen now.
         var unreadable = new CodexWakeView(true, 1, [], [], false, false, GrantsUnavailable: true);
         var unreadableWithPending = new CodexWakeView(true, 1, [], [new(second, 0, "revocation_not_saved", null, liveGrant)], false, false, GrantsUnavailable: true);
-        var automaticOnly = new CodexWakeView(true, 1, [], [new(first, 0, "automatic", null, Guid.NewGuid())], false, false, false);
-        check(CodexWakeRefreshedOutcome(unreadable, stopOp, grant: false) is null && CodexWakeRefreshedOutcome(unreadable, grantOp, grant: true) is null &&
-            CodexWakeRefreshedOutcome(unreadableWithPending, stopOp, grant: false) == "Stopped for now, but not saved: it may come back after a restart." &&
-            CodexWakeRefreshedOutcome(automaticOnly, grantOp, grant: true) == "No answer from the broker. The refreshed list shows only an automatic grant for chat aaaaaaaa, not yours.",
-            "CODEX_WAKE_LOST_REPLY_LEDGER_SCOPED: with the grant ledger unreadable a missing entry stays unconfirmed, a pending stop still counts, and an automatic grant is named as such (P2-b)");
+        check(CodexWakeRefreshedOutcome(unreadable, stopOp, grant: false) is null && CodexWakeRefreshedOutcome(unreadable, allowOp, grant: true) is null &&
+            CodexWakeRefreshedOutcome(unreadableWithPending, stopOp, grant: false) == "Stopped for now, but not saved: it may come back after a restart.",
+            "CODEX_WAKE_LOST_REPLY_LEDGER_SCOPED: with the stop list unreadable a missing entry stays unconfirmed and a pending stop still counts (P2-b)");
         check(CodexWorkerImageLine.Contains("Codex chats connected through it cannot enrol automatically", StringComparison.Ordinal),
             "CODEX_WAKE_WORKER_IMAGE_SCOPED: the worker-image line speaks of chats connected through the bridge only (P3)");
 
-        var listed = Module(new CodexWakeView(true, 2, rows, [new(first, 0, "owner", expires), new(third, 1, "automatic")], false, false, false));
-        check(listed.CodexWakeGrantsText() == "aaaaaaaa: until " + expires.ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.InvariantCulture) +
-                "; bbbbbbbb (additional home): while its Codex runs." &&
-            Module(new CodexWakeView(true, 1, rows, [], false, false, false)).CodexWakeGrantsText() == "None yet. Choose a chat, then " + CodexWakeGrantLabel + ".",
-            "CODEX_WAKE_GRANTS_LIST: the pane lists each grant with its expiry or engine lifetime");
+        var listed = Module(new CodexWakeView(true, 2, rows, [new(first, 0, "stopped"), new(third, 1, "revocation_not_saved")], false, false, false));
+        check(listed.CodexWakeGrantsText() == "aaaaaaaa: stopped; bbbbbbbb (additional home): stop not saved." &&
+            Module(new CodexWakeView(true, 1, rows, [], false, false, false)).CodexWakeGrantsText() == "No chats are stopped.",
+            "CODEX_WAKE_GRANTS_LIST: the pane lists each stopped chat, and with none says no chats are stopped");
 
         // P7: with queued wake off by default, a healthy Codex client gives its count and that wake is off, with no warning,
         // in the pane and in the tray, and the Clients band stays folded.
@@ -196,7 +235,7 @@ public sealed partial class AgentBrokerModule
         Guid grantA = Guid.NewGuid(), grantB = Guid.NewGuid();
         BrokerSnapshot Snapshot(Guid thread, Guid grantId) => new(Guid.NewGuid(), "Synthetic Codex wake actions", "http://127.0.0.1:7432", null,
             [], [], [], [], new Dictionary<string, string>(), CodexWake: new CodexWakeView(true, 1, [new(thread, "vscode", 0, true)],
-                [new(thread, 0, "owner", now.AddDays(7), grantId)], false, false, false));
+                [new(thread, 0, "stopped", null, grantId)], false, false, false));
         var control = new PaneControl();
         var supervisor = new SwitchableSupervisor { View = Snapshot(a, grantA) };
         var host = new TestHost();
@@ -221,16 +260,44 @@ public sealed partial class AgentBrokerModule
             var wake = pane.Actions.Single(action => action.Label == CodexWakeGrantLabel);
             var stop = pane.Actions.Single(action => action.Label == CodexWakeRevokeLabel);
             int Operations() => control.Requests.Count(request => request.Operation.StartsWith("codex-wake-", StringComparison.Ordinal));
-            Run(wake, rowA);
-            bool witness = Operations() == 1 && control.Requests.Last() is { Operation: "codex-wake-grant", HomeIndex: 0 } sent && sent.Id == a;
+            Run(stop, rowA);
+            bool witness = Operations() == 1 && control.Requests.Last() is { Operation: "codex-wake-revoke", HomeIndex: 0 } sent && sent.Id == a;
             supervisor.View = Snapshot(b, grantB);
             module.snapshot = supervisor.View;
-            string staleWake = Run(wake, rowA);
-            string staleStop = Run(stop, grantChoiceA);
+            string staleWake = Run(stop, rowA);
+            string staleStop = Run(wake, grantChoiceA);
             check(witness && Operations() == 1 && staleWake == CodexWakeStaleChoice && staleStop == CodexWakeStaleChoice,
                 "CODEX_WAKE_STALE_BUTTON_NO_OPERATION: after a background refresh replaces a rendered chat with one sharing its prefix, neither button sends anything (P4)");
         }
         finally { module.Shutdown(); Pump(() => module.pending.IsCompleted, dispatcher); }
+    }
+
+    // Lane 1129-wake: a model of the host's settings file. Each handle copies the disk when opened; Save writes the handle's whole
+    // map (as CompanionHost's ModuleSettings does) unless the disk fails; Set changes only the handle. Counts each handle's writes.
+    private sealed class DiskSettings : IModuleSettings
+    {
+        internal sealed class Disk
+        {
+            internal readonly Dictionary<string, string> Values = new(StringComparer.Ordinal);
+            internal bool Fail;
+            internal DiskSettings Open() => new(this);
+        }
+        private readonly Disk disk;
+        private readonly Dictionary<string, string> values;
+        internal int Sets, Saves;
+        private DiskSettings(Disk disk) { this.disk = disk; values = new(disk.Values, StringComparer.Ordinal); }
+        public string Get(string key, string fallback) => values.TryGetValue(key, out var value) ? value : fallback;
+        public int GetInt(string key, int fallback) => int.TryParse(Get(key, ""), out int value) ? value : fallback;
+        public bool GetBool(string key, bool fallback) => bool.TryParse(Get(key, ""), out bool value) ? value : fallback;
+        public void Set(string key, string value) { Sets++; values[key] = value ?? ""; }
+        public bool Save()
+        {
+            Saves++;
+            if (disk.Fail) return false;
+            disk.Values.Clear();
+            foreach (var pair in values) disk.Values[pair.Key] = pair.Value;
+            return true;
+        }
     }
 
     // A status source whose answer the check can change, so a background refresh brings the newer snapshot, not the first one.

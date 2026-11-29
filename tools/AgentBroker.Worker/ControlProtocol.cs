@@ -54,10 +54,11 @@ public sealed record AttachmentsView(bool Enabled, Guid[] AllowedBrokers, int In
     // Round 2b: a change to the allow list is in force but not yet saved; the worker retries every minute.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PolicyUnsaved = null);
 // Lane 1109-q (AgentBroker 1.10.9): queued Codex wake for the pane. Rows are the discovered codex: chats (host "vscode" or
-// "desktop", the index of the Codex home their lock is in: 0 the default home, 1 the configured additional one); grants are
-// "owner" (with the expiry) or "automatic" (while its engine runs). The three flags are the actionable causes the pane names;
+// "desktop", the index of the Codex home their lock is in: 0 the default home, 1 the configured additional one). Grants were
+// "owner" (with the expiry) or "automatic" in 1.10.9; since lane 1129-wake they are the owner's stops, "stopped", or a stop whose
+// save failed, "revocation_not_saved" (the record is unchanged). The three flags are the actionable causes the pane names;
 // Elevation is lane V's worker_elevated or worker_elevation_unknown. Local control pipe only; absent while the switch is off
-// and nothing is granted or flagged, so that snapshot is exactly the one before 1.10.9.
+// and nothing is stopped or flagged, so that snapshot is exactly the one before 1.10.9.
 public sealed record CodexWakeRowView(Guid ThreadId, string Host, int HomeIndex, bool Eligible);
 // GrantId (R5): a stable reference to the saved grant (its thread and canonical home as saved), so a grant whose home is no
 // longer configured (HomeIndex -1) can still be revoked with codex-wake-revoke-grant.
@@ -81,7 +82,8 @@ public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackE
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ApprovalPromptView? ApprovalPrompts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AttachmentsView? Attachments = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodexWakeView? CodexWake = null);
-// HomeIndex (lane 1109-q): codex-wake-grant and codex-wake-revoke name the chat by Id (its thread) and its Codex home by index.
+// HomeIndex (lane 1109-q): codex-wake-revoke names the chat by Id (its thread) and its Codex home by index. Lane 1129-wake:
+// codex-wake-allow (it replaced codex-wake-grant) names one stop by its own id and takes no HomeIndex.
 public sealed record ControlRequest(string Operation, Guid Id = default, PeerView? Peer = null,
     string? SessionId = null, bool Value = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ApprovalPromptCount = null,

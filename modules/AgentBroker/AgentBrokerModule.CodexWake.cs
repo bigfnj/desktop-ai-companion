@@ -7,6 +7,8 @@ namespace DesktopAICompanion.AgentBroker;
 // Lane 1109-q (AgentBroker 1.10.9, DESIGN sections 4 and 5, amendments A3, A9, A13 and R2): queued Codex wake in the pane.
 // The switch row, the owner's grants (a pick list of the discovered VS Code chats, or a pasted thread ID), and the Codex
 // client's short lines: discovery, reading and queued wake kept apart, the two restart lines, and the administrator line.
+// Lane 1129-wake (the owner's decisions of 2026-11-29): every eligible VS Code chat is wakeable with no grant, so the list shows
+// the chats the owner stopped, and the grant button became Wake this chat again, which ends a stop.
 // Every host member used here predates host 1.6.1 (SettingKind.Enum, Text, Info and Bool; PaneAction.InvokeWithPendingAsync),
 // and no PaneAction.EnabledWhen or SettingField.VisibleWhen is set (PANE_ABI_FLOOR). The text is short: the owner asked
 // for less to read.
@@ -18,7 +20,7 @@ public sealed partial class AgentBrokerModule
     internal const string CodexWakePasteOption = "Paste a thread ID";
     internal const string CodexWakeDefaultHome = "Default Codex home";
     internal const string CodexWakeAdditionalHome = "Additional Codex home";
-    internal const string CodexWakeGrantLabel = "Wake this chat for 7 days";
+    internal const string CodexWakeGrantLabel = "Wake this chat again";
     internal const string CodexWakeRevokeLabel = "Stop waking this chat";
 
     // The pane's Codex lines, verbatim (CODEX_WAKE_PANE_LINES).
@@ -27,14 +29,14 @@ public sealed partial class AgentBrokerModule
     internal const string CodexEngineUnmatchedLine = "⚠ AgentBroker could not match the Codex program in a VS Code window. Restart that window so its chats can be woken.";
     internal const string CodexElevatedLine = "⚠ AgentBroker is running as administrator, so it does not wake Codex chats.";
     // P3: the direct HTTP route is not affected; only chats connected through the bridge (the worker's own program) are.
-    internal const string CodexWorkerImageLine = "\u26A0 AgentBroker could not verify its own program file, so Codex chats connected through it cannot enrol automatically; owner grants still work.";
+    internal const string CodexWorkerImageLine = "\u26A0 AgentBroker could not verify its own program file, so Codex chats connected through it cannot enrol automatically; they can still be woken.";
     internal const string CodexElevationUnknownLine = "⚠ AgentBroker could not check whether it is running as administrator, so it does not wake Codex chats.";
 
     private SettingField? codexWakeChatField;
 
     private IEnumerable<SettingField> CodexWakeSchemaRows() =>
     [
-        new() { Id = "codexWakeGrants", Label = "Woken Codex chats", Kind = SettingKind.Info, Group = CodexWakeGroup },
+        new() { Id = "codexWakeGrants", Label = "Stopped Codex chats", Kind = SettingKind.Info, Group = CodexWakeGroup },
         codexWakeChatField = new() { Id = "codexWakeChat", Label = "Codex chat", Kind = SettingKind.Enum,
             Options = [CodexWakeChooseOption, CodexWakePasteOption], Group = CodexWakeGroup },
         new() { Id = "codexWakeThreadId", Label = "Thread ID", Kind = SettingKind.Text, Group = CodexWakeGroup,
@@ -67,7 +69,9 @@ public sealed partial class AgentBrokerModule
     internal sealed record CodexWakeOperation(string Operation, Guid Id, int? HomeIndex, Guid Thread, int Home);
 
     internal const string CodexWakeStaleChoice = "That choice is out of date. Press Refresh status and choose again.";
-    internal const string CodexWakePendingStop = "Stopping this chat was not saved yet. Press Stop waking this chat to try again.";
+    internal const string CodexWakeAlreadyStopped = "That chat is already stopped.";
+    // Lane 1129-wake (Codex review finding 5): Wake this chat again names a listed stop by its own id, never a home index.
+    internal const string CodexWakeChooseStopped = "Choose the chat from the stopped list.";
 
     // P1 and P4 (round 3): every choice's text names its exact identity: the full thread ID, the home, and for a saved grant
     // its own id, so no two saved grants share a choice (two former homes of one thread, two threads alike in eight digits)
@@ -90,7 +94,7 @@ public sealed partial class AgentBrokerModule
     internal const string CodexWakeChatPrefix = "VS Code chat ";
 
     internal static string CodexWakeGrantChoice(CodexWakeGrantView grant) =>
-        (grant.Kind switch { "owner" => "Owner grant ", "automatic" => "Automatic grant ", _ => "Stop not saved " }) + grant.ThreadId.ToString("D") +
+        (grant.Kind == "stopped" ? "Stopped " : "Stop not saved ") + grant.ThreadId.ToString("D") +
         (grant.HomeIndex switch { 0 => ", default home", 1 => ", additional home", _ => ", home no longer set up" }) + ", id " + grant.GrantId.ToString("N");
 
     // P4: the chosen text is looked up in the choices of the NEWEST snapshot. Because the text holds the whole identity, it is
@@ -106,26 +110,31 @@ public sealed partial class AgentBrokerModule
             string text = (pasted ?? "").Trim();
             if (text.Length != 36 || !Guid.TryParseExact(text, "D", out var thread) || thread == Guid.Empty)
             { refusal = "Paste the chat's thread ID: 36 characters with hyphens."; return null; }
+            if (grant) { refusal = CodexWakeChooseStopped; return null; }
             values.TryGetValue("codexWakeHome", out string? home);
             int index = home == CodexWakeAdditionalHome ? 1 : 0;
-            return new(grant ? "codex-wake-grant" : "codex-wake-revoke", thread, index, thread, index);
+            return new("codex-wake-revoke", thread, index, thread, index);
         }
         if (chosen is null || chosen == CodexWakeChooseOption || chosen.Length == 0) { refusal = "Choose a chat, or paste its thread ID."; return null; }
         if (!CodexWakeChoices(current).TryGetValue(chosen, out var target)) { refusal = CodexWakeStaleChoice; return null; }
-        if (target.GrantId != Guid.Empty && !grant) return new("codex-wake-revoke-grant", target.GrantId, null, target.Thread, target.Home);
-        // P2 extra (round 3): a stop that was not saved is retried with Stop, whatever its home.
-        if (target.Kind == "revocation_not_saved") { refusal = CodexWakePendingStop; return null; }
+        if (target.GrantId != Guid.Empty)
+        {
+            // Lane 1129-wake: a listed stop is woken again by its own id, whatever its home; a stop that was not saved is retried
+            // with Stop by its id (R7); a saved stop needs nothing more.
+            if (grant) return new("codex-wake-allow", target.GrantId, null, target.Thread, target.Home);
+            if (target.Kind == "revocation_not_saved") return new("codex-wake-revoke-grant", target.GrantId, null, target.Thread, target.Home);
+            refusal = CodexWakeAlreadyStopped; return null;
+        }
+        if (grant) { refusal = CodexWakeChooseStopped; return null; }
         if (target.Home < 0) { refusal = "That chat's Codex home is no longer set up here."; return null; }
-        return new(grant ? "codex-wake-grant" : "codex-wake-revoke", target.Thread, target.Home, target.Thread, target.Home);
+        return new("codex-wake-revoke", target.Thread, target.Home, target.Thread, target.Home);
     }
 
     private async Task<string> CodexWakeAsync(IReadOnlyDictionary<string, string> values, bool grant)
     {
         // Nothing is sent unless the broker can be reached; past this point a missing answer means the outcome is unknown (P2).
         if (BrokerActionUnavailable() is { } unavailable) return unavailable;
-        // P8: what decides is the running worker; saving the switch never changes one that is already running.
-        if (grant && !RunningCodexWake)
-            return settings.CodexQueueWake ? CodexSavedOnRunningOffLine : "Turn on " + CodexQueueWakeLabel + ", save, then try again.";
+        // Lane 1129-wake: Wake this chat again only ends a stop, so it needs no switch.
         if (CodexWakeResolve(values, snapshot?.CodexWake, grant, out string refusal) is not { } operation) return refusal;
         int current = generation;
         ControlResponse? response = await SendAsync(new(operation.Operation, operation.Id, HomeIndex: operation.HomeIndex));
@@ -149,42 +158,35 @@ public sealed partial class AgentBrokerModule
     {
         if (view is null) return null;
         string chat = "chat " + operation.Thread.ToString("N")[..8];
-        var grants = view.Grants.Where(g => g is not null).ToArray();
-        // P2-b (round 3): an unreadable grant ledger proves no absence; only an entry that is there counts.
+        var stops = view.Grants.Where(g => g is not null).ToArray();
+        // P2-b (round 3): an unreadable ledger proves no absence; only an entry that is there counts.
         bool ledger = !view.GrantsUnavailable;
+        // Lane 1129-wake: the list holds the owner's stops. An operation without a home index names a stop by its own id.
+        var here = operation.HomeIndex is null
+            ? stops.Where(g => g.GrantId == operation.Id).ToArray()
+            : stops.Where(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home).ToArray();
         if (grant)
         {
-            var here = grants.Where(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home).ToArray();
-            if (here.FirstOrDefault(g => g.Kind == "owner")?.ExpiresAt is { } until)
-                return "No answer from the broker, but the refreshed list shows " + chat + " can be woken until " + LocalTime(until) + ".";
-            if (here.Any(g => g.Kind == "automatic"))
-                return "No answer from the broker. The refreshed list shows only an automatic grant for " + chat + ", not yours.";
-            // DOCS-AUDIT-1109 (lane 1109-q round 4): a list without the grant does not prove the request was never made.
-            return ledger ? "No answer from the broker. The refreshed list shows no grant for " + chat + "." : null;
+            if (here.Length > 0) return "No answer from the broker. The refreshed list still shows " + chat + " stopped.";
+            // DOCS-AUDIT-1109 (lane 1109-q round 4): a list without the entry proves nothing while the ledger is unreadable.
+            return ledger ? "No answer from the broker, but the refreshed list shows " + chat + " is no longer stopped." : null;
         }
-        var left = operation.Operation == "codex-wake-revoke-grant"
-            ? grants.Where(g => g.GrantId == operation.Id).ToArray()
-            : grants.Where(g => g.ThreadId == operation.Thread && g.HomeIndex == operation.Home).ToArray();
-        if (left.Length > 0 && left.All(g => g.Kind == "revocation_not_saved")) return "Stopped for now, but not saved: it may come back after a restart.";
-        if (left.Length > 0) return "No answer from the broker. The refreshed list still shows a grant for " + chat + ".";
-        return ledger ? "No answer from the broker, but the refreshed list shows " + chat + " is no longer woken." : null;
+        if (here.Length > 0 && here.All(g => g.Kind == "revocation_not_saved")) return "Stopped for now, but not saved: it may come back after a restart.";
+        if (here.Length > 0) return "No answer from the broker, but the refreshed list shows " + chat + " is stopped.";
+        return ledger ? "No answer from the broker. The refreshed list does not show " + chat + " stopped." : null;
     }
 
     internal static string CodexWakeResultText(ControlResponse? response, bool grant, Guid thread, int home)
     {
         string chat = thread == Guid.Empty ? "That chat" : "Chat " + thread.ToString("N")[..8];
         if (response is null) return CodexWakeNoAnswer;
-        if (response.Success)
-        {
-            if (!grant) return chat + " is no longer woken.";
-            var expires = response.Snapshot?.CodexWake?.Grants.FirstOrDefault(g => g.ThreadId == thread && g.HomeIndex == home && g.Kind == "owner")?.ExpiresAt;
-            return expires is { } until ? chat + " can be woken until " + LocalTime(until) + "." : chat + " can be woken for 7 days.";
-        }
+        if (response.Success) return grant ? chat + " can be woken again." : chat + " is no longer woken.";
         return response.Code switch
         {
-            "codex_wake_not_saved" => "Not saved: the grant could not be written. Nothing changed.",
+            "codex_wake_not_saved" => "Not saved: the chat is still stopped.",
             "codex_wake_revoke_not_saved" => "Stopped for now, but not saved: it may come back after a restart.",
-            "codex_wake_full" => "Too many chats are granted. Stop one first.",
+            // Lane 1129-wake: at the bound a new stop is refused and changes nothing; no older stop is dropped to make room.
+            "codex_wake_revoke_full" => "Too many chats are stopped. Wake one again first.",
             "codex_wake_unknown_home" => "That Codex home is not set up here.",
             "codex_wake_off" => "The running broker does not wake Codex chats. It does after it restarts with " + CodexQueueWakeLabel + " on.",
             _ => "The broker did not confirm the change. Press Refresh status and check again.",
@@ -198,15 +200,11 @@ public sealed partial class AgentBrokerModule
         if (!settings.CodexQueueWake && view is not { Enabled: true } && (view is null || view.Grants.Length == 0)) return "Off.";
         if (view is null) return "Unknown until the broker reports.";
         var grants = view.Grants.Where(grant => grant is not null).ToArray();
-        if (grants.Length == 0) return "None yet. Choose a chat, then " + CodexWakeGrantLabel + ".";
+        if (grants.Length == 0) return "No chats are stopped.";
         var lines = grants.Take(8).Select(grant => grant.ThreadId.ToString("N")[..8] + (grant.HomeIndex == 1 ? " (additional home)" : "") + ": " +
-            (grant.Kind == "revocation_not_saved" ? "stop not saved" :
-                grant.Kind == "owner" && grant.ExpiresAt is { } until ? "until " + LocalTime(until) : "while its Codex runs"));
+            (grant.Kind == "revocation_not_saved" ? "stop not saved" : "stopped"));
         return string.Join("; ", lines) + (grants.Length > 8 ? "; and " + (grants.Length - 8).ToString(CultureInfo.InvariantCulture) + " more." : ".");
     }
-
-    private static string LocalTime(DateTimeOffset value) =>
-        value.ToLocalTime().ToString("MMM d, h:mm tt", CultureInfo.InvariantCulture);
 
     // P8 (round 3): whether the REPORTING worker wakes Codex chats. An attached standby worker, or one not yet restarted after a
     // settings change, can differ from the saved switch; with no report yet the saved switch stands in.

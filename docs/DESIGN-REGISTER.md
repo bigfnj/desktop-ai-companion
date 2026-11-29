@@ -8537,6 +8537,26 @@ amendments A1-A15: A1-A12 before the build, A13-A15 during it). Decisions a late
   inject fakes of the gate and evidence contracts; lane V's provenance checks (`CodexProvenanceChecks`) construct the real
   Windows gate.
 
+#### lane/1129-wake
+
+N-codex-wake-default-on-01, the owner's decisions of 2026-11-29 (rows 1 and 2), reversing 1.10.9's D5.
+
+- Wake is on by default for Codex and Claude, and a VS Code Codex chat needs no grant. This is deliberate, not a lost check:
+  the only per-chat block is the owner's stop (CodexWakeGrants.cs, IsEligible and IsStopped). Every other gate stays: single
+  holder, signed held image, claim, notice, rate limits, durable outcomes, desktop gated, elevation refusals.
+- A saved `codexQueueWake=false` without the `wakeDefaultsOn` marker reads as on (BrokerSettings.Read). 1.10.9 saved every
+  switch, so that value is ambiguous and the owner decided to migrate it. Nothing is written at Init or on a read, so a second
+  settings handle can never overwrite a newer choice; the marker is saved with the next explicit save (SetChoice).
+- A stop is keyed by thread and canonical home, never by engine, so engine-exit pruning never removes it. New distinct stops
+  stop at 256 and are refused ("full") rather than evicting one; up to 512 load, so every pair a 1.10.9 file can hold survives
+  migration. A migration that cannot be saved wakes nothing until it is saved.
+- Wake this chat again names a stop by its own id, never a home index, so a pick list rendered before the additional home
+  changed cannot allow a different pair. Allow and Stop take the adapter's admission lock, like the launch boundary.
+- Automatic enrolment is still recorded and its event says `recorded`: evidence of a verified call, not permission to wake.
+- Claude's stop stays the per-session Mute peer messages this release (no durable Claude store), by the lead's ruling.
+- A 1.10.9 worker refuses a file holding stops and writes nothing; checked against the 0dcb3995 reader compiled as a test
+  fixture (tests/AgentBroker.Worker.Tests/Legacy1109).
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

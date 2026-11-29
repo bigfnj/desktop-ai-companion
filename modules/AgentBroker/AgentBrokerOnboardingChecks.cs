@@ -99,6 +99,8 @@ public sealed partial class AgentBrokerModule
             [], [], [], [native], new Dictionary<string, string>(), Mcp: empty);
         var host = new TestHost();
         host.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), "agentbroker-onboarding-synthetic")));
+        // Lane 1129-wake: Claude wake defaults on since 1.10.10; these checks read the wake-off lines, so the owner's off is saved.
+        host.SettingsFor(Id).Set("claudePeerCredentials", "false");
         var control = new StatusControl { Response = new(true, "ok", Connection: new(endpoint, null)) };
         var module = new AgentBrokerModule(control, new StatusSupervisor(view)) { McpNow = () => now, ClientSetup = setup };
         // PANE-TEXT (1.10.5): the pane folds an ok state into its client's summary line as a glyph and a token; the full
@@ -194,7 +196,7 @@ public sealed partial class AgentBrokerModule
 
             check(claude.Contains("\u26A0 Native wake off: 1 open Claude session discovered", StringComparison.Ordinal) &&
                 codex.Contains("Codex: 0 open chats found; queued wake is off.", StringComparison.Ordinal),
-                "onboarding: native wake support is its own line per client and defaults to off");
+                "onboarding: native wake support is its own line per client and says when it is off");
             module.ApplyStatus(new(true, true, "running", view with { AdapterErrors = new Dictionary<string, string> { ["codex-native"] = "unsupported_vscode_router 9.9.9" } }));
             check(pane.Load()["codexClient"].Contains("\u2717 Native: the Codex adapter reports unsupported_vscode_router 9.9.9.", StringComparison.Ordinal) &&
                 pane.Load()["claudeClient"].Contains("Native wake off: 1 open Claude session", StringComparison.Ordinal),
