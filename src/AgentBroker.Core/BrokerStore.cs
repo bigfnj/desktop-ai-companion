@@ -680,6 +680,43 @@ public sealed partial class BrokerStore : IDisposable
 
     public static Guid ReceiptAdmissionEpoch(MessageReceipt snapshot) => snapshot.AdmissionEpoch;
 
+    // Lane 1109-q (Codex queue wake, DESIGN 2.2 gate 8, amendment A7): runs action only while the claim is still this attempt's
+    // (the message is Submitting with this ClaimNonce and admission epoch, the DeliveryClaim.Matches rule settlement uses), and
+    // runs it UNDER the store's gate, the lock every acknowledgement and settlement takes. So the claim check and the
+    // irreversible step are one serialization boundary: an acknowledgement either lands before (false, nothing runs) or waits
+    // until action returns. action must be short and synchronous and must not call back into this store from another thread;
+    // the caller releases nothing it awaits under it. Lock order: CodexQueueAdapter.admission, then this gate, then the adapter's
+    // accounting lock.
+    public bool RunIfClaimCurrent(DeliveryClaim claim, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (gate)
+        {
+            EnsureOpen();
+            if (!claim.Matches(state.Messages.Find(current => current.Message.Id == claim.Message.Id))) return false;
+            action();
+            return true;
+        }
+    }
+
+    // Lane 1109-q (DESIGN 2.2 gate 3): whether an incoming wait is active on this exact address right now.
+    public bool IsListening(SessionAddress address)
+    {
+        lock (gate) return listening.ContainsKey(address);
+    }
+
+    // Lane 1109-q (DESIGN 2.3, the outstanding rule): whether any held receipt satisfies the predicate, read under the store's
+    // gate so it sees one consistent state. Settled-and-acknowledged messages are tombstones here and never match.
+    public bool AnyReceipt(Func<MessageReceipt, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        lock (gate)
+        {
+            EnsureOpen();
+            return state.Messages.Any(predicate);
+        }
+    }
+
     public bool TryCompleteDelivery(DeliveryClaim claim, MessageStatus outcome, string? reason, out MessageReceipt? receipt)
     {
         lock (gate)

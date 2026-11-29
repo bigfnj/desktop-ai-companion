@@ -53,6 +53,22 @@ public sealed record AttachmentsView(bool Enabled, Guid[] AllowedBrokers, int In
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? QuarantineUnavailable = null,
     // Round 2b: a change to the allow list is in force but not yet saved; the worker retries every minute.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PolicyUnsaved = null);
+// Lane 1109-q (AgentBroker 1.10.9): queued Codex wake for the pane. Rows are the discovered codex: chats (host "vscode" or
+// "desktop", the index of the Codex home their lock is in: 0 the default home, 1 the configured additional one); grants are
+// "owner" (with the expiry) or "automatic" (while its engine runs). The three flags are the actionable causes the pane names;
+// Elevation is lane V's worker_elevated or worker_elevation_unknown. Local control pipe only; absent while the switch is off
+// and nothing is granted or flagged, so that snapshot is exactly the one before 1.10.9.
+public sealed record CodexWakeRowView(Guid ThreadId, string Host, int HomeIndex, bool Eligible);
+// GrantId (R5): a stable reference to the saved grant (its thread and canonical home as saved), so a grant whose home is no
+// longer configured (HomeIndex -1) can still be revoked with codex-wake-revoke-grant.
+public sealed record CodexWakeGrantView(Guid ThreadId, int HomeIndex, string Kind,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExpiresAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid GrantId = default);
+public sealed record CodexWakeView(bool Enabled, int Homes, CodexWakeRowView[] Rows, CodexWakeGrantView[] Grants,
+    bool BridgeUnmatched, bool EngineUnmatched, bool GrantsUnavailable,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Elevation = null,
+    // A15: lane V could not verify the worker's own program file, so automatic enrolment is off until the worker restarts.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WorkerImageUnverified = false);
 public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackEndpoint, string? LanEndpoint,
     PeerView[] Discovered, PeerView[] Paired, PairingView[] PairingOffers, SessionView[] Sessions,
     IReadOnlyDictionary<string, string> AdapterErrors, string? CertificateSha256 = null, McpStatusView? Mcp = null,
@@ -63,11 +79,14 @@ public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackE
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, string>? AdapterNotes = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PeerClockView[]? PeerClocks = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ApprovalPromptView? ApprovalPrompts = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AttachmentsView? Attachments = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AttachmentsView? Attachments = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodexWakeView? CodexWake = null);
+// HomeIndex (lane 1109-q): codex-wake-grant and codex-wake-revoke name the chat by Id (its thread) and its Codex home by index.
 public sealed record ControlRequest(string Operation, Guid Id = default, PeerView? Peer = null,
     string? SessionId = null, bool Value = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ApprovalPromptCount = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ApprovalObservedAtUtc = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ApprovalObservedAtUtc = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? HomeIndex = null);
 public sealed record LocalConnection(string McpEndpoint, string? BearerToken);
 public sealed record PeerDiagnosticView(Guid BrokerId, string Endpoint, string CertificateSha256,
     bool Success, string Code, int? ReturnedSessionCount, string AuthenticationStatus, DateTimeOffset? CheckedAtUtc,

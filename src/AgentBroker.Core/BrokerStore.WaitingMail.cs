@@ -57,6 +57,10 @@ public sealed partial class BrokerStore
         "native_delivery_wait_cancelled" or "native_session_unavailable" or "native_owner_changed" or
         "native_owner_unavailable" or "native_owner_rediscovery_unavailable" or "native_verification_unavailable" or "native_receipt_capacity_reconnect" or
         "native_not_submitted" or "native_transport_unavailable" => reason,
+        // Lane 1109-q (DESIGN 2.4): the Codex queue wake's deferrals keep their own names in waiting mail.
+        "codex_wake_unavailable" or "codex_wake_reader_waiting" or "codex_wake_outstanding" or "codex_wake_rate_limited" or
+        "codex_wake_not_loaded" or "codex_wake_image_refused" or "codex_wake_claim_lost" or "codex_wake_not_started" or
+        "codex_wake_preflight_busy" => reason,
         _ => "other_deferred"
     };
     private bool FreshWait(long timestamp) => clock.GetElapsedTime(timestamp, clock.GetTimestamp()) is var elapsed &&

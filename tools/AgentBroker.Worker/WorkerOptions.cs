@@ -11,7 +11,11 @@ public sealed record WorkerOptions(string DataDirectory, string Name, int Loopba
     int ParentPid = 0, long ParentCreationFileTime = 0)
 {
     public bool EnableCodexNativeDiscovery { get; init; } = true;
+    // Retired in 1.10.9 with the router route (lane 1109-q, D1): still parsed so an older module's launch line is accepted, it
+    // opts nothing in. Queue wake has its own default-off switch below, so an upgrade with this true does not opt in (D5).
     public bool EnableCodexPeerMessages { get; init; }
+    // Lane 1109-q (D5): wake an idle, granted VS Code Codex chat by running its engine's own codex.exe queue command.
+    public bool EnableCodexQueueWake { get; init; }
     // Opt-in: a publisher-verified Codex build that is not exactly pinned may deliver. Strict pins are the default.
     public bool EnableCodexUpdateTolerantDelivery { get; init; }
     public bool EnableClaudeNativeDiscovery { get; init; } = true;
@@ -45,7 +49,8 @@ public sealed record WorkerOptions(string DataDirectory, string Name, int Loopba
             if (i + 1 >= args.Length || args[i] is not ("--data" or "--name" or "--loopback-port" or "--lan-port" or
                 "--lan" or "--allow-unauthenticated-loopback" or "--parent-pid" or "--parent-start" or
                 "--codex-discovery" or "--codex-peer-messages" or "--codex-update-tolerant-delivery" or "--claude-discovery" or "--claude-peer-credentials" or
-                "--claude-update-tolerant-delivery" or "--message-lifetime-minutes" or "--codex-additional-homes" or "--attachments") ||
+                "--claude-update-tolerant-delivery" or "--message-lifetime-minutes" or "--codex-additional-homes" or "--attachments" or
+                "--codex-queue-wake") ||
                 !values.TryAdd(args[i], args[i + 1])) throw new ArgumentException("Invalid broker arguments.");
         }
         if (!values.TryGetValue("--data", out var directory)) throw new ArgumentException("--data is required.");
@@ -63,6 +68,7 @@ public sealed record WorkerOptions(string DataDirectory, string Name, int Loopba
             DefaultMessageLifetimeMinutes = Int("--message-lifetime-minutes", 1440),
             AdditionalCodexHomes = ParseHomes(values.GetValueOrDefault("--codex-additional-homes", "[]")),
             EnableAttachments = Bool("--attachments", false),
+            EnableCodexQueueWake = Bool("--codex-queue-wake", false),
         };
         result.Validate(); return result;
 

@@ -29,6 +29,8 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
     private Task? disposal;
     public BrokerStore Store => store;
     public IPeerFederation Federation => federation;
+    // Lane 1109-q: the Codex queue-wake adapter, when one was constructed (per-call enrollment, whoami, the owner's grants).
+    internal Adapters.CodexQueueAdapter? CodexQueue => adapters.OfType<Adapters.CodexQueueAdapter>().FirstOrDefault();
     public IReadOnlyDictionary<string, string> AdapterErrors => adapterErrors;
     // Count-only notes about some of an adapter's sessions (AdapterDiscoveryDiagnostic.Note), from its last completed pass.
     public IReadOnlyDictionary<string, string> AdapterNotes => adapterNotes;
@@ -613,7 +615,7 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
                 var adapter = adapters.SingleOrDefault(a => a.Id == target?.Adapter);
                 if (adapter?.Id is { } adapterId && adapterId is "codex-native" or "claude-native") nativeAdapter = adapterId;
                 result = adapter is null ? new(AdapterAdmission.Refused, "adapter_unavailable")
-                    : await adapter.SubmitAsync(receipt.Message, DescribeSender(receipt.Message.Sender), deadline.Token);
+                    : await adapter.SubmitClaimAsync(claim, DescribeSender(receipt.Message.Sender), deadline.Token);
             }
         }
         catch (AgentBroker.Worker.Federation.PeerSubmissionNotStartedException notStarted) when

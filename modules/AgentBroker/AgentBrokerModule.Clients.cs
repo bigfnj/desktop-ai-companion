@@ -196,7 +196,7 @@ public sealed partial class AgentBrokerModule
         int ok = clients.Count(client => !ClientNeedsAttention(client));
         int notes = ClientNotes().Count();
         int off = (!settings.ClaudeDiscovery || !settings.ClaudePeerCredentials ? 1 : 0) +
-            (!settings.CodexDiscovery || !settings.CodexPeerMessages ? 1 : 0);
+            (!settings.CodexDiscovery || !settings.CodexQueueWake ? 1 : 0);
         return Count(ok) + " OK, " + Count(notes) + (notes == 1 ? " note" : " notes") +
             (off == 0 ? "" : ", " + Count(off) + " off");
     }
@@ -287,9 +287,9 @@ public sealed partial class AgentBrokerModule
                     yield return new ClientState(null, part, NoAction: IsNoActionClientNote(adapter, note.Text));
             else yield return new ClientState(null, "\u26A0 " + description, NoAction: IsNoActionClientNote(adapter, note.Text));
         }
-        // Report only (lane broker-163, N-agentbroker-code-owner-provenance-01): whose engine holds each Codex row's thread.
-        // It asks for nothing ("Nothing is refused on it."), so it folds like a no-action note (DECISIONS 107, U-3).
-        if (client == "codex" && EngineBindingLine() is { } engine) yield return new ClientState(null, engine, NoAction: true);
+        // Lane 1109-q: the report-only engine-binding line is gone for Codex (DESIGN section 4): a row now exists only for a bound
+        // lock holder, so it would always read bound. Its queued-wake lines take its place.
+        if (client == "codex") foreach (var state in CodexWakeStates()) yield return state;
 
         if (clientSetupResults.TryGetValue(client, out string? result)) yield return "Last setup action: " + result;
     }
@@ -370,7 +370,7 @@ public sealed partial class AgentBrokerModule
         string line = NativeLine(client);
         bool claude = client == "claude";
         bool discovery = claude ? settings.ClaudeDiscovery : settings.CodexDiscovery;
-        bool wake = claude ? settings.ClaudePeerCredentials : settings.CodexPeerMessages;
+        bool wake = claude ? settings.ClaudePeerCredentials : settings.CodexQueueWake;
         string adapter = claude ? "claude-native" : "codex-native";
         if (!discovery) return new("discovery off", line, NoAction: true);
         if (snapshot is null || snapshot.AdapterErrors.ContainsKey(adapter)) return new("wake", line);
@@ -398,7 +398,7 @@ public sealed partial class AgentBrokerModule
         pane = null;
         bool claude = client == "claude";
         bool discovery = claude ? settings.ClaudeDiscovery : settings.CodexDiscovery;
-        bool wake = claude ? settings.ClaudePeerCredentials : settings.CodexPeerMessages;
+        bool wake = claude ? settings.ClaudePeerCredentials : settings.CodexQueueWake;
         string adapter = claude ? "claude-native" : "codex-native", name = claude ? "Claude" : "Codex";
         if (!discovery)
         {
@@ -418,29 +418,24 @@ public sealed partial class AgentBrokerModule
         {
             string wakeOff = "\u26A0 Native wake off: " + Count(native.Length) + " open " + name + " session" + (native.Length == 1 ? "" : "s") + " discovered.";
             pane = wakeOff;
-            return wakeOff + " Enable Wake existing " + name + " sessions to allow idle wake.";
+            return wakeOff + WakeOffAction(client);
         }
-        return native.Length == 0 ? "\u26A0 Native wake on; no open " + name + " session is discovered yet."
-            : "\u2713 Native wake on: " + Count(wakeable) + " of " + Count(native.Length) + " discovered " + name + " sessions can be woken.";
+        if (native.Length == 0) return "\u26A0 Native wake on; no open " + name + " session is discovered yet.";
+        // Lane 1109-q (DESIGN section 4): for Codex the three facts in one line: found, woken by a queued notice, reading mail.
+        if (!claude) return "\u2713 Codex: " + Count(native.Length) + (native.Length == 1 ? " open chat found; " : " open chats found; ") +
+            Count(wakeable) + " can be woken by a queued notice; the rest read mail when they check.";
+        return "\u2713 Native wake on: " + Count(wakeable) + " of " + Count(native.Length) + " discovered " + name + " sessions can be woken.";
     }
+
+    // What a wake-off tray line asks for: Claude's own switch, or Codex's queued wake (lane 1109-q, D5). Within the tray's
+    // 120 characters for either client's longest fact line.
+    internal static string WakeOffAction(string client) => client == "claude"
+        ? " Enable Wake existing Claude sessions to allow idle wake." : " Turn on " + CodexQueueWakeLabel + ".";
 
     private static string Count(int value) => value.ToString(CultureInfo.InvariantCulture);
 
     // A note's status text is "code: description"; the pane shows the description.
     private static string StripCode(string note) => note.IndexOf(": ", StringComparison.Ordinal) is int at and >= 0 ? note[(at + 2)..] : note;
-
-    // Counts and reason codes only, never a thread or process. Absent until the worker reports an observation.
-    private string? EngineBindingLine()
-    {
-        var observed = (snapshot?.Sessions ?? []).Where(session => session?.Adapter == "codex-native" && session.Engine is not null).ToArray();
-        if (observed.Length == 0) return null;
-        int bound = observed.Count(session => session.Engine!.Bound);
-        string unbound = string.Join(", ", observed.Where(session => !session.Engine!.Bound)
-            .GroupBy(session => Safe(session.Engine!.Reason, 32)).OrderBy(group => group.Key, StringComparer.Ordinal)
-            .Select(group => group.Key + " " + Count(group.Count())));
-        return (bound == observed.Length ? "\u2713" : "\u26A0") + " Engine binding (report only): " + Count(bound) + " of " + Count(observed.Length) +
-            " Codex sessions held by a Code or desktop engine" + (unbound.Length == 0 ? "" : "; unbound: " + unbound) + ". Nothing is refused on it.";
-    }
 
     private static IEnumerable<string> TrayNoteLines(string description)
     {

@@ -140,7 +140,27 @@ internal sealed class McpActivityFilters(McpActivityTracker tracker, Guid broker
     {
         if (LocalContext(context) is { } requestContext)
             requestContext.Items[BrokerRecoveryGuidance.OperationKey] = context.Params?.Name;
-        var result = await next(context, token).ConfigureAwait(false);
+        // Lane 1109-q (DESIGN 1.5.2, D8, A6): a local call that carries params._meta.threadId is verified for THIS call only,
+        // before the tool runs, so whoami can answer from it; the identity lives in this request's Items and nowhere else. Only
+        // the metadata object is read, never arguments or headers. Run when the switch is on (a grant may follow) or for whoami
+        // (independent of the switch); every other call pays nothing.
+        Adapters.CodexCallIdentity? codexCall = null;
+        if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&
+            Adapters.CodexQueueAdapter.MetadataThread(context.Params?.Meta) is { } thread &&
+            (queue.QueueWake || context.Params?.Name == "whoami"))
+        {
+            codexCall = queue.VerifyCall(callContext, brokerId, thread, token);
+            callContext.Items[Adapters.CodexQueueAdapter.CallIdentityKey] = codexCall;
+        }
+        CallToolResult result;
+        try { result = await next(context, token).ConfigureAwait(false); }
+        catch
+        {
+            if (codexCall is not null) runtime!.CodexQueue!.CompleteCall(codexCall, callSucceeded: false);
+            throw;
+        }
+        // A grant is recorded only after a successful call, and only by the adapter's own switch and tombstone check.
+        if (codexCall is not null) runtime!.CodexQueue!.CompleteCall(codexCall, callSucceeded: result.IsError is not true);
         if (result.IsError is not true)
         {
             MarkSuccessful(context, McpObservedOperation.CallTool, token);

@@ -290,13 +290,14 @@ public sealed partial class AgentBrokerModule : IModule
             new() { Id = "additionalCodexHome", Label = "Additional Codex home to observe", Kind = SettingKind.FolderPath,
                 Group = "Coding agents", EmptyHint = "Optional; the default Codex home is already observed", EnabledWhen = "codexDiscovery=true" },
             new() { Id = "claudeDiscovery", Label = "Discover open Claude sessions", Kind = SettingKind.Bool, Group = "Coding agents" },
-            new() { Id = "codexPeerMessages", Label = "Wake existing Codex sessions", Kind = SettingKind.Bool, Group = "Coding agents" },
+            // Lane 1109-q (D5): queued Codex wake replaces "Wake existing Codex sessions" and "Also wake updated Codex builds"; both
+            // keys stay in settings for rollback (BrokerSettings), and their rows leave the pane.
+            new() { Id = "codexQueueWake", Label = CodexQueueWakeLabel, Kind = SettingKind.Bool, Group = "Coding agents", EnabledWhen = "codexDiscovery=true" },
             new() { Id = "claudePeerCredentials", Label = "Wake existing Claude sessions", Kind = SettingKind.Bool, Group = "Coding agents" },
             new() { Id = "claudeWakeConsent", Label = "Claude wake-up", Kind = SettingKind.Info, Group = "Coding agents" },
-            new() { Id = "codexUpdateTolerantDelivery", Label = "Also wake updated Codex builds (publisher verified)", Kind = SettingKind.Bool,
-                Group = "Coding agents", EnabledWhen = "codexPeerMessages=true" },
             new() { Id = "claudeUpdateTolerantDelivery", Label = "Also wake updated Claude builds (publisher verified)", Kind = SettingKind.Bool,
                 Group = "Coding agents", EnabledWhen = "claudePeerCredentials=true" },
+            .. CodexWakeSchemaRows(),
             new() { Id = "desktopChatHelp", Label = "Open an existing chat", Kind = SettingKind.Info,
                 Group = "Reopen a Codex desktop chat", Collapsible = true, StartCollapsed = true },
             new() { Id = "desktopChatOrigin", Label = "Original app", Kind = SettingKind.Enum,
@@ -315,7 +316,7 @@ public sealed partial class AgentBrokerModule : IModule
             new PaneAction { Label = "Open existing desktop chat", Group = "Reopen a Codex desktop chat",
                 InvokeWithPendingAsync = OpenCodexDesktopChatAsync },
             new PaneAction { Label = "Allow LAN access", Group = "Connections", ReloadPaneAfter = true, InvokeAsync = AllowLanAccessAsync },
-            .. AttachmentActions()]
+            .. AttachmentActions(), .. CodexWakeActions()]
     };
 
     private IReadOnlyDictionary<string, string> LoadOptions()
@@ -342,6 +343,7 @@ public sealed partial class AgentBrokerModule : IModule
         values["desktopChatOrigin"] = DesktopChatOriginPrompt;
         values["desktopChatThreadId"] = "";
         LoadAttachmentValues(values);
+        LoadCodexWakeValues(values);
         return values;
     }
 
@@ -377,7 +379,7 @@ public sealed partial class AgentBrokerModule : IModule
         DisplayedStatus(), NativeStatusText(), PairingDisplayText(), ClientsSummaryText(), McpDisplay().Detail, AgentInboxDisplay().Detail, LanAccessText(),
         ClientDisplay("claude"), ClientDisplay("codex"), AttachmentsText(),
         BrokerIdentityText(),
-        ApprovalPromptText(), WaitingMailText()
+        ApprovalPromptText(), WaitingMailText(), CodexWakeGrantsText()
     ];
 
     private void NotifyInfoChanged()

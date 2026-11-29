@@ -59,6 +59,13 @@ if (args.SequenceEqual(["--codex-preframe-only"]))
     try { await CodexPreFrameChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+// ---- lane 1109-q ---- AgentBroker 1.10.9: Codex wake through the engine queue, the delivery side (fakes of
+// CodexQueueContracts.cs only; no codex.exe, no Codex profile). Self-contained, so lane V's --codex-provenance-only block merges beside it.
+if (args.SequenceEqual(["--codex-engine-queue-only"]))
+{
+    try { await CodexEngineQueueWakeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 // 1.10.6 lane N round 2: the report-only discovery trace, discovery_pass and session_forgotten (N-broker-native-lease-gap-01).
 if (args.SequenceEqual(["--discovery-trace-only"]))
 {

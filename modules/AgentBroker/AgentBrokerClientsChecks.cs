@@ -24,7 +24,7 @@ public sealed partial class AgentBrokerModule
                 [], [], [], [claude, codex, claudeInbox, codexInbox], new Dictionary<string, string>(), new string('A', 64), Mcp: mcp);
             return new AgentBrokerModule(new PaneControl(), new StatusSupervisor(view))
             {
-                settings = new(true, "Synthetic Clients", 7432, 7433, true, true, true, true, true, true),
+                settings = new BrokerSettings(true, "Synthetic Clients", 7432, 7433, true, true, true, true, true, true) with { CodexQueueWake = true },
                 snapshot = view, ownsWorker = true, McpNow = () => now,
                 claudeInspection = new(ClientConfiguration.Configured, "user", "http", "connected", 0, now),
                 codexInspection = new(ClientConfiguration.Configured, "user", "http", "unknown", 0, now)
@@ -56,7 +56,7 @@ public sealed partial class AgentBrokerModule
             "CLIENTS_NO_ACTION_CLAUDE_NOTE_FOLDS: the real update-tolerant Claude note requires no action");
         check(Fold(module => Notes(module, "codex-native", "codex_update_tolerant_delivery: Publisher-verified builds remain eligible for native delivery.")),
             "CLIENTS_NO_ACTION_CODEX_NOTE_FOLDS: the real update-tolerant Codex note requires no action");
-        check(Fold(module => module.settings = module.settings with { CodexPeerMessages = false }),
+        check(Fold(module => module.settings = module.settings with { CodexQueueWake = false }),
             "CLIENTS_WAKE_OFF_FOLDS: an owner-chosen native-wake off state requires no action");
         check(Fold(module => module.settings = module.settings with { ClaudeDiscovery = false }),
             "CLIENTS_DISCOVERY_OFF_FOLDS: an owner-chosen discovery off state requires no action");
@@ -102,14 +102,16 @@ public sealed partial class AgentBrokerModule
             !Fold(ClaudeInboxUnattributed) && Summary(ClaudeInboxUnattributed) == "1 OK, 0 notes",
             "CLIENTS_INBOX_UNREGISTERED_OPENS: no inbox registered, or only inboxes without a client identity, keeps Clients open and is not counted OK");
 
-        // Round 6 (U-3, DECISIONS 107): the report-only engine binding asks for nothing, so an unbound Codex session folds the
-        // band and is counted OK, and the report line itself stays in the Codex states.
-        AgentBrokerModule unbound = Fixture();
-        unbound.snapshot = unbound.snapshot! with { Sessions = unbound.snapshot.Sessions.Select(session => session.Adapter == "codex-native"
-            ? session with { Engine = new EngineBindingView(false, "foreign_holder") } : session).ToArray() };
-        check(unbound.ClientsAreHealthy() && unbound.ClientsSummaryText() == "2 OK, 0 notes" &&
-            unbound.ClientStateLines("codex").Any(line => line.StartsWith("⚠ Engine binding (report only): 0 of 1", StringComparison.Ordinal)),
-            "CLIENTS_ENGINE_REPORT_FOLDS: an unbound engine-binding report asks for nothing, so Clients folds and still lists it");
+        // Lane 1109-q: the report-only engine-binding line is gone for Codex (a row exists only for a bound holder). The desktop
+        // note asks for nothing, so a listed desktop chat folds the band and is counted OK, and the note stays in the states.
+        AgentBrokerModule desktop = Fixture();
+        desktop.snapshot = desktop.snapshot! with { Sessions = desktop.snapshot.Sessions.Select(session => session.Adapter == "codex-native"
+            ? session with { Engine = new EngineBindingView(false, "foreign_holder") } : session).ToArray(),
+            CodexWake = new CodexWakeView(true, 1, [new CodexWakeRowView(Guid.NewGuid(), "desktop", 0, false)], [], false, false, false) };
+        check(desktop.ClientsAreHealthy() && desktop.ClientsSummaryText() == "2 OK, 0 notes" &&
+            desktop.ClientStateLines("codex").Contains(CodexDesktopLine) &&
+            !desktop.ClientStateLines("codex").Any(line => line.Contains("Engine binding", StringComparison.Ordinal)),
+            "CLIENTS_CODEX_DESKTOP_NOTE_FOLDS: the desktop note asks for nothing, so Clients folds and still lists it; no engine-binding line remains");
 
         // Round 6 (U-q1, DECISIONS 107): with wake on, no discovered native session asks for nothing; Clients folds and each
         // client's folded header still names it.
@@ -134,7 +136,7 @@ public sealed partial class AgentBrokerModule
 
         string attentionSummary = Summary(module =>
         {
-            module.settings = module.settings with { CodexPeerMessages = false };
+            module.settings = module.settings with { CodexQueueWake = false };
             module.snapshot = module.snapshot! with { AdapterNotes = new Dictionary<string, string>
             {
                 ["claude-native"] = "summary_attention_one: synthetic warning",
@@ -151,8 +153,8 @@ public sealed partial class AgentBrokerModule
             Summary(module => module.settings = module.settings with { ClaudePeerCredentials = false }) == "2 OK, 0 notes, 1 off" &&
             Summary(module => module.settings = module.settings with { ClaudeDiscovery = false }) == "2 OK, 0 notes, 1 off" &&
             Summary(module => module.settings = module.settings with { CodexDiscovery = false }) == "2 OK, 0 notes, 1 off" &&
-            Summary(module => module.settings = module.settings with { CodexDiscovery = false, CodexPeerMessages = false }) == "2 OK, 0 notes, 1 off" &&
-            Summary(module => module.settings = module.settings with { ClaudePeerCredentials = false, CodexPeerMessages = false }) == "2 OK, 0 notes, 2 off",
+            Summary(module => module.settings = module.settings with { CodexDiscovery = false, CodexQueueWake = false }) == "2 OK, 0 notes, 1 off" &&
+            Summary(module => module.settings = module.settings with { ClaudePeerCredentials = false, CodexQueueWake = false }) == "2 OK, 0 notes, 2 off",
             "CLIENTS_SUMMARY_COUNTS: the pinned summary counts OK clients, all notes and distinct off clients");
 
         AgentBrokerModule unknownNote = Fixture();

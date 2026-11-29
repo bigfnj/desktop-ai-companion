@@ -32,7 +32,7 @@ public sealed partial class AgentBrokerModule
         host.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), "agentbroker-pane-layout-synthetic")));
         host.SettingsFor(Id).Set("enabled", "true");
         host.SettingsFor(Id).Set("claudePeerCredentials", "true");
-        host.SettingsFor(Id).Set("codexPeerMessages", "true");
+        host.SettingsFor(Id).Set("codexQueueWake", "true");
         var module = new AgentBrokerModule(new PaneControl(), new StatusSupervisor(view))
             { McpNow = () => now, ClientSetup = new(new TestClientCommand()) };
         try

@@ -190,6 +190,9 @@ internal sealed class WorkerSupervisor(IBrokerControlClient control, IWorkerChil
         if (launch.Settings.CodexUpdateTolerantDelivery) Add("--codex-update-tolerant-delivery", Bool(true));
         // The same for Claude (on by default, the owner's decision of 2026-11-02); off launches the worker with exact pins only.
         if (launch.Settings.ClaudeUpdateTolerantDelivery) Add("--claude-update-tolerant-delivery", Bool(true));
+        // Lane 1109-q (D5): sent only when the owner turned queued Codex wake on; off launches the worker with it off (its
+        // default). --codex-peer-messages and --codex-update-tolerant-delivery above still travel for rollback and opt nothing in.
+        if (launch.Settings.CodexQueueWake) Add("--codex-queue-wake", Bool(true));
         Add("--message-lifetime-minutes", launch.Settings.MessageLifetimeHours * 60);
         if (launch.Settings.AdditionalCodexHome.Length > 0)
             Add("--codex-additional-homes", System.Text.Json.JsonSerializer.Serialize(new[] { launch.Settings.AdditionalCodexHome }));

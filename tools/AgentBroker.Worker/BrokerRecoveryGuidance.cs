@@ -86,6 +86,13 @@ internal static class BrokerRecoveryGuidance
 
     internal static RecoveryGuidance? ForReceipt(MessageReceipt receipt)
     {
+        // Lane 1109-q (DESIGN section 4, D9): the Codex queue wake's own copy. The chat CAN process the notice; nothing says it did.
+        if (receipt.Status == MessageStatus.Uncertain && receipt.Reason?.StartsWith("codex_wake_", StringComparison.Ordinal) == true)
+            return new(receipt.Reason, "wait_for_receipt",
+                "The wake may or may not have been queued. The message stays in the recipient's inbox. Do not resend.", true);
+        if (receipt.Status == MessageStatus.Submitted && receipt.Reason == "codex_wake_queued")
+            return new(receipt.Reason, "wait_for_receipt",
+                "A wake notice was queued in this Codex chat. The chat can process it when it is open and eligible. Wait for the recipient's receipt; do not resend.", true);
         if (receipt.Status == MessageStatus.Uncertain)
             return new(receipt.Reason ?? "delivery_uncertain", "get_message_receipt",
                 "Retrieve your original text with includeText if needed, check for actual recipient acknowledgement or reply, and coordinate before a deliberate new send. Reusing this ID only reads the existing outcome; it does not reinject uncertain delivery.", true);

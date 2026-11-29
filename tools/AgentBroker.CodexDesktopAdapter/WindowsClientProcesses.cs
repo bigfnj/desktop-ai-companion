@@ -27,6 +27,7 @@ internal static class WindowsClientProcesses
         Func<uint, (string Image, ulong Created, bool SameUser)> readMetadata)
     {
         var engines = new List<CodexEngine>();
+        var images = new Dictionary<uint, string>();
         var unreadable = new HashSet<uint>();
         bool incomplete = false;
         foreach (var process in processes.Where(p => string.Equals(p.Value.Name, "codex.exe", StringComparison.OrdinalIgnoreCase)))
@@ -48,8 +49,9 @@ internal static class WindowsClientProcesses
                 !string.Equals(Path.GetFileName(owner.Image), expectedParent, StringComparison.OrdinalIgnoreCase) ||
                 host == CodexEngineHost.Desktop && DesktopCompatibilityProfile.InstalledApplicationVersion(owner.Image) is null) continue;
             engines.Add(new(process.Key, child.Created, host));
+            images[process.Key] = child.Image;
         }
-        return new(engines, unreadable, incomplete);
+        return new(engines, unreadable, incomplete, images);
     }
 
     private static Dictionary<uint, (uint Parent, string Name)> ReadSnapshot()

@@ -44,7 +44,19 @@ public sealed record CodexEngineBindingVerdict(bool Bound, string Reason, DateTi
 /// spoil every lock, the A-broker-03 shape).
 /// Incomplete: the selection stopped at its bound, so an unmatched holder may be an engine it never reached and reads
 /// query_failed, not foreign_holder.</summary>
-public sealed record CodexEngineSet(IReadOnlyList<CodexEngine> Engines, IReadOnlySet<uint> Unreadable, bool Incomplete = false);
+public sealed record CodexEngineSet(IReadOnlyList<CodexEngine> Engines, IReadOnlySet<uint> Unreadable, bool Incomplete = false,
+    IReadOnlyDictionary<uint, string>? Images = null);
+// Images (lane 1109-q): each engine's OS-reported image path by process ID, kept BESIDE CodexEngine and never in it, so the
+// public record's equality stays (Pid, CreationFileTime, Host) (amendment A1 of the 1.10.9 design).
+
+/// <summary>Lane 1109-q (Codex queue wake): one thread's writer lock with the holder kept. Bound only when exactly one
+/// configured home is occupied and its single holder is a recognised engine (the ClassifyHomes rule); HomeIndex is that
+/// home's index in the list the observation was made over, HolderImage the engine's OS-reported image path (null when the
+/// selection did not read one). Unbound rows carry the ClassifyHomes reason and no holder.</summary>
+public sealed record CodexLockHolding(Guid ThreadId, int HomeIndex, CodexEngine? Holder, string? HolderImage, string Reason)
+{
+    public bool Bound => Holder is not null && HomeIndex >= 0;
+}
 
 /// <summary>The broker's source of engine-binding observations, one verdict per thread. Never throws: a failure is a
 /// verdict (query_failed). Threads not reached before the token is cancelled are absent from the answer, so a slow
@@ -97,6 +109,22 @@ public static class CodexEngineBinding
         var observation = occupied.SingleOrDefault() ?? observations.FirstOrDefault(o => o.State == WriterLockState.Queried)
             ?? WriterLockObservation.Missing;
         return Classify(observation, engines, unreadable, incomplete);
+    }
+
+    /// <summary>Lane 1109-q: ClassifyHomes, keeping which home and which engine. The verdict is exactly ClassifyHomes'; the
+    /// holder is returned only on its bound branch, matched by process ID AND creation time.</summary>
+    public static CodexLockHolding ClassifyHolding(Guid threadId, IReadOnlyList<WriterLockObservation> observations, CodexEngineSet engines)
+    {
+        var verdict = ClassifyHomes(observations, engines.Engines, engines.Unreadable, engines.Incomplete);
+        if (!verdict.Bound) return new(threadId, -1, null, null, verdict.Reason);
+        int home = -1;
+        for (int index = 0; index < observations.Count; index++)
+            if (observations[index] is { State: WriterLockState.Queried, Holders.Count: > 0 }) { home = index; break; }
+        if (home < 0) return new(threadId, -1, null, null, "no_holder");
+        var holder = observations[home].Holders[0];
+        var engine = engines.Engines.FirstOrDefault(candidate => candidate.Pid == holder.Pid && candidate.CreationFileTime == holder.StartFileTime);
+        if (engine is null) return new(threadId, -1, null, null, "start_time_mismatch");
+        return new(threadId, home, engine, engines.Images?.GetValueOrDefault(engine.Pid), verdict.Reason);
     }
 
     /// <summary>The lock path's state before any query: Reparse if the file or any directory above it is a reparse point

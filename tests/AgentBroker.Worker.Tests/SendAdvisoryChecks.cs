@@ -57,6 +57,11 @@ internal static class SendAdvisoryChecks
                 !toPending.EnumerateArray().Skip(1).Any(block => Text(block) == BrokerTools.SendAdvisory),
                 "SEND_ADVISORY_PENDING_NATIVE: a native row listed with Receive alone gets the receipt and pending hint, never the mailbox advisory (" +
                 toPending.GetArrayLength() + " blocks)");
+            // Lane 1109-q (DESIGN 1.6 item 6): that Codex row cannot be woken, and the send says so in its own block.
+            check(toPending.EnumerateArray().Skip(1).Count(block => Text(block) == BrokerTools.CodexReceiveOnlyAdvisory) == 1 &&
+                !toWakeable.EnumerateArray().Skip(1).Any(block => Text(block) == BrokerTools.CodexReceiveOnlyAdvisory) &&
+                !toMailbox.EnumerateArray().Skip(1).Any(block => Text(block) == BrokerTools.CodexReceiveOnlyAdvisory),
+                "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not");
 
             var now = DateTimeOffset.UtcNow;
             var legacy = (await Rpc(client, "tools/call", new

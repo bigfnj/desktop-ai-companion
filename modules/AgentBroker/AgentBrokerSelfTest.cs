@@ -40,6 +40,8 @@ public sealed partial class AgentBrokerModule
             RunGroup(Check, nameof(RunPaneTextChecks), () => RunPaneTextChecks(Check, dispatcher));
             RunGroup(Check, nameof(RunWaitingMailChecks), () => RunWaitingMailChecks(Check, dispatcher));
             RunGroup(Check, nameof(RunAttachmentChecks), () => RunAttachmentChecks(Check, dispatcher));
+            // ---- lane 1109-q ---- queued Codex wake: the switch, the Codex lines, the owner's pick list and grant results.
+            RunGroup(Check, nameof(RunCodexWakeChecks), () => RunCodexWakeChecks(Check));
             var host = new TestHost();
             string directory = Path.Combine(Path.GetTempPath(), "agentbroker-synthetic-" + Guid.NewGuid().ToString("N"));
             host.UseStorage(Id, new TestStorage(directory));
@@ -85,9 +87,13 @@ public sealed partial class AgentBrokerModule
             Check(!defaults.ContainsKey("clientSetup") && !pane.Schema.Any(field => field.Id == "clientSetup") &&
                 compiledGuide.Contains("<p>A session that started while the broker was down, including during a companion restart, has no broker tools until you reconnect its MCP server (Claude Code: <code>/mcp</code>) or restart the session.</p>", StringComparison.Ordinal),
                 "the guide keeps MCP reconnect advice for a session started while the broker was down without a duplicate pane row");
-            Check(pane.Schema.SingleOrDefault(field => field.Id == "codexUpdateTolerantDelivery") is { Kind: SettingKind.Bool } codexSwitch &&
-                codexSwitch.Label.Contains("publisher verified", StringComparison.Ordinal),
-                "the pane keeps the publisher-verified Codex switch disclosure");
+            // Lane 1109-q (D5), re-pointed from "the pane keeps the publisher-verified Codex switch disclosure": the two retired
+            // Codex wake rows leave the pane while their keys stay for rollback, and the queued-wake switch takes their place.
+            Check(!pane.Schema.Any(field => field.Id is "codexUpdateTolerantDelivery" or "codexPeerMessages") &&
+                defaults.ContainsKey("codexUpdateTolerantDelivery") && defaults.ContainsKey("codexPeerMessages") &&
+                pane.Schema.SingleOrDefault(field => field.Id == "codexQueueWake") is { Kind: SettingKind.Bool, Group: "Coding agents",
+                    EnabledWhen: "codexDiscovery=true", Label: CodexQueueWakeLabel },
+                "CODEX_QUEUE_WAKE_PANE_ROWS: the retired Codex wake rows leave the pane, their keys stay, and the queued-wake switch is offered");
             var strictStart = new ProcessStartInfo("synthetic.exe");
             WorkerSupervisor.AddArguments(strictStart, launch with { Settings = launch.Settings with { CodexUpdateTolerantDelivery = false } });
             Check(!strictStart.ArgumentList.Contains("--codex-update-tolerant-delivery"),

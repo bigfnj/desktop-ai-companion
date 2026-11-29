@@ -8,11 +8,14 @@ internal sealed record BrokerSettings(bool Enabled, string Name, int LoopbackPor
     bool EnableLan, bool NoAuthLoopback, bool CodexDiscovery, bool ClaudeDiscovery,
     bool CodexPeerMessages, bool ClaudePeerCredentials, int MessageLifetimeHours = 24,
     bool CodexUpdateTolerantDelivery = true, bool ClaudeUpdateTolerantDelivery = true, string AdditionalCodexHome = "",
-    bool AttachmentsEnabled = false)
+    bool AttachmentsEnabled = false, bool CodexQueueWake = false)
 {
     // Off by default (lane F, 1.10.5): file attachments between paired brokers are an explicit owner choice.
+    // Lane 1109-q (D5): queued Codex wake has its own key, off by default, so an upgrade with the retired "Wake existing Codex
+    // sessions" (codexPeerMessages) on does not opt in. The retired keys are still read and saved for rollback.
     internal static BrokerSettings Read(IModuleSettings settings) =>
-        ReadCore(settings) with { AttachmentsEnabled = settings.GetBool("attachmentsEnabled", false) };
+        ReadCore(settings) with { AttachmentsEnabled = settings.GetBool("attachmentsEnabled", false),
+            CodexQueueWake = settings.GetBool("codexQueueWake", false) };
 
     private static BrokerSettings ReadCore(IModuleSettings settings) => new(
         settings.GetBool("enabled", false), settings.Get("name", Environment.MachineName),
@@ -45,7 +48,8 @@ internal sealed record BrokerSettings(bool Enabled, string Name, int LoopbackPor
         ["claudeUpdateTolerantDelivery"] = Bool(ClaudeUpdateTolerantDelivery),
         ["messageLifetimeHours"] = MessageLifetimeHours.ToString(CultureInfo.InvariantCulture),
         ["additionalCodexHome"] = AdditionalCodexHome,
-        ["attachmentsEnabled"] = Bool(AttachmentsEnabled)
+        ["attachmentsEnabled"] = Bool(AttachmentsEnabled),
+        ["codexQueueWake"] = Bool(CodexQueueWake)
     };
 
     internal static bool TryEdit(BrokerSettings current, IReadOnlyDictionary<string, string> edit,
@@ -66,11 +70,12 @@ internal sealed record BrokerSettings(bool Enabled, string Name, int LoopbackPor
             !bool.TryParse(values["claudePeerCredentials"], out bool claudeCredentials) ||
             !bool.TryParse(values["codexUpdateTolerantDelivery"], out bool codexUpdateTolerant) ||
             !bool.TryParse(values["claudeUpdateTolerantDelivery"], out bool claudeUpdateTolerant) ||
-            !bool.TryParse(values["attachmentsEnabled"], out bool attachmentsEnabled)) return false;
+            !bool.TryParse(values["attachmentsEnabled"], out bool attachmentsEnabled) ||
+            !bool.TryParse(values["codexQueueWake"], out bool codexQueueWake)) return false;
         result = new(enabled, values["name"].Trim(), local, lan, enableLan, noAuth,
             codexDiscovery, claudeDiscovery, codexMessages, claudeCredentials, messageLifetimeHours, codexUpdateTolerant,
             claudeUpdateTolerant, values["additionalCodexHome"].Trim());
-        result = result with { AttachmentsEnabled = attachmentsEnabled };
+        result = result with { AttachmentsEnabled = attachmentsEnabled, CodexQueueWake = codexQueueWake };
         return result.Valid;
     }
 
