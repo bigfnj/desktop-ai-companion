@@ -293,7 +293,9 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # Intentional suite removal needs an explicit review.
 # Lane 1109-q (P5, 2026-11-29): the Codex queue-wake checks joined the normal Worker run, measured 2408 -> 2495, so the Worker
 # floor is the measured 2495 and a run without them fails here.
-$assertionFloors = @{ Core = 643; Relay = 40; Claude = 212; Desktop = 594; Adapter = 84; Network = 250; Worker = 2495 }
+# 1.10.9 integration (2026-11-29): with lane V's Codex provenance checks also in the normal run the measured Worker
+# inventory is 2544 (2496 + 48), and 2495 would not notice their removal, so the floor is the measured 2544.
+$assertionFloors = @{ Core = 643; Relay = 40; Claude = 212; Desktop = 594; Adapter = 84; Network = 250; Worker = 2544 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
