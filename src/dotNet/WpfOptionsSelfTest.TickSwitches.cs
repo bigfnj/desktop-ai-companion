@@ -218,6 +218,59 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        /// <summary>
+        /// N-studio-pack-beside-cards-01: two cards that read the same name each show their id, so the user can tell an
+        /// updated pack's main card from its earlier copy's; a card whose name no other card shares shows the name alone.
+        /// The rule is driven as a pure function over synthetic rows, then through the pane's own BuildCard with a second
+        /// row of the same name put in the pane's listing, so the card's heading is read as drawn. Installs nothing.
+        /// </summary>
+        private static bool SharedCardNames(StringBuilder sb)
+        {
+            bool ok = true;
+            var earlier = new DesktopAICompanion.Options.CompanionRow { Id = "beside-pack-alpha", DisplayName = "Alpha" };
+            var later = new DesktopAICompanion.Options.CompanionRow { Id = "beside-pack-alpha-2", DisplayName = " alpha " };
+            var other = new DesktopAICompanion.Options.CompanionRow { Id = "beside-pack-beta", DisplayName = "Beta" };
+            var builtIn = new DesktopAICompanion.Options.CompanionRow { Id = null, DisplayName = "eSheep (default)", IsBuiltIn = true };
+            var rows = new List<DesktopAICompanion.Options.CompanionRow> { builtIn, earlier, later, other };
+            string a = DesktopAICompanion.Wpf.CompanionsPaneControl.CardName(earlier, rows);
+            string b = DesktopAICompanion.Wpf.CompanionsPaneControl.CardName(later, rows);
+            string c = DesktopAICompanion.Wpf.CompanionsPaneControl.CardName(other, rows);
+            string d = DesktopAICompanion.Wpf.CompanionsPaneControl.CardName(builtIn, rows);
+            ok &= Check(sb, "beside cards: two cards of one name, ignoring case and spaces, each show their id (" + a + " / " + b + ")",
+                a == "Alpha (beside-pack-alpha)" && b == " alpha  (beside-pack-alpha-2)");
+            ok &= Check(sb, "beside cards: WITNESS a name no other card shares, and the built-in's, are shown alone (" + c + " / " + d + ")",
+                c == "Beta" && d == "eSheep (default)");
+
+            var pane = new DesktopAICompanion.Wpf.CompanionsPaneControl();
+            Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
+            var pets = (DesktopAICompanion.Options.CompanionsController)paneType.GetField("_pets", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+            MethodInfo buildCard = paneType.GetMethod("BuildCard", BindingFlags.Instance | BindingFlags.NonPublic);
+            const string shownId = "beside-cards-selftest-later", listedId = "beside-cards-selftest-earlier", aloneId = "beside-cards-selftest-alone";
+            var listed = new DesktopAICompanion.Options.CompanionRow { Id = listedId, DisplayName = "Beside Pet" };
+            try
+            {
+                pets.State.Installed.Add(listed);
+                var card = (FrameworkElement)buildCard.Invoke(pane, new object[] {
+                    new DesktopAICompanion.Options.CompanionRow { Id = shownId, DisplayName = "Beside Pet" }, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) });
+                var alone = (FrameworkElement)buildCard.Invoke(pane, new object[] {
+                    new DesktopAICompanion.Options.CompanionRow { Id = aloneId, DisplayName = "Beside Pet Alone" }, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) });
+                List<string> cardText = TextOf(card), aloneText = TextOf(alone);
+                ok &= Check(sb, "beside cards: a card whose name another card in the pane shows is drawn with its id ("
+                    + (cardText.Count > 0 ? cardText[0] : "no text") + ")",
+                    cardText.Count > 0 && cardText[0] == "Beside Pet (" + shownId + ")");
+                ok &= Check(sb, "beside cards: WITNESS a card no other card shares a name with is drawn with its name alone ("
+                    + (aloneText.Count > 0 ? aloneText[0] : "no text") + ")",
+                    aloneText.Count > 0 && aloneText[0] == "Beside Pet Alone");
+            }
+            finally
+            {
+                pets.State.Installed.Remove(listed);
+                DesktopAICompanion.Wpf.CompanionsPaneControl.ForgetStats(shownId);
+                DesktopAICompanion.Wpf.CompanionsPaneControl.ForgetStats(aloneId);
+            }
+            return ok;
+        }
+
         /// <summary>Every CheckBox under an element, through the logical tree (a card that was never laid out has no
         /// visual tree yet).</summary>
         private static List<CheckBox> CheckBoxesIn(DependencyObject root)

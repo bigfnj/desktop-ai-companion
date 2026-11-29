@@ -637,9 +637,12 @@ namespace DesktopAICompanion.PetStudioModule
                     XElement pack = XDocument.Parse(xml).Descendants().FirstOrDefault(e => e.Name.LocalName == "pack"
                         && e.Parent != null && e.Parent.Name.LocalName == "header");
                     if (pack == null) return null;
+                    // The display name from the header's petname, as the host's listing reads it (CompanionCatalog
+                    // HeaderNameFromText), so two copies of one main member read the same name here as in Options, Companions.
+                    XElement petname = pack.Parent.Elements().FirstOrDefault(e => e.Name.LocalName == "petname");
                     return new CompanionTypeInfo
                     {
-                        TypeId = typeId, DisplayName = typeId,
+                        TypeId = typeId, DisplayName = petname != null && !string.IsNullOrWhiteSpace(petname.Value) ? petname.Value : typeId,
                         PackId = (string)pack.Attribute("id"), PackMember = (string)pack.Attribute("member"),
                         PackRole = (string)pack.Attribute("role"), PackHidden = (string)pack.Attribute("hidden") == "true",
                     };
@@ -791,7 +794,24 @@ namespace DesktopAICompanion.PetStudioModule
             probe.Check("option (c): the install says the earlier copy stays installed and how to remove it: " + m,
                 m.IndexOf("An earlier copy of this pack may be installed: pack " + accepted.PackId + "-older, with 'Alpha' as 'synthetic-pack-alpha', 'Gone' as 'synthetic-pack-gone', '.Helper' as 'synthetic-pack-helper'.", StringComparison.Ordinal) >= 0
                 && m.IndexOf("This pack went in beside it, under other ids, so it stays installed as it was.", StringComparison.Ordinal) >= 0
-                && m.IndexOf("To remove it, uninstall 'synthetic-pack-alpha' in Options, Companions, and delete the folders 'synthetic-pack-gone', 'synthetic-pack-helper' of its hidden members, which have no card there, from the companion library folder.", StringComparison.Ordinal) >= 0);
+                && m.IndexOf("To remove it, uninstall the card ", StringComparison.Ordinal) >= 0
+                && m.IndexOf(" in Options, Companions, and delete the folders 'synthetic-pack-gone', 'synthetic-pack-helper' of its hidden members, which have no card there, from the companion library folder.", StringComparison.Ordinal) >= 0);
+            // N-studio-pack-beside-cards-01: this pack's main card went in beside the earlier copy's under the same name, so
+            // Options, Companions shows each card with its id, and the note names the earlier card exactly that way.
+            probe.Check("beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it, with its id: " + m,
+                m.IndexOf("uninstall the card 'Alpha (synthetic-pack-alpha)' in Options, Companions", StringComparison.Ordinal) >= 0);
+            var cards = new List<CompanionTypeInfo>
+            {
+                new CompanionTypeInfo { TypeId = "eSheep", DisplayName = "eSheep (default)", IsBuiltIn = true },
+                new CompanionTypeInfo { TypeId = "beside-beta", DisplayName = "Beta" },
+                new CompanionTypeInfo { TypeId = "beside-beta-helper", DisplayName = "Beta", PackHidden = true },
+                new CompanionTypeInfo { TypeId = "beside-gamma", DisplayName = "Gamma" },
+                new CompanionTypeInfo { TypeId = "beside-gamma-2", DisplayName = " gamma " },
+            };
+            string beta = PackImport.CardName(cards[1], cards), gamma = PackImport.CardName(cards[3], cards), sheep = PackImport.CardName(cards[0], cards);
+            probe.Check("beside cards: WITNESS a card no other card shares a name with is named alone, as is the built-in, a hidden "
+                + "member has no card to share one, and two of one name ignoring case and spaces show the id (" + beta + " / " + sheep + " / " + gamma + ")",
+                beta == "Beta" && sheep == "eSheep (default)" && gamma == "Gamma (beside-gamma)");
 
             RecordingCompanionManager stranger = OlderInstall(accepted, "Another Title", accepted.PackId + "-other");
             PackInstallOutcome alone = PackImport.InstallPackAsked(accepted, "Synthetic Pack", stranger, delegate { return true; }, delegate { return accepted; });

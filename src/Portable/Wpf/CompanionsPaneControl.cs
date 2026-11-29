@@ -304,6 +304,27 @@ namespace DesktopAICompanion.Wpf
             return d;
         }
 
+        /// <summary>
+        /// The name a card shows: the companion's display name, with its id in brackets when another card in the pane shows
+        /// the same name, ignoring case and surrounding spaces (N-studio-pack-beside-cards-01). An updated pack installs
+        /// beside its earlier copy under other ids, and both main cards read the same name; the id is what Companion
+        /// Studio's earlier-copy note names, and the member blocks under a card are headed the same way
+        /// (<see cref="PackMemberHeading"/>). The built-in card has no id and keeps its name. Pure.
+        /// </summary>
+        internal static string CardName(CompanionRow row, IEnumerable<CompanionRow> shown)
+        {
+            if (row == null) return "";
+            string name = row.DisplayName ?? row.Id ?? "";
+            if (row.IsBuiltIn || string.IsNullOrEmpty(row.Id) || shown == null) return name;
+            foreach (CompanionRow other in shown)
+            {
+                if (other == null || ReferenceEquals(other, row) || string.Equals(other.Id, row.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals((other.DisplayName ?? other.Id ?? "").Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return name + " (" + row.Id + ")";
+            }
+            return name;
+        }
+
         private FrameworkElement BuildCard(CompanionRow row, Dictionary<string, int> mix)
         {
             string addId = row.IsBuiltIn ? CompanionCatalog.BuiltInPetId : (row.Id ?? "");
@@ -321,7 +342,8 @@ namespace DesktopAICompanion.Wpf
             if (img == null && row.IsBuiltIn) img = LoadAppIconCached();   // the default eSheep isn't in the thumbnail zip
             if (img != null) top.Children.Add(new Image { Source = img, Width = 32, Height = 32, Margin = new Thickness(0, 0, 6, 0) });
             var nameStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            nameStack.Children.Add(new TextBlock { Text = row.DisplayName ?? row.Id, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            string cardName = CardName(row, _pets.State != null ? _pets.State.Installed : null);
+            nameStack.Children.Add(new TextBlock { Text = cardName, ToolTip = cardName, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
             if (onScreen > 0)
                 nameStack.Children.Add(new TextBlock { Text = (row.IsActive ? "active · " : "") + "on screen: " + onScreen, FontSize = 11, Foreground = Brushes.ForestGreen });
             top.Children.Add(nameStack);

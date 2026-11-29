@@ -418,9 +418,12 @@ namespace DesktopAICompanion.PetStudioModule
                     .Where(t => t != null && !string.IsNullOrEmpty(t.TypeId) && string.Equals(t.PackId, other, StringComparison.Ordinal))
                     .OrderBy(t => t.TypeId, StringComparer.OrdinalIgnoreCase).ToList();
                 string listed = string.Join(", ", members.Select(t => "'" + t.PackMember + "' as '" + t.TypeId + "'"));
-                List<string> visible = members.Where(t => !t.PackHidden).Select(t => "'" + t.TypeId + "'").ToList();
+                // Each visible member by its card, named as Options, Companions names it (N-studio-pack-beside-cards-01): the
+                // earlier copy's main card shares its name with this pack's, so both cards show their ids, and so does this.
+                List<string> visible = members.Where(t => !t.PackHidden).Select(t => "'" + CardName(t, installed) + "'").ToList();
                 List<string> hidden = members.Where(t => t.PackHidden).Select(t => "'" + t.TypeId + "'").ToList();
-                string remove = "To remove it, uninstall " + string.Join(", ", visible) + " in Options, Companions";
+                string remove = "To remove it, uninstall the card" + (visible.Count == 1 ? " " : "s ") + string.Join(", ", visible)
+                    + " in Options, Companions";
                 if (hidden.Count > 0)
                     remove += ", and delete the folder" + (hidden.Count == 1 ? " " : "s ") + string.Join(", ", hidden) + " of its hidden "
                         + (hidden.Count == 1 ? "member, which has" : "members, which have") + " no card there, from "
@@ -429,6 +432,27 @@ namespace DesktopAICompanion.PetStudioModule
                     + "beside it, under other ids, so it stays installed as it was. " + remove + ".");
             }
             return " " + string.Join(" ", text);
+        }
+
+        /// <summary>
+        /// The name Options, Companions gives a type's card, by the host's own rule (CompanionsPaneControl.CardName,
+        /// N-studio-pack-beside-cards-01): its display name, with its id in brackets when another card there shows the same
+        /// name, ignoring case and surrounding spaces. The cards are the listed types Add a companion offers: a hidden pack
+        /// member has none. The built-in default keeps its name. Pure.
+        /// </summary>
+        internal static string CardName(CompanionTypeInfo type, IEnumerable<CompanionTypeInfo> listed)
+        {
+            if (type == null) return "";
+            string name = type.DisplayName ?? type.TypeId ?? "";
+            if (type.IsBuiltIn || string.IsNullOrEmpty(type.TypeId) || listed == null) return name;
+            foreach (CompanionTypeInfo other in listed)
+            {
+                if (other == null || other.PackHidden || ReferenceEquals(other, type)
+                    || string.Equals(other.TypeId, type.TypeId, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals((other.DisplayName ?? other.TypeId ?? "").Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return name + " (" + type.TypeId + ")";
+            }
+            return name;
         }
 
         /// <summary>The identity of each id's current occupant (its pack id and member key, "" when the id is not
@@ -726,9 +750,13 @@ namespace DesktopAICompanion.PetStudioModule
                 string directory;
                 try { directory = pets.CompanionsDirectory; }
                 catch (Exception) { directory = null; }
+                // Listed again AFTER the writes, so the note names each card as Options, Companions now shows it, with this
+                // pack's main card beside the earlier copy's (N-studio-pack-beside-cards-01). A listing that cannot be read
+                // now falls back to the one the ids were allocated from; the note is text, and nothing is written from it.
+                IReadOnlyList<CompanionTypeInfo> listedNow = Listing(pets, library) ?? types;
                 outcome.Message = "Installed the pack: " + outcome.InstalledKeys.Count + " member(s). Add '" + result.MainMember +
                     "' (installed as '" + mainId + "') from Add a companion; its other members arrive through it."
-                    + EarlierCopyNote(types, result, packTitle, directory);
+                    + EarlierCopyNote(listedNow, result, packTitle, directory);
                 return outcome;
             }
             // A same-pack replace: the pack id is a hash of every member's name and source, so the install it replaces has
