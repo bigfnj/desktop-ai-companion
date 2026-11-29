@@ -112,7 +112,9 @@ internal static class PairedReceiptReasonChecks
         a.Store.Accept(mismatch, a.Store.BrokerId); await Until(mismatch.Id, MessageStatus.Submitted);
         a.Store.Accept(sentinel, a.Store.BrokerId); await Until(sentinel.Id, MessageStatus.Submitted);
         var terminal = await Until(sentinel.Id, MessageStatus.Refused);
-        check(terminal.Reason == "recipient_receipt" && a.Store.FindReceipt(mismatch.Id)?.Status == MessageStatus.Submitted,
+        // Lane 1108-f (N-audit-1106-060): the fixed fallback for a paired broker's unknown refusal is peer_receipt, as on the
+        // immediate path above; recipient_receipt is kept for that broker's own recipient_receipt only.
+        check(terminal.Reason == "peer_receipt" && a.Store.FindReceipt(mismatch.Id)?.Status == MessageStatus.Submitted,
             "PAIRED_RECEIPT_RECONCILE_EXACT: a later valid sentinel proves the loop rejected the earlier mismatched replacement receipt and used a fixed unknown-reason fallback");
     }
 }

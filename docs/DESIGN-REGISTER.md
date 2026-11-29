@@ -8376,6 +8376,58 @@ reader could take for defects:
   the thread is not reported there: the per-row outcome is in the events file's `discovery_pass` lines, and carrying it to
   the caller is the part of the item still open.
 
+#### lane/1108-f
+
+Lane F of the AgentBroker 1.10.8 backlog campaign (federation and network tests, 2026-11-28). Decisions a later reader
+could take for defects:
+
+- **The rediscovery rows for a hostname and a public hint guard nothing on their own (N-audit-1106-048).** Neither hint
+  can reach b's loopback listener (the connect callback parses a literal address; a public address is not on this
+  computer), so dropping either clause of `NetworkPolicy.Endpoint` left them green. The guard is the direct row per
+  clause, each with a twin that differs only in that clause. The private-range mutant was not run against the old rows:
+  with the clause gone, the public hint would send a connect off this computer.
+- **Reconnect shutdown has a deterministic check and a timing-dependent one (N-audit-1106-049).**
+  `RECONNECT_SHUTDOWN_WAITS_FOR_PASS` holds a pass inside the discovery source, where cancellation cannot end it, so a
+  stop that does not await the loop is seen by construction. `RECONNECT_SHUTDOWN_JOINED` now reads the task as federation
+  shutdown returns; on an in-flight probe the same defect is a race there (it failed the mutant 5 of 5, and passed it
+  3 of 3 when it was read after the whole node). The deterministic one runs first, so the registered witness names it.
+- **The late-directory check joins a late publisher that runs as the lookup completes, not one queued to the thread
+  pool (N-audit-1106-333).** The fake answers each abandoned lookup late with a live public session of its own peer,
+  and completes it inline on the releasing thread (its completion source runs continuations synchronously), so every
+  continuation that runs as a lookup completes, the runtime's included, has finished before `ReleasePending` returns,
+  however long it holds after the completion. `RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER` proves it with a writer held
+  300 ms after its lookup completed. The first version instead attached a new synchronous continuation in the drain and
+  relied on it running after the runtime's; that holds only while the lookup is still incomplete, since one attached
+  to a completed task runs at once, even while an earlier continuation is still writing on another thread (Codex review
+  010). A publisher the runtime queued to the thread pool is not joined by this fixture and could still race the read.
+- **A forward is proven not submitted when no connect succeeded, whatever ended the request (N-audit-1106-003).** The
+  proof used to be a mark the connect callback set when its own connect failed. SocketsHttpHandler does not end a pending
+  connect when the request that started it ends, so for a connect nobody answers the request's 10 s timeout and the
+  handler's 10 s connect timeout raced: when the request's was observed first, the mark was not yet set and the forward
+  settled Uncertain/`submission_unconfirmed` although nothing was sent (1 of 6 runs, a connect that honours its own
+  token, on this workstation), and a request its caller or shutdown ended while still connecting failed that way
+  regardless of timing. Now the proof is that the callback never handed HTTP a connected socket (`ConnectionAttempt.Connected` still
+  false when the request fails): every connection of that per-call handler comes from the callback, and a request that
+  has failed is never sent later. A failure after a connect succeeded, TLS included, stays Uncertain.
+  `PeerFederation.SocketConnect` is a test seam in the shipped worker, null in production: no loopback listener can
+  leave a connect unanswered. FEDERATION_UNANSWERED_CONNECT_DEFERS holds its connect past the connect's own timeout, the
+  side of that race the request loses, so it does not depend on timing.
+- **A paired broker's Refused receipt names the recipient only for the recipient's own refusal (N-audit-1106-060).**
+  Reconciliation keeps `recipient_receipt` only when the paired broker's reason is `recipient_receipt`, which every
+  release records for a recipient's Refused acknowledgement; a known refusal reason passes through as before; anything
+  else (that broker's own `adapter_unavailable` or `native_admission_refused`, a newer code, malformed or absent text)
+  becomes `peer_receipt`, the fallback the forward path already used, so its notice says the message ended at the
+  paired broker. The allow-list is not extended with adapter codes: there are a dozen and they change by release, and
+  the fixed fallback already keeps peer text out of receipts. A recipient refusal reported by a peer with no reason at
+  all now reads as the paired broker's; no release sends one.
+- **The clock remedy is given once, after the warnings, and the broker never sets the clock (N-broker-clock-skew-01).**
+  Setting the time needs administrator rights and the app runs unelevated (the owner's answer of 2026-11-02), so the
+  Pairing line says what to do instead. Each warned peer keeps its own offset, uncertainty and age, and the remedy
+  follows them once (`PeerClockRemedy`), not per peer, which could be 32 times: check both clocks, run `w32tm /resync`
+  as administrator on the PC with the wrong time, and start Windows Time first if it is stopped. Which PC is wrong is
+  not known from the offset, hence "both". Setting the service to Automatic is in the guide only, for a service that
+  keeps stopping (Codex review 010).
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

@@ -2204,6 +2204,121 @@ EXPECTED_COUNTS.update({("worker", ("--adapter-safety-only",)): 64})
 EXPECTED_COUNTS.update({("worker", ("--native-eligibility-only",)): 4})
 # HttpRestartChecks.cs: 2 check() calls, measured 2 on the lane's healthy focused run (2026-11-28).
 EXPECTED_COUNTS.update({("worker", ("--http-restart-only",)): 2})
+
+# ---- lane 1108-f (federation and network tests, AgentBroker 1.10.8 backlog campaign, 2026-11-28) ----
+# N-audit-1106-048: one mutant per clause of NetworkPolicy.Endpoint, each killed by its own direct row, which runs first in
+# --paired-reconnect-only (PairedReconnectChecks.VerifyEndpointPolicyClauses). Against the old tests the literal-IP mutant
+# passed the whole group (the hostname rediscovery row cannot reach b); the private-range mutant was not run against them,
+# because its public hint would then send a connect off this computer.
+# N-audit-1106-049: StopReconnectAsync cancelling without awaiting the loop. It passed the old RECONNECT_SHUTDOWN_JOINED,
+# read after the whole node was disposed, 3 of 3; read as federation shutdown returns, that check failed it 5 of 5, by a
+# race; RECONNECT_SHUTDOWN_WAITS_FOR_PASS, which runs first, holds the pass and fails it by construction.
+# N-audit-1106-333: a late publisher appending each abandoned directory lookup's sessions to the returned list. It passed
+# while the fake released abandoned lookups with an empty directory for Guid.Empty.
+# Counts measured on the lane's healthy runs: paired reconnect 38 -> 48, runtime lifecycle 121 -> 122.
+NETWORK_POLICY = "tools/AgentBroker.Worker/Security/NetworkPolicy.cs"
+F1108_RECONNECT_GROUP = ("--paired-reconnect-only",)
+F1108_POLICY = "NETWORK_POLICY_{0}: an endpoint that breaks only this clause is refused and its twin accepted: {1}"
+LANE_1108_F_WITNESSES = (
+    Witness("f1108-policy-scheme", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (('uri.Scheme != "https"', 'uri.Scheme is not ("https" or "http")', 1),),
+            F1108_POLICY.format("SCHEME", "http://192.168.74.10:7433/")),
+    Witness("f1108-policy-userinfo", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("uri.UserInfo.Length != 0", "uri.UserInfo.Length < 0", 1),),
+            F1108_POLICY.format("USERINFO", "https://agent@192.168.74.10:7433/")),
+    Witness("f1108-policy-root-path", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (('uri.AbsolutePath != "/"', "uri.AbsolutePath.Length == 0", 1),),
+            F1108_POLICY.format("ROOT_PATH", "https://192.168.74.10:7433/other")),
+    Witness("f1108-policy-query", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("uri.Query.Length != 0", "uri.Query.Length < 0", 1),),
+            F1108_POLICY.format("QUERY", "https://192.168.74.10:7433/?peer=1")),
+    Witness("f1108-policy-fragment", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("uri.Fragment.Length != 0", "uri.Fragment.Length < 0", 1),),
+            F1108_POLICY.format("FRAGMENT", "https://192.168.74.10:7433/#peer")),
+    Witness("f1108-policy-literal-ip", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("!IPAddress.TryParse(uri.Host, out var ip) ||",
+              '!(IPAddress.TryParse(uri.Host, out var ip) || IPAddress.TryParse("127.0.0.1", out ip)) ||', 1),),
+            F1108_POLICY.format("LITERAL_IP", "https://example.test:7433/")),
+    Witness("f1108-policy-ipv4-family", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || !PrivateV4(ip) ||", "!PrivateV4(ip) ||", 1),),
+            F1108_POLICY.format("IPV4_FAMILY", "https://[::ffff:192.168.74.10]:7433/")),
+    Witness("f1108-policy-private-range", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            ((" || !PrivateV4(ip) ||", " ||", 1),),
+            F1108_POLICY.format("PRIVATE_RANGE", "https://203.0.113.3:7433/")),
+    Witness("f1108-policy-observed-source", NETWORK_POLICY, "network", F1108_RECONNECT_GROUP,
+            (("(observed is not null && !Normalize(ip).Equals(Normalize(observed)))", "(observed is not null && false)", 1),),
+            F1108_POLICY.format("OBSERVED_SOURCE", "https://192.168.74.10:7433/ from 192.168.74.11")),
+    Witness("f1108-reconnect-stop-unjoined", "tools/AgentBroker.Worker/Federation/PeerFederation.Reconnect.cs", "network",
+            F1108_RECONNECT_GROUP,
+            (("        try { if (reconnect is not null) await reconnect; }\n",
+              "        try { if (reconnect is not null) await Task.CompletedTask; }\n", 1),),
+            "RECONNECT_SHUTDOWN_WAITS_FOR_PASS: federation shutdown returns only after the reconnect pass it interrupted has ended"),
+    Witness("f1108-directory-late-published", "tools/AgentBroker.Worker/BrokerRuntime.cs", "worker", ("--runtime-lifecycle-only",),
+            (("var remote = await federation.GetDirectoryAsync(peer, peerToken).WaitAsync(peerToken);",
+              "var lookup = federation.GetDirectoryAsync(peer, peerToken); _ = lookup.ContinueWith(late => { if (peerToken.IsCancellationRequested && "
+              "late.IsCompletedSuccessfully) lock (result) result.AddRange(late.Result.Sessions); }, TaskContinuationOptions.ExecuteSynchronously); "
+              "var remote = await lookup.WaitAsync(peerToken);", 1),),
+            "RUNTIME_DIRECTORY_LATE_IMMUTABLE: late peer completions do not alter the already published directory"),
+)
+WITNESSES = WITNESSES + LANE_1108_F_WITNESSES
+EXPECTED_COUNTS.update({("network", F1108_RECONNECT_GROUP): 48, ("worker", ("--runtime-lifecycle-only",)): 122})
+# N-audit-1106-003: the forward's proof of non-submission (PeerFederation.Exchange). The old proof, a mark the connect
+# callback set when its own connect failed, fails FEDERATION_UNANSWERED_CONNECT_NOT_STARTED (a request its caller ends
+# while the connect is unanswered); a proof that covers a refused connect and the caller's cancellation but not the
+# request's own timeout passes that and fails FEDERATION_UNANSWERED_CONNECT_DEFERS. Measured on the old proof with a
+# connect that honours its own token: the runtime forward settled Uncertain 1 of 6 runs. --federation-boundaries-only
+# 11 -> 13, measured.
+F1108_FEDERATION = "tools/AgentBroker.Worker/Federation/PeerFederation.cs"
+F1108_BOUNDARY_GROUP = ("--federation-boundaries-only",)
+LANE_1108_F_FORWARD_WITNESSES = (
+    Witness("f1108-forward-proof-failed-mark", F1108_FEDERATION, "network", F1108_BOUNDARY_GROUP,
+            (("        internal volatile bool Connected;\n    }", "        internal volatile bool Connected;\n        internal volatile bool FailedBeforeConnect;\n    }", 1),
+             ("            catch\n            {\n                socket.Dispose(); throw;\n            }",
+              "            catch\n            {\n                if (attempt is not null && !attempt.Connected) attempt.FailedBeforeConnect = true;\n"
+              "                socket.Dispose(); throw;\n            }", 1),
+             ("attempt is { Connected: false })", "attempt is { FailedBeforeConnect: true, Connected: false })", 1)),
+            "FEDERATION_UNANSWERED_CONNECT_NOT_STARTED: a request that ends while its connect is unanswered is proven not submitted"),
+    Witness("f1108-forward-proof-no-timeout", F1108_FEDERATION, "network", F1108_BOUNDARY_GROUP,
+            (("attempt is { Connected: false })",
+              "attempt is { Connected: false } && (token.IsCancellationRequested || error is HttpRequestException))", 1),),
+            "FEDERATION_UNANSWERED_CONNECT_DEFERS: a forward whose connect outlives the request timeout keeps the accepted message and its attempt"),
+)
+WITNESSES = WITNESSES + LANE_1108_F_FORWARD_WITNESSES
+EXPECTED_COUNTS.update({("network", F1108_BOUNDARY_GROUP): 13})
+# N-audit-1106-060: a paired broker's reconciled Refused names the recipient only for its own recipient_receipt
+# (PeerReceiptPolicy.ReconciledRefusalReason). The old fallback to recipient_receipt fails PEER_UNKNOWN_REASON in Core and
+# PAIRED_RECEIPT_RECONCILE_EXACT through the real receipt loop; a notice that reads peer_receipt as the recipient's refusal
+# fails PEER_OWN_REFUSAL_NOT_RECIPIENT. --peer-receipt-only 22 -> 31 (seven reasons, two checks each, where there were
+# five with one), measured; --paired-admission-only 30, measured, unchanged.
+F1108_PEER_POLICY = "src/AgentBroker.Core/PeerReceiptPolicy.cs"
+F1108_RECIPIENT_FALLBACK = ('? "recipient_receipt" : KnownRefusalReason(reason) ?? "peer_receipt";',
+                            '? "recipient_receipt" : KnownRefusalReason(reason) ?? "recipient_receipt";', 1)
+LANE_1108_F_PEER_REFUSAL_WITNESSES = (
+    Witness("f1108-peer-refusal-recipient-fallback", F1108_PEER_POLICY, "core", ("--peer-receipt-only",), (F1108_RECIPIENT_FALLBACK,),
+            "PEER_UNKNOWN_REASON: malformed or unrecognized peer text never becomes receipt metadata"),
+    Witness("f1108-peer-refusal-notice-blames-recipient", STORE, "core", ("--peer-receipt-only",),
+            ((': ended.Reason == "recipient_receipt" ? "was refused by its recipient."',
+              ': ended.Reason is "recipient_receipt" or "peer_receipt" ? "was refused by its recipient."', 1),),
+            "PEER_OWN_REFUSAL_NOT_RECIPIENT: a refusal the recipient did not make never reads as refused by its recipient"),
+    Witness("f1108-peer-refusal-reconcile-fallback", F1108_PEER_POLICY, "network", ("--paired-admission-only",), (F1108_RECIPIENT_FALLBACK,),
+            "PAIRED_RECEIPT_RECONCILE_EXACT: a later valid sentinel proves the loop rejected the earlier mismatched replacement receipt "
+            "and used a fixed unknown-reason fallback"),
+)
+WITNESSES = WITNESSES + LANE_1108_F_PEER_REFUSAL_WITNESSES
+EXPECTED_COUNTS.update({("core", ("--peer-receipt-only",)): 31, ("network", ("--paired-admission-only",)): 30})
+# N-audit-1106-333, after Codex review 010: the drain must join a late writer that is still running after its lookup
+# completed. The fixture now completes abandoned lookups inline on the releasing thread; putting back the asynchronous
+# completion lets ReleasePending and the drain return while a writer held 300 ms after completion still runs, and
+# RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER fails. --runtime-lifecycle-only 122 -> 123, measured.
+LANE_1108_F_DRAIN_WITNESSES = (
+    Witness("f1108-directory-drain-unjoined", "tests/AgentBroker.Worker.Tests/RuntimeLifecycleChecks.cs", "worker", ("--runtime-lifecycle-only",),
+            (("                var completion = new TaskCompletionSource<PeerDirectory>();\n",
+              "                var completion = new TaskCompletionSource<PeerDirectory>(TaskCreationOptions.RunContinuationsAsynchronously);\n", 1),),
+            "RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER: a late writer still running 300 ms after its lookup completed has finished "
+            "before the directory is compared"),
+)
+WITNESSES = WITNESSES + LANE_1108_F_DRAIN_WITNESSES
+EXPECTED_COUNTS.update({("worker", ("--runtime-lifecycle-only",)): 123})
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

@@ -22,11 +22,16 @@ request midpoint measured with a monotonic clock; uncertainty includes half the
 round trip plus one second for the Date header's precision.
 
 A warning is shown only when the absolute offset exceeds five seconds plus its
-uncertainty. A round trip over two seconds is unsuitable for a warning. Missing
-or malformed Date values, a local clock discontinuity over one second, a
-transport failure before response headers and an observation older than five
-minutes are reported explicitly. An unavailable comparison is never reported as
-zero offset.
+uncertainty. Each warned peer keeps its own offset and age on the Pairing line,
+and the remedy follows them once: check both clocks; on the PC with the wrong
+time, run `w32tm /resync` as administrator, starting the Windows Time service
+first if it is stopped. If that service keeps stopping, set its startup type to
+Automatic in Services. The broker does not set the clock itself, because that
+needs administrator rights and the app runs unelevated. A round trip over two
+seconds is unsuitable for a warning. Missing or malformed Date values, a local
+clock discontinuity over one second, a transport failure before response headers
+and an observation older than five minutes are reported explicitly. An
+unavailable comparison is never reported as zero offset.
 
 Observations are local and bounded to 32 paired brokers. They are tied to the
 current pairing authorization and contain no agent message text. They do not

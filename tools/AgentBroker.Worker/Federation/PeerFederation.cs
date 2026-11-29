@@ -18,10 +18,10 @@ public sealed partial class PeerFederation : IPeerFederation
 {
     internal const int MaximumMessageBodyBytes = 128 * 1024;
     internal const int MaximumDirectoryBodyBytes = 1024 * 1024;
+    // Set by the connect callback just before it hands HTTP a connected socket, the only way this request's handler gets one.
     private sealed class ConnectionAttempt
     {
         internal volatile bool Connected;
-        internal volatile bool FailedBeforeConnect;
     }
     private sealed record Request(Guid RequestId, string Nonce, BrokerAdvertisement Peer, DateTimeOffset ExpiresAt);
     private sealed record Approval(Guid RequestId, string Nonce, BrokerAdvertisement Peer, string VerificationCode);
@@ -54,6 +54,10 @@ public sealed partial class PeerFederation : IPeerFederation
     { this.store = store; this.identity = identity; this.options = options; this.enableDiscovery = enableDiscovery; this.clock = clock ?? TimeProvider.System;
         peerClocks = new(this.clock, store.IsPeerAuthorized); port = options.LanPort; }
     private DateTimeOffset Now => clock.GetUtcNow();
+    // Test seam (lane 1108-f, N-audit-1106-003), null in production: replaces the socket connect inside the connect callback,
+    // so a check can hold a connect that is never answered, as a peer that drops connection attempts does (asleep, or behind
+    // a filtering firewall). No loopback listener can withhold its answer to a connect.
+    internal Func<Socket, IPEndPoint, CancellationToken, ValueTask>? SocketConnect { get; set; }
     public BrokerAdvertisement LocalAdvertisement => Local(PrivateAddresses().FirstOrDefault() ?? IPAddress.Loopback);
     public IReadOnlyList<BrokerAdvertisement> Discovered => DiscoverySource?.Invoke() ?? discovery?.Entries ?? [];
     public IReadOnlyList<PeerClockView> ClockObservations => store.Peers().Take(32)
@@ -320,14 +324,14 @@ public sealed partial class PeerFederation : IPeerFederation
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             try
             {
-                await socket.ConnectAsync(new IPEndPoint(IPAddress.Parse(endpoint.Host), endpoint.Port), cancellation);
+                var target = new IPEndPoint(IPAddress.Parse(endpoint.Host), endpoint.Port);
+                await (SocketConnect is { } connect ? connect(socket, target, cancellation) : socket.ConnectAsync(target, cancellation));
                 if (attempt is not null) attempt.Connected = true;
                 local?.Invoke(((IPEndPoint)socket.LocalEndPoint!).Address);
                 return new NetworkStream(socket, true);
             }
             catch
             {
-                if (attempt is not null && !attempt.Connected) attempt.FailedBeforeConnect = true;
                 socket.Dispose(); throw;
             }
         };
@@ -346,7 +350,12 @@ public sealed partial class PeerFederation : IPeerFederation
         catch (Exception error)
         {
             if (authorization is not null && store.IsPeerAuthorized(authorization)) peerClocks.Unavailable(peerBrokerId, authorization);
-            if (submission && authorization is not null && attempt is { FailedBeforeConnect: true, Connected: false })
+            // Nothing of this request was sent unless the connect callback handed HTTP a connected socket, and a request that
+            // has failed is never sent later. The proof used to be a mark the callback set when its own connect failed, but
+            // SocketsHttpHandler does not end a pending connect when the request that started it ends: a connect nobody
+            // answers outlived the request's 10 s timeout, the request failed first, and the forward settled Uncertain
+            // although nothing was sent whenever the request's timeout was observed first (N-audit-1106-003).
+            if (submission && authorization is not null && attempt is { Connected: false })
             {
                 Current(authorization);
                 throw new PeerSubmissionNotStartedException(peerBrokerId, error);

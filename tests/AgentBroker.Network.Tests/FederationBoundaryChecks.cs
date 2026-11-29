@@ -15,6 +15,7 @@ internal static class FederationBoundaryChecks
             File.ReadAllBytes(typeof(PeerFederation).Assembly.Location))));
         await EnvelopeAsync(scratch, identity, check);
         await FailedConnectAsync(scratch, identity, check);
+        await UnansweredConnectAsync(scratch, identity, check);
     }
 
     private static async Task Pair(Node a, Node b)
@@ -110,9 +111,69 @@ internal static class FederationBoundaryChecks
         finally { if (b is not null) await b.DisposeAsync(); }
     }
 
-    private static async Task Until(Func<bool> condition, string label = "FEDERATION_BOUNDARY_DEADLINE")
+    // ---- lane 1108-f (N-audit-1106-003) ----
+    // A connect nobody answers. A refused connect (FailedConnectAsync) fails inside the connect callback before the request
+    // gives up; an unanswered one outlives the request's own 10 s timeout, and the request then ends while the connect is
+    // still pending. Nothing was sent either way, so the forward must defer, not settle Uncertain.
+    private static async Task UnansweredConnectAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var clock = new TestClock();
+        await using var a = await Node.Create(Path.Combine(scratch, "unanswered-a"), clock, identity);
+        await using var b = await Node.Create(Path.Combine(scratch, "unanswered-b"), clock, identity);
+        await Pair(a, b);
+        var peer = a.Store.Peers().Single();
+        var sender = a.Register("unanswered-sender");
+        var recipient = b.Register("unanswered-recipient");
+        BrokerMessage Message(string text) => new(Guid.NewGuid(), Guid.NewGuid(), null, sender.Address, recipient.Address, text,
+            clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(5));
+        int connects = 0;
+        var connecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        a.Federation.SocketConnect = (_, _, token) =>
+        {
+            Interlocked.Increment(ref connects); connecting.TrySetResult();
+            return new ValueTask(Task.Delay(Timeout.Infinite, token));
+        };
+
+        // The request's end, here its caller's cancellation, arrives once its connect is pending and unanswered.
+        var direct = Message("Synthetic unanswered-connect submission.");
+        Exception? thrown = null;
+        using (var cancel = new CancellationTokenSource())
+        {
+            var submitting = a.Federation.SubmitAsync(peer, direct, cancel.Token);
+            await Task.WhenAny(connecting.Task, submitting).WaitAsync(TimeSpan.FromSeconds(10));
+            cancel.Cancel();
+            try { await submitting; }
+            catch (Exception error) { thrown = error; }
+        }
+        check(thrown is PeerSubmissionNotStartedException { BrokerId: var notStarted } && notStarted == peer.BrokerId &&
+            Volatile.Read(ref connects) == 1 && b.Store.FindReceipt(direct.Id) is null,
+            "FEDERATION_UNANSWERED_CONNECT_NOT_STARTED: a request that ends while its connect is unanswered is proven not submitted");
+
+        // Through the runtime, with the transport's own 10 s timeouts. The handler's connect timeout is also 10 s, so with a
+        // connect that honours its own token the outcome depends on which timer is observed first (the old proof settled
+        // Uncertain only in some runs). Here the connect is held past its own timeout until this check releases it, the side
+        // of that race the request loses, so the result does not depend on timing.
+        using var held = new CancellationTokenSource();
+        a.Federation.SocketConnect = (_, _, _) => new ValueTask(Task.Delay(Timeout.Infinite, held.Token));
+        var queued = Message("Synthetic unanswered-connect forward.");
+        a.Store.Accept(queued, a.Store.BrokerId);
+        // Delivery once the peer answers again is FailedConnectAsync's FEDERATION_PRECONNECT_RECOVERS: the same release path.
+        await using var runtime = new BrokerRuntime(a.Store, a.Federation, []);
+        try
+        {
+            runtime.Start(default);
+            await Until(() => a.Store.FindReceipt(queued.Id) is { Status: MessageStatus.Accepted, Reason: "peer_connection_unavailable" } or
+                { Status: MessageStatus.Uncertain }, "FEDERATION_UNANSWERED_CONNECT_DEFERS", seconds: 40);
+            check(a.Store.FindReceipt(queued.Id) is { Status: MessageStatus.Accepted, Reason: "peer_connection_unavailable", Attempts: 0 } deferred &&
+                deferred.Message == queued && b.Store.FindReceipt(queued.Id) is null,
+                "FEDERATION_UNANSWERED_CONNECT_DEFERS: a forward whose connect outlives the request timeout keeps the accepted message and its attempt");
+        }
+        finally { held.Cancel(); }
+    }
+
+    private static async Task Until(Func<bool> condition, string label = "FEDERATION_BOUNDARY_DEADLINE", int seconds = 12)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
         try { while (!condition()) await Task.Delay(25, deadline.Token); }
         catch (OperationCanceledException error) { throw new InvalidOperationException(label + ": the expected bounded state was not reached.", error); }
     }

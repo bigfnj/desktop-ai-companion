@@ -7,6 +7,7 @@ internal static class PairedReconnectChecks
 {
     internal static async Task RunAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
+        VerifyEndpointPolicyClauses(check);
         var clock = new TestClock();
         var hints = new Hints();
         string aPath = Path.Combine(scratch, "reconnect-a"), bPath = Path.Combine(scratch, "reconnect-b");
@@ -83,8 +84,74 @@ internal static class PairedReconnectChecks
         await VerifyUntrustedHints(scratch, clock, identity, check);
         await VerifyRevocationAndCancellation(scratch, clock, identity, check);
         await VerifyAutomaticRecovery(scratch, clock, identity, check);
+        await VerifyReconnectPassJoined(scratch, clock, identity, check);
         await VerifyPendingReconnectShutdown(scratch, clock, identity, check);
         VerifyStoreAuthorizations(scratch, clock, check);
+    }
+
+    // ---- lane 1108-f (N-audit-1106-048) ----
+    // Each clause of NetworkPolicy.Endpoint on its own. The rediscovery rows in VerifyUntrustedHints cannot show a hostname
+    // or a public hint being admitted, because neither can reach b's loopback listener: the connect callback parses a
+    // literal address, and a public one is not on this computer. Dropping either clause left those rows green. Each row
+    // pairs an endpoint that breaks one clause with a twin that differs only there and is accepted, so no row passes by
+    // refusing everything. These rows come first, so a policy mutant fails here before any node starts.
+    private static void VerifyEndpointPolicyClauses(Action<bool, string> check)
+    {
+        static bool Accepted(string endpoint, IPAddress? observed)
+        {
+            try { NetworkPolicy.Endpoint(endpoint, observed); return true; }
+            catch (InvalidDataException) { return false; }
+        }
+        const string Valid = "https://192.168.74.10:7433/";
+        IPAddress source = IPAddress.Parse("192.168.74.10"), other = IPAddress.Parse("192.168.74.11");
+        foreach (var (clause, refused, refusedFrom, twinFrom) in new (string, string, IPAddress?, IPAddress?)[]
+        {
+            ("SCHEME", "http://192.168.74.10:7433/", null, null),
+            ("USERINFO", "https://agent@192.168.74.10:7433/", null, null),
+            ("ROOT_PATH", "https://192.168.74.10:7433/other", null, null),
+            ("QUERY", "https://192.168.74.10:7433/?peer=1", null, null),
+            ("FRAGMENT", "https://192.168.74.10:7433/#peer", null, null),
+            ("LITERAL_IP", "https://example.test:7433/", null, null),
+            // IPv4-mapped IPv6: the private-range clause normalizes it to 192.168.74.10, so only the family clause refuses it.
+            ("IPV4_FAMILY", "https://[::ffff:192.168.74.10]:7433/", null, null),
+            ("PRIVATE_RANGE", "https://203.0.113.3:7433/", null, null),
+            ("OBSERVED_SOURCE", Valid, other, source),
+        })
+            check(Accepted(Valid, twinFrom) && !Accepted(refused, refusedFrom),
+                "NETWORK_POLICY_" + clause + ": an endpoint that breaks only this clause is refused and its twin accepted: " + refused +
+                (refusedFrom is null ? "" : " from " + refusedFrom));
+    }
+
+    // ---- lane 1108-f (N-audit-1106-049) ----
+    // A reconnect pass still running when federation stops. The discovery source holds the pass where cancellation cannot
+    // end it, so federation DisposeAsync can return only by awaiting the loop: a stop that cancels without awaiting returns
+    // at once with the pass still held. RECONNECT_SHUTDOWN_JOINED below covers an in-flight probe, where that defect shows
+    // only as a race; this one does not depend on timing.
+    private static async Task VerifyReconnectPassJoined(string scratch, TimeProvider clock, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int armed = 0;
+        IReadOnlyList<BrokerAdvertisement> Hold()
+        {
+            // Holds the loop's own thread once, on the first pass after arming. Node.Create's synchronous first pass runs unarmed.
+            if (Interlocked.Exchange(ref armed, 0) == 1) { entered.TrySetResult(); release.Task.Wait(); }
+            return [];
+        }
+        var a = await Node.Create(Path.Combine(scratch, "pass-join-a"), clock, identity, Hold, TimeSpan.FromMilliseconds(20));
+        try
+        {
+            Volatile.Write(ref armed, 1);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var reconnect = a.Federation.ReconnectCompletion;
+            var stopping = a.Federation.DisposeAsync().AsTask();
+            bool held = !stopping.IsCompleted && !reconnect.IsCompleted;
+            release.TrySetResult();
+            bool stopped = await Task.WhenAny(stopping, Task.Delay(TimeSpan.FromSeconds(5))) == stopping;
+            check(held && stopped && reconnect.IsCompletedSuccessfully,
+                "RECONNECT_SHUTDOWN_WAITS_FOR_PASS: federation shutdown returns only after the reconnect pass it interrupted has ended");
+        }
+        finally { release.TrySetResult(); await a.DisposeAsync(); }
     }
 
     private static async Task VerifyInFlightReads(Node a, Node b, BrokerSession session, Action<bool, string> check)
@@ -245,9 +312,15 @@ internal static class PairedReconnectChecks
             hints.Set(b.Advertisement);
             await arrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var reconnect = a.Federation.ReconnectCompletion;
+            // Lane 1108-f (N-audit-1106-049): read the task the moment federation shutdown returns, before the node's host,
+            // identity and store go. Read after the whole node (as before), a stop that cancels without awaiting had
+            // already finished in the background, so the check passed on that mutant.
+            var stopping = a.Federation.DisposeAsync().AsTask();
+            bool joined = stopping.IsCompleted ? reconnect.IsCompletedSuccessfully
+                : await Task.WhenAny(stopping, Task.Delay(TimeSpan.FromSeconds(5))) == stopping && reconnect.IsCompletedSuccessfully;
             await a.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             a = null!;
-            check(reconnect.IsCompletedSuccessfully, "RECONNECT_SHUTDOWN_JOINED: shutdown cancels and joins the actual reconnect task before disposing identity and durable state");
+            check(joined, "RECONNECT_SHUTDOWN_JOINED: shutdown cancels and joins the actual reconnect task before disposing identity and durable state");
         }
         finally { if (a is not null) await a.DisposeAsync(); }
     }
