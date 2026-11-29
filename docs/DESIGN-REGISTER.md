@@ -8444,24 +8444,27 @@ Lane T of the AgentBroker 1.10.8 campaign (tests, tooling, CI and docs). Decisio
 
 The Windows queue route compares a live process image with a held local file through
 Windows process information class 44. File copies can have identical contents, version
-and timestamps while referring to a different executable file. An unavailable comparison
-leaves the notice unsent. A bridge started before a worker update can fail this check until
-its MCP connection restarts. The direct HTTP route checks its actual socket owner. The
-stdio route checks both ends of the client's inherited input pipe and its direct parent
-after establishing the bridge's image identity. Both routes require the local broker's
+and timestamps while referring to a different executable file. If the broker cannot verify
+the running engine's image, it creates no queue process. A bridge started before a worker
+update can fail its image check until its MCP connection restarts. The direct HTTP route
+verifies the socket owner. On the stdio route, the bridge checks both endpoint PIDs on its
+inherited input pipe. A matching PID and a readable creation time let it forward both values.
+The worker verifies the bridge's image before checking that the reported process is the
+selected engine and the bridge's direct parent. Both routes require the local broker's
 admission marker, including on installations that permit credential-free loopback.
-The marker and the Windows process observations together identify the channel.
-The engine supplies thread identity on each tool call.
+These checks identify the channel. To identify a chat, the broker also needs a valid
+`_meta.threadId` on that tool call and a matching writer-lock holder.
 
 Enrollment may reuse a successful publisher check for one hour while the verified
-process, path and Windows file identity all match. Each call still verifies the live
-image against the file. Each queue attempt performs fresh Authenticode verification and
-releases the held image when the attempt ends. Only an unelevated broker can launch. An
-unreadable token and confirmed elevation have separate reasons for the pane. Windows puts
+process, path and Windows file identity all match. Enrollment still verifies the live
+engine image against the file. Launch requires a fresh Authenticode check. The broker
+releases the held image when the attempt ends. Only an unelevated broker can launch.
+An unreadable token and confirmed elevation have separate reasons for the pane. Windows puts
 the child into a private job at creation. The broker resumes it only after confirming its
 mapped image and job membership. It receives a fixed notice, a specific state home and
-explicit standard handles. A refusal while
-suspended counts as unsubmitted only after Windows confirms exit. The isolated fixtures
+explicit standard handles. If a check fails while the child is suspended, the broker requests
+termination. It reports the notice as unsubmitted when Windows confirms exit and as
+indeterminate if it cannot confirm exit. The isolated fixtures
 exercise the Windows paths. A visible turn in the intended GUI chat needs a separate
 installed acceptance.
 
