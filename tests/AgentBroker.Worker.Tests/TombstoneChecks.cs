@@ -325,7 +325,8 @@ internal static class TombstoneChecks
             {
                 Pair(interrupted, clock, from, to);
                 bool failed = false;
-                using (new FileStream(snapshot + ".next", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                // Keep preflight serialization possible and deny the final replacement after the journal append.
+                using (new FileStream(snapshot, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     try { interrupted.RecordRecipientReceipt(third.Id, to, interrupted.BrokerId, MessageStatus.Delivered); }
                     catch (IOException) { failed = true; }

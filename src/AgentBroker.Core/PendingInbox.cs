@@ -76,6 +76,7 @@ public sealed partial class BrokerStore
             if (limit is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(limit));
             if (!Addressable(recipient)) FailAvailability("session_unavailable", recipient, "caller_recipient");
             long after = ParseInboxCursor(cursor, recipient);
+            evidence.CheckAvailability();
             var messages = Expire(state.Messages);
             if (!messages.SequenceEqual(state.Messages)) Commit(state with { Messages = messages });
             var now = Now;
@@ -83,7 +84,7 @@ public sealed partial class BrokerStore
             var page = pending.Where(receipt => inboxSequences[receipt.Message.Id] > after)
                 .OrderBy(receipt => inboxSequences[receipt.Message.Id]).Take(limit + 1).ToArray();
             bool hasMore = page.Length > limit;
-            var entries = page.Take(limit).Select(receipt => new PendingInboxEntry(inboxSequences[receipt.Message.Id], receipt)).ToArray();
+            var entries = page.Take(limit).Select(receipt => new PendingInboxEntry(inboxSequences[receipt.Message.Id], WithAdmissionHealth(receipt))).ToArray();
             // A complete scan can advance past irrelevant and acknowledged records; none can become pending again.
             long continuation = hasMore ? entries[^1].ArrivalSequence : inboxHighWater;
             return new(entries, EncodeInboxCursor(recipient, continuation), hasMore, pending.Length);

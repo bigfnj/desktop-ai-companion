@@ -35,6 +35,7 @@ internal sealed class ToolFixture : IAsyncDisposable
             Runtime = new BrokerRuntime(Store, federation ?? new NoPeers(), adapters ?? [], new SessionPreferences(Root), clock ?? Clock, callers)
                 { Attachments = Attachments };
             Context.Items["agentbroker.identity"] = Store.BrokerId;
+            Context.Items[WorkerApplication.AdmissionKey] = SenderPrincipal.SameWindowsUser;
             Tools = new BrokerTools(Runtime, new FixedHttpContextAccessor { HttpContext = Context });
         }
         catch
@@ -53,6 +54,8 @@ internal sealed class ToolFixture : IAsyncDisposable
         var context = new DefaultHttpContext();
         if (Context.Items.TryGetValue("agentbroker.identity", out var identity))
             context.Items["agentbroker.identity"] = identity;
+        if (Context.Items.TryGetValue(WorkerApplication.AdmissionKey, out var admission))
+            context.Items[WorkerApplication.AdmissionKey] = admission;
         return (context, new BrokerTools(Runtime, new FixedHttpContextAccessor { HttpContext = context }));
     }
     private sealed class FixedHttpContextAccessor : IHttpContextAccessor

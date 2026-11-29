@@ -8577,6 +8577,10 @@ N-codex-wake-default-on-01, the owner's decisions of 2026-11-29 (rows 1 and 2), 
 - The standalone installer writes fresh settings through New-FreshAgentBrokerSettings (Claude wake on; Codex wake not written,
   so it reads on); its -SelfTest pins the values and runtime-hardening-selftest.ps1 pins the call at the install site.
 
+#### lane/1129-mcp
+
+The stdio bridge gives one MCP initialize request six seconds from dispatch, leaving four seconds of the default Codex startup window for process launch and client setup. It rediscovers the endpoint and credentials after an unavailable control listener or a failed HTTP connection. Each new connection undergoes the usual identity checks. Explicit refusals end the attempt. Tool submissions get one attempt because a lost response can follow a successful write. The regression uses a stale port on the first discovery and starts a real token-required worker for the next attempt. [Codex MCP configuration](https://developers.openai.com/codex/mcp/)
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

@@ -28,7 +28,12 @@ public sealed partial class BrokerStore : IDisposable
     private sealed record Tombstone(Guid Id, Guid ConversationId, Guid? ReplyTo, SessionAddress Sender, SessionAddress Recipient,
         string TextSha256, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, int RemainingReplies,
         MessageStatus Status, DateTimeOffset UpdatedAt, string? Reason, int Attempts)
-    { internal Guid AdmissionEpoch { get; init; } = Guid.NewGuid(); }
+    {
+        internal Guid AdmissionEpoch { get; init; } = Guid.NewGuid();
+        internal SenderPrincipal Principal { get; init; }
+        internal bool ProtectedConversation { get; init; }
+        internal bool InPrivateMailbox { get; init; }
+    }
     // The journal's first line. A journal written under another broker identity (a replaced broker-state.json) is stale.
     private sealed record TombstoneJournal(int Version, Guid BrokerId);
     private static readonly JsonSerializerOptions Json = new()
@@ -83,6 +88,7 @@ public sealed partial class BrokerStore : IDisposable
     private readonly PriorityQueue<Guid, DateTimeOffset> tombstoneExpiry = new();
     private long journalLength;  // Bytes of complete lines. The next append starts here, dropping any torn tail.
     private long journalEntries; // Tombstone lines in the journal, live or dead; the header is not counted.
+    private int ordinaryTombstoneCount; // Retained entries belonging to that journal. Private history has its own file.
     private readonly FileStream ownership;
     private readonly BrokerLimits limits;
     private readonly TimeProvider clock;
@@ -136,13 +142,21 @@ public sealed partial class BrokerStore : IDisposable
                     ?? throw new InvalidDataException("Broker state is empty.")
                 : new State(1, Guid.NewGuid(), [], []);
             ValidateState();
+            evidence = new AdmissionEvidence(directory, state.BrokerId, this.limits.MaximumTombstones, () => Now);
+            LoadSenderEvidence();
             LoadTombstones();
+            LoadRollbackIds();
+            LoadPrivateMailbox();
+            RecoverPublication();
             foreach (var peer in state.Peers) peerAuthorizations.Add(peer.BrokerId, Guid.NewGuid());
             // Submission interrupted between adapter admission and receipt is ambiguous. Never
             // blindly re-submit a native client prompt after a crash and claim exactly-once delivery.
-            var recovered = state.Messages.Select(r => r.Status is MessageStatus.Submitting or MessageStatus.Submitted
-                ? r with { Status = MessageStatus.Uncertain, UpdatedAt = Now, Reason = "restart_during_submission" }
-                : r).ToList();
+            bool RemovedPeer(Guid broker) => broker != state.BrokerId && !peerAuthorizations.ContainsKey(broker);
+            var recovered = state.Messages.Select(r =>
+                IsConflicted(r.Message.Id) ? r :
+                r.InPrivateMailbox && (RemovedPeer(r.Message.Sender.BrokerId) || RemovedPeer(r.Message.Recipient.BrokerId)) ? AfterPeerRevocation(r) :
+                r.Status is MessageStatus.Submitting or MessageStatus.Submitted
+                    ? r with { Status = MessageStatus.Uncertain, UpdatedAt = Now, Reason = "restart_during_submission" } : r).ToList();
             // A state an older worker wrote (1.0.4, or this one during a rollback) still holds acknowledged messages
             // with their text. The commit below moves them to tombstones before anything else can read them.
             bool upgraded = recovered.Any(Tombstoned);
@@ -397,21 +411,28 @@ public sealed partial class BrokerStore : IDisposable
             {
                 Peers = state.Peers.Where(p => p.BrokerId != brokerId).ToList(),
                 Messages = state.Messages.Select(r =>
-                    r.Message.Sender.BrokerId != brokerId && r.Message.Recipient.BrokerId != brokerId ? r :
-                    r.Status is MessageStatus.Submitting or MessageStatus.Submitted
-                        ? r with { Status = MessageStatus.Uncertain, Reason = "peer_revoked_during_submission", UpdatedAt = Now }
-                        : IsPending(r.Status) ? r with { Status = MessageStatus.Refused, Reason = "peer_revoked", UpdatedAt = Now } : r).ToList()
+                    r.Message.Sender.BrokerId == brokerId || r.Message.Recipient.BrokerId == brokerId ? AfterPeerRevocation(r) : r).ToList()
             });
             peerAuthorizations.Remove(brokerId);
         }
     }
 
+    private MessageReceipt AfterPeerRevocation(MessageReceipt receipt)
+    {
+        if (IsConflicted(receipt.Message.Id)) return receipt;
+        if (receipt.Status is MessageStatus.Submitting or MessageStatus.Submitted)
+            return receipt with { Status = MessageStatus.Uncertain, Reason = "peer_revoked_during_submission", UpdatedAt = Now };
+        return IsPending(receipt.Status)
+            ? receipt with { Status = MessageStatus.Refused, Reason = "peer_revoked", UpdatedAt = Now }
+            : receipt;
+    }
+
     /// <param name="authenticatedBroker">Identity from the transport, never a field trusted from a payload.</param>
-    public MessageReceipt Accept(BrokerMessage message, Guid authenticatedBroker) =>
-        AcceptWithSubjects(message, authenticatedBroker, "caller_sender", "peer_recipient");
+    public MessageReceipt Accept(BrokerMessage message, Guid authenticatedBroker, SenderPrincipal principal) =>
+        AcceptWithSubjects(message, authenticatedBroker, principal, "caller_sender", "peer_recipient");
 
     // Subject labels change diagnostics only; admission, idempotence and exact-address routing stay shared.
-    private MessageReceipt AcceptWithSubjects(BrokerMessage message, Guid authenticatedBroker, string senderSubject, string recipientSubject,
+    private MessageReceipt AcceptWithSubjects(BrokerMessage message, Guid authenticatedBroker, SenderPrincipal principal, string senderSubject, string recipientSubject,
         Guid? implicitReplyParent = null)
     {
         lock (gate)
@@ -424,8 +445,11 @@ public sealed partial class BrokerStore : IDisposable
             // A submitted message holding a notice's ID could suppress that notice (see NoticeId).
             if (IsNoticeId(message.Id)) Fail("reserved_message_id");
             if (authenticatedBroker != message.Sender.BrokerId) Fail("sender_mismatch");
+            if (!Enum.IsDefined(principal) || principal == SenderPrincipal.Legacy ||
+                (principal == SenderPrincipal.PairedBroker) != (authenticatedBroker != state.BrokerId)) Fail("invalid_sender_principal");
             if (authenticatedBroker != state.BrokerId && !state.Peers.Any(p => p.BrokerId == authenticatedBroker))
                 Fail("unpaired_peer");
+            if (IsConflicted(message.Id) || message.ReplyTo is Guid parentKeyConflict && IsConflicted(parentKeyConflict)) Fail(IdentityConflict);
             // An authenticated retry can recover its receipt after a recipient disconnect/restart
             // or message expiry. It must not create a new delivery or require a live old incarnation.
             // An acknowledged original is a tombstone: its text is compared by SHA-256, and a match returns the
@@ -440,7 +464,9 @@ public sealed partial class BrokerStore : IDisposable
                     Commit(state with { Messages = state.Messages.Select(r => r == existing ? expired : r).ToList() });
                     return expired;
                 }
-                return existing;
+                if (existing.IncompletePublication && existing.Principal == principal && existing.Status == MessageStatus.Accepted)
+                    return RetryPublication(existing);
+                return WithAdmissionHealth(existing);
             }
             // A delayed terminal notice can outlive its source. Keep its UUID reserved until that notice's ordinary
             // retention ends, without extending source retention or changing the legacy notice ID. Stable source retries
@@ -453,6 +479,8 @@ public sealed partial class BrokerStore : IDisposable
             if (authenticatedBroker != state.BrokerId && message.Recipient.BrokerId != state.BrokerId) Fail("transit_refused");
             if (message.Recipient.BrokerId != state.BrokerId && !state.Peers.Any(p => p.BrokerId == message.Recipient.BrokerId))
                 Fail("unpaired_peer");
+            if (message.Recipient.BrokerId != state.BrokerId && !SenderAdmission.CanActuate(principal))
+                Fail(SenderAdmission.UnverifiedRemote);
             // A retained generic mailbox (lapsed presence) still sends and receives; native sessions must be live.
             if (authenticatedBroker == state.BrokerId && !Addressable(message.Sender)) FailAvailability("sender_unavailable", message.Sender, senderSubject);
             if (authenticatedBroker == state.BrokerId && message.ReplyTo is not null &&
@@ -463,10 +491,12 @@ public sealed partial class BrokerStore : IDisposable
                 if (authenticatedBroker != state.BrokerId && target!.IsPrivate) Fail("private_session");
                 if (!target!.Capabilities.HasFlag(SessionCapabilities.Receive)) Fail("recipient_cannot_receive");
             }
+            MessageReceipt? parentReceipt = null;
             if (message.ReplyTo is Guid replyId)
             {
                 // A tombstoned parent keeps every field a reply is checked against; only its text is gone.
-                var parent = Stored(replyId, null, out _)?.Message;
+                parentReceipt = Stored(replyId, null, out _);
+                var parent = parentReceipt?.Message;
                 if (parent is null || parent.ConversationId != message.ConversationId ||
                     parent.Recipient != message.Sender || parent.Sender != message.Recipient ||
                     parent.RemainingReplies <= 0 || message.RemainingReplies != parent.RemainingReplies - 1)
@@ -474,17 +504,26 @@ public sealed partial class BrokerStore : IDisposable
             }
             else if (message.RemainingReplies != limits.MaximumReplies) Fail("invalid_reply_budget");
             var retained = Expire(state.Messages);
-            if (implicitReplyParent is Guid parentId) StageLocalReplyReceipt(retained, parentId);
+            var receipt = PendingMessage(message, Now, principal, parentReceipt is { InPrivateMailbox: true });
+            bool separateStores = parentReceipt is not null && receipt.InPrivateMailbox != parentReceipt.InPrivateMailbox;
+            if (implicitReplyParent is Guid parentId && !separateStores) StageLocalReplyReceipt(retained, parentId);
             // Only messages that still carry their text count here; acknowledged ones are tombstones.
-            if (retained.Count(receipt => !Tombstoned(receipt)) >= limits.MaximumMessages) Fail("message_limit");
+            if (retained.Count(receipt => !Tombstoned(receipt)) + AlternativeTextCount >= limits.MaximumMessages) Fail("message_limit");
             // Every message admitted here may become a tombstone, so the tombstone cap bounds both together and an
             // acknowledgement never has to drop a tombstone (which would lose a retry's de-duplication) to fit.
             PruneTombstones();
-            if (retained.Count + tombstones.Count >= limits.MaximumTombstones) Fail("message_limit");
-            if (retained.Count(r => r.Message.Recipient == message.Recipient && IsOutstanding(r.Status)) >= limits.MaximumPendingPerSession)
+            if ((long)retained.Count + tombstones.Count + AlternativeRecordCount >= limits.MaximumTombstones) Fail("message_limit");
+            if (retained.Count(r => r.Message.Recipient == message.Recipient && IsOutstanding(r.Status)) +
+                AlternativePending(message.Recipient) >= limits.MaximumPendingPerSession)
                 Fail("recipient_queue_full");
-            var receipt = new MessageReceipt(message, MessageStatus.Accepted, Now);
             retained.Add(receipt); Commit(state with { Messages = retained });
+            receipt = Stored(message.Id, null, out _)!;
+            if (implicitReplyParent is Guid parentKey && parentReceipt is not null && receipt.InPrivateMailbox != parentReceipt.InPrivateMailbox &&
+                NeedsRecipientReceipt(parentReceipt, Now) &&
+                parentReceipt!.Message.Sender.BrokerId == state.BrokerId && parentReceipt.Message.Recipient.BrokerId == state.BrokerId &&
+                sessions[message.Sender].Capabilities.HasFlag(SessionCapabilities.Receive))
+                AppendEvent(new JsonObject { ["event"] = "reply_settle_skipped_restricted", ["messageId"] = message.Id.ToString("D"),
+                    ["parentId"] = parentKey.ToString("D") });
             return receipt;
         }
     }
@@ -511,7 +550,7 @@ public sealed partial class BrokerStore : IDisposable
     /// The parent's expiry is its delivery deadline, not a deadline for completing and replying to work. Fresh replies
     /// also settle a still-pending both-local parent when the replying session currently has Receive permission.
     /// </summary>
-    public MessageReceipt AcceptReply(Guid originalMessageId, Guid messageId, string text, Guid authenticatedBroker)
+    public MessageReceipt AcceptReply(Guid originalMessageId, Guid messageId, string text, Guid authenticatedBroker, SenderPrincipal principal)
     {
         lock (gate)
         {
@@ -531,13 +570,13 @@ public sealed partial class BrokerStore : IDisposable
                     Fail("message_id_collision");
                 // Reentrant admission rechecks transport authority and returns/ages the same receipt.
                 // As with Accept retries, a disconnected old incarnation does not create a delivery.
-                return AcceptWithSubjects(reply, authenticatedBroker, "stored_request_recipient", "stored_request_sender");
+                return AcceptWithSubjects(reply, authenticatedBroker, principal, "stored_request_recipient", "stored_request_sender");
             }
             if (parent.RemainingReplies <= 0) Fail("invalid_reply");
             var now = Now;
             return AcceptWithSubjects(new(messageId, parent.ConversationId, parent.Id, parent.Recipient, parent.Sender,
                 text, now, now.AddMinutes(limits.DefaultMessageLifetimeMinutes), parent.RemainingReplies - 1), authenticatedBroker,
-                "stored_request_recipient", "stored_request_sender", parent.Id);
+                principal, "stored_request_recipient", "stored_request_sender", parent.Id);
         }
     }
 
@@ -548,7 +587,7 @@ public sealed partial class BrokerStore : IDisposable
     /// colliding. Modelled on AcceptReply: one lock, timestamps fixed by the first admission.
     /// </summary>
     public MessageReceipt Send(SessionAddress sender, SessionAddress recipient, Guid messageId, string text,
-        Guid? conversationId, int lifetimeMinutes, Guid authenticatedBroker)
+        Guid? conversationId, int lifetimeMinutes, Guid authenticatedBroker, SenderPrincipal principal)
     {
         lock (gate)
         {
@@ -565,13 +604,13 @@ public sealed partial class BrokerStore : IDisposable
                     Fail("message_id_collision");
                 // The requested lifetime is ignored on a retry. Reentrant admission rechecks transport
                 // authority and returns (or ages) the stored receipt, exactly as a reply retry does.
-                return Accept(sent, authenticatedBroker);
+                return Accept(sent, authenticatedBroker, principal);
             }
             var now = Now;
             var lifetime = TimeSpan.FromMinutes(lifetimeMinutes == 0 ? limits.DefaultMessageLifetimeMinutes : lifetimeMinutes);
             if (lifetime > BrokerLimits.MaximumLifetime) lifetime = BrokerLimits.MaximumLifetime;
             return Accept(new(messageId, conversationId ?? messageId, null, sender, recipient, text, now, now + lifetime,
-                limits.MaximumReplies), authenticatedBroker);
+                limits.MaximumReplies), authenticatedBroker, principal);
         }
     }
 
@@ -581,6 +620,7 @@ public sealed partial class BrokerStore : IDisposable
         {
             EnsureOpen();
             participant.Validate();
+            evidence.CheckAvailability();
             var messages = Expire(state.Messages);
             if (!messages.SequenceEqual(state.Messages)) Commit(state with { Messages = messages });
             var history = state.Messages.Where(r => r.Message.Sender == participant || r.Message.Recipient == participant).ToList();
@@ -588,7 +628,7 @@ public sealed partial class BrokerStore : IDisposable
             PruneTombstones();
             if (tombstonesByParticipant.TryGetValue(participant, out var acknowledged))
                 history.AddRange(acknowledged.Select(id => Render(tombstones[id], "")));
-            return history.ToArray();
+            return history.Select(WithAdmissionHealth).ToArray();
         }
     }
 
@@ -597,16 +637,24 @@ public sealed partial class BrokerStore : IDisposable
     // participant's tombstone history the way Messages does for every read_inbox page (N-broker-e-02: at the 65,536
     // bound each wait pass rebuilt the whole retained history only to discard it). The expire-and-commit step is the
     // one Messages runs, so a record past its deadline reads Expired here as well, and is never returned.
-    public IReadOnlyList<MessageReceipt> AcceptedIncoming(SessionAddress recipient, int limit)
+    public IReadOnlyList<MessageReceipt> AcceptedIncoming(SessionAddress recipient, int limit) =>
+        SelectAcceptedIncoming(recipient, limit, includeMailboxOnly: true);
+
+    public IReadOnlyList<MessageReceipt> AcceptedForDelivery(SessionAddress recipient, int limit) =>
+        SelectAcceptedIncoming(recipient, limit, includeMailboxOnly: false);
+
+    private IReadOnlyList<MessageReceipt> SelectAcceptedIncoming(SessionAddress recipient, int limit, bool includeMailboxOnly)
     {
         lock (gate)
         {
             EnsureOpen();
             recipient.Validate();
             if (limit < 1) throw new ArgumentOutOfRangeException(nameof(limit));
+            if (!includeMailboxOnly) evidence.CheckAvailability();
             var messages = Expire(state.Messages);
             if (!messages.SequenceEqual(state.Messages)) Commit(state with { Messages = messages });
-            return state.Messages.Where(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Accepted)
+            return state.Messages.Where(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Accepted &&
+                (includeMailboxOnly || MayDispatch(r)))
                 .OrderBy(r => r.Message.CreatedAt).ThenBy(r => r.Message.Id).Take(limit).ToArray();
         }
     }
@@ -618,12 +666,13 @@ public sealed partial class BrokerStore : IDisposable
             EnsureOpen();
             var messages = Expire(state.Messages);
             ObserveDirectoryWaits();
+            if (messages.Any(r => r.Status == MessageStatus.Accepted && r.CanActuate)) evidence.CheckAvailability();
             // Re-evaluate mutable local policy immediately before claiming. Prior acceptance never
             // grants a permanent right to a session that became private or lost its receive capability.
             for (int i = 0; i < messages.Count; i++)
             {
                 var r = messages[i];
-                if (r.Status != MessageStatus.Accepted || r.Message.Recipient.BrokerId != state.BrokerId) continue;
+                if (r.Status != MessageStatus.Accepted || r.Message.Recipient.BrokerId != state.BrokerId || IsConflicted(r.Message.Id)) continue;
                 // A discovery-verified successor ends only a never-submitted predecessor's queued delivery.
                 // A lease lapse alone is inconclusive; submitted or uncertain native input is never replayed.
                 if (NativeReplacement(r.Message.Recipient) is not null)
@@ -647,7 +696,8 @@ public sealed partial class BrokerStore : IDisposable
             for (int i = 0; i < messages.Count; i++)
             {
                 var r = messages[i];
-                if (r.Status != MessageStatus.Accepted || waiting.Contains((r.Message.Sender, r.Message.Recipient))) continue;
+                if (r.Status != MessageStatus.Accepted || !MayDispatch(r) ||
+                    waiting.Contains((r.Message.Sender, r.Message.Recipient))) continue;
                 if (excludedMessageIds?.Contains(r.Message.Id) != true && !inflight.Contains(r.Message.Recipient) &&
                     (r.Message.Recipient.BrokerId != state.BrokerId || Ready(r.Message.Recipient))) { index = i; break; }
                 waiting.Add((r.Message.Sender, r.Message.Recipient));
@@ -663,7 +713,13 @@ public sealed partial class BrokerStore : IDisposable
             // dropped (its source's retention ended); a pass with nothing else to write never writes for a notice that still
             // cannot be admitted and is still within retention.
             if (!messages.SequenceEqual(state.Messages) || owed.Count > 0 && OwedReady(messages)) Commit(state with { Messages = messages });
-            return next;
+            if (next is null) return null;
+            evidence.CheckAvailability();
+            if (MayDispatch(next)) return next;
+            // This claim never left the store. An evidence failure during the commit cannot
+            // strand it in Submitting or hold up the next eligible message for this recipient.
+            ReleaseUnsubmittedClaim(next, SenderAdmission.EvidenceReason);
+            return null;
         }
     }
 
@@ -693,9 +749,22 @@ public sealed partial class BrokerStore : IDisposable
         lock (gate)
         {
             EnsureOpen();
+            evidence.CheckAvailability();
+            if (!MayDispatch(claim.Receipt)) return false;
             if (!claim.Matches(state.Messages.Find(current => current.Message.Id == claim.Message.Id))) return false;
             action();
             return true;
+        }
+    }
+
+    public bool CanStartSubmission(DeliveryClaim claim)
+    {
+        lock (gate)
+        {
+            EnsureOpen();
+            evidence.CheckAvailability();
+            var current = state.Messages.Find(r => r.Message.Id == claim.Message.Id);
+            return current is not null && MayDispatch(current) && claim.Matches(current);
         }
     }
 
@@ -754,6 +823,7 @@ public sealed partial class BrokerStore : IDisposable
         lock (gate)
         {
             EnsureOpen();
+            evidence.CheckAvailability();
             // A passed deadline reads as Expired at once rather than after the next delivery pass, and owes its notice.
             var messages = Expire(state.Messages);
             if (!messages.SequenceEqual(state.Messages)) Commit(state with { Messages = messages });
@@ -770,6 +840,7 @@ public sealed partial class BrokerStore : IDisposable
     // mailbox: its Accepted already means unread, which send's advisory says.
     private MessageReceipt? WithWaitReason(MessageReceipt? receipt)
     {
+        if (receipt is not null) receipt = WithAdmissionHealth(receipt);
         if (receipt is not { Status: MessageStatus.Accepted, Reason: null } || receipt.Message.Recipient.BrokerId != state.BrokerId) return receipt;
         // A native row that lapsed (the Codex flicker) is what a lost-looking wait mostly is: say so. A mailbox the broker
         // no longer holds (its retention ended, or a restart dropped its registration) reads the same, which is true: its
@@ -857,8 +928,9 @@ public sealed partial class BrokerStore : IDisposable
     }
 
     /// <summary>Records an explicit recipient receipt. Transport admission alone is Submitted.</summary>
-    public MessageReceipt RecordRecipientReceipt(Guid messageId, SessionAddress recipient,
-        Guid authenticatedBroker, MessageStatus outcome) => RecordReceipt(messageId, recipient, authenticatedBroker, outcome, "recipient_receipt");
+    public MessageReceipt RecordRecipientReceipt(Guid messageId, SessionAddress recipient, Guid authenticatedBroker,
+        MessageStatus outcome, SenderPrincipal actingPrincipal) => RecordReceipt(messageId, recipient, authenticatedBroker, outcome,
+            outcome == MessageStatus.Refused && !SenderAdmission.CanActuate(actingPrincipal) ? SenderAdmission.UnverifiedRefusal : "recipient_receipt");
 
     // A paired broker's verified receipt for a message this broker sent. Expired keeps its meaning as this broker's own
     // deadline, so the peer's Expired is recorded as Refused with reason peer_expired: before, it was recorded as
@@ -905,6 +977,7 @@ public sealed partial class BrokerStore : IDisposable
         {
             EnsureOpen(); recipient.Validate();
             if (recipient.BrokerId != authenticatedBroker) Fail("recipient_mismatch");
+            if (IsConflicted(messageId)) Fail(IdentityConflict);
             if (authenticatedBroker != state.BrokerId && !state.Peers.Any(p => p.BrokerId == authenticatedBroker)) Fail("unpaired_peer");
             if (authenticatedBroker == state.BrokerId &&
                 (!Addressable(recipient) || !sessions[recipient].Capabilities.HasFlag(SessionCapabilities.Receive)))
@@ -1059,28 +1132,54 @@ public sealed partial class BrokerStore : IDisposable
     private void CommitCore(State next)
     {
         BeginCommitStage(NoticesStage);
+        PruneRollbackIds();
         (next, var owing, var dropped, var timers, var withheld) = WithSenderNotices(next);
-        // A Delivered or Refused message this broker sent leaves the snapshot as a tombstone. The tombstone is appended
-        // durably FIRST: a crash between the two writes leaves the message in both files, the snapshot wins at load,
-        // and the worst outcome is an acknowledgement the recipient repeats. The other order could lose both.
-        var added = next.Messages.Where(Tombstoned).Select(ToTombstone).ToList();
-        if (added.Count > 0)
-        {
-            BeginCommitStage(TombstonesStage);
-            AppendTombstones(added);
-            next = next with { Messages = next.Messages.Where(receipt => !Tombstoned(receipt)).ToList() };
-        }
-        // Prepare privately, before IO. Publish these ordinals only after the durable snapshot replacement succeeds.
-        var inbox = PrepareInboxSequences(next.Messages);
+        var previousIds = state.Messages.Select(r => r.Message.Id).ToHashSet();
+        List<Tombstone> added;
         var temporary = path + ".next";
         try
         {
             BeginCommitStage(SnapshotWriteStage);
-            using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            { JsonSerializer.Serialize(stream, next, Json); stream.Flush(true); }
-            BeginCommitStage(SnapshotReplaceStage);
-            ReplaceFile(temporary, path);
+            bool writePublic = PreparePublicSnapshot(next, temporary);
+            if (writePublic)
+            {
+                BeginCommitStage(SnapshotReplaceStage);
+            }
+            // The schema-1 scratch file is not published. A failed serialization or a denied scratch
+            // file has admitted nothing. Save the complete private record and its evidence before replacing state.
+            var proposed = next;
+            bool staged = StagePublication(ref next);
+            if (!ReferenceEquals(proposed, next)) writePublic = PreparePublicSnapshot(next, temporary);
+            added = next.Messages.Where(Tombstoned).Select(ToTombstone).ToList();
+            if (added.Count > 0)
+            {
+                BeginCommitStage(TombstonesStage);
+                var publicTombstones = added.Where(t => !t.InPrivateMailbox).ToList();
+                if (publicTombstones.Count != 0) AppendTombstones(publicTombstones);
+                next = next with { Messages = next.Messages.Where(r => !Tombstoned(r)).ToList() };
+            }
+            var inbox = PrepareInboxSequences(next.Messages);
+            // Persist ordinary state first so recovery can finish the private half of a mixed change, including peer revocation.
+            if (writePublic)
+            {
+                try { ReplaceFile(temporary, path); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    if (!File.Exists(temporary) || !OriginalSnapshotStillPublished()) reopenRequired = true;
+                    else if (staged) WithdrawUnpublished();
+                    throw;
+                }
+            }
+            try { WritePrivateMailbox(next.Messages, added); }
+            catch when (writePublic) { reopenRequired = true; throw; }
+            if (staged)
+            {
+                CommitStageProbe?.Invoke("admission-published");
+                CompletePublication();
+            }
             state = next;
+            foreach (var receipt in next.Messages.Where(r => !r.CanActuate && !previousIds.Contains(r.Message.Id)))
+                RecordMailboxAdmission(receipt);
             PruneWaitingMail();
             (inboxSequences, inboxHighWater) = inbox;
             if (owing is not null) owed = owing;
@@ -1101,7 +1200,7 @@ public sealed partial class BrokerStore : IDisposable
             catch (IOException) { /* Preserve the original write failure; next commit replaces the scratch file. */ }
             catch (UnauthorizedAccessException) { }
         }
-        if (added.Count > 0 && journalEntries > 2L * tombstones.Count + JournalCompactionSlack)
+        if (added.Count > 0 && journalEntries > 2L * ordinaryTombstoneCount + JournalCompactionSlack)
         {
             BeginCommitStage(CompactionStage);
             CompactTombstones();
@@ -1183,7 +1282,7 @@ public sealed partial class BrokerStore : IDisposable
         List<JsonObject>? withheld = null;
         foreach (var (id, source) in owing.OrderBy(p => p.Value.UpdatedAt).ToArray())
         {
-            if (ids.Contains(id) || tombstones.ContainsKey(id)) { owing.Remove(id); continue; }
+            if (ids.Contains(id) || tombstones.ContainsKey(id) || IsConflicted(source.Message.Id)) { owing.Remove(id); continue; }
             var owner = source.Message.Sender;
             // A notice is sent only while its source is retained, so it never arrives after its evidence has gone.
             if (source.Message.ExpiresAt + RecordGrace <= Now)
@@ -1212,8 +1311,9 @@ public sealed partial class BrokerStore : IDisposable
             // Always the maximum lifetime, never the configurable default: a source lives at most that long plus RecordGrace,
             // so the notice's record or tombstone outlives every source it could be rebuilt from, and is never recreated.
             var now = Now;
-            (messages ??= next.Messages.ToList()).Add(new(new(id, id, null, new(state.BrokerId, NoticeSessionId, NoticeIncarnation), owner,
-                FitText(NoticeText(source)), now, now + BrokerLimits.MaximumLifetime, 0), MessageStatus.Accepted, now));
+            var notice = new BrokerMessage(id, id, null, new(state.BrokerId, NoticeSessionId, NoticeIncarnation), owner,
+                FitText(NoticeText(source)), now, now + BrokerLimits.MaximumLifetime, 0);
+            (messages ??= next.Messages.ToList()).Add(PendingNotice(notice, now, source));
             withText++; records++;
             pending[owner] = pending.GetValueOrDefault(owner) + 1;
             owing.Remove(id);
@@ -1289,6 +1389,25 @@ public sealed partial class BrokerStore : IDisposable
     }
 
     // An owed notice needs its source's routing, status, reason, attempts and times, never its text.
+    private static MessageReceipt PendingMessage(BrokerMessage message, DateTimeOffset now, SenderPrincipal principal, bool protectedConversation = false) =>
+        new(message, MessageStatus.Accepted, now, SenderAdmission.MailboxReason(principal, protectedConversation))
+        { Principal = principal, ProtectedConversation = protectedConversation,
+            InPrivateMailbox = protectedConversation || !SenderAdmission.CanActuate(principal) };
+
+    private static MessageReceipt PendingNotice(BrokerMessage message, DateTimeOffset now, MessageReceipt source)
+    {
+        var principal = source.Status == MessageStatus.Refused && source.Reason == SenderAdmission.UnverifiedRefusal &&
+            SenderAdmission.CanActuate(source.Principal) ? SenderPrincipal.Unverified : source.Principal;
+        return PendingMessage(message, now, principal, source.InPrivateMailbox) with { InPrivateMailbox = source.InPrivateMailbox };
+    }
+
+    private void RecordMailboxAdmission(MessageReceipt receipt)
+    {
+        string? reason = receipt.IncompletePublication ? receipt.Reason : SenderAdmission.MailboxReason(receipt.Principal, receipt.ProtectedConversation);
+        if (reason is null) return;
+        AppendEvent(new JsonObject { ["event"] = "sender_mailbox_only", ["messageId"] = receipt.Message.Id.ToString("D"), ["reason"] = reason });
+    }
+
     private static MessageReceipt Source(MessageReceipt ended) => ended with { Message = ended.Message with { Text = "" } };
 
     private Dictionary<SessionAddress, int> PendingByRecipient(List<MessageReceipt> current) => current.Where(r => IsOutstanding(r.Status))
@@ -1303,8 +1422,8 @@ public sealed partial class BrokerStore : IDisposable
     private string? Refusal(SessionAddress owner, int withText, int records, Dictionary<SessionAddress, int> pending) =>
         !sessions.TryGetValue(owner, out var session) || !Addressable(owner) || !session.Capabilities.HasFlag(SessionCapabilities.Receive)
             ? "sender_unavailable"
-            : withText >= limits.MaximumMessages || records >= limits.MaximumTombstones ? "store_full"
-            : pending.GetValueOrDefault(owner) >= limits.MaximumPendingPerSession ? "queue_full"
+            : withText + AlternativeTextCount >= limits.MaximumMessages || (long)records + AlternativeRecordCount >= limits.MaximumTombstones ? "store_full"
+            : pending.GetValueOrDefault(owner) + AlternativePending(owner) >= limits.MaximumPendingPerSession ? "queue_full"
             : null;
 
     // Whether a delivery pass should commit: to admit an owed notice whose sender has come back or found room, or to drop
@@ -1392,7 +1511,7 @@ public sealed partial class BrokerStore : IDisposable
             ? $"reached its {span} delivery deadline at {m.ExpiresAt:u} without a Delivered receipt ({ended.Attempts} delivery attempts). " +
               "The broker cannot tell whether the recipient read it. A native claude: or codex: session is woken only while idle, and a " +
               "generic mcp: mailbox is read only while its owner polls; check with the recipient before sending it again."
-            : ended.Reason == "recipient_receipt" ? "was refused by its recipient."
+            : ended.Reason is "recipient_receipt" or SenderAdmission.UnverifiedRefusal ? "was refused by its recipient."
             : ended.Reason == "recipient_replaced"
                 ? "was refused before delivery because native discovery observed a new incarnation of that exact session. " +
                   (NativeReplacement(m.Recipient) is { } replacement
@@ -1424,12 +1543,16 @@ public sealed partial class BrokerStore : IDisposable
     private static Tombstone ToTombstone(MessageReceipt receipt) => new(receipt.Message.Id, receipt.Message.ConversationId,
         receipt.Message.ReplyTo, receipt.Message.Sender, receipt.Message.Recipient, HashText(receipt.Message.Text),
         receipt.Message.CreatedAt, receipt.Message.ExpiresAt, receipt.Message.RemainingReplies,
-        receipt.Status, receipt.UpdatedAt, receipt.Reason, receipt.Attempts) { AdmissionEpoch = receipt.AdmissionEpoch };
+        receipt.Status, receipt.UpdatedAt, receipt.Reason, receipt.Attempts)
+        { AdmissionEpoch = receipt.AdmissionEpoch, Principal = receipt.Principal,
+            ProtectedConversation = receipt.ProtectedConversation || receipt.IncompletePublication,
+            InPrivateMailbox = receipt.InPrivateMailbox };
 
     private static MessageReceipt Render(Tombstone tombstone, string text) => new(new(tombstone.Id, tombstone.ConversationId,
         tombstone.ReplyTo, tombstone.Sender, tombstone.Recipient, text, tombstone.CreatedAt, tombstone.ExpiresAt,
         tombstone.RemainingReplies), tombstone.Status, tombstone.UpdatedAt, tombstone.Reason, tombstone.Attempts)
-        { AdmissionEpoch = tombstone.AdmissionEpoch };
+        { AdmissionEpoch = tombstone.AdmissionEpoch, Principal = tombstone.Principal, ProtectedConversation = tombstone.ProtectedConversation,
+            InPrivateMailbox = tombstone.InPrivateMailbox };
 
     private static string HashText(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
@@ -1451,6 +1574,7 @@ public sealed partial class BrokerStore : IDisposable
         if (tombstones.Remove(tombstone.Id, out var previous)) Unindex(previous);
         tombstone = Shared(tombstone);
         tombstones.Add(tombstone.Id, tombstone);
+        if (!tombstone.InPrivateMailbox) ordinaryTombstoneCount++;
         foreach (var participant in new[] { tombstone.Sender, tombstone.Recipient })
         {
             if (!tombstonesByParticipant.TryGetValue(participant, out var ids)) tombstonesByParticipant[participant] = ids = new();
@@ -1483,6 +1607,7 @@ public sealed partial class BrokerStore : IDisposable
 
     private void Unindex(Tombstone tombstone)
     {
+        if (!tombstone.InPrivateMailbox) ordinaryTombstoneCount--;
         foreach (var participant in new[] { tombstone.Sender, tombstone.Recipient })
             if (tombstonesByParticipant.TryGetValue(participant, out var ids) && ids.Remove(tombstone.Id) && ids.Count == 0)
             {
@@ -1542,7 +1667,8 @@ public sealed partial class BrokerStore : IDisposable
                 entries++;
                 // The snapshot wins over a tombstone for the same ID: that is a crash between the append and the
                 // snapshot write, or a rollback worker that admitted the ID again. Either way the full record is current.
-                if (!full.Contains(tombstone.Id)) AddTombstone(tombstone);
+                if (!full.Contains(tombstone.Id)) AddTombstone(tombstone with { Principal =
+                    evidence.Lookup(Render(tombstone, "").Message, tombstone.TextSha256) });
             }
         }
         // Bytes after the last newline are an interrupted append (or header). They are ignored here and the next
@@ -1617,13 +1743,13 @@ public sealed partial class BrokerStore : IDisposable
             using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 65536, FileOptions.WriteThrough))
             {
                 WriteJournalLine(stream, new TombstoneJournal(1, state.BrokerId));
-                foreach (var tombstone in tombstones.Values) WriteJournalLine(stream, tombstone);
+                foreach (var tombstone in tombstones.Values.Where(t => !t.InPrivateMailbox)) WriteJournalLine(stream, tombstone);
                 stream.Flush(true);
                 length = stream.Length;
             }
             ReplaceFile(temporary, tombstonePath);
             journalLength = length;
-            journalEntries = tombstones.Count;
+            journalEntries = ordinaryTombstoneCount;
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -1634,7 +1760,11 @@ public sealed partial class BrokerStore : IDisposable
             catch (UnauthorizedAccessException) { }
         }
     }
-    private void EnsureOpen() => ObjectDisposedException.ThrowIf(disposed, this);
+    private void EnsureOpen()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (reopenRequired) throw new IOException("Reopen the broker store to recover an interrupted publication.");
+    }
     [DoesNotReturn]
     private static void Fail(string code) => throw new BrokerException(code, "Broker request refused: " + code + ".");
     public void Dispose()

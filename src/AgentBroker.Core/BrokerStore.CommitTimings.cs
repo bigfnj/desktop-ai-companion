@@ -69,6 +69,7 @@ public sealed partial class BrokerStore
         Volatile.Write(ref commitStartTimestamp, Stopwatch.GetTimestamp());
         bool succeeded = false;
         try { CommitCore(next); succeeded = true; }
+        catch when (publicationOnDisk && !publicationCleanupPending) { reopenRequired = true; throw; }
         finally { EndCommitTiming(succeeded); }
     }
 

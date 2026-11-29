@@ -13,6 +13,8 @@ public static class McpStdioBridge
 {
     private const int MaximumInputBytes = 128 * 1024;
     private const int MaximumResponseBytes = 8 * 1024 * 1024;
+    // Leave four seconds of Codex's default ten-second MCP startup budget for launching the bridge and listing tools.
+    private static readonly TimeSpan InitializeTimeout = TimeSpan.FromSeconds(6);
 
     internal static Task<int> RunStandardInputAsync(string directory)
         => ForwardInputAsync(directory, Console.OpenStandardInput(), Console.OpenStandardOutput(), CodexStdinOrigin.Observe(), default);
@@ -59,7 +61,8 @@ public static class McpStdioBridge
                 string? key = id?.GetRawText();
                 if (key is not null && !active.TryAdd(key, deadline))
                 { deadline.Dispose(); capacity.Release(); throw new InvalidDataException("Duplicate active request ID."); }
-                pending.Add(ForwardAsync(frame, id, key, deadline));
+                bool initializing = id is not null && method.GetString() == "initialize";
+                pending.Add(ForwardAsync(frame, id, key, deadline, initializing));
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -72,22 +75,17 @@ public static class McpStdioBridge
         }
         return 0;
 
-        async Task ForwardAsync(byte[] frame, JsonElement? id, string? key, CancellationTokenSource deadline)
+        async Task ForwardAsync(byte[] frame, JsonElement? id, string? key, CancellationTokenSource deadline, bool initializing)
         {
+            using var startup = initializing ? CancellationTokenSource.CreateLinkedTokenSource(deadline.Token) : null;
+            startup?.CancelAfter(InitializeTimeout);
+            CancellationToken token = startup?.Token ?? deadline.Token;
             try
             {
-                LocalConnection connection = await GetConnectionAsync(directory, deadline.Token);
-                using var request = new HttpRequestMessage(HttpMethod.Post, connection.McpEndpoint)
-                { Content = new ByteArrayContent(frame) };
-                request.Content.Headers.ContentType = new("application/json");
-                request.Headers.Accept.ParseAdd("application/json, text/event-stream");
-                request.Headers.Add("MCP-Protocol-Version", protocolVersion);
-                if (origin is not null) request.Headers.Add(CodexStdinOrigin.HeaderName, origin.HeaderValue);
-                if (connection.BearerToken is not null) request.Headers.Authorization = new("Bearer", connection.BearerToken);
-                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+                using var response = await SendAsync(frame, initializing, token);
                 response.EnsureSuccessStatusCode();
                 if (response.StatusCode == System.Net.HttpStatusCode.NoContent || response.Content.Headers.ContentLength == 0) return;
-                byte[] body = await ReadBoundedAsync(await response.Content.ReadAsStreamAsync(deadline.Token), MaximumResponseBytes, deadline.Token);
+                byte[] body = await ReadBoundedAsync(await response.Content.ReadAsStreamAsync(token), MaximumResponseBytes, token);
                 if (body.Length == 0) return;
                 if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
                 {
@@ -106,8 +104,16 @@ public static class McpStdioBridge
             {
                 if (id is not null && !lifetime.IsCancellationRequested)
                 {
-                    byte[] error = JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id, error = new { code = -32001,
-                        message = "AgentBroker request was not confirmed. For message submission, check its receipt before retrying the identical message ID and payload." } });
+                    var (code, message) = (initializing, e) switch
+                    {
+                        (true, WorkerUnreachableException) when !deadline.IsCancellationRequested =>
+                            (-32002, "AgentBroker could not reach the local worker during startup. Check that the companion is running, then reconnect the MCP client."),
+                        (true, UnauthorizedAccessException or HttpRequestException { StatusCode: >= System.Net.HttpStatusCode.BadRequest and < System.Net.HttpStatusCode.InternalServerError }) =>
+                            (-32003, "AgentBroker initialization was refused. Check the local broker connection and access settings."),
+                        (true, _) => (-32001, "AgentBroker initialization was not confirmed. Check the local broker connection."),
+                        _ => (-32001, "AgentBroker request was not confirmed. For message submission, check its receipt before retrying the identical message ID and payload.")
+                    };
+                    byte[] error = JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id, error = new { code, message } });
                     try { await WriteJsonAsync(error, lifetime.Token); }
                     catch (Exception) { lifetime.Cancel(); }
                 }
@@ -116,6 +122,32 @@ public static class McpStdioBridge
             {
                 if (key is not null) active.TryRemove(key, out _);
                 deadline.Dispose(); capacity.Release();
+            }
+        }
+
+        async Task<HttpResponseMessage> SendAsync(byte[] frame, bool initializing, CancellationToken token)
+        {
+            while (true)
+            {
+                try
+                {
+                    LocalConnection connection = await GetConnectionAsync(directory, token, initializing);
+                    using var request = new HttpRequestMessage(HttpMethod.Post, connection.McpEndpoint)
+                    { Content = new ByteArrayContent(frame) };
+                    request.Content.Headers.ContentType = new("application/json");
+                    request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+                    request.Headers.Add("MCP-Protocol-Version", protocolVersion);
+                    if (origin is not null) request.Headers.Add(CodexStdinOrigin.HeaderName, origin.HeaderValue);
+                    if (connection.BearerToken is not null) request.Headers.Authorization = new("Bearer", connection.BearerToken);
+                    return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+                }
+                catch (Exception error) when (initializing && (error is WorkerUnreachableException
+                    or HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded, StatusCode: null }))
+                {
+                    // Re-discover the endpoint and token each time. An HTTP response or failed identity check is final.
+                    try { await Task.Delay(TimeSpan.FromMilliseconds(150), token); }
+                    catch (OperationCanceledException) { throw new WorkerUnreachableException(error); }
+                }
             }
         }
 
@@ -134,17 +166,33 @@ public static class McpStdioBridge
         }
     }
 
-    // Shared with McpChannelBridge, which reaches the broker through the same validated connection.
-    internal static async Task<LocalConnection> GetConnectionAsync(string directory, CancellationToken token)
+    private sealed class WorkerUnreachableException(Exception cause) : IOException("Local worker unavailable.", cause);
+
+    // McpChannelBridge and McpCallClient share this verified lookup with their ordinary, single-attempt deadline.
+    internal static async Task<LocalConnection> GetConnectionAsync(string directory, CancellationToken token, bool initializing = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         await using var pipe = ControlPipeSecurity.CreateClient(ControlProtocol.PipeName(directory));
-        await pipe.ConnectAsync(deadline.Token);
+        if (initializing)
+        {
+            try { await pipe.ConnectAsync(750, deadline.Token); }
+            catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+            { throw new WorkerUnreachableException(error); }
+        }
+        else await pipe.ConnectAsync(deadline.Token);
         ControlPipeSecurity.ValidateConnectedServer(pipe);
-        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new ControlRequest("connection"), ControlProtocol.Json), deadline.Token);
-        await pipe.WriteAsync("\n"u8.ToArray(), deadline.Token); await pipe.FlushAsync(deadline.Token);
-        var response = JsonSerializer.Deserialize<ControlResponse>(await LocalControlServer.ReadFrameAsync(pipe, deadline.Token), ControlProtocol.Json);
+        ControlResponse? response;
+        try
+        {
+            await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new ControlRequest("connection"), ControlProtocol.Json), deadline.Token);
+            await pipe.WriteAsync("\n"u8.ToArray(), deadline.Token);
+            await pipe.FlushAsync(deadline.Token);
+            response = JsonSerializer.Deserialize<ControlResponse>(await LocalControlServer.ReadFrameAsync(pipe, deadline.Token), ControlProtocol.Json);
+        }
+        // A validated worker can exit between discovery and its reply. Invalid frames and explicit refusals are final.
+        catch (IOException error) when (initializing) { throw new WorkerUnreachableException(error); }
+        if (initializing && response is { Success: false }) throw new UnauthorizedAccessException("Local connection refused.");
         var connection = response?.Success == true ? response.Connection : null;
         if (connection is null || !Uri.TryCreate(connection.McpEndpoint, UriKind.Absolute, out var endpoint) ||
             endpoint.Scheme != "http" || endpoint.Host != "127.0.0.1" || endpoint.AbsolutePath != "/mcp" ||

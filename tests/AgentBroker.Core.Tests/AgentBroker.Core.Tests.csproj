@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AgentBroker.Core/AgentBroker.Core.csproj" />
+    <Compile Include="../AgentBroker.TestSupport/SyntheticSenderAdmission.cs" Link="TestSupport/SyntheticSenderAdmission.cs" />
   </ItemGroup>
 </Project>

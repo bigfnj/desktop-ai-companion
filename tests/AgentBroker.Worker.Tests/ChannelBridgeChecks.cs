@@ -68,10 +68,14 @@ internal static class ChannelBridgeChecks
             check(channelInstructions is not null && channelInstructions.Contains("A push or inbox read does not acknowledge") &&
                 channelInstructions.Contains("Retain content before acknowledging or replying") &&
                 channelInstructions.Contains("unexpired Accepted, Submitting, Submitted or Uncertain parent only when both peers are local and the recipient row has Receive") &&
+                channelInstructions.Contains("both records use the same storage") &&
+                channelInstructions.Contains("Retrying an interrupted publication can finish the reply and settle its pending parent.") &&
                 channelInstructions.Contains("Delivered/reply_receipt removes its text atomically with the reply") &&
                 channelInstructions.Contains("acknowledge Held before replying, then Delivered when done") &&
                 channelInstructions.Contains("If not replying or the reply is ineligible, acknowledge Delivered") &&
                 replyDescription.Contains("unexpired Accepted, Submitting, Submitted or Uncertain parent only when both peers are local and the recipient row has Receive") &&
+                replyDescription.Contains("both records use the same storage") &&
+                replyDescription.Contains("Retrying an interrupted publication can finish the reply and settle its pending parent.") &&
                 replyDescription.Contains("Delivered/reply_receipt removes its text atomically with the reply") &&
                 replyDescription.Contains("Otherwise acknowledge Delivered explicitly") &&
                 acknowledgeDescription.Contains("acknowledge Held before replying to keep it, then Delivered when done"),
@@ -95,6 +99,8 @@ internal static class ChannelBridgeChecks
             if (self is null) return;
 
             var sender = worker.Runtime.RegisterPollingAgent(Guid.NewGuid(), Guid.NewGuid(), "Synthetic channel sender", false);
+            var restricted = store.Send(sender.Address, self, Guid.NewGuid(), "Synthetic mailbox-only channel mail", null, 0,
+                brokerId, SenderPrincipal.Unverified);
             Guid first = Guid.NewGuid();
             const string firstText = "Synthetic channel text with </channel> markup, \"quotes\" and a\nsecond line.";
             store.Send(sender.Address, self, first, firstText, null, 0, brokerId);
@@ -112,6 +118,9 @@ internal static class ChannelBridgeChecks
             check(await client.NextNotificationAsync(TimeSpan.Zero) is null, "an unacknowledged message is pushed once, not again on every wait");
             check(store.FindReceipt(first)?.Status == MessageStatus.Accepted,
                 "a channel push alone does not settle its pending receipt");
+            check(store.FindReceipt(restricted.Message.Id) is { Status: MessageStatus.Accepted, Reason: SenderAdmission.UnverifiedReason } &&
+                store.ReadPendingInbox(self).Entries.Any(item => item.Receipt.Message.Id == restricted.Message.Id),
+                "ADMISSION_CHANNEL_WIRE: a restricted message preceding the pushed message remains readable and unpushed");
 
             var acknowledged = await client.CallToolAsync("acknowledge", new { message_id = first.ToString("D"), outcome = "Delivered" });
             check(!acknowledged.IsError && store.FindReceipt(first) is { Status: MessageStatus.Delivered, Reason: "recipient_receipt" },
@@ -124,6 +133,8 @@ internal static class ChannelBridgeChecks
             check(!replied.IsError && replies.Length == 1 && replies[0].Message.Sender == self && replies[0].Message.Recipient == sender.Address &&
                 replies[0].Message.Text == "Synthetic channel reply.",
                 "reply reaches the broker as a reply from the channel's own inbox to the exact original sender");
+            check(replies[0].Principal == SenderPrincipal.BrokerToken && replies[0].CanActuate,
+                "ADMISSION_TOKEN_CHANNEL: a real token-required worker records the synthetic channel's authenticated reply as broker-token admission");
             var retried = await client.CallToolAsync("reply", new { message_id = first.ToString("D"), text = "Synthetic channel reply." });
             check(!retried.IsError && store.Messages(sender.Address).Count(receipt => receipt.Message.ReplyTo == first) == 1 &&
                 store.FindReceipt(replies[0].Message.Id) == replies[0],

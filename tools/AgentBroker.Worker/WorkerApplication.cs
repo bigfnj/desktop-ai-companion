@@ -187,12 +187,15 @@ public sealed class WorkerApplication : IAsyncDisposable
                 { context.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
                 if (!Options.AllowUnauthenticatedLoopback && !ValidLocalToken(context.Request.Headers.Authorization.ToString()))
                 { context.Response.StatusCode = StatusCodes.Status401Unauthorized; return; }
+                if (!Options.AllowUnauthenticatedLoopback) context.Items[AdmissionKey] = SenderPrincipal.BrokerToken;
+                context.Response.Headers[ChannelAdmissionHeader] = "1";
                 context.Items["agentbroker.identity"] = Runtime.Store.BrokerId;
             }
             else if (context.Request.Path.StartsWithSegments("/mcp"))
             {
                 var peer = Runtime.Federation.AuthenticatePeer(context);
                 if (peer is null) { context.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
+                context.Items[AdmissionKey] = SenderPrincipal.PairedBroker;
                 context.Items["agentbroker.identity"] = peer.Value;
             }
             try { await next(); }
@@ -218,6 +221,9 @@ public sealed class WorkerApplication : IAsyncDisposable
         bool knownName = host.Host == "127.0.0.1" || string.Equals(host.Host, "localhost", StringComparison.OrdinalIgnoreCase);
         return knownName && (host.Port ?? 80) == listenerPort;
     }
+
+    internal static readonly object AdmissionKey = new();
+    internal const string ChannelAdmissionHeader = "X-AgentBroker-Verified-Wait";
 
     private bool ValidLocalToken(string authorization)
     {

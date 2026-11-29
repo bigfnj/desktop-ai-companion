@@ -87,7 +87,7 @@ public sealed partial class AgentBrokerModule
                 "update-tolerant Codex delivery defaults on and reaches the default worker launch");
             string compiledGuide = System.Text.Encoding.UTF8.GetString(GuideBytes() ?? []);
             Check(!defaults.ContainsKey("clientSetup") && !pane.Schema.Any(field => field.Id == "clientSetup") &&
-                compiledGuide.Contains("<p>A session that started while the broker was down, including during a companion restart, has no broker tools until you reconnect its MCP server (Claude Code: <code>/mcp</code>) or restart the session.</p>", StringComparison.Ordinal),
+                compiledGuide.Contains("<p>If the broker tools are missing, check that AgentBroker shows MCP ready. In Claude Code, reconnect with <code>/mcp</code>. In VS Code, save your work, quit every VS Code window, then reopen VS Code and check the tools in a Codex chat. Reload Window can keep the shared Codex engine running.</p>", StringComparison.Ordinal),
                 "the guide keeps MCP reconnect advice for a session started while the broker was down without a duplicate pane row");
             // Lane 1109-q (D5), re-pointed from "the pane keeps the publisher-verified Codex switch disclosure": the two retired
             // Codex wake rows leave the pane while their keys stay for rollback, and the queued-wake switch takes their place.

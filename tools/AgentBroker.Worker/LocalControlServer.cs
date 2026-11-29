@@ -163,6 +163,9 @@ public sealed class LocalControlServer : IAsyncDisposable
         var listed = directory.Where(s => s.Adapter == "mcp").Select(s => (s.Address.SessionId, s.Address.Incarnation)).ToHashSet();
         var attributed = mcp.Inboxes?.Where(inbox => listed.Contains((inbox.SessionId, inbox.Incarnation))).ToArray();
         mcp = mcp with { Inboxes = attributed is { Length: > 0 } ? attributed : null };
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (runtime.Store.SenderVerificationDiagnostic is { } senderIssue) errors["sender_verification"] = senderIssue;
+        foreach (var error in runtime.AdapterErrors) errors.TryAdd(error.Key, error.Value);
         return new(runtime.Store.BrokerId, worker.Options.Name, LoopbackEndpoint(), lanEndpoint,
             runtime.Federation.Discovered.Take(32).Select(Peer).ToArray(),
             runtime.Store.Peers().Select(p => new PeerView(p.BrokerId, p.Name, p.Endpoint, p.CertificateSha256)).ToArray(),
@@ -172,7 +175,7 @@ public sealed class LocalControlServer : IAsyncDisposable
                 s.Label, s.Adapter, s.Activity.ToString(), s.Capabilities.HasFlag(SessionCapabilities.Receive),
                 s.Capabilities.HasFlag(SessionCapabilities.WakeIdle), s.IsPrivate, runtime.IsMuted(s.Address.SessionId),
                 runtime.EngineBindingOf(s) is { } engine ? new EngineBindingView(engine.Bound, engine.Reason) : null)).ToArray(),
-            new Dictionary<string, string>(runtime.AdapterErrors, StringComparer.Ordinal),
+            errors,
             worker.Options.EnableLan ? runtime.Federation.LocalAdvertisement.CertificateSha256 : null, mcp, LanProfile(lanEndpoint),
             DroppedNotices(runtime.Store.DroppedNotices()),
             runtime.AdapterNotes.Count == 0 ? null : new Dictionary<string, string>(runtime.AdapterNotes, StringComparer.Ordinal),

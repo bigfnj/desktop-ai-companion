@@ -329,7 +329,7 @@ LOCAL_OUTPUT_WITNESSES = (
 # Lifecycle-guidance additions and retargeted anchors need their own focused qualification; registration is source-only.
 REPLY_RECEIPT_WITNESSES = (
     Witness('stage-omitted', 'src/AgentBroker.Core/BrokerStore.cs', 'core', ('--reply-receipt-only',),
-            (('            if (implicitReplyParent is Guid parentId) StageLocalReplyReceipt(retained, parentId);', '', 1),),
+            (('            if (implicitReplyParent is Guid parentId && !separateStores) StageLocalReplyReceipt(retained, parentId);', '', 1),),
             'REPLY_RECEIPT_PENDING_Accepted: a fresh authorized local reply settles exactly its pending parent'),
     Witness('receive-omitted', 'src/AgentBroker.Core/BrokerStore.cs', 'core', ('--reply-receipt-only',),
             (('        if (!sessions[parent.Message.Recipient].Capabilities.HasFlag(SessionCapabilities.Receive)) return;', '', 1),),
@@ -347,10 +347,10 @@ REPLY_RECEIPT_WITNESSES = (
             (('        if (!NeedsRecipientReceipt(parent, now)) return;', '        if (parent.Status is not (MessageStatus.Accepted or MessageStatus.Submitting or MessageStatus.Submitted or MessageStatus.Uncertain)) return;', 1),),
             'REPLY_RECEIPT_DEADLINE: a past-deadline Uncertain parent is not implicitly acknowledged'),
     Witness('stage-after-text-cap', 'src/AgentBroker.Core/BrokerStore.cs', 'core', ('--reply-receipt-only',),
-            (('            if (implicitReplyParent is Guid parentId) StageLocalReplyReceipt(retained, parentId);', '', 1), ('            if (retained.Count(receipt => !Tombstoned(receipt)) >= limits.MaximumMessages) Fail("message_limit");', '            if (retained.Count(receipt => !Tombstoned(receipt)) >= limits.MaximumMessages) Fail("message_limit");\n            if (implicitReplyParent is Guid parentId) StageLocalReplyReceipt(retained, parentId);', 1)),
+            (('            if (implicitReplyParent is Guid parentId && !separateStores) StageLocalReplyReceipt(retained, parentId);', '', 1), ('            if (retained.Count(receipt => !Tombstoned(receipt)) + AlternativeTextCount >= limits.MaximumMessages) Fail("message_limit");', '            if (retained.Count(receipt => !Tombstoned(receipt)) + AlternativeTextCount >= limits.MaximumMessages) Fail("message_limit");\n            if (implicitReplyParent is Guid parentId && !separateStores) StageLocalReplyReceipt(retained, parentId);', 1)),
             "REPLY_RECEIPT_TEXT_SLOT: capacity is evaluated after staging the local parent's tombstone"),
     Witness('tombstone-counts-as-text', 'src/AgentBroker.Core/BrokerStore.cs', 'core', ('--reply-receipt-only',),
-            (('            if (retained.Count(receipt => !Tombstoned(receipt)) >= limits.MaximumMessages) Fail("message_limit");', '            if (retained.Count >= limits.MaximumMessages) Fail("message_limit");', 1),),
+            (('            if (retained.Count(receipt => !Tombstoned(receipt)) + AlternativeTextCount >= limits.MaximumMessages) Fail("message_limit");', '            if (retained.Count + AlternativeTextCount >= limits.MaximumMessages) Fail("message_limit");', 1),),
             "REPLY_RECEIPT_TEXT_SLOT: capacity is evaluated after staging the local parent's tombstone"),
     Witness('staged-ack-committed-early', 'src/AgentBroker.Core/BrokerStore.cs', 'core', ('--reply-receipt-only',),
             (('        messages[index] = parent with { Status = MessageStatus.Delivered, UpdatedAt = now, Reason = "reply_receipt", Attempts = 1 };', '        messages[index] = parent with { Status = MessageStatus.Delivered, UpdatedAt = now, Reason = "reply_receipt", Attempts = 1 };\n        Commit(state with { Messages = messages });', 1),),
@@ -457,7 +457,7 @@ BUSY_MAIL_1105_WITNESSES = (
 # F9: real authenticated HTTP reply after background discovery and submission (focused healthy4).
 RUNTIME_REPLY_1105_WITNESSES = (
     Witness("reply-http-runtime-stage-omitted", STORE, "worker", ("--reply-runtime-only",),
-            (('            if (implicitReplyParent is Guid parentId) StageLocalReplyReceipt(retained, parentId);', '            // F9 control: omit local reply settlement.', 1),),
+            (('            if (implicitReplyParent is Guid parentId && !separateStores) StageLocalReplyReceipt(retained, parentId);', '            // F9 control: omit local reply settlement.', 1),),
             'REPLY_HTTP_RUNTIME_SETTLED: an actual HTTP reply settles the runtime-submitted parent as Delivered/reply_receipt and clears pending mail without resubmission'),
 )
 
@@ -812,9 +812,9 @@ NONIO_CR4_4_WITNESSES = (
 F18_V3_PROSPECTIVE_WITNESSES = (
     Witness('channel-instructions-over-1800', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "\\nAfter 5 minutes of fresh observed Busy, local senders may get an advisory, not a failure. Observations reset on worker restart; waits metadata is local-only.";', '        "\\nAfter 5 minutes of fresh observed Busy, local senders may get an advisory, not a failure. Observations reset on worker restart; waits metadata is local-only." + "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";', 1),), 'CARD_CHANNEL_BOUND: initialize carries the actual channel instructions within their separate 1800-character bound'),
     Witness('channel-instructions-bound-raised', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('internal const int MaximumInstructionsLength = 1800;', 'internal const int MaximumInstructionsLength = 2048;', 1),), 'CARD_CHANNEL_BOUND: initialize carries the actual channel instructions within their separate 1800-character bound'),
-    Witness('channel-reply-local-receive-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "unexpired Accepted, Submitting, Submitted or Uncertain parent only when both peers are local and the recipient row has Receive: " +', '        "unexpired Accepted, Submitting, Submitted or Uncertain parent: " +', 1),), 'CARD_CHANNEL_REPLY_RECEIPT_GUIDANCE: actual initialize and tool descriptions explain conditional text removal, retention and Held completion'),
+    Witness('channel-reply-local-receive-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "unexpired Accepted, Submitting, Submitted or Uncertain parent only when both peers are local and the recipient row has Receive, and both records use the same storage: " +', '        "unexpired Accepted, Submitting, Submitted or Uncertain parent: " +', 1),), 'CARD_CHANNEL_REPLY_RECEIPT_GUIDANCE: actual initialize and tool descriptions explain conditional text removal, retention and Held completion'),
     Witness('channel-held-completion-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "then Delivered when done. Held does not extend the original deadline; mark Delivered before it expires. " +', '        "Held does not extend the original deadline; mark Delivered before it expires. " +', 1),), 'CARD_CHANNEL_REPLY_RECEIPT_GUIDANCE: actual initialize and tool descriptions explain conditional text removal, retention and Held completion'),
-    Witness('channel-tool-reply-atomic-text-removal-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('Receive: Delivered/reply_receipt removes its text atomically with the reply. Retain content first;', 'Receive. Retain content first;', 1),), 'CARD_CHANNEL_REPLY_RECEIPT_GUIDANCE: actual initialize and tool descriptions explain conditional text removal, retention and Held completion'),
+    Witness('channel-tool-reply-atomic-text-removal-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('both records use the same storage: Delivered/reply_receipt removes its text atomically with the reply. Retain content first;', 'both records use the same storage. Retain content first;', 1),), 'CARD_CHANNEL_REPLY_RECEIPT_GUIDANCE: actual initialize and tool descriptions explain conditional text removal, retention and Held completion'),
     Witness('channel-held-deadline-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "then Delivered when done. Held does not extend the original deadline; mark Delivered before it expires. " +', '        "then Delivered when done. " +', 1),), 'CARD_CHANNEL_HELD_DEADLINE: actual initialize and tool descriptions require Delivered before the original Held deadline'),
     Witness('channel-ack-permission-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "A reply leaves Held unchanged. If not replying or the reply is ineligible, acknowledge Delivered when permitted; " +', '        "A reply leaves Held unchanged. If not replying or the reply is ineligible, acknowledge Delivered; " +', 1),), 'CARD_CHANNEL_ACK_PERMISSION: fallback acknowledgement is conditional in actual initialize and tool descriptions'),
     Witness('card-threshold-distorted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('After 5 minutes of fresh observed Busy', 'After 4 minutes of fresh observed Busy', 1),), 'CARD_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
@@ -1372,7 +1372,7 @@ ATTACHMENT_R2B_WITNESSES = (
               "    private void DisposeWhenDone(PullState state) { }\n", 1),),
             "ATTACHMENT_PULL_STATES_BOUNDED: 50 aborted forwards never hold more than the pull-state cap, finished states go once their grace passes, and every linked source is released"),
     Witness("attachment-r2b-retry-no-pull", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller), Json);\n", "", 1),),
+            (("        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);\n", "", 1),),
             "ATTACHMENT_IDEMPOTENT_RETRY: a retry of an admitted message is answered by the store and never pulls again"),
     Witness("attachment-r2b-policy-before-invalid", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             (("        if (attachments is not { Enabled: true } || !attachments.Policy.Allows(peer))\n"
@@ -1401,8 +1401,8 @@ ATTACHMENT_R2B_WITNESSES = (
             "ATTACHMENT_PREVALIDATED_TRANSIT: an envelope for a session on a third broker is refused transit_refused before any file request"),
     # M2: the one-text check runs before plain text goes straight to the store (check-coverage audit, wf_03b67994-abe).
     Witness("attachment-r2b-one-text-order", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("        if (attachments is not null) RequireOneText(key, textSha256, attachments);\n        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller), Json);\n",
-              "        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller), Json);\n        if (attachments is not null) RequireOneText(key, textSha256, attachments);\n", 1),),
+            (("        if (attachments is not null) RequireOneText(key, textSha256, attachments);\n        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);\n",
+              "        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);\n        if (attachments is not null) RequireOneText(key, textSha256, attachments);\n", 1),),
             "ATTACHMENT_ONE_TEXT_PLAIN_DURING_PULL: plain text under a message ID whose envelope is still pulling is refused attachment_envelope_invalid"),
     # DECISIONS 64: the sender's own bound, live end to end, never refuses a slow but serving recipient early.
     Witness("attachment-r2b-sender-bound-early-network", ATTACHMENT_RUNTIME, "network", ATTACHMENT_GROUP,
@@ -1493,7 +1493,7 @@ ATTACHMENT_R6_WITNESSES = (
             (("            if (AdmittedHere(senderBroker, messageId)) return true;\n", "            if (AdmittedHere(Guid.Empty, messageId)) return true;\n", 1),),
             R6_ABANDON_WAITS),
     Witness("attachment-r6-defer-answers-receipt", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller), Json);\n",
+            (("        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);\n",
               "        if (Attachments is { } attachments) Abandon(key, attachments);\n", 1),),
             R6_ABANDON_WAITS),
     # Item 10: the R0 test again inside the admission gate, before the allow check.
@@ -1817,8 +1817,8 @@ NATIVE_R2_OUTAGE_GROUP = ("--stdio-bridge-restart-only",)
 NATIVE_R2_OUTAGE_WITNESSES = (
     Witness('native-r2-stdio-bridge-connection-cached', 'tools/AgentBroker.Worker/McpStdioBridge.cs', "worker", NATIVE_R2_OUTAGE_GROUP,
             (('        string protocolVersion = "2025-11-25";\n',
-              '        string protocolVersion = "2025-11-25";\n        LocalConnection? cachedConnection = null;\n', 1),('                LocalConnection connection = await GetConnectionAsync(directory, deadline.Token);\n',
-              '                LocalConnection connection = cachedConnection ??= await GetConnectionAsync(directory, deadline.Token);\n', 1),),
+              '        string protocolVersion = "2025-11-25";\n        LocalConnection? cachedConnection = null;\n', 1),('                    LocalConnection connection = await GetConnectionAsync(directory, token, initializing);\n',
+              '                    LocalConnection connection = cachedConnection ??= await GetConnectionAsync(directory, token, initializing);\n', 1),),
             'STDIO_BRIDGE_RECOVERS_AFTER_WORKER_RESTART: the same running bridge relays the next request to the restarted worker through its new connection and token'),
     Witness('native-r2-stdio-bridge-exits-on-error', 'tools/AgentBroker.Worker/McpStdioBridge.cs', "worker", NATIVE_R2_OUTAGE_GROUP,
             (('                    try { await WriteJsonAsync(error, lifetime.Token); }\n',
@@ -2187,7 +2187,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    ("worker", ("--directory-stop-core-only",)): 3, ("worker", ("--directory-host-stop-only",)): 3,
                    ("worker", ("--directory-stop-only",)): 6, ("worker", ("--reply-only",)): 21,
                    ("worker", ("--reply-runtime-only",)): 4,
-                   ("worker", ("--channel-only",)): 37,
+                   ("worker", ("--channel-only",)): 39,
                    # 1.10.1: 80 at e398eba2 plus UNCERTAIN_NOTICE_REOPEN_PAST_RETENTION (measured 81 on the fixed source).
                    # 1.10.6 lane N round 1: 81 plus the 18 Grace checks (17 graded labels and the clean-reopen witness),
                    # derived from the added Check() calls, to be measured by the round's healthy baseline.
@@ -2310,14 +2310,14 @@ EXPECTED_COUNTS.update({("network", F1108_BOUNDARY_GROUP): 13})
 # fails PEER_OWN_REFUSAL_NOT_RECIPIENT. --peer-receipt-only 22 -> 31 (seven reasons, two checks each, where there were
 # five with one), measured; --paired-admission-only 30, measured, unchanged.
 F1108_PEER_POLICY = "src/AgentBroker.Core/PeerReceiptPolicy.cs"
-F1108_RECIPIENT_FALLBACK = ('? "recipient_receipt" : KnownRefusalReason(reason) ?? "peer_receipt";',
-                            '? "recipient_receipt" : KnownRefusalReason(reason) ?? "recipient_receipt";', 1)
+F1108_RECIPIENT_FALLBACK = ('? reason : KnownRefusalReason(reason) ?? "peer_receipt";',
+                            '? reason : KnownRefusalReason(reason) ?? "recipient_receipt";', 1)
 LANE_1108_F_PEER_REFUSAL_WITNESSES = (
     Witness("f1108-peer-refusal-recipient-fallback", F1108_PEER_POLICY, "core", ("--peer-receipt-only",), (F1108_RECIPIENT_FALLBACK,),
             "PEER_UNKNOWN_REASON: malformed or unrecognized peer text never becomes receipt metadata"),
     Witness("f1108-peer-refusal-notice-blames-recipient", STORE, "core", ("--peer-receipt-only",),
-            ((': ended.Reason == "recipient_receipt" ? "was refused by its recipient."',
-              ': ended.Reason is "recipient_receipt" or "peer_receipt" ? "was refused by its recipient."', 1),),
+            ((': ended.Reason is "recipient_receipt" or SenderAdmission.UnverifiedRefusal ? "was refused by its recipient."',
+              ': ended.Reason is "recipient_receipt" or SenderAdmission.UnverifiedRefusal or "peer_receipt" ? "was refused by its recipient."', 1),),
             "PEER_OWN_REFUSAL_NOT_RECIPIENT: a refusal the recipient did not make never reads as refused by its recipient"),
     Witness("f1108-peer-refusal-reconcile-fallback", F1108_PEER_POLICY, "network", ("--paired-admission-only",), (F1108_RECIPIENT_FALLBACK,),
             "PAIRED_RECEIPT_RECONCILE_EXACT: a later valid sentinel proves the loop rejected the earlier mismatched replacement receipt "
@@ -2823,6 +2823,65 @@ LANE_1129_WAKE_WITNESSES = (
             "CODEX_WAKE_CONTRADICTORY_FILE_REFUSED: a stop list with a tombstone outside it wakes nothing and names the recovery; a consistent file and the empty file load"),
 )
 WITNESSES = WITNESSES + LANE_1129_WAKE_WITNESSES
+
+# 1.10.10 MCP startup. The group exercises real stdio, owner-validated control pipes and a token-required worker.
+STDIO_STARTUP_GROUP = ("--stdio-initialize-only",)
+STDIO_STARTUP_SOURCE = "tools/AgentBroker.Worker/McpStdioBridge.cs"
+WITNESSES += tuple(
+    Witness("stdio-startup-" + case, STDIO_STARTUP_SOURCE, "worker", STDIO_STARTUP_GROUP, ((old, new, 1),), label)
+    for case, old, new, label in (
+        ("no-retry", "when (initializing && (error is WorkerUnreachableException",
+         "when (!initializing && (error is WorkerUnreachableException",
+         "STDIO_INITIALIZE_RECOVERS: the original initialize reaches the worker that started after its first discovery"),
+        ("wrong-error", '(-32002, "AgentBroker could not reach', '(-32001, "AgentBroker could not reach',
+         "STDIO_INITIALIZE_UNREACHABLE: an absent worker returns the original ID and startup-specific error inside the client budget"),
+        ("over-budget", "InitializeTimeout = TimeSpan.FromSeconds(6)", "InitializeTimeout = TimeSpan.FromSeconds(12)",
+         "STDIO_INITIALIZE_UNREACHABLE: an absent worker returns the original ID and startup-specific error inside the client budget"),
+        ("refusal", '(-32003, "AgentBroker initialization was refused', '(-32002, "AgentBroker initialization was refused',
+         "STDIO_INITIALIZE_REFUSED: an explicit control refusal is final and distinct from an outage"),
+        ("replay-call", 'method.GetString() == "initialize"', 'method.GetString() is "initialize" or "tools/call"',
+         "STDIO_CALL_SINGLE_ATTEMPT: a failed tool submission performs one discovery and keeps receipt guidance"),
+    )
+)
+WITNESSES += (Witness("stdio-startup-drop-control", STDIO_STARTUP_SOURCE, "worker", STDIO_STARTUP_GROUP,
+                      (("catch (IOException error) when (initializing)", "catch (IOException error) when (!initializing)", 1),),
+                      "STDIO_INITIALIZE_DROPPED_CONTROL: a worker exit during discovery retries and returns the next worker's refusal"),)
+EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 5
+
+# Each control changes one synthetic observation or makes the empty-journal rule more restrictive.
+# The real Worker entry points and every installed connection keep their normal admission policy.
+SENDER_REVIEW_GROUP = ("--sender-admission-only",)
+SENDER_REVIEW_TESTS = "tests/AgentBroker.Worker.Tests/SenderAdmissionChecks.cs"
+WITNESSES += tuple(
+    Witness(name, source, "worker", SENDER_REVIEW_GROUP, ((before, after, 1),), expected)
+    for name, source, before, after, expected in (
+        ("sender-protected-recipient-control", SENDER_REVIEW_TESTS,
+         "new(sender.SessionId, sender.Incarnation, \"Sender\", \"mcp\", \"Idle\", true, true, false, false)",
+         "new(\"fixture-other\", sender.Incarnation, \"Sender\", \"mcp\", \"Idle\", true, true, false, false)",
+         "ADMISSION_PROTECTED_PARENT: a verified reply stays mailbox-only and settles its protected local parent"),
+        ("sender-runtime-evidence-control", SENDER_REVIEW_TESTS,
+         "new FileStream(journal, FileMode.Open, FileAccess.Read, FileShare.None))\n            await fixture.Runtime.DeliverAsync",
+         "new FileStream(journal, FileMode.Open, FileAccess.Read, FileShare.Read))\n            await fixture.Runtime.DeliverAsync",
+         "ADMISSION_RUNTIME_PRESUBMIT: a real claimed delivery whose evidence became unavailable never reached its synthetic adapter"),
+        ("sender-reopen-cut-control", SENDER_REVIEW_TESTS,
+         "new FileStream(Path.Combine(directory, \"broker-private-mail.json.next\"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)",
+         "new FileStream(Path.Combine(directory, \"broker-state.json.next\"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)",
+         "ADMISSION_REOPEN_REQUIRED: an interrupted private write after publishing the peer removal forces a reopen before further reads"),
+        ("sender-older-header-control", SENDER_REVIEW_TESTS,
+         "try { await ChannelBrokerClient.ReadResponseAsync<MessageReceipt[]>(\"wait_for_messages\", response, default); }",
+         "try { await ChannelBrokerClient.ReadResponseAsync<MessageReceipt[]>(\"read_inbox_page\", response, default); }",
+         "ADMISSION_CHANNEL_RESPONSE: the same valid synthetic wait response is accepted only with the worker's verified-wait header"),
+        ("sender-kernel-account-control", SENDER_REVIEW_TESTS,
+         "new ClaudeUpdateTolerantChecks.DiscoveryKernelOperations(\"synthetic.exe\", 101) { SameAccount = false }",
+         "new ClaudeUpdateTolerantChecks.DiscoveryKernelOperations(\"synthetic.exe\", 101) { SameAccount = true }",
+         "ADMISSION_LOCAL_ACCOUNT: account ownership and stable OS evidence are required with or without a stdin observation"),
+        ("sender-empty-evidence", "src/AgentBroker.Core/BrokerStore.AdmissionEvidence.cs",
+         "if (stream.Length == 0) return;",
+         "if (stream.Length == 0) throw new InvalidDataException();",
+         "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
+    )
+)
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 64
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

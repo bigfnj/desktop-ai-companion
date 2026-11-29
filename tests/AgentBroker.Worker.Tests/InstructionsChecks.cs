@@ -181,11 +181,14 @@ internal static class InstructionsChecks
                 descriptions["reply_to_message"].Contains("Held stays Held", StringComparison.Ordinal) &&
                 descriptions["reply_to_message"].Contains("then mark Delivered before expiry", StringComparison.Ordinal) &&
                 descriptions["reply_to_message"].Contains("Held does not extend the delivery deadline", StringComparison.Ordinal) &&
-                descriptions["reply_to_message"].Contains("A stable-ID retry performs no acknowledgement", StringComparison.Ordinal) &&
+                descriptions["reply_to_message"].Contains("the parent and reply use the same storage", StringComparison.Ordinal) &&
+                descriptions["reply_to_message"].Contains("A retry of a published reply returns its receipt", StringComparison.Ordinal) &&
+                descriptions["reply_to_message"].Contains("Retrying an interrupted publication can finish the reply and settle its pending parent.", StringComparison.Ordinal) &&
                 descriptions["wait_for_receipt"].Contains("recipient_receipt or reply_receipt", StringComparison.Ordinal) &&
                 descriptions["acknowledge_message"].Contains("Delivered with reason reply_receipt", StringComparison.Ordinal) &&
                 descriptions["acknowledge_message"].Contains("Held does not extend the delivery deadline", StringComparison.Ordinal) &&
                 descriptions["acknowledge_message"].Contains("then mark Delivered before expiry", StringComparison.Ordinal) &&
+                descriptions["read_inbox_page"].Contains("the parent and reply use the same storage", StringComparison.Ordinal) &&
                 descriptions["read_inbox_page"].Contains("removing its text atomically with the reply", StringComparison.Ordinal) &&
                 descriptions["read_inbox_page"].Contains("otherwise acknowledge Delivered explicitly when permitted", StringComparison.Ordinal) &&
                 descriptions["read_inbox_page"].Contains("Held does not extend the original deadline; mark Delivered before it expires", StringComparison.Ordinal),

@@ -38,6 +38,11 @@ if (args.SequenceEqual(["--codex-provenance-only"]))
     try { await CodexProvenanceChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+if (args is ["--sender-admission-only"] or ["--sender-admission-only", "transport"])
+{
+    try { await SenderAdmissionChecks.RunAsync(Check, includeRestart: args.Length == 1); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.SequenceEqual(["--inbox-watch-only"]))
 {
     try { await InboxWatchChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
@@ -100,6 +105,11 @@ if (args.SequenceEqual(["--advisory-kinds-only"]))
 if (args.SequenceEqual(["--stdio-bridge-restart-only"]))
 {
     try { await StdioBridgeRestartChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
+if (args.SequenceEqual(["--stdio-initialize-only"]))
+{
+    try { await StdioInitializeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--certificate-continuity-only"]) ||
@@ -604,6 +614,7 @@ try
         await RuntimeLifecycleChecks.DiscoveryTraceAsync(Check);
         await NativeStageEventChecks.RunAsync(Check);
         await StdioBridgeRestartChecks.RunAsync(Check);
+        await StdioInitializeChecks.RunAsync(Check);
         await RuntimeLifecycleChecks.NativeEligibilityAsync(Check);
         await HttpRestartChecks.RunAsync(Check);
         await AdapterDiagnosticChecks.RunAsync(Check);
@@ -643,6 +654,7 @@ try
         await CodexTolerantNoteChecks.RunAsync(Check);
         // Opt-in Claude Code channel bridge: push, explicit receipts, reply, mute and pairing gates.
         await ChannelBridgeChecks.RunAsync(Check);
+        await SenderAdmissionChecks.RunAsync(Check);
         // The loopback listener's two authorities, localhost included (lane feature/agentbroker-backlog-d, N-bus-04).
         await LoopbackHostChecks.RunAsync(Check);
         // Tombstone on acknowledgement, rollback to 1.0.4 and the unchanged federation wire (lane broker-e, N-broker-a-02).

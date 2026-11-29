@@ -92,7 +92,7 @@ public sealed partial class AgentBrokerModule
             "GUIDE_WAKE_DEFAULT_CODEX: the Codex paragraph says the retired switches opt nothing in and the queued wake keeps the publisher check");
         string codexWake = Block("section", "codex-wake");
         check(codexWake.Contains("After updating AgentBroker or the Codex extension AgentBroker may not be able to match", StringComparison.Ordinal) &&
-            codexWake.Contains("Restart Codex, or that VS Code window.", StringComparison.Ordinal) &&
+            codexWake.Contains("Save your work and quit all VS Code windows before reopening Codex.", StringComparison.Ordinal) &&
             codexWake.Contains("Every listed chat can read its mail when it checks its inbox.", StringComparison.Ordinal) &&
             codexWake.Contains("Desktop chats are listed and readable, but not woken yet.", StringComparison.Ordinal),
             "GUIDE_CODEX_WAKE: the Codex chats section separates listing, reading and queued wake, and says what to do after an update");

@@ -1,4 +1,5 @@
 using System.Net;
+using AgentBroker.Core;
 using AgentBroker.ClaudeAdapter;
 using AgentBroker.CodexDesktopAdapter;
 using Microsoft.Extensions.Primitives;
@@ -44,6 +45,45 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     }
 
     private static CodexEnrollmentCheck Refuse(string reason) => new(CodexEnrollmentRoute.None, reason);
+
+    internal static SenderPrincipal IdentifyLocalSender(HttpContext request)
+    {
+        if (!OperatingSystem.IsWindows() || request.Request.IsHttps ||
+            request.Connection.RemoteIpAddress is not { } remote || request.Connection.LocalIpAddress is not { } local)
+            return SenderPrincipal.Unverified;
+        try
+        {
+            var client = new IPEndPoint(remote, request.Connection.RemotePort);
+            var server = new IPEndPoint(local, request.Connection.LocalPort);
+            if (LoopbackConnectionOwner.Resolve(client, server) is not int pid) return SenderPrincipal.Unverified;
+            using var peer = new KernelProcessImage(pid);
+            if (peer.HasExited) return SenderPrincipal.Unverified;
+            bool bridge = string.Equals(Path.GetFileName(peer.ImagePath), "AgentBroker.Worker.exe", StringComparison.OrdinalIgnoreCase);
+            bool hasOrigin = request.Request.Headers.TryGetValue(CodexStdinOrigin.HeaderName, out var header);
+            bool StableSocket() => !peer.HasExited && LoopbackConnectionOwner.Resolve(client, server) == pid;
+            if (!bridge)
+                return LocalAccountPrincipal(peer, !hasOrigin && StableSocket(), false);
+
+            if (WorkerImage.Value is not { } image || CheckBridge(peer, image) != "ok") return SenderPrincipal.Unverified;
+            int parent = WindowsCallerProcessResolver.ParentOf(pid);
+            if (parent <= 4) return SenderPrincipal.Unverified;
+            var observed = hasOrigin ? CodexStdinOrigin.Parse(header) : null;
+            if (hasOrigin && (observed is null || observed.Pid != parent)) return SenderPrincipal.Unverified;
+            using var origin = new KernelProcessImage(parent);
+            ulong created = origin.StartFileTime;
+            if (!origin.IsCurrentUser || created == 0 || created > peer.StartFileTime ||
+                observed is not null && observed.CreationFileTime != created) return SenderPrincipal.Unverified;
+            // Older bridges may have no observation of stdin. The running file, creator and socket
+            // still have independent OS evidence. Only an observed stdin identity earns StdioOrigin.
+            bool stable = !origin.HasExited && WindowsCallerProcessResolver.ParentOf(pid) == parent && StableSocket();
+            return LocalAccountPrincipal(peer, stable, observed is not null);
+        }
+        catch (Exception error) when (CodexImageFile.ObservationError(error)) { return SenderPrincipal.Unverified; }
+    }
+
+    internal static SenderPrincipal LocalAccountPrincipal(KernelProcessImage peer, bool stableEvidence, bool observedStdin) =>
+        !stableEvidence || !peer.IsCurrentUser ? SenderPrincipal.Unverified :
+        observedStdin ? SenderPrincipal.StdioOrigin : SenderPrincipal.SameWindowsUser;
 
     internal static string VerifyEngine(CodexQueueTarget target, CancellationToken stop, SemaphoreSlim signatureChecks,
         CodexEnrollmentPublisherCache publishers)

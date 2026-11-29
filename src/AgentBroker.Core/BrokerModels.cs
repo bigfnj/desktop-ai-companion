@@ -46,6 +46,13 @@ public sealed record MessageReceipt(BrokerMessage Message, MessageStatus Status,
     // Internal snapshot identity never enters durable or federation JSON. With-copies preserve admission identity.
     internal Guid AdmissionEpoch { get; init; } = Guid.NewGuid();
     internal Guid ClaimNonce { get; init; }
+    // Local transport evidence. Copying a receipt preserves its first admission, and the wire contract omits it.
+    internal SenderPrincipal Principal { get; init; }
+    internal bool ProtectedConversation { get; init; }
+    internal bool InPrivateMailbox { get; init; }
+    internal bool IncompletePublication { get; init; }
+    internal bool SettleParentOnRetry { get; init; }
+    internal bool CanActuate => !InPrivateMailbox && !ProtectedConversation && SenderAdmission.CanActuate(Principal);
     public bool Equals(MessageReceipt? other) => ReferenceEquals(this, other) || other is not null &&
         Message == other.Message && Status == other.Status && UpdatedAt == other.UpdatedAt &&
         Reason == other.Reason && Attempts == other.Attempts;

@@ -250,7 +250,7 @@ public sealed partial class BrokerStore
             var toLatch = new List<WaitingObservation>();
             foreach (var receipt in state.Messages.ToArray())
             {
-                if (!waitingMail.TryGetValue(receipt.Message.Id, out var observation)) continue;
+                if (IsConflicted(receipt.Message.Id) || !waitingMail.TryGetValue(receipt.Message.Id, out var observation)) continue;
                 if (!CurrentlyBusy(receipt, observation)) { cancelled++; continue; }
                 if (clock.GetElapsedTime(observation.BusyTimestamp!.Value) < WaitingMailPolicy.NoticeAfter) continue;
                 if (receipt.Message.Sender.BrokerId != state.BrokerId) continue;
@@ -265,7 +265,7 @@ public sealed partial class BrokerStore
                     "Check get_message_receipt before deciding what to do. Do not resend automatically. This is not delivery or work completion.";
                 var notice = new BrokerMessage(id, id, null, new(state.BrokerId, NoticeSessionId, NoticeIncarnation), receipt.Message.Sender,
                     FitText(text), now, now + BrokerLimits.MaximumLifetime, 0);
-                messages.Add(new(notice, MessageStatus.Accepted, now)); ids.Add(id);
+                messages.Add(PendingNotice(notice, now, receipt)); ids.Add(id);
                 withText++; records++; pending[notice.Recipient] = pending.GetValueOrDefault(notice.Recipient) + 1;
                 toLatch.Add(observation);
                 if (toLatch.Count == WaitingMailPolicy.MaximumNoticesPerPass) break;
