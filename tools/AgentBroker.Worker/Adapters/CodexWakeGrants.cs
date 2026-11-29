@@ -22,7 +22,11 @@ internal sealed record CodexAutomaticGrant(Guid Thread, string Home, uint Pid, u
 internal sealed record CodexOwnerGrant(Guid Thread, string Home, DateTimeOffset ExpiresAt);
 internal sealed record CodexWakeTombstone(Guid Thread, string Home, uint Pid, ulong Created, DateTimeOffset At);
 internal sealed record CodexWakeGrantsView(IReadOnlyList<CodexAutomaticGrant> Automatic, IReadOnlyList<CodexOwnerGrant> Owner,
-    IReadOnlyList<CodexWakeTombstone> Tombstones, bool Available);
+    IReadOnlyList<CodexWakeTombstone> Tombstones, bool Available)
+{
+    // R7: revocations in force in memory whose save failed, until a later save succeeds.
+    public IReadOnlyList<(Guid Thread, string Home)> UnsavedRevocations { get; init; } = [];
+}
 // Outcome: saved, not_saved, unavailable or full. Expires is set only when saved.
 internal sealed record CodexOwnerGrantResult(DateTimeOffset? Expires, string Outcome);
 // Outcome: saved (also when nothing matched), not_saved (in force in memory, granting stopped) or unavailable.
@@ -62,6 +66,7 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
     // A8 and R2: a revocation that could not be saved. Fail closed in this process: nothing is eligible and nothing is granted
     // until a later revocation's save succeeds.
     private bool revocationUnsaved;
+    private readonly List<(Guid Thread, string Home)> unsavedRevocations = [];
 
     // path null: in memory only (checks). Otherwise <data>\codex-wake-grants.json, read once here. Never throws for the file.
     internal CodexWakeGrantStore(string? dataDirectory)
@@ -189,9 +194,10 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
                 if (!tombstones.Any(t => t.Thread == grant.Thread && SameHome(t.Home, grant.Home) && t.Pid == grant.Pid && t.Created == grant.Created))
                     tombstones.Add(new(grant.Thread, grant.Home, grant.Pid, grant.Created, now));
             }
-            // A revocation with nothing to remove still retries a save while an earlier one is unsaved.
+            // A revocation with nothing to remove still retries a save while an earlier one is unsaved (R7: the retry).
             if (removed == 0 && !revocationUnsaved) return new(0, "saved");
-            if (Save()) { revocationUnsaved = false; return new(removed, "saved"); }
+            if (Save()) { revocationUnsaved = false; unsavedRevocations.Clear(); return new(removed, "saved"); }
+            if (!unsavedRevocations.Any(pair => pair.Thread == thread && SameHome(pair.Home, home))) unsavedRevocations.Add((thread, home));
             // R2: in force in memory, granting stopped in this process, the file on disk left as it was.
             revocationUnsaved = true;
             return new(removed, "not_saved");
@@ -216,7 +222,8 @@ internal sealed class CodexWakeGrantStore : ICodexWakeGrants
 
     public CodexWakeGrantsView View(DateTimeOffset now)
     {
-        lock (gate) return new(automatic.ToArray(), owner.Where(g => g.ExpiresAt > now).ToArray(), tombstones.ToArray(), available && !revocationUnsaved);
+        lock (gate) return new(automatic.ToArray(), owner.Where(g => g.ExpiresAt > now).ToArray(), tombstones.ToArray(), available && !revocationUnsaved)
+        { UnsavedRevocations = unsavedRevocations.ToArray() };
     }
 
     // One writer (the gate), write-to-temp then replace. True only when the new file is in place. Round 2 (R2, writer and reader

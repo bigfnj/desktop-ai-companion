@@ -2406,7 +2406,7 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 83})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 86})
 # ---- lane 1109-q ---- round 2: Codex's review of round 1 (R1, R2), the owner's route over the control pipe, the retired router
 # and the end-to-end HTTP path. --codex-engine-queue-only 60 -> 73, measured.
 Q1109_WORKER_APP = "tools/AgentBroker.Worker/WorkerApplication.cs"
@@ -2475,7 +2475,8 @@ LANE_1109_Q_ROUND2B_WITNESSES = (
              ("imageReuse.Remove(new(engine.Pid, engine.CreationFileTime, image, HomeKey(home)));", "imageReuse.Remove(new(engine.Pid, engine.CreationFileTime, image, \"\"));", 1)),
             "CODEX_WAKE_PREFLIGHT_SCOPED_BY_HOME: a check that passed for home A never stands in for home B on the same engine, in either order (R4) A-first:AB,B-first:A-"),
     Witness("q1109-r4-unverified-home-grantable", Q1109_ADAPTER, "worker", Q1109_GROUP,
-            (("        if (unverifiedHomes.Contains(homeIndex)) return new(null, CodexLaneVReasons.HomeUnverified);\n", "", 1),),
+            # Re-pointed after R6 (one HomeState snapshot): same guard, new bytes.
+            (("        if (state.Unverified.Contains(homeIndex)) return new(null, CodexLaneVReasons.HomeUnverified);\n", "", 1),),
             "CODEX_WAKE_UNVERIFIED_HOME_OUTSIDE_GRANTS: a home whose canonical path could not be read wakes nothing, takes no grant and reaches no evidence check (R4)"),
     Witness("q1109-f1-accounting-unpruned", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (("                foreach (var pair in threadLaunches.ToArray())\n                {\n                    pair.Value.RemoveAll(at => clock.GetElapsedTime(at, now) >= hour);\n"
@@ -2506,6 +2507,21 @@ LANE_1109_Q_ROUND2C_WITNESSES = (
             "CODEX_WAKE_ORPHAN_GRANT_REVOCABLE: a grant whose home left the settings is revoked by its own id; the same chat's grant in the other home stays (R5)"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_ROUND2C_WITNESSES
+# ---- lane 1109-q ---- round 2, Codex's review of 7e77a8cb (R6, R7, F1 minor). --codex-engine-queue-only 83 -> 86, measured.
+LANE_1109_Q_ROUND2D_WITNESSES = (
+    Witness("q1109-r6-target-ignores-unverified", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("        if (query.UnverifiedHomes?.Contains(holding.HomeIndex) == true) return null;\n", "", 1),),
+            "CODEX_WAKE_HOME_UNVERIFIED_AT_LAUNCH: a home that stops being verified after the pass or after the preflight launches nothing (R6) "
+            "before-gate-6:codex_wake_queued:1,before-gate-8:codex_wake_queued:1"),
+    Witness("q1109-r7-unsaved-not-listed", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('            // R7: listed until a save succeeds, so the owner can retry the stop by the same id.\n'
+              '            .Concat(saved.UnsavedRevocations.Select(pair => new AgentBroker.Protocol.CodexWakeGrantView(pair.Thread, IndexOf(pair.Home), "revocation_not_saved", null, GrantIdOf(pair.Thread, pair.Home))))\n', "", 1),),
+            "CODEX_WAKE_UNSAVED_REVOKE_RETRY: a stop that could not be saved stays listed, is retried by its id, and after the retry and a restart the grant stays gone (R7)"),
+    Witness("q1109-f1-capped-entry", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("            if (globalLaunches.Count >= GlobalHourly) return null; // before any per-thread entry exists (F1)\n", "", 1),),
+            "CODEX_WAKE_CAPPED_RESERVE_LEAVES_NO_ENTRY: a reservation refused by the global cap leaves no per-thread entry behind (F1)"),
+)
+WITNESSES = WITNESSES + LANE_1109_Q_ROUND2D_WITNESSES
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

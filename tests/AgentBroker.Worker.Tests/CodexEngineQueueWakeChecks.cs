@@ -37,6 +37,51 @@ internal static class CodexEngineQueueWakeChecks
         await BusyAndSelfImageAsync(check);
         SaveAdmitsWhatRestartReads(check);
         await OrphanGrantRevokeAsync(check);
+        await HomeTurnsUnverifiedAsync(check);
+        await UnsavedRevocationRetryAsync(check);
+    }
+
+    // Round 2, R6: a home that stops being verified after the pass, or after the preflight and before gate 8, launches nothing.
+    private static async Task HomeTurnsUnverifiedAsync(Action<bool, string> check)
+    {
+        var verdicts = new List<string>();
+        foreach (string when in new[] { "before-gate-6", "before-gate-8" })
+        {
+            var t = Guid.NewGuid();
+            await using var f = Fixture.Create();
+            var row = await f.EligibleRowAsync(t);
+            f.Send(row.Address);
+            if (when == "before-gate-6") f.Locks.UnverifiedHomes = [0];
+            else f.Gate.OnAcquire = _ => { f.Locks.UnverifiedHomes = [0]; return Task.CompletedTask; };
+            var result = await f.AttemptAsync();
+            verdicts.Add(when + ":" + result?.Reason + ":" + f.Gate.Runs);
+        }
+        check(verdicts.SequenceEqual(["before-gate-6:codex_wake_not_loaded:0", "before-gate-8:codex_wake_not_loaded:0"]),
+            "CODEX_WAKE_HOME_UNVERIFIED_AT_LAUNCH: a home that stops being verified after the pass or after the preflight launches nothing (R6) " +
+            string.Join(",", verdicts));
+    }
+
+    // Round 2, R7: a stop whose save failed stays listed and is retried by its id once storage is writable; after a restart the
+    // grant stays gone, and the row disappears only after the successful save.
+    private static async Task UnsavedRevocationRetryAsync(Action<bool, string> check)
+    {
+        var t = Guid.NewGuid();
+        await using var f = Fixture.Create();
+        var row = await f.EligibleRowAsync(t);
+        string file = Path.Combine(f.ScratchRoot, CodexWakeGrantStore.FileName);
+        Directory.CreateDirectory(file + ".tmp");
+        var id = CodexQueueAdapter.GrantIdOf(t, HomeA);
+        var failed = f.Adapter.RevokeGrant(id);
+        var listed = f.Adapter.View()!.Grants.Where(g => g.GrantId == id).Select(g => g.Kind).ToArray();
+        var stillFailing = f.Adapter.RevokeGrant(id);
+        bool listedAfterSecondFailure = f.Adapter.View()!.Grants.Any(g => g.GrantId == id && g.Kind == "revocation_not_saved");
+        Directory.Delete(file + ".tmp");
+        var retried = f.Adapter.RevokeGrant(id);
+        bool goneFromList = !f.Adapter.View()!.Grants.Any(g => g.GrantId == id);
+        bool notLiveAfterRestart = !new CodexWakeGrantStore(f.ScratchRoot).IsEligible(t, HomeA, Engine(400, 4000), f.Clock.GetUtcNow());
+        check(failed.Outcome == "not_saved" && listed.SequenceEqual(["revocation_not_saved"]) && stillFailing.Outcome == "not_saved" &&
+            listedAfterSecondFailure && retried.Outcome == "saved" && goneFromList && notLiveAfterRestart && row.Address.SessionId.Length > 0,
+            "CODEX_WAKE_UNSAVED_REVOKE_RETRY: a stop that could not be saved stays listed, is retried by its id, and after the retry and a restart the grant stays gone (R7)");
     }
 
     // Round 2, R2 (writer and reader limits): what is saved is exactly what a restart reads. Long non-ASCII homes fill the
@@ -129,7 +174,7 @@ internal static class CodexEngineQueueWakeChecks
         File.WriteAllText(file, "{not json");
         await using var unreadable = new CodexQueueAdapter(locks, new Gate(), new CodexWakeGrantStore(scratch.Root), null, queueWake: true);
         await unreadable.DiscoverAsync(Guid.NewGuid(), CancellationToken.None);
-        check(unsaved.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_grants_unsaved" && d.Description.Contains("Stop waking that chat again", StringComparison.Ordinal)) &&
+        check(unsaved.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_grants_unsaved" && d.Description.Contains("choose the chat marked stop not saved and press Stop waking this chat again", StringComparison.Ordinal)) &&
             unreadable.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_grants_unreadable" && d.Description.Contains("Remove or repair codex-wake-grants.json", StringComparison.Ordinal)) &&
             !unsaved.DiscoveryDiagnostics.Concat(unreadable.DiscoveryDiagnostics).Any(d => d.Description.Contains("granted again", StringComparison.Ordinal)),
             "CODEX_WAKE_RECOVERY_TEXT: an unsaved revocation and an unreadable file each name their own recovery, never granting again (R2)");
@@ -187,6 +232,12 @@ internal static class CodexEngineQueueWakeChecks
             if (adapter.Reserve(last) is null) { clock.Advance(TimeSpan.FromHours(1)); adapter.Reserve(last); }
         }
         int size = adapter.AccountingThreads;
+        var capped = new CodexQueueAdapter(new Locks(), new Gate(), new CodexWakeGrantStore(null), null, queueWake: true, clock: new Clock());
+        for (int index = 0; index < CodexQueueAdapter.GlobalHourly; index++) capped.Reserve(Guid.NewGuid());
+        int beforeCapped = capped.AccountingThreads;
+        bool refused = capped.Reserve(Guid.NewGuid()) is null;
+        check(refused && capped.AccountingThreads == beforeCapped,
+            "CODEX_WAKE_CAPPED_RESERVE_LEAVES_NO_ENTRY: a reservation refused by the global cap leaves no per-thread entry behind (F1)");
         check(size <= 1025 && adapter.Reserve(last) is null,
             "CODEX_WAKE_ACCOUNTING_RECLAIMED: thousands of one-off threads leave the accounting map bounded while a live reservation still holds (F1) " + size);
     }
@@ -1069,6 +1120,8 @@ internal static class CodexEngineQueueWakeChecks
                 SessionCapabilities.Receive | SessionCapabilities.Reply, SessionActivity.Idle, clock.GetUtcNow().AddMinutes(2));
             Store.Register(Sender);
         }
+
+        internal string ScratchRoot => scratch!.Root;
 
         internal static Fixture Create()
         {

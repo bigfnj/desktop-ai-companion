@@ -93,9 +93,10 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     private sealed record QueueRow(SessionAddress Address, Guid Thread, int HomeIndex, string Home, CodexEngine Engine,
         string? Image, bool Eligible, string? Cause, DateTimeOffset ObservedAt, int Unreached = 0);
     private volatile IReadOnlyDictionary<SessionAddress, QueueRow> rows = new Dictionary<SessionAddress, QueueRow>();
-    private volatile IReadOnlyList<string> homes = [];
-    // R4: indexes of homes whose canonical path could not be read on the last pass: never a grant, a target or a row's wake.
-    private volatile IReadOnlySet<int> unverifiedHomes = new HashSet<int>();
+    // R4 and R6: the homes the last pass observed and the indexes whose canonical path could not be read (never a grant, a
+    // target or a row's wake), published together as one object so a reader never sees one pass's homes with another's flags.
+    private sealed record HomeState(IReadOnlyList<string> Homes, IReadOnlySet<int> Unverified);
+    private volatile HomeState homeState = new([], new HashSet<int>());
     private readonly Dictionary<Guid, DateTimeOffset> lastObserved = [];
     // DESIGN 1.5.1: the discovery-time image check, reused while the engine's PID, creation time and image path are unchanged
     // (the DiscoveryReuse shape). A refusal is never reused; a refusal at gate 7 forgets the success.
@@ -125,7 +126,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     public IReadOnlyList<AdapterDiscoveryDiagnostic> DiscoveryDiagnostics => diagnostics;
     public IReadOnlyList<DiscoveryTraceRow>? LastDiscoveryTrace => lastTrace;
     internal ICodexWakeGrants Grants => grants;
-    internal IReadOnlyList<string> Homes => homes;
+    internal IReadOnlyList<string> Homes => homeState.Homes;
 
     // The switch. In production it is the launch argument; the module restarts the worker when it changes. Changing it goes
     // through the admission guard, so a launch boundary never sees it half changed.
@@ -175,8 +176,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             var order = listing.Threads.OrderBy(thread => lastObserved.TryGetValue(thread, out var at) ? at : DateTimeOffset.MinValue).ToArray();
             var query = locks.Query(order, token);
             if (query.Failure == "codex_lock_query_failed") throw new AdapterDiscoveryException(DescribeFailure(query.Failure));
-            homes = query.Homes.ToArray();
-            unverifiedHomes = query.UnverifiedHomes ?? new HashSet<int>();
+            homeState = new(query.Homes.ToArray(), query.UnverifiedHomes ?? new HashSet<int>());
             var previousRows = rows;
             var now = clock.GetUtcNow();
             var previous = rows.Values.GroupBy(row => row.Thread).ToDictionary(group => group.Key, group => group.First());
@@ -453,6 +453,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { return null; }
         if (!query.Holdings.TryGetValue(row.Thread, out var holding) || !holding.Bound || holding.HomeIndex >= query.Homes.Count ||
             !SameEngine(holding.Holder!, row.Engine) || holding.Holder!.Host != CodexEngineHost.Code || holding.HolderImage is null) return null;
+        if (query.UnverifiedHomes?.Contains(holding.HomeIndex) == true) return null;
         string home = query.Homes[holding.HomeIndex];
         if (HomeKey(home) != HomeKey(row.Home)) return null;
         return new CodexQueueTarget(row.Thread, home, holding.Holder, holding.HolderImage);
@@ -496,6 +497,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             long now = clock.GetTimestamp();
             var hour = TimeSpan.FromHours(1);
             globalLaunches.RemoveAll(at => clock.GetElapsedTime(at, now) >= hour);
+            if (globalLaunches.Count >= GlobalHourly) return null; // before any per-thread entry exists (F1)
             if (!threadLaunches.TryGetValue(thread, out var mine)) threadLaunches[thread] = mine = [];
             mine.RemoveAll(at => clock.GetElapsedTime(at, now) >= hour);
             if (globalLaunches.Count >= GlobalHourly || mine.Count >= PerThreadHourly ||
@@ -598,9 +600,10 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     // Codex home at that index (the additional home is not configured, or discovery has not run yet).
     internal CodexOwnerGrantResult GrantOwner(Guid thread, int homeIndex)
     {
-        var known = homes;
+        var state = homeState;
+        var known = state.Homes;
         if (thread == Guid.Empty || homeIndex < 0 || homeIndex >= known.Count) return new(null, "unknown_home");
-        if (unverifiedHomes.Contains(homeIndex)) return new(null, CodexLaneVReasons.HomeUnverified);
+        if (state.Unverified.Contains(homeIndex)) return new(null, CodexLaneVReasons.HomeUnverified);
         CodexOwnerGrantResult result;
         lock (admission) result = grants.GrantOwner(thread, known[homeIndex], clock.GetUtcNow());
         WriteEnrollment(thread, "owner", result.Outcome == "saved" ? "granted" : result.Outcome, homeIndex == 0 ? "default" : "additional", force: true);
@@ -618,7 +621,13 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         var saved = grants.View(clock.GetUtcNow());
         var match = saved.Owner.Select(g => (g.Thread, g.Home)).Concat(saved.Automatic.Select(g => (g.Thread, g.Home)))
             .FirstOrDefault(pair => GrantIdOf(pair.Thread, pair.Home) == grantId);
-        if (match.Home is null) return new(0, "unknown_grant");
+        if (match.Home is null)
+        {
+            // R7: a revocation already in force in memory but not saved is retried by the same id.
+            var unsaved = saved.UnsavedRevocations.FirstOrDefault(pair => GrantIdOf(pair.Thread, pair.Home) == grantId);
+            if (unsaved.Home is null) return new(0, "unknown_grant");
+            match = unsaved;
+        }
         CodexRevokeResult result;
         lock (admission) result = grants.Revoke(match.Thread, match.Home, clock.GetUtcNow());
         WriteEnrollment(match.Thread, "owner", result.Outcome == "saved" ? "revoked" : "revoked_" + result.Outcome, "unknown", force: true);
@@ -628,7 +637,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     // R2: a revocation is in force at once; its outcome says whether it was also saved.
     internal CodexRevokeResult RevokeOwner(Guid thread, int homeIndex)
     {
-        var known = homes;
+        var known = homeState.Homes;
         if (thread == Guid.Empty || homeIndex < 0 || homeIndex >= known.Count) return new(0, "unknown_home");
         CodexRevokeResult result;
         lock (admission) result = grants.Revoke(thread, known[homeIndex], clock.GetUtcNow());
@@ -732,7 +741,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             " not checked this pass; each keeps its row for one more pass."));
         if (listing.Truncated > 0) result.Add(new("codex_lock_bound", listing.Truncated + " more Codex chats were left out at the 256-chat bound.") { Note = true });
         if (grants is CodexWakeGrantStore { RevocationUnsaved: true })
-            result.Add(new("codex_wake_grants_unsaved", "A Stop waking change could not be saved, so no Codex chat is woken now. Stop waking that chat again once AgentBroker's data folder can be written; a restart before that brings its grant back.") { Note = true });
+            result.Add(new("codex_wake_grants_unsaved", "A Stop waking change could not be saved, so no Codex chat is woken now. Once AgentBroker's data folder can be written, choose the chat marked stop not saved and press Stop waking this chat again; a restart before that brings its grant back.") { Note = true });
         else if (!grants.Available)
             result.Add(new("codex_wake_grants_unreadable", "The saved Codex wake grants could not be read, so no Codex chat is woken. Remove or repair codex-wake-grants.json in AgentBroker's data folder, then restart AgentBroker.") { Note = true });
         if (causes.Count > 0)
@@ -763,7 +772,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     internal AgentBroker.Protocol.CodexWakeView? View()
     {
         var now = clock.GetUtcNow();
-        var known = homes;
+        var known = homeState.Homes;
         var saved = grants.View(now);
         int IndexOf(string home)
         {
@@ -774,6 +783,8 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             row.Engine.Host == CodexEngineHost.Code ? "vscode" : "desktop", row.HomeIndex, row.Eligible)).ToArray();
         var granted = saved.Owner.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "owner", g.ExpiresAt, GrantIdOf(g.Thread, g.Home)))
             .Concat(saved.Automatic.Select(g => new AgentBroker.Protocol.CodexWakeGrantView(g.Thread, IndexOf(g.Home), "automatic", null, GrantIdOf(g.Thread, g.Home))))
+            // R7: listed until a save succeeds, so the owner can retry the stop by the same id.
+            .Concat(saved.UnsavedRevocations.Select(pair => new AgentBroker.Protocol.CodexWakeGrantView(pair.Thread, IndexOf(pair.Home), "revocation_not_saved", null, GrantIdOf(pair.Thread, pair.Home))))
             .Take(320).ToArray();
         bool bridge = BridgeImageUnmatched, engine = EngineImageUnmatched, selfImage = workerImageUnverified;
         string? elevation = workerElevation;
