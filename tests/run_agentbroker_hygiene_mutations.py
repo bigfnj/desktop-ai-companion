@@ -2365,23 +2365,26 @@ def cleanup_owned(runner: Runner, baseline: dict | None, report: dict) -> bool:
                 report["artifactCleanupError"] = f"{type(restore_error).__name__}: {restore_error}"
     # On every exit path, a failed rebuild included (N-shared-runner-exit-paths-01, marathon-1106 DECISIONS 30 and 31): what
     # the bin folders hold now, each project read on its own, compared by the reader with report["baseline"].
-    report["finalArtifacts"] = final_artifacts(runner)
+    report["finalArtifacts"] = final_artifacts(runner.groups)
     report["witnessCleanupErrors"] = runner.cleanup_errors
     return sources_ready and (not runner.mutation_attempted or report["artifactsRestored"] is True)
 
 
-def final_artifacts(runner: Runner) -> dict:
+def final_artifacts(groups) -> dict:
+    """The groups' projects' artefacts as they are on disk now, each file read on its own: present ones by SHA-256, and a
+    missing or unreadable one recorded as such ({"state": "missing"}, {"state": "unreadable", "error": ...}), never left
+    out. Takes the groups, not the Runner, so a run whose Runner could not start records them too (Codex's review)."""
     result = {}
-    for project in sorted({group[0] for group in runner.groups}):
-        try:
-            identities = {}
-            for name in PROOF_FIELDS[project][1].values():
-                path = ROOT / PROJECTS[project][1] / name
+    for project in sorted({group[0] for group in groups}):
+        identities = {}
+        for name in PROOF_FIELDS[project][1].values():
+            path = ROOT / PROJECTS[project][1] / name
+            try:
                 identities[name] = ({"name": name, "sha256": sha256(path.read_bytes()), "mtimeNs": path.stat().st_mtime_ns}
-                                    if path.is_file() else None)
-            result[project] = identities
-        except BaseException as error:
-            result[project] = {"unreadable": f"{type(error).__name__}: {error}"}
+                                    if path.is_file() else {"name": name, "state": "missing"})
+            except BaseException as error:
+                identities[name] = {"name": name, "state": "unreadable", "error": f"{type(error).__name__}: {error}"}
+        result[project] = identities
     return result
 
 
@@ -2394,7 +2397,11 @@ def write_report(evidence: Path, report: dict) -> bool:
         return True
     except BaseException as error:
         print(f"REPORT_WRITE_FAILED {type(error).__name__}: {error}; the report follows", flush=True)
-        print(text, flush=True)
+        # The printed report is the record now, and the run exits 1, so it must not say PASS (Codex's review, finding 2).
+        report["reportWriteError"] = f"{type(error).__name__}: {error}"
+        if report.get("verdict") == "PASS":
+            report["verdict"] = "FAIL"
+        print(json.dumps(report, indent=2, default=str), flush=True)
         return False
 
 
@@ -2491,7 +2498,11 @@ def main() -> int:
         primary = error
         report["error"] = f"{type(error).__name__}: {error}"
     cleanup_ok = False
-    if runner is not None:
+    if runner is None:
+        # The Runner failed while it backed the sources up, so nothing was mutated or rebuilt; its groups are known, and
+        # their artefacts are recorded as on every other exit path (Codex's review of lane 1108-t, finding 1).
+        report.update(finalArtifacts=final_artifacts(groups))
+    else:
         try:
             cleanup_ok = cleanup_owned(runner, healthy, report)
         except BaseException as error:

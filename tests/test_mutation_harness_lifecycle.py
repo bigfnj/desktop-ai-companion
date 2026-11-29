@@ -574,18 +574,21 @@ class PinRunnerExitPathTests(unittest.TestCase):
     def setUpClass(cls):
         cls.pin = load("run_agentbroker_pin_diagnostic_mutations")
 
-    def run_main(self, witness_error=None, restore_error=None, restored_error=None, write_error=None, unlink_error=None):
+    def run_main(self, witness_error=None, restore_error=None, restored_error=None, write_error=None, unlink_error=None,
+                 start_error=None, on_disk=None):
         scratch = tempfile.TemporaryDirectory(prefix="pin-exit-path-")
         self.addCleanup(scratch.cleanup)
         root = Path(scratch.name)
         (root / "src").mkdir()
         (root / "src" / "A.cs").write_bytes(b"synthetic original")
-        disk = {"worker": dict(self.HEALTHY)}
+        disk = {"worker": dict(self.HEALTHY if on_disk is None else on_disk)}
         calls = []
         healthy_set, mutant_set = self.HEALTHY, self.MUTANT
 
         class StandIn:
             def __init__(self, evidence):
+                if start_error is not None:
+                    raise start_error
                 self.original = {"src/A.cs": b"synthetic original"}
                 self.steps = [{"label": "synthetic", "output": "not kept"}]
                 self.built_artifacts = {}
@@ -634,6 +637,13 @@ class PinRunnerExitPathTests(unittest.TestCase):
         report = json.loads(results.read_text(encoding="utf-8")) if results.is_file() else None
         return code, report, calls, out.getvalue(), root / "artifacts" / ".pin-diagnostics-mutation.lock"
 
+    @staticmethod
+    def summary(out):
+        """The run's closing summary: the last JSON object main() prints, which starts at a line holding only "{"."""
+        lines = out.splitlines()
+        start = max(index for index, line in enumerate(lines) if line == "{")
+        return json.loads("\n".join(lines[start:]))
+
     def test_pin_a_clean_run_records_healthy_artefacts(self):
         # WITNESS for the fault cases below: with nothing failing, the stand-in run passes and its final artefacts are the
         # baseline's, so a case that fails is failing on its fault.
@@ -641,6 +651,23 @@ class PinRunnerExitPathTests(unittest.TestCase):
         self.assertEqual((code, report["verdict"]), (0, "PASS"), out)
         self.assertEqual(report["finalArtifacts"], {"worker": self.HEALTHY})
         self.assertIs(report["finalArtifactsMatchBaseline"], True)
+        self.assertIs(report["lockReleased"], True)
+        self.assertEqual((self.summary(out)["verdict"], self.summary(out)["lockReleased"]), ("PASS", True))
+        self.assertFalse(lock.exists())
+
+    def test_pin_a_runner_that_cannot_start_still_records_the_artefacts(self):
+        # Codex's review of lane 1108-t, finding 1: the constructor fails while it backs the sources up, before anything
+        # is built or mutated; the families are known, so their artefacts are still recorded, a missing one as missing.
+        on_disk = {"AgentBroker.Worker.Tests.dll": {"sha256": "healthy-tests"}, "AgentBroker.Worker.dll": None}
+        code, report, calls, out, lock = self.run_main(start_error=OSError("synthetic backup failure"), on_disk=on_disk)
+        self.assertEqual((code, report["verdict"]), (1, "FAIL"), out)
+        self.assertIn("synthetic backup failure", report["error"])
+        self.assertEqual(report.get("finalArtifacts"),
+                         {"worker": {"AgentBroker.Worker.Tests.dll": {"sha256": "healthy-tests"},
+                                     "AgentBroker.Worker.dll": {"state": "missing"}}},
+                         "pin runner: a run whose Runner could not start records its artefacts, a missing one as missing")
+        self.assertIsNone(report["finalArtifactsMatchBaseline"])
+        self.assertEqual(calls, [], "pin runner: nothing is built or restored when the Runner never started")
         self.assertFalse(lock.exists())
 
     def test_pin_a_failed_restored_rebuild_still_records_the_artefacts(self):
@@ -680,14 +707,24 @@ class PinRunnerExitPathTests(unittest.TestCase):
         code, report, calls, out, lock = self.run_main(write_error=OSError("synthetic disk full"))
         self.assertEqual(code, 1)
         self.assertIn("REPORT_WRITE_FAILED OSError: synthetic disk full; the report follows", out)
-        self.assertIn('"finalArtifacts"', out, "pin runner: the unwritten report is printed whole")
+        printed = out.split("REPORT_WRITE_FAILED", 1)[1]
+        self.assertIn('"finalArtifacts"', printed, "pin runner: the unwritten report is printed whole")
+        self.assertIn('"verdict": "FAIL"', printed, "pin runner: the printed report of a run that exits 1 does not say PASS")
+        self.assertEqual(self.summary(out)["verdict"], "FAIL", "pin runner: the closing summary agrees with exit 1")
         self.assertFalse(lock.exists(), "pin runner: the lock is released after a failed report write")
 
-    def test_pin_a_lock_that_cannot_be_removed_fails_the_run_after_the_report(self):
+    def test_pin_a_lock_that_cannot_be_removed_fails_every_verdict(self):
+        # Codex's review of lane 1108-t, finding 2: the lock was released after the report was saved, so a run that exited 1
+        # with its lock left behind saved and printed PASS. Released and recorded first, the three now agree.
         code, report, calls, out, lock = self.run_main(unlink_error=PermissionError("synthetic lock held"))
         self.assertEqual(code, 1, "pin runner: a lock left behind fails the run")
-        self.assertIsNotNone(report, "pin runner: the report is written before the lock is released")
+        self.assertIsNotNone(report, "pin runner: the report is still written")
         self.assertIn("LOCK_RELEASE_FAILED unlink: PermissionError: synthetic lock held", out)
+        self.assertEqual((report["verdict"], report["lockReleased"]), ("FAIL", False),
+                         "pin runner: the saved report records the lock left behind and does not say PASS")
+        self.assertEqual(report["lockReleaseErrors"], ["unlink: PermissionError: synthetic lock held"])
+        self.assertEqual((self.summary(out)["verdict"], self.summary(out)["lockReleased"]), ("FAIL", False),
+                         "pin runner: the printed summary agrees with exit 1")
 
 
 class HygieneRunnerExitPathTests(unittest.TestCase):
@@ -769,7 +806,11 @@ class HygieneRunnerExitPathTests(unittest.TestCase):
         code, report, out = self.run_main(self.stand_in(), write_error=OSError("synthetic disk full"))
         self.assertEqual(code, 1)
         self.assertIn("REPORT_WRITE_FAILED OSError: synthetic disk full; the report follows", out)
-        self.assertIn('"finalArtifacts"', out, "hygiene runner: the unwritten report is printed whole")
+        printed = out.split("REPORT_WRITE_FAILED", 1)[1]
+        self.assertIn('"finalArtifacts"', printed, "hygiene runner: the unwritten report is printed whole")
+        self.assertIn('"verdict": "FAIL"', printed, "hygiene runner: the printed report of a run that exits 1 does not say PASS")
+        self.assertEqual(PinRunnerExitPathTests.summary(out)["verdict"], "FAIL",
+                         "hygiene runner: the closing summary agrees with exit 1")
 
     def test_hygiene_a_runner_that_cannot_start_still_reports(self):
         code, report, out = self.run_main(self.stand_in(start_error=OSError("synthetic backup failure")))
@@ -777,6 +818,13 @@ class HygieneRunnerExitPathTests(unittest.TestCase):
         self.assertIsNotNone(report, "hygiene runner: a run that could not start still writes its report")
         self.assertEqual(report["verdict"], "FAIL")
         self.assertIn("synthetic backup failure", report["error"])
+        # Codex's review of lane 1108-t, finding 1: the selected witness's project is known before the Runner starts, so
+        # its artefacts are recorded too; none exists under this scratch root, and each is recorded as missing, by name.
+        project = self.hygiene.WITNESSES[0].project
+        names = list(self.hygiene.PROOF_FIELDS[project][1].values())
+        self.assertEqual(report.get("finalArtifacts"),
+                         {project: {name: {"name": name, "state": "missing"} for name in names}},
+                         "hygiene runner: a run whose Runner could not start records its artefacts, a missing one as missing")
 
 
 if __name__ == "__main__":

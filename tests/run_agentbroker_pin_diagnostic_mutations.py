@@ -1473,14 +1473,16 @@ class Runner:
 
 
 def final_artifacts(families) -> dict:
-    """Each family's artefacts as they are on disk now, each family read on its own and a missing file recorded as None,
-    so whatever went wrong before, the record says what the bin folders hold (N-shared-runner-exit-paths-01)."""
+    """Each family's artefacts as they are on disk now, each family read on its own, so whatever went wrong before, the
+    record says what the bin folders hold (N-shared-runner-exit-paths-01). A file that is not there is recorded as
+    {"state": "missing"} and a family that cannot be read as {"state": "unreadable", "error": ...}, never left out."""
     result = {}
     for family in families:
         try:
-            result[family] = artifact_snapshot(family, missing_ok=True)
+            snapshot = artifact_snapshot(family, missing_ok=True)
+            result[family] = {name: ({"state": "missing"} if identity is None else identity) for name, identity in snapshot.items()}
         except BaseException as error:
-            result[family] = {"unreadable": type(error).__name__ + ": " + str(error)}
+            result[family] = {"state": "unreadable", "error": type(error).__name__ + ": " + str(error)}
     return result
 
 
@@ -1557,8 +1559,30 @@ def write_report(evidence: Path, report: dict) -> bool:
         return True
     except BaseException as error:
         print("REPORT_WRITE_FAILED " + type(error).__name__ + ": " + str(error) + "; the report follows", flush=True)
-        print(text, flush=True)
+        # The printed report is the record now, and the run exits 1, so it must not say PASS (Codex's review, finding 2).
+        report["reportWriteError"] = type(error).__name__ + ": " + str(error)
+        if report.get("verdict") == "PASS":
+            report["verdict"] = "FAIL"
+        print(json.dumps(report, indent=2, default=str), flush=True)
         return False
+
+
+def release_lock(lock: int, lock_path: Path, report: dict) -> bool:
+    """Close and remove the run lock, each guarded on its own, and record the outcome in the report BEFORE it is written:
+    a lock left behind fails the run, so the saved verdict and the printed summary must say so too. The lock used to be
+    released after the report was saved, which kept a PASS on disk and on the console for a run that exited 1 with its
+    lock still there (Codex's review of lane 1108-t, finding 2)."""
+    errors = []
+    for action, release in (("close", lambda: os.close(lock)), ("unlink", lock_path.unlink)):
+        try:
+            release()
+        except BaseException as error:
+            errors.append(f"{action}: {type(error).__name__}: {error}")
+            print(f"LOCK_RELEASE_FAILED {action}: {type(error).__name__}: {error}", flush=True)
+    report["lockReleased"] = not errors
+    if errors:
+        report["lockReleaseErrors"] = errors
+    return not errors
 
 
 def main() -> int:
@@ -1635,21 +1659,23 @@ def main() -> int:
         # own, so one that fails cannot skip the next, the artefacts' identities are recorded on every exit path, and the
         # report is written whatever happens. Restore and rebuild used to share one try (a failed rebuild recorded no
         # identities), an interrupt skipped the rebuild and left a mutant's DLLs, and a failed report write lost the run.
-        if runner is not None and finish_run(runner, report, families, tuple(selected), interrupted, baseline_artifacts):
+        if runner is None:
+            # The constructor failed while it backed the sources up, so nothing was mutated or rebuilt; the families are
+            # known, and their artefacts are recorded as on every other exit path (Codex's review, finding 1).
+            report.update(finalArtifacts=final_artifacts(families), finalArtifactsMatchBaseline=None)
+        elif finish_run(runner, report, families, tuple(selected), interrupted, baseline_artifacts):
+            failed = True
+        if not release_lock(lock, lock_path, report):
             failed = True
         if failed and report["verdict"] == "PASS":
             report["verdict"] = "FAIL"
         report["finishedUtc"] = utc_now()
         if not write_report(evidence, report):
             failed = True
-        for action, release in (("close", lambda: os.close(lock)), ("unlink", lock_path.unlink)):
-            try:
-                release()
-            except BaseException as error:
-                failed = True
-                print(f"LOCK_RELEASE_FAILED {action}: {type(error).__name__}: {error}", flush=True)
+    # The verdict written, printed and returned agree: PASS only when nothing failed, the lock's release included.
     print(json.dumps({"verdict": report["verdict"], "witnesses": len(report["witnesses"]),
                       "sourceBytesRestored": report.get("sourceBytesRestored", False),
+                      "lockReleased": report.get("lockReleased", False),
                       "report": str(evidence / "results.json")}, indent=2), flush=True)
     return 1 if failed else 0
 

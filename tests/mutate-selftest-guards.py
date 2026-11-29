@@ -31037,24 +31037,63 @@ CASES = (
      b'    except ValueError as error:\n        print("REPORT_WRITE_FAILED " + type(error).__name__',
      None, None, MUTATION_UNITTESTS, None,
      "test_pin_a_report_that_cannot_be_written_goes_to_stdout"),
+    # Re-pointed on lane/1108-t2 (Codex's review, finding 2): the release moved into release_lock(), which records its
+    # outcome before the report is written. Same intent: the release runs unguarded again.
     ("lane 1108-t: pin exit path releases its lock unguarded again (N-shared-runner-exit-paths-01)",
      PIN_DIAGNOSTIC_RUNNER_PY,
-     b'        for action, release in (("close", lambda: os.close(lock)), ("unlink", lock_path.unlink)):\n'
-     b'            try:\n'
-     b'                release()\n'
-     b'            except BaseException as error:\n'
-     b'                failed = True\n'
-     b'                print(f"LOCK_RELEASE_FAILED {action}: {type(error).__name__}: {error}", flush=True)\n',
-     b'        os.close(lock)\n'
-     b'        lock_path.unlink()\n',
+     b'        try:\n'
+     b'            release()\n'
+     b'        except BaseException as error:\n'
+     b'            errors.append(f"{action}: {type(error).__name__}: {error}")\n'
+     b'            print(f"LOCK_RELEASE_FAILED {action}: {type(error).__name__}: {error}", flush=True)\n',
+     b'        release()\n',
      None, None, MUTATION_UNITTESTS, None,
-     "test_pin_a_lock_that_cannot_be_removed_fails_the_run_after_the_report"),
+     "test_pin_a_lock_that_cannot_be_removed_fails_every_verdict"),
+    # Re-pointed on lane/1108-t2: final_artifacts takes the groups (so a Runner that never started can be recorded).
     ("lane 1108-t: hygiene exit path records the artefacts only after a successful rebuild (N-shared-runner-exit-paths-01)",
      os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
-     b'    report["finalArtifacts"] = final_artifacts(runner)\n',
-     b'    if report["artifactsRestored"] is True:\n        report["finalArtifacts"] = final_artifacts(runner)\n',
+     b'    report["finalArtifacts"] = final_artifacts(runner.groups)\n',
+     b'    if report["artifactsRestored"] is True:\n        report["finalArtifacts"] = final_artifacts(runner.groups)\n',
      None, None, MUTATION_UNITTESTS, None,
      "test_hygiene_a_failed_rebuild_still_records_the_artefacts"),
+    # Codex's review of lane 1108-t (lane/1108-t2). Finding 1: a Runner that could not start records no artefacts again.
+    # Finding 2: the lock's outcome or a failed report write leaves PASS in the saved or printed verdict again.
+    ("lane 1108-t2: pin records no artefacts when its Runner cannot start (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'            report.update(finalArtifacts=final_artifacts(families), finalArtifactsMatchBaseline=None)\n',
+     b'            report.update(finalArtifactsMatchBaseline=None)\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_runner_that_cannot_start_still_records_the_artefacts"),
+    ("lane 1108-t2: hygiene records no artefacts when its Runner cannot start (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'        report.update(finalArtifacts=final_artifacts(groups))\n',
+     b'        pass\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_runner_that_cannot_start_still_reports"),
+    ("lane 1108-t2: pin folds the verdict before the lock is released, so it saves PASS (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'        if not release_lock(lock, lock_path, report):\n'
+     b'            failed = True\n'
+     b'        if failed and report["verdict"] == "PASS":\n'
+     b'            report["verdict"] = "FAIL"\n',
+     b'        if failed and report["verdict"] == "PASS":\n'
+     b'            report["verdict"] = "FAIL"\n'
+     b'        if not release_lock(lock, lock_path, report):\n'
+     b'            failed = True\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_lock_that_cannot_be_removed_fails_every_verdict"),
+    ("lane 1108-t2: pin prints PASS in the report it could not write (N-shared-runner-exit-paths-01)",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'        if report.get("verdict") == "PASS":\n            report["verdict"] = "FAIL"\n',
+     b'',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_pin_a_report_that_cannot_be_written_goes_to_stdout"),
+    ("lane 1108-t2: hygiene prints PASS in the report it could not write (N-shared-runner-exit-paths-01)",
+     os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
+     b'        if report.get("verdict") == "PASS":\n            report["verdict"] = "FAIL"\n',
+     b'',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_hygiene_a_report_that_cannot_be_written_goes_to_stdout"),
     ("lane 1108-t: hygiene exit path loses the report when results.json cannot be written (N-shared-runner-exit-paths-01)",
      os.path.join(REPO, "tests", "run_agentbroker_hygiene_mutations.py"),
      b'    except BaseException as error:\n        print(f"REPORT_WRITE_FAILED',
