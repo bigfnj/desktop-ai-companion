@@ -9,7 +9,7 @@ Keep this checkout idle while it runs. Raw captures and the summary remain under
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('all','clock-early','clock-late','ready-before-close','retry-omitted','diagnostic-omitted','actual-fixture-helper-bypassed','child-timeout-named','child-exit-named','cleanup-label-kept')][string]$Case='all',
+    [ValidateSet('all','clock-early','clock-late','ready-before-close','retry-omitted','diagnostic-omitted','actual-fixture-helper-bypassed','child-timeout-named','child-exit-named','cleanup-label-kept','child-timeout-survives-teardown')][string]$Case='all',
     [switch]$Execute
 )
 $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
@@ -35,7 +35,15 @@ $cases=@(
     # failure; the defect they guard is the catch-all, so each is killed by putting that mapping back.
     @{name='child-timeout-named';path=$positive;old='$childBudgetMs=60000;';new='$childBudgetMs=1;';label='READY_CHILD_TIMEOUT baseline did not exit within 1 ms'},
     @{name='child-exit-named';path=$unit;old="if (mode !== '--baseline') throw new Error('unexpected mode');";new="throw new Error('unexpected mode');";label='READY_CHILD_UNEXPECTED_EXIT baseline exit=1 child=READY_UNEXPECTED_EXECUTION'},
-    @{name='cleanup-label-kept';path=$positive;old="if (Test-Path -LiteralPath `$ownedRoot) { throw 'READY_SCRATCH_REMAINS' }";new="if (`$true) { throw 'READY_SCRATCH_REMAINS' }";label='READY_SCRATCH_REMAINS'}
+    @{name='cleanup-label-kept';path=$positive;old="if (Test-Path -LiteralPath `$ownedRoot) { throw 'READY_SCRATCH_REMAINS' }";new="if (`$true) { throw 'READY_SCRATCH_REMAINS' }";label='READY_SCRATCH_REMAINS'},
+    # lane/1108-t2, Codex's review of lane 1108-t, finding 3: the baseline child times out (1 ms) AND cannot be stopped (no
+    # kill, so a node that has not started yet is still running at teardown). The timeout keeps its child and budget, and
+    # the teardown failure is named beside it; a teardown that throws from its finally replaced the timeout. Two edits,
+    # applied in order, each anchored exactly once.
+    @{name='child-timeout-survives-teardown';path=$positive;pairs=@(
+        @('$childBudgetMs=60000;','$childBudgetMs=1;'),
+        @('if (-not $Process.HasExited) { $Process.Kill($true); [void]$Process.WaitForExit(5000) }','if ($false) { }'));
+      label='READY_CHILD_TIMEOUT baseline did not exit within 1 ms; cleanup: READY_CHILD_CLEANUP_FAILED baseline'}
 )
 if ($Case -ne 'all') { $cases=@($cases|Where-Object { $_.name -ceq $Case }) }
 if (-not $Execute) { $cases|ForEach-Object { Write-Output ('PLAN: '+$_.name+' -> '+$_.label) }; Write-Output 'PLAN_ONLY: no files changed or children started.'; return }
@@ -101,8 +109,14 @@ try {
         Check-Positive (Capture ($item.name+'-healthy') $exe $arguments) $isClock
         $original=[IO.File]::ReadAllBytes($item.path); $originalHash=ByteHash $original
         $text=$utf8.GetString($original)
-        Need (($text.Split($item.old,[StringSplitOptions]::None).Count-1) -eq 1) 'READINESS_MUTATION_ANCHOR_ONCE'
-        $mutated=$utf8.GetBytes($text.Replace($item.old,$item.new)); $mutatedHash=ByteHash $mutated
+        # A case is one old/new pair, or (lane/1108-t2) an ordered list of pairs, each anchored exactly once in the text
+        # the earlier pairs left.
+        if ($item.ContainsKey('pairs')) { $pairs=@($item.pairs) } else { $pairs=@(,@($item.old,$item.new)) }
+        foreach ($pair in $pairs) {
+            Need (($text.Split($pair[0],[StringSplitOptions]::None).Count-1) -eq 1) 'READINESS_MUTATION_ANCHOR_ONCE'
+            $text=$text.Replace($pair[0],$pair[1])
+        }
+        $mutated=$utf8.GetBytes($text); $mutatedHash=ByteHash $mutated
         $build=$null; $restoredBuild=$null
         [IO.File]::WriteAllBytes($item.path,$mutated)
         try {
