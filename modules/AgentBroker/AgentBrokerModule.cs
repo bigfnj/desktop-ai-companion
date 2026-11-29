@@ -43,11 +43,12 @@ public sealed partial class AgentBrokerModule : IModule
         Id = "agentbroker",
         Name = "AgentBroker",
         Version = "1.10.8",  // When the Codex connection the broker uses is not found, Status and a refused sender say so at once;
-                             //        the pane names why the worker stopped, shows this broker's short ID, gives shorter client
-                             //        lines that promise no wake and states the clock fix once; a forward to a paired broker that
-                             //        never answers is retried instead of marked uncertain, and that broker's own refusal no longer
-                             //        reads as the recipient's; a shared attachment pull is cleaned up once and quotas recount
-                             //        after the attachments folder is restored (the AgentBroker backlog campaign of 2026-11-28).
+                             //        the pane shows the worker's exit code when available and explains exit 73, shows this
+                             //        broker's short ID, gives shorter client lines that promise no wake and states the clock fix
+                             //        once; a forward to a paired broker can be retried when its connection times out before
+                             //        connecting, and that broker's own refusal no longer reads as the recipient's; a shared
+                             //        attachment pull's cancellation source is disposed once, and quotas recount after the
+                             //        attachments folder is restored (the AgentBroker backlog campaign of 2026-11-28).
                              // 1.10.7: no change you will notice. It picks up the burn-down's shared code: ModuleKit is built without a
                              //        Source Link record and its self-test host was extended, ModuleKit and this module build at the
                              //        SDK's warning level instead of a pinned 4, and the worker publish step's staging cleanup
