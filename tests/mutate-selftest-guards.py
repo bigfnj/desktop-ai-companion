@@ -31070,6 +31070,18 @@ CASES = (
      b'    runner = Runner(evidence, selected, inventory, extras)\n    healthy = None\n    primary = None\n    try:\n',
      None, None, MUTATION_UNITTESTS, None,
      "test_hygiene_a_runner_that_cannot_start_still_reports"),
+    # N-bd-w6-reminder-1-02: the cancellation check's fixture now waits 30 s, so only the cancellation ends the wait (a 50 ms
+    # stall failed the old 15 ms fixture every time). This puts back the defect the check exists for: a cancelled caller
+    # discards the UAC operation it already submitted. A documented two-label owner: the retry after that cancellation then
+    # submits a second elevation, which the next check names.
+    ("lane 1108-t: firewall: a cancelled caller discards the submitted UAC operation (N-bd-w6-reminder-1-02)",
+     os.path.join(REPO, "modules", "AgentBroker", "LanFirewallLauncher.cs"),
+     b"                if (ReferenceEquals(inFlight, launch) && launch.IsCompleted) inFlight = null;\n",
+     b"                if (ReferenceEquals(inFlight, launch) && (launch.IsCompleted || token.IsCancellationRequested)) inFlight = null;\n",
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     ("firewall: caller cancellation does not discard an already-submitted UAC operation",
+      "firewall: retries after caller timeout or cancellation cannot submit a second elevation")),
     # ---- lane bl/d ----
     # Backlog burn-down 2026-11-25, lane D (host-modules). Classic window geometry in FormCompanion, graded by
     # --hardening-selftest's staged pets. "lane bl/d:" for one --only.
