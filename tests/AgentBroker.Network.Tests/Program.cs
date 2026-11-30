@@ -59,6 +59,11 @@ try
         await FederationBoundaryChecks.RunAsync(scratch, Identity, Check);
         Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
     }
+    if (args.SequenceEqual(["--mailbox-forward-only"]))
+    {
+        await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
+        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+    }
     if (args.Contains("--paired-admission-only"))
     {
         Console.WriteLine("WITNESS: AUTHENTICATED_PAIRED_ADMISSION_EXECUTED");
@@ -242,6 +247,7 @@ try
         Check(persisted.BrokerId == brokerId && identity.Fingerprint == fingerprint && persisted.Peers().Single() == peerB, "restart preserves broker identity and explicit certificate-pinned trust");
     await PairedReconnectChecks.RunAsync(scratch, Identity, Check);
     await PairedAdmissionChecks.RunAsync(scratch, Identity, Check);
+    await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
     await FederationBoundaryChecks.RunAsync(scratch, Identity, Check);
     await AttachmentFederationChecks.RunAsync(scratch, Identity, Check);
     Console.WriteLine($"RESULT=PASS assertions={assertions}");
@@ -325,6 +331,8 @@ sealed class Node : IAsyncDisposable
         app.Use(async (context, next) => {
             if (context.Request.Path.StartsWithSegments("/federation") && probe.BeforeResponse is { } beforeResponse)
                 context.Response.OnStarting(() => beforeResponse(context));
+            if (context.Request.Path.StartsWithSegments("/federation/mailbox-only") && probe.BeforeMailbox is { } beforeMailbox &&
+                await beforeMailbox(context)) return;
             if (context.Request.Path == "/federation/messages" && probe.BeforeMessages is { } beforeMessages &&
                 await beforeMessages(context)) return;
             if (context.Request.Path.StartsWithSegments("/federation/receipts") && probe.BeforeReceipt is { } beforeReceipt &&
@@ -416,6 +424,7 @@ sealed class Node : IAsyncDisposable
 sealed class PairingProbe
 {
     public Func<HttpContext, Task<bool>>? BeforeMessages;
+    public Func<HttpContext, Task<bool>>? BeforeMailbox;
     public Func<HttpContext, Task<bool>>? BeforeReceipt;
     public Func<HttpContext, Task>? BeforeResponse;
     public Func<HttpContext, Task<bool>>? BeforeInfo;

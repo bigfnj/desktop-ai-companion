@@ -91,6 +91,7 @@ public sealed partial class PeerFederation
             // Only this broker's own outstanding message, only to the broker it is addressed to, only while attachments are on.
             if (attachments is not { Enabled: true } || receipt is null || receipt.Message.Sender.BrokerId != store.BrokerId ||
                 receipt.Message.Recipient.BrokerId != caller ||
+                !store.MayServePeerAttachment(receipt, AttachmentCodes.FetchPending) ||
                 receipt.Status is not (MessageStatus.Accepted or MessageStatus.Submitting) || receipt.Message.ExpiresAt <= Now ||
                 AttachmentEnvelope.TryParse(receipt.Message.Text, out var envelope) != AttachmentParse.Valid ||
                 index < 0 || index >= envelope!.Attachments.Count) return Results.NotFound();
@@ -141,10 +142,11 @@ public sealed partial class PeerFederation
 
     // The /federation/messages admission, after the body read and the paired-identity recheck. Ordinary text goes straight
     // to the store; an envelope is admitted only once every file is verified in quarantine AND still there.
-    private async Task<IResult> AcceptMessageAsync(HttpContext c, Guid caller, BrokerMessage message)
+    private async Task<IResult> AcceptMessageAsync(HttpContext c, Guid caller, BrokerMessage message,
+        SenderPrincipal principal = SenderPrincipal.PairedBroker)
     {
         // R0: a retry of an admitted message never pulls again; the store's idempotent path answers it.
-        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);
+        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller, principal), Json);
         var parse = AttachmentEnvelope.TryParse(message.Text, out var envelope);
         var attachments = Attachments;
         string textSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(message.Text)));
@@ -152,7 +154,7 @@ public sealed partial class PeerFederation
         // F-15 and round 2b (M2, M3): one message ID, one text. While a pull for this ID runs, or a received folder holds files
         // for it, any other text under the ID from the same broker, another envelope or plain text, is refused.
         if (attachments is not null) RequireOneText(key, textSha256, attachments);
-        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);
+        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, principal), Json);
         var peer = store.Peers().SingleOrDefault(candidate => candidate.BrokerId == caller);
         // R3, before anything else: a broker the owner has not allowed learns only that.
         if (attachments is not { Enabled: true } || !attachments.Policy.Allows(peer))
@@ -165,9 +167,9 @@ public sealed partial class PeerFederation
         if (!PullStarted(key)) RequireAdmissible(caller, message);
         BeforePullLookup?.Invoke();
         var state = GetOrStartPull(peer!, message, envelope!, textSha256, attachments);
-        if (state is null) return Defer(key, message, caller);
+        if (state is null) return Defer(key, message, caller, principal);
         try { await state.Task.WaitAsync(AttachmentInlineWait, TimeProvider.System, c.RequestAborted); }
-        catch (TimeoutException) { return Defer(key, message, caller); }
+        catch (TimeoutException) { return Defer(key, message, caller, principal); }
         switch (state.Task.Result)
         {
             case PullOutcome.Verified:
@@ -193,7 +195,7 @@ public sealed partial class PeerFederation
                     otherText = !known && attachments.ReceivedEnvelopeSha256(caller, message.Id) is { } recorded && recorded != textSha256;
                     if (known || present && allowed && !otherText)
                     {
-                        try { admitted = store.Accept(message, caller, SenderPrincipal.PairedBroker); }
+                        try { admitted = store.Accept(message, caller, principal); }
                         catch (BrokerException)
                         {
                             Abandon(key, attachments);
@@ -215,7 +217,7 @@ public sealed partial class PeerFederation
                 // Round 7: the folder and its files belong to the first text, so nothing is deleted; this forward's state goes.
                 if (otherText)
                     throw new BrokerException(AttachmentCodes.EnvelopeInvalid, "A different text was sent under a message ID whose attachments are held.");
-                return Defer(key, message, caller);
+                return Defer(key, message, caller, principal);
             case PullOutcome.Mismatch:
                 Abandon(key, attachments);
                 throw new BrokerException(AttachmentCodes.Mismatch, "An attachment did not match its declared size or SHA-256.");
@@ -235,7 +237,7 @@ public sealed partial class PeerFederation
             default:
                 // Transient: the next forward starts a fresh pull (verified files are kept), within the deferral bound.
                 Drop(key, state, attachments);
-                return Defer(key, message, caller);
+                return Defer(key, message, caller, principal);
         }
     }
 
@@ -272,13 +274,13 @@ public sealed partial class PeerFederation
     // (S-017, item 5): unless another forward of this message admitted it while this one waited for the admission gate in
     // Abandon; then its folder stays and the store's idempotent path answers this forward too (the R0 test; after a revoke
     // the store answers unpaired_peer instead, and the folder still stays).
-    private IResult Defer((Guid Peer, Guid Message) key, BrokerMessage message, Guid caller)
+    private IResult Defer((Guid Peer, Guid Message) key, BrokerMessage message, Guid caller, SenderPrincipal principal)
     {
         long? first;
         lock (attachmentGate) first = firstPull.TryGetValue(key, out long started) ? started : null;
         if (first is null || clock.GetElapsedTime(first.Value) < AttachmentDeferralBound)
             throw new BrokerException(AttachmentCodes.FetchPending, "The attachments are still being fetched; retry later.");
-        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller, SenderPrincipal.PairedBroker), Json);
+        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller, principal), Json);
         throw new BrokerException(AttachmentCodes.FetchFailed, "The attachments could not be fetched in time.");
     }
 

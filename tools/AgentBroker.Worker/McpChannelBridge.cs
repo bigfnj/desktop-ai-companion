@@ -56,7 +56,8 @@ internal static class ChannelGate
         var message = receipt.Message;
         if (receipt.Status != MessageStatus.Accepted || message.Recipient != self) return (ChannelDecision.Defer, "not_pending_for_this_channel");
         if (receipt.Reason is SenderAdmission.UnverifiedReason or SenderAdmission.LegacyReason or SenderAdmission.ConversationReason
-            or SenderAdmission.IncompleteReason or SenderAdmission.EvidenceReason or "sender_identity_conflict")
+            or SenderAdmission.IncompleteReason or SenderAdmission.EvidenceReason or SenderAdmission.PairedMailboxReason
+            or SenderAdmission.PeerSupportRequired or "sender_identity_conflict")
             return (ChannelDecision.Defer, receipt.Reason);
         // Without the owner's current choices nothing is pushed: fail closed and try again on the next pass.
         if (snapshot is null || snapshot.BrokerId != self.BrokerId) return (ChannelDecision.Defer, "broker_state_unavailable");

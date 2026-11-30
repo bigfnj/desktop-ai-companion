@@ -278,7 +278,8 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
 
     private async Task RunAsync(CancellationToken stop)
     {
-        await Task.WhenAll(new[] { GuardAsync("discovery", DiscoverAsync, stop), GuardAsync("receipts", ReceiptLoopAsync, stop) }
+        await Task.WhenAll(new[] { GuardAsync("discovery", DiscoverAsync, stop), GuardAsync("receipts", ReceiptLoopAsync, stop),
+            GuardAsync("mailbox_peer", MailboxPeerLoopAsync, stop) }
             .Concat(Enumerable.Range(0, 4).Select(_ => GuardAsync("delivery", DeliveryLoopAsync, stop))));
     }
 
@@ -591,14 +592,18 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
-            if (!store.CanStartSubmission(claim)) result = new(AdapterAdmission.DeferredNotSubmitted, "sender_admission_unavailable");
+            bool mailboxOnly = store.IsMailboxOnlyOutbound(receipt);
+            if (!store.CanStartSubmission(claim)) result = new(AdapterAdmission.DeferredNotSubmitted,
+                mailboxOnly ? SenderAdmission.PeerSupportRequired : "sender_admission_unavailable");
             else if (receipt.Message.Recipient.BrokerId != store.BrokerId)
             {
                 var peer = store.Peers().SingleOrDefault(p => p.BrokerId == receipt.Message.Recipient.BrokerId);
                 if (peer is null) return; // RevokePeer already resolves this claim truthfully.
-                var remote = await federation.SubmitAsync(peer, receipt.Message, deadline.Token);
-                if (remote.Message != receipt.Message) throw new BrokerException("receipt_mismatch", "Peer returned a different receipt.");
-                result = new(remote.Status switch
+                var remote = mailboxOnly
+                    ? federation is IMailboxOnlyPeerFederation capable ? await capable.SubmitMailboxOnlyAsync(peer, receipt.Message, deadline.Token) : null
+                    : await federation.SubmitAsync(peer, receipt.Message, deadline.Token);
+                if (remote is not null && remote.Message != receipt.Message) throw new BrokerException("receipt_mismatch", "Peer returned a different receipt.");
+                result = remote is null ? new(AdapterAdmission.DeferredNotSubmitted, SenderAdmission.PeerSupportRequired) : new(remote.Status switch
                 {
                     MessageStatus.Delivered => AdapterAdmission.Delivered,
                     MessageStatus.Held => AdapterAdmission.Held,
@@ -608,7 +613,8 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
                 // A paired broker that answers the forward itself with Expired: the same peer_expired reason and notice as
                 // the receipt loop's BrokerStore.RecordPeerReceipt (Codex 01a1855c's review of 3f6c2a3).
                 }, remote.Status == MessageStatus.Expired ? "peer_expired" : remote.Status == MessageStatus.Refused
-                    ? PeerReceiptPolicy.KnownRefusalReason(remote.Reason) ?? "peer_receipt" : "peer_receipt");
+                    ? PeerReceiptPolicy.KnownRefusalReason(remote.Reason) ?? "peer_receipt" :
+                    mailboxOnly && remote.Status == MessageStatus.Accepted ? SenderAdmission.PairedMailboxReason : "peer_receipt");
             }
             else
             {
@@ -699,6 +705,7 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
                 {
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                     deadline.CancelAfter(TimeSpan.FromSeconds(1));
+
                     var remote = await federation.GetReceiptAsync(peer, message.Message.Id, deadline.Token);
                     if (remote?.Message != message.Message || remote.Status is not
                         (MessageStatus.Delivered or MessageStatus.Held or MessageStatus.Refused or MessageStatus.Expired)) continue;

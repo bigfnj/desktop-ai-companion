@@ -29,8 +29,8 @@ public sealed partial class BrokerStore
             snapshot = JsonSerializer.Deserialize<PrivateSnapshot>(stream, JournalJson);
         }
         if (snapshot is not { Version: 1 } || snapshot.BrokerId != state.BrokerId || snapshot.Messages is null ||
-            snapshot.History is null || snapshot.Order is null || snapshot.Messages.Count > limits.MaximumMessages ||
-            snapshot.Order.Count > 2L * limits.MaximumMessages || (long)snapshot.History.Count + snapshot.Messages.Count > limits.MaximumTombstones)
+            snapshot.History is null || snapshot.Order is null ||
+            !FitsPrivateFile(limits, snapshot.Messages.Count, snapshot.History.Count, snapshot.Order.Count))
             throw InvalidPrivateMailbox();
 
         var messages = state.Messages.ToDictionary(r => r.Message.Id);
@@ -95,6 +95,10 @@ public sealed partial class BrokerStore
     private static bool ValidPrivateAdmission(SenderPrincipal principal, bool protectedConversation) =>
         Enum.IsDefined(principal) && (!SenderAdmission.CanActuate(principal) || protectedConversation);
 
+    internal static bool FitsPrivateFile(BrokerLimits limits, int messages, int history, int order) =>
+        messages <= limits.MaximumMessages && (long)messages + history <= limits.MaximumTombstones &&
+        order <= 2L * limits.MaximumMessages;
+
     private static InvalidDataException InvalidPrivateMailbox() =>
         new("Protected mailbox state is incompatible or invalid. Its files were preserved for recovery.");
 
@@ -109,8 +113,7 @@ public sealed partial class BrokerStore
                 .Select(t => new PrivateHistory(t, t.Principal, t.ProtectedConversation)).ToList(),
             retained.Count == 0 ? [] : messages.Select(r => new MailOrder(r.Message.Id, SenderAdmission.Fingerprint(state.BrokerId, r.Message))).ToList());
 
-        if (retained.Count > limits.MaximumMessages || (long)retained.Count + snapshot.History.Count > limits.MaximumTombstones ||
-            snapshot.Order.Count > 2L * limits.MaximumMessages) throw InvalidPrivateMailbox();
+        if (!FitsPrivateFile(limits, retained.Count, snapshot.History.Count, snapshot.Order.Count)) throw InvalidPrivateMailbox();
         WritePrivateFile(PrivateMailboxPath, snapshot);
     }
 }
