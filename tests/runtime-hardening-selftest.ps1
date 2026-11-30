@@ -8385,6 +8385,54 @@ function Get-NullEnvRestoreSites([System.Management.Automation.Language.Ast]$Ast
         $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
         $node.Member.Value -ieq $Member
     }
+    # The variable a SetEnvironmentVariable call names, and the one a Remove-Item of Env: removes, resolved the same way:
+    # 'lit:<name>' for a literal ('NAME', 'Env:NAME', a bare Env:NAME), 'var:<variable>' for $variable and
+    # ('Env:' + $variable). Anything else (an expandable string, a member, a call) is $null, and an unresolved name never
+    # matches, so a guard whose names cannot be read statically is refused (Codex's review of 9a97f47d).
+    $nameKey = {
+        param($node)
+        $node = & $unwrap $node
+        if ($node -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return 'lit:' + $node.Value.ToLowerInvariant() }
+        if ($node -is [System.Management.Automation.Language.VariableExpressionAst] -and -not $node.VariablePath.DriveName) {
+            return 'var:' + $node.VariablePath.UserPath.ToLowerInvariant()
+        }
+        return $null
+    }
+    $envPathKey = {
+        param($node)
+        $node = & $unwrap $node
+        if ($node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match '^(?i)env:\\?(.+)$') {
+            return 'lit:' + $Matches[1].ToLowerInvariant()
+        }
+        if ($node -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+            $node.Operator -eq [System.Management.Automation.Language.TokenKind]::Plus -and
+            $node.Left -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $node.Left.Value -match '^(?i)env:\\?$') {
+            return & $nameKey $node.Right
+        }
+        return $null
+    }
+    # The key a Remove-Item statement removes, or $null: its -LiteralPath/-Path argument, else its first positional one.
+    $removedKey = {
+        param($statement)
+        if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or $statement.PipelineElements.Count -ne 1) { return $null }
+        $command = $statement.PipelineElements[0]
+        if ($command -isnot [System.Management.Automation.Language.CommandAst] -or $command.GetCommandName() -ine 'Remove-Item') { return $null }
+        $elements = $command.CommandElements
+        $positional = $null
+        for ($i = 1; $i -lt $elements.Count; $i++) {
+            $element = $elements[$i]
+            if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
+                $value = $element.Argument
+                if ($null -eq $value -and $element.ParameterName -notmatch '^(?i)(Force|Recurse|WhatIf|Confirm|Verbose|Debug)$' -and
+                    $i + 1 -lt $elements.Count) { $i++; $value = $elements[$i] }
+                if ($element.ParameterName -match '^(?i)(LiteralPath|Path|PSPath|LP)$') { return & $envPathKey $value }
+            }
+            elseif ($null -eq $positional) { $positional = $element }
+        }
+        if ($null -eq $positional) { return $null }
+        return & $envPathKey $positional
+    }
     $saved = @{}
     foreach ($assignment in @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true))) {
         $right = $assignment.Right
@@ -8406,18 +8454,26 @@ function Get-NullEnvRestoreSites([System.Management.Automation.Language.Ast]$Ast
         $readBack = -not $literalNull -and $null -ne $root -and $saved.ContainsKey($root.ToLowerInvariant())
         if (-not $literalNull -and -not $readBack) { continue }
         $guarded = $false
-        if ($readBack) {
+        $setKey = & $nameKey $call.Arguments[0]
+        if ($readBack -and $null -ne $setKey) {
             $want = '$null -eq ' + $value.Extent.Text
             $parent = $call.Parent
             while ($null -ne $parent -and -not $guarded) {
                 if ($parent -is [System.Management.Automation.Language.IfStatementAst] -and $null -ne $parent.ElseClause -and
                     $call.Extent.StartOffset -ge $parent.ElseClause.Extent.StartOffset -and
                     $call.Extent.EndOffset -le $parent.ElseClause.Extent.EndOffset -and
-                    ($parent.Clauses[0].Item1.Extent.Text -replace '\s+', ' ') -ieq $want -and
-                    @($parent.Clauses[0].Item2.FindAll({ param($n)
-                        $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ieq 'Remove-Item' -and
-                        $n.Extent.Text -match '(?i)Env:' }, $true)).Count -ge 1) {
-                    $guarded = $true
+                    ($parent.Clauses[0].Item1.Extent.Text -replace '\s+', ' ') -ieq $want) {
+                    # The null branch must REMOVE THE SAME VARIABLE as one of its own top-level statements, reached before
+                    # any return, throw, exit, break or continue: a removal nested in another condition, loop or
+                    # scriptblock, or after a jump, may never run, and one of another variable leaves this one empty.
+                    foreach ($statement in $parent.Clauses[0].Item2.Statements) {
+                        if ($statement -is [System.Management.Automation.Language.ReturnStatementAst] -or
+                            $statement -is [System.Management.Automation.Language.ThrowStatementAst] -or
+                            $statement -is [System.Management.Automation.Language.ExitStatementAst] -or
+                            $statement -is [System.Management.Automation.Language.BreakStatementAst] -or
+                            $statement -is [System.Management.Automation.Language.ContinueStatementAst]) { break }
+                        if ((& $removedKey $statement) -ceq $setKey) { $guarded = $true; break }
+                    }
                 }
                 $parent = $parent.Parent
             }
@@ -8442,15 +8498,28 @@ if ($null -eq $table['B']) { Write-Output 'kept' }
 else { [Environment]::SetEnvironmentVariable('B', $table['B'], 'Process') }
 [Environment]::SetEnvironmentVariable('D', $computed, 'Process')
 [Environment]::SetEnvironmentVariable('E', 'literal', 'Process')
+foreach ($n in @('B')) { if ($null -eq $table[$n]) { Remove-Item -LiteralPath ('Env:' + $n) -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable($n, $table[$n], 'Process') } }
+if ($null -eq $keep) { Remove-Item Env:OTHER } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { if ($false) { Remove-Item -LiteralPath 'Env:A' } } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { return; Remove-Item -LiteralPath 'Env:A' } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { Remove-Item -LiteralPath "Env:$n" } else { [Environment]::SetEnvironmentVariable("$n", $keep, 'Process') }
+foreach ($n in @('B')) { if ($null -eq $table[$n]) { Remove-Item -LiteralPath ('Env:' + $other) } else { [Environment]::SetEnvironmentVariable($n, $table[$n], 'Process') } }
 '@
 $nullEnvFixtureTokens = $null
 $nullEnvFixtureErrors = $null
 $nullEnvFixtureAst = [System.Management.Automation.Language.Parser]::ParseInput($nullEnvFixture, [ref]$nullEnvFixtureTokens, [ref]$nullEnvFixtureErrors)
 $nullEnvFixtureSites = Get-NullEnvRestoreSites $nullEnvFixtureAst
-$nullEnvFixtureFlagged = (@($nullEnvFixtureSites | Where-Object { -not $_.Guarded } | ForEach-Object { $_.Line }) -join ',')
+$nullEnvFixtureFlagged = (@($nullEnvFixtureSites | Where-Object { -not $_.Guarded -and $_.Line -lt 16 } | ForEach-Object { $_.Line }) -join ',')
 Assert-True ($nullEnvFixtureErrors.Count -eq 0 -and $nullEnvFixtureFlagged -ceq '6,7,8,9,13' -and
-             @($nullEnvFixtureSites | Where-Object { $_.Guarded }).Count -eq 1) (
+             (@($nullEnvFixtureSites | Where-Object { $_.Guarded -and $_.Line -lt 16 } | ForEach-Object { $_.Line }) -join ',') -ceq '11') (
     "lane 1129-tools: WITNESS the null-restore scan flags a literal `$null, an unguarded read-back value and a guard that removes nothing, and passes the guarded restore (flagged lines $nullEnvFixtureFlagged)")
+# Codex's review of 9a97f47d: a null branch that removes ANOTHER variable (17, 21), whose removal is nested in a condition
+# (18) or follows a return (19), or whose names cannot be read statically (20) is no guard. Lines 11 and 16 (a literal
+# name and a variable name) are the guards that pass.
+$nullEnvFixtureLoose = (@($nullEnvFixtureSites | Where-Object { -not $_.Guarded -and $_.Line -ge 16 } | ForEach-Object { $_.Line }) -join ',')
+$nullEnvFixtureGuarded = (@($nullEnvFixtureSites | Where-Object { $_.Guarded -and $_.Line -ge 16 } | ForEach-Object { $_.Line }) -join ',')
+Assert-True ($nullEnvFixtureLoose -ceq '17,18,19,20,21' -and $nullEnvFixtureGuarded -ceq '16') (
+    "lane 1129-tools: the null-restore scan refuses a guard that removes another variable, removes it only conditionally or after a return, or names it dynamically (refused lines $nullEnvFixtureLoose, guarded lines $nullEnvFixtureGuarded)")
 $nullEnvGuarded = 0
 $nullEnvOffenders = New-Object 'Collections.Generic.List[string]'
 foreach ($nullEnvScript in $ciScripts) {

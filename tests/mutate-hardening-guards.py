@@ -852,9 +852,28 @@ CASES = (
     (
         "1129-tools: the null-restore scan takes a guard that removes nothing",
         HARDENING,
-        b"                        $n.Extent.Text -match '(?i)Env:' }, $true)).Count -ge 1) {\n",
-        b"                        $n.Extent.Text -match '(?i)Env:' }, $true)).Count -ge 0) {\n",
+        # Re-pointed with Codex's finding 2: the guard now reads the null branch's top-level statements, so "removes
+        # nothing" is any first statement taken as the removal.
+        b"                        if ((& $removedKey $statement) -ceq $setKey) { $guarded = $true; break }\n",
+        b"                        $guarded = $true; break\n",
         "WITNESS the null-restore scan flags a literal",
+    ),
+    # Codex's review of 9a97f47d: the guard's null branch is matched loosely again, by any removal it holds (another
+    # variable's) or by a removal nested in a condition or after a return.
+    (
+        "1129-tools: the null-restore guard accepts a removal of another variable again",
+        HARDENING,
+        b"                        if ((& $removedKey $statement) -ceq $setKey) { $guarded = $true; break }\n",
+        b"                        if ($null -ne (& $removedKey $statement)) { $guarded = $true; break }\n",
+        "the null-restore scan refuses a guard that removes another variable",
+    ),
+    (
+        "1129-tools: the null-restore guard accepts a nested or unreachable removal again",
+        HARDENING,
+        b"                    foreach ($statement in $parent.Clauses[0].Item2.Statements) {\n",
+        b"                    foreach ($statement in @($parent.Clauses[0].Item2.FindAll({ param($n)\n"
+        b"                        $n -is [System.Management.Automation.Language.PipelineAst] }, $true))) {\n",
+        "the null-restore scan refuses a guard that removes another variable",
     ),
     # N-tools-offline-checks-under-51-01: the offline runner keeps a pwsh parent's module path under Windows PowerShell
     # again, or stops handing its Python children (one starts Windows PowerShell) the Windows PowerShell path.
