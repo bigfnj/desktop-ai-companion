@@ -13,7 +13,9 @@ current worker snapshot, it shows paired-broker status unavailable beside any re
 The always-visible Clients line counts OK clients, notes and clients whose native opt-in is off. The full-width Clients
 card folds when no actionable warning or error remains; publisher-verified update-tolerant delivery notes and owner-chosen
 wake-off or discovery-off states do not keep it open. Configuration not checked, unattributed tools, an unregistered inbox,
-adapter errors and unknown or truncated notes keep it open. Connections, Coding agents and
+adapter errors and unknown or truncated notes keep it open. Since 1.10.12 the configuration check also runs once per
+broker connection, a client whose chats receive on their own addresses needs no inbox, tools listed by MCP traffic not
+attributed to Claude or Codex are information, and a publisher-verified delivery note carries no warning sign. Connections, Coding agents and
 the folded Reopen card follow together; the single Brokers card contains all pairing actions.
 For invitation pairing, use **Copy my invitation** on one workstation and **Pair from copied invitation**
 on the other. The first press previews the name, short ID and HTTPS authority; the second within 30 seconds

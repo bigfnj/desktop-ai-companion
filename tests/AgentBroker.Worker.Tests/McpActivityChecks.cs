@@ -20,6 +20,20 @@ internal static class McpActivityChecks
         { LanListenAddress = IPAddress.Loopback, EnableBrokerDiscovery = false };
         string? keyName = null;
         WorkerApplication? worker = null;
+        // Codex's review of f2e689d1, item 1: a connection that named itself, then nothing, then itself again holds ONE
+        // entry in the bounded order, so it is not evicted while fewer than the bound are remembered; past the bound the
+        // oldest connection goes.
+        var bounded = new McpActivityTracker();
+        bounded.RememberConnection("synthetic-reused", McpClientFamily.Claude);
+        bounded.RememberConnection("synthetic-reused", McpClientFamily.Other);
+        bounded.RememberConnection("synthetic-reused", McpClientFamily.Claude);
+        for (int index = 0; index < McpActivityTracker.MaximumRememberedConnections - 1; index++)
+            bounded.RememberConnection("synthetic-" + index, McpClientFamily.Codex);
+        bool keptAtBound = bounded.ConnectionFamily("synthetic-reused") == McpClientFamily.Claude;
+        bounded.RememberConnection("synthetic-overflow", McpClientFamily.Codex);
+        check(keptAtBound && bounded.ConnectionFamily("synthetic-reused") == McpClientFamily.Other &&
+            bounded.ConnectionFamily("synthetic-0") == McpClientFamily.Codex && bounded.ConnectionFamily("synthetic-overflow") == McpClientFamily.Codex,
+            "MCP_CONNECTION_ONE_ENTRY: a reused connection keeps one bounded entry and only the oldest goes past the bound");
         try
         {
             worker = await WorkerApplication.CreateAsync(options, []);
@@ -62,34 +76,87 @@ internal static class McpActivityChecks
                 Row(claude, McpClientFamily.Codex).LastSuccessfulRequestUtc is null && claude.LastToolsListUtc is null,
                 "verified Claude initialize name records only Claude and global request evidence");
 
-            var tools = await Rpc(client, "tools/list", new { });
-            check(tools.GetProperty("result").GetProperty("tools").GetArrayLength() == 18, "passive MCP observation preserves all current tool schemas");
-            await Until(() => worker.McpStatus.LastToolsListUtc is not null);
-            check(Row(worker.McpStatus, McpClientFamily.Other).LastToolsListUtc is not null &&
-                Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc is null,
-                "stateless legacy tools requests without client info remain Other instead of inheriting the last initialize family");
+            // Lane 1130-pane (AgentBroker 1.10.12): a stateless request inherits a family only from its OWN connection's
+            // initialize. Each NewClient has its own handler, so its own connection.
+            using (var other = NewClient(connection.McpEndpoint, connection.BearerToken!))
+            {
+                var tools = await Rpc(other, "tools/list", new { });
+                check(tools.GetProperty("result").GetProperty("tools").GetArrayLength() == 18, "passive MCP observation preserves all current tool schemas");
+                await Until(() => worker.McpStatus.LastToolsListUtc is not null);
+                check(Row(worker.McpStatus, McpClientFamily.Other).LastToolsListUtc is not null &&
+                    Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc is null,
+                    "a stateless tools request on another connection stays Other instead of inheriting any initialize family");
+            }
+            await Rpc(client, "tools/list", new { });
+            bool inherited = await Within(() => Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc is not null);
+            var claudeTools = Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc;
+            check(inherited && claudeTools is not null && Row(worker.McpStatus, McpClientFamily.Codex).LastToolsListUtc is null,
+                "MCP_CONNECTION_INHERITS_FAMILY: a stateless tools request on the connection whose own initialize named Claude is credited to Claude");
 
-            await Send(client, Initialize("codex-mcp-client"));
+            using var codexClient = NewClient(connection.McpEndpoint, connection.BearerToken!);
+            await Send(codexClient, Initialize("codex-mcp-client"));
             await Until(() => Row(worker.McpStatus, McpClientFamily.Codex).LastInitializeUtc is not null);
             check(Row(worker.McpStatus, McpClientFamily.Claude).LastInitializeUtc == Row(claude, McpClientFamily.Claude).LastInitializeUtc,
                 "Codex initialize evidence does not overwrite Claude's independent timestamp");
 
-            var perRequest = await Rpc(client, "tools/list", Metadata("codex-mcp-client"), modern: true);
-            check(perRequest.GetProperty("result").GetProperty("tools").GetArrayLength() == 18,
-                "2026 per-request MCP client metadata works without adding a session or initialize handshake");
-            await Until(() => Row(worker.McpStatus, McpClientFamily.Codex).LastToolsListUtc is not null);
-            check(Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc is null,
-                "SDK-validated per-request client info attributes only the actual Codex tools request");
+            using (var fresh = NewClient(connection.McpEndpoint, connection.BearerToken!))
+            {
+                var perRequest = await Rpc(fresh, "tools/list", Metadata("codex-mcp-client"), modern: true);
+                check(perRequest.GetProperty("result").GetProperty("tools").GetArrayLength() == 18,
+                    "2026 per-request MCP client metadata works without adding a session or initialize handshake");
+                await Until(() => Row(worker.McpStatus, McpClientFamily.Codex).LastToolsListUtc is not null);
+                check(Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc == claudeTools,
+                    "SDK-validated per-request client info attributes only the actual Codex tools request");
+            }
+
+            // Codex's review of f2e689d1, item 2 (with Codex's 4211 method): a connection's family is recorded only once its
+            // initialize succeeds. A malformed initialize never reaches the filter (the HTTP transport refuses it first), so
+            // the order itself is checked: just before the success-gated record, a valid Codex initialize on Claude's
+            // connection must still read Claude, and Codex once it completed. Claude's own initialize is then sent again.
+            string? recordedConnection = null;
+            McpClientFamily beforeRecord = McpClientFamily.Codex;
+            worker.McpActivity.BeforeConnectionRecorded = connectionId =>
+            {
+                recordedConnection = connectionId;
+                beforeRecord = worker.McpActivity.ConnectionFamily(connectionId);
+            };
+            await Send(client, Initialize("codex-mcp-client"));
+            worker.McpActivity.BeforeConnectionRecorded = null;
+            bool recordedAfter = recordedConnection is not null && worker.McpActivity.ConnectionFamily(recordedConnection) == McpClientFamily.Codex;
+            await Send(client, Initialize("claude-code"));
+            check(beforeRecord == McpClientFamily.Claude && recordedAfter &&
+                worker.McpActivity.ConnectionFamily(recordedConnection!) == McpClientFamily.Claude,
+                "MCP_INITIALIZE_RECORDED_ON_SUCCESS: a connection's family changes only once its own initialize has succeeded");
+            // Item 3: a request that names an unrecognized client is that client's (Other), even on Claude's connection.
+            var claudeBeforeNamed = Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc;
+            var otherBeforeNamed = Row(worker.McpStatus, McpClientFamily.Other).LastToolsListUtc;
+            await Rpc(client, "tools/list", Metadata("synthetic-third-party-client"), modern: true);
+            bool otherMoved = await Within(() => Row(worker.McpStatus, McpClientFamily.Other).LastToolsListUtc > otherBeforeNamed);
+            check(otherMoved && Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc == claudeBeforeNamed,
+                "MCP_NAMED_OTHER_NOT_INHERITED: a request naming an unrecognized client stays Other on a connection that named Claude");
+
+            // A registration on Claude's connection moves Claude's activity, but an inbox is attributed only by what the
+            // registration request itself named, never by its connection.
+            var claudeConnectionRegistration = Guid.NewGuid();
+            var onClaudeConnection = await Rpc(client, "tools/call", new { name = "register_agent", arguments = new {
+                clientId = claudeConnectionRegistration, incarnation = Guid.NewGuid(), label = "synthetic-connection-registration", isPrivate = true } });
+            check(!IsError(onClaudeConnection), "a registration on a named connection still succeeds");
+            bool credited = await Within(() => Row(worker.McpStatus, McpClientFamily.Claude).LastSuccessfulToolUtc is not null);
+            check(credited && (worker.McpStatus.Inboxes ?? []).All(inbox => inbox.SessionId != "mcp:" + claudeConnectionRegistration.ToString("D")),
+                "MCP_INBOX_NOT_INHERITED: a connection's family credits activity, never an inbox its registration request did not name");
 
             string beforeErrors = Serialize(worker.McpStatus);
             var missing = await Rpc(client, "tools/call", new { name = "synthetic_missing", arguments = new { } });
             var refused = await Rpc(client, "tools/call", new { name = "list_sessions", arguments = new { limit = 17 } });
             check(IsError(missing) && IsError(refused) && beforeErrors == Serialize(worker.McpStatus),
                 "missing tools and application-level tool errors do not count as successful MCP activity");
-            var registered = await Rpc(client, "tools/call", new { name = "register_agent", arguments = new {
-                clientId = Guid.NewGuid(), incarnation = Guid.NewGuid(), label = "synthetic-private-tool-content", isPrivate = true } });
-            check(!IsError(registered), "successful real broker tool is still executable through the observation filters");
-            await Until(() => Row(worker.McpStatus, McpClientFamily.Other).LastSuccessfulToolUtc is not null);
+            using (var anonymous = NewClient(connection.McpEndpoint, connection.BearerToken!))
+            {
+                var registered = await Rpc(anonymous, "tools/call", new { name = "register_agent", arguments = new {
+                    clientId = Guid.NewGuid(), incarnation = Guid.NewGuid(), label = "synthetic-private-tool-content", isPrivate = true } });
+                check(!IsError(registered), "successful real broker tool is still executable through the observation filters");
+                await Until(() => Row(worker.McpStatus, McpClientFamily.Other).LastSuccessfulToolUtc is not null);
+            }
 
             const string privateName = "synthetic-private-client-name";
             await Send(client, Initialize(privateName));
@@ -124,6 +191,15 @@ internal static class McpActivityChecks
     }
 
     private static McpClientActivityView Row(McpStatusView status, McpClientFamily family) => status.Clients.Single(row => row.Family == family);
+    // Its own handler, so its own connection pool and its own loopback connection (lane 1130-pane).
+    private static HttpClient NewClient(string endpoint, string bearer)
+    {
+        var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }, disposeHandler: true)
+        { BaseAddress = new(endpoint), Timeout = TimeSpan.FromSeconds(8) };
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/json, text/event-stream");
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+        return client;
+    }
     private static bool Empty(McpStatusView status) => status.Clients.Length == 3 && status.LastSuccessfulRequestUtc is null && status.LastToolsListUtc is null &&
         status.Clients.All(row => row.LastInitializeUtc is null && row.LastSuccessfulRequestUtc is null && row.LastToolsListUtc is null && row.LastSuccessfulToolUtc is null);
     private static string Serialize(McpStatusView status) => JsonSerializer.Serialize(status, ControlProtocol.Json);
@@ -152,6 +228,17 @@ internal static class McpActivityChecks
         using var document = JsonDocument.Parse(text);
         AdvisoryKindChecks.ObserveResponse(document.RootElement);
         return document.RootElement.Clone();
+    }
+    // Waits like Until but answers false at its deadline, so a missing behaviour fails its named check instead of throwing.
+    private static async Task<bool> Within(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+        while (!condition())
+        {
+            if (DateTime.UtcNow >= deadline) return false;
+            await Task.Delay(10);
+        }
+        return true;
     }
     private static async Task Until(Func<bool> condition)
     {

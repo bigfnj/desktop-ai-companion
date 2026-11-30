@@ -34,7 +34,9 @@ public sealed partial class AgentBrokerModule : IModule
     internal AgentClientSetup ClientSetup = new(new AgentClientCommand());
     internal ILanFirewallLauncher FirewallLauncher = new LanFirewallLauncher();
 
-    public AgentBrokerModule() : this(new BrokerControlClient(), null) { }
+    // Lane 1130-pane: the installed module checks client setup by itself once per broker connection; test fixtures built
+    // with the internal constructor do not unless they ask, so no fixture launches a check it did not plan.
+    public AgentBrokerModule() : this(new BrokerControlClient(), null) { AutoCheckClients = true; }
     internal AgentBrokerModule(IBrokerControlClient control, IWorkerSupervisor? supervisor)
     { this.control = control; this.supervisor = supervisor ?? new WorkerSupervisor(control); }
 
@@ -440,6 +442,9 @@ public sealed partial class AgentBrokerModule : IModule
         lanFirewallStatus = "";
         // A check compared the entry with the previous port, worker and data directory; it no longer applies.
         claudeInspection = null; codexInspection = null; clientSetupResults.Clear();
+        // Lane 1130-pane (Codex's review of 6655df48): the cleared verdicts earn a new automatic check, even when the
+        // restarted connection keeps its endpoint and ownership and so bumps no clientEpoch.
+        automaticCheckEpoch = -1;
         SetStatus(!settings.Enabled ? "Disabled" : dataDirectory is null ? "Module storage unavailable" :
             !settings.Valid ? "Invalid broker settings" : ui is null ? "UI dispatcher unavailable" : "Starting");
         var selected = settings;
@@ -573,6 +578,7 @@ public sealed partial class AgentBrokerModule : IModule
         // and offers show in the Brokers list, an incoming offer also in Pairing and the tray root, and only an
         // explicit press on one row or tray item sends pair-request, pair-approve or pair-reject.
         if (snapshot is null) return true;
+        StartAutomaticClientCheck(state);
         ReconcilePairingStatus();
         return true;
     }

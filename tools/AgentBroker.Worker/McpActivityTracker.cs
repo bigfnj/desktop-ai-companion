@@ -19,6 +19,14 @@ internal sealed class McpActivityTracker
     private readonly McpClientActivityView[] clients = [new(McpClientFamily.Other), new(McpClientFamily.Claude), new(McpClientFamily.Codex)];
     // Oldest first. Holds a session ID, an incarnation and a family only: no label, no client name.
     private readonly List<McpInboxAttributionView> inboxes = [];
+    // Lane 1130-pane (AgentBroker 1.10.12, the owner's decision of 2026-11-30): the endpoint is stateless, so only an
+    // initialize carries the client's name. A later request that names no client, on the SAME loopback connection, is
+    // credited to the family that connection's own successful initialize named, never to another connection's; a request
+    // that names an unrecognized client stays Other. Kestrel connection IDs, oldest first, one entry each, bounded; a
+    // label only, never an authentication, routing or authorization input, and never an inbox attribution.
+    internal const int MaximumRememberedConnections = 256;
+    private readonly Dictionary<string, McpClientFamily> connectionFamilies = new(StringComparer.Ordinal);
+    private readonly Queue<string> connectionOrder = new();
     private bool ready;
     private DateTimeOffset? lastRequest, lastToolsList;
 
@@ -64,6 +72,39 @@ internal sealed class McpActivityTracker
         }
     }
 
+    /// <summary>Records the family a connection's own SUCCESSFUL initialize named. A later successful initialize on the same
+    /// connection replaces it, an Other one included, so a connection never keeps a name it stopped giving. Each connection
+    /// has exactly one entry in the order, so eviction removes only the oldest connection (Codex's review of f2e689d1).</summary>
+    public void RememberConnection(string connectionId, McpClientFamily family)
+    {
+        if (string.IsNullOrEmpty(connectionId) || connectionId.Length > 128) return;
+        if (family is not (McpClientFamily.Claude or McpClientFamily.Codex)) family = McpClientFamily.Other;
+        lock (gate)
+        {
+            if (!connectionFamilies.ContainsKey(connectionId))
+            {
+                // Other is the lookup default, so a connection that never named a recognized client takes no entry and
+                // anonymous churn cannot evict useful labels (Codex, 4207).
+                if (family == McpClientFamily.Other) return;
+                while (connectionOrder.Count >= MaximumRememberedConnections)
+                    connectionFamilies.Remove(connectionOrder.Dequeue());
+                connectionOrder.Enqueue(connectionId);
+            }
+            connectionFamilies[connectionId] = family;
+        }
+    }
+
+    /// <summary>Test seam, null in production: runs with the connection id just before a successful initialize is
+    /// recorded, so a check can read the family the connection had until then (lane 1130-pane, Codex 4211).</summary>
+    internal Action<string>? BeforeConnectionRecorded { get; set; }
+
+    /// <summary>The family this connection's own initialize named, or Other.</summary>
+    public McpClientFamily ConnectionFamily(string connectionId)
+    {
+        if (string.IsNullOrEmpty(connectionId)) return McpClientFamily.Other;
+        lock (gate) return connectionFamilies.TryGetValue(connectionId, out var family) ? family : McpClientFamily.Other;
+    }
+
     internal static McpClientFamily Classify(string? name)
     {
         if (name is null || name.Length > 64) return McpClientFamily.Other;
@@ -82,14 +123,24 @@ internal sealed class McpActivityFilters(McpActivityTracker tracker, Guid broker
     // This object lives only in one HTTP request's Items. It contains no request id,
     // client name/version, header, label, text or server reference. A successful register_agent
     // call adds only the session ID and incarnation that call created.
-    private sealed class Observation(McpClientFamily family, McpObservedOperation operation)
+    // RequestFamily is what THIS request itself named (inbox attribution uses only that); Family may also come from the
+    // connection's own initialize (activity rows use it).
+    private sealed class Observation(McpClientFamily family, McpClientFamily requestFamily, McpObservedOperation operation,
+        string connection)
     {
+        public string Connection { get; } = connection;
         private int successful = operation is McpObservedOperation.Initialize or McpObservedOperation.Other ? 1 : 0;
         private int recorded;
         public McpClientFamily Family = family;
+        public McpClientFamily RequestFamily = requestFamily;
         public McpObservedOperation Operation { get; } = operation;
         public (string SessionId, Guid Incarnation)? Registration;
-        public void MarkSuccessful(McpClientFamily value) { Family = value; Volatile.Write(ref successful, 1); }
+        public void MarkSuccessful(McpClientFamily value)
+        {
+            // A request that named itself keeps that name; one that did not keeps what its connection named.
+            if (value != McpClientFamily.Other) { Family = value; RequestFamily = value; }
+            Volatile.Write(ref successful, 1);
+        }
         public bool TakeSuccess() => Volatile.Read(ref successful) == 1 && Interlocked.Exchange(ref recorded, 1) == 0;
     }
 
@@ -104,11 +155,17 @@ internal sealed class McpActivityFilters(McpActivityTracker tracker, Guid broker
                 RequestMethods.ToolsCall => McpObservedOperation.CallTool,
                 _ => McpObservedOperation.Other
             };
-            var family = McpActivityTracker.Classify(context.Server.ClientInfo?.Name);
+            string? named = context.Server.ClientInfo?.Name;
             if (operation == McpObservedOperation.Initialize && request.Params is JsonObject parameters &&
                 parameters["clientInfo"] is JsonObject client && client["name"] is JsonValue name &&
-                name.TryGetValue<string>(out var value)) family = McpActivityTracker.Classify(value);
-            http.Items[ObservationKey] = new Observation(family, operation);
+                name.TryGetValue<string>(out var value)) named = value;
+            var family = McpActivityTracker.Classify(named);
+            var own = family;
+            string connection = http.Connection.Id;
+            // Only a request that names no client at all inherits its connection's; one that names an unrecognized client
+            // stays Other. An initialize is recorded for its connection only once it succeeds (Outgoing).
+            if (operation != McpObservedOperation.Initialize && named is null) family = tracker.ConnectionFamily(connection);
+            http.Items[ObservationKey] = new Observation(family, own, operation, connection);
         }
         await next(context, token).ConfigureAwait(false);
     };
@@ -124,8 +181,13 @@ internal sealed class McpActivityFilters(McpActivityTracker tracker, Guid broker
             value is Observation observation && observation.TakeSuccess())
         {
             tracker.Observe(observation.Family, observation.Operation);
+            if (observation.Operation == McpObservedOperation.Initialize)
+            {
+                tracker.BeforeConnectionRecorded?.Invoke(observation.Connection);
+                tracker.RememberConnection(observation.Connection, observation.RequestFamily);
+            }
             if (observation.Registration is { } registration)
-                tracker.ObserveRegistration(observation.Family, registration.SessionId, registration.Incarnation);
+                tracker.ObserveRegistration(observation.RequestFamily, registration.SessionId, registration.Incarnation);
         }
     };
 

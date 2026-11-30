@@ -88,21 +88,60 @@ public sealed partial class AgentBrokerModule
                     new(McpClientFamily.Codex, LastInitializeUtc: module.McpNow(), LastToolsListUtc: module.McpNow())] } };
         check(!Fold(ClaudeToolsUnattributed) && Summary(ClaudeToolsUnattributed) == "1 OK, 0 notes",
             "CLIENTS_TOOLS_UNATTRIBUTED_OPENS: a client that connected but listed no tools keeps Clients open and is not counted OK");
-        // Both inbox forms: nothing registered at all, and a registered inbox that carries no client identity.
+        // Both inbox forms: nothing registered at all, and a registered inbox that carries no client identity. Lane 1130-pane:
+        // both also take away Claude's native receiving row, since a chat that receives on its own address needs no inbox.
+        static SessionView[] WithoutClaudeReceive(IEnumerable<SessionView> sessions) =>
+            sessions.Select(session => session.Adapter == "claude-native" ? session with { CanReceive = false } : session).ToArray();
         static void ClaudeInboxNone(AgentBrokerModule module) =>
             module.snapshot = module.snapshot! with
             {
-                Sessions = module.snapshot.Sessions.Where(session => session.Label != "Synthetic Claude inbox").ToArray(),
+                Sessions = WithoutClaudeReceive(module.snapshot.Sessions.Where(session => session.Label != "Synthetic Claude inbox")),
                 Mcp = module.snapshot.Mcp! with { Inboxes = module.snapshot.Mcp.Inboxes!.Where(inbox => inbox.Family != McpClientFamily.Claude).ToArray() }
             };
         static void ClaudeInboxUnattributed(AgentBrokerModule module) =>
             module.snapshot = module.snapshot! with
             {
+                Sessions = WithoutClaudeReceive(module.snapshot.Sessions),
                 Mcp = module.snapshot.Mcp! with { Inboxes = module.snapshot.Mcp.Inboxes!.Where(inbox => inbox.Family != McpClientFamily.Claude).ToArray() }
             };
         check(!Fold(ClaudeInboxNone) && Summary(ClaudeInboxNone) == "1 OK, 0 notes" &&
             !Fold(ClaudeInboxUnattributed) && Summary(ClaudeInboxUnattributed) == "1 OK, 0 notes",
             "CLIENTS_INBOX_UNREGISTERED_OPENS: no inbox registered, or only inboxes without a client identity, keeps Clients open and is not counted OK");
+
+        // Lane 1130-pane (the owner's decisions of 2026-11-30): three states that read as faults on a working setup.
+        // A chat that receives on its own native address needs no registered inbox.
+        static void ClaudeNativeOnly(AgentBrokerModule module) =>
+            module.snapshot = module.snapshot! with
+            {
+                Sessions = module.snapshot.Sessions.Where(session => session.Label != "Synthetic Claude inbox").ToArray(),
+                Mcp = module.snapshot.Mcp! with { Inboxes = module.snapshot.Mcp.Inboxes!.Where(inbox => inbox.Family != McpClientFamily.Claude).ToArray() }
+            };
+        AgentBrokerModule nativeOnly = Fixture();
+        ClaudeNativeOnly(nativeOnly);
+        check(Fold(ClaudeNativeOnly) && Summary(ClaudeNativeOnly) == "2 OK, 0 notes" &&
+            nativeOnly.ClientStateLines("claude").Contains("✓ Inbox: not needed; 1 chat here receives on its own address.") &&
+            nativeOnly.ClientHeadline("claude") == "configured; its chats receive on their own addresses.",
+            "CLIENTS_INBOX_NATIVE_NOT_NEEDED: a client whose chat receives on its own address needs no inbox and is counted OK");
+        // Clients that did not name themselves listed tools: this client may be one of them, so the line is information with
+        // no reconnect step. Only no tool list from anyone keeps the warning (CLIENTS_TOOLS_UNATTRIBUTED_OPENS above).
+        static void ClaudeToolsUnnamed(AgentBrokerModule module) =>
+            module.snapshot = module.snapshot! with { Mcp = module.snapshot.Mcp! with { Clients =
+                [new(McpClientFamily.Other, LastToolsListUtc: module.McpNow()), new(McpClientFamily.Claude, LastInitializeUtc: module.McpNow()),
+                    new(McpClientFamily.Codex, LastInitializeUtc: module.McpNow(), LastToolsListUtc: module.McpNow())] } };
+        AgentBrokerModule unnamed = Fixture();
+        ClaudeToolsUnnamed(unnamed);
+        string unnamedDisplay = unnamed.ClientDisplay("claude");
+        check(Fold(ClaudeToolsUnnamed) && Summary(ClaudeToolsUnnamed) == "2 OK, 0 notes" &&
+            unnamedDisplay.Contains("\nTools: not attributed to this client; MCP traffic not attributed to Claude or Codex listed tools ", StringComparison.Ordinal) &&
+            !unnamedDisplay.Contains(ReconnectAction("claude"), StringComparison.Ordinal),
+            "CLIENTS_TOOLS_UNNAMED_INFORMATION: tools listed by MCP traffic not attributed to Claude or Codex are information, without a reconnect step");
+        // A note that asks for nothing carries no warning sign.
+        AgentBrokerModule plainNote = Fixture();
+        Notes(plainNote, "claude-native", "claude_update_tolerant_delivery: Claude Code 2.1.322 is not a reviewed build; it is woken because Windows verified Anthropic's signature.");
+        string plainDisplay = plainNote.ClientDisplay("claude");
+        check(plainDisplay.Contains("\nClaude Code 2.1.322 is not a reviewed build; it is woken because Windows verified Anthropic's signature.", StringComparison.Ordinal) &&
+            !plainDisplay.Contains("⚠ Claude Code 2.1.322", StringComparison.Ordinal),
+            "CLIENTS_NO_ACTION_NOTE_PLAIN: a no-action note is shown as information, without a warning sign");
 
         // Lane 1109-q: the report-only engine-binding line is gone for Codex (a row exists only for a bound holder). The desktop
         // note asks for nothing, so a listed desktop chat folds the band and is counted OK, and the note stays in the states.

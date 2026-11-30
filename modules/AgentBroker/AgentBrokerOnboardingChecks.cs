@@ -128,7 +128,10 @@ public sealed partial class AgentBrokerModule
 
             var traffic = empty with { LastToolsListUtc = now, Clients = [new(McpClientFamily.Other),
                 new(McpClientFamily.Claude, LastInitializeUtc: now, LastToolsListUtc: now.AddMinutes(-2)), new(McpClientFamily.Codex)] };
-            module.ApplyStatus(new(true, true, "running", view with { Mcp = traffic }));
+            // Lane 1130-pane: these inbox steps read generic-inbox attribution, so Claude's row here does not receive; a
+            // receiving chat would make the inbox not needed (CLIENTS_INBOX_NATIVE_NOT_NEEDED).
+            var observing = native with { CanReceive = false };
+            module.ApplyStatus(new(true, true, "running", view with { Mcp = traffic, Sessions = [observing] }));
             claude = pane.Load()["claudeClient"]; codex = pane.Load()["codexClient"];
             check(claude.Contains("\u2713 tools", StringComparison.Ordinal) &&
                 Detail("claude").Contains("\u2713 Tools: listed by this client 2 min ago.", StringComparison.Ordinal) &&
@@ -138,19 +141,19 @@ public sealed partial class AgentBrokerModule
                 "onboarding: Claude's tool list is not Codex traffic");
 
             var unattributed = new SessionView("mcp:" + Guid.NewGuid().ToString("D"), Guid.NewGuid(), "Claude Code", "mcp", "Idle", true, false, false, false);
-            module.ApplyStatus(new(true, true, "running", view with { Mcp = traffic, Sessions = [native, unattributed] }));
+            module.ApplyStatus(new(true, true, "running", view with { Mcp = traffic, Sessions = [observing, unattributed] }));
             claude = pane.Load()["claudeClient"];
             check(claude.Contains("\u26A0 Inbox: none identified as Claude Code. 1 MCP inbox here carries no client identity (1 present, 0 away).", StringComparison.Ordinal),
                 "onboarding: a generic inbox labelled Claude Code without a verified registration is not Claude's inbox");
             var away = new SessionView("mcp:" + Guid.NewGuid().ToString("D"), Guid.NewGuid(), "Synthetic", "mcp", "Away", true, false, false, false);
             var attributed = traffic with { Inboxes = [new(away.SessionId, away.Incarnation, McpClientFamily.Claude)] };
-            module.ApplyStatus(new(true, true, "running", view with { Mcp = attributed, Sessions = [native, away] }));
+            module.ApplyStatus(new(true, true, "running", view with { Mcp = attributed, Sessions = [observing, away] }));
             claude = pane.Load()["claudeClient"]; codex = pane.Load()["codexClient"];
             check(claude.Contains("\u2713 inbox 1", StringComparison.Ordinal) &&
                 Detail("claude").Contains("\u2713 Inbox: 1 registered through this client (0 present, 1 away).", StringComparison.Ordinal) &&
                 codex.Contains("\u2717 Inbox: none registered.", StringComparison.Ordinal),
                 "onboarding: a verified Claude registration counts for Claude only, present and away separately");
-            module.ApplyStatus(new(true, true, "running", view with { Mcp = attributed with { Inboxes = [new(away.SessionId, Guid.NewGuid(), McpClientFamily.Claude)] }, Sessions = [native, away] }));
+            module.ApplyStatus(new(true, true, "running", view with { Mcp = attributed with { Inboxes = [new(away.SessionId, Guid.NewGuid(), McpClientFamily.Claude)] }, Sessions = [observing, away] }));
             check(pane.Load()["claudeClient"].Contains("\u26A0 Inbox: none identified as Claude Code.", StringComparison.Ordinal),
                 "onboarding: an attribution for another incarnation does not attribute this inbox");
 
@@ -233,7 +236,8 @@ public sealed partial class AgentBrokerModule
             module.ApplyStatus(new(true, true, "running", view with { AdapterNotes = new Dictionary<string, string> { ["claude-native"] =
                 "claude_session_elevated: " + many + ControlProtocol.NoteSeparator + "claude_update_tolerant_delivery: " + tolerant } }));
             string both = pane.Load()["claudeClient"];
-            paneNoteRendering.Add(("claude-combined", both.Contains("\n⚠ " + many + "\n⚠ " + tolerant, StringComparison.Ordinal) &&
+            // Lane 1130-pane: the no-action note is information, without the warning sign the other note keeps.
+            paneNoteRendering.Add(("claude-combined", both.Contains("\n⚠ " + many + "\n" + tolerant, StringComparison.Ordinal) &&
                 !both.Contains("claude_update_tolerant_delivery", StringComparison.Ordinal)));
             check(pane.Load()["nativeStatus"] == "No adapter errors reported.",
                 "NOTES_NATIVE_STATUS_SEPARATED: Native adapters reports errors without repeating the separate whole client notes");
@@ -245,7 +249,7 @@ public sealed partial class AgentBrokerModule
                     codexTolerant + ControlProtocol.NoteSeparator + "codex_synthetic_note: " + codexOtherNote } }));
             string codexNoted = pane.Load()["codexClient"];
             string[] codexNoteLines = codexNoted.Split('\n');
-            paneNoteRendering.Add(("codex-combined", codexNoteLines.Contains("\u26A0 " + codexTolerant) && codexNoteLines.Contains("\u26A0 " + codexOtherNote) &&
+            paneNoteRendering.Add(("codex-combined", codexNoteLines.Contains(codexTolerant) && codexNoteLines.Contains("\u26A0 " + codexOtherNote) &&
                 codexNoted.Contains("Codex: 1 open chat found; queued wake is off.", StringComparison.Ordinal) &&
                 !codexNoted.Contains("\u2717 Native", StringComparison.Ordinal) &&
                 !codexNoted.Contains("codex_update_tolerant_delivery", StringComparison.Ordinal) &&
