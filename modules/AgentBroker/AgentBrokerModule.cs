@@ -42,7 +42,12 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.9",  // AgentBroker can find open VS Code Codex chats from their writer locks, and a listed chat can read and
+        Version = "1.10.10", // Wake is on by default: an eligible VS Code Codex chat can be woken with a queued notice unless you
+                             //        stop waking it in the pane, and a new install also turns Claude wake on. Only mail from your
+                             //        own Windows user or a paired broker can wake a chat; other mail waits in the inbox, and is
+                             //        held here when it is addressed to a paired broker that has not updated. The Codex connection now retries
+                             //        for a few seconds while AgentBroker restarts (the backlog campaign of 2026-11-29).
+                             // 1.10.9: AgentBroker can find open VS Code Codex chats from their writer locks, and a listed chat can read and
                              //        reply to mail on its own address. "Wake idle Codex chats with a queued notice" is off by
                              //        default; when on, it can use a granted chat's own signed Codex program to queue one fixed
                              //        request to check its inbox. The pane lists chats and grants, lets you grant or stop wake, and
