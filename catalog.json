@@ -1,7 +1,7 @@
 {
   "version": 1,
   "app": {
-    "version": "1.13.0",
+    "version": "1.13.1",
     "releases": "https://github.com/bigfnj/desktop-ai-companion/releases"
   },
   "packLicense": "NOASSERTION",
@@ -2314,12 +2314,12 @@
       "id": "petstudio",
       "name": "Companion Studio",
       "desc": "Check a companion's animations.xml before you use it: what the host would reject, which animations can never play, and how it actually looks running on your desktop. Edit the XML in place, watch any animation's real sprite frames, preview the companion temporarily on your desktop, then install it.",
-      "version": "1.6.0",
+      "version": "1.6.1",
       "url": "https://raw.githubusercontent.com/bigfnj/desktop-ai-companion/master/modules-dist/petstudio.zip",
-      "sha256": "9f237db5e8eae00ae24f310f633cbd879a351e3308967583bc01b9b492afadb5",
-      "bytes": 572923,
+      "sha256": "942006953062c81dcf75ee7b66fc0a11813e90fac14410d0f829f201dd542444",
+      "bytes": 576303,
       "permissions": "Speech, Animation, Companions, Storage, LaunchProcess",
-      "minHostVersion": "1.10.0"
+      "minHostVersion": "1.13.0"
     },
     {
       "id": "reminder",
