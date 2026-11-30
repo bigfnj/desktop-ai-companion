@@ -1960,6 +1960,20 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: Remembrance 2.12.0 (2026-11-30)
+
+Reading Teams captions ships off. This release has no Teams layout profile, so turning the switch on cannot read captions from a live meeting. Recordings follow their usual transcription settings. Before a recording, the Captions row explains the limitation with the switch on or off (`f008fbe3`, `0f009a9a`). Live caption support remains open until the owner and lead collect the layout on the work PC and verify the resulting profile in a real meeting. The structure-only probe runs once for each caption placement in use, and its output is reviewed on that PC before sharing. [Teams layout probe](../tools/remembrance/Describe-TeamsCaptions.ps1)
+
+With a supported layout, the transcript will use the captions and speaker names Teams supplies. In synthetic meetings, the saved transcript kept the fixture's speaker names and corrected caption lines. When captions stopped, a stand-in for local Whisper received selected audio from the gap, and the transcript labeled its returned words as recording text. A later successful transcription retry replaced an earlier incomplete result. The tests also checked the order of a delayed caption beside a gap and a quiet pause while the same caption stayed on screen (`b081cfa4`, `5ed72220`).
+
+When a transcript containing speaker names is summarized, the selected summary route receives those names with the text. Tests with synthetic transcripts and stand-ins for local Ollama, the cloud provider, Claude Code and Codex verified the saved text and the disclosure on each route.
+
+The full source gate took 40.6 minutes. Its only failure was that the published payload and catalog still offered 2.11.0. Two unrelated Blinking LED checks that press a real key were withheld. Separate builds of version commit `0f009a9a` produced identical module indexes and ZIPs. In a private copy of installed host 1.13.1, the packaged module passed 1,490 assertions and nine host checks.
+
+The payload commit `4dc72a99` published the 12-file ZIP (7,489,490 bytes, SHA-256 prefix `63b0da7f`). Catalog commit `4dbf3498` advertised it. The freshness check passed, and at 12:44 p.m. Pacific the updater served the committed catalog and a byte-for-byte match for the qualified ZIP.
+
+The published catalog passed the x64 build, test and packaging job in 31 minutes 14 seconds. The manual leak soak was skipped. [GitHub Actions run 46509353750](https://github.com/bigfnj/desktop-ai-companion/actions/runs/46509353750)
+
 ## 🚢 Released: AgentBroker 1.10.12 (2026-11-30)
 
 The Clients pane checks Claude and Codex setup when the broker endpoint becomes ready. A settings restart triggers a fresh check, even on the same endpoint. Connect still checks its result if an automatic check was already running. If the broker restarts while Connect waits, the obsolete request ends there (`5d95a733`, `be244922`).
