@@ -297,7 +297,10 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # inventory is 2544 (2496 + 48), and 2495 would not notice their removal, so the floor is the measured 2544.
 # Lane 1129-wake (2026-11-29): the default-on wake checks grew --codex-engine-queue-only 87 -> 101; the measured normal Worker
 # run is 2558 (2544 + 14), so the floor is the measured 2558. Round 3 (CODEX_WAKE_CONTRADICTORY_FILE_REFUSED) measured 2559.
-$assertionFloors = @{ Core = 643; Relay = 40; Claude = 212; Desktop = 594; Adapter = 84; Network = 250; Worker = 2559 }
+# Integration of 2026-11-29 (backlog-1129, AgentBroker 1.10.10): the wake lane, the stdio startup checks and the sender
+# guard (sender admission, rollback and mailbox forwarding groups) measured on b91962ed: Core 770, Desktop 606, Network 349,
+# Worker 2643. Each floor is the measured count, so dropping any one new group's call fails its floor.
+$assertionFloors = @{ Core = 770; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 349; Worker = 2643 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
