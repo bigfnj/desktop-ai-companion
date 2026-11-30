@@ -2980,8 +2980,8 @@ MCP_ACTIVITY = "tools/AgentBroker.Worker/McpActivityTracker.cs"
 MCP_STATUS_GROUP = ("--mcp-status-only",)
 WITNESSES += (
     Witness("mcp-connection-family-not-inherited", MCP_ACTIVITY, "worker", MCP_STATUS_GROUP,
-            (("            else if (family == McpClientFamily.Other) family = tracker.ConnectionFamily(connection);",
-              "            else if (family == McpClientFamily.Other) family = McpClientFamily.Other;", 1),),
+            (("            if (operation != McpObservedOperation.Initialize && named is null) family = tracker.ConnectionFamily(connection);",
+              "            if (operation != McpObservedOperation.Initialize && named is null) family = McpClientFamily.Other;", 1),),
             "MCP_CONNECTION_INHERITS_FAMILY: a stateless tools request on the connection whose own initialize named Claude is credited to Claude"),
     Witness("mcp-success-resets-connection-family", MCP_ACTIVITY, "worker", MCP_STATUS_GROUP,
             (("            if (value != McpClientFamily.Other) { Family = value; RequestFamily = value; }",
@@ -2992,7 +2992,23 @@ WITNESSES += (
               "                tracker.ObserveRegistration(observation.Family, registration.SessionId, registration.Incarnation);", 1),),
             "MCP_INBOX_NOT_INHERITED: a connection's family credits activity, never an inbox its registration request did not name"),
 )
-EXPECTED_COUNTS[("worker", MCP_STATUS_GROUP)] = 24
+WITNESSES += (
+    # Codex's review of f2e689d1 (4206, 4207).
+    Witness("mcp-connection-entry-duplicated", MCP_ACTIVITY, "worker", MCP_STATUS_GROUP,
+            (("            if (!connectionFamilies.ContainsKey(connectionId))\n            {\n                // Other is the lookup default",
+              "            if (true)\n            {\n                // Other is the lookup default", 1),),
+            "MCP_CONNECTION_ONE_ENTRY: a reused connection keeps one bounded entry and only the oldest goes past the bound"),
+    Witness("mcp-initialize-remembered-on-arrival", MCP_ACTIVITY, "worker", MCP_STATUS_GROUP,
+            (("            http.Items[ObservationKey] = new Observation(family, own, operation, connection);",
+              "            if (operation == McpObservedOperation.Initialize) tracker.RememberConnection(connection, own);\n"
+              "            http.Items[ObservationKey] = new Observation(family, own, operation, connection);", 1),),
+            "MCP_INITIALIZE_RECORDED_ON_SUCCESS: a connection's family changes only once its own initialize has succeeded"),
+    Witness("mcp-named-other-inherits", MCP_ACTIVITY, "worker", MCP_STATUS_GROUP,
+            (("            if (operation != McpObservedOperation.Initialize && named is null) family = tracker.ConnectionFamily(connection);",
+              "            if (operation != McpObservedOperation.Initialize && family == McpClientFamily.Other) family = tracker.ConnectionFamily(connection);", 1),),
+            "MCP_NAMED_OTHER_NOT_INHERITED: a request naming an unrecognized client stays Other on a connection that named Claude"),
+)
+EXPECTED_COUNTS[("worker", MCP_STATUS_GROUP)] = 27
 
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",

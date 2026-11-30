@@ -34,6 +34,7 @@ public sealed class WorkerApplication : IAsyncDisposable
     public WorkerOptions Options { get; }
     public string LocalAccessToken => Convert.ToHexString(localToken);
     public McpStatusView McpStatus => mcpActivity.Snapshot();
+    internal McpActivityTracker McpActivity => mcpActivity;
     internal DateTimeOffset CertificateRenewalDueAt => certificateRenewalDueAt;
     internal bool CertificateRenewalRequested => Volatile.Read(ref certificateRenewalRequested) != 0;
     internal bool ShutdownCleanupFailed => Volatile.Read(ref shutdownCleanupFailed) != 0;

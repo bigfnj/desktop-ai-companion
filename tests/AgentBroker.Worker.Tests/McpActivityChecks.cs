@@ -20,6 +20,20 @@ internal static class McpActivityChecks
         { LanListenAddress = IPAddress.Loopback, EnableBrokerDiscovery = false };
         string? keyName = null;
         WorkerApplication? worker = null;
+        // Codex's review of f2e689d1, item 1: a connection that named itself, then nothing, then itself again holds ONE
+        // entry in the bounded order, so it is not evicted while fewer than the bound are remembered; past the bound the
+        // oldest connection goes.
+        var bounded = new McpActivityTracker();
+        bounded.RememberConnection("synthetic-reused", McpClientFamily.Claude);
+        bounded.RememberConnection("synthetic-reused", McpClientFamily.Other);
+        bounded.RememberConnection("synthetic-reused", McpClientFamily.Claude);
+        for (int index = 0; index < McpActivityTracker.MaximumRememberedConnections - 1; index++)
+            bounded.RememberConnection("synthetic-" + index, McpClientFamily.Codex);
+        bool keptAtBound = bounded.ConnectionFamily("synthetic-reused") == McpClientFamily.Claude;
+        bounded.RememberConnection("synthetic-overflow", McpClientFamily.Codex);
+        check(keptAtBound && bounded.ConnectionFamily("synthetic-reused") == McpClientFamily.Other &&
+            bounded.ConnectionFamily("synthetic-0") == McpClientFamily.Codex && bounded.ConnectionFamily("synthetic-overflow") == McpClientFamily.Codex,
+            "MCP_CONNECTION_ONE_ENTRY: a reused connection keeps one bounded entry and only the oldest goes past the bound");
         try
         {
             worker = await WorkerApplication.CreateAsync(options, []);
@@ -94,6 +108,32 @@ internal static class McpActivityChecks
                 check(Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc == claudeTools,
                     "SDK-validated per-request client info attributes only the actual Codex tools request");
             }
+
+            // Codex's review of f2e689d1, item 2 (with Codex's 4211 method): a connection's family is recorded only once its
+            // initialize succeeds. A malformed initialize never reaches the filter (the HTTP transport refuses it first), so
+            // the order itself is checked: just before the success-gated record, a valid Codex initialize on Claude's
+            // connection must still read Claude, and Codex once it completed. Claude's own initialize is then sent again.
+            string? recordedConnection = null;
+            McpClientFamily beforeRecord = McpClientFamily.Codex;
+            worker.McpActivity.BeforeConnectionRecorded = connectionId =>
+            {
+                recordedConnection = connectionId;
+                beforeRecord = worker.McpActivity.ConnectionFamily(connectionId);
+            };
+            await Send(client, Initialize("codex-mcp-client"));
+            worker.McpActivity.BeforeConnectionRecorded = null;
+            bool recordedAfter = recordedConnection is not null && worker.McpActivity.ConnectionFamily(recordedConnection) == McpClientFamily.Codex;
+            await Send(client, Initialize("claude-code"));
+            check(beforeRecord == McpClientFamily.Claude && recordedAfter &&
+                worker.McpActivity.ConnectionFamily(recordedConnection!) == McpClientFamily.Claude,
+                "MCP_INITIALIZE_RECORDED_ON_SUCCESS: a connection's family changes only once its own initialize has succeeded");
+            // Item 3: a request that names an unrecognized client is that client's (Other), even on Claude's connection.
+            var claudeBeforeNamed = Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc;
+            var otherBeforeNamed = Row(worker.McpStatus, McpClientFamily.Other).LastToolsListUtc;
+            await Rpc(client, "tools/list", Metadata("synthetic-third-party-client"), modern: true);
+            bool otherMoved = await Within(() => Row(worker.McpStatus, McpClientFamily.Other).LastToolsListUtc > otherBeforeNamed);
+            check(otherMoved && Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc == claudeBeforeNamed,
+                "MCP_NAMED_OTHER_NOT_INHERITED: a request naming an unrecognized client stays Other on a connection that named Claude");
 
             // A registration on Claude's connection moves Claude's activity, but an inbox is attributed only by what the
             // registration request itself named, never by its connection.
