@@ -125,6 +125,7 @@ public sealed class AttachmentStore
     internal Func<Exception?>? RecountFault { get; set; }
     internal Action? BeforeInstallQuotaSnapshot { get; set; }
     internal int WaitingForQuota => quotaAccess.WaitingReadCount + quotaAccess.WaitingWriteCount;
+    internal Action<string>? BeforeQuotaBrokerRead { get; set; }
     internal Action<string>? BeforeQuotaFiles { get; set; }
     // Separates a skipped subtree from a cleanup request rejected by its own directory validation.
     internal Action? BeforeDeleteFolder { get; set; }
@@ -912,6 +913,8 @@ public sealed class AttachmentStore
         if (plainRoot)
         {
             foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot, complete: true))
+            {
+                BeforeQuotaBrokerRead?.Invoke(brokerFolder.FullName);
                 foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName, complete: true))
                 {
                     long bytes = 0;
@@ -919,6 +922,7 @@ public sealed class AttachmentStore
                     folders[(senderBroker, messageId)] = bytes;
                     if (AdmittedHere(senderBroker, messageId)) admitted.Add((senderBroker, messageId));
                 }
+            }
             foreach (var (_, folder) in GuidFolders(OutboxRoot, complete: true))
                 foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) outbox += file.Length;
         }

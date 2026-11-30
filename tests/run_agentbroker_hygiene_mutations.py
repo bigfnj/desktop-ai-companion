@@ -2214,7 +2214,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # S-013b); measured 69 and 63 by the campaign-6 baselines (lanes/F/round6). F round 7 (DECISIONS 127):
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 98,
+                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 99,
                    ("network", ("--attachments-only",)): 84,
                    ("network", ATTACHMENT_LIFECYCLE_GROUP): 20, ("network", ATTACHMENT_FINISH_GROUP): 15}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
@@ -2951,7 +2951,7 @@ WITNESSES += (
             (("            quotaReadFailed = false;", "            if (!quotaReadFailed) quotaReadFailed = false;", 1),),
             "ATTACHMENT_SNAPSHOT_READ_RECOVERS: a complete scan restores admission with the correct totals"),
 )
-EXPECTED_COUNTS[("worker", ATTACHMENT_QUOTA_GROUP)] = 10
+EXPECTED_COUNTS[("worker", ATTACHMENT_QUOTA_GROUP)] = 11
 
 WITNESSES += (
     Witness("attachment-refusal-recount-escapes", ATTACHMENT_STORE, "network", ATTACHMENT_LIFECYCLE_GROUP,
@@ -2962,6 +2962,11 @@ WITNESSES += (
             (("        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return []; }",
               "        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { throw; }", 1),),
             "ATTACHMENT_SNAPSHOT_FOLDER_REMOVED: a listed folder removed during the scan holds zero bytes and leaves admission open"),
+    Witness("attachment-quota-missing-broker-incomplete", ATTACHMENT_STORE, "worker", ATTACHMENT_QUOTA_GROUP,
+            (("        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { yield break; }",
+              "        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) "
+              "{ if (complete && Guid.TryParseExact(Path.GetFileName(parent), \"D\", out _)) throw; yield break; }", 1),),
+            "ATTACHMENT_SNAPSHOT_BROKER_REMOVED: removing the empty broker directory after listing preserves a complete usage scan"),
 )
 
 WITNESSES += (Witness("attachment-finish-current-clears-deferral", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,

@@ -125,5 +125,30 @@ internal static partial class AttachmentChecks
         check(moved && complete && view.QuarantineUnavailable != true && view.InboxFiles == 2 &&
             view.InboxBytes == 2 * incoming.Length && files.OutboxBytes == outgoing.Length && reserved,
             "ATTACHMENT_SNAPSHOT_FOLDER_REMOVED: a listed folder removed during the scan holds zero bytes and leaves admission open");
+
+        Guid lastPeer = Guid.NewGuid(), lastMessage = Guid.NewGuid();
+        files.PublishVerified(lastPeer, lastMessage, entry, incoming, envelope);
+        string brokerFolder = Path.GetDirectoryName(files.InboxFolder(lastPeer, lastMessage))!;
+        bool brokerRemoved = false;
+        int installations = 0;
+        files.BeforeQuotaBrokerRead = folder =>
+        {
+            if (folder != brokerFolder) return;
+            Directory.Delete(brokerFolder, recursive: false);
+            brokerRemoved = true;
+        };
+        files.BeforeInstallQuotaSnapshot = () => installations++;
+        try { files.DeleteInbox(lastPeer, lastMessage); }
+        finally
+        {
+            files.BeforeQuotaBrokerRead = null;
+            files.BeforeInstallQuotaSnapshot = null;
+        }
+        view = files.View();
+        bool canReceive = files.Reserve(reservationPeer, probe, 8) == ReserveResult.Reserved;
+        files.Release(reservationPeer, probe);
+        check(brokerRemoved && !Directory.Exists(brokerFolder) && installations == 1 && view.QuarantineUnavailable != true &&
+            view.InboxFiles == 2 && view.InboxBytes == 2 * incoming.Length && files.OutboxBytes == outgoing.Length && canReceive,
+            "ATTACHMENT_SNAPSHOT_BROKER_REMOVED: removing the empty broker directory after listing preserves a complete usage scan");
     }
 }
