@@ -1960,6 +1960,50 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: AgentBroker 1.10.11 (2026-11-30)
+
+AgentBroker 1.10.11 fixes attachment storage and retries. When attachments are on, Status reports a storage
+problem the broker has detected. The File attachments row shows the same warning unless an allow-list edit is
+waiting to be saved. A Windows profile redirected to local NTFS can hold the broker's data. The broker refuses
+to write or clean up through a linked folder at or below its attachments folder. Each operation checks the
+folder it will use. The worker remembers one refused folder, so if two folders have problems, the warning can
+clear until the broker checks the other one again (`f59dda76`, `f5df91c7`).
+
+A retried incoming transfer keeps its reserved space and retry timer if its predecessor finishes late
+(`62b0ad56`). Quota totals count an attachment once when staging or saving it overlaps a recount. If a recount
+is interrupted, the broker keeps its last complete totals and defers new admissions until it can finish a scan.
+A folder removed after it was listed counts as empty (`5f49ba4d`, `c2a81d7e`, `b6fa32d6`).
+
+The first folder fix also refused first use in a redirected profile. Testing that configuration led to a
+correction before the merge. The three closed backlog entries each have a FIXED record. [Backlog ledger](backlog-20261129-ledger.md)
+
+The seven AgentBroker test programs passed 4,747 assertions. Worker passed 2,670 and Network passed 365 in
+both unelevated and elevated runs. Removing the transfer-ownership test group reduced Network to 350.
+Removing the quota-snapshot group reduced Worker to 2,659. Both fell below their new required counts
+(`a154f3fa`, `51f81ab1`).
+
+Two separate builds of the version commit `d6d6f0a0` produced byte-identical source manifests, build receipts
+and ZIPs. The packaged module passed 814 checks and nine host checks on portable hosts 1.13.0 and 1.13.1.
+The loader recorded the expected module and worker payload hashes on both. Another 42 focused checks exercised
+the packaged worker's directory handling, quota accounting and transfer completion.
+
+The full prepublication gate took 42.7 minutes. Its sole failure was that the source had advanced to 1.10.11
+while the published payload and the catalog still offered 1.10.10. Two unrelated Blinking LED checks that press a real key were withheld.
+The payload commit `3c37f0f5` published the 357-file ZIP (51,791,625 bytes, SHA-256 prefix `ae62efb2`).
+The catalog commit `15daab38` advertised it. All eight module payloads then passed the freshness check.
+
+Master was fast-forwarded from `b78d5975` to `15daab38`. In the first few minutes after the push, GitHub's API already reported master at `15daab38` with the new catalog, and the published ZIP URL already served the new bytes, while `master/catalog.json` still returned the previous catalog. At 7:26 AM Pacific the catalog URL returned the committed file byte for byte, and the ZIP it lists matched the qualified archive. CI on `15daab38` passed (build.yml run 46448577199, 41.6 minutes).
+
+The owner updated AgentBroker in the app on the maintainer's workstation at 7:46 AM, and the installed
+`AgentBroker.dll` and `worker/AgentBroker.Worker.dll` matched the published package byte for byte. An update
+at 7:30 AM had updated the app itself
+(1.13.0 to 1.13.1) and left AgentBroker at 1.10.9, which still asks for a grant. After the module update both
+Codex chats there listed `WakeIdle`. A check message to one of them was queued as a wake notice 1.6 seconds
+after it was sent, the notice's run exited normally in 1.1 seconds, and the chat answered from its own address
+with the one-time code. That chat was already in a turn and read the message through its own inbox check, so
+this shows delivery, the queued notice and an exact-address reply, not a wake starting an idle Codex turn. The
+reply reached the idle Claude session as a new turn. A wake into an idle Codex chat is still to be observed.
+
 ## 🚢 Released: v1.13.1 and Companion Studio 1.6.1 (2026-11-30)
 
 When an updated companion pack installs beside an earlier copy, two cards can have the same name. Host 1.13.1
