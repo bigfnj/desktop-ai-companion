@@ -355,6 +355,41 @@ class OfflineScriptsPatternCheck(ScratchCase):
         self.assertEqual(target.read_bytes(), original)
         self.assertFalse(journal.exists())
 
+    def other_drive_scratch(self):
+        """A fresh folder on a different drive from the repository, or None. Candidates: the TEMP this process was given and
+        the per-user temp folder under LOCALAPPDATA (the OS default TEMP); the first whose drive differs is used."""
+        repo_drive = os.path.splitdrive(os.path.abspath(self.offline.REPO))[0].lower()
+        candidates = [tempfile.gettempdir(), os.path.join(os.environ.get("LOCALAPPDATA") or "", "Temp")]
+        for candidate in candidates:
+            drive = os.path.splitdrive(os.path.abspath(candidate))[0].lower()
+            if candidate and os.path.isdir(candidate) and drive and drive != repo_drive:
+                folder = Path(tempfile.mkdtemp(prefix="pattern-check-xdrive-", dir=candidate))
+                self.addCleanup(shutil.rmtree, folder, True)
+                return folder
+        return None
+
+    def test_OFFLINE_SCRIPTS_MAIN_ACROSS_DRIVES(self):
+        # Codex's re-run of 12e7d2f9 with the OS default TEMP (C:) and the checkout on A:: main() printed
+        # os.path.relpath(script, REPO), which raises ValueError across drives, so a fixture there stopped the run. The
+        # fixture here is deliberately on another drive from the repository; an ordinary run must grade it and show the
+        # script's absolute path.
+        folder = self.other_drive_scratch()
+        if folder is None:
+            self.skipTest("only one drive is available (no temp folder on a drive other than the repository's), so the "
+                          "cross-drive case is not exercised")
+        target = folder / "fixture.ps1"
+        target.write_bytes(b"alpha\nkeep me\n")
+        script = folder / "Test-Fixture.ps1"
+        script.write_bytes(b"'ok'\n")
+        journal = folder / "private.restore-journal.json"
+        case = ("cross-drive case", str(target), b"alpha\n", b"MUTANT\n", str(script), "pwsh", "FIXTURE_LABEL")
+        code, out = self.main_run(case, journal)
+        self.assertEqual(code, 0, out)
+        self.assertIn("baseline PASS  %s (pwsh)" % os.path.abspath(str(script)), out)
+        self.assertIn("1/1 fired.", out)
+        self.assertEqual(target.read_bytes(), b"alpha\nkeep me\n")
+        self.assertFalse(journal.exists())
+
     def test_OFFLINE_SCRIPTS_REAL_CATALOGUE_NAMES_EACH_SCRIPT(self):
         # WITNESS: the real catalogue has at least one case for each of the four scripts the backlog item names.
         scripts = set(os.path.basename(case[4]) for case in self.offline.CASES)

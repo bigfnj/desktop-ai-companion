@@ -144,6 +144,16 @@ def run(script, edition):
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
+def display_path(path):
+    """A path as the console shows it: relative to the repository when it can be, else absolute. os.path.relpath
+    raises ValueError for a path on another drive than REPO (a fixture under a C: TEMP while the checkout is on A:,
+    found by Codex's re-run of 12e7d2f9), and a display must never stop the run."""
+    try:
+        return os.path.relpath(path, REPO)
+    except ValueError:
+        return os.path.abspath(path)
+
+
 def thrown_lines(out):
     return [line[line.index(CHILD_MARKER) + len(CHILD_MARKER):].strip() for line in out.splitlines() if CHILD_MARKER in line]
 
@@ -253,10 +263,10 @@ def main():
     for script, edition in sorted(set((c[4], c[5]) for c in cases)):
         code, out = run(script, edition)
         if code != 0 or thrown_lines(out):
-            print("BASELINE NOT GREEN, refusing to score: %s (%s, exit %s)" % (os.path.relpath(script, REPO), edition, code))
+            print("BASELINE NOT GREEN, refusing to score: %s (%s, exit %s)" % (display_path(script), edition, code))
             print(out[-1500:])
             return 2
-        print("baseline PASS  %s (%s)" % (os.path.relpath(script, REPO), edition))
+        print("baseline PASS  %s (%s)" % (display_path(script), edition))
     fired = 0
     for name, path, old, new, script, edition, expect in cases:
         base = read(path)

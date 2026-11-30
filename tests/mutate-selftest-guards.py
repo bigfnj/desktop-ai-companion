@@ -32560,6 +32560,17 @@ CASES = (
      b'        return stopped\n',
      None, None,
      MUTATION_UNITTESTS, None, 'test_OFFLINE_SCRIPTS_INTERRUPTED_RUN_REPAIRED_BEFORE_VALIDATION'),
+    # Codex's re-run of 12e7d2f9: the offline-scripts harness shows a script with os.path.relpath alone again, which raises
+    # ValueError for a script on another drive than the repository.
+    ("lane 1129-tools: the offline-scripts harness shows a cross-drive script with relpath alone (N-guards-unharnessed-scripts-01)",
+     os.path.join(REPO, "tests", "mutate-offline-scripts.py"),
+     b'    try:\n'
+     b'        return os.path.relpath(path, REPO)\n'
+     b'    except ValueError:\n'
+     b'        return os.path.abspath(path)\n',
+     b'    return os.path.relpath(path, REPO)\n',
+     None, None,
+     MUTATION_UNITTESTS, None, 'test_OFFLINE_SCRIPTS_MAIN_ACROSS_DRIVES'),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
