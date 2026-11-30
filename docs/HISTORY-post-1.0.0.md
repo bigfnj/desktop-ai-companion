@@ -1960,6 +1960,99 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: v1.13.1 and Companion Studio 1.6.1 (2026-11-30)
+
+When an updated companion pack installs beside an earlier copy, two cards can have the same name. Host 1.13.1
+shows the installed ID on those cards as `Name (id)`, so you can tell which copy you are about to uninstall.
+It compares visible names ignoring case and surrounding spaces. A unique name and the built-in companion keep
+their usual captions. This is a host patch with no change to the module API (`a72cf69c`, `3442c1dc`).
+
+Companion Studio 1.6.1 uses the same captions in its earlier-copy note. If Studio cannot read the library after
+installation, the note identifies each visible member of the earlier copy by its installed ID (`c73ff70d`).
+The skin folder picker belongs to the Studio window, so a second click cannot open another picker while the
+first is open (`9fdb7b95`). A non-main pack member starts as a hidden helper when another member names it as
+a literal `BornMascot` or `TransformMascot` target, its behaviours are all hidden and its sequences all end in
+`SelfDestruct`. The author can change that choice during import (`aea28d11`). The converter also accepts Java
+hexadecimal floating-point literals in literal action parameters and custom bindings. It preserves the original
+text, including surrounding whitespace, for the host to interpret (`efa0a94c`).
+
+Why Studio needs host 1.13.0. In 20 comparisons using the reader from five host tags, 1.10.0 and 1.11.0 read
+`0x1p4` as text. Hosts 1.11.1 and 1.12.0 read it as 16, but also read it as 16 between non-breaking spaces.
+Host 1.13.0 gives both Java results, 16 for the bare literal and text for the one between non-breaking spaces.
+The pack has no feature declaration for that distinction, so an older host can load it and silently give
+a different result. That finding changed Studio's minimum from 1.10.0 to 1.13.0 despite the unchanged API
+(`38b3c14e`, `fcb416eb`, `3442c1dc`). Studio 1.6.1 can run on 1.13.0. Update the host to 1.13.1 to see the
+same duplicate-name captions on the cards and in Studio's note.
+
+The tooling changes accompany the host without a separate module release. PowerShell checks restore an absent
+environment variable as absent. Windows PowerShell gets its own module search path when an installer check
+runs through Python. Four previously uncovered offline scripts gained mutation cases, and the self-test
+mutation driver stops grading if another build replaces a watched artifact (`9a97f47d`, `90733d43`,
+`27a85b08`, `5e8a63a5`).
+
+How it was built. Codex merged tooling (`8d51420e`), Studio and the host cards (`05ec6ba1`), then the converter
+(`1c7d5bc3`). Claude reviewed the merge parents and the four Studio conflict resolutions. The fourth merge
+(`994c8fab`) brought in the published AgentBroker 1.10.10 history and its Windows runner test from master.
+The records review traced all nine removed backlog items in `20802f60` to individual FIXED entries. It also
+found two guides still described an API change as the only reason to raise a module's minimum, and four ledger
+rows that needed correcting, all fixed after the gate (`81482029`, `3ea8f819`). The helper rule requires a
+reference from another member. The hardening inventory found one stale mutation and one whose replacement raised
+an error (`ab14b21a`). Eight saved-value restores included the installer, with a separate deliberate unset.
+Installer checks passed through three shell entry paths on the tooling branch, where the full runner still
+reported two existing pin-check failures (`90733d43`). Before the push, the public privacy check refused one
+unpublished commit message that quoted a Windows profile path. The branch was reworded with a message-only
+filter, and a script confirmed that every commit kept its tree, author and author date, so the checks below cover the
+same source trees; the ledger's two citations moved to the new ids (`34226636`). The released builds are not
+those test builds: release.yml built the host packages and the Studio payload was built at publish, so each has
+its own verification below.
+
+Verification. The targeted checks ran before that rewording. On the converter merge (`1c7d5bc3`), all ten
+Release x64 build summaries reported zero warnings. The portable app passed 148 Studio assertions, nine host
+checks on the module and 502 WPF options checks including the four card-caption cases. Windows PowerShell 5.1
+reported 1,397 passing hardening checks, and the built converter passed both its hex-literal and its Java
+whitespace cases. All seven mutation inventories reported zero stale entries on that merge and again on
+`994c8fab`. The integration gate on `3442c1dc` (44.7 minutes; 22 builds with 0 warnings; the seven AgentBroker
+harnesses 4,704 assertions) exited 1 on Companion Studio's prepublication freshness alone. It ran with two
+ShimejiConvert file-link controls degraded for lack of the symbolic-link privilege, and with the real-key checks
+withheld. The text corrections after it were checked at their scope: the Windows PowerShell 5.1 hardening run,
+both backlog checks and git diff --check.
+
+The module-window soak passed on Companion Studio over five segments: handles, GDI and USER objects were flat
+across the last segment, and private bytes trended down by 17.1 MB a segment. The fullscreen stand-down probe
+passed. The leak soak could not run on the maintainer's desktop, where the owner's own fullscreen window stood
+the test companion down, so it ran as build.yml's manual job instead (run 46409845561): 118 cycles, with
+`SettledGrowth` GDI 0, USER -2 and handles -1 (bounds 16 each).
+
+A real-app smoke on a test copy ran on a private desktop that was never switched to, with no real input and no
+installed data. It loaded host 1.13.1 with all eight modules, including Studio 1.6.1. Two companions sharing a
+name showed as "Smoke Twin (smoke-first)" and "Smoke Twin (smoke-second)", and a unique one as plain "Smoke
+Solo". The folder picker's owner was the Studio window, which stayed disabled until the picker closed. On that
+desktop the picker's Cancel button exposed no Invoke pattern and Windows refused the standard proxy's attempt to
+focus it, so Cancel was pressed with a window message to that button. A helper-shaped member came up as a hidden helper before any edit. The smoke did not judge companion
+visibility.
+
+build.yml on the release head (`34226636`, run 46409834165) failed only at the module freshness check, naming
+Companion Studio alone, the documented state before its publish. Of the steps it skipped behind that, the
+catalog-integrity check passed locally (220 assets) and the module template check passed in the gate; the MSI
+and author packages are built by release.yml. Master CI on the published head (`91b2607f`, run 46420889004)
+passed in about 38 minutes. Its x64 build job skipped only its failure-only diagnostics, and the manual leak-soak
+job does not run on a push.
+
+The run on the tag (release.yml 46415282647) published v1.13.1 unsigned: the portable ZIP, the MSI, the
+Contracts and ModuleKit 1.13.1 author packages and SHA256SUMS.txt; all four payloads matched SHA256SUMS.txt
+after download. Companion Studio 1.6.1 was published after the tag (`1dba9514`; ZIP SHA-256 prefix 94200695,
+576,303 bytes),
+with the module template's default moved to 1.13.1 (`a8872961`) and the catalog advertising both (`91b2607f`).
+The public catalog and Studio ZIP were verified byte for byte against the committed ones.
+
+Still open. The owner has the MSI upgrade walk over a running installation in SMOKETEST.md, section K.
+`N-studio-literal-feature-01` tracks a feature declaration for just the converted packs that need the new
+reader. That would let older hosts refuse those packs by name and let Studio return to its API minimum.
+`N-guards-concurrent-build-01` remains open for the AgentFlow and diagnostics mutation drivers.
+`N-tools-msbuild-node-nuget-path-01` remains open to disable MSBuild node reuse in the isolated gate and check
+that its workers exit. The relative NuGet path reported in the original incident was not reproduced. The
+attachment fixes are waiting for the separate AgentBroker 1.10.11 release.
+
 ## 🚢 Released: AgentBroker 1.10.10 (2026-11-30)
 
 The backlog campaign of 2026-11-29. Right after 1.10.9 shipped, the owner asked for wake to be on by default for both
