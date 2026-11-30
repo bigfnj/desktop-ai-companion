@@ -50,11 +50,13 @@ namespace DesktopAICompanion.RemembranceModule
             var samples = new List<short>();
             var durations = new List<TimeSpan>();
             string reply = "recording words";
+            TimeSpan? refuseGapAt = null;
             try
             {
                 Transcriber.WhisperGap = (string file, string exe, string model, CaptionInterval span, string output, out bool ok, out string why) =>
                 {
                     spans.Add(span);
+                    if (span.Start == refuseGapAt) { ok = false; why = "synthetic refusal"; return ""; }
                     using var bytes = new MemoryStream();
                     CaptionAudio.WriteWave(bytes, file, span);
                     bytes.Position = 0;
@@ -101,9 +103,9 @@ namespace DesktopAICompanion.RemembranceModule
                 reply = "agreed today new content\nsecond line next steps";
                 string mixed = Save(middle, wav);
                 check("captions transcript: a closed pane fills only its audio samples, labels each Whisper line and removes overlap at both joins",
-                    spans.Count == 2 && spans[1] == new CaptionInterval(S(4), S(7)) && durations[1] == S(3) && samples[1] == 1004 &&
-                    mixed.Contains("Avery: we agreed today" + Environment.NewLine + "[Recording / Whisper 00:00:04 to 00:00:07] new content" +
-                        Environment.NewLine + "[Recording / Whisper 00:00:04 to 00:00:07] second line" + Environment.NewLine + "Blake: next steps here"));
+                    spans.Count == 2 && spans[1] == new CaptionInterval(S(2), S(7)) && durations[1] == S(5) && samples[1] == 1002 &&
+                    mixed.Contains("Avery: we agreed today" + Environment.NewLine + "[Recording / Whisper 00:00:02 to 00:00:07] new content" +
+                        Environment.NewLine + "[Recording / Whisper 00:00:02 to 00:00:07] second line" + Environment.NewLine + "Blake: next steps here"));
                 string quiet = Save(middle, silent);
                 string missing = Save(middle, null);
                 check("captions transcript: silence and missing audio each preserve captions and report a distinct gap without calling Whisper",
@@ -154,7 +156,7 @@ namespace DesktopAICompanion.RemembranceModule
                 var earlier = CaptionArchive.Read(sidecar, S(2), S(15), out _, out _);
                 check("captions transcript: a finalized earlier-format captions file rebuilds its named lines and known gap",
                     earlier.Lines.Count == 2 && earlier.Lines[0].Speaker == "Avery" && earlier.Lines[1].Text == "next steps here" &&
-                    earlier.Gaps.SequenceEqual(new[] { new CaptionInterval(S(4), S(7)) }));
+                    earlier.Gaps.Select(gap => gap.Range).SequenceEqual(new[] { new CaptionInterval(S(2), S(7)) }));
                 var partial = new CaptionLog();
                 Say(partial, 1, "a", "Avery", "first line");
                 partial.Apply(CaptionRead.NoneShowing(), S(4), true);
@@ -177,6 +179,53 @@ namespace DesktopAICompanion.RemembranceModule
                 check("captions transcript: failed final save keeps the recovered gap text and reports failure",
                     !written && Transcriber.IsPendingStub(failure) &&
                     Directory.EnumerateFiles(scratch, "*.whisper.gap-*.txt").Any(file => File.ReadAllText(file) == reply));
+                foreach (TimeSpan difference in new[] { TimeSpan.FromTicks(1), TimeSpan.FromMilliseconds(500) })
+                {
+                    var laggingClock = new CaptionLog();
+                    Say(laggingClock, 6, "a", "Avery", "named line");
+                    TimeSpan stop = S(28) + difference;
+                    laggingClock.End(stop);
+                    var tailPlan = CaptionTranscript.From(laggingClock, stop, S(2), S(15));
+                    File.WriteAllText(sidecar, laggingClock.Render("Tail fixture", DateTimeOffset.UnixEpoch, stop));
+                    refuseGapAt = TimeSpan.Zero;
+                    reply = "earlier recording text";
+                    string firstRun = Save(tailPlan, wav);
+                    refuseGapAt = null;
+                    reply = "successful retry";
+                    string retry = Transcriber.RebuildCaptionTranscript(wav, path, wav, wav, "Tail fixture", S(2), S(15), out bool done);
+                    check("captions transcript: a " + difference.Ticks + "-tick clock overrun creates no missing-audio note and permits a successful manual retry",
+                        firstRun.Contains("could not transcribe this range") && firstRun.Contains("earlier recording text") &&
+                        !firstRun.Contains("No recorded audio was available") && done && File.ReadAllText(path) == retry &&
+                        retry.Contains("successful retry") && !retry.Contains("could not transcribe") && !retry.Contains("No recorded audio was available"));
+                }
+                var switchedOff = new CaptionLog();
+                Say(switchedOff, 6, "a", "Avery", "before turning off");
+                switchedOff.TurnOff(S(7));
+                switchedOff.TurnOn(S(12));
+                Say(switchedOff, 12, "b", "Blake", "after resuming");
+                reply = "turning off remaining speech";
+                string offText = Save(Finish(switchedOff, 14), wav);
+                check("captions transcript: switching captions off includes speech awaiting display before the switch",
+                    spans[^1] == new CaptionInterval(S(5), S(10)) &&
+                    offText.Contains("Avery: before turning off" + Environment.NewLine +
+                        "[Recording / Whisper 00:00:05 to 00:00:10] remaining speech" + Environment.NewLine + "Blake: after resuming"));
+                var outsideTolerance = new CaptionLog();
+                Say(outsideTolerance, 1, "a", "Avery", "last caption");
+                var beyond = S(29) + TimeSpan.FromTicks(1);
+                outsideTolerance.End(beyond);
+                string shortAudio = Save(CaptionTranscript.From(outsideTolerance, beyond, S(2), S(15)), wav);
+                check("captions transcript: missing audio beyond one second is reported",
+                    shortAudio.Contains("[Recording gap 00:00:28 to 00:00:29] No recorded audio was available."));
+                string silentStale = Save(Finish(frozen, 25), silent);
+                check("captions transcript: an unchanged caption during silence leaves only the named line in the transcript",
+                    silentStale.EndsWith("Avery: one line" + Environment.NewLine, StringComparison.Ordinal));
+                var overlapping = new CaptionLog();
+                Say(overlapping, 1, "a", "Avery", "one line");
+                overlapping.Apply(CaptionRead.NoneShowing(), S(18), true);
+                overlapping.Apply(CaptionRead.NoneShowing(), S(19), true);
+                string confirmed = Save(Finish(overlapping, 25), silent);
+                check("captions transcript: a silent stale interval merging with a confirmed loss still reports the observed gap",
+                    confirmed.Contains("No sustained audio activity detected."));
             }
             finally { Transcriber.WhisperGap = savedGap; }
             CheckBinaryInput(check, scratch, wav);

@@ -13,6 +13,8 @@ namespace DesktopAICompanion.RemembranceModule
             RunWhisper(wav, exe, model, span, outputBase, out ok, out why);
 
         private static string GapLabel(CaptionInterval range) => CaptionLog.Stamp(range.Start) + " to " + CaptionLog.Stamp(range.End);
+        // The mix ends on a sample boundary and capture can lag the stop clock. Ignore at most one second of end skew.
+        private static readonly TimeSpan AudioEndTolerance = TimeSpan.FromSeconds(1);
 
         // A missing sidecar or one finalized with zero lines selects the ordinary WAV path.
         // An existing but unfinished or unreadable sidecar must not authorize replacing a named transcript.
@@ -41,7 +43,7 @@ namespace DesktopAICompanion.RemembranceModule
             IReadOnlyList<string> attendees, DateTimeOffset started)
         {
             string text = Header(name, attendees, started) + plan.Render((gap, before, after) =>
-                "[Recording gap " + GapLabel(gap) + "] Awaiting recording text.");
+                "[Recording gap " + GapLabel(gap.Range) + "] Awaiting recording text.");
             return WriteCaptionTranscript(path, text) == null ? text : null;
         }
 
@@ -72,15 +74,21 @@ namespace DesktopAICompanion.RemembranceModule
             bool recoveredWords = false;
             TimeSpan audioEnd = TryReadDuration(wav);
             string Note(CaptionInterval span, string reason) => "[Recording gap " + GapLabel(span) + "] " + reason;
-            string Fill(CaptionInterval gap, string before, string after)
+            string Fill(CaptionGap candidate, string before, string after)
             {
+                CaptionInterval gap = candidate.Range;
                 if (exiting) return Note(gap, "The app closed before recording text could be added.");
+                if (audioEnd > TimeSpan.Zero && gap.End > audioEnd && gap.End - audioEnd <= AudioEndTolerance)
+                {
+                    if (gap.Start >= audioEnd) return "";
+                    gap = new CaptionInterval(gap.Start, audioEnd);
+                }
                 if (audioEnd <= gap.Start) { incomplete = true; return Note(gap, "No recorded audio was available."); }
                 var lines = new List<string>();
                 try
                 {
                     var ranges = CaptionAudio.ActiveRanges(wav, gap);
-                    if (ranges.Count == 0) lines.Add(Note(new CaptionInterval(gap.Start, gap.End < audioEnd ? gap.End : audioEnd),
+                    if (ranges.Count == 0 && candidate.ObservedLoss) lines.Add(Note(new CaptionInterval(gap.Start, gap.End < audioEnd ? gap.End : audioEnd),
                         "No sustained audio activity detected."));
                     for (int i = 0; i < ranges.Count; i++)
                     {
@@ -118,7 +126,7 @@ namespace DesktopAICompanion.RemembranceModule
             }
 
             // Save the named caption lines first. If Whisper or the app stops, the recording already has a transcript.
-            string text = baseline ?? header + plan.Render((gap, before, after) => Note(gap, exiting
+            string text = baseline ?? header + plan.Render((gap, before, after) => Note(gap.Range, exiting
                 ? "The app closed before recording text could be added." : "Awaiting recording text."));
             string error = baseline == null && !keepEarlier ? WriteCaptionTranscript(path, text) : null;
             if (!exiting && (plan.Gaps.Count > 0 || keepEarlier))

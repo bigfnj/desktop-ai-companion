@@ -32948,6 +32948,17 @@ CASES += (
      b"if (longest >= MinimumActiveFrames)", b"if (active >= MinimumActiveFrames)",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "signal detection separates two audible stretches and skips isolated clicks and out-of-range speech"),
+    ("remembrance caption boundaries: reject a half-second end skew",
+     os.path.join(REPO, "modules", "Remembrance", "Transcriber.Captions.cs"),
+     b"AudioEndTolerance = TimeSpan.FromSeconds(1);", b"AudioEndTolerance = TimeSpan.FromMilliseconds(499);",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "a 5000000-tick clock overrun creates no missing-audio note and permits a successful manual retry"),
+    ("remembrance caption boundaries: lose delayed audio before the off switch",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "CaptionTranscript.cs"),
+     b"Gap(off.Value - delay, e.At - delay, captionCutoff: off.Value);",
+     b"Gap(off.Value, e.At - delay, captionCutoff: off.Value);",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "switching captions off includes speech awaiting display before the switch"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -7,6 +7,8 @@ using System.Text.RegularExpressions;
 namespace DesktopAICompanion.RemembranceModule
 {
     internal readonly record struct CaptionInterval(TimeSpan Start, TimeSpan End);
+    // Audio can start before the last caption arrived. Position the text after captions seen up to the actual loss.
+    internal readonly record struct CaptionGap(CaptionInterval Range, bool ObservedLoss, TimeSpan CaptionCutoff);
 
     // A plan belongs to one frozen, trimmed recording. Only data actually read from the Teams region can select it.
     internal sealed class CaptionTranscript
@@ -15,10 +17,10 @@ namespace DesktopAICompanion.RemembranceModule
         internal const int DefaultDelaySeconds = 2;
         internal const int DefaultStaleSeconds = 15;
         internal readonly List<CaptionLog.Entry> Lines;
-        internal readonly List<CaptionInterval> Gaps;
+        internal readonly List<CaptionGap> Gaps;
         private static readonly Regex Words = new Regex(@"[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*", RegexOptions.CultureInvariant);
 
-        private CaptionTranscript(List<CaptionLog.Entry> lines, List<CaptionInterval> gaps)
+        private CaptionTranscript(List<CaptionLog.Entry> lines, List<CaptionGap> gaps)
         {
             Lines = lines;
             Gaps = gaps;
@@ -34,60 +36,63 @@ namespace DesktopAICompanion.RemembranceModule
         {
             var lines = entries.Where(e => e.Kind == CaptionLog.EntryKind.Line).OrderBy(e => e.At).ToList();
             if (lines.Count == 0) return null;
-            var gaps = new List<CaptionInterval>();
-            void Gap(TimeSpan from, TimeSpan to)
+            var gaps = new List<CaptionGap>();
+            void Gap(TimeSpan from, TimeSpan to, bool observedLoss = true, TimeSpan? captionCutoff = null)
             {
                 if (from < TimeSpan.Zero) from = TimeSpan.Zero;
                 if (to > end) to = end;
-                if (from < to) gaps.Add(new CaptionInterval(from, to));
+                if (from < to) gaps.Add(new CaptionGap(new CaptionInterval(from, to), observedLoss, captionCutoff ?? from));
             }
 
             Gap(TimeSpan.Zero, lines[0].At - delay);
             TimeSpan? off = null;
             foreach (CaptionLog.Entry e in entries)
             {
-                if (e.Kind == CaptionLog.EntryKind.Gap) Gap(e.At, (e.Until ?? end) == end ? end : e.Until.Value - delay);
+                if (e.Kind == CaptionLog.EntryKind.Gap) Gap(e.At - delay, (e.Until ?? end) == end ? end : e.Until.Value - delay, captionCutoff: e.At);
                 if (e.Kind == CaptionLog.EntryKind.OffMarker && !off.HasValue) off = e.At;
                 if (off.HasValue && (e.Kind == CaptionLog.EntryKind.Line || e.Kind == CaptionLog.EntryKind.ResumeMarker))
                 {
-                    Gap(off.Value, e.At - delay);
+                    Gap(off.Value - delay, e.At - delay, captionCutoff: off.Value);
                     off = null;
                 }
             }
-            if (off.HasValue) Gap(off.Value, end);
+            if (off.HasValue) Gap(off.Value - delay, end, captionCutoff: off.Value);
 
             // A region can remain open while its contents stop updating. The audio check decides whether any of this
             // candidate interval actually has enough signal to send to Whisper.
             TimeSpan latest = lines[0].LastChanged;
             foreach (CaptionLog.Entry line in lines.Skip(1))
             {
-                Gap(latest + stale, line.At - delay);
+                Gap(latest + stale, line.At - delay, observedLoss: false);
                 if (line.LastChanged > latest) latest = line.LastChanged;
             }
-            Gap(latest + stale, end);
+            Gap(latest + stale, end, observedLoss: false);
 
             // Multiple reports of one outage (or silence inside it) describe the same stretch of the recording.
-            var merged = new List<CaptionInterval>();
-            foreach (CaptionInterval gap in gaps.OrderBy(g => g.Start))
+            var merged = new List<CaptionGap>();
+            foreach (CaptionGap gap in gaps.OrderBy(g => g.Range.Start))
             {
-                if (merged.Count == 0 || gap.Start > merged[merged.Count - 1].End) merged.Add(gap);
-                else if (gap.End > merged[merged.Count - 1].End)
-                    merged[merged.Count - 1] = new CaptionInterval(merged[merged.Count - 1].Start, gap.End);
+                if (merged.Count == 0 || gap.Range.Start > merged[^1].Range.End) { merged.Add(gap); continue; }
+                var previous = merged[^1];
+                TimeSpan until = gap.Range.End > previous.Range.End ? gap.Range.End : previous.Range.End;
+                TimeSpan cutoff = previous.CaptionCutoff < gap.CaptionCutoff ? previous.CaptionCutoff : gap.CaptionCutoff;
+                merged[^1] = new CaptionGap(new CaptionInterval(previous.Range.Start, until), previous.ObservedLoss || gap.ObservedLoss, cutoff);
             }
             return new CaptionTranscript(lines, merged);
         }
 
-        internal string Render(Func<CaptionInterval, string, string, string> recording)
+        internal string Render(Func<CaptionGap, string, string, string> recording)
         {
             var body = new StringBuilder();
             body.AppendLine(Source);
             int next = 0;
-            foreach (CaptionInterval gap in Gaps)
+            foreach (CaptionGap gap in Gaps)
             {
-                while (next < Lines.Count && Lines[next].At <= gap.Start) AppendLine(body, Lines[next++]);
+                while (next < Lines.Count && Lines[next].At <= gap.CaptionCutoff) AppendLine(body, Lines[next++]);
                 string before = next > 0 ? Lines[next - 1].Text : "";
                 string after = next < Lines.Count ? Lines[next].Text : "";
-                body.AppendLine(recording(gap, before, after));
+                string fill = recording(gap, before, after);
+                if (!string.IsNullOrEmpty(fill)) body.AppendLine(fill);
             }
             while (next < Lines.Count) AppendLine(body, Lines[next++]);
             return body.ToString();

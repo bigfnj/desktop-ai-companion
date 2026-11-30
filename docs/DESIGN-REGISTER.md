@@ -8659,6 +8659,10 @@ Added in the review round (Codex REWORK on cd19c17c, 2026-11-25; the coordinator
   to local Whisper as WAV on standard input, using `-f -`, and labels each resulting line with its recording interval.
   The Sources card exposes caption delay (initially 2 seconds) and the unchanged-caption interval (initially 15 seconds).
   The actual values are logged and need calibration in a real meeting.
+- Both ends of a pane-loss or switch-off interval account for the caption delay. Speaker lines already on screen
+  stay before the recovered audio. Silence under an unchanged caption adds no transcript line, while an observed
+  reader loss still leaves a gap note. The end of an available WAV may differ from the stop clock by up to one second
+  without marking the transcript incomplete. A larger shortfall still identifies the missing audio.
 - The finalized captions file includes a versioned index of entry times, last-correction times and text positions.
   A manual WAV transcription reads the original lines and uses the same gap processor. An earlier-format file uses
   its whole-second observation times and recorded gaps. An unfinished or damaged captions file can be inspected
