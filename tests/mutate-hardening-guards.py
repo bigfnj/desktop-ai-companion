@@ -875,6 +875,22 @@ CASES = (
         b"                        $n -is [System.Management.Automation.Language.PipelineAst] }, $true))) {\n",
         "the null-restore scan refuses a guard that removes another variable",
     ),
+    # Codex's re-review of eb3b4533: a Remove-Item with WhatIf only previews, so it is no removal; the refusal goes, or the
+    # path is answered before the WhatIf after it is read.
+    (
+        "1129-tools: the null-restore guard takes a WhatIf removal again",
+        HARDENING,
+        b"                if ($element.ParameterName -match '^(?i)(w|wh|wha|what|whati|whatif|wi)$') { return $null }\n",
+        b"",
+        "the null-restore scan refuses a guard that removes another variable",
+    ),
+    (
+        "1129-tools: the null-restore guard answers at the path before a later WhatIf again",
+        HARDENING,
+        b"                if ($element.ParameterName -match '^(?i)(LiteralPath|Path|PSPath|LP)$') { $named = $value; $hasNamed = $true }\n",
+        b"                if ($element.ParameterName -match '^(?i)(LiteralPath|Path|PSPath|LP)$') { return & $envPathKey $value }\n",
+        "the null-restore scan refuses a guard that removes another variable",
+    ),
     # N-tools-offline-checks-under-51-01: the offline runner keeps a pwsh parent's module path under Windows PowerShell
     # again, or stops handing its Python children (one starts Windows PowerShell) the Windows PowerShell path.
     (

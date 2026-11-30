@@ -8420,16 +8420,24 @@ function Get-NullEnvRestoreSites([System.Management.Automation.Language.Ast]$Ast
         if ($command -isnot [System.Management.Automation.Language.CommandAst] -or $command.GetCommandName() -ine 'Remove-Item') { return $null }
         $elements = $command.CommandElements
         $positional = $null
+        $named = $null
+        $hasNamed = $false
         for ($i = 1; $i -lt $elements.Count; $i++) {
             $element = $elements[$i]
             if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
+                # A WhatIf in any spelling only previews, even -WhatIf:$false is refused (conservative): the full name, its
+                # alias -wi and every prefix from -Wh up. -W is refused too: WarningAction and WarningVariable also start
+                # with W, so it is ambiguous and the command fails to bind and removes nothing (measured on 5.1 and 7.6.5).
+                if ($element.ParameterName -match '^(?i)(w|wh|wha|what|whati|whatif|wi)$') { return $null }
                 $value = $element.Argument
                 if ($null -eq $value -and $element.ParameterName -notmatch '^(?i)(Force|Recurse|WhatIf|Confirm|Verbose|Debug)$' -and
                     $i + 1 -lt $elements.Count) { $i++; $value = $elements[$i] }
-                if ($element.ParameterName -match '^(?i)(LiteralPath|Path|PSPath|LP)$') { return & $envPathKey $value }
+                if ($element.ParameterName -match '^(?i)(LiteralPath|Path|PSPath|LP)$') { $named = $value; $hasNamed = $true }
             }
             elseif ($null -eq $positional) { $positional = $element }
         }
+        # Answered only once every element is read, so a WhatIf after the path refuses the guard as one before it does.
+        if ($hasNamed) { return & $envPathKey $named }
         if ($null -eq $positional) { return $null }
         return & $envPathKey $positional
     }
@@ -8504,6 +8512,9 @@ if ($null -eq $keep) { if ($false) { Remove-Item -LiteralPath 'Env:A' } } else {
 if ($null -eq $keep) { return; Remove-Item -LiteralPath 'Env:A' } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
 if ($null -eq $keep) { Remove-Item -LiteralPath "Env:$n" } else { [Environment]::SetEnvironmentVariable("$n", $keep, 'Process') }
 foreach ($n in @('B')) { if ($null -eq $table[$n]) { Remove-Item -LiteralPath ('Env:' + $other) } else { [Environment]::SetEnvironmentVariable($n, $table[$n], 'Process') } }
+if ($null -eq $keep) { Remove-Item -LiteralPath 'Env:A' -WhatIf } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { Remove-Item -wi -LiteralPath 'Env:A' } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { Remove-Item -LiteralPath 'Env:A' -Wh:$false } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
 '@
 $nullEnvFixtureTokens = $null
 $nullEnvFixtureErrors = $null
@@ -8514,12 +8525,13 @@ Assert-True ($nullEnvFixtureErrors.Count -eq 0 -and $nullEnvFixtureFlagged -ceq 
              (@($nullEnvFixtureSites | Where-Object { $_.Guarded -and $_.Line -lt 16 } | ForEach-Object { $_.Line }) -join ',') -ceq '11') (
     "lane 1129-tools: WITNESS the null-restore scan flags a literal `$null, an unguarded read-back value and a guard that removes nothing, and passes the guarded restore (flagged lines $nullEnvFixtureFlagged)")
 # Codex's review of 9a97f47d: a null branch that removes ANOTHER variable (17, 21), whose removal is nested in a condition
-# (18) or follows a return (19), or whose names cannot be read statically (20) is no guard. Lines 11 and 16 (a literal
-# name and a variable name) are the guards that pass.
+# (18) or follows a return (19), or whose names cannot be read statically (20) is no guard; nor is a removal that only
+# previews, with WhatIf spelled out (22), as its alias -wi (23) or as a prefix, even set false (24, -Wh:$false; the
+# re-review of eb3b4533). Lines 11 and 16 (a literal name and a variable name) are the guards that pass.
 $nullEnvFixtureLoose = (@($nullEnvFixtureSites | Where-Object { -not $_.Guarded -and $_.Line -ge 16 } | ForEach-Object { $_.Line }) -join ',')
 $nullEnvFixtureGuarded = (@($nullEnvFixtureSites | Where-Object { $_.Guarded -and $_.Line -ge 16 } | ForEach-Object { $_.Line }) -join ',')
-Assert-True ($nullEnvFixtureLoose -ceq '17,18,19,20,21' -and $nullEnvFixtureGuarded -ceq '16') (
-    "lane 1129-tools: the null-restore scan refuses a guard that removes another variable, removes it only conditionally or after a return, or names it dynamically (refused lines $nullEnvFixtureLoose, guarded lines $nullEnvFixtureGuarded)")
+Assert-True ($nullEnvFixtureLoose -ceq '17,18,19,20,21,22,23,24' -and $nullEnvFixtureGuarded -ceq '16') (
+    "lane 1129-tools: the null-restore scan refuses a guard that removes another variable, removes it only conditionally or after a return, names it dynamically or only previews it with WhatIf (refused lines $nullEnvFixtureLoose, guarded lines $nullEnvFixtureGuarded)")
 $nullEnvGuarded = 0
 $nullEnvOffenders = New-Object 'Collections.Generic.List[string]'
 foreach ($nullEnvScript in $ciScripts) {
