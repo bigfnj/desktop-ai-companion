@@ -8599,6 +8599,96 @@ Three Companion Studio items of the 2026-11-29 backlog run. Decisions a later re
   as its owner through a small IWin32Window wrapper rather than replaced by WPF's OpenFolderDialog, so the dialog the author
   sees and its starting folder do not change.
 
+#### bl/f
+
+**Live Teams captions in Remembrance (N-remembrance-captions-01, 2026-11-25; the burn-down's lanes\f\DESIGN.md).**
+Decisions a later reader could take for defects:
+
+- Polling once a second, not UI Automation events. Whether Teams' caption markup raises LiveRegionChanged or
+  TextChanged is documented nowhere; a correction can rewrite any visible line, so every read is compared whole anyway;
+  a closed captions pane raises no event, so only a timed read notices the gap; and handlers must be added and removed
+  on one MTA thread, and one left registered outlives an unloaded module.
+- No layout profile ships (`TeamsCaptionSource.Profiles` is empty, the coordinator's decision Q1). Nobody on this side
+  has seen Teams' captions tree, and a guessed or loose selector ("a list whose items hold a name and a text") also
+  matches the meeting chat. Until the owner runs `tools/remembrance/Describe-TeamsCaptions.ps1` in a real meeting and
+  the profiles are written from its output, every read with Teams open is "not readable (no profile)" and says so on
+  the pane, the Status line and in the file: never an empty captions file.
+- The captions file is written BEFORE the audio save on both stop paths (`StopRecording`). A crash, a kill or an app
+  exit during the save, which mixes for tens of seconds after a long meeting, must not lose the captions, and writing
+  them costs a few milliseconds before the save goes on. The design first put them after the audio on the closing path;
+  changed in the build. `tests/runtime-hardening-selftest.ps1` pins the trim argument (`keepUntil`) and this order.
+- Captions are kept like the transcript, and the 72-hour purge takes only audio and snapshots (decision Q3).
+  `CaptureStore.IsEphemeral` names `.captions.txt` explicitly although its `.txt` ending would fall through anyway, by
+  that method's own rule that the kept kinds are listed.
+- The summary does not read the captions (decision Q2): they add every speaker's name to what a CLI or cloud summary
+  sends, and the "Goes through" rows would stop being true. Proposed as a later item with its own switch and row.
+- No new permission flag (decision Q5): the declared `ScreenContext` covers reading another application's on-screen
+  text.
+- A held captions region that reads empty is confirmed by a fresh search at most every 5 seconds. A provider can answer
+  for an element taken out of its window with no children instead of an error (WPF does, on the self-test's synthetic
+  window), and a closed pane would otherwise read as captions on with nobody talking for the rest of the meeting.
+- One bad read is not a gap: two in a row are (three for "not readable", one for a read still running at 10 seconds),
+  back-dated to the first.
+- A read that lands after the switch went off and came back on is dropped by the generation counter. After a stop the
+  log ignores a late read by itself, so the switch round trip is the case only the counter catches, and the self-test
+  holds a read across it.
+- The managed `System.Windows.Automation` client, hence `UseWPF` in `Remembrance.csproj`, not the native COM API: the
+  native API's configurable timeouts are covered by the single-flight gate and the "Teams is not answering" state, and
+  declaring its interfaces by hand was not worth it.
+
+Added in the review round (Codex REWORK on cd19c17c, 2026-11-25; the coordinator's decisions):
+
+- THE GATE BOUNDS HOW MANY READS RUN, NOT HOW LONG ONE TAKES. One UI Automation read runs per module, shared by a
+  recording's ticks and "Check Teams captions now", and a read Teams never answers cannot be cancelled: it holds the gate
+  until UI Automation gives up, and its answer is then dropped. Nobody waits on it. The time it began is kept beside the
+  gate, every consumer measures from that one moment, so a recording started after a stuck check (or after an earlier
+  recording's stuck read) says "Teams is not answering" once it reaches 10 seconds; the check itself answers within 10
+  seconds; and a read queued before a stop or a switch-off checks the generation again just before it calls into Teams.
+- The meeting-end trim drops a line corrected after the cut WHOLE, though it first appeared before it: its earlier
+  wording is not kept, and keeping the later one would keep words and a speaker from after the cut. Conservative by
+  decision.
+- Each outcome says only what the read established. No captions region found is "no captions found in Teams", not
+  "captions closed"; a region that does not parse "may" mean Teams changed; a read that throws is "the read failed" with
+  its type; a cache that cannot hand over the region's children is "not readable", never an empty read; and a Teams
+  process with no window UI Automation can see is its own outcome, never "Teams is not running".
+- Captions never reach a summary, a follow-up or a prompt, by hand either: the files are refused BY NAME
+  (`CaptureStore.IsCaptionsPath`: `.captions.txt` and its `.partial`) at "Summarize a transcript…", at the follow-up's
+  transcript and at both prompt files. An ordinary `notes.txt` is unaffected. There is no manual export in this version.
+- A failed captions write deletes its `.partial`, and the by-date layout reserves the `.partial` name with the rest of a
+  capture's names, so one left by a crash is never taken over by the next capture in the same minute.
+- The probe (`tools/remembrance/Describe-TeamsCaptions.ps1`) withholds WHOLE any id or class name with a space, an "@" or
+  more than 64 characters, before it masks digits and GUIDs, prints only known framework ids, and warns at the top and
+  the end that what is left comes from Teams and must be read before it is shared. The cost is known: Chromium's class
+  names are space-separated lists, so the probe gives no class tokens, and a profile leans on AutomationIds, control
+  types and structure.
+- `tests/runtime-hardening-selftest.ps1`'s read-only check is TRANSITIVE: it scans every production file under
+  `modules/Remembrance` that names UI Automation's client (found by content, so a new helper is covered the day it
+  exists), the captions partial and the probe, and refuses every way to get a pattern (the only way to act through UI
+  Automation), event handlers, focus and Win32 input. The self-test-only files are named, and must exist and name UI
+  Automation. (Superseded by the second review's audited boundary, below.)
+
+Added in the second review (Codex REWORK on 87628fe2, 2026-11-27; the coordinator's decisions):
+
+- The trimmed save at the stop is RETRIED ONCE. When it still fails and a periodic write after the cut had already put
+  later words on disk, the Captions row names that file and says to delete it whole, with its `.partial` if there is
+  one (third review: a line first seen before the cut and corrected after it keeps its earlier time in the file, so
+  deleting the lines after the cut would keep later words and a later speaker), and the log
+  says the same by the recording's start time. The log does not name the file because capture file and folder names
+  carry the meeting's title, which the log never holds (the delete-logging rule). Nothing deletes the user's file for
+  them. Deleting a failed write's `.partial` is best effort, and PRIVACY.md says so.
+- A missing captions region is said as that: "Remembrance finds no captions in Teams". It is never "Teams has
+  changed", which only a region found and not parsed suggests, and then only as "may". When Teams is not holding the
+  microphone, that is said beside it as the evidence it is. It is never "not in a call": a listener can be in a meeting
+  without Teams holding the microphone. The state keeps its internal name, NotInCall; only what is said about it
+  changed.
+- The read-only check is an AUDITED BOUNDARY, not a selection of the files that name a UI Automation type. Every C#
+  source Remembrance compiles, its own and the ones `Remembrance.csproj` links in, is read. The reader's closure over the
+  types those sources declare, and every file that names the reader or its seam, must be on the audited list:
+  TeamsCaptionSource, CaptionModel, CaptionLog, the captions partial and the linked MeetingAppMicrophone. Anything else
+  fails by name until it has been read and added. No compiled source, self-test code included, and not the probe, may
+  hold an acting call. A two-file fixture proves the check fails both ways naming the helper, and the probe's own
+  withholding function is run on synthetic identifiers, an address among them.
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of

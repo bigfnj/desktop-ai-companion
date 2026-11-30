@@ -1063,6 +1063,9 @@ namespace DesktopAICompanion.RemembranceModule
                 // try: a fault there must not reach the catch below, which would mark a running recorder as not started.
                 try { BeginWatch(mc); }
                 catch (Exception watchFault) { Log("meeting watch: could not start (" + watchFault.GetType().Name + ")"); }
+                // Live captions beside the recording when the switch is on (lane bl/f), in its own try for the watch's reason.
+                try { BeginCaptions(_current, mc.Name); }
+                catch (Exception captionFault) { Log("captions: could not start (" + captionFault.GetType().Name + ")"); }
             }
             catch (Exception ex)
             {
@@ -1246,11 +1249,15 @@ namespace DesktopAICompanion.RemembranceModule
             _recorder = null;
             _current = null;
             try { EndWatch(); } catch { }
+            CaptionSession captions = FreezeCaptions();   // no caption read starts or lands after this (lane bl/f)
             if (reason != null) Log("stopping: " + reason);
 
             if (shuttingDown)
             {
                 _lastStatus = "Saving (app closing): " + paths.BaseName;
+                // The captions first: a few milliseconds of text, while the mix below can take tens of seconds that an exit
+                // may not grant (lane bl/f).
+                FinishCaptions(captions, keepUntil);
                 var stopwatch = Stopwatch.StartNew();
                 try
                 {
@@ -1306,6 +1313,7 @@ namespace DesktopAICompanion.RemembranceModule
             {
                 try
                 {
+                    FinishCaptions(captions, keepUntil);   // before the audio save the exit flush waits for (lane bl/f)
                     string wav;
                     var stopwatch = Stopwatch.StartNew();
                     try
@@ -2302,6 +2310,8 @@ namespace DesktopAICompanion.RemembranceModule
             // file the user keeps, named here by its path.
             SummaryPrompt.ChoiceKey, SummaryPrompt.FileKey,
             FollowUp.OnKey, FollowUp.CliKey, FollowUp.InputKey, FollowUp.PromptFileKey,
+            // Live captions beside each recording (lane bl/f, RemembranceModule.Captions.cs).
+            CaptionsOnKey,
         };
 
         /// <summary>
@@ -2324,6 +2334,7 @@ namespace DesktopAICompanion.RemembranceModule
                 case AcceptJoinRecordKey:
                 case SummaryRoute.ClaudeSettingsOutKey:
                 case FollowUp.OnKey:
+                case CaptionsOnKey:
                     bool flag;
                     return bool.TryParse(value, out flag) ? (flag ? "true" : "false") : null;
                 // The Meetings card (2.4.0): the radio's text to its id, text that is no option storing nothing; and the
@@ -2645,6 +2656,9 @@ namespace DesktopAICompanion.RemembranceModule
                 _sysDeviceField,
                 new SettingField { Id = "micEnabled", Label = "Record microphone", Kind = SettingKind.Bool, Group = "Sources" },
                 _micDeviceField,
+                // Live captions (lane bl/f): a source beside the microphone, off by default, and what it is doing.
+                new SettingField { Id = CaptionsOnKey, Label = CaptionsOnLabel, Kind = SettingKind.Bool, Group = "Sources" },
+                new SettingField { Id = CaptionsRowId, Label = CaptionsRowLabel, Kind = SettingKind.Info, Group = "Sources" },
 
                 new SettingField { Id = "recordHotkey", Label = "Start/stop hotkey (e.g. Ctrl+Alt+R)", Kind = SettingKind.Text, Group = "Hotkeys" },
                 new SettingField { Id = "snapshotHotkey", Label = "Snapshot hotkey (e.g. Ctrl+Alt+S)", Kind = SettingKind.Text, Group = "Hotkeys" },
@@ -2892,6 +2906,9 @@ namespace DesktopAICompanion.RemembranceModule
                     // recordings line above it says what is left.
                     new PaneAction { Label = RenameOlderLabel, Group = "Storage", ReloadPaneAfter = true,
                         InvokeWithPendingAsync = RenameOlderAsync },
+                    // Live captions (lane bl/f): one read now, nothing saved, the answer in words.
+                    new PaneAction { Label = CheckCaptionsLabel, Group = "Sources", ReloadPaneAfter = false,
+                        InvokeWithPendingAsync = CheckCaptionsNowAsync },
                 },
                 // RefreshDynamicOptions runs HERE, not in the initialiser below, because Load is the
                 // only thing the host promises to call before it reads Schema on every build.
@@ -2908,6 +2925,8 @@ namespace DesktopAICompanion.RemembranceModule
                     ["sysDevice"] = DeviceValue(_settings.Get("sysDevice", ""), _sysDeviceField.Options),
                     ["micEnabled"] = _settings.GetBool("micEnabled", true) ? "true" : "false",
                     ["micDevice"] = DeviceValue(_settings.Get("micDevice", ""), _micDeviceField.Options),
+                    [CaptionsOnKey] = _settings.GetBool(CaptionsOnKey, false) ? "true" : "false",
+                    [CaptionsRowId] = CaptionsRowLine(),
                     ["recordHotkey"] = _settings.Get("recordHotkey", DefaultRecordHotkey),
                     ["snapshotHotkey"] = _settings.Get("snapshotHotkey", DefaultSnapshotHotkey),
                     // The Meetings card (2.4.0).
@@ -3049,6 +3068,7 @@ namespace DesktopAICompanion.RemembranceModule
                     if (ok) AppliedAsShown(values);
                     RegisterHotkeys();   // a changed combo takes effect without a restart
                     PublishRecorderReady(_recording);   // the Join & record switch reaches Reminder now (2.5.0)
+                    ApplyCaptionsSwitch();   // during a recording too: off stops reading at once (lane bl/f)
                     return ok;
                 },
             };
@@ -3098,6 +3118,7 @@ namespace DesktopAICompanion.RemembranceModule
                 + "  |  summary: " + summary;
             // 2.4.0: the storage folder inside OneDrive (recordings upload; deleted audio waits in its recycle bin), and a
             // track of this recording, or the last, that stopped saving.
+            s += CaptionsStatusSegment();   // only while the captions switch is on (lane bl/f)
             s += MeetingStatusWarnings(root);
             // Recordings with audio and no transcript, and when the purge reaches the oldest (N-audit-1106-038).
             string untranscribed = _untranscribedWarning;
@@ -3768,6 +3789,8 @@ namespace DesktopAICompanion.RemembranceModule
                 IReadOnlyList<string> picked = _host.PickFilesToOpen("Choose a transcript to summarize", "Transcript", new[] { "txt" });
                 if (picked == null || picked.Count == 0) return "Unchanged.";
                 string transcriptPath = picked[0];
+                // Never a live captions file, whatever engine is chosen (lane bl/f; PRIVACY.md): refused before anything is read.
+                if (CaptureStore.IsCaptionsPath(transcriptPath)) return "✗ " + CaptureStore.CaptionsNeverSent;
                 string name = System.IO.Path.GetFileNameWithoutExtension(transcriptPath);
                 if (name.EndsWith(".transcript", StringComparison.OrdinalIgnoreCase))
                     name = name.Substring(0, name.Length - ".transcript".Length);
@@ -5597,6 +5620,8 @@ namespace DesktopAICompanion.RemembranceModule
             SelfCheckLatestSummaryShapes(check);
             // Lane feature/host-abi-180: the shared Claude Code sign-in (RemembranceModule.SharedSignIn.cs).
             SelfCheckSharedSignIn(check);
+            // Lane bl/f (N-remembrance-captions-01): the live captions read from Teams' window (Captions\CaptionSelfCheck.cs).
+            CaptionSelfCheck.Run(check);
 
             detail = sb.ToString();
             return ok;
