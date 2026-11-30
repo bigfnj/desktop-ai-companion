@@ -32,12 +32,17 @@ internal static class WaitToolChecks
         check(empty.Count == 0 && elapsed.Elapsed >= TimeSpan.FromMilliseconds(900) && elapsed.Elapsed < TimeSpan.FromSeconds(3),
             "wait_for_messages returns empty at its deadline once every message is acknowledged");
         // Held is an acknowledgement too, and unlike Delivered it keeps its record (no tombstone), so only the wait's own
-        // status filter keeps it out (lane broker-next: the filter moved into BrokerStore.AcceptedIncoming, N-broker-e-02).
+        // status filter in the store's AcceptedForDelivery query keeps it out.
         Guid held = Guid.NewGuid();
         tools.Send(sender.Address, owner.Address, held, "Synthetic message the owner holds.");
         tools.AcknowledgeMessage(held, owner.Address, MessageStatus.Held);
         var afterHeld = await fixture.NewRequest().Tools.WaitForMessages(owner.Address, default, timeoutSeconds: 0);
-        check(afterHeld.Count == 0, "wait_for_messages never returns a message its owner acknowledged as Held");
+        Guid next = Guid.NewGuid();
+        tools.Send(sender.Address, owner.Address, next, "Synthetic message after the owner's held receipt.");
+        var mixed = await fixture.NewRequest().Tools.WaitForMessages(owner.Address, default, timeoutSeconds: 0);
+        check(afterHeld.Count == 0 && mixed.Count == 1 && mixed[0].Message.Id == next,
+            "wait_for_messages skips a Held receipt and returns the next Accepted message in the same inbox");
+        tools.AcknowledgeMessage(next, owner.Address, MessageStatus.Delivered);
         tools.AcknowledgeMessage(held, owner.Address, MessageStatus.Delivered);
 
         var ordered = new List<Guid>();
