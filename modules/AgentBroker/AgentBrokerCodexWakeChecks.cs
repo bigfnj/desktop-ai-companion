@@ -110,6 +110,26 @@ public sealed partial class AgentBrokerModule
             !cleared.Any(line => line.Contains("administrator", StringComparison.Ordinal)),
             "CODEX_WAKE_RESTART_LINES_CLEAR: with no cause reported now, no restart or administrator line is shown (A9)");
 
+        // The worker can repeat the note code when the complete counts exceed one description.
+        const string firstSummary = "Not wakeable: check cancelled 1, unexpected check failure 1, check timed out 1, " +
+            "file comparison denied 1, file comparison failed 1, file comparison unavailable 1, file comparison unsupported 1, " +
+            "program file access denied 1, program file in use 1, program file not found 1, program file open failed 1.";
+        const string secondSummary = "Not wakeable: program path not verified 1, process open failed 1, " +
+            "process details unavailable 1, signature check failed 1, program not verified 1.";
+        var mixed = Module(null);
+        mixed.snapshot = mixed.snapshot! with
+        {
+            AdapterNotes = new Dictionary<string, string>
+            {
+                ["codex-native"] = "codex_wake_not_eligible: " + firstSummary + ControlProtocol.NoteSeparator +
+                    "codex_wake_not_eligible: " + secondSummary
+            }
+        };
+        var countLines = mixed.BuildOptions().Load()["codexClient"].Split('\n')
+            .Where(line => line.Contains("Not wakeable:", StringComparison.Ordinal));
+        check(countLines.SequenceEqual(["\u26A0 " + firstSummary, "\u26A0 " + secondSummary]),
+            "CODEX_WAKE_PANE_REASON_COUNTS: Options displays both warning lines with each reason and count intact");
+
         // P1 (round 3): every discovered VS Code chat and every saved grant has its own choice naming its full identity: the
         // same thread in two former homes, two threads alike in eight digits, and grants past the 64th all stay reachable.
         var first = Guid.Parse("aaaaaaaa-1111-4111-8111-111111111111");

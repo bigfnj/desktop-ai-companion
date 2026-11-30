@@ -49,6 +49,27 @@ internal static class CodexLaneVReasons
     internal const string WorkerImageUnverified = "worker_image_unverified";
     internal static readonly string[] ImageSide = ["image_mismatch_or_gone", "image_identity_unavailable", "preflight_busy", ImageCheckBusy,
         WorkerElevated, WorkerElevationUnknown, HomeUnverified, WorkingDirectoryUnverified];
+
+    // Only these new fixed reasons can reach the pane or wake event. Never display an exception message.
+    internal static string? ImageFailureText(string? reason) => reason switch
+    {
+        "image_check_timeout" => "check timed out",
+        "image_check_cancelled" => "check cancelled",
+        "image_process_open_failed" => "process open failed",
+        "image_process_query_failed" => "process details unavailable",
+        "image_file_in_use" => "program file in use",
+        "image_file_access_denied" => "program file access denied",
+        "image_file_not_found" => "program file not found",
+        "image_file_open_failed" => "program file open failed",
+        "image_held_path_failed" => "program path not verified",
+        "image_comparison_unavailable" => "file comparison unavailable",
+        "image_comparison_unsupported" => "file comparison unsupported",
+        "image_comparison_denied" => "file comparison denied",
+        "image_comparison_failed" => "file comparison failed",
+        "image_signature_check_failed" => "signature check failed",
+        "image_check_failed" => "unexpected check failure",
+        _ => null
+    };
 }
 
 // One call's verified identity (DESIGN 1.5.2, D8): never stored, never reused for another call.
@@ -280,7 +301,9 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     internal static readonly string[] WorkerElevationReasons = [CodexLaneVReasons.WorkerElevated, CodexLaneVReasons.WorkerElevationUnknown];
 
     // The cause a refused image is counted and written under: V's own code where the pane or events tell them apart.
-    private static string ImageCause(string? reason) => reason is not null && CodexLaneVReasons.ImageSide.Contains(reason) ? reason : "image_unverified";
+    private static string ImageCause(string? reason) => reason is not null &&
+        (CodexLaneVReasons.ImageSide.Contains(reason) || CodexLaneVReasons.ImageFailureText(reason) is not null)
+        ? reason : "image_unverified";
 
     // A15: V's image_check_busy (two verifications at a time) and this adapter's own preflight bound are not verdicts.
     internal static bool Busy(string? reason) => reason is "preflight_busy" or CodexLaneVReasons.ImageCheckBusy;
@@ -318,18 +341,32 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             Interlocked.Decrement(ref outstandingPreflights);
-            return new(null, "image_identity_unavailable");
+            return new(null, FailureReason(error));
         }
         // The count is returned when the call itself ends, however late; a late lease is disposed there.
         _ = acquire.ContinueWith(static (task, state) => Interlocked.Decrement(ref ((CodexQueueAdapter)state!).outstandingPreflights),
             this, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        try { return await acquire.WaitAsync(budget.Token); }
+        try
+        {
+            var result = await acquire.WaitAsync(budget.Token);
+            // The inner gate sees the linked token. Only this caller can distinguish its own timeout.
+            return result is { Image: null, Reason: "image_check_cancelled" } && budget.IsCancellationRequested && !token.IsCancellationRequested
+                ? new(null, "image_check_timeout") : result;
+        }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             _ = acquire.ContinueWith(static task => { if (task.IsCompletedSuccessfully) task.Result.Image?.Dispose(); },
                 CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            return new(null, "image_identity_unavailable");
+            return new(null, FailureReason(error));
         }
+
+        string FailureReason(Exception error) => error switch
+        {
+            TimeoutException => "image_check_timeout",
+            OperationCanceledException when budget.IsCancellationRequested && !token.IsCancellationRequested => "image_check_timeout",
+            OperationCanceledException => "image_check_cancelled",
+            _ => "image_check_failed"
+        };
     }
 
     // A9: the actionable restart lines are per engine. Seen marks a refusal; a fresh success for the same engine clears it at
@@ -754,9 +791,20 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             result.Add(new("codex_wake_stops_unsaved", "AgentBroker could not save the Codex stops in their new form, so no Codex chat is woken. Make AgentBroker's data folder writable, then restart AgentBroker.") { Note = true });
         else if (!grants.Available)
             result.Add(new("codex_wake_grants_unreadable", "The saved Codex wake stops could not be read, so no Codex chat is woken. Turn off Wake idle Codex chats, restore codex-wake-grants.json from a backup or repair it, then restart AgentBroker. Deleting it forgets every stop.") { Note = true });
-        if (causes.Count > 0)
-            result.Add(new("codex_wake_not_eligible", "Not wakeable: " + string.Join(", ", causes.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .Select(pair => CauseText(pair.Key) + " " + pair.Value)) + ".") { Note = true });
+        const string prefix = "Not wakeable: ";
+        string line = "";
+        foreach (var pair in causes.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            string group = CauseText(pair.Key) + " " + pair.Value;
+            string next = line.Length == 0 ? prefix + group : line + ", " + group;
+            if (next.Length >= AdapterDiscoveryDiagnostic.MaximumDescriptionLength)
+            {
+                result.Add(new("codex_wake_not_eligible", line + ".") { Note = true });
+                next = prefix + group;
+            }
+            line = next;
+        }
+        if (line.Length != 0) result.Add(new("codex_wake_not_eligible", line + ".") { Note = true });
         return result;
     }
 
@@ -774,7 +822,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         "worker_elevation_unknown" => "administrator unknown",
         "home_unverified" => "home not verified",
         "working_directory_unverified" => "work folder not verified",
-        _ => "other",
+        _ => CodexLaneVReasons.ImageFailureText(cause) ?? "other",
     };
 
     // The pane's view (ControlProtocol.CodexWakeView), or null while the switch is off and nothing is granted or flagged, so the

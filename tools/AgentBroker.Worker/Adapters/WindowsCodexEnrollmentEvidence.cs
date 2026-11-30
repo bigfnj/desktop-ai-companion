@@ -99,11 +99,12 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
                 using var image = CodexEngineImage.Open(target, (path, file) => publishers.Verify(target.Engine, path, file), out string reason);
                 return reason;
             }
-            catch (Exception ex) when (CodexImageFile.ObservationError(ex)) { return "image_identity_unavailable"; }
+            catch (Exception ex) when (CodexImageFile.ObservationError(ex)) { return "image_check_failed"; }
             finally { signatureChecks.Release(); }
         });
         try { return verification.WaitAsync(TimeSpan.FromSeconds(6), stop).GetAwaiter().GetResult(); }
-        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException) { return "image_identity_unavailable"; }
+        catch (TimeoutException) { return "image_check_timeout"; }
+        catch (OperationCanceledException) { return "image_check_cancelled"; }
     }
 
     internal static CodexEnrollmentCheck CheckRoute(CodexEngine holder, int peerPid, ulong peerCreated, StringValues header,

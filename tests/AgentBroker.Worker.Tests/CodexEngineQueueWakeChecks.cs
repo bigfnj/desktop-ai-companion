@@ -40,6 +40,95 @@ internal static class CodexEngineQueueWakeChecks
         await HomeTurnsUnverifiedAsync(check);
         await UnsavedRevocationRetryAsync(check);
         await DefaultOnAsync(check);
+        await ImageReasonsAsync(check);
+    }
+
+    private static async Task ImageReasonsAsync(Action<bool, string> check)
+    {
+        (string Cause, string Label)[] reasons =
+        {
+            ("image_process_open_failed", "process open failed"),
+            ("image_process_query_failed", "process details unavailable"),
+            ("image_file_in_use", "program file in use"),
+            ("image_file_access_denied", "program file access denied"),
+            ("image_file_not_found", "program file not found"),
+            ("image_file_open_failed", "program file open failed"),
+            ("image_held_path_failed", "program path not verified"),
+            ("image_comparison_unavailable", "file comparison unavailable"),
+            ("image_comparison_unsupported", "file comparison unsupported"),
+            ("image_comparison_denied", "file comparison denied"),
+            ("image_comparison_failed", "file comparison failed"),
+            ("image_signature_check_failed", "signature check failed"),
+            ("image_check_timeout", "check timed out"),
+            ("image_check_cancelled", "check cancelled"),
+            ("image_check_failed", "unexpected check failure"),
+            ("private fixture detail", "program not verified")
+        };
+        foreach (var (cause, label) in reasons)
+        {
+            await using var f = Fixture.Create();
+            var row = await f.EligibleRowAsync(Guid.NewGuid());
+            var message = f.Send(row.Address);
+            f.Gate.Refuse = cause;
+            var attempt = await f.AttemptAsync();
+            var observed = (await f.PassAsync()).Single();
+            var wakeEvent = f.Events.Single(e => e["event"]?.GetValue<string>() == CodexQueueAdapter.WakeEvent);
+            string expectedCode = cause == "private fixture detail" ? "image_unverified" : cause;
+            check(attempt is { Outcome: AdapterAdmission.DeferredNotSubmitted, Reason: "codex_wake_image_refused" }
+                && f.Gate.Runs == 0 && observed.Capabilities.HasFlag(SessionCapabilities.Receive)
+                && !observed.Capabilities.HasFlag(SessionCapabilities.WakeIdle)
+                && f.Store.ReadPendingInbox(row.Address).Entries.Any(e => e.Receipt.Message.Id == message.Id)
+                && wakeEvent["runReason"]?.GetValue<string>() == expectedCode
+                && f.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_wake_not_eligible" && d.Description == $"Not wakeable: {label} 1."),
+                $"CODEX_WAKE_IMAGE_REASON_{expectedCode}: the pane and event explain refusal while mail stays readable");
+        }
+
+        await using (var many = Fixture.Create())
+        {
+            var byThread = new Dictionary<Guid, string>();
+            foreach (var item in reasons)
+            {
+                var thread = Guid.NewGuid();
+                byThread.Add(thread, item.Cause);
+                many.Locks.Hold(thread, Engine(400, 4000));
+            }
+            many.Gate.RefuseFor = target => byThread[target.ThreadId];
+            await many.PassAsync();
+            var notes = many.Adapter.DiscoveryDiagnostics.Where(d => d.Code == "codex_wake_not_eligible").ToList();
+            var groups = notes.SelectMany(d => d.Description["Not wakeable: ".Length..^1].Split(", ")).Order().ToArray();
+            check(notes.Count > 1 && notes.All(d => d.Note && d.ToStatusText() == d.Code + ": " + d.Description) &&
+                groups.SequenceEqual(reasons.Select(item => item.Label + " 1").Order()),
+                "CODEX_WAKE_COMPLETE_REASON_COUNTS: every group fits the actual status formatter when several causes coexist");
+            Console.WriteLine("WITNESS: CODEX_WAKE_CAUSE_NOTES " + JsonSerializer.Serialize(notes.Select(d => d.ToStatusText())));
+        }
+
+        foreach (var (error, reason) in new (Exception, string)[]
+        {
+            (new TimeoutException("private fixture detail"), "image_check_timeout"),
+            (new OperationCanceledException("private fixture detail"), "image_check_cancelled"),
+            (new InvalidOperationException("private fixture detail"), "image_check_failed")
+        })
+        {
+            await using var f = Fixture.Create();
+            var row = await f.EligibleRowAsync(Guid.NewGuid());
+            f.Send(row.Address);
+            f.Gate.OnAcquire = _ => Task.FromException(error);
+            var attempt = await f.AttemptAsync();
+            check(attempt?.Outcome == AdapterAdmission.DeferredNotSubmitted && f.Gate.Runs == 0 &&
+                f.Events.Any(e => e["event"]?.GetValue<string>() == CodexQueueAdapter.WakeEvent &&
+                    e["runReason"]?.GetValue<string>() == reason),
+                $"CODEX_WAKE_ACQUIRE_EXCEPTION_{reason}: a faulted preflight produces the fixed reason");
+        }
+
+        await using var waiting = Fixture.Create();
+        var waitingRow = await waiting.EligibleRowAsync(Guid.NewGuid());
+        waiting.Send(waitingRow.Address);
+        waiting.Gate.OnAcquire = token => Task.Delay(Timeout.InfiniteTimeSpan, token);
+        var expired = await waiting.AttemptAsync();
+        check(expired?.Outcome == AdapterAdmission.DeferredNotSubmitted && waiting.Gate.Runs == 0 &&
+            waiting.Events.Any(e => e["event"]?.GetValue<string>() == CodexQueueAdapter.WakeEvent &&
+                e["runReason"]?.GetValue<string>() == "image_check_timeout"),
+            "CODEX_WAKE_ACQUIRE_BUDGET: expiration of the adapter's own budget is reported as a timeout");
     }
 
     // Lane 1129-wake round 2: a label is a stable name the mutation harness matches exactly; the observed value goes to its own
