@@ -600,6 +600,8 @@ namespace DesktopAICompanion.RemembranceModule
             "On. Turn on live captions in Teams. The transcript uses the captions and speaker names Teams shows. " +
             "Recording text fills gaps when available. The .captions.txt file beside the transcript keeps the original " +
             "caption record. An enabled summary service receives the transcript, including the speaker names.";
+        private const string CaptionsNoLayoutLine =
+            "This version cannot read live Teams captions yet. Recordings use your usual transcription settings.";
 
         /// <summary>The Captions row: off, on and waiting for a recording, or what this recording's captions are doing.</summary>
         private string CaptionsRowLine()
@@ -608,7 +610,10 @@ namespace DesktopAICompanion.RemembranceModule
             if (s == null)
             {
                 string last = _lastCaptionsLine;
-                string idle = _settings.GetBool(CaptionsOnKey, false) ? CaptionsOnLine : CaptionsOffLine;
+                bool on = _settings.GetBool(CaptionsOnKey, false);
+                string idle = on ? CaptionsOnLine : CaptionsOffLine;
+                if (CaptionSource() is TeamsCaptionSource teams && !teams.HasLayoutProfile)
+                    idle = on ? "On. " + CaptionsNoLayoutLine + " " + SummaryRoute.SpeakerDisclosure : "Off. " + CaptionsNoLayoutLine;
                 return last == null ? idle : idle + " " + last;
             }
             CaptionState state;

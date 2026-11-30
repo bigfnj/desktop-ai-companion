@@ -71,6 +71,7 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
         private readonly Func<IReadOnlyList<AutomationElement>> _windows;
         private readonly Func<bool> _teamsRunning;
         private readonly IReadOnlyList<Profile> _profiles;
+        internal bool HasLayoutProfile => _profiles.Count > 0;
         private readonly TimeSpan _locateEvery;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private AutomationElement _container;
@@ -108,7 +109,7 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
                     // A Teams process with no window UI Automation can see is not "Teams is not running" (lane bl/f review).
                     return CaptionRead.NoClient(_teamsRunning() ? CaptionRead.NoWindowWhy : "");
                 }
-                if (_profiles.Count == 0) return CaptionRead.Unreadable(CaptionRead.NoProfileWhy, "");
+                if (!HasLayoutProfile) return CaptionRead.Unreadable(CaptionRead.NoProfileWhy, "");
                 if (_container != null)
                 {
                     CaptionRead held = ReadRegion(_container, _containerProfile);

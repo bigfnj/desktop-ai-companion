@@ -33032,6 +33032,16 @@ CASES += (
      b"Gap(off.Value, e.At - delay, captionCutoff: off.Value);",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "switching captions off includes speech awaiting display before the switch"),
+    ("remembrance idle layout: promise captions before a Teams layout is supported",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b"is TeamsCaptionSource teams && !teams.HasLayoutProfile)", b"is TeamsCaptionSource teams && false)",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "a missing layout is explained in both idle switch states"),
+    ("remembrance idle layout: hide the ready wording even with a supported Teams layout",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b"is TeamsCaptionSource teams && !teams.HasLayoutProfile)", b"is TeamsCaptionSource teams && true)",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "a supported layout keeps the ready wording in both idle switch states"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

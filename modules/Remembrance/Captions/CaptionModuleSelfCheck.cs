@@ -79,7 +79,7 @@ namespace DesktopAICompanion.RemembranceModule
             {
                 return SpinWait.SpinUntil(delegate { ui.Drain(); return condition(); }, TimeSpan.FromSeconds(20));
             };
-            Func<bool, FakeCaptionSource, string, RemembranceModule> start = delegate(bool on, FakeCaptionSource fake, string name)
+            Func<bool, ICaptionSource, string, RemembranceModule> start = delegate(bool on, ICaptionSource source, string name)
             {
                 var host = new QuestionsHost();
                 if (routeProvider != null) host.UseStorage(Id, routeStorage);
@@ -95,7 +95,7 @@ namespace DesktopAICompanion.RemembranceModule
                 module.CliForDiagnostics = routeRunner;
                 module.CloudHandlerForDiagnostics = routeProvider;
                 module.MicForDiagnostics = new MeetingAppMicrophone(store);
-                module.CaptionSourceForDiagnostics = fake;
+                module.CaptionSourceForDiagnostics = source;
                 module.CaptionClockForDiagnostics = delegate { return clock; };
                 module.Init(host);
                 return module;
@@ -225,6 +225,34 @@ namespace DesktopAICompanion.RemembranceModule
                         finally { module.Shutdown(); }
                     }
                     TranscribeWav = originalTranscribe;
+
+                    // Use the shipped reader for its actual layout state and a real reader with a fixture profile list
+                    // for the other. Both paths go through the pane's Load and Save before any recording.
+                    foreach (bool hasLayout in new[] { false, true })
+                    {
+                        ICaptionSource source = null;
+                        if (hasLayout != (TeamsCaptionSource.Profiles.Length > 0))
+                        {
+                            var profiles = hasLayout ? new[] { SyntheticCaptionsWindow.Profile() } : Array.Empty<TeamsCaptionSource.Profile>();
+                            source = new TeamsCaptionSource(() => throw new InvalidOperationException("An idle pane read a window."), profiles, TimeSpan.Zero);
+                        }
+                        RemembranceModule module = start(false, source, hasLayout ? "layout-ready" : "layout-missing");
+                        try
+                        {
+                            string off = load(module)[CaptionsRowId];
+                            bool switched = setSwitch(module, true);
+                            string on = load(module)[CaptionsRowId];
+                            string unavailable = "This version cannot read live Teams captions yet. Recordings use your usual transcription settings.";
+                            if (hasLayout)
+                                check("captions in the module: a supported layout keeps the ready wording in both idle switch states",
+                                    switched && off == CaptionsOffLine && on == CaptionsOnLine && on.Contains("speaker names"));
+                            else
+                                check("captions in the module: a missing layout is explained in both idle switch states",
+                                    switched && off == "Off. " + unavailable && on == "On. " + unavailable +
+                                    " When Teams captions are used, the transcript sent for summary includes speaker names.");
+                        }
+                        finally { module.Shutdown(); }
+                    }
 
                     // ---- off by default: nothing is read and no file is written ----
                     {
