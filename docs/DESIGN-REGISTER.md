@@ -8735,6 +8735,20 @@ that had to be reverted.
   window.focus() and then focus an element. Wrapping it would break VS Code switching to a card, since VS Code itself calls
   contentWindow.focus(). FocusHold.cs records the limit; reopen only if a card is seen doing it.
 
+- **Companion Studio's Install pack can still replace a companion that changed while its Replace question was open, by
+  the owner's decision (2026-11-29, N-studio-pack-conditional-write-01).** Found by Codex on a synthetic library: a
+  same-pack reinstall can overwrite an occupant changed during the question when the host's display cache does not see
+  the change, and on a host without create-new a fresh id that appears after allocation is overwritten. The owner chose
+  to keep reinstall working and defer the fix, because the race needs another program to change the installed
+  companion during the question, has existed since Studio 1.3.0, and closing it costs either the reinstall capability
+  (create-new only) or a host and Contracts release. The later fix, as designed and reviewed: every fresh id through
+  create-new; replacement only through an optional host interface whose token is a hash of the document the question
+  showed, checked and published in one host step with the deny-write handle opened before hashing and renaming; a
+  durable journal before the original moves, recovered at start, never deleting the only prior copy before the
+  replacement reads back verified; and one cross-process library lock over every library writer, both uninstall
+  routes included, since two app instances can share one data root. Reopen when a second writer to the library becomes
+  ordinary, or when a reinstall is seen overwriting a change.
+
 ---
 
 ## Known bugs (post-1.0.0)
