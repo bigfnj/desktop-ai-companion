@@ -1457,8 +1457,9 @@ R6_ABANDON_WAITS = "ATTACHMENT_ABANDON_WAITS_FOR_ADMISSION: a forward that passe
 ATTACHMENT_R6_WITNESSES = (
     # Item 11: the publication holds the folder's gate from the manifest check to the count.
     Witness("attachment-r6-publish-folder-gate", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
-            (("        lock (FolderGate(senderBroker, messageId))\n        {\n            Directory.CreateDirectory(folder);\n",
-              "        {\n            Directory.CreateDirectory(folder);\n", 1),),
+            (("        lock (FolderGate(senderBroker, messageId))\n        {\n            using var directory = HoldManagedDirectory(folder, create: true);",
+              "        BeforePublishFile?.Invoke();\n        lock (FolderGate(senderBroker, messageId))\n        {\n            using var directory = HoldManagedDirectory(folder, create: true);", 1),
+             ("bytes, beforePublish: BeforePublishFile,", "bytes, beforePublish: null,", 1)),
             R6_DELETE_WAITS),
     # Item 11: a refusal's deletion takes the folder's gate too.
     Witness("attachment-r6-delete-folder-gate", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
@@ -2208,7 +2209,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # S-013b); measured 69 and 63 by the campaign-6 baselines (lanes/F/round6). F round 7 (DECISIONS 127):
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 72,
+                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 81,
                    ("network", ("--attachments-only",)): 68,
                    ("network", ATTACHMENT_LIFECYCLE_GROUP): 4}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
@@ -2917,6 +2918,14 @@ WITNESSES += (
             "MAILBOX_HOLD_EXPIRES: the original deadline ends an unsupported hold without forwarding or restarting its lifetime"),
 )
 EXPECTED_COUNTS[("network", MAILBOX_NETWORK_GROUP)] = 19
+
+ATTACHMENT_ROOT_GROUP = ("--attachment-root-policy-only",)
+WITNESSES += (Witness("attachment-root-ordinary-create", ATTACHMENT_STORE, "worker", ATTACHMENT_ROOT_GROUP,
+    (("using var directory = HoldManagedDirectory(folder, create: true);\n                for (int index",
+      "using var directory = HoldManagedDirectory(folder);\n                for (int index", 1),),
+    "ATTACHMENTS_ROOT_CREATE: normal first use creates and validates each missing staging directory"),)
+EXPECTED_COUNTS[("worker", ATTACHMENT_ROOT_GROUP)] = 9
+
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

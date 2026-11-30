@@ -159,11 +159,12 @@ internal static partial class AttachmentChecks
         HandoffClientChecks.CreateJunction(root, target);
         try
         {
-            // Built after the junction, so nothing writes into the target first; attachments off, so no README lands there.
             var store = new AttachmentStore(data, fixture.Store, false, clock);
+            bool cleanupAttempted = false;
+            store.BeforeDeleteFolder = () => cleanupAttempted = true;
             clock.Advance(TimeSpan.FromHours(49)); // past the 48-hour retention and the orphan grace
             store.Sweep();
-            bool kept = File.Exists(outboxKept) && File.Exists(inboxKept);
+            bool kept = !cleanupAttempted && File.Exists(outboxKept) && File.Exists(inboxKept);
             if (!kept)
                 Console.WriteLine("OBSERVED: ATTACHMENT_SWEEP_ROOT_ITSELF_JUNCTION outbox canary " + File.Exists(outboxKept) + "; inbox canary " + File.Exists(inboxKept));
             check(kept,
@@ -248,8 +249,7 @@ internal static partial class AttachmentChecks
     }
 
     // Item 18 (DECISIONS 122): a refusal's deletion of a received folder (DeleteInbox, behind every Abandon) never goes through
-    // an attachments root that is itself a junction either. The folder in the target has no admitted message, so only the
-    // root guard can keep it; the sweep's own guard is not on this path.
+    // an attachments root that is itself a junction either. Check that cleanup was skipped before its own directory validation.
     private static async Task AbandonRootItselfJunctionAsync(Action<bool, string> check)
     {
         await using var fixture = new ToolFixture("attachments-r6-abandon-root-itself", attachments: true);
@@ -265,8 +265,10 @@ internal static partial class AttachmentChecks
         try
         {
             var store = new AttachmentStore(data, fixture.Store, false);
+            bool cleanupAttempted = false;
+            store.BeforeDeleteFolder = () => cleanupAttempted = true;
             bool admittedKeep = store.DeleteInbox(peer, id);
-            bool stays = File.Exists(kept);
+            bool stays = !cleanupAttempted && File.Exists(kept);
             if (!stays || admittedKeep)
                 Console.WriteLine("OBSERVED: ATTACHMENT_ABANDON_ROOT_ITSELF_JUNCTION file " + stays + "; answered kept-as-admitted " + admittedKeep);
             check(stays && !admittedKeep,
