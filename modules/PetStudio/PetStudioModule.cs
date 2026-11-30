@@ -26,7 +26,21 @@ namespace DesktopAICompanion.PetStudioModule
         {
             Id = "petstudio",
             Name = "Companion Studio",
-            Version = "1.6.0",   // 1.6.0: Install pack never writes another pack's folders: an updated pack (a new
+            Version = "1.6.1",   // 1.6.1: needs host 1.13.0. The skin folder picker belongs to the Studio window, so
+                                 //        Studio is disabled while it is open and a second press cannot open a second picker.
+                                 //        A pack member other than the main one that another member names as a BornMascot or
+                                 //        TransformMascot target, whose behaviours are all hidden and whose sequences all end in
+                                 //        SelfDestruct, starts as a hidden helper; the author can still change it. The
+                                 //        earlier-copy note names that copy's card the way host 1.13.1 shows cards that share a
+                                 //        name, "Name (id)", and names the member by id when the listing after the install fails.
+                                 //        Converted literal action parameters and custom bindings keep Java hexadecimal
+                                 //        floating-point literals, which the converter used to refuse, and their original
+                                 //        spelling, so only the host applies Java's rules to them. Hosts before 1.13.0
+                                 //        read those differently without refusing them (1.10.0 and 1.11.0 read 0x1p4 as
+                                 //        text; 1.11.1 and 1.12.0 also accept it inside non-breaking spaces, where Java does
+                                 //        not), so MinHostVersion moves to 1.13.0 (N-studio-literal-feature-01; the backlog
+                                 //        campaign of 2026-11-29).
+                                 // 1.6.0: Install pack never writes another pack's folders: an updated pack (a new
                                  //        pack id) installs beside the earlier copy under fresh ids and says how to
                                  //        remove the earlier one, a same-pack reinstall still asks before replacing,
                                  //        and on host 1.13.0 fresh folders are created with the host's create-new
@@ -422,7 +436,13 @@ namespace DesktopAICompanion.PetStudioModule
             // 1.10.0 since Studio 1.3.0: "Preview pack" calls ICompanionPackPreview.SpawnPackPreview and "Install pack"
             // reads CompanionTypeInfo.PackId and PackMember, all three added in host 1.10.0; an older Contracts.dll has
             // neither, so the window's pack code would fail to load against it rather than fall back.
-            MinHostVersion = "1.10.0",
+            // 1.13.0 since Studio 1.6.1, for what the converter writes rather than a member it calls: converted literal
+            // action parameters and custom bindings keep Java hexadecimal floating-point literals and their original
+            // spelling. Host 1.10.0 and 1.11.0 read 0x1p4 as text, 1.11.1 and 1.12.0 also accept it inside non-breaking
+            // spaces, and none of them refuses the companion by name, so a pack would convert and then behave
+            // differently. 1.13.0 is the first host that reads both as Java does (fcb416eb). docs/VERSIONING.md section 3
+            // names this second reason; N-studio-literal-feature-01 would let an older host refuse by name instead.
+            MinHostVersion = "1.13.0",
             // Speech added 2026-09-17, found by an ABI audit. Only the two error paths use it
             // (failing to open the window, failing to start an import), which is a smaller blast
             // radius than Remembrance's but the same defect: the companion speaks for a module whose

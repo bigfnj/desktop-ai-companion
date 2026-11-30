@@ -62,7 +62,11 @@ offers an update forever or never offers one at all.
 Also on `ModuleInfo`: the oldest host the module will load on. The loader refuses the module below it.
 
 Bump it **only when the module actually calls an ABI member that host introduced** — not on every host
-release, or a module stops working on hosts that could have run it perfectly well. Current values are a
+release, or a module stops working on hosts that could have run it perfectly well. The one other reason is
+output an older host would silently read differently without refusing it by name: Companion Studio 1.6.1 asks
+for 1.13.0 because its converter now keeps Java hexadecimal floating-point literals and their original
+spelling, which hosts before 1.13.0 read differently and none refuses (N-studio-literal-feature-01 would turn
+that into a refusal by name and let the floor return to this rule). Current values are a
 history of exactly that. The 1.0.0 rebase flattened it: every module asked for `1.0.0` at the rebase,
 because a mandatory clean install means no host older than that exists to refuse them. The history
 restarted there, and nearly every shipped module has raised its floor since, each when it first called a

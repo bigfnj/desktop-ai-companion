@@ -200,7 +200,8 @@ changelog: AgentFlow `1.2.0`, Fortunes and Remembrance `1.4.0` (the settings pri
 `ITrayQuestions`; AgentBroker to `1.6.1` with `OptionsPane.NotifyInfoChanged` (recorded in
 [`VERSIONING.md`](VERSIONING.md), not in the module); Fortunes to `1.7.0` with `ICatalogListing`; AI Brain and
 Remembrance to `1.8.0` with `IHostCredentials` (and AI Brain's `SettingField.VisibleWhen`); Companion Studio to
-`1.10.0` with `ICompanionPackPreview.SpawnPackPreview` and `CompanionTypeInfo.PackId`/`PackMember`. This paragraph
+`1.10.0` with `ICompanionPackPreview.SpawnPackPreview` and `CompanionTypeInfo.PackId`/`PackMember`, then to
+`1.13.0` in 1.6.1 for its converter's output rather than a member (see [`VERSIONING.md`](VERSIONING.md) section 3). This paragraph
 used to say that only AI Brain had moved, to `1.1.0`, long after it stopped being true, which is how a list in a document
 goes stale: read the modules, not this list, before you rely on it. A number copied out of an older doc or an
 older module can be pre-rebase numbering (1.4.x, 1.9.x: the rebase folded every version up to 1.9.16 into 1.0.0),
