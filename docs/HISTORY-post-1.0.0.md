@@ -1960,6 +1960,70 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: AgentBroker 1.10.10 (2026-11-30)
+
+The backlog campaign of 2026-11-29. Right after 1.10.9 shipped, the owner asked for wake to be on by default for both
+Codex and Claude chats. Two lanes went into this release: wake on by default, and a sender guard so that only mail the
+broker can verify may wake a chat. A third change, a retry when Codex starts its AgentBroker connection, came from
+triaging the 1.10.9 acceptance. Only the AgentBroker payload changed. The other seven module zips stayed current, and the
+host is unchanged.
+
+What changes in use. "Wake idle Codex chats with a queued notice" is on by default. A new install starts with it on. A
+1.10.9 install reads it as on after the upgrade, even where it was saved off, and the next choice saved in the pane is
+kept from then on. Claude
+wake is also on for a new install, and an existing install keeps its saved choice. A chat no longer needs a grant: an
+eligible VS Code Codex chat can be woken unless the owner stops waking it in the pane. A stop is kept by chat and Codex
+home and survives restarts. The pane reports a stop or an allow as done only when the running broker confirms it. Only
+verified mail can wake a chat: mail verified through the owner's Windows account, through a required local broker token,
+or from a paired broker. A program running under the owner's own account can still relay mail that qualifies; that
+accepted residual is N-broker-sender-relay-01 in BACKLOG.md. Other mail is accepted mailbox-only: it is available in the
+inbox and wakes no one. Mailbox-only mail addressed to a paired broker that does not yet support that route is held on
+this broker, as the owner decided. The receipt explains why, and the message keeps its original expiry. A legacy message to a paired broker that was still waiting, never attempted, at the
+upgrade also leaves only through the mailbox-only route. After a rollback to 1.10.9, those legacy messages follow the
+old ordinary route again, as the owner decided; mailbox-only mail written by 1.10.10 is not visible to 1.10.9; and an
+ordinary refusal receipt can again create a notice that wakes a chat. Re-upgrading restores unexpired mailbox-only mail. When Codex starts its AgentBroker connection,
+initialization now retries eligible transient failures for up to six seconds, so a broker restart at that moment no
+longer has to leave the chat without AgentBroker's tools. That reproduced gap is one possible cause of the 1.10.9 report
+of a Codex chat without the tools; the reported error alone does not establish the cause.
+
+Found on the way. Running every inventory on the integration tree exposed nine stale pin-diagnostic controls on store
+and federation code that the sender guard had rewritten. Codex re-pointed them, strengthened two fixtures, and each of
+the nine failed its own named check when mutated; one of them also trips an existing benchmark witness, recorded as an
+expected overlap. The assertion floors were set to the measured counts (Worker 2,643, Network 349), and removing one new
+check group from each failed its floor. The first Network run graded SURVIVED only because the runner missed
+PowerShell's wrapped error text; the matcher now collapses whitespace, and the same log regrades FIRED. Codex's clause
+review of the first candidate found the version note overstating the wake rule, because it named only the Windows
+account and a paired broker, and its pre-push review found the catalog still describing "opt-in native agent adapters".
+Both were corrected before the push.
+
+How it was built and checked. A Claude agent wrote the wake lane. Codex reviewed its design and then its code over three
+rounds. Codex wrote the startup retry and the sender guard, the lead reviewed each step, and the owner decided the hold
+and rollback questions. The integration gate on 289a845c (38.6 minutes; 22 builds with 0 warnings; the seven AgentBroker harnesses
+4,704 assertions) exited 1 on prepublication freshness alone; freshness passed on the published head. It ran with two ShimejiConvert
+file-link controls degraded for lack of the symbolic-link privilege, and with the two real-key checks withheld. The one
+worker file both lanes changed, LocalControlServer.cs, has eight mutation cases, and all eight fired on the merged tree.
+The first candidate was byte-qualified by Codex and then superseded by the note fix. The released payload went through
+the bound provenance route at df7fc7f0: one stamped Build (357 files, receipt D46CEDA5), VerifyOutput before and after a
+full snapshot, the module gate, the standalone packaging check, a bound repack reproducing the ZIP hash (3516EC9D,
+51,788,284 bytes) and a full tree compare. The 1.10.9 compatibility matrix passed all 34 cases on the Core inside that
+payload. Codex built the same commit from a clean checkout and matched the manifest, the receipt and the whole ZIP byte
+for byte. The release route is the one the owner chose for 1.10.7 to 1.10.9: publication followed by the in-app module
+Update, taken again under the owner's standing approval. Before the push, the range privacy check passed over 22 commits.
+Master moved from 0dcb3995 to 858915a7, and the public catalog and ZIP were verified byte for byte against the committed
+ones. Master CI (build.yml 46380425456) then failed on 858915a7 in the Worker harness at ADMISSION_OS_LOOPBACK. GitHub's
+hosted Windows runners run as administrators, and the product correctly refuses to trust an elevated process even for
+the same account, while the test expected the same-account answer. The unchanged harness failed the same way when run
+elevated on the maintainer's workstation. The test now reads the process token, checks each token class under its own
+label (the elevated one also requires the live socket to resolve to the test process) and prints which one ran; this is
+31adcd9a, test source only. The whole Worker harness passed both elevated and unelevated, and two hand-run mutations each
+failed the intended check. Master CI (build.yml 46392238298) passed on 31adcd9a in about 30 minutes. It printed
+"ADMISSION_OS_TOKEN: elevated=true" and passed ADMISSION_OS_LOOPBACK_ELEVATED, which confirms the runner was elevated. The x64
+build job skipped only its failure-only diagnostics. The separate manual leak-soak job did not run on this push.
+
+Still open: the owner's in-app update and a real-app check that Claude and Codex chats wake each other; AgentBroker
+1.10.11, whose attachments lane is approved and frozen; the tooling lane, approved and merging after this release; and a
+host and Companion Studio release for the studio and conversion lanes.
+
 ## 🚢 Released: AgentBroker 1.10.9 (2026-11-29)
 
 The Codex wake campaign. On 2026-11-28 a test on the maintainer's workstation showed that the Codex engine's own queue
