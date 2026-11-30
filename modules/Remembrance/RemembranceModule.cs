@@ -87,7 +87,14 @@ namespace DesktopAICompanion.RemembranceModule
         {
             Id = Id,
             Name = "Remembrance",
-            Version = "2.11.0",  // 2.11.0: the cloud provider's API key and its proof are one sealed record. Only
+            Version = "2.12.0",  // 2.12.0: Reading Teams captions is off by default. This version has no Teams layout
+                                 //        profile, so turning it on cannot read captions from a live meeting. Before recording,
+                                 //        the Captions row explains this with the switch on or off. Recordings use the existing
+                                 //        transcription settings. Once a Teams layout is supported, the transcript will use
+                                 //        Teams captions and the speaker names Teams supplies. Local Whisper can fill gaps
+                                 //        from recorded speech. Summarizing that transcript sends the speaker names to the
+                                 //        selected summary route, local or cloud.
+                                 // 2.11.0: the cloud provider's API key and its proof are one sealed record. Only
                                  //        Validate proves a key, against the provider origin on screen (scheme, host
                                  //        and port, IPv6 included); Refresh never sends an unproved key; a key saved
                                  //        by an earlier version goes to no summary until Validate succeeds once
