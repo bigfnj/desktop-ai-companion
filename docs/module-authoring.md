@@ -186,15 +186,17 @@ MinHostVersion = "1.0.0",   // the floor every module starts from after the 1.0.
 ```
 
 Checked **before** `Init`, against the host's *product* version (not the frozen `AssemblyVersion`). Raise it
-only when you actually call a member a newer host introduced: a module that demands a host newer than the one
-shipped is refused **forever**. Leaving it out means "runs anywhere". The Modules pane asks the same question
+only when you call a member a newer host introduced, or when your module produces output that older hosts would
+silently read differently without refusing it by name (see [`VERSIONING.md`](VERSIONING.md) section 3): a module
+that demands a host newer than the one shipped is refused **forever**. Leaving it out means "runs anywhere". The Modules pane asks the same question
 of the catalog's `minHostVersion` before it offers anything: on an older host your install card's button stays
 grey, and an installed copy's row offers no Update and says the new version needs a newer app, so raising the
 floor in an update leaves those users on the version they have.
 
 **Use `1.0.0` unless you have a reason not to.** The 1.0.0 rebase flattened every floor, because a mandatory
 clean install means no host older than that exists to refuse anything. The shipped modules that raised it since
-each did so for a member they call, and the module's own comments say which, beside `MinHostVersion` or in its
+each did so for a member they call, except Companion Studio 1.6.1 (for its output), and the module's own
+comments say which, beside `MinHostVersion` or in its
 changelog: AgentFlow `1.2.0`, Fortunes and Remembrance `1.4.0` (the settings primitives), AI Brain `1.5.0`
 (`ICompanionStandDown`), Reminder `1.1.6` (`FullWidth`/`PinTop`); Remembrance and Reminder move to `1.6.0` with
 `ITrayQuestions`; AgentBroker to `1.6.1` with `OptionsPane.NotifyInfoChanged` (recorded in

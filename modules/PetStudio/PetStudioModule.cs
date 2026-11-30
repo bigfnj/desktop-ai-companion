@@ -32,7 +32,8 @@ namespace DesktopAICompanion.PetStudioModule
                                  //        TransformMascot target, whose behaviours are all hidden and whose sequences all end in
                                  //        SelfDestruct, starts as a hidden helper; the author can still change it. The
                                  //        earlier-copy note names that copy's card the way host 1.13.1 shows cards that share a
-                                 //        name, "Name (id)", and names the member by id when the listing after the install fails.
+                                 //        name, "Name (id)" (host 1.13.0 shows the name alone, so the caption matches only
+                                 //        on 1.13.1), and names the member by id when the listing after the install fails.
                                  //        Converted literal action parameters and custom bindings keep Java hexadecimal
                                  //        floating-point literals, which the converter used to refuse, and their original
                                  //        spelling, so only the host applies Java's rules to them. Hosts before 1.13.0

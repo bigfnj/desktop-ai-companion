@@ -61,17 +61,19 @@ offers an update forever or never offers one at all.
 
 Also on `ModuleInfo`: the oldest host the module will load on. The loader refuses the module below it.
 
-Bump it **only when the module actually calls an ABI member that host introduced** — not on every host
-release, or a module stops working on hosts that could have run it perfectly well. The one other reason is
-output an older host would silently read differently without refusing it by name: Companion Studio 1.6.1 asks
+Bump it for one of two reasons only: **the module calls an ABI member that host introduced**, or **the module
+produces output that older hosts would silently read differently without refusing it by name**. Not on every
+host release, or a module stops working on hosts that could have run it perfectly well. The second reason is
+rare and has one case so far: Companion Studio 1.6.1 asks
 for 1.13.0 because its converter now keeps Java hexadecimal floating-point literals and their original
 spelling, which hosts before 1.13.0 read differently and none refuses (N-studio-literal-feature-01 would turn
-that into a refusal by name and let the floor return to this rule). Current values are a
-history of exactly that. The 1.0.0 rebase flattened it: every module asked for `1.0.0` at the rebase,
+that into a refusal by name and let the floor return to the first reason). Current values are a
+history of exactly those two reasons. The 1.0.0 rebase flattened it: every module asked for `1.0.0` at the rebase,
 because a mandatory clean install means no host older than that exists to refuse them. The history
 restarted there, and nearly every shipped module has raised its floor since, each when it first called a
-member a newer host introduced. [`module-authoring.md`](module-authoring.md#minhostversion) lists each raise
-with the member that forced it; the `MinHostVersion =` line in each module's source is the authority over
+member a newer host introduced, except Studio 1.6.1's raise for its output.
+[`module-authoring.md`](module-authoring.md#minhostversion) lists each raise with the member or output that
+forced it; the `MinHostVersion =` line in each module's source is the authority over
 that list. (This said every module still asked for `1.0.0` until N-audit-1106-188.)
 
 **Sequencing:** publish a module only AFTER the host release its `MinHostVersion` names has shipped. The
