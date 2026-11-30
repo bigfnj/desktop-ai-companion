@@ -2368,7 +2368,7 @@
     {
       "id": "agentbroker",
       "name": "AgentBroker",
-      "desc": "Local MCP messaging with discovery, mutual LAN pairing, and opt-in native agent adapters.",
+      "desc": "Local MCP messaging with discovery, mutual LAN pairing, and controls for waking eligible chats.",
       "version": "1.10.10",
       "url": "https://raw.githubusercontent.com/bigfnj/desktop-ai-companion/master/modules-dist/agentbroker.zip",
       "sha256": "3516ec9dd63d54b6b65b8957791447769d4b01b8d1446a7adf976eff323788cd",
