@@ -300,7 +300,10 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # Integration of 2026-11-29 (backlog-1129, AgentBroker 1.10.10): the wake lane, the stdio startup checks and the sender
 # guard (sender admission, rollback and mailbox forwarding groups) measured on b91962ed: Core 770, Desktop 606, Network 349,
 # Worker 2643. Each floor is the measured count, so dropping any one new group's call fails its floor.
-$assertionFloors = @{ Core = 770; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 349; Worker = 2643 }
+# Integration of 2026-11-30 (backlog-1129, AgentBroker 1.10.11): the attachment storage lane (managed directories,
+# transfer ownership and quota snapshots) measured on a154f3fa: Network 365, Worker 2670.
+# Each floor is the measured count, so dropping the new Network finish group or the new Worker groups fails its floor.
+$assertionFloors = @{ Core = 770; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 365; Worker = 2670 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
