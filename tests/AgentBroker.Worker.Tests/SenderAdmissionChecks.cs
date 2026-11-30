@@ -94,8 +94,20 @@ internal static class SenderAdmissionChecks
         request.Connection.LocalPort = endpoint.Port;
         request.Connection.RemoteIpAddress = clientEndpoint.Address;
         request.Connection.RemotePort = clientEndpoint.Port;
-        check(AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(request) == SenderPrincipal.SameWindowsUser,
-            "ADMISSION_OS_LOOPBACK: Windows identifies the matching live same-account process on an owned loopback connection");
+        // GitHub-hosted Windows runners run as administrators with UAC disabled, so this process can hold an elevated token,
+        // and KernelProcessImage refuses an elevated process even for the same account (KernelProcessImage.cs:52). Each token
+        // class has its own label, and every run prints which one it had (CodexProvenanceChecks reads the same bit).
+        bool elevated = AgentBroker.ClaudeAdapter.KernelProcessImage.IsCurrentProcessElevated();
+        Console.WriteLine("ADMISSION_OS_TOKEN: elevated=" + (elevated ? "true" : "false"));
+        var loopback = AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(request);
+        if (elevated)
+            // The socket must still resolve to this process, so a broken lookup alone cannot satisfy the negative (Codex 4142).
+            check(loopback == SenderPrincipal.Unverified &&
+                AgentBroker.Worker.Adapters.LoopbackConnectionOwner.Resolve(clientEndpoint, endpoint) == Environment.ProcessId,
+                "ADMISSION_OS_LOOPBACK_ELEVATED: the live loopback socket resolves to this process, and its elevated same-account owner stays unverified");
+        else
+            check(loopback == SenderPrincipal.SameWindowsUser,
+                "ADMISSION_OS_LOOPBACK: Windows identifies the matching live same-account process on an owned loopback connection");
         request.Connection.RemotePort = 0;
         check(AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(request) == SenderPrincipal.Unverified,
             "ADMISSION_OS_UNAVAILABLE: missing caller evidence leaves the synthetic request unverified");
