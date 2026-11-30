@@ -294,6 +294,11 @@ Invoke-CheckedChild 'mutate-selftest-guards.py --check-patterns' $PythonExecutab
 # moved was a NO-OP line in a whole run, and one whose replacement function raised stopped every whole run.
 Invoke-CheckedChild 'mutate-hardening-guards.py --check-patterns' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-hardening-guards.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
+# And the harness of the offline scripts no other harness runs (N-guards-unharnessed-scripts-01): Test-ModuleAssertionContracts,
+# Test-IsolatedDotnetEnvironment, Test-ModulePublishFreshnessRules and Test-InstallerNativeCheckTimeout. Its cases run one by
+# one with --only (a whole run is a lane check, not a gate step); here only their patterns are counted.
+Invoke-CheckedChild 'mutate-offline-scripts.py --check-patterns' $PythonExecutable `
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-offline-scripts.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
 Invoke-CheckedChild 'run_agentbroker_hygiene_mutations.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_hygiene_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
 # The pin-diagnostic runner's anchors too (N-bd-int-w3-15, AgentBroker 1.10.8 lane T): it had no read-only mode, so a

@@ -231,6 +231,80 @@ class HardeningPatternCheck(ScratchCase):
         self.assertNotIn("baseline", proc.stdout)
 
 
+class OfflineScriptsPatternCheck(ScratchCase):
+    """tests/mutate-offline-scripts.py (N-guards-unharnessed-scripts-01): its pattern check and its grading, on synthetic
+    cases and output only; no PowerShell child is started."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.offline = load("mutate-offline-scripts.py", "pattern_check_offline_scripts_under_test")
+
+    def case(self, name, path, old, edition="pwsh", expect="synthetic label", script=None):
+        script = script if script is not None else self.source("Test-Synthetic.ps1", b"'ok'\n")
+        return (name, str(path), old, b"replaced\n", str(script), edition, expect)
+
+    def check_cases(self, cases):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.offline.check_patterns(cases)
+        return code, out.getvalue()
+
+    def test_OFFLINE_SCRIPTS_PATTERN_ZERO_MATCH_FAILS(self):
+        healthy = self.source("a.ps1", b"alpha\n")
+        stale = self.source("b.ps1", b"beta\n")
+        code, out = self.check_cases([self.case("healthy first", healthy, b"alpha\n"), self.case("stale second", stale, b"gamma\n")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("NO-OP (pattern matched 0 times)  stale second", out)
+        self.assertNotIn("healthy first", out)
+        self.assertIn("2 cases, 1 not matching exactly once.", out)
+
+    def test_OFFLINE_SCRIPTS_PATTERN_REFUSALS(self):
+        path = self.source("a.ps1", b"alpha\nbeta\n")
+        code, out = self.check_cases([
+            self.case("odd edition", path, b"alpha\n", edition="core"),
+            self.case("no script", path, b"alpha\n", script=self.scratch / "absent.ps1"),
+            self.case("no label", path, b"alpha\n", expect=" "),
+            ("same bytes", str(path), b"beta\n", b"beta\n", str(path), "desktop", "label"),
+            self.case("same bytes", path, b"beta\n"),
+        ])
+        self.assertEqual(code, 1, out)
+        self.assertIn("UNKNOWN EDITION  odd edition ('core')", out)
+        self.assertIn("NO SCRIPT  no script", out)
+        self.assertIn("NO EXPECTED LABEL  no label", out)
+        self.assertIn("IDENTICAL MUTANT  same bytes", out)
+        self.assertIn("DUPLICATE CASE ID  same bytes", out)
+        self.assertIn("5 cases, 5 not matching exactly once.", out)
+
+    def test_OFFLINE_SCRIPTS_PATTERN_CRLF_WITNESS(self):
+        code, out = self.check_cases([self.case("crlf", self.source("a.ps1", b"one\r\ntwo\r\n"), b"one\ntwo\n")])
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 cases, 0 not matching exactly once.", out)
+
+    def test_OFFLINE_SCRIPTS_GRADE(self):
+        marker = self.offline.CHILD_MARKER
+        grade = self.offline.grade
+        self.assertEqual(grade(1, "PASS a\n" + marker + "Script: THE LABEL here\n", "THE LABEL"), ("FIRED", "Script: THE LABEL here"))
+        self.assertEqual(grade(0, "PASS a\nPASS b\n", "THE LABEL"), ("SURVIVED", ""))
+        # Not FIRED without the label, without a non-zero exit, or with two thrown lines.
+        self.assertEqual(grade(1, marker + "Script: another check\n", "THE LABEL")[0], "WRONG")
+        self.assertEqual(grade(0, marker + "Script: THE LABEL\n", "THE LABEL")[0], "WRONG")
+        self.assertEqual(grade(1, marker + "THE LABEL\n" + marker + "THE LABEL\n", "THE LABEL")[0], "WRONG")
+        self.assertEqual(grade(1, "a crash with no thrown line\n", "THE LABEL"), ("WRONG", "exit 1 with no thrown line"))
+
+    def test_OFFLINE_SCRIPTS_CHILD_COMMAND_QUOTES_THE_PATH(self):
+        command = self.offline.child_command(r"C:\it's here\Test-X.ps1")
+        self.assertIn(r"& 'C:\it''s here\Test-X.ps1'", command)
+        self.assertIn("'" + self.offline.CHILD_MARKER + "'", command)
+        self.assertTrue(command.endswith("exit 0"), command)
+
+    def test_OFFLINE_SCRIPTS_REAL_CATALOGUE_NAMES_EACH_SCRIPT(self):
+        # WITNESS: the real catalogue has at least one case for each of the four scripts the backlog item names.
+        scripts = set(os.path.basename(case[4]) for case in self.offline.CASES)
+        for name in ("Test-ModuleAssertionContracts.ps1", "Test-IsolatedDotnetEnvironment.ps1",
+                     "Test-ModulePublishFreshnessRules.ps1", "Test-InstallerNativeCheckTimeout.ps1"):
+            self.assertIn(name, scripts)
+
+
 class GuardsModuleGrade(ScratchCase):
     """Round 6 (lane T, DECISIONS 98): the guards runner's grade() and rebuild_problem(), on X2c's probe reports
     (handoff/x2c-01a1e8b9-99ab/outbox/f-audit/module-grader-probe.json) and the two real derived-line shapes."""

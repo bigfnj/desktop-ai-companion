@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Mutation cases for offline script checks that no other harness runs (N-guards-unharnessed-scripts-01).
+
+tests/Test-ModuleAssertionContracts.ps1, tests/Test-IsolatedDotnetEnvironment.ps1, tests/Test-ModulePublishFreshnessRules.ps1
+and tests/Test-InstallerNativeCheckTimeout.ps1 run in the offline runner and the gate, but no mutation harness ran them, so
+their checks had been seen to fail only by hand (the burn-down's hand legs live in its commit messages). Each case here
+breaks one thing such a script checks, runs that script alone in a fresh child of the named edition, and grades it:
+
+    FIRED     the child exited non-zero and the one line it threw names the case's expected label;
+    WRONG     it exited non-zero for some other reason (that line is printed);
+    SURVIVED  it exited 0, so the check did not notice the mutation.
+
+The child is `-Command` with a try/catch around the script, so its thrown message arrives as ONE line starting
+MUTATION-CHILD-THREW: in either edition, never word-wrapped at the console's width or wrapped in ANSI colour. A Windows
+PowerShell 5.1 child gets Windows PowerShell's own module path (the windows_powershell_env shape of the sibling
+harnesses), so the shell that started the harness cannot decide whether 5.1 can autoload Get-FileHash. Before any case,
+every (script, edition) pair the selection names runs once unmutated and must pass, or the run is refused: a mutation
+graded against a script that already fails grades nothing.
+
+Restore is byte-exact from the bytes read before the mutant was written, recorded on disk first (tests/mutation_journal.py)
+so a hard kill cannot strand a mutant; the next run's first act puts it back.
+
+    python tests/mutate-offline-scripts.py [--only=<substring>]
+    python tests/mutate-offline-scripts.py --check-patterns
+
+--only selects cases by name, case-insensitively; a selection that matches nothing is refused (exit 2). --check-patterns
+counts every case's pattern in its file and runs nothing; tests/Invoke-OfflineScriptChecks.ps1 runs it on every gate.
+Measured 2026-11-29 on this box, one case at a time: 4 to 40 s apiece, the native-check timeout script the longest (its
+synthetic checker waits out a 10 s bound in each run).
+"""
+
+import argparse
+import io
+import os
+import sys
+
+from mutation_journal import JournalError, RestoreJournal, journal_path, repaired_loaded_module
+from mutation_process import run_text, utf8_stdio
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TESTS = os.path.join(REPO, "tests")
+CHILD_MARKER = "MUTATION-CHILD-THREW: "
+EDITIONS = {"pwsh": "pwsh", "desktop": "powershell.exe"}
+JOURNAL = None
+
+
+def read(path):
+    with io.open(path, "rb") as handle:
+        return handle.read()
+
+
+def write(path, data):
+    with io.open(path, "wb") as handle:
+        handle.write(data)
+
+
+def line_ending_variant(base, old, new):
+    """The (old, new) pair whose line endings match the file: every pattern here is written with LF, and the working
+    tree may hold the file with CRLF (the same rule as tests/mutate-hardening-guards.py)."""
+    if base.count(old) == 1:
+        return old, new
+    as_crlf = lambda b: b.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    crlf_old, crlf_new = as_crlf(old), as_crlf(new)
+    if base.count(crlf_old) == 1:
+        return crlf_old, crlf_new
+    return old, new
+
+
+# (name, file mutated, old bytes, new bytes, script run, edition, expected label). The script throws at its first failing
+# check, so the expected label is the one check the mutation must break.
+CASES = (
+    # ---- lane 1129-tools ----
+    # Test-ModuleAssertionContracts.ps1 guards HarnessOutput.ps1's module counter reader: two counters from one module must
+    # be refused, since either could be the stale one.
+    (
+        "1129-tools: two module assertion counters are accepted again",
+        os.path.join(TESTS, "HarnessOutput.ps1"),
+        b"    if ($summaries.Count -gt 1) { throw \"HarnessOutput.ps1: $Id reported multiple module assertion counters.\" }\n",
+        b"    if ($summaries.Count -gt 2) { throw \"HarnessOutput.ps1: $Id reported multiple module assertion counters.\" }\n",
+        os.path.join(TESTS, "Test-ModuleAssertionContracts.ps1"), "pwsh",
+        "ModuleAssertionContracts: MODULE_DUPLICATE_COUNTER_REFUSED",
+    ),
+    # Test-IsolatedDotnetEnvironment.ps1 guards Invoke-IsolatedGate.ps1's run reservation: an id whose run root already
+    # exists must be passed over, never reused (its TEMP would then be deleted recursively at the end of the run).
+    (
+        "1129-tools: the isolated gate reuses an id whose run root exists",
+        os.path.join(TESTS, "Invoke-IsolatedGate.ps1"),
+        b"        if ([IO.Directory]::Exists($root) -or [IO.File]::Exists($root) -or [IO.Directory]::Exists($temp) -or [IO.File]::Exists($temp)) { continue }\n",
+        b"        if ([IO.Directory]::Exists($temp) -or [IO.File]::Exists($temp)) { continue }\n",
+        os.path.join(TESTS, "Test-IsolatedDotnetEnvironment.ps1"), "pwsh",
+        "Test-IsolatedDotnetEnvironment.ps1: the reservation passes over an id whose run root or TEMP exists and takes the next",
+    ),
+    # Test-ModulePublishFreshnessRules.ps1 guards the STALE remedy in packaging/Test-ModulePublishFreshness.ps1: an
+    # -ModuleId spelled AgentBroker must still get the bound provenance route, never the plain rebuild. Run under Windows
+    # PowerShell 5.1, the edition the gate's in-process call uses.
+    (
+        "1129-tools: the AgentBroker STALE remedy is matched case-sensitively",
+        os.path.join(REPO, "packaging", "Test-ModulePublishFreshness.ps1"),
+        b"    $plain = @($StaleIds | Where-Object { $_ -ine 'agentbroker' })\n"
+        b"    $bound = @($StaleIds | Where-Object { $_ -ieq 'agentbroker' })\n",
+        b"    $plain = @($StaleIds | Where-Object { $_ -cne 'agentbroker' })\n"
+        b"    $bound = @($StaleIds | Where-Object { $_ -ceq 'agentbroker' })\n",
+        os.path.join(TESTS, "Test-ModulePublishFreshnessRules.ps1"), "desktop",
+        "FRESHNESS_RULES_G2_CASING: an -ModuleId spelled AgentBroker still gets the bound route",
+    ),
+    # Test-InstallerNativeCheckTimeout.ps1 guards the actual native-check wrapper in Test-InstallerShutdown.ps1: a checker
+    # that timed out must never be recorded as passing, even when it printed the healthy markers first.
+    (
+        "1129-tools: the native-check wrapper records a timed-out checker's markers",
+        os.path.join(TESTS, "Test-InstallerShutdown.ps1"),
+        b"    if ($checkResult.TimedOut) { throw \"Native shutdown check timed out: $Name.\" }\n",
+        b"    if ($false) { throw \"Native shutdown check timed out: $Name.\" }\n",
+        os.path.join(TESTS, "Test-InstallerNativeCheckTimeout.ps1"), "desktop",
+        "Test-InstallerNativeCheckTimeout.ps1: fake: actual wrapper refuses successful markers from a timed-out checker",
+    ),
+)
+
+
+def windows_powershell_env():
+    """Windows PowerShell's own module path for a 5.1 child (N-fortunes-01; tests/mutate-hardening-guards.py says why)."""
+    env = dict(os.environ)
+    kept = [p for p in (env.get("PSModulePath") or "").split(os.pathsep) if p and "windowspowershell" in p.lower()]
+    for default in (os.path.join(env.get("ProgramFiles", r"C:\Program Files"), "WindowsPowerShell", "Modules"),
+                    os.path.join(env.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "Modules")):
+        if default.lower() not in [p.lower() for p in kept]:
+            kept.append(default)
+    env["PSModulePath"] = os.pathsep.join(kept)
+    return env
+
+
+def child_command(script):
+    quoted = script.replace("'", "''")
+    return ("$ErrorActionPreference = 'Stop'; "
+            "try { & '" + quoted + "' | Out-Host } "
+            "catch { [Console]::Out.WriteLine('" + CHILD_MARKER + "' + ($_.Exception.Message -replace '\\s+', ' ')); exit 1 }; exit 0")
+
+
+def run(script, edition):
+    env = windows_powershell_env() if edition == "desktop" else None
+    proc = run_text([EDITIONS[edition], "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", child_command(script)],
+                    capture_output=True, timeout=600, env=env)
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def thrown_lines(out):
+    return [line[line.index(CHILD_MARKER) + len(CHILD_MARKER):].strip() for line in out.splitlines() if CHILD_MARKER in line]
+
+
+def grade(code, out, expect):
+    """(verdict, detail) for one mutated run."""
+    thrown = thrown_lines(out)
+    if code == 0 and not thrown:
+        return "SURVIVED", ""
+    if code != 0 and len(thrown) == 1 and expect in thrown[0]:
+        return "FIRED", thrown[0]
+    return "WRONG", (thrown[0] if thrown else "exit %s with no thrown line" % code)
+
+
+def check_patterns(cases):
+    """Every case counted against its file, as main() counts it; nothing is run or mutated. 1 on a blank or duplicate
+    name, a case of the wrong shape, an unknown edition, a missing file or script, an empty expected label, a pattern
+    not matching exactly once, or a mutant equal to the source."""
+    bad = 0
+    seen = set()
+    for case in cases:
+        name = case[0] if isinstance(case, (tuple, list)) and case else None
+        if not isinstance(name, str) or not name.strip():
+            print("  BAD CASE ID  %r" % (name,))
+            bad += 1
+            continue
+        if name.casefold() in seen:
+            print("  DUPLICATE CASE ID  %s" % name)
+            bad += 1
+        seen.add(name.casefold())
+        if len(case) != 7:
+            print("  BAD CASE SHAPE  %s (%d fields)" % (name, len(case)))
+            bad += 1
+            continue
+        _, path, old, new, script, edition, expect = case
+        if edition not in EDITIONS:
+            print("  UNKNOWN EDITION  %s (%r)" % (name, edition))
+            bad += 1
+            continue
+        if not isinstance(expect, str) or not expect.strip():
+            print("  NO EXPECTED LABEL  %s" % name)
+            bad += 1
+            continue
+        if not os.path.isfile(script):
+            print("  NO SCRIPT  %s (%s)" % (name, script))
+            bad += 1
+            continue
+        if not os.path.isfile(path):
+            print("  NO FILE  %s (%s)" % (name, path))
+            bad += 1
+            continue
+        base = read(path)
+        old_v, new_v = line_ending_variant(base, old, new)
+        count = base.count(old_v)
+        if count != 1:
+            print("  NO-OP (pattern matched %d times)  %s" % (count, name))
+            bad += 1
+        elif base.replace(old_v, new_v) == base:
+            print("  IDENTICAL MUTANT  %s" % name)
+            bad += 1
+    print("%d cases, %d not matching exactly once." % (len(cases), bad))
+    return 1 if bad else 0
+
+
+def repair_stranded_mutant():
+    """Put back a mutant a hard-killed run left; None to go on, else the exit code to stop with."""
+    try:
+        lines, repaired = JOURNAL.repair()
+    except JournalError as error:
+        print("REFUSED: " + str(error))
+        return 2
+    for line in lines:
+        print(line)
+    if repaired_loaded_module(repaired, sys.modules):
+        print("STOPPED: this run loaded that file as the mutant; run the harness again")
+        return 2
+    return None
+
+
+def main():
+    global JOURNAL
+    utf8_stdio()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--only", default=None)
+    parser.add_argument("--check-patterns", action="store_true",
+                        help="count every case's pattern in its file and exit 1 on any not matching once; runs nothing")
+    args = parser.parse_args()
+    if args.check_patterns:
+        if args.only is not None:
+            parser.error("--check-patterns reads every case; it cannot be combined with --only")
+        return check_patterns(CASES)
+    cases = [c for c in CASES if args.only is None or args.only.lower() in c[0].lower()]
+    if not cases:
+        print("no case matched --only=%s" % args.only)
+        return 2
+    if check_patterns(cases) != 0:
+        print("REFUSED: a selected case does not match its file exactly once")
+        return 2
+    JOURNAL = RestoreJournal(journal_path(__file__))
+    stopped = repair_stranded_mutant()
+    if stopped is not None:
+        return stopped
+    for script, edition in sorted(set((c[4], c[5]) for c in cases)):
+        code, out = run(script, edition)
+        if code != 0 or thrown_lines(out):
+            print("BASELINE NOT GREEN, refusing to score: %s (%s, exit %s)" % (os.path.relpath(script, REPO), edition, code))
+            print(out[-1500:])
+            return 2
+        print("baseline PASS  %s (%s)" % (os.path.relpath(script, REPO), edition))
+    fired = 0
+    for name, path, old, new, script, edition, expect in cases:
+        base = read(path)
+        old_v, new_v = line_ending_variant(base, old, new)
+        mutant = base.replace(old_v, new_v)
+        JOURNAL.record(path, base, mutant, name)
+        write(path, mutant)
+        try:
+            code, out = run(script, edition)
+        finally:
+            write(path, base)
+            JOURNAL.clear()
+        verdict, detail = grade(code, out, expect)
+        if verdict == "FIRED":
+            fired += 1
+        print("  %-72s %s" % (name, verdict))
+        if detail:
+            print("        %s" % detail[:200])
+    print("\n%d/%d fired." % (fired, len(cases)))
+    return 0 if fired == len(cases) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

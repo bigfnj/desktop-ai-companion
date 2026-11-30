@@ -32508,6 +32508,21 @@ CASES = (
      b'        elif mutant == base:\n',
      None, None,
      MUTATION_UNITTESTS, None, 'test_HARDENING_PATTERN_ZERO_MATCH_FAILS'),
+    ("lane 1129-tools: the offline-scripts pattern check passes a case that matches nothing (N-guards-unharnessed-scripts-01)",
+     os.path.join(REPO, "tests", "mutate-offline-scripts.py"),
+     b'            print("  NO-OP (pattern matched %d times)  %s" % (count, name))\n'
+     b'            bad += 1\n'
+     b'        elif base.replace(old_v, new_v) == base:\n',
+     b'            print("  NO-OP (pattern matched %d times)  %s" % (count, name))\n'
+     b'        elif base.replace(old_v, new_v) == base:\n',
+     None, None,
+     MUTATION_UNITTESTS, None, 'test_OFFLINE_SCRIPTS_PATTERN_ZERO_MATCH_FAILS'),
+    ("lane 1129-tools: the offline-scripts harness grades a survivor's stray throw as FIRED (N-guards-unharnessed-scripts-01)",
+     os.path.join(REPO, "tests", "mutate-offline-scripts.py"),
+     b'    if code != 0 and len(thrown) == 1 and expect in thrown[0]:\n',
+     b'    if len(thrown) == 1 and expect in thrown[0]:\n',
+     None, None,
+     MUTATION_UNITTESTS, None, 'test_OFFLINE_SCRIPTS_GRADE'),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
