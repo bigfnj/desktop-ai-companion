@@ -2041,7 +2041,8 @@ WITNESSES += (
             (("var key = (senderBroker, messageId);\n        RefreshRestoredQuota();",
               "var key = (senderBroker, messageId);", 1),), _RESERVE_RESTORE_LABEL),
     Witness("attachment-stage-refresh-restored-root", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
-            (("            RefreshRestoredQuota();\n            lock (gate)", "            lock (gate)", 1),),
+            (("            RefreshRestoredQuota();\n            using var change = new QuotaLease(quotaAccess);",
+              "            using var change = new QuotaLease(quotaAccess);", 1),),
             _STAGE_RESTORE_LABEL),
     Witness("attachment-reserve-quota-refresh-fault", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
             (("            if (RestoredQuotaNeedsRecount) return ReserveResult.Defer;\n", "", 1),), _RESERVE_RESTORE_LABEL),
@@ -2213,7 +2214,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # S-013b); measured 69 and 63 by the campaign-6 baselines (lanes/F/round6). F round 7 (DECISIONS 127):
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 88,
+                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 97,
                    ("network", ("--attachments-only",)): 83,
                    ("network", ATTACHMENT_LIFECYCLE_GROUP): 19, ("network", ATTACHMENT_FINISH_GROUP): 15}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
@@ -2934,11 +2935,23 @@ WITNESSES += (
               "        string physical = finalPath[4..];\n        if (!string.Equals(physical, existing, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(\"invalid_output_path\");", 1),),
             "ATTACHMENTS_CONFIGURED_ROOT: first use creates the attachment README in the configured profile"),
     Witness("attachment-directory-status-omitted", ATTACHMENT_STORE, "worker", ATTACHMENT_ROOT_GROUP,
-            (("        (resolvedDirectory is null || Volatile.Read(ref refusedDirectory) is not null);",
-              "        resolvedDirectory is null;", 1),),
+            (("        (resolvedDirectory is null || quotaReadFailed || Volatile.Read(ref refusedDirectory) is not null);",
+              "        (resolvedDirectory is null || quotaReadFailed);", 1),),
             "ATTACHMENTS_ROOT_STATUS: the startup snapshot reports a refused managed directory before any transfer"),
 )
 EXPECTED_COUNTS[("worker", ATTACHMENT_ROOT_GROUP)] = 16
+
+ATTACHMENT_QUOTA_GROUP = ("--attachment-quota-snapshot-only",)
+WITNESSES += (
+    Witness("attachment-quota-refuses-waiting-write", ATTACHMENT_STORE, "worker", ATTACHMENT_QUOTA_GROUP,
+            (("            else access.EnterReadLock();",
+              "            else if (!access.TryEnterReadLock(0)) throw new IOException(\"Usage scan in progress.\");", 1),),
+            "ATTACHMENT_SNAPSHOT_SETTLED: the completed usage snapshot and both ordinary writes agree on file and byte totals"),
+    Witness("attachment-quota-keeps-read-failure", ATTACHMENT_STORE, "worker", ATTACHMENT_QUOTA_GROUP,
+            (("            quotaReadFailed = false;", "            if (!quotaReadFailed) quotaReadFailed = false;", 1),),
+            "ATTACHMENT_SNAPSHOT_READ_RECOVERS: a complete scan restores admission with the correct totals"),
+)
+EXPECTED_COUNTS[("worker", ATTACHMENT_QUOTA_GROUP)] = 9
 
 WITNESSES += (Witness("attachment-finish-current-clears-deferral", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
     (("if (!pulls.ContainsKey(key)) firstPull.Remove(key);",

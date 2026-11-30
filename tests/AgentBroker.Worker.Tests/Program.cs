@@ -293,7 +293,7 @@ if (args.Length == 1 && args[0] == "--local-snapshot-mapping-only")
 if (args.Length == 1 && args[0] is "--mailbox-only" or "--wait-tools-only" or "--wait-lifecycle-only" or "--wait-lifecycle-core-only" or "--wait-lifecycle-registry-only" or "--wait-host-stop-only" or "--directory-stop-only" or "--directory-stop-core-only" or "--directory-host-stop-only" or "--send-only" or "--instructions-only" or
     "--inbox-attribution-only" or "--lan-profile-only" or "--receipt-wait-only" or "--first-contact-only" or "--send-advisory-only" or "--peer-forward-only" or
     "--compact-receipts-only" or "--engine-binding-report-only" or "--pending-inbox-only" or "--native-recovery-only" or "--metadata-only" or
-    "--attachments-only" or "--attachment-root-policy-only")
+    "--attachments-only" or "--attachment-root-policy-only" or "--attachment-quota-snapshot-only")
 {
     try
     {
@@ -321,6 +321,7 @@ if (args.Length == 1 && args[0] is "--mailbox-only" or "--wait-tools-only" or "-
         if (args[0] == "--metadata-only") await MetadataChecks.RunAsync(Check);
         if (args[0] == "--attachments-only") await AttachmentChecks.RunAsync(Check);
         if (args[0] == "--attachment-root-policy-only") AttachmentChecks.ManagedDirectoryChecks(Check);
+        if (args[0] == "--attachment-quota-snapshot-only") await AttachmentChecks.QuotaSnapshotAsync(Check);
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }

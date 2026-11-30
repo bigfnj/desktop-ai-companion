@@ -61,6 +61,27 @@ public sealed class AttachmentStore
 
     private readonly object gate = new();
     private readonly object stagingGate = new();
+    // Writes to different folders can overlap. A recount exclusively holds the interval from
+    // enumeration to installation. Enter after the staging or folder gate, before the accounting
+    // gate. Recount takes neither outer gate. A failed stage can nest its exact-file cleanup.
+    private readonly ReaderWriterLockSlim quotaAccess = new(LockRecursionPolicy.SupportsRecursion);
+    private readonly struct QuotaLease : IDisposable
+    {
+        private readonly ReaderWriterLockSlim access;
+        private readonly bool scanning;
+        public QuotaLease(ReaderWriterLockSlim access, bool scanning = false)
+        {
+            this.access = access;
+            this.scanning = scanning;
+            if (scanning) access.EnterWriteLock();
+            else access.EnterReadLock();
+        }
+        public void Dispose()
+        {
+            if (scanning) access.ExitWriteLock();
+            else access.ExitReadLock();
+        }
+    }
     private readonly BrokerStore store;
     private readonly TimeProvider clock;
     private Dictionary<(Guid Peer, Guid Message), long> inboxFolderBytes = new();
@@ -69,6 +90,7 @@ public sealed class AttachmentStore
     private long outboxBytes;
     private int inboxFiles;
     private volatile bool diskSnapshotUnavailable;
+    private volatile bool quotaReadFailed;
     private long? lastSweep;
     private long publishedFiles, publishedBytes;
 
@@ -88,7 +110,7 @@ public sealed class AttachmentStore
     private volatile bool publicationUnavailable;
     private string? refusedDirectory;
     public bool QuarantineUnavailable => publicationUnavailable || Enabled &&
-        (resolvedDirectory is null || Volatile.Read(ref refusedDirectory) is not null);
+        (resolvedDirectory is null || quotaReadFailed || Volatile.Read(ref refusedDirectory) is not null);
     // Round 2b: the federation's Verified branch (recheck, then admission) and the sweep's decision for one received folder
     // both run under this gate, so a sweep can never delete a folder between its recheck and its admission.
     internal readonly object AdmissionGate = new();
@@ -101,6 +123,9 @@ public sealed class AttachmentStore
     // the recount after a received file that no longer hashes keeps its fault inside HasVerified).
     internal Action? BeforePublishFile { get; set; }
     internal Func<Exception?>? RecountFault { get; set; }
+    internal Action? BeforeInstallQuotaSnapshot { get; set; }
+    internal int WaitingForQuota => quotaAccess.WaitingReadCount + quotaAccess.WaitingWriteCount;
+    internal Action<string>? BeforeQuotaFiles { get; set; }
     // Separates a skipped subtree from a cleanup request rejected by its own directory validation.
     internal Action? BeforeDeleteFolder { get; set; }
     // Round 6 (S-017, item 11): a publication into a received folder and every deletion of that folder hold the folder's gate,
@@ -132,7 +157,7 @@ public sealed class AttachmentStore
         Limits = limits ?? new AttachmentLimits();
         TryResolveDirectory();
         Policy = new AttachmentPolicy(DataDirectory);
-        Recount();
+        TryRecount();
     }
 
     public long InboxBytes { get { lock (gate) return inboxFolderBytes.Values.Sum(); } }
@@ -288,6 +313,7 @@ public sealed class AttachmentStore
                 DeleteFolder(folder);
             }
             RefreshRestoredQuota();
+            using var change = new QuotaLease(quotaAccess);
             lock (gate)
             {
                 if (RestoredQuotaNeedsRecount)
@@ -315,6 +341,8 @@ public sealed class AttachmentStore
                 ArgumentException or NotSupportedException)
             {
                 DeleteExact(created, folder);
+                // A partial cleanup may leave a charged file. Confirm the disk totals on the next admission.
+                if (created.Count != 0) quotaReadFailed = true;
                 throw new BrokerException(AttachmentCodes.StorageUnavailable, "The attachment could not be staged.");
             }
             lock (gate) outboxBytes += total;
@@ -523,6 +551,7 @@ public sealed class AttachmentStore
     // In memory only: a recount failure must not turn an existing admission into an error for the sender.
     internal void Admitted(Guid senderBroker, Guid messageId, bool releaseReservation = true)
     {
+        using var change = new QuotaLease(quotaAccess);
         lock (gate)
         {
             if (releaseReservation) reservations.Remove((senderBroker, messageId));
@@ -546,6 +575,7 @@ public sealed class AttachmentStore
         lock (FolderGate(senderBroker, messageId))
         {
             using var directory = HoldManagedDirectory(folder, create: true);
+            using var change = new QuotaLease(quotaAccess);
             string manifest = Path.Combine(folder, ManifestName);
             if (!File.Exists(manifest))
                 LocalOutputFile.Save(manifest, JsonSerializer.SerializeToUtf8Bytes(new InboxManifest(1, messageId, senderBroker, envelope),
@@ -739,15 +769,26 @@ public sealed class AttachmentStore
     }
 
     // GUID-named plain directories directly under parent; a reparse point is never followed or deleted.
-    private static IEnumerable<(Guid Id, DirectoryInfo Folder)> GuidFolders(string parent)
+    private static IEnumerable<(Guid Id, DirectoryInfo Folder)> GuidFolders(string parent, bool complete = false, bool mayBeMissing = true)
     {
         DirectoryInfo[] children;
         try
         {
-            children = Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) == 0
-                ? new DirectoryInfo(parent).GetDirectories() : [];
+            if (complete)
+            {
+                // Directory.Exists also returns false on denied access. Only an explicit missing
+                // inbox or outbox can be counted as empty when installing a quota snapshot.
+                var attributes = File.GetAttributes(parent);
+                children = (attributes & FileAttributes.ReparsePoint) == 0 ? new DirectoryInfo(parent).GetDirectories() : [];
+            }
+            else
+            {
+                children = Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) == 0
+                    ? new DirectoryInfo(parent).GetDirectories() : [];
+            }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { yield break; }
+        catch (Exception error) when (mayBeMissing && error is (FileNotFoundException or DirectoryNotFoundException)) { yield break; }
+        catch (Exception error) when (!complete && error is (IOException or UnauthorizedAccessException)) { yield break; }
         foreach (var child in children)
             if ((child.Attributes & FileAttributes.ReparsePoint) == 0 && Guid.TryParseExact(child.Name, "D", out Guid id))
                 yield return (id, child);
@@ -759,6 +800,7 @@ public sealed class AttachmentStore
     private void DeleteFolder(string folder)
     {
         BeforeDeleteFolder?.Invoke();
+        using var change = new QuotaLease(quotaAccess);
         try
         {
             using var directory = HoldManagedDirectory(folder);
@@ -784,6 +826,7 @@ public sealed class AttachmentStore
     {
         string? parent = folder ?? (files.Count > 0 ? Path.GetDirectoryName(files[0]) : null);
         if (parent is null) return false;
+        using var change = new QuotaLease(quotaAccess);
         try
         {
             using var directory = HoldManagedDirectory(parent);
@@ -816,8 +859,30 @@ public sealed class AttachmentStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or BrokerException) { }
     }
 
-    private bool PlainQuotaRoot => resolvedDirectory is not null && Directory.Exists(Root) && !RootIsReparsePoint();
-    private bool RestoredQuotaNeedsRecount => diskSnapshotUnavailable && PlainQuotaRoot;
+    private bool PlainQuotaRoot
+    {
+        get
+        {
+            if (resolvedDirectory is null) return false;
+            try
+            {
+                var attributes = File.GetAttributes(Root);
+                return (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
+            }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        }
+    }
+
+    private bool RestoredQuotaNeedsRecount
+    {
+        get
+        {
+            if (quotaReadFailed) return true;
+            if (!diskSnapshotUnavailable) return false;
+            try { return PlainQuotaRoot; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
+        }
+    }
 
     private void RefreshRestoredQuota()
     {
@@ -825,6 +890,17 @@ public sealed class AttachmentStore
     }
 
     private void Recount()
+    {
+        using var scan = new QuotaLease(quotaAccess, scanning: true);
+        try { ReadDiskQuota(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or BrokerException)
+        {
+            quotaReadFailed = true;
+            throw;
+        }
+    }
+
+    private void ReadDiskQuota()
     {
         if (RecountFault?.Invoke() is { } fault) throw fault;
         var folders = new Dictionary<(Guid Peer, Guid Message), long>();
@@ -835,17 +911,18 @@ public sealed class AttachmentStore
         bool plainRoot = PlainQuotaRoot;
         if (plainRoot)
         {
-            foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot))
-                foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName))
+            foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot, complete: true))
+                foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName, complete: true, mayBeMissing: false))
                 {
                     long bytes = 0;
                     foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) { bytes += file.Length; files++; }
                     folders[(senderBroker, messageId)] = bytes;
                     if (AdmittedHere(senderBroker, messageId)) admitted.Add((senderBroker, messageId));
                 }
-            foreach (var (_, folder) in GuidFolders(OutboxRoot))
+            foreach (var (_, folder) in GuidFolders(OutboxRoot, complete: true))
                 foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) outbox += file.Length;
         }
+        BeforeInstallQuotaSnapshot?.Invoke();
         lock (gate)
         {
             inboxFolderBytes = folders;
@@ -853,6 +930,7 @@ public sealed class AttachmentStore
             inboxFiles = files;
             outboxBytes = outbox;
             diskSnapshotUnavailable = !plainRoot;
+            quotaReadFailed = false;
         }
     }
 
@@ -861,13 +939,19 @@ public sealed class AttachmentStore
     internal static bool IsStoredFileName(string name) =>
         name.Length > 2 && name[0] is >= '0' and <= '3' && name[1] == '-' && AttachmentEnvelope.ValidName(name[2..]);
 
-    private static IEnumerable<FileInfo> SafeFiles(DirectoryInfo folder)
+    private IEnumerable<FileInfo> SafeFiles(DirectoryInfo folder)
     {
-        try { return folder.GetFiles().Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0).ToArray(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return []; }
+        BeforeQuotaFiles?.Invoke(folder.FullName);
+        return folder.GetFiles().Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0);
     }
 
-    internal Protocol.AttachmentsView View() => new(Enabled, Policy.Allowed(store.Peers()).ToArray(), InboxFiles, InboxBytes,
-        Enabled && resolvedDirectory is not null && File.Exists(ReadmePath) ? ReadmePath : null, Policy.Unreadable, QuarantineUnavailable ? true : null,
-        Policy.Dirty ? true : null);
+    internal Protocol.AttachmentsView View()
+    {
+        (int Count, long Bytes) usage;
+        lock (gate) usage = (inboxFiles, inboxFolderBytes.Values.Sum());
+        return new(Enabled, Policy.Allowed(store.Peers()).ToArray(), usage.Count, usage.Bytes,
+            Enabled && resolvedDirectory is not null && File.Exists(ReadmePath) ? ReadmePath : null,
+            Policy.Unreadable, QuarantineUnavailable ? true : null,
+            Policy.Dirty ? true : null);
+    }
 }
