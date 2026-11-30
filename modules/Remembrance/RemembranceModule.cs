@@ -1063,6 +1063,9 @@ namespace DesktopAICompanion.RemembranceModule
                 // try: a fault there must not reach the catch below, which would mark a running recorder as not started.
                 try { BeginWatch(mc); }
                 catch (Exception watchFault) { Log("meeting watch: could not start (" + watchFault.GetType().Name + ")"); }
+                // Live captions beside the recording when the switch is on (lane bl/f), in its own try for the watch's reason.
+                try { BeginCaptions(_current, mc.Name); }
+                catch (Exception captionFault) { Log("captions: could not start (" + captionFault.GetType().Name + ")"); }
             }
             catch (Exception ex)
             {
@@ -1246,17 +1249,41 @@ namespace DesktopAICompanion.RemembranceModule
             _recorder = null;
             _current = null;
             try { EndWatch(); } catch { }
+            CaptionSession captions = FreezeCaptions();   // no caption read starts or lands after this (lane bl/f)
+            int delaySeconds = CaptionDelaySeconds(), staleSeconds = CaptionStaleSeconds();
+            CaptionTranscript CaptionPlan()
+            {
+                if (captions == null) return null;
+                var plan = CaptionTranscript.From(captions.Log, keepUntil.HasValue && keepUntil.Value < captions.StoppedAt
+                    ? keepUntil.Value : captions.StoppedAt, TimeSpan.FromSeconds(delaySeconds), TimeSpan.FromSeconds(staleSeconds));
+                if (plan != null) Log("captions transcript: using a " + delaySeconds + " s caption delay and " + staleSeconds + " s stale interval");
+                return plan;
+            }
             if (reason != null) Log("stopping: " + reason);
 
             if (shuttingDown)
             {
                 _lastStatus = "Saving (app closing): " + paths.BaseName;
+                // The captions first: a few milliseconds of text, while the mix below can take tens of seconds that an exit
+                // may not grant (lane bl/f).
+                FinishCaptions(captions, keepUntil);
                 var stopwatch = Stopwatch.StartNew();
                 try
                 {
+                    CaptionTranscript exitPlan = CaptionPlan();
+                    bool savedTranscript = false;
+                    if (exitPlan != null)
+                        Transcriber.TranscribeCaptions(exitPlan, null, paths.Transcript, whisperExe, model,
+                            meetingName, attendees, paths.StartedAt, true, out savedTranscript);
                     string wav = recorder.Stop(keepUntil);
                     recorder.Dispose();
                     LogCaptureTroubles(recorder);
+                    if (exitPlan != null)
+                    {
+                        _lastStatus = (savedTranscript ? "Caption transcript saved (app closed): " : "Caption transcript save failed (app closed): ") + paths.BaseName;
+                        Log(savedTranscript ? "captions: transcript saved on shutdown" : "captions: could not save the transcript on shutdown");
+                        return;
+                    }
                     if (wav == null)
                     {
                         _lastStatus = "Nothing was captured (app closed): " + paths.BaseName;
@@ -1306,6 +1333,11 @@ namespace DesktopAICompanion.RemembranceModule
             {
                 try
                 {
+                    FinishCaptions(captions, keepUntil);   // before the audio save the exit flush waits for (lane bl/f)
+                    CaptionTranscript captionPlan = CaptionPlan();
+                    // Preserve the speaker lines even if the recording mix fails or the app exits during it.
+                    string captionBaseline = captionPlan == null ? null : Transcriber.SaveCaptionBaseline(
+                        captionPlan, paths.Transcript, meetingName, attendees, paths.StartedAt);
                     string wav;
                     var stopwatch = Stopwatch.StartNew();
                     try
@@ -1333,8 +1365,8 @@ namespace DesktopAICompanion.RemembranceModule
                             // mix and nothing to transcribe, and until 2026-09-30 this branch could not be reached:
                             // a 46-byte header-only scratch passed the mix's size filter, the mix wrote an empty
                             // recording.wav, and the log said "audio saved as" over it (R-038).
-                            _lastStatus = "Nothing was captured: " + paths.BaseName;
-                            Log("stopped: nothing was captured for " + paths.BaseName +
+                            _lastStatus = (captionPlan == null ? "Nothing was captured: " : "No audio captured, preparing caption transcript: ") + paths.BaseName;
+                            Log((captionPlan == null ? "stopped: nothing was captured for " : "stopped: captions captured without audio for ") + paths.BaseName +
                                 " (both scratch tracks were empty; capture stop " +
                                 ((long)recorder.LastCaptureStopTime.TotalMilliseconds).ToString(CultureInfo.InvariantCulture) +
                                 " ms), no recording.wav written");
@@ -1347,8 +1379,11 @@ namespace DesktopAICompanion.RemembranceModule
                             LogTrim(recorder);
                         }
                     }
-                    finally { saved.TrySetResult(wav != null); }
-                    if (wav == null)
+                    finally
+                    {
+                        saved.TrySetResult(wav != null);
+                    }
+                    if (wav == null && captionPlan == null)
                     {
                         Announce("Recording stopped, but nothing was captured.");
                         return;
@@ -1357,9 +1392,11 @@ namespace DesktopAICompanion.RemembranceModule
                     string audio = wav;
                     stopwatch.Restart();
                     bool did;
-                    string transcript = TranscribeWav(audio, paths.Transcript, whisperExe, model,
-                        meetingName, attendees, paths.StartedAt, out did);
-                    if (did)
+                    string transcript = captionPlan == null
+                        ? TranscribeWav(audio, paths.Transcript, whisperExe, model, meetingName, attendees, paths.StartedAt, out did)
+                        : Transcriber.TranscribeCaptions(captionPlan, audio, paths.Transcript, whisperExe, model,
+                            meetingName, attendees, paths.StartedAt, false, out did, captionBaseline);
+                    if (did && captionPlan == null)
                     {
                         // Audio length beside wall time, so the factor in Transcriber.WhisperTimeoutFor can be
                         // read off real runs rather than guessed.
@@ -1379,7 +1416,7 @@ namespace DesktopAICompanion.RemembranceModule
                         _lastStatus = "Transcribed: " + paths.BaseName;
                         Announce("Transcript ready.");
                     }
-                    else if (!WhisperConfigured(whisperExe, model))
+                    else if (captionPlan == null && !WhisperConfigured(whisperExe, model))
                     {
                         _lastStatus = "Saved (Whisper not set up): " + paths.BaseName;
                         Announce("Recording saved. Set up Whisper to transcribe it.");
@@ -1392,8 +1429,7 @@ namespace DesktopAICompanion.RemembranceModule
                     }
                     NotifyInfoChanged();   // the Status line says it is transcribed while the summary runs (N-cli-model-effort-07)
 
-                    // Only worth summarizing a transcript Whisper actually produced: the stub text is setup
-                    // instructions, and summarizing those would be nonsense dressed up as a meeting summary.
+                    // Only send a saved transcript containing caption or recording text. A setup stub has no meeting content.
                     //
                     // On a coding-agent CLI (2.1.0, the user's opt-in) the transcript goes out in ONE call when it fits, and
                     // remembrance.busy is cleared before it: the flag exists so AI Brain does not evict Remembrance's LOCAL
@@ -2302,6 +2338,8 @@ namespace DesktopAICompanion.RemembranceModule
             // file the user keeps, named here by its path.
             SummaryPrompt.ChoiceKey, SummaryPrompt.FileKey,
             FollowUp.OnKey, FollowUp.CliKey, FollowUp.InputKey, FollowUp.PromptFileKey,
+            // Live captions beside each recording (lane bl/f, RemembranceModule.Captions.cs).
+            CaptionsOnKey, CaptionDelayKey, CaptionStaleKey,
         };
 
         /// <summary>
@@ -2324,6 +2362,7 @@ namespace DesktopAICompanion.RemembranceModule
                 case AcceptJoinRecordKey:
                 case SummaryRoute.ClaudeSettingsOutKey:
                 case FollowUp.OnKey:
+                case CaptionsOnKey:
                     bool flag;
                     return bool.TryParse(value, out flag) ? (flag ? "true" : "false") : null;
                 // The Meetings card (2.4.0): the radio's text to its id, text that is no option storing nothing; and the
@@ -2334,6 +2373,11 @@ namespace DesktopAICompanion.RemembranceModule
                     int hours;
                     if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out hours)) return null;
                     return Math.Max(WatchTuning.LimitHoursMin, Math.Min(WatchTuning.LimitHoursMax, hours)).ToString(CultureInfo.InvariantCulture);
+                case CaptionDelayKey:
+                case CaptionStaleKey:
+                    if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seconds)) return null;
+                    return (id == CaptionDelayKey ? Math.Clamp(seconds, 0, 10) : Math.Clamp(seconds, 5, 120))
+                        .ToString(CultureInfo.InvariantCulture);
                 // The Radio row hands back the option's TEXT; the stable id is what is stored, and text that is no
                 // option (the "" an unmatched row collects) stores nothing (2.0.0).
                 case FolderLayout.SettingKey:
@@ -2645,6 +2689,13 @@ namespace DesktopAICompanion.RemembranceModule
                 _sysDeviceField,
                 new SettingField { Id = "micEnabled", Label = "Record microphone", Kind = SettingKind.Bool, Group = "Sources" },
                 _micDeviceField,
+                // Live captions (lane bl/f): a source beside the microphone, off by default, and what it is doing.
+                new SettingField { Id = CaptionsOnKey, Label = CaptionsOnLabel, Kind = SettingKind.Bool, Group = "Sources" },
+                new SettingField { Id = CaptionsRowId, Label = CaptionsRowLabel, Kind = SettingKind.Info, Group = "Sources" },
+                new SettingField { Id = CaptionDelayKey, Label = "Teams caption delay (seconds)", Kind = SettingKind.Int,
+                    Min = 0, Max = 10, EnabledWhen = CaptionsOnKey + "=true", Group = "Sources" },
+                new SettingField { Id = CaptionStaleKey, Label = "Check recording audio after captions stop changing (seconds)", Kind = SettingKind.Int,
+                    Min = 5, Max = 120, EnabledWhen = CaptionsOnKey + "=true", Group = "Sources" },
 
                 new SettingField { Id = "recordHotkey", Label = "Start/stop hotkey (e.g. Ctrl+Alt+R)", Kind = SettingKind.Text, Group = "Hotkeys" },
                 new SettingField { Id = "snapshotHotkey", Label = "Snapshot hotkey (e.g. Ctrl+Alt+S)", Kind = SettingKind.Text, Group = "Hotkeys" },
@@ -2709,6 +2760,7 @@ namespace DesktopAICompanion.RemembranceModule
                 new SettingField { Id = "ollamaEndpoint", Label = "Local Ollama address", Kind = SettingKind.Text, Group = "Local Ollama",
                     CardEnabledWhen = SummaryRoute.OnLocalOnly },
                 _summaryModelField,
+                new SettingField { Id = "ollamaSends", Label = "Goes through Ollama", Kind = SettingKind.Info, Group = "Local Ollama" },
 
                 // The cloud provider's card (2.2.0), greyed whole unless Cloud provider is chosen on screen, its buttons with
                 // it. The provider, the base URL (blank is the provider's own; "custom" needs one), the key (a Secret: Load
@@ -2892,6 +2944,9 @@ namespace DesktopAICompanion.RemembranceModule
                     // recordings line above it says what is left.
                     new PaneAction { Label = RenameOlderLabel, Group = "Storage", ReloadPaneAfter = true,
                         InvokeWithPendingAsync = RenameOlderAsync },
+                    // Live captions (lane bl/f): one read now, nothing saved, the answer in words.
+                    new PaneAction { Label = CheckCaptionsLabel, Group = "Sources", ReloadPaneAfter = false,
+                        InvokeWithPendingAsync = CheckCaptionsNowAsync },
                 },
                 // RefreshDynamicOptions runs HERE, not in the initialiser below, because Load is the
                 // only thing the host promises to call before it reads Schema on every build.
@@ -2908,6 +2963,10 @@ namespace DesktopAICompanion.RemembranceModule
                     ["sysDevice"] = DeviceValue(_settings.Get("sysDevice", ""), _sysDeviceField.Options),
                     ["micEnabled"] = _settings.GetBool("micEnabled", true) ? "true" : "false",
                     ["micDevice"] = DeviceValue(_settings.Get("micDevice", ""), _micDeviceField.Options),
+                    [CaptionsOnKey] = _settings.GetBool(CaptionsOnKey, false) ? "true" : "false",
+                    [CaptionDelayKey] = CaptionDelaySeconds().ToString(CultureInfo.InvariantCulture),
+                    [CaptionStaleKey] = CaptionStaleSeconds().ToString(CultureInfo.InvariantCulture),
+                    [CaptionsRowId] = CaptionsRowLine(),
                     ["recordHotkey"] = _settings.Get("recordHotkey", DefaultRecordHotkey),
                     ["snapshotHotkey"] = _settings.Get("snapshotHotkey", DefaultSnapshotHotkey),
                     // The Meetings card (2.4.0).
@@ -2945,6 +3004,7 @@ namespace DesktopAICompanion.RemembranceModule
                     // saved on.
                     [SummaryRoute.ClaudeSettingsOutKey] = SummaryRoute.LeavesOutOwnClaudeSettings(_settings) ? "true" : "false",
                     ["cliSendsClaude"] = SummaryRoute.SendsLine(CodingAgentKind.Claude, SummaryRoute.LeavesOutOwnClaudeSettings(_settings)),
+                    ["ollamaSends"] = "The configured Ollama server receives the transcript text. " + SummaryRoute.SpeakerDisclosure,
                     ["cliSendsCodex"] = SummaryRoute.SendsLine(CodingAgentKind.Codex, false),
                     // The cloud card (2.2.0): the key's presence, never the key.
                     ["cloudProvider"] = SavedCloudProvider(),
@@ -3049,6 +3109,7 @@ namespace DesktopAICompanion.RemembranceModule
                     if (ok) AppliedAsShown(values);
                     RegisterHotkeys();   // a changed combo takes effect without a restart
                     PublishRecorderReady(_recording);   // the Join & record switch reaches Reminder now (2.5.0)
+                    ApplyCaptionsSwitch();   // during a recording too: off stops reading at once (lane bl/f)
                     return ok;
                 },
             };
@@ -3098,6 +3159,7 @@ namespace DesktopAICompanion.RemembranceModule
                 + "  |  summary: " + summary;
             // 2.4.0: the storage folder inside OneDrive (recordings upload; deleted audio waits in its recycle bin), and a
             // track of this recording, or the last, that stopped saving.
+            s += CaptionsStatusSegment();   // only while the captions switch is on (lane bl/f)
             s += MeetingStatusWarnings(root);
             // Recordings with audio and no transcript, and when the purge reaches the oldest (N-audit-1106-038).
             string untranscribed = _untranscribedWarning;
@@ -3168,6 +3230,8 @@ namespace DesktopAICompanion.RemembranceModule
                         System.IO.Path.GetDirectoryName(wav),
                         System.IO.Path.GetFileNameWithoutExtension(wav) + ".transcript.txt");
                     string name = System.IO.Path.GetFileNameWithoutExtension(wav);
+                    TimeSpan captionDelay = TimeSpan.FromSeconds(CaptionDelaySeconds());
+                    TimeSpan staleCaptions = TimeSpan.FromSeconds(CaptionStaleSeconds());
                     // remembrance.busy (2.0.0): up synchronously on this UI thread, cleared in the finally.
                     BusySpan busy = Busy(BusyTranscribing);
                     string scanRoot = UntranscribedRoot();   // read here, with the settings, on this UI thread
@@ -3179,7 +3243,8 @@ namespace DesktopAICompanion.RemembranceModule
                             bool did;
                             // No start time: this is a file the user picked, and its own start is not in it
                             // (RA-166); the header says so rather than printing the clock.
-                            string text = TranscribeWav(wav, transcript, whisperExe, model, name, null, null, out did);
+                            string text = Transcriber.RebuildCaptionTranscript(wav, transcript, whisperExe, model, name, captionDelay, staleCaptions, out did)
+                                ?? TranscribeWav(wav, transcript, whisperExe, model, name, null, null, out did);
                             // A failure names its reason here (N-audit-1106-040): when the WAV already had a transcript
                             // beside it, Transcribe leaves that file alone rather than trade it for a stub, so the
                             // reason is in no file at all, and the Status line says the earlier transcript is kept. What
@@ -3768,6 +3833,8 @@ namespace DesktopAICompanion.RemembranceModule
                 IReadOnlyList<string> picked = _host.PickFilesToOpen("Choose a transcript to summarize", "Transcript", new[] { "txt" });
                 if (picked == null || picked.Count == 0) return "Unchanged.";
                 string transcriptPath = picked[0];
+                // Never a live captions file, whatever engine is chosen (lane bl/f; PRIVACY.md): refused before anything is read.
+                if (CaptureStore.IsCaptionsPath(transcriptPath)) return "✗ " + CaptureStore.CaptionsNeverSent;
                 string name = System.IO.Path.GetFileNameWithoutExtension(transcriptPath);
                 if (name.EndsWith(".transcript", StringComparison.OrdinalIgnoreCase))
                     name = name.Substring(0, name.Length - ".transcript".Length);
@@ -5597,6 +5664,8 @@ namespace DesktopAICompanion.RemembranceModule
             SelfCheckLatestSummaryShapes(check);
             // Lane feature/host-abi-180: the shared Claude Code sign-in (RemembranceModule.SharedSignIn.cs).
             SelfCheckSharedSignIn(check);
+            // Lane bl/f (N-remembrance-captions-01): the live captions read from Teams' window (Captions\CaptionSelfCheck.cs).
+            CaptionSelfCheck.Run(check);
 
             detail = sb.ToString();
             return ok;

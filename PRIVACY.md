@@ -338,6 +338,47 @@ Two consequences of the watch to know about:
   after 72 hours as the module promises, while transcripts, summaries and every file Remembrance did not write are
   left alone. A remembered folder that is missing or cannot be read is logged once and tried again at each purge.
 
+The optional **Remembrance** module can use Teams live captions in the meeting transcript. The **Use Teams live
+captions in meeting transcripts** switch on the **Sources** card is off by default.
+
+- **What is read.** While a recording runs and the switch is on, once a second: the captions region of the Microsoft
+  Teams desktop app's own windows (new Teams, `ms-teams`), through Windows UI Automation, the interface screen readers
+  use, meaning each caption line's text and the speaker's name Teams shows beside it. Properties only: Remembrance
+  never clicks, focuses or types into Teams, and never reads a window's title. When no captions are found, whether Teams
+  holds the microphone, from the record described above, is said beside it ("Teams is not using the microphone"); it is
+  not taken to mean Teams is out of a call, since a listener can be in one without Teams holding the microphone. Turning
+  the switch off stops reading at once,
+  during a recording too. **Check Teams captions now** makes one read and keeps nothing, and answers within 10 seconds
+  even when Teams does not answer. Only one read runs at a time; one that Teams never answers cannot be cancelled and
+  is left to end on its own, and what it returns is thrown away if its recording has stopped, the switch has gone off
+  or the check has already answered by then.
+- **What is kept.** `recording.captions.txt` (`<name>.captions.txt` with a folder by date) beside the transcript in the
+  storage folder: each caption line as Teams last corrected it, its speaker, and the time it first appeared; wording
+  Teams replaced is not kept. While the file is replaced, a `.captions.txt.partial` file sits beside it for a moment; a
+  write that fails tries to delete it (best effort: a file Windows will not let go of stays), and one left behind holds
+  captions from the attempted write. If the final trimmed save fails twice, either file may contain words from after
+  the cut. The **Captions** row names both files and advises deleting both if present. A correction can put later words
+  on a line with an earlier timestamp. The log gives the same advice with the recording's start time and uses
+  `<recording name>` for date-based filenames so the meeting title stays private.
+  Both files are kept like the
+  transcript: the 72-hour
+  purge never deletes them, and they stay until you delete them. A storage folder inside OneDrive uploads them, as it
+  uploads the transcript.
+- **Who receives the transcript.** When Teams supplies caption lines, the saved transcript includes their speaker names
+  and can include clearly labeled local Whisper text for gaps. If you enable summaries, the selected Ollama server,
+  cloud provider or coding-agent CLI receives the transcript through its usual route. A follow-up configured to read
+  the transcript also receives those names. The raw captions file and its staging copy are refused by the summary,
+  follow-up and prompt-file pickers. The captions diagnostic log contains counts, outcomes, layout identifiers and
+  timing settings. Caption words and speaker names stay out of that log.
+- **Gap processing.** Remembrance checks the saved audio for sustained activity, then streams each selected interval
+  from the recording. The finalized captions file includes a timing index which lets a later manual transcription
+  recover the speaker lines and their correction times. The index stores times and text locations without repeating the words.
+  Local Whisper receives the selected audio. Its intermediate text is deleted after the completed transcript is saved. If the last
+  save fails, files matching `*.whisper.gap-*.txt` may remain beside the recording for recovery.
+- **The other people in the meeting.** Remembrance saves a local record and does not notify meeting participants.
+  A summary or follow-up you enable can send their words and names to your chosen provider as described above.
+  The module declares `ScreenContext`, which covers reading another application's on-screen text.
+
 ## Data stored locally
 
 An installed copy stores mutable data in `%LOCALAPPDATA%\DesktopAICompanion`. A portable copy stores it in

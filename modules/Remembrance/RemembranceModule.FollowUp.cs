@@ -178,6 +178,8 @@ namespace DesktopAICompanion.RemembranceModule
             if (call.ReadsTranscript)
             {
                 string transcriptPath = TranscriptFor(summaryPath);
+                // Never a live captions file (lane bl/f): the pick refuses one, and this refuses it again before any read.
+                if (CaptureStore.IsCaptionsPath(transcriptPath)) return "the file beside the summary is a live captions file, which is never sent";
                 // A transcript that is not there is said apart from one that is there and cannot be read (N-audit-1106-279):
                 // both used to say "could not be read", which sent the user looking for a permissions fault.
                 if (!System.IO.File.Exists(transcriptPath)) return "there is no transcript beside the summary";

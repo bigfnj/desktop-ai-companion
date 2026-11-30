@@ -248,6 +248,7 @@ namespace DesktopAICompanion.RemembranceModule
                 Audio = Path.Combine(dir, prefix + ".wav"),
                 Transcript = Path.Combine(dir, prefix + ".transcript.txt"),
                 Summary = Path.Combine(dir, prefix + SummarySuffix),
+                Captions = Path.Combine(dir, prefix + CaptionsSuffix),
                 BaseName = baseName,
                 SnapshotPrefix = perCapture ? "snap" : baseName + " - snap",
                 StartedAt = now,
@@ -283,6 +284,26 @@ namespace DesktopAICompanion.RemembranceModule
         // summary accepts both endings.
         internal const string SummarySuffix = ".summary.md";
         internal const string LegacySummarySuffix = ".summary.txt";
+        /// <summary>The live captions beside a recording (N-remembrance-captions-01, lane bl/f): a written record, kept like
+        /// the transcript, never purged with the media.</summary>
+        internal const string CaptionsSuffix = ".captions.txt";
+        /// <summary>The captions file's staging copy while it is replaced (RemembranceModule.WriteCaptionsText). A write that
+        /// fails removes it; one a crash leaves is reserved with the rest of the capture's names.</summary>
+        internal const string CaptionsPartialSuffix = CaptionsSuffix + ".partial";
+
+        /// <summary>The manual pickers refuse the raw live captions file and its staging copy.
+        /// The selected summary route can receive speaker names in the saved meeting transcript.</summary>
+        internal static bool IsCaptionsPath(string path)
+        {
+            return !string.IsNullOrEmpty(path) &&
+                   (path.EndsWith(CaptionsSuffix, StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(CaptionsPartialSuffix, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>What a pick of a captions file for a summary or a follow-up is answered with.</summary>
+        internal const string CaptionsNeverSent =
+            "That is a raw live captions file (.captions.txt). Choose the meeting transcript (.transcript.txt) beside it. " +
+            "The transcript includes the speaker names Teams supplied.";
         internal static readonly string[] SummarySuffixes = { SummarySuffix, LegacySummarySuffix };
 
         /// <summary>Whether a path is a summary's, either ending, any case.</summary>
@@ -291,7 +312,8 @@ namespace DesktopAICompanion.RemembranceModule
 
         // Everything one capture writes under its base name in a day folder; each must be free for the name to be.
         private static readonly string[] FlatSuffixes =
-            { ".wav", ".transcript.txt", SummarySuffix, LegacySummarySuffix, AudioRecorder.SystemScratchSuffix, AudioRecorder.MicScratchSuffix };
+            { ".wav", ".transcript.txt", SummarySuffix, LegacySummarySuffix, AudioRecorder.SystemScratchSuffix, AudioRecorder.MicScratchSuffix,
+              CaptionsSuffix, CaptionsPartialSuffix };
 
         /// <summary>
         /// <paramref name="baseName"/> when nothing in <paramref name="folder"/> uses it, otherwise the first of
@@ -917,6 +939,7 @@ namespace DesktopAICompanion.RemembranceModule
             if (string.IsNullOrWhiteSpace(path)) return false;
             string lower = path.ToLowerInvariant();
             if (lower.EndsWith(".transcript.txt")) return false;
+            if (lower.EndsWith(CaptionsSuffix)) return false;
             if (IsSummaryPath(lower)) return false;
             // No .mp3. This module records .wav and screenshots .png; it has never written an .mp3, so that
             // extension could only ever match a file belonging to somebody else.
@@ -943,6 +966,8 @@ namespace DesktopAICompanion.RemembranceModule
         public string Audio;
         public string Transcript;
         public string Summary;
+        /// <summary>The live captions file (lane bl/f), written only while captions are read for this capture.</summary>
+        public string Captions;
         public string BaseName;
         public string SnapshotPrefix;
         /// <summary>When the capture started: the instant the stamp in <see cref="BaseName"/> was formatted
