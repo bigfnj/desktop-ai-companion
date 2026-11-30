@@ -32532,6 +32532,34 @@ CASES = (
      b'            underneath = []\n',
      None, None,
      MUTATION_UNITTESTS, None, 'test_GUARDS_WATCH_HOST_REPLACED_DURING_A_CASE_STOPS'),
+    # Codex's review of 27a85b08: the offline-scripts harness validates its anchors before it repairs a stranded mutant
+    # again, so a run after a hard kill refuses with the mutant still in the source and the journal kept.
+    ("lane 1129-tools: the offline-scripts harness validates before it repairs a stranded mutant (N-guards-unharnessed-scripts-01)",
+     os.path.join(REPO, "tests", "mutate-offline-scripts.py"),
+     b'    JOURNAL = RestoreJournal(JOURNAL_PATH)\n'
+     b'    stopped = repair_stranded_mutant()\n'
+     b'    if stopped is not None:\n'
+     b'        return stopped\n'
+     b'    cases = [c for c in CASES if args.only is None or args.only.lower() in c[0].lower()]\n'
+     b'    if not cases:\n'
+     b'        print("no case matched --only=%s" % args.only)\n'
+     b'        return 2\n'
+     b'    if check_patterns(cases) != 0:\n'
+     b'        print("REFUSED: a selected case does not match its file exactly once")\n'
+     b'        return 2\n',
+     b'    cases = [c for c in CASES if args.only is None or args.only.lower() in c[0].lower()]\n'
+     b'    if not cases:\n'
+     b'        print("no case matched --only=%s" % args.only)\n'
+     b'        return 2\n'
+     b'    if check_patterns(cases) != 0:\n'
+     b'        print("REFUSED: a selected case does not match its file exactly once")\n'
+     b'        return 2\n'
+     b'    JOURNAL = RestoreJournal(JOURNAL_PATH)\n'
+     b'    stopped = repair_stranded_mutant()\n'
+     b'    if stopped is not None:\n'
+     b'        return stopped\n',
+     None, None,
+     MUTATION_UNITTESTS, None, 'test_OFFLINE_SCRIPTS_INTERRUPTED_RUN_REPAIRED_BEFORE_VALIDATION'),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

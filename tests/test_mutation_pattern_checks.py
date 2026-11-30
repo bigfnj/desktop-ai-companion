@@ -297,6 +297,64 @@ class OfflineScriptsPatternCheck(ScratchCase):
         self.assertIn("'" + self.offline.CHILD_MARKER + "'", command)
         self.assertTrue(command.endswith("exit 0"), command)
 
+    def main_run(self, case, journal, argv=(), write=None):
+        """The real main() over one fixture case and a private journal. run() is a stand-in that reads the fixture: it
+        fails with the case's label while the mutant is in the file and passes otherwise, so no PowerShell child starts."""
+        offline = self.offline
+        target, mutant_text = case[1], case[3].rstrip(b"\n")
+
+        def run(script, edition):
+            if mutant_text in Path(target).read_bytes():
+                return 1, offline.CHILD_MARKER + "Fixture: " + case[6] + "\n"
+            return 0, "PASS fixture\n"
+
+        patches = [("CASES", (case,)), ("JOURNAL_PATH", str(journal)), ("JOURNAL", None), ("run", run)]
+        if write is not None:
+            patches.append(("write", write))
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for name, value in patches:
+                stack.enter_context(mock.patch.object(offline, name, value))
+            stack.enter_context(mock.patch.object(sys, "argv", ["mutate-offline-scripts.py", *argv]))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            code = offline.main()
+        return code, out.getvalue()
+
+    def test_OFFLINE_SCRIPTS_INTERRUPTED_RUN_REPAIRED_BEFORE_VALIDATION(self):
+        # Codex's review of 27a85b08: a run killed after writing its mutant leaves the mutant and the journal; the next
+        # ordinary run must put the original back byte-identical and remove the journal BEFORE validating the selected
+        # anchors (which no longer match the mutant), then go on. Fixture copy and private journal only.
+        original = b"alpha\r\nkeep me\r\n"
+        target = self.source("fixture.ps1", original)
+        script = self.source("Test-Fixture.ps1", b"'ok'\n")
+        journal = self.scratch / "private.restore-journal.json"
+        case = ("fixture case", str(target), b"alpha\n", b"MUTANT\n", str(script), "pwsh", "FIXTURE_LABEL")
+        real_write, writes = self.offline.write, []
+
+        def killed_during_restore(path, data):
+            writes.append(data)
+            if len(writes) == 2:
+                raise OSError("synthetic hard kill before the restore")
+            real_write(path, data)
+
+        with self.assertRaises(OSError):
+            self.main_run(case, journal, write=killed_during_restore)
+        self.assertIn(b"MUTANT", target.read_bytes())
+        self.assertTrue(journal.exists())
+        # --check-patterns stays read-only with the mutant stranded: it reports and writes nothing.
+        code, out = self.check_cases([case])
+        self.assertEqual(code, 1, out)
+        self.assertIn(b"MUTANT", target.read_bytes())
+        self.assertTrue(journal.exists())
+        code, out = self.main_run(case, journal)
+        self.assertEqual(code, 0, out)
+        self.assertIn("REPAIRED: %s" % target, out)
+        self.assertNotIn("REFUSED", out)
+        self.assertIn("fixture case", out)
+        self.assertIn("1/1 fired.", out)
+        self.assertEqual(target.read_bytes(), original)
+        self.assertFalse(journal.exists())
+
     def test_OFFLINE_SCRIPTS_REAL_CATALOGUE_NAMES_EACH_SCRIPT(self):
         # WITNESS: the real catalogue has at least one case for each of the four scripts the backlog item names.
         scripts = set(os.path.basename(case[4]) for case in self.offline.CASES)

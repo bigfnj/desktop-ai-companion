@@ -42,6 +42,8 @@ TESTS = os.path.join(REPO, "tests")
 CHILD_MARKER = "MUTATION-CHILD-THREW: "
 EDITIONS = {"pwsh": "pwsh", "desktop": "powershell.exe"}
 JOURNAL = None
+# The restore record's path, named here so a test can give a run a private one (tests/test_mutation_pattern_checks.py).
+JOURNAL_PATH = journal_path(__file__)
 
 
 def read(path):
@@ -230,9 +232,17 @@ def main():
                         help="count every case's pattern in its file and exit 1 on any not matching once; runs nothing")
     args = parser.parse_args()
     if args.check_patterns:
+        # Read-only: no journal repair and no write, even with a mutant stranded (the next ordinary run puts it back).
         if args.only is not None:
             parser.error("--check-patterns reads every case; it cannot be combined with --only")
         return check_patterns(CASES)
+    # REPAIR FIRST, then validate (Codex's review of 27a85b08). A hard-killed run leaves its mutant in the source and
+    # the record in the journal; validated first, the selected anchor no longer matched that mutant, so the run refused
+    # with exit 2 before the repair below ever ran, and every later run refused the same way with the mutant still there.
+    JOURNAL = RestoreJournal(JOURNAL_PATH)
+    stopped = repair_stranded_mutant()
+    if stopped is not None:
+        return stopped
     cases = [c for c in CASES if args.only is None or args.only.lower() in c[0].lower()]
     if not cases:
         print("no case matched --only=%s" % args.only)
@@ -240,10 +250,6 @@ def main():
     if check_patterns(cases) != 0:
         print("REFUSED: a selected case does not match its file exactly once")
         return 2
-    JOURNAL = RestoreJournal(journal_path(__file__))
-    stopped = repair_stranded_mutant()
-    if stopped is not None:
-        return stopped
     for script, edition in sorted(set((c[4], c[5]) for c in cases)):
         code, out = run(script, edition)
         if code != 0 or thrown_lines(out):
