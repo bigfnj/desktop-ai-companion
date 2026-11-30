@@ -7,6 +7,12 @@ using Microsoft.Win32.SafeHandles;
 
 namespace AgentBroker.Worker.Adapters;
 
+// The diagnostic is a fixed code. Native exception messages can contain a path.
+internal sealed class CodexImageObservationException(string reason) : IOException(reason)
+{
+    internal string Reason { get; } = reason;
+}
+
 internal static class CodexImageFile
 {
     private const uint ProcessQueryInformation = 0x0400;
@@ -28,25 +34,37 @@ internal static class CodexImageFile
     {
         var handle = OpenProcess(ProcessQueryInformation, false, pid);
         if (!handle.IsInvalid) return handle;
-        int error = Marshal.GetLastPInvokeError();
         handle.Dispose();
-        throw new Win32Exception(error);
+        throw new CodexImageObservationException("image_process_open_failed");
     }
 
     internal static SafeFileHandle OpenImage(string path, FileShare share)
     {
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
-            !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new IOException("image_path_unavailable");
+            !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new CodexImageObservationException("image_file_open_failed");
         var file = CreateFileW(path, ReadExecute, share, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
         if (file.IsInvalid)
         {
             int error = Marshal.GetLastPInvokeError();
             file.Dispose();
-            throw new Win32Exception(error);
+            throw new CodexImageObservationException(FileOpenReason(error));
         }
         try { WindowsAuthenticode.VerifyHeldPath(file, path); return file; }
+        catch (Exception error) when (ObservationError(error))
+        {
+            file.Dispose();
+            throw new CodexImageObservationException("image_held_path_failed");
+        }
         catch { file.Dispose(); throw; }
     }
+
+    internal static string FileOpenReason(int error) => error switch
+    {
+        2 or 3 => "image_file_not_found",
+        5 => "image_file_access_denied",
+        32 or 33 => "image_file_in_use",
+        _ => "image_file_open_failed"
+    };
 
     internal static string FinalPath(SafeFileHandle file)
     {
@@ -121,7 +139,7 @@ internal static class CodexImageFile
 
     internal static string Compare(SafeProcessHandle process, SafeFileHandle file, QueryImage? query)
     {
-        if (query is null) return "image_identity_unavailable";
+        if (query is null) return "image_comparison_unavailable";
         bool borrowed = false;
         try
         {
@@ -136,7 +154,9 @@ internal static class CodexImageFile
     {
         0 => "ok",
         unchecked((int)0xC0000001) => "image_mismatch_or_gone",
-        _ => "image_identity_unavailable"
+        unchecked((int)0xC0000022) => "image_comparison_denied",
+        unchecked((int)0xC0000002) or unchecked((int)0xC0000003) or unchecked((int)0xC00000BB) => "image_comparison_unsupported",
+        _ => "image_comparison_failed"
     };
 
     internal static ulong Created(SafeProcessHandle process) =>

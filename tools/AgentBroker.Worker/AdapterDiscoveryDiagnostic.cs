@@ -3,11 +3,12 @@ namespace AgentBroker.Worker;
 /// <summary>Non-secret compatibility information from a completed discovery pass.</summary>
 public sealed record AdapterDiscoveryDiagnostic(string Code, string Description)
 {
+    internal const int MaximumDescriptionLength = 320;
     /// <summary>A note about some of the adapter's sessions, not a failure of the adapter: Status keeps it apart from the
     /// adapter errors (BrokerRuntime.AdapterNotes), so the healthy sessions' line is not replaced by it.</summary>
     public bool Note { get; init; }
 
-    public string ToStatusText() => Clean(Code, 64) + ": " + Clean(Description, 320);
+    public string ToStatusText() => Clean(Code, 64) + ": " + Clean(Description, MaximumDescriptionLength);
 
     /// <summary>
     /// The description for an installed client newer than every pin (lane broker-pins): its name and version, and that

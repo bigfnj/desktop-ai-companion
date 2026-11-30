@@ -16,8 +16,9 @@ internal sealed class WindowsCodexQueueImageGate(string workingDirectory, OpenCo
 
     public ValueTask<CodexImageCheck> AcquireAsync(CodexQueueTarget target, CancellationToken stop)
     {
-        if (!OperatingSystem.IsWindows() || stop.IsCancellationRequested)
+        if (!OperatingSystem.IsWindows())
             return ValueTask.FromResult(new CodexImageCheck(null, "image_identity_unavailable"));
+        if (stop.IsCancellationRequested) return ValueTask.FromResult(new CodexImageCheck(null, "image_check_cancelled"));
         if (!verificationSlots.Wait(0)) return ValueTask.FromResult(new CodexImageCheck(null, "image_check_busy"));
         var pending = Task.Run(() =>
         {
@@ -34,7 +35,7 @@ internal sealed class WindowsCodexQueueImageGate(string workingDirectory, OpenCo
         catch (Exception error) when (error is TimeoutException or OperationCanceledException)
         {
             _ = DisposeLateAsync(pending);
-            return new(null, "image_identity_unavailable");
+            return new(null, error is TimeoutException ? "image_check_timeout" : "image_check_cancelled");
         }
     }
 
@@ -44,10 +45,10 @@ internal sealed class WindowsCodexQueueImageGate(string workingDirectory, OpenCo
     private CodexImageCheck Acquire(CodexQueueTarget target, CancellationToken stop)
     {
         SafeFileHandle? image = null, home = null, cwd = null;
-        string canonicalCwd = "", unavailable = "image_identity_unavailable";
+        string canonicalCwd = "", unavailable = "image_check_failed";
         try
         {
-            if (stop.IsCancellationRequested) return new(null, "image_identity_unavailable");
+            if (stop.IsCancellationRequested) return new(null, "image_check_cancelled");
             // CreateProcess uses the worker's token. The pane distinguishes an elevated
             // broker from one whose token Windows could not identify.
             bool elevated;
@@ -62,11 +63,12 @@ internal sealed class WindowsCodexQueueImageGate(string workingDirectory, OpenCo
             unavailable = "working_directory_unverified";
             cwd = CodexImageFile.CreateAttemptDirectory(workingDirectory, out canonicalCwd);
             if (Directory.EnumerateFileSystemEntries(canonicalCwd).Any()) return new(null, "working_directory_unverified");
-            if (stop.IsCancellationRequested) return new(null, "image_identity_unavailable");
+            if (stop.IsCancellationRequested) return new(null, "image_check_cancelled");
             var lease = new HeldCodexQueueImage(target.ThreadId, canonicalHome, canonicalCwd, image, home, cwd);
             image = home = cwd = null;
             return new(lease, "ok");
         }
+        catch (CodexImageObservationException error) { return new(null, error.Reason); }
         catch (Exception error) when (CodexImageFile.ObservationError(error)) { return new(null, unavailable); }
         finally
         {

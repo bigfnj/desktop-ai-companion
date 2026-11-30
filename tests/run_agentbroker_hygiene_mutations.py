@@ -2472,7 +2472,7 @@ V1109_CASES = (
      "unchecked((int)0xC0000001) => \"image_identity_unavailable\"",
      "CODEX_WAKE_IMAGE_COPY_REFUSES: a byte-identical copy does not match the running process"),
     ("missing-comparator", "CodexImageFile",
-     "if (query is null) return \"image_identity_unavailable\";",
+     "if (query is null) return \"image_comparison_unavailable\";",
      "if (query is null) return \"image_mismatch_or_gone\";",
      "CODEX_WAKE_CLASS44_UNAVAILABLE: access and unsupported class results both refuse identity"),
     ("worker-privilege", "WindowsCodexQueueImageGate",
@@ -2525,7 +2525,7 @@ WITNESSES += tuple(
             ((original, mutant, 1),), label)
     for name, file, original, mutant, label in V1109_CASES
 )
-EXPECTED_COUNTS.update({("worker", V1109_GROUP): 48})
+EXPECTED_COUNTS.update({("worker", V1109_GROUP): 66})
 WITNESSES += (
     Witness("v1109-unconfirmed-termination", "tools/AgentBroker.Worker/Adapters/CodexNoticeProcess.cs",
             "worker", V1109_GROUP,
@@ -2619,7 +2619,36 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 102})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 123})
+# Wake diagnostics controls alter only the failure labels or how their counts are displayed.
+WAKE_CAUSE_CASES = (
+    ("file-open", "CodexImageFile", V1109_GROUP,
+     'throw new CodexImageObservationException(FileOpenReason(error));',
+     'throw new CodexImageObservationException("image_file_open_failed");',
+     "CODEX_WAKE_MISSING_PROGRAM_FILE: a missing fixture is refused at file open"),
+    ("held-path", "CodexImageFile", V1109_GROUP,
+     'throw new CodexImageObservationException("image_held_path_failed");',
+     'throw new CodexImageObservationException("image_file_open_failed");',
+     "CODEX_WAKE_HELD_PATH_REASON: a file that opened but failed the held-path check has its own refusal"),
+    ("signature-error", "CodexEngineImage", V1109_GROUP,
+     'failure = "image_signature_check_failed";', 'failure = "image_check_failed";',
+     "CODEX_WAKE_SIGNATURE_ERROR: a verifier exception returns a fixed refusal"),
+    ("timeout", "CodexQueueAdapter", Q1109_GROUP,
+     'TimeoutException => "image_check_timeout",', 'TimeoutException => "image_check_failed",',
+     "CODEX_WAKE_ACQUIRE_EXCEPTION_image_check_timeout: a faulted preflight produces the fixed reason"),
+    ("pane", "CodexQueueAdapter", Q1109_GROUP,
+     '"image_process_query_failed" => "process details unavailable",',
+     '"image_process_query_failed" => "program not checked",',
+     "CODEX_WAKE_IMAGE_REASON_image_process_query_failed: the pane and event explain refusal while mail stays readable"),
+    ("status-length", "CodexQueueAdapter", Q1109_GROUP,
+     "if (next.Length >= AdapterDiscoveryDiagnostic.MaximumDescriptionLength)", "if (next.Length >= 2048)",
+     "CODEX_WAKE_COMPLETE_REASON_COUNTS: every group fits the actual status formatter when several causes coexist"),
+)
+WITNESSES += tuple(
+    Witness("wakecause-" + name, "tools/AgentBroker.Worker/Adapters/" + file + ".cs",
+            "worker", group, ((original, mutant, 1),), label)
+    for name, file, group, original, mutant, label in WAKE_CAUSE_CASES
+)
 # ---- lane 1109-q ---- round 2, Codex's recheck of be9d2502: retry rows only for stops that removed a grant. 86 -> 87, measured.
 LANE_1109_Q_ROUND2E_WITNESSES = (
     Witness("q1109-r7-phantom-retry-row", Q1109_GRANTS, "worker", Q1109_GROUP,

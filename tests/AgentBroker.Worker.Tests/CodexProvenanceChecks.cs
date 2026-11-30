@@ -80,10 +80,11 @@ internal static class CodexProvenanceChecks
             check(CodexImageFile.Compare(liveProcess, liveImage) == "ok", "CODEX_WAKE_IMAGE_BOUND_LAUNCHES: the running process matches its held image");
             check(CodexImageFile.Compare(liveProcess, copy) == "image_mismatch_or_gone", "CODEX_WAKE_IMAGE_COPY_REFUSES: a byte-identical copy does not match the running process");
         }
-        check(CodexImageFile.Compare(liveProcess, liveImage, null) == "image_identity_unavailable" &&
-            CodexImageFile.Reason(unchecked((int)0xc0000022)) == "image_identity_unavailable" &&
-            CodexImageFile.Reason(unchecked((int)0xc0000003)) == "image_identity_unavailable",
+        check(CodexImageFile.Compare(liveProcess, liveImage, null) == "image_comparison_unavailable" &&
+            CodexImageFile.Reason(unchecked((int)0xc0000022)) == "image_comparison_denied" &&
+            CodexImageFile.Reason(unchecked((int)0xc0000003)) == "image_comparison_unsupported",
             "CODEX_WAKE_CLASS44_UNAVAILABLE: access and unsupported class results both refuse identity");
+        await CodexWakeImageReasonChecks.RunAsync(check, home, liveProcess, liveImage);
         using (var refused = CodexEngineImage.OpenCandidate(Environment.ProcessPath!, liveProcess, (_, _) => false, out var reason))
             check(refused is null && reason == "image_unverified", "CODEX_WAKE_REFUSES_UNSIGNED: a rejected publisher verdict refuses the held candidate");
         check(!VsCodeCompatibilityProfile.IsQueueEngineLocation(exe) && !VsCodeCompatibilityProfile.VerifyHeldQueueImage(exe, image),
@@ -248,7 +249,7 @@ internal static class CodexProvenanceChecks
         var completion = new TaskCompletionSource<CodexImageCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
         var expired = await WindowsCodexQueueImageGate.AwaitVerificationAsync(completion.Task, TimeSpan.Zero, default);
         completion.SetResult(new(lateLease, "ok"));
-        check(heldAfterVerification && expired.Image is null && SpinWait.SpinUntil(() => observed is { IsClosed: true }, 4000),
+        check(heldAfterVerification && expired is { Image: null, Reason: "image_check_timeout" } && SpinWait.SpinUntil(() => observed is { IsClosed: true }, 4000),
             "CODEX_WAKE_EXPIRED_PREFLIGHT: a successful lease arriving after the preflight deadline is disposed");
 
         using var started = new ManualResetEventSlim();
@@ -268,7 +269,7 @@ internal static class CodexProvenanceChecks
             cancel.Cancel();
             var aborted = await pending.AsTask().WaitAsync(TimeSpan.FromSeconds(2));
             release.Set();
-            check(aborted.Image is null && SpinWait.SpinUntil(() => Volatile.Read(ref late) is { IsClosed: true }, 4000),
+            check(aborted is { Image: null, Reason: "image_check_cancelled" } && SpinWait.SpinUntil(() => Volatile.Read(ref late) is { IsClosed: true }, 4000),
                 "CODEX_WAKE_LATE_PREFLIGHT: cancellation returns before verification completes and its late file closes");
         }
         finally { release.Set(); }
