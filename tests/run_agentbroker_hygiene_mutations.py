@@ -899,6 +899,7 @@ ATTACHMENT_FED = "tools/AgentBroker.Worker/Federation/PeerFederation.Attachments
 ATTACHMENT_GROUP = ("--attachments-only",)
 # ---- lane 1108-p: attachment pull lifetime ----
 ATTACHMENT_LIFECYCLE_GROUP = ("--attachment-lifecycle-only",)
+ATTACHMENT_FINISH_GROUP = ("--attachment-finish-only",)
 ATTACHMENT_LIFECYCLE_WITNESSES = (
     Witness("attachment-abandon-disposed-source", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
             (("            try { cancel.Cancel(); }\n            catch (ObjectDisposedException) { }\n",
@@ -1215,9 +1216,10 @@ ATTACHMENT_R2_WITNESSES = (
     Witness("attachment-r2-paired-text", STORE, "network", ATTACHMENT_GROUP,
             (("        receipt.Message.Sender.BrokerId == state.BrokerId;", "        receipt.Message.Sender.BrokerId != Guid.Empty;", 1),),
             "ATTACHMENT_PAIRED_TEXT_KEPT: a paired sender's message keeps its text at the recipient after a reply and after acknowledge Delivered, so fetch still finds its file"),
-    Witness("attachment-r2-reservation-release", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("                attachments.Release(peer.BrokerId, message.Id);\n                return outcome;", "                return outcome;", 1),),
-            "ATTACHMENT_SWEPT_PULL_STARTS_AFRESH: after the sweep removes an unadmitted verified folder, the next forward pulls afresh and admits with the file present"),
+    Witness("attachment-r2-reservation-release", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
+            (("if (OwnsPull(key, state)) attachments.Release(key.Peer, key.Message);",
+              "if (state.Task.IsCanceled && OwnsPull(key, state)) attachments.Release(key.Peer, key.Message);", 1),),
+            "ATTACHMENT_COMPLETION_RELEASE: a completed current task frees its reservation while its state awaits admission"),
 )
 
 # ---- lane F round 2b (outbox/003-F-r2-audit-triage.md): the defects the round-2 completeness audit confirmed ----
@@ -1457,8 +1459,9 @@ R6_ABANDON_WAITS = "ATTACHMENT_ABANDON_WAITS_FOR_ADMISSION: a forward that passe
 ATTACHMENT_R6_WITNESSES = (
     # Item 11: the publication holds the folder's gate from the manifest check to the count.
     Witness("attachment-r6-publish-folder-gate", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
-            (("        lock (FolderGate(senderBroker, messageId))\n        {\n            Directory.CreateDirectory(folder);\n",
-              "        {\n            Directory.CreateDirectory(folder);\n", 1),),
+            (("        lock (FolderGate(senderBroker, messageId))\n        {\n            using var directory = HoldManagedDirectory(folder, create: true);",
+              "        BeforePublishFile?.Invoke();\n        lock (FolderGate(senderBroker, messageId))\n        {\n            using var directory = HoldManagedDirectory(folder, create: true);", 1),
+             ("bytes, beforePublish: BeforePublishFile,", "bytes, beforePublish: null,", 1)),
             R6_DELETE_WAITS),
     # Item 11: a refusal's deletion takes the folder's gate too.
     Witness("attachment-r6-delete-folder-gate", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
@@ -1520,9 +1523,11 @@ ATTACHMENT_R6_WITNESSES = (
               "                else if (!reservations.ContainsKey(folder)) { orphan += size; if (folder.Peer == senderBroker) orphanPeer += size; }\n", 1),),
             "ATTACHMENT_PARTIAL_RETRY_COUNTS_OWN_BYTES_ONCE: a retry of the same message after a partial pull counts its kept files once on the per-peer admitted, pool and in-flight bounds, while another message still counts them"),
     # S-013b: Drop releases only its own state's reservation.
-    Witness("attachment-r6-drop-own", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("            own = !pulls.TryGetValue(key, out var current) || ReferenceEquals(current, state);\n", "            own = true;\n", 1),),
-            "ATTACHMENT_DROP_KEEPS_NEWER_RESERVATION: a forward's Drop after a newer forward replaced its pull state ends neither that pull's state nor its reservation"),
+    Witness("attachment-r6-drop-own", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
+            (("            if (OwnsPull(key, state))\n            {",
+              '            if (!OwnsPull(key, state)) throw new InvalidOperationException("already retired");\n'
+              "            if (OwnsPull(key, state))\n            {", 1),),
+            "ATTACHMENT_DROP_REPLACEMENT: a late drop preserves the current transfer and reservation"),
 )
 
 # ---- lane F round 7 (DECISIONS 127): the S-019 residue; the admitted text is bound to the received folder's manifest. ----
@@ -2036,7 +2041,8 @@ WITNESSES += (
             (("var key = (senderBroker, messageId);\n        RefreshRestoredQuota();",
               "var key = (senderBroker, messageId);", 1),), _RESERVE_RESTORE_LABEL),
     Witness("attachment-stage-refresh-restored-root", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
-            (("            RefreshRestoredQuota();\n            lock (gate)", "            lock (gate)", 1),),
+            (("            RefreshRestoredQuota();\n            using var change = new QuotaLease(quotaAccess);",
+              "            using var change = new QuotaLease(quotaAccess);", 1),),
             _STAGE_RESTORE_LABEL),
     Witness("attachment-reserve-quota-refresh-fault", ATTACHMENT_STORE, "worker", ATTACHMENT_GROUP,
             (("            if (RestoredQuotaNeedsRecount) return ReserveResult.Defer;\n", "", 1),), _RESERVE_RESTORE_LABEL),
@@ -2208,9 +2214,9 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # S-013b); measured 69 and 63 by the campaign-6 baselines (lanes/F/round6). F round 7 (DECISIONS 127):
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 72,
-                   ("network", ("--attachments-only",)): 68,
-                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 4}
+                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 99,
+                   ("network", ("--attachments-only",)): 84,
+                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 20, ("network", ATTACHMENT_FINISH_GROUP): 15}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
@@ -2917,6 +2923,57 @@ WITNESSES += (
             "MAILBOX_HOLD_EXPIRES: the original deadline ends an unsupported hold without forwarding or restarting its lifetime"),
 )
 EXPECTED_COUNTS[("network", MAILBOX_NETWORK_GROUP)] = 19
+
+ATTACHMENT_ROOT_GROUP = ("--attachment-root-policy-only",)
+WITNESSES += (Witness("attachment-root-ordinary-create", ATTACHMENT_STORE, "worker", ATTACHMENT_ROOT_GROUP,
+    (("using var directory = HoldManagedDirectory(folder, create: true);\n                for (int index",
+      "using var directory = HoldManagedDirectory(folder);\n                for (int index", 1),),
+    "ATTACHMENTS_ROOT_CREATE: normal first use creates and validates each missing staging directory"),)
+WITNESSES += (
+    Witness("attachment-configured-requires-typed-base", "tools/AgentBroker.Worker/LocalOutputFile.cs", "worker", ATTACHMENT_ROOT_GROUP,
+            (("        string physical = finalPath[4..];",
+              "        string physical = finalPath[4..];\n        if (!string.Equals(physical, existing, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(\"invalid_output_path\");", 1),),
+            "ATTACHMENTS_CONFIGURED_ROOT: first use creates the attachment README in the configured profile"),
+    Witness("attachment-directory-status-omitted", ATTACHMENT_STORE, "worker", ATTACHMENT_ROOT_GROUP,
+            (("        (resolvedDirectory is null || quotaReadFailed || Volatile.Read(ref refusedDirectory) is not null);",
+              "        (resolvedDirectory is null || quotaReadFailed);", 1),),
+            "ATTACHMENTS_ROOT_STATUS: the startup snapshot reports a refused managed directory before any transfer"),
+)
+EXPECTED_COUNTS[("worker", ATTACHMENT_ROOT_GROUP)] = 16
+
+ATTACHMENT_QUOTA_GROUP = ("--attachment-quota-snapshot-only",)
+WITNESSES += (
+    Witness("attachment-quota-refuses-waiting-write", ATTACHMENT_STORE, "worker", ATTACHMENT_QUOTA_GROUP,
+            (("            else access.EnterReadLock();",
+              "            else if (!access.TryEnterReadLock(0)) throw new IOException(\"Usage scan in progress.\");", 1),),
+            "ATTACHMENT_SNAPSHOT_SETTLED: the completed usage snapshot and both ordinary writes agree on file and byte totals"),
+    Witness("attachment-quota-keeps-read-failure", ATTACHMENT_STORE, "worker", ATTACHMENT_QUOTA_GROUP,
+            (("            quotaReadFailed = false;", "            if (!quotaReadFailed) quotaReadFailed = false;", 1),),
+            "ATTACHMENT_SNAPSHOT_READ_RECOVERS: a complete scan restores admission with the correct totals"),
+)
+EXPECTED_COUNTS[("worker", ATTACHMENT_QUOTA_GROUP)] = 11
+
+WITNESSES += (
+    Witness("attachment-refusal-recount-escapes", ATTACHMENT_STORE, "network", ATTACHMENT_LIFECYCLE_GROUP,
+            (("        TryRecount();\n        return false;\n    }\n\n    // ---- fetch_attachment ----",
+              "        Recount();\n        return false;\n    }\n\n    // ---- fetch_attachment ----", 1),),
+            "ATTACHMENT_REFUSAL_RECOUNT: a missing staged file keeps its refusal while a failed usage scan warns and recovers"),
+    Witness("attachment-quota-missing-folder-incomplete", ATTACHMENT_STORE, "worker", ATTACHMENT_QUOTA_GROUP,
+            (("        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return []; }",
+              "        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { throw; }", 1),),
+            "ATTACHMENT_SNAPSHOT_FOLDER_REMOVED: a listed folder removed during the scan holds zero bytes and leaves admission open"),
+    Witness("attachment-quota-missing-broker-incomplete", ATTACHMENT_STORE, "worker", ATTACHMENT_QUOTA_GROUP,
+            (("        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { yield break; }",
+              "        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) "
+              "{ if (complete && Guid.TryParseExact(Path.GetFileName(parent), \"D\", out _)) throw; yield break; }", 1),),
+            "ATTACHMENT_SNAPSHOT_BROKER_REMOVED: removing the empty broker directory after listing preserves a complete usage scan"),
+)
+
+WITNESSES += (Witness("attachment-finish-current-clears-deferral", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
+    (("if (!pulls.ContainsKey(key)) firstPull.Remove(key);",
+      "if (state.Task.IsCanceled && !pulls.ContainsKey(key)) firstPull.Remove(key);", 1),),
+    "ATTACHMENT_FINISH_OWNER: the current completion retires its transfer, deferral and linked source"),)
+
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

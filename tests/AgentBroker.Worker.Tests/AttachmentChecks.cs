@@ -25,6 +25,8 @@ internal static partial class AttachmentChecks
         Options(check);
         Zone(check);
         await RoundTwoAsync(check);
+        ManagedDirectoryChecks(check);
+        await QuotaSnapshotAsync(check);
     }
 
     private static string Source(string root, string name, byte[] bytes)

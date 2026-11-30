@@ -61,6 +61,27 @@ public sealed class AttachmentStore
 
     private readonly object gate = new();
     private readonly object stagingGate = new();
+    // Writes to different folders can overlap. A recount exclusively holds the interval from
+    // enumeration to installation. Enter after the staging or folder gate, before the accounting
+    // gate. Recount takes neither outer gate. A failed stage can nest its exact-file cleanup.
+    private readonly ReaderWriterLockSlim quotaAccess = new(LockRecursionPolicy.SupportsRecursion);
+    private readonly struct QuotaLease : IDisposable
+    {
+        private readonly ReaderWriterLockSlim access;
+        private readonly bool scanning;
+        public QuotaLease(ReaderWriterLockSlim access, bool scanning = false)
+        {
+            this.access = access;
+            this.scanning = scanning;
+            if (scanning) access.EnterWriteLock();
+            else access.EnterReadLock();
+        }
+        public void Dispose()
+        {
+            if (scanning) access.ExitWriteLock();
+            else access.ExitReadLock();
+        }
+    }
     private readonly BrokerStore store;
     private readonly TimeProvider clock;
     private Dictionary<(Guid Peer, Guid Message), long> inboxFolderBytes = new();
@@ -69,21 +90,27 @@ public sealed class AttachmentStore
     private long outboxBytes;
     private int inboxFiles;
     private volatile bool diskSnapshotUnavailable;
+    private volatile bool quotaReadFailed;
     private long? lastSweep;
     private long publishedFiles, publishedBytes;
 
     public bool Enabled { get; }
     public AttachmentLimits Limits { get; }
     public AttachmentPolicy Policy { get; }
-    public string DataDirectory { get; }
-    public string Root { get; }
+    private readonly string configuredDirectory;
+    private volatile string? resolvedDirectory;
+    public string DataDirectory => resolvedDirectory ?? configuredDirectory;
+    public string Root => Path.Combine(DataDirectory, "attachments");
     public string ReadmePath => Path.Combine(Root, "README.txt");
     internal string OutboxRoot => Path.Combine(Root, "outbox");
     internal string InboxRoot => Path.Combine(Root, "inbox");
 
-    // F-6: set when a received file could not be published because the quarantine is not a plain local NTFS folder; the
-    // pane and the status view show it until a later publication succeeds.
-    public bool QuarantineUnavailable { get; private set; }
+    // A publication failure and a managed directory refusal recover independently. Keep the
+    // last refused path private; a successful operation in a sibling cannot clear the warning.
+    private volatile bool publicationUnavailable;
+    private string? refusedDirectory;
+    public bool QuarantineUnavailable => publicationUnavailable || Enabled &&
+        (resolvedDirectory is null || quotaReadFailed || Volatile.Read(ref refusedDirectory) is not null);
     // Round 2b: the federation's Verified branch (recheck, then admission) and the sweep's decision for one received folder
     // both run under this gate, so a sweep can never delete a folder between its recheck and its admission.
     internal readonly object AdmissionGate = new();
@@ -96,6 +123,12 @@ public sealed class AttachmentStore
     // the recount after a received file that no longer hashes keeps its fault inside HasVerified).
     internal Action? BeforePublishFile { get; set; }
     internal Func<Exception?>? RecountFault { get; set; }
+    internal Action? BeforeInstallQuotaSnapshot { get; set; }
+    internal int WaitingForQuota => quotaAccess.WaitingReadCount + quotaAccess.WaitingWriteCount;
+    internal Action<string>? BeforeQuotaBrokerRead { get; set; }
+    internal Action<string>? BeforeQuotaFiles { get; set; }
+    // Separates a skipped subtree from a cleanup request rejected by its own directory validation.
+    internal Action? BeforeDeleteFolder { get; set; }
     // Round 6 (S-017, item 11): a publication into a received folder and every deletion of that folder hold the folder's gate,
     // so a deletion never lands between the manifest check and the file's rename (which left a file without its manifest).
     // Striped: two folders may share a gate, which only serializes them, and nothing holds two of these at once. Lock order:
@@ -109,17 +142,23 @@ public sealed class AttachmentStore
     internal long PublishedFiles => Interlocked.Read(ref publishedFiles);
     internal long PublishedBytes => Interlocked.Read(ref publishedBytes);
 
+    private readonly LocalOutputFile.Seams? directoryObservations;
+
     public AttachmentStore(string dataDirectory, BrokerStore store, bool enabled, TimeProvider? clock = null, AttachmentLimits? limits = null)
+        : this(dataDirectory, store, enabled, clock, limits, null) { }
+
+    internal AttachmentStore(string dataDirectory, BrokerStore store, bool enabled, TimeProvider? clock, AttachmentLimits? limits,
+        LocalOutputFile.Seams? directoryObservations)
     {
-        DataDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
-        Root = Path.Combine(DataDirectory, "attachments");
+        this.directoryObservations = directoryObservations;
+        configuredDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
         this.store = store;
         this.clock = clock ?? TimeProvider.System;
         Enabled = enabled;
         Limits = limits ?? new AttachmentLimits();
+        TryResolveDirectory();
         Policy = new AttachmentPolicy(DataDirectory);
-        if (enabled) WriteReadme();
-        Recount();
+        TryRecount();
     }
 
     public long InboxBytes { get { lock (gate) return inboxFolderBytes.Values.Sum(); } }
@@ -133,7 +172,8 @@ public sealed class AttachmentStore
     internal const string ReadmeText =
         "AgentBroker attachments\r\n\r\n" +
         "This folder holds copies of files that this broker's sessions attached with send_with_attachments, and files\r\n" +
-        "received from other brokers over a pairing.\r\n\r\n" +
+        "received from other brokers over a pairing. A redirected broker data directory is supported on local NTFS.\r\n" +
+        "The broker uses NTFS to publish the file and its download mark together. Use plain directories under attachments.\r\n\r\n" +
         "inbox\\<broker>\\<message>\\  files received from that broker while it was paired with this one. Each received\r\n" +
         "  file (<index>-<name>) was checked against the size and SHA-256 its sender declared before it was saved here\r\n" +
         "  with a Mark of the Web (downloaded from the internet). Treat the content as untrusted peer data. Before the\r\n" +
@@ -152,15 +192,75 @@ public sealed class AttachmentStore
         "folder again.\r\n" +
         "Files can also go sooner, for example when a pull ends in a refusal. Copy anything you want to keep.\r\n";
 
+    private bool TryResolveDirectory()
+    {
+        if (resolvedDirectory is not null) return true;
+        try
+        {
+            string physical = LocalOutputFile.ResolveConfiguredDirectory(configuredDirectory);
+            if (Interlocked.CompareExchange(ref resolvedDirectory, physical, null) is null && Enabled) WriteReadme();
+            return true;
+        }
+        catch (Exception error) when (DirectoryUnavailable(error)) { return false; }
+    }
+
+    // Hold the validated path for the operation. Create each missing component while its parent
+    // is held, then validate and hold the child before releasing its parent.
+    private SafeFileHandle HoldManagedDirectory(string directory, bool create = false)
+    {
+        if (create)
+        {
+            try { _ = File.GetAttributes(directory); }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                string parent = Path.GetDirectoryName(directory) ?? throw new InvalidDataException("invalid_output_path");
+                using var heldParent = HoldManagedDirectory(parent, create: true);
+                try { Directory.CreateDirectory(directory); }
+                catch (UnauthorizedAccessException) { Interlocked.Exchange(ref refusedDirectory, directory); throw; }
+                return OpenManagedDirectory(directory);
+            }
+        }
+        return OpenManagedDirectory(directory);
+    }
+
+    private SafeFileHandle OpenManagedDirectory(string directory)
+    {
+        try
+        {
+            var handle = LocalOutputFile.OpenHeldDirectory(directory, directoryObservations, out _, out _);
+            string? refused = Volatile.Read(ref refusedDirectory);
+            if (refused is not null && (string.Equals(directory, refused, StringComparison.Ordinal) ||
+                directory.StartsWith(refused + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+                Interlocked.CompareExchange(ref refusedDirectory, null, refused);
+            return handle;
+        }
+        catch (Exception error) when (error is InvalidDataException or UnauthorizedAccessException ||
+            error.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 5 })
+        {
+            Interlocked.Exchange(ref refusedDirectory, directory);
+            throw;
+        }
+    }
+
+    private static bool DirectoryUnavailable(Exception error) =>
+        error is IOException or InvalidDataException or UnauthorizedAccessException;
+
     private void WriteReadme()
     {
         try
         {
-            Directory.CreateDirectory(Root);
-            if (File.Exists(ReadmePath) && File.ReadAllText(ReadmePath) == ReadmeText) return;
-            AtomicFile.TryWriteAllText(ReadmePath, ReadmeText, null);
+            using var directory = HoldManagedDirectory(Root, create: true);
+            if (File.Exists(ReadmePath))
+            {
+                using var handle = AttachmentSource.OpenRegularFile(ReadmePath);
+                using var stream = new FileStream(handle, FileAccess.Read);
+                using var reader = new StreamReader(stream);
+                if (stream.Length <= ReadmeText.Length * 4L && reader.ReadToEnd() == ReadmeText) return;
+            }
+            if (!AtomicFile.TryWriteAllText(ReadmePath, ReadmeText, null))
+                Interlocked.Exchange(ref refusedDirectory, Root);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        catch (Exception error) when (DirectoryUnavailable(error) || error is BrokerException) { }
     }
 
     // ---- Sender ----
@@ -171,6 +271,8 @@ public sealed class AttachmentStore
     internal string Stage(Guid messageId, string text, IReadOnlyList<string> paths, out Action discard)
     {
         discard = static () => { };
+        if (!TryResolveDirectory())
+            throw new BrokerException(AttachmentCodes.StorageUnavailable, "The attachment data directory is unavailable.");
         if (paths is null || paths.Count == 0) throw new BrokerException(AttachmentCodes.SourceInvalid, "Name one to four files.");
         if (paths.Count > AttachmentEnvelope.MaximumFiles) throw new BrokerException(AttachmentCodes.TooLarge, "At most four files.");
         var loaded = new List<AttachmentSource.Loaded>(paths.Count);
@@ -197,7 +299,14 @@ public sealed class AttachmentStore
             string folder = OutboxFolder(messageId);
             if (Directory.Exists(folder))
             {
-                string? staged = ReadManifest(messageId);
+                string? staged;
+                try
+                {
+                    using var directory = HoldManagedDirectory(folder);
+                    staged = ReadManifest(messageId);
+                }
+                catch (Exception error) when (DirectoryUnavailable(error))
+                { throw new BrokerException(AttachmentCodes.StorageUnavailable, "The attachment could not be staged."); }
                 if (staged == envelope) return envelope;
                 // A folder without a manifest and without a receipt is an interrupted staging: it never reached the store.
                 if (staged is not null || store.FindReceipt(messageId) is not null)
@@ -205,6 +314,7 @@ public sealed class AttachmentStore
                 DeleteFolder(folder);
             }
             RefreshRestoredQuota();
+            using var change = new QuotaLease(quotaAccess);
             lock (gate)
             {
                 if (RestoredQuotaNeedsRecount)
@@ -215,7 +325,7 @@ public sealed class AttachmentStore
             var created = new List<string>();
             try
             {
-                Directory.CreateDirectory(folder);
+                using var directory = HoldManagedDirectory(folder, create: true);
                 for (int index = 0; index < entries.Length; index++)
                 {
                     string destination = Path.Combine(folder, AttachmentEnvelope.StoredFileName(entries[index]));
@@ -232,16 +342,23 @@ public sealed class AttachmentStore
                 ArgumentException or NotSupportedException)
             {
                 DeleteExact(created, folder);
+                // A partial cleanup may leave a charged file. Confirm the disk totals on the next admission.
+                if (created.Count != 0) quotaReadFailed = true;
                 throw new BrokerException(AttachmentCodes.StorageUnavailable, "The attachment could not be staged.");
             }
             lock (gate) outboxBytes += total;
-            discard = () => { DeleteExact(created, folder); lock (gate) outboxBytes = Math.Max(0, outboxBytes - total); };
+            discard = () =>
+            {
+                lock (stagingGate)
+                    if (DeleteExact(created, folder)) TryRecount();
+            };
             return envelope;
         }
     }
 
     internal string? ReadManifest(Guid messageId)
     {
+        if (resolvedDirectory is null) return null;
         var manifest = ReadJson<OutboxManifest>(Path.Combine(OutboxFolder(messageId), ManifestName));
         return manifest is { Version: 1 } && manifest.MessageId == messageId &&
             AttachmentEnvelope.TryParse(manifest.Envelope, out _) == AttachmentParse.Valid ? manifest.Envelope : null;
@@ -274,6 +391,7 @@ public sealed class AttachmentStore
     internal OutgoingState OpenOutgoing(Guid messageId, string text, AttachmentEntry entry, out SafeFileHandle? handle)
     {
         handle = null;
+        if (resolvedDirectory is null) return OutgoingState.Busy;
         string? manifest = ReadManifest(messageId);
         // Round 5 (DECISIONS 96, item 9): a manifest that exists but cannot be opened now (another program holds it) is Busy,
         // a deferral, not the definite 404 that ends the message attachment_unavailable.
@@ -310,26 +428,34 @@ public sealed class AttachmentStore
 
     internal DateTimeOffset? MarkFetchPending(Guid messageId)
     {
+        if (resolvedDirectory is null) return null;
         string folder = OutboxFolder(messageId);
         string path = Path.Combine(folder, FetchPendingName);
         lock (stagingGate)
         {
             if (!Directory.Exists(folder)) { unstoredFetchPending.Remove(messageId); return null; }
             var now = clock.GetUtcNow();
-            if (ReadStamp(path) is { } first && first <= now) return first;
             var stamp = unstoredFetchPending.TryGetValue(messageId, out var kept) && kept <= now ? kept : now;
+            SafeFileHandle? directory = null;
             try
             {
-                if (File.Exists(path)) File.Delete(path);
+                directory = HoldManagedDirectory(folder);
+                if (ReadStamp(path) is { } first && first <= now) return first;
+                if (File.Exists(path))
+                {
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidDataException("invalid_output_path");
+                    File.Delete(path);
+                }
                 LocalOutputFile.Save(path, System.Text.Encoding.ASCII.GetBytes(stamp.UtcTicks.ToString(CultureInfo.InvariantCulture)));
+                unstoredFetchPending.Remove(messageId);
             }
-            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception error) when (DirectoryUnavailable(error) || error is ArgumentException)
             {
-                if (ReadStamp(path) is { } stored && stored <= now) return stored;
+                if (directory is not null && ReadStamp(path) is { } stored && stored <= now) return stored;
                 unstoredFetchPending[messageId] = stamp;
-                return stamp;
             }
-            unstoredFetchPending.Remove(messageId);
+            finally { directory?.Dispose(); }
             return stamp;
         }
     }
@@ -351,11 +477,12 @@ public sealed class AttachmentStore
         try
         {
             if (!File.Exists(path)) return null;
-            string text = File.ReadAllText(path).Trim();
+            using var handle = AttachmentSource.OpenRegularFile(path);
+            string text = System.Text.Encoding.ASCII.GetString(AttachmentSource.ReadBounded(handle, 128)).Trim();
             return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long ticks) && ticks > 0
                 ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or BrokerException) { return null; }
     }
 
     // ---- Recipient ----
@@ -364,17 +491,18 @@ public sealed class AttachmentStore
     // (exact path) so the pull fetches it again.
     internal bool HasVerified(Guid senderBroker, Guid messageId, AttachmentEntry entry)
     {
+        if (resolvedDirectory is null) return false;
         string path = Path.Combine(InboxFolder(senderBroker, messageId), AttachmentEnvelope.StoredFileName(entry));
         if (!File.Exists(path)) return false;
         try
         {
-            AttachmentSource.RequirePlainParents(path);
-            bool equal;
-            using (var handle = AttachmentSource.OpenRegularFile(path))
-                equal = Convert.ToHexStringLower(SHA256.HashData(AttachmentSource.ReadBounded(handle, AttachmentEnvelope.MaximumFileBytes))) == entry.Sha256;
-            if (equal) return true;
+            using var directory = HoldManagedDirectory(InboxFolder(senderBroker, messageId));
+            using var handle = AttachmentSource.OpenRegularFile(path);
+            if (RandomAccess.GetLength(handle) == entry.Bytes &&
+                Convert.ToHexStringLower(SHA256.HashData(AttachmentSource.ReadBounded(handle, AttachmentEnvelope.MaximumFileBytes))) == entry.Sha256)
+                return true;
         }
-        catch (Exception error) when (error is BrokerException or IOException or UnauthorizedAccessException) { }
+        catch (Exception error) when (DirectoryUnavailable(error) || error is BrokerException) { return false; }
         DeleteExact([path], null);
         TryRecount();
         return false;
@@ -420,13 +548,14 @@ public sealed class AttachmentStore
         lock (gate) reservations.Remove((senderBroker, messageId));
     }
 
-    // After admission: the reservation ends and the folder counts as admitted bytes. In memory only: the message is already
-    // admitted, so a disk recount failing here must not turn that admission into an error for the sender (round 2b).
-    internal void Admitted(Guid senderBroker, Guid messageId)
+    // The committed folder counts as admitted independently of which pull owns the current reservation.
+    // In memory only: a recount failure must not turn an existing admission into an error for the sender.
+    internal void Admitted(Guid senderBroker, Guid messageId, bool releaseReservation = true)
     {
+        using var change = new QuotaLease(quotaAccess);
         lock (gate)
         {
-            reservations.Remove((senderBroker, messageId));
+            if (releaseReservation) reservations.Remove((senderBroker, messageId));
             admittedFolders.Add((senderBroker, messageId));
         }
     }
@@ -439,13 +568,15 @@ public sealed class AttachmentStore
     // UnauthorizedAccessException here means the quarantine cannot hold files at all (F-6); IOException stays transient.
     internal void PublishVerified(Guid senderBroker, Guid messageId, AttachmentEntry entry, byte[] bytes, string envelope)
     {
+        if (!TryResolveDirectory()) throw new InvalidDataException("invalid_output_path");
         if (PublishFault?.Invoke() is { } fault) throw fault;
         string folder = InboxFolder(senderBroker, messageId);
         // Round 6 (S-017, item 11): from the manifest check to the count, under the folder's gate (DeleteInbox and the sweep's
         // deletion take it too), so a deletion never lands between the manifest check and the file's rename.
         lock (FolderGate(senderBroker, messageId))
         {
-            Directory.CreateDirectory(folder);
+            using var directory = HoldManagedDirectory(folder, create: true);
+            using var change = new QuotaLease(quotaAccess);
             string manifest = Path.Combine(folder, ManifestName);
             if (!File.Exists(manifest))
                 LocalOutputFile.Save(manifest, JsonSerializer.SerializeToUtf8Bytes(new InboxManifest(1, messageId, senderBroker, envelope),
@@ -454,7 +585,7 @@ public sealed class AttachmentStore
                 zoneIdentifier: InternetZone);
             Interlocked.Increment(ref publishedFiles);
             Interlocked.Add(ref publishedBytes, bytes.LongLength);
-            QuarantineUnavailable = false;
+            publicationUnavailable = false;
             lock (gate)
             {
                 inboxFolderBytes[(senderBroker, messageId)] = inboxFolderBytes.GetValueOrDefault((senderBroker, messageId)) + bytes.LongLength;
@@ -463,11 +594,12 @@ public sealed class AttachmentStore
         }
     }
 
-    internal void MarkQuarantineUnavailable() => QuarantineUnavailable = true;
+    internal void MarkQuarantineUnavailable() => publicationUnavailable = true;
 
     // Round 2b (M2/M3): the SHA-256 of the envelope a received folder holds files for, or null when there is no such folder.
     internal string? ReceivedEnvelopeSha256(Guid senderBroker, Guid messageId)
     {
+        if (resolvedDirectory is null) return null;
         string manifest = Path.Combine(InboxFolder(senderBroker, messageId), ManifestName);
         if (!File.Exists(manifest)) return null;
         var record = ReadJson<InboxManifest>(manifest);
@@ -495,8 +627,8 @@ public sealed class AttachmentStore
             if (!RootIsReparsePoint())
                 lock (FolderGate(senderBroker, messageId)) DeleteFolder(InboxFolder(senderBroker, messageId));
         }
-        Release(senderBroker, messageId);
-        Recount();
+        // Preserve the definite refusal if rebuilding usage after deletion fails.
+        TryRecount();
         return false;
     }
 
@@ -520,7 +652,7 @@ public sealed class AttachmentStore
         bool ready = false;
         try
         {
-            if (File.Exists(path))
+            if (resolvedDirectory is not null && File.Exists(path))
             {
                 AttachmentSource.RequirePlainParents(path);
                 using var handle = AttachmentSource.OpenRegularFile(path);
@@ -529,7 +661,7 @@ public sealed class AttachmentStore
         }
         catch (Exception error) when (error is BrokerException or IOException or UnauthorizedAccessException) { }
         // F-17: a staged copy that kept a Mark of the Web (a forwarded received file) is reported as internet, like a received one.
-        string zone = !localSender || File.Exists(path + ":Zone.Identifier") ? "internet" : "local";
+        string zone = !localSender || resolvedDirectory is not null && File.Exists(path + ":Zone.Identifier") ? "internet" : "local";
         return new(entry.Name, entry.Bytes, entry.Sha256, ready ? path : null, ready ? "ready" : "missing", zone);
     }
 
@@ -554,8 +686,34 @@ public sealed class AttachmentStore
     {
         // Round 2b: an allow removal whose save failed is retried here until it holds on disk too.
         Policy.RetryIfDirty();
+        if (!TryResolveDirectory()) return;
+        string? refused = Volatile.Read(ref refusedDirectory);
+        if (Enabled && refused == Root) WriteReadme();
+        else if (refused is not null) RecheckRefusedDirectory(refused);
         SweepFolders();
         Recount();
+    }
+
+    private void RecheckRefusedDirectory(string refused)
+    {
+        string path = refused;
+        try
+        {
+            // Cleanup may already have removed the folder. Revalidate its nearest existing
+            // parent and clear only the same observation, if no newer one replaced it.
+            while (true)
+            {
+                try { _ = File.GetAttributes(path); break; }
+                catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    if (path == DataDirectory) return;
+                    path = Path.GetDirectoryName(path) ?? throw new InvalidDataException("invalid_output_path");
+                }
+            }
+            using var validated = OpenManagedDirectory(path);
+            Interlocked.CompareExchange(ref refusedDirectory, null, refused);
+        }
+        catch (Exception error) when (DirectoryUnavailable(error)) { }
     }
 
     private void SweepFolders()
@@ -596,7 +754,13 @@ public sealed class AttachmentStore
     // True when Root exists and is a reparse point (a read of its attributes that fails after the existence check counts as one).
     private bool RootIsReparsePoint()
     {
-        try { return Directory.Exists(Root) && (File.GetAttributes(Root) & FileAttributes.ReparsePoint) != 0; }
+        if (resolvedDirectory is null) return true;
+        try
+        {
+            if (!Directory.Exists(Root) || (File.GetAttributes(Root) & FileAttributes.ReparsePoint) == 0) return false;
+            Interlocked.Exchange(ref refusedDirectory, Root);
+            return true;
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
     }
 
@@ -607,15 +771,25 @@ public sealed class AttachmentStore
     }
 
     // GUID-named plain directories directly under parent; a reparse point is never followed or deleted.
-    private static IEnumerable<(Guid Id, DirectoryInfo Folder)> GuidFolders(string parent)
+    private static IEnumerable<(Guid Id, DirectoryInfo Folder)> GuidFolders(string parent, bool complete = false)
     {
         DirectoryInfo[] children;
         try
         {
-            children = Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) == 0
-                ? new DirectoryInfo(parent).GetDirectories() : [];
+            if (complete)
+            {
+                // Directory.Exists also returns false on denied access. Only a missing folder counts as empty.
+                var attributes = File.GetAttributes(parent);
+                children = (attributes & FileAttributes.ReparsePoint) == 0 ? new DirectoryInfo(parent).GetDirectories() : [];
+            }
+            else
+            {
+                children = Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) == 0
+                    ? new DirectoryInfo(parent).GetDirectories() : [];
+            }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { yield break; }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { yield break; }
+        catch (Exception error) when (!complete && error is (IOException or UnauthorizedAccessException)) { yield break; }
         foreach (var child in children)
             if ((child.Attributes & FileAttributes.ReparsePoint) == 0 && Guid.TryParseExact(child.Name, "D", out Guid id))
                 yield return (id, child);
@@ -624,34 +798,58 @@ public sealed class AttachmentStore
     // The plain files directly in one owned GUID folder, then the folder if that left it empty. Never recursive.
     // Round 5 (DECISIONS 96, item 1): each file is deleted on its own, so one that another program holds open stays alone
     // until it can be deleted; its siblings and the manifest (which holds the message text) still go now.
-    private static void DeleteFolder(string folder)
+    private void DeleteFolder(string folder)
     {
-        FileInfo[] files;
+        BeforeDeleteFolder?.Invoke();
+        using var change = new QuotaLease(quotaAccess);
         try
         {
-            if (!Directory.Exists(folder) || (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return;
-            files = new DirectoryInfo(folder).GetFiles();
+            using var directory = HoldManagedDirectory(folder);
+            foreach (var file in new DirectoryInfo(folder).GetFiles())
+            {
+                try { DeletePlainFile(file.FullName); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { } // the next file still goes
+            }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { TryDeleteEmpty(folder); return; }
-        foreach (var file in files)
-        {
-            try { if ((file.Attributes & FileAttributes.ReparsePoint) == 0) file.Delete(); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { } // the next file still goes
-        }
+        catch (Exception error) when (DirectoryUnavailable(error)) { return; }
         TryDeleteEmpty(folder);
     }
 
-    private static void DeleteExact(IEnumerable<string> files, string? folder)
+    private static void DeletePlainFile(string file)
     {
-        foreach (string file in files)
-            try { File.Delete(file); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        if (folder is not null) TryDeleteEmpty(folder);
+        if ((File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) == 0)
+            File.Delete(file);
     }
 
-    private static void TryDeleteEmpty(string folder)
+    // True when the directory was available for cleanup. Individual files may be locked,
+    // so staging refunds use the surviving contents when they recalculate the charge.
+    private bool DeleteExact(IReadOnlyList<string> files, string? folder)
     {
-        try { if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder, false); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        string? parent = folder ?? (files.Count > 0 ? Path.GetDirectoryName(files[0]) : null);
+        if (parent is null) return false;
+        using var change = new QuotaLease(quotaAccess);
+        try
+        {
+            using var directory = HoldManagedDirectory(parent);
+            foreach (string file in files)
+                try { DeletePlainFile(file); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        catch (Exception error) when (DirectoryUnavailable(error)) { return false; }
+        if (folder is not null) TryDeleteEmpty(folder);
+        return true;
+    }
+
+    private void TryDeleteEmpty(string folder)
+    {
+        try
+        {
+            using var parent = HoldManagedDirectory(Path.GetDirectoryName(folder)!);
+            using (HoldManagedDirectory(folder))
+                if (Directory.EnumerateFileSystemEntries(folder).Any()) return;
+            Directory.Delete(folder, recursive: false);
+        }
+        catch (Exception error) when (DirectoryUnavailable(error)) { }
     }
 
     // The quota picture from disk: per received folder its attachment bytes and whether its message is admitted here
@@ -662,8 +860,30 @@ public sealed class AttachmentStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or BrokerException) { }
     }
 
-    private bool PlainQuotaRoot => Directory.Exists(Root) && !RootIsReparsePoint();
-    private bool RestoredQuotaNeedsRecount => diskSnapshotUnavailable && PlainQuotaRoot;
+    private bool PlainQuotaRoot
+    {
+        get
+        {
+            if (resolvedDirectory is null) return false;
+            try
+            {
+                var attributes = File.GetAttributes(Root);
+                return (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
+            }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        }
+    }
+
+    private bool RestoredQuotaNeedsRecount
+    {
+        get
+        {
+            if (quotaReadFailed) return true;
+            if (!diskSnapshotUnavailable) return false;
+            try { return PlainQuotaRoot; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
+        }
+    }
 
     private void RefreshRestoredQuota()
     {
@@ -671,6 +891,17 @@ public sealed class AttachmentStore
     }
 
     private void Recount()
+    {
+        using var scan = new QuotaLease(quotaAccess, scanning: true);
+        try { ReadDiskQuota(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or BrokerException)
+        {
+            quotaReadFailed = true;
+            throw;
+        }
+    }
+
+    private void ReadDiskQuota()
     {
         if (RecountFault?.Invoke() is { } fault) throw fault;
         var folders = new Dictionary<(Guid Peer, Guid Message), long>();
@@ -681,17 +912,21 @@ public sealed class AttachmentStore
         bool plainRoot = PlainQuotaRoot;
         if (plainRoot)
         {
-            foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot))
-                foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName))
+            foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot, complete: true))
+            {
+                BeforeQuotaBrokerRead?.Invoke(brokerFolder.FullName);
+                foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName, complete: true))
                 {
                     long bytes = 0;
                     foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) { bytes += file.Length; files++; }
                     folders[(senderBroker, messageId)] = bytes;
                     if (AdmittedHere(senderBroker, messageId)) admitted.Add((senderBroker, messageId));
                 }
-            foreach (var (_, folder) in GuidFolders(OutboxRoot))
+            }
+            foreach (var (_, folder) in GuidFolders(OutboxRoot, complete: true))
                 foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) outbox += file.Length;
         }
+        BeforeInstallQuotaSnapshot?.Invoke();
         lock (gate)
         {
             inboxFolderBytes = folders;
@@ -699,6 +934,7 @@ public sealed class AttachmentStore
             inboxFiles = files;
             outboxBytes = outbox;
             diskSnapshotUnavailable = !plainRoot;
+            quotaReadFailed = false;
         }
     }
 
@@ -707,13 +943,23 @@ public sealed class AttachmentStore
     internal static bool IsStoredFileName(string name) =>
         name.Length > 2 && name[0] is >= '0' and <= '3' && name[1] == '-' && AttachmentEnvelope.ValidName(name[2..]);
 
-    private static IEnumerable<FileInfo> SafeFiles(DirectoryInfo folder)
+    private IEnumerable<FileInfo> SafeFiles(DirectoryInfo folder)
     {
-        try { return folder.GetFiles().Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0).ToArray(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return []; }
+        try
+        {
+            BeforeQuotaFiles?.Invoke(folder.FullName);
+            return folder.GetFiles().Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return []; }
     }
 
-    internal Protocol.AttachmentsView View() => new(Enabled, Policy.Allowed(store.Peers()).ToArray(), InboxFiles, InboxBytes,
-        Enabled && File.Exists(ReadmePath) ? ReadmePath : null, Policy.Unreadable, QuarantineUnavailable ? true : null,
-        Policy.Dirty ? true : null);
+    internal Protocol.AttachmentsView View()
+    {
+        (int Count, long Bytes) usage;
+        lock (gate) usage = (inboxFiles, inboxFolderBytes.Values.Sum());
+        return new(Enabled, Policy.Allowed(store.Peers()).ToArray(), usage.Count, usage.Bytes,
+            Enabled && resolvedDirectory is not null && File.Exists(ReadmePath) ? ReadmePath : null,
+            Policy.Unreadable, QuarantineUnavailable ? true : null,
+            Policy.Dirty ? true : null);
+    }
 }

@@ -182,9 +182,11 @@ internal static partial class AttachmentChecks
         HandoffClientChecks.CreateJunction(store.OutboxRoot, target);
         try
         {
+            bool cleanupAttempted = false;
+            store.BeforeDeleteFolder = () => cleanupAttempted = true;
             clock.Advance(TimeSpan.FromHours(49));
             store.Sweep();
-            check(File.Exists(kept),
+            check(!cleanupAttempted && File.Exists(kept),
                 "ATTACHMENT_SWEEP_ROOT_JUNCTION: an outbox root that is a junction is never enumerated, so the sweep deletes nothing behind it");
         }
         finally { Directory.Delete(store.OutboxRoot); }

@@ -108,6 +108,7 @@ public sealed partial class AgentBrokerModule
     // on the tray root, so Status does not repeat that signal.
     private string DisplayedStatus() => status + (settings.Enabled ? " " + McpDisplay().Summary : "") +
         WaitingMailStatusSignal(WaitingMailSignalSessions()) +
+        (snapshot?.Attachments is { Enabled: true, QuarantineUnavailable: true } ? " " + AttachmentStorageWarning : "") +
         (pairingFailed ? " " + pairingStatus : "") + (settings.Enabled ? NoticeDropText(snapshot?.DroppedNotices) : "");
 
     // N-agentbroker-notice-loss-signal-01 (1.5.0): a delivery notice that could not be admitted before its message's
