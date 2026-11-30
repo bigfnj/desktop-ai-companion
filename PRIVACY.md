@@ -338,8 +338,8 @@ Two consequences of the watch to know about:
   after 72 hours as the module promises, while transcripts, summaries and every file Remembrance did not write are
   left alone. A remembered folder that is missing or cannot be read is logged once and tried again at each purge.
 
-The optional **Remembrance** module can also save a Teams meeting's **live captions** beside a recording. It is off by
-default (**Save Teams live captions beside each recording**, on the **Sources** card).
+The optional **Remembrance** module can use Teams live captions in the meeting transcript. The **Use Teams live
+captions in meeting transcripts** switch on the **Sources** card is off by default.
 
 - **What is read.** While a recording runs and the switch is on, once a second: the captions region of the Microsoft
   Teams desktop app's own windows (new Teams, `ms-teams`), through Windows UI Automation, the interface screen readers
@@ -364,15 +364,20 @@ default (**Save Teams live captions beside each recording**, on the **Sources** 
   transcript: the 72-hour
   purge never deletes them, and they stay until you delete them. A storage folder inside OneDrive uploads them, as it
   uploads the transcript.
-- **What is not done.** Nothing leaves the computer, and the summary and the follow-up never read the captions, not
-  even by hand: **Summarize a transcript…** refuses a captions file, a follow-up refuses one as its transcript, and a
-  captions file chosen as a prompt file is not used. The
-  diagnostic log records only the outcome (reading, none found, not readable and why, by reason code or error type),
-  counts, and the name of the captions layout it matched; never a caption, a speaker or a meeting's name.
-- **The other people in the meeting.** Teams itself keeps no captions ("Teams doesn't save captions", Microsoft's
-  support article on live captions); this keeps them on your computer, which is a record the other participants may
-  not expect, and Remembrance tells nobody in the meeting that it reads them. The module declares `ScreenContext`,
-  which covers reading another application's on-screen text.
+- **Who receives the transcript.** When Teams supplies caption lines, the saved transcript includes their speaker names
+  and can include clearly labeled local Whisper text for gaps. If you enable summaries, the selected Ollama server,
+  cloud provider or coding-agent CLI receives the transcript through its usual route. A follow-up configured to read
+  the transcript also receives those names. The raw captions file and its staging copy are refused by the summary,
+  follow-up and prompt-file pickers. The captions diagnostic log contains counts, outcomes, layout identifiers and
+  timing settings. Caption words and speaker names stay out of that log.
+- **Gap processing.** Remembrance checks the saved audio for sustained activity, then streams each selected interval
+  from the recording. The finalized captions file includes a timing index which lets a later manual transcription
+  recover the speaker lines and their correction times. The index stores times and text locations without repeating the words.
+  Local Whisper receives the selected audio. Its intermediate text is deleted after the completed transcript is saved. If the last
+  save fails, files matching `*.whisper.gap-*.txt` may remain beside the recording for recovery.
+- **The other people in the meeting.** Remembrance saves a local record and does not notify meeting participants.
+  A summary or follow-up you enable can send their words and names to your chosen provider as described above.
+  The module declares `ScreenContext`, which covers reading another application's on-screen text.
 
 ## Data stored locally
 

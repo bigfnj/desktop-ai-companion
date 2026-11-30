@@ -448,9 +448,14 @@ namespace DesktopAICompanion.RemembranceModule
             sb.Append(string.IsNullOrWhiteSpace(meetingName) ? "Recording" : meetingName.Trim()).Append(" (live captions)").AppendLine();
             sb.AppendLine(Transcriber.RecordedLine(startedAt));
             sb.AppendLine(SourceLine);
-            sb.AppendLine(NotATranscript);
+            sb.AppendLine(_endedAt.HasValue ? NotATranscript + CaptionArchive.IndexNotice : NotATranscript);
             sb.AppendLine(Rule).AppendLine();
-            foreach (Entry e in _entries) sb.AppendLine(RenderEntry(e, writtenAt));
+            var index = _endedAt.HasValue ? new List<CaptionArchive.Row>(_entries.Count) : null;
+            foreach (Entry e in _entries)
+            {
+                index?.Add(CaptionArchive.Describe(e, sb.Length));
+                sb.AppendLine(RenderEntry(e, writtenAt));
+            }
             sb.AppendLine();
             int lines = LineCount, gaps = GapCount;
             if (lines == 0)
@@ -460,7 +465,8 @@ namespace DesktopAICompanion.RemembranceModule
             sb.Append(Counted(lines, "line")).Append(" read, ").Append(Counted(gaps, "gap")).Append(". ");
             if (_endedAt.HasValue) sb.Append("Reading ended when the recording stopped, at ").Append(Stamp(_endedAt.Value)).AppendLine(".");
             else sb.Append("Still reading at ").Append(Stamp(writtenAt)).AppendLine(", when this was written.");
-            return sb.ToString();
+            string document = sb.ToString();
+            return index == null ? document : CaptionArchive.Finish(document, index, _endedAt.Value, startedAt);
         }
 
         private static string RenderEntry(Entry e, TimeSpan writtenAt)

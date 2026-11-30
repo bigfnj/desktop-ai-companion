@@ -8651,9 +8651,18 @@ Added in the review round (Codex REWORK on cd19c17c, 2026-11-25; the coordinator
   "captions closed"; a region that does not parse "may" mean Teams changed; a read that throws is "the read failed" with
   its type; a cache that cannot hand over the region's children is "not readable", never an empty read; and a Teams
   process with no window UI Automation can see is its own outcome, never "Teams is not running".
-- Captions never reach a summary, a follow-up or a prompt, by hand either: the files are refused BY NAME
-  (`CaptureStore.IsCaptionsPath`: `.captions.txt` and its `.partial`) at "Summarize a transcript…", at the follow-up's
-  transcript and at both prompt files. An ordinary `notes.txt` is unaffected. There is no manual export in this version.
+- The saved transcript uses the final Teams speaker lines when available. The summary receives that transcript through
+  the selected Ollama, cloud, Claude Code or Codex route. Each route discloses speaker names. A follow-up configured to
+  read the transcript also receives the names. The raw `.captions.txt` file and its staging copy remain private inputs
+  which the manual summary, follow-up and prompt-file pickers refuse through `CaptureStore.IsCaptionsPath`.
+- For uncovered intervals, the recorder checks 100 ms PCM frames for sustained activity. It streams eligible ranges
+  to local Whisper as WAV on standard input, using `-f -`, and labels each resulting line with its recording interval.
+  The Sources card exposes caption delay (initially 2 seconds) and the unchanged-caption interval (initially 15 seconds).
+  The actual values are logged and need calibration in a real meeting.
+- The finalized captions file includes a versioned index of entry times, last-correction times and text positions.
+  A manual WAV transcription reads the original lines and uses the same gap processor. An earlier-format file uses
+  its whole-second observation times and recorded gaps. An unfinished or damaged captions file can be inspected
+  beside the WAV, and the manual action reports failure while preserving the existing transcript.
 - A failed captions write deletes its `.partial`, and the by-date layout reserves the `.partial` name with the rest of a
   capture's names, so one left by a crash is never taken over by the next capture in the same minute.
 - The probe (`tools/remembrance/Describe-TeamsCaptions.ps1`) withholds WHOLE any id or class name with a space, an "@" or

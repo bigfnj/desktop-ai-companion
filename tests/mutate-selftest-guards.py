@@ -27459,8 +27459,8 @@ CASES = (
     # N-bd-w6-remembrance-1-01: every failed transcription after a stop says Whisper is not set up again.
     ("bd-w8-remembrance-1: a failed transcription after a stop says Whisper is not set up (N-bd-w6-remembrance-1-01)",
      REMEMBRANCE_MODULE,
-     b"                    else if (!WhisperConfigured(whisperExe, model))\n",
-     b"                    else if (!did)\n",
+     b"                    else if (captionPlan == null && !WhisperConfigured(whisperExe, model))\n",
+     b"                    else if (captionPlan == null && !did)\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "stop failure: with Whisper set up, a failed transcription says so and why"),
@@ -32930,6 +32930,24 @@ CASES += (
      b"        private static int Format(int value)\n        {\n            using var scope = new CaptionDependencyFixtureScope();\n            return value;\n        }\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "compiled members and types stay within the two reviewed reader files: DesktopAICompanion.RemembranceModule.CaptionDependencyFixtureScope"),
+)
+
+CASES += (
+    ("remembrance caption transcript: keep words duplicated at the following caption",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "CaptionTranscript.cs"),
+     b"int suffix = Overlap(remainder, following);", b"int suffix = 0;",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "a closed pane fills only its audio samples, labels each Whisper line and removes overlap at both joins"),
+    ("remembrance caption transcript: give the gap child the whole recording filename",
+     os.path.join(REPO, "modules", "Remembrance", "Transcriber.cs"),
+     b'psi.ArgumentList.Add(interval.HasValue ? "-" : wavPath);', b'psi.ArgumentList.Add(wavPath);',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "a real child receives exactly the selected PCM samples and returns its gap text"),
+    ("remembrance caption activity: a pair of isolated clicks counts as sustained signal",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "CaptionAudio.cs"),
+     b"if (longest >= MinimumActiveFrames)", b"if (active >= MinimumActiveFrames)",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "signal detection separates two audible stretches and skips isolated clicks and out-of-range speech"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

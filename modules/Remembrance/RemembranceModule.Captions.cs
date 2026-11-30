@@ -13,7 +13,7 @@ namespace DesktopAICompanion.RemembranceModule
 {
     /// <summary>
     /// Live captions beside a recording (N-remembrance-captions-01, lane bl/f; the design is lanes\f\DESIGN.md of the
-    /// 2026-11-25 burn-down). While a recording runs and "Save Teams live captions beside each recording" is on, the module
+    /// 2026-11-25 burn-down). While a recording runs and "Use Teams live captions in meeting transcripts" is on, the module
     /// reads the captions Teams draws in its own window once a second and keeps them in a captions file beside the
     /// transcript. Off by default; nothing on this path touches the network.
     ///
@@ -42,7 +42,11 @@ namespace DesktopAICompanion.RemembranceModule
     {
         internal const string CaptionsOnKey = "captionsOn";
         internal const string CaptionsRowId = "captionsRow";
-        internal const string CaptionsOnLabel = "Save Teams live captions beside each recording";
+        internal const string CaptionsOnLabel = "Use Teams live captions in meeting transcripts";
+        internal const string CaptionDelayKey = "captionDelaySeconds";
+        internal const string CaptionStaleKey = "captionStaleSeconds";
+        private int CaptionDelaySeconds() => Math.Clamp(_settings.GetInt(CaptionDelayKey, CaptionTranscript.DefaultDelaySeconds), 0, 10);
+        private int CaptionStaleSeconds() => Math.Clamp(_settings.GetInt(CaptionStaleKey, CaptionTranscript.DefaultStaleSeconds), 5, 120);
         internal const string CaptionsRowLabel = "Captions";
         internal const string CheckCaptionsLabel = "Check Teams captions now";
         internal const string CaptionsCantBeReadSpoken = "Teams captions can't be read. The recording goes on.";
@@ -590,13 +594,12 @@ namespace DesktopAICompanion.RemembranceModule
             "Remembrance finds no captions in Teams, and Teams is not using the microphone.";
 
         internal const string CaptionsOffLine =
-            "Off. When on, Remembrance reads the live captions Teams shows on this computer while a recording runs, and saves " +
-            "them beside the recording as captions. Nothing is sent anywhere.";
+            "Off. Turn this on to use Teams captions and speaker names in the meeting transcript. " +
+            "If summaries are enabled, the selected summary service receives that transcript.";
         internal const string CaptionsOnLine =
-            "On. While a recording runs, Remembrance reads Teams' live captions once a second from the Teams window and saves " +
-            "them in a \".captions.txt\" file beside the transcript, kept like the transcript (the 72-hour purge takes only " +
-            "audio and snapshots). Turn on live captions in the meeting. Teams keeps no captions after the meeting; this keeps " +
-            "them on this computer, and Remembrance tells nobody else in the meeting.";
+            "On. Turn on live captions in Teams. The transcript uses the captions and speaker names Teams shows. " +
+            "Recording text fills gaps when available. The .captions.txt file beside the transcript keeps the original " +
+            "caption record. An enabled summary service receives the transcript, including the speaker names.";
 
         /// <summary>The Captions row: off, on and waiting for a recording, or what this recording's captions are doing.</summary>
         private string CaptionsRowLine()

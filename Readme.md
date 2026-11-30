@@ -522,21 +522,21 @@ stays in OneDrive's recycle bin). Since Remembrance 2.7.0 a fresh install whose 
 records to `Remembrance` in the application's data folder instead of `Documents\Remembrance`, and the Status line
 says so; an existing install keeps its folder. Requires the v1.7.0 (or newer) host: 1.6.0 draws its questions and 1.7.0 greys its Remove token off Claude Code.
 
-**Live captions** (off by default: **Save Teams live captions beside each recording** on the **Sources** card). While a
-recording runs, Remembrance reads the live captions the Microsoft Teams desktop app shows on this computer, once a
-second, through Windows UI Automation, the interface screen readers use. It only reads: it never clicks, focuses or
-types into Teams, and never reads a window's title. The captions are kept as `recording.captions.txt`
-(`<name>.captions.txt` with a folder by date) beside the transcript. They are captions, not a transcript: the file
-holds only what Teams showed from the moment reading began, each line as Teams last corrected it, with the speaker
-Teams named and the time the line first appeared, and it marks every gap (no captions found in Teams, with or without
-Teams using the microphone; Teams not running, or with no window to read; captions that could not be read) with its
-time span, so it is never
-silently empty. The 72-hour purge keeps it, as it keeps the transcript; the summary and the follow-up refuse it, even
-picked by hand, and nothing is sent anywhere. Turning the switch off
-stops reading at once, during a recording too, and **Check Teams captions now** makes one read and says what it found,
-saving nothing. Teams' captions layout is Microsoft's and is not published, so this version knows none yet: until one
-is described from a real meeting, a recording with captions on says, on the **Captions** row, on the Status line and
-in the file, that this version cannot read Teams' captions yet.
+**Teams captions in the meeting transcript.** Turn on **Use Teams live captions in meeting transcripts** under
+**Sources**, then enable live captions in Teams. This version still needs a Teams layout profile from a real meeting.
+Until one is available, the Captions row explains why reading is unavailable and the recording uses local Whisper as before.
+
+When the reader finds captions, the saved meeting transcript uses the corrected lines with their speaker names.
+For a late start, a closed pane or captions that stop changing, local Whisper can fill gaps that contain audio activity.
+Each added line carries a recording label and time range. Under **Sources** you can adjust the estimated caption delay
+(default 2 seconds) and the time to check for stale captions (default 15 seconds). Enabled summaries receive this same
+transcript, including speaker names, through the selected service. To retry a gap, choose **Transcribe a WAV file…**
+and select the recording. Keep its original captions file beside the WAV so Remembrance can restore the speaker lines.
+
+The original caption record is kept alongside the transcript in `recording.captions.txt` (or `<name>.captions.txt`
+in a date folder). It lists observation times, corrections in their final form, and gaps. Both files survive the
+72-hour media purge. **Check Teams captions now** makes one read without saving it. Turning off the switch stops reads
+during a recording.
 
 ### 🚦 AgentFlow (optional module)
 <img align="right" width="66" src="docs/images/agentflow-icon.jpg" alt="AgentFlow">

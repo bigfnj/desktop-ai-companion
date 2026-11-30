@@ -291,8 +291,8 @@ namespace DesktopAICompanion.RemembranceModule
         /// fails removes it; one a crash leaves is reserved with the rest of the capture's names.</summary>
         internal const string CaptionsPartialSuffix = CaptionsSuffix + ".partial";
 
-        /// <summary>Is this a live captions file Remembrance wrote, or its staging copy? Captions never go to a summary, a
-        /// follow-up or a prompt (PRIVACY.md), so every place that reads a file for one refuses these (lane bl/f).</summary>
+        /// <summary>The manual pickers refuse the raw live captions file and its staging copy.
+        /// The selected summary route can receive speaker names in the saved meeting transcript.</summary>
         internal static bool IsCaptionsPath(string path)
         {
             return !string.IsNullOrEmpty(path) &&
@@ -302,8 +302,8 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>What a pick of a captions file for a summary or a follow-up is answered with.</summary>
         internal const string CaptionsNeverSent =
-            "That is a live captions file (.captions.txt). Remembrance keeps captions on this computer and never sends them to a " +
-            "summary, a follow-up or a prompt; pick the transcript (.transcript.txt) beside it instead.";
+            "That is a raw live captions file (.captions.txt). Choose the meeting transcript (.transcript.txt) beside it. " +
+            "The transcript includes the speaker names Teams supplied.";
         internal static readonly string[] SummarySuffixes = { SummarySuffix, LegacySummarySuffix };
 
         /// <summary>Whether a path is a summary's, either ending, any case.</summary>

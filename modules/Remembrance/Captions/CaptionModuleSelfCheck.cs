@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using DesktopAICompanion.CodingAgent;
 using DesktopAICompanion.MeetingApps;
 using DesktopAICompanion.Modules;
 
@@ -66,6 +67,12 @@ namespace DesktopAICompanion.RemembranceModule
             SynchronizationContext previous = SynchronizationContext.Current;
             var ui = new RecorderSelfCheck.QueueSynchronizationContext();
             Func<string, string, string> savedWrite = WriteCaptionsText;
+            var originalSummary = Summarize;
+            var originalTranscribe = TranscribeWav;
+            var originalModels = ListModels;
+            CodingAgentCli routeRunner = null;
+            FakeCloudProvider routeProvider = null;
+            using var routeStorage = new DesktopAICompanion.ModuleKit.Testing.TempModuleStorage(Id);
             TimeSpan clock = TimeSpan.Zero;
             var hosts = new List<QuestionsHost>();
             Func<Func<bool>, bool> pumpUntil = delegate(Func<bool> condition)
@@ -75,6 +82,7 @@ namespace DesktopAICompanion.RemembranceModule
             Func<bool, FakeCaptionSource, string, RemembranceModule> start = delegate(bool on, FakeCaptionSource fake, string name)
             {
                 var host = new QuestionsHost();
+                if (routeProvider != null) host.UseStorage(Id, routeStorage);
                 hosts.Add(host);
                 DesktopAICompanion.ModuleKit.Testing.FakeModuleSettings s = host.SettingsFor(Id);
                 s.Set("storageLocation", Path.Combine(scratch, name));
@@ -84,6 +92,8 @@ namespace DesktopAICompanion.RemembranceModule
                 var store = new FakeConsentStore();
                 store.Add(MeetingAppMicrophoneSelfCheck.TeamsPackaged, true, DateTimeOffset.UtcNow.AddMinutes(-5), null);
                 var module = new RemembranceModule();
+                module.CliForDiagnostics = routeRunner;
+                module.CloudHandlerForDiagnostics = routeProvider;
                 module.MicForDiagnostics = new MeetingAppMicrophone(store);
                 module.CaptionSourceForDiagnostics = fake;
                 module.CaptionClockForDiagnostics = delegate { return clock; };
@@ -122,6 +132,99 @@ namespace DesktopAICompanion.RemembranceModule
                     devices.SystemPacket = delegate { return silence100ms; };
                     devices.MicPacket = delegate { return silence100ms; };
                     devices.BurstPackets = 10;
+
+                    // Capture and stop through the normal module entry points. Inspect the actual request at each transport.
+                    using (var cliScratch = new FakeCliScratch())
+                    {
+                        string localInput = null;
+                        Summarize = (endpoint, model, name, input, prompt, report, token) =>
+                        {
+                            localInput = input;
+                            return Task.FromResult(new OllamaSummarizer.SummaryResult { Ok = true, Text = "Fixture summary" });
+                        };
+                        ListModels = (endpoint, token) => Task.FromResult((IReadOnlyList<string>)new[] { "alpha:1b" });
+                        foreach (string route in new[] { "local", "claude", "codex", "cloud" })
+                        {
+                            var process = new FakeCliProcess { Respond = FakeCliProcess.Answering("Fixture summary") };
+                            routeRunner = cliScratch.NewRunner(process, new List<string>());
+                            routeProvider = new FakeCloudProvider();
+                            clock = TimeSpan.Zero;
+                            string words = "speaker fixture " + route;
+                            var module = start(true, new FakeCaptionSource().Then(Lines("Avery", words)), "route-" + route);
+                            try
+                            {
+                                var settings = hosts.Last().SettingsFor(Id);
+                                settings.Set("summaryOn", "true");
+                                settings.Set(SummaryRoute.SettingKey, route);
+                                settings.Set("summaryModel", "alpha:1b");
+                                if (route == "cloud")
+                                {
+                                    settings.Set("cloudProvider", "custom");
+                                    settings.Set("cloudEndpoint", "https://captions.example.invalid/v1");
+                                    settings.Set("cloudModel", "gpt-test-small");
+                                    if (!module._cloudKeys.TrySet("synthetic-caption-key", "https://captions.example.invalid", out string error))
+                                        throw new InvalidOperationException(error);
+                                }
+                                module.StartRecordingForSelfTest();
+                                CapturePaths paths = module.LastCaptureForSelfTest;
+                                tickAt(module, 1);
+                                stop(module);
+                                bool finished = pumpUntil(() => module._stopsInFlight == 0);
+                                string savedText = File.Exists(paths.Transcript) ? File.ReadAllText(paths.Transcript) : "";
+                                string input = localInput;
+                                string expected = savedText;
+                                if (route != "local")
+                                {
+                                    expected = OllamaSummarizer.BuildSingleShotPrompt(paths.BaseName, savedText);
+                                    if (route == "cloud")
+                                    {
+                                        string[] request = routeProvider.LastChat();
+                                        input = request == null ? "" : (string)System.Text.Json.Nodes.JsonNode.Parse(request[3])["messages"][1]["content"];
+                                    }
+                                    else input = PromptOf(process.Calls.FindLast(call => call.IsModelCall && call.IsCodex == (route == "codex")));
+                                }
+                                string sends = route == "local" ? "ollamaSends" : route == "cloud" ? "cloudSends"
+                                    : route == "claude" ? "cliSendsClaude" : "cliSendsCodex";
+                                check("captions transcript: " + route + " receives the saved speaker transcript and discloses names",
+                                    finished && File.Exists(paths.Summary) && savedText.Contains("Avery: " + words) &&
+                                    (route == "local" ? input == expected : (input ?? "").TrimEnd() == expected.TrimEnd()) &&
+                                    load(module)[sends].Contains(SummaryRoute.SpeakerDisclosure));
+                            }
+                            finally { module.Shutdown(); }
+                        }
+                        routeRunner = null;
+                        routeProvider = null;
+                    }
+                    Summarize = originalSummary;
+                    ListModels = originalModels;
+
+                    foreach (var reading in new[] { CaptionRead.NoneShowing(), CaptionRead.NoClient() })
+                    {
+                        string originalWav = null;
+                        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(" recorder-only \r\n  fixture\r\n");
+                        TranscribeWav = (string wav, string path, string exe, string model, string title,
+                            IReadOnlyList<string> people, DateTimeOffset? date, out bool did) =>
+                        {
+                            originalWav = wav;
+                            File.WriteAllBytes(path, bytes);
+                            did = true;
+                            return System.Text.Encoding.UTF8.GetString(bytes);
+                        };
+                        clock = TimeSpan.Zero;
+                        var module = start(true, new FakeCaptionSource().Then(reading), "recorder-" + reading.Kind);
+                        try
+                        {
+                            module.StartRecordingForSelfTest();
+                            var paths = module.LastCaptureForSelfTest;
+                            tickAt(module, 1);
+                            stop(module);
+                            bool finished = pumpUntil(() => module._stopsInFlight == 0);
+                            check("captions transcript: " + reading.Kind + " passes the original WAV through and preserves every recorder-only byte",
+                                finished && originalWav == paths.Audio && File.Exists(paths.Transcript) && File.ReadAllBytes(paths.Transcript).SequenceEqual(bytes));
+                        }
+                        finally { module.Shutdown(); }
+                    }
+                    TranscribeWav = originalTranscribe;
 
                     // ---- off by default: nothing is read and no file is written ----
                     {
@@ -184,6 +287,22 @@ namespace DesktopAICompanion.RemembranceModule
                             file.Contains("3 lines read, 1 gap. Reading ended when the recording stopped, at 00:00:08.") &&
                             !File.Exists(paths.Captions + PartialSuffix));
                         string after = load(module)[CaptionsRowId];
+                        string transcript = File.Exists(paths.Transcript) ? File.ReadAllText(paths.Transcript) : "";
+                        check("captions transcript: the recording's saved transcript contains corrected Teams lines and speaker names without Whisper",
+                            transcript.Contains("Avery: alpha " + CaptionMarker + " grows") &&
+                            transcript.Contains("Blake: beta line") && transcript.Contains("Casey: gamma line") &&
+                            !Transcriber.IsPendingStub(transcript));
+                        host.PickedFiles = new List<string> { paths.Audio };
+                        var manualSettings = new Dictionary<string, string>(load(module));
+                        // These two files only satisfy the setup check. This fixture's mixed WAV is silent.
+                        manualSettings["whisperExe"] = paths.Audio;
+                        manualSettings["whisperModel"] = paths.Audio;
+                        pumpUntil(() => module._stopsInFlight == 0);
+                        File.WriteAllText(paths.Transcript, "");
+                        string queued = module.TranscribeExisting(manualSettings);
+                        bool rebuilt = pumpUntil(() => BusyNow(host) == "" && File.ReadAllText(paths.Transcript).Contains("Casey: gamma line"));
+                        check("captions transcript: Transcribe a WAV rebuilds the speaker transcript from saved captions",
+                            queued.StartsWith("Transcribing ", StringComparison.Ordinal) && rebuilt && File.Exists(paths.Captions));
                         check("captions in the module: after the stop the Captions row says what was saved, and where",
                             after == CaptionsOnLine + " Last recording: 3 lines saved, 1 gap, in \"recording.captions.txt\".");
                         List<string> logged = host.LoggedLines;
@@ -622,6 +741,15 @@ namespace DesktopAICompanion.RemembranceModule
                         check("captions in the module: the Sources card holds the switch and the Captions row after the microphone, and the check button",
                             mic >= 0 && on == mic + 1 && row == on + 1 && onField.Kind == SettingKind.Bool && onField.Label == CaptionsOnLabel &&
                             rowField.Kind == SettingKind.Info && rowField.Group == "Sources" && checkNow != null);
+                        var times = CopyOf(pane.Load());
+                        bool defaults = times[CaptionDelayKey] == "2" && times[CaptionStaleKey] == "15";
+                        times[CaptionDelayKey] = "11";
+                        times[CaptionStaleKey] = "1";
+                        bool capped = pane.Save(times) && module.CaptionDelaySeconds() == 10 && module.CaptionStaleSeconds() == 5;
+                        times[CaptionDelayKey] = "3";
+                        times[CaptionStaleKey] = "22";
+                        check("captions transcript: Sources shows the timing defaults, enforces bounds and accepts calibrated values",
+                            defaults && capped && pane.Save(times) && pane.Load()[CaptionDelayKey] == "3" && pane.Load()[CaptionStaleKey] == "22");
                         string found = checkNow != null ? checkNow.InvokeWithPendingAsync(pane.Load()).Result : "";
                         string none = checkNow != null ? checkNow.InvokeWithPendingAsync(pane.Load()).Result : "";
                         string noProfile = checkNow != null ? checkNow.InvokeWithPendingAsync(pane.Load()).Result : "";
@@ -645,6 +773,9 @@ namespace DesktopAICompanion.RemembranceModule
             finally
             {
                 WriteCaptionsText = savedWrite;
+                Summarize = originalSummary;
+                TranscribeWav = originalTranscribe;
+                ListModels = originalModels;
                 SynchronizationContext.SetSynchronizationContext(previous);
                 try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
             }

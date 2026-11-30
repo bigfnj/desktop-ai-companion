@@ -187,8 +187,9 @@ namespace DesktopAICompanion.RemembranceModule
         {
             string to = string.IsNullOrWhiteSpace(host) ? "the provider set in this card" : host.Trim();
             return "The transcript's text goes to " + to + " once per recording, in one call with the summary prompt, and so does a " +
-                   "transcript you summarize with \"Summarize a transcript…\". The audio never leaves this machine: transcription " +
-                   "stays on local Whisper. A transcript over 360 KB (more than six hours of talk) is summarized by the local model instead.";
+                   "transcript you summarize with \"Summarize a transcript…\". " + SpeakerDisclosure +
+                   " Audio stays on this computer. For recording text, transcription stays on local Whisper. " +
+                   "A transcript over 360 KB (more than six hours of talk) is summarized by the local model instead.";
         }
 
         /// <summary>The card's "Goes through" row for <paramref name="agent"/>: what leaves the machine on this path, in one
@@ -201,13 +202,16 @@ namespace DesktopAICompanion.RemembranceModule
         {
             string to = agent == CodingAgentKind.None ? "Anthropic (Claude Code) or OpenAI (Codex)" : CodingAgents.Vendor(agent);
             return "The transcript's text goes to " + to + " once per recording, in one call with the summary prompt, and so does a " +
-                   "transcript you summarize with \"Summarize a transcript…\". The audio never leaves this machine: transcription " +
-                   "stays on local Whisper. A transcript over 360 KB (more than six hours of talk) is summarized by the local model instead." +
+                   "transcript you summarize with \"Summarize a transcript…\". " + SpeakerDisclosure +
+                   " Audio stays on this computer. For recording text, transcription stays on local Whisper. " +
+                   "A transcript over 360 KB (more than six hours of talk) is summarized by the local model instead." +
                    // remembrance 2.3.1 (lane feature/cli-home-files): what a Claude Code call leaves out of the user's own setup.
                    (agent == CodingAgentKind.Claude ? " " + CodingAgentCliText.ClaudeOwnSetupLeftOut : "") +
                    // And, with the opt-in saved on, the settings files too and what that drops (lane feature/cli-followups).
                    (agent == CodingAgentKind.Claude && ownSettingsLeftOut ? " " + CodingAgentCliText.ClaudeOwnSettingsFilesLeftOut : "");
         }
+
+        internal const string SpeakerDisclosure = "When Teams captions are used, the transcript sent for summary includes speaker names.";
 
         // ---- "Keep my Claude Code settings out of companion calls" (lane feature/cli-followups, remembrance 2.7.0) ----------
         //

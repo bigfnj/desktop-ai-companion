@@ -16,7 +16,7 @@ namespace DesktopAICompanion.RemembranceModule
     /// kept and a stub transcript is written pointing at setup, so a recording is never lost for lack of Whisper.
     /// The transcript is always headed with the calendar attendee roster, which needs no Whisper at all.
     /// </summary>
-    internal static class Transcriber
+    internal static partial class Transcriber
     {
         /// <summary>Write the transcript (header + body) to <paramref name="transcriptPath"/> and return it.
         /// Best-effort; never throws. <paramref name="didTranscribe"/> is true only when Whisper actually ran.
@@ -215,7 +215,8 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>The whisper-cli run behind a delegate, so the self-test can look at the transcript file WHILE a run
         /// is in progress and decide how the run ends, with no child process. Defaults to the real run.</summary>
-        internal static WhisperRun Whisper = RunWhisper;
+        internal static WhisperRun Whisper = (string wav, string exe, string model, out bool ok, out string why) =>
+            RunWhisper(wav, exe, model, null, null, out ok, out why);
 
         /// <summary>
         /// Run whisper-cli, and say WHY when it does not work.
@@ -225,7 +226,8 @@ namespace DesktopAICompanion.RemembranceModule
         /// "Whisper: configured", because a truncated ggml model passes File.Exists and only whisper-cli
         /// itself knows it is bad. Its stderr was read and dropped on the floor.
         /// </summary>
-        private static string RunWhisper(string wavPath, string whisperExe, string modelPath, out bool ok, out string why)
+        private static string RunWhisper(string wavPath, string whisperExe, string modelPath, CaptionInterval? interval,
+            string outputBase, out bool ok, out string why)
         {
             ok = false;
             why = "";
@@ -238,20 +240,22 @@ namespace DesktopAICompanion.RemembranceModule
                 if (string.IsNullOrWhiteSpace(wavPath) || !File.Exists(wavPath))
                 { why = "The recording is gone \u2014 there is nothing left to transcribe."; return ""; }
 
-                string outBase = WhisperOutputBase(wavPath);
-                TimeSpan audioLength = TryReadDuration(wavPath);
+                string outBase = outputBase ?? WhisperOutputBase(wavPath);
+                TimeSpan audioLength = interval.HasValue ? interval.Value.End - interval.Value.Start : TryReadDuration(wavPath);
                 var psi = new ProcessStartInfo
                 {
                     FileName = whisperExe,
                     UseShellExecute = false,
                     CreateNoWindow = true,
+                    RedirectStandardInput = interval.HasValue,
+                    StandardInputEncoding = interval.HasValue ? new UTF8Encoding(false) : null,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     StandardOutputEncoding = Encoding.UTF8,
                     StandardErrorEncoding = Encoding.UTF8,
                 };
                 psi.ArgumentList.Add("-m"); psi.ArgumentList.Add(modelPath);
-                psi.ArgumentList.Add("-f"); psi.ArgumentList.Add(wavPath);
+                psi.ArgumentList.Add("-f"); psi.ArgumentList.Add(interval.HasValue ? "-" : wavPath);
                 psi.ArgumentList.Add("-otxt");
                 psi.ArgumentList.Add("-of"); psi.ArgumentList.Add(outBase);
                 // IN A KILL-ON-CLOSE JOB (N-audit-1106-041). whisper-cli used to be a free-standing child: close the app
@@ -290,6 +294,18 @@ namespace DesktopAICompanion.RemembranceModule
                     // recording is exactly how you cross 4 KB.
                     System.Threading.Tasks.Task<string> outText = proc.StandardOutput.ReadToEndAsync();
                     System.Threading.Tasks.Task<string> errText = proc.StandardError.ReadToEndAsync();
+                    // For gap fill the child reads a standalone WAV on stdin. Keep the writer off the wait thread
+                    // so a process that never opens its input is covered by the same timeout and job as a whole-file run.
+                    System.Threading.Tasks.Task<bool> sent = null;
+                    if (interval.HasValue)
+                    {
+                        var stdin = proc.StandardInput;
+                        sent = System.Threading.Tasks.Task.Run(() =>
+                        {
+                            try { using (stdin) CaptionAudio.WriteWave(stdin.BaseStream, wavPath, interval.Value); return true; }
+                            catch (Exception) { return false; }
+                        });
+                    }
                     // THE LIMIT FOLLOWS THE RECORDING. It was a flat 30 minutes, which small.en on a laptop
                     // CPU spends on well under an hour of audio: a two-hour all-hands was killed at minute 30,
                     // the stub sent the user to "Transcribe a WAV file...", and that ran into the same wall
@@ -308,8 +324,10 @@ namespace DesktopAICompanion.RemembranceModule
                     try { err = errText.GetAwaiter().GetResult(); } catch { }
                     try { outText.GetAwaiter().GetResult(); } catch { }
                     if (proc.ExitCode != 0) { why = DescribeExit(proc.ExitCode, err); return ""; }
+                    if (sent != null && !sent.GetAwaiter().GetResult())
+                    { why = "The selected recording range could not be read."; return ""; }
                 }
-                string txt = WhisperOutputPath(wavPath);
+                string txt = outBase + ".txt";
                 if (!File.Exists(txt))
                 { why = "whisper-cli finished cleanly but wrote no transcript beside the audio."; return ""; }
                 // Read and LEFT where it is: Transcribe deletes it once the transcript is written (N-audit-1106-289).

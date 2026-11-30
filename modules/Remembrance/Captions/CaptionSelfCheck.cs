@@ -35,7 +35,7 @@ namespace DesktopAICompanion.RemembranceModule
             CaptionReaderDependencySelfCheck.Run(check);
             RunLog(check);
             string scratch = Path.Combine(Path.GetTempPath(), "dp-remembrance-captions-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            try { RunStore(check, scratch); }
+            try { RunStore(check, scratch); CaptionTranscriptSelfCheck.Run(check, scratch); }
             finally
             {
                 try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }

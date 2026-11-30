@@ -186,7 +186,7 @@ namespace DesktopAICompanion.RemembranceModule
                    ". With the follow-up on, each summary's text goes to " + CodingAgents.Vendor(agent) + " once more after the summary is " +
                    "written, in one call with your follow-up prompt, and so does the latest summary when you press \"" + RunLabel +
                    "\". With \"The follow-up reads\" set to " + InputBothDisplay.ToLowerInvariant() +
-                   ", the transcript goes with it. The answer is saved beside the summary as \"<its name>" + FileSuffix + "\"." +
+                   ", the transcript goes with it. It can include names from Teams captions. The answer is saved beside the summary as \"<its name>" + FileSuffix + "\"." +
                    (agent == CodingAgentKind.Claude ? " " + CodingAgentCliText.ClaudeOwnSetupLeftOut : "");
         }
 

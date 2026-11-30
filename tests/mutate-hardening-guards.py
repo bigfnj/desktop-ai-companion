@@ -2477,8 +2477,8 @@ CASES = (
         "feature/remembrance-2: Transcribe a WAV file bypasses the TranscribeWav seam",
         REMEMBRANCE_MODULE,
         # Re-pointed by burndown/remembrance-1 (N-audit-1106-040): the call now keeps the text it returns, for the reason.
-        b"                            string text = TranscribeWav(wav, transcript, whisperExe, model, name, null, null, out did);\n",
-        b"                            string text = Transcriber.Transcribe(wav, transcript, whisperExe, model, name, null, null, out did);\n",
+        b"?? TranscribeWav(wav, transcript, whisperExe, model, name, null, null, out did);",
+        b"?? Transcriber.Transcribe(wav, transcript, whisperExe, model, name, null, null, out did);",
         "WITNESS Transcribe a WAV file runs whisper-cli through the TranscribeWav seam",
     ),
 
