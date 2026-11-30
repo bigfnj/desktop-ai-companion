@@ -7355,6 +7355,11 @@ CASES = (
      b"",
      "lane bl/f: the captions probe withholds an id or class with a space"),
     # Reader dependencies are graded in the compiled module. These checks cover file ownership, callers and the probe.
+    ("remembrance caption reader: the acting-call collection discards its matches",
+     HARDENING,
+     b"Acts = $acts }",
+     b"Acts = @() }",
+     "lane bl/f: WITNESS an unlisted caller is named and the source scan includes acting calls"),
     ("remembrance caption reader: an unrelated source declares the reader namespace",
      os.path.join(REPO, "modules", "Remembrance", "CaptureStore.cs"),
      b"namespace DesktopAICompanion.RemembranceModule\n",

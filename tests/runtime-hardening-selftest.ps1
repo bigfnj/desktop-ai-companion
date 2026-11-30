@@ -8615,13 +8615,14 @@ $blfAuditBoundary = {
 }
 $blfFixture = [ordered]@{
     'Reader.cs' = "namespace DesktopAICompanion.RemembranceModule.CaptionReader { internal interface ICaptionSource {} }"
-    'Caller.cs' = 'internal class Caller { ICaptionSource reader; }'
+    'Caller.cs' = 'internal class Caller { ICaptionSource reader; void T(dynamic e) { e.SetFocus(); } }'
 }
 $blfFixtureRun = & $blfAuditBoundary $blfFixture @() @() @('Reader.cs')
 $blfReal = & $blfAuditBoundary $blfSources $blfAudited $blfSelfTestOnly $blfReaderSide
 $blfProbePath = Join-Path $repoRoot 'tools\remembrance\Describe-TeamsCaptions.ps1'
 $blfProbe = Remove-PsLineComments (Get-Content -LiteralPath $blfProbePath -Raw)
 Assert-True ((@($blfFixtureRun.Unlisted) -join ',') -ceq 'Caller.cs' -and
+    (@($blfFixtureRun.Acts) -join ',') -ceq 'Caller.cs: .SetFocus(' -and
     'x.GetCachedPattern(p)' -cmatch $blfActs -and 'Automation.AddStructureChangedEventHandler(' -cmatch $blfActs -and
     $blfReal.Callers -contains 'RemembranceModule.Captions.cs' -and
     $blfSources.Contains('..\..\shared\MeetingApps\MeetingAppMicrophone.cs') -and
