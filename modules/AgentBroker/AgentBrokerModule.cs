@@ -44,7 +44,15 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.11", // File attachments: AgentBroker refuses to write or clean up through a linked folder at or below the
+        Version = "1.10.12", // Clients: AgentBroker checks Claude and Codex setup when the broker is ready, and again after a
+                             //        settings restart, a change of address, or a change in which app owns the worker. The Inbox row says
+                             //        "not needed" when at least one chat for that client can receive at its own address and no registered
+                             //        inbox is attributed to it. A tool-list request without a client name can use the name supplied when that
+                             //        connection was established. When only an unattributed tool listing is available, the Tools row shows it
+                             //        without a reconnect warning. If AgentBroker cannot verify a Codex program for wake, the pane groups
+                             //        affected chats by the reason it can report and shows a count for each (the backlog campaign of
+                             //        2026-11-30).
+                             // 1.10.11: File attachments: AgentBroker refuses to write or clean up through a linked folder at or below the
                              //        attachments folder, and attachment storage supports a broker data folder in a Windows profile
                              //        redirected to local NTFS. With attachments on, Status reports storage problems the broker detects. A
                              //        retried transfer keeps its reserved space if an older attempt finishes late, and each attachment the
