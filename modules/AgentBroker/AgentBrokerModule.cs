@@ -42,7 +42,13 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.10", // Wake is on by default: an eligible VS Code Codex chat can be woken with a queued notice unless you
+        Version = "1.10.11", // File attachments: AgentBroker refuses to write or clean up through a linked folder at or below the
+                             //        attachments folder, and attachment storage supports a broker data folder in a Windows profile
+                             //        redirected to local NTFS. With attachments on, Status reports storage problems the broker detects. A
+                             //        retried transfer keeps its reserved space if an older attempt finishes late, and each attachment the
+                             //        broker stages or receives is counted once when its save overlaps a quota recount (the backlog campaign
+                             //        of 2026-11-29).
+                             // 1.10.10: Wake is on by default: an eligible VS Code Codex chat can be woken with a queued notice unless you
                              //        stop waking it in the pane, and a new install also turns Claude wake on. Mail verified through your
                              //        Windows account, a required local broker token, or a paired broker can wake an eligible chat; other
                              //        mail waits in the inbox, and is held here when it is addressed to a paired broker that has not updated.
