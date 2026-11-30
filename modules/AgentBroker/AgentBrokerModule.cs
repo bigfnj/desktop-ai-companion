@@ -34,7 +34,9 @@ public sealed partial class AgentBrokerModule : IModule
     internal AgentClientSetup ClientSetup = new(new AgentClientCommand());
     internal ILanFirewallLauncher FirewallLauncher = new LanFirewallLauncher();
 
-    public AgentBrokerModule() : this(new BrokerControlClient(), null) { }
+    // Lane 1130-pane: the installed module checks client setup by itself once per broker connection; test fixtures built
+    // with the internal constructor do not unless they ask, so no fixture launches a check it did not plan.
+    public AgentBrokerModule() : this(new BrokerControlClient(), null) { AutoCheckClients = true; }
     internal AgentBrokerModule(IBrokerControlClient control, IWorkerSupervisor? supervisor)
     { this.control = control; this.supervisor = supervisor ?? new WorkerSupervisor(control); }
 
@@ -573,6 +575,7 @@ public sealed partial class AgentBrokerModule : IModule
         // and offers show in the Brokers list, an incoming offer also in Pairing and the tray root, and only an
         // explicit press on one row or tray item sends pair-request, pair-approve or pair-reject.
         if (snapshot is null) return true;
+        StartAutomaticClientCheck(state);
         ReconcilePairingStatus();
         return true;
     }

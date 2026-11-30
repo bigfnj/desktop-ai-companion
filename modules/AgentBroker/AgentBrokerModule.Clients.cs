@@ -73,6 +73,32 @@ public sealed partial class AgentBrokerModule
         finally { clientCheckOpen = false; }
     }
 
+    // Lane 1130-pane (the owner's decision of 2026-11-30): "Configuration: not checked" until someone pressed a button made a
+    // working setup look unfinished. The module now runs the same read-only check once per broker connection: after the
+    // broker first reports ready, and again only when a new endpoint or a change of worker ownership drops the verdicts
+    // (clientEpoch, U5). The status poll itself still launches nothing; a manual check or a running one is not repeated.
+    internal bool AutoCheckClients;
+    private int automaticCheckEpoch = -1;
+    internal int AutomaticClientChecks;
+
+    private void StartAutomaticClientCheck(WorkerStatus state)
+    {
+        if (!AutoCheckClients || !state.Connected || snapshot?.Mcp?.EndpointReady != true || automaticCheckEpoch == clientEpoch ||
+            clientCheckOpen || shutDown || !settings.Enabled) return;
+        automaticCheckEpoch = clientEpoch;
+        AutomaticClientChecks++;
+        _ = AutomaticClientCheckAsync();
+    }
+
+    private async Task AutomaticClientCheckAsync()
+    {
+        // The pane shows the outcome as the Configuration line; a failure leaves "not checked" or the check's own failure
+        // text there, which is what the owner would see after pressing the button.
+        try { await CheckClientSetupAsync(); }
+        catch (Exception error) when (error is OperationCanceledException or IOException or InvalidOperationException or
+            UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+    }
+
     private async Task<string> ConnectAndCheckAsync(string client)
     {
         if (shutDown || !settings.Enabled || dataDirectory is null || run is null)
@@ -123,6 +149,7 @@ public sealed partial class AgentBrokerModule
             ClientConfiguration.Unrecognized => "configuration not recognized (unsupported CLI output).",
             ClientConfiguration.Configured => InboxCounts(client).Attributed > 0
                 ? "configured, with an inbox registered through this client."
+                : NativeReceivers(client) > 0 ? "configured; its chats receive on their own addresses."
                 : "configured; no inbox registered through this client yet.",
             _ => "configuration check did not complete."
         };
@@ -261,16 +288,22 @@ public sealed partial class AgentBrokerModule
 
         // Tools available: only traffic this client identified itself in, never another client's. A client with no tool list
         // since the broker started is the session the reconnect advice is for, so its pane line says how.
-        string tools = ToolsLine(mcp, client == "claude" ? McpClientFamily.Claude : McpClientFamily.Codex, out bool reconnect);
-        yield return new ClientState("tools", tools, reconnect ? ReconnectAction(client) : null);
+        string tools = ToolsLine(mcp, client == "claude" ? McpClientFamily.Claude : McpClientFamily.Codex, out bool reconnect, out bool unnamed);
+        yield return new ClientState("tools", tools, reconnect ? ReconnectAction(client) : null, NoAction: unnamed);
 
         // Live inbox: generic sessions in the directory, attributed only by their own registration request.
         var inbox = InboxCounts(client);
+        int nativeReceivers = NativeReceivers(client);
         string inboxToken = inbox.Attributed > 0 ? "inbox " + Count(inbox.Attributed) : "inbox";
         if (inbox.Unknown) yield return new ClientState(inboxToken, "\u26A0 Inbox: unknown until the broker reports its sessions.");
         else if (inbox.Attributed > 0)
             yield return new ClientState(inboxToken, "\u2713 Inbox: " + Count(inbox.Attributed) + " registered through this client (" + Count(inbox.AttributedPresent) +
                 " present, " + Count(inbox.Attributed - inbox.AttributedPresent) + " away).");
+        // Lane 1130-pane (the owner's decision of 2026-11-30): a chat that receives on its own native address needs no
+        // registered mailbox, so a client with one is not missing an inbox.
+        else if (nativeReceivers > 0)
+            yield return new ClientState(inboxToken, "\u2713 Inbox: not needed; " + Count(nativeReceivers) +
+                (nativeReceivers == 1 ? " chat here receives on its own address." : " chats here receive on their own addresses."));
         else if (inbox.Unattributed > 0)
             yield return new ClientState(inboxToken, "\u26A0 Inbox: none identified as " + name + ". " + Count(inbox.Unattributed) + " MCP inbox" + (inbox.Unattributed == 1 ? " here carries" : "es here carry") +
                 " no client identity (" + Count(inbox.UnattributedPresent) + " present, " + Count(inbox.Unattributed - inbox.UnattributedPresent) + " away).");
@@ -284,10 +317,13 @@ public sealed partial class AgentBrokerModule
         foreach (var note in ClientNotes().Where(note => note.Adapter == adapter).Take(8))
         {
             string description = Safe(StripCode(note.Text), 320);
+            bool noAction = IsNoActionClientNote(adapter, note.Text);
             if (wrapTrayNotes)
                 foreach (string part in TrayNoteLines(description))
-                    yield return new ClientState(null, part, NoAction: IsNoActionClientNote(adapter, note.Text));
-            else yield return new ClientState(null, "\u26A0 " + description, NoAction: IsNoActionClientNote(adapter, note.Text));
+                    yield return new ClientState(null, part, NoAction: noAction);
+            // Lane 1130-pane: a note that asks for nothing (a publisher-verified build woken by its signature) is information,
+            // so it carries no warning sign.
+            else yield return new ClientState(null, (noAction ? "" : "\u26A0 ") + description, NoAction: noAction);
         }
         // Lane 1109-q: the report-only engine-binding line is gone for Codex (DESIGN section 4): a row now exists only for a bound
         // lock holder, so it would always read bound. Its queued-wake lines take its place.
@@ -327,9 +363,10 @@ public sealed partial class AgentBrokerModule
     internal static string ReconnectAction(string client) => client == "claude"
         ? "To reconnect, use /mcp or restart the session." : "To reconnect, restart the session.";
 
-    private string ToolsLine(McpStatusView? mcp, McpClientFamily family, out bool reconnect)
+    private string ToolsLine(McpStatusView? mcp, McpClientFamily family, out bool reconnect, out bool unnamed)
     {
         reconnect = false;
+        unnamed = false;
         var clients = mcp?.Clients;
         if (clients is null || clients.Length != 3 || clients.Any(row => row is null || !Enum.IsDefined(row.Family)) ||
             clients.Select(row => row.Family).Distinct().Count() != 3)
@@ -341,11 +378,26 @@ public sealed partial class AgentBrokerModule
             ? "; clients that did not identify themselves listed tools " + Age(seen, now) : "";
         if (row.LastToolsListUtc is { } listed && listed <= now.AddSeconds(5))
             return "\u2713 Tools: listed by this client " + Age(listed, now) + ".";
+        // Lane 1130-pane (the owner's decision of 2026-11-30): when clients that did not name themselves listed tools, this
+        // client may be one of them (an older client, or a request off its own initialize's connection), so the line is
+        // information without a reconnect step. Only no tool list from anyone keeps the warning and the advice.
+        if (unidentified.Length != 0)
+        {
+            unnamed = true;
+            return "Tools: not attributed to this client" + unidentified + ".";
+        }
         DateTimeOffset? contact = new[] { row.LastInitializeUtc, row.LastSuccessfulRequestUtc, row.LastSuccessfulToolUtc }.Max();
         reconnect = true;
         return contact is { } any && any <= now.AddSeconds(5)
-            ? "\u26A0 Tools: this client connected " + Age(any, now) + ", but no tool list was attributed to it" + unidentified + "."
-            : "\u26A0 Tools: no traffic from this client since the broker started" + unidentified + ".";
+            ? "\u26A0 Tools: this client connected " + Age(any, now) + ", but no tool list was attributed to it."
+            : "\u26A0 Tools: no traffic from this client since the broker started.";
+    }
+
+    // Lane 1130-pane: this client's native chats that receive mail on their own address (Receive), from the worker's directory.
+    private int NativeReceivers(string client)
+    {
+        string adapter = client == "claude" ? "claude-native" : "codex-native";
+        return snapshot?.Sessions is { } sessions ? sessions.Count(session => session is not null && session.Adapter == adapter && session.CanReceive) : 0;
     }
 
     private (bool Unknown, int Attributed, int AttributedPresent, int Unattributed, int UnattributedPresent) InboxCounts(string client)

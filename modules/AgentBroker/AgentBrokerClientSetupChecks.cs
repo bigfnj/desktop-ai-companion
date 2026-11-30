@@ -98,6 +98,57 @@ public sealed partial class AgentBrokerModule
         RunClientLiveEndpointChecks(check, dispatcher);
         RunClientVerdictInvalidationChecks(check, dispatcher);
         RunClientConnectEpochChecks(check, dispatcher);
+        RunAutomaticClientCheckChecks(check, dispatcher);
+    }
+
+    // Lane 1130-pane (the owner's decision of 2026-11-30): the module checks client setup by itself once per broker
+    // connection. The second check is counted inside the status that changes the endpoint, before any queued poll (which
+    // still reports the fixture's own endpoint) can run.
+    private static void RunAutomaticClientCheckChecks(Action<bool, string> check, TestDispatcher dispatcher)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "agentbroker-client-autocheck-synthetic");
+        var mcp = new McpStatusView(true, null, null, [new(McpClientFamily.Other), new(McpClientFamily.Claude), new(McpClientFamily.Codex)]);
+        var view = new BrokerSnapshot(Guid.NewGuid(), "Synthetic", "http://127.0.0.1:7432", null, [], [], [], [],
+            new Dictionary<string, string>(), Mcp: mcp);
+        var host = new TestHost();
+        host.UseStorage(Id, new TestStorage(directory));
+        host.SettingsFor(Id).Set("enabled", "true");
+        var command = new ClientSetupCommand(new(0, "{}", ""));
+        var module = new AgentBrokerModule(new StatusControl { Response = new(true, "ok", view) }, new StatusSupervisor(view))
+            { ClientSetup = new(command), AutoCheckClients = true };
+        try
+        {
+            module.Init(host);
+            // A bounded wait that answers false instead of throwing, so a check that never runs fails by its own name.
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            bool Done() => module.snapshot is not null && module.AutomaticClientChecks == 1 && !module.clientCheckOpen &&
+                module.claudeInspection is not null && module.codexInspection is not null;
+            while (!Done() && watch.Elapsed < TimeSpan.FromSeconds(5)) { dispatcher.Drain(); Thread.Sleep(5); }
+            dispatcher.Drain();
+            bool firstChecked = Done();
+            // The same broker reported again (what every poll does) checks nothing new.
+            module.ApplyStatus(new(true, module.ownsWorker, "running", view));
+            module.ApplyStatus(new(true, module.ownsWorker, "running", view));
+            int repeated = module.AutomaticClientChecks;
+            // A worker that reappears on another endpoint drops the verdicts (U5) and earns one new check at once.
+            module.ApplyStatus(new(true, module.ownsWorker, "running", view with { LoopbackEndpoint = "http://127.0.0.1:7499" }));
+            check(firstChecked && repeated == 1 && module.AutomaticClientChecks == 2,
+                "CLIENTS_AUTO_CHECK_ONCE: the module checks client setup once per broker connection, never on every status");
+        }
+        finally { module.Shutdown(); }
+        // Not ready, not checked: an endpoint the worker does not report ready launches nothing.
+        var unready = new AgentBrokerModule(new StatusControl { Response = new(true, "ok", view) }, new StatusSupervisor(view))
+            { ClientSetup = new(new ClientSetupCommand(new(0, "{}", ""))), AutoCheckClients = true };
+        unready.settings = unready.settings with { Enabled = true };
+        unready.ApplyStatus(new(true, true, "running", view with { Mcp = mcp with { EndpointReady = false } }));
+        int beforeReady = unready.AutomaticClientChecks;
+        // The same module counts a start once the endpoint is ready, so the zero above is the readiness gate, not a fixture
+        // that could never start one. (No host is attached, so the check itself stops at once: Enable AgentBroker first.)
+        unready.ApplyStatus(new(true, true, "running", view));
+        check(beforeReady == 0 && unready.AutomaticClientChecks == 1,
+            "CLIENTS_AUTO_CHECK_WAITS_FOR_READY: no client check starts before the endpoint is ready, and one starts once it is");
+        check(new AgentBrokerModule().AutoCheckClients && !new AgentBrokerModule(new StatusControl(), new StatusSupervisor(view)).AutoCheckClients,
+            "CLIENTS_AUTO_CHECK_DEFAULT: the installed module checks by itself; a fixture does not unless it asks");
     }
 
     // Post-push audit U5 follow-up: Connect plans its vendor add from one connection probe. When the live worker moves to
