@@ -1626,11 +1626,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 }
                 if (japaneseBorder)
                     return E(tag, new XAttribute("name", attribute.Name), new XAttribute("value", BorderValue(attribute, owner)), new XAttribute("cache", "none"));
-                // Java accepts hexadecimal floating literals here. The host's current literal reader
-                // retains those as strings, so this lowering must refuse them.
-                string literal = attribute.RawValue.Trim();
-                bool javaOnlyNumber = Regex.IsMatch(literal, @"^[+-]?0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?[0-9]+[dDfF]?$");
-                if (javaOnlyNumber) throw new InvalidDataException("TICK_LITERAL_UNSUPPORTED " + attribute.SourceKey + ": Java floating literal needs faithful host parsing.");
+                // Keep the spelling, including padding. TickType.ParseLiteral applies Java's numeric
+                // and whitespace rules when the host compiles a literal parameter or custom binding.
                 return E(tag, new XAttribute("name", attribute.Name), new XAttribute("value", attribute.RawValue), new XAttribute("cache", "none"));
             }
 
@@ -1738,9 +1735,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 if (HasGlobalFallback(attribute.SourceName) && !ProvenGlobalScalar(attribute))
                     Fail(owner, "TICK_GLOBAL_BINDING_UNPROVEN " + attribute.QualifiedName + ": engine/context bindings require a finite decimal scalar literal");
                 if (attribute.Cache != ShimejiSourceCache.Literal) return ScriptParameter(tag, attribute.SourceName, attribute, owner);
-                string literal = attribute.RawValue.Trim();
-                if (Regex.IsMatch(literal, @"^[+-]?0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?[0-9]+[dDfF]?$"))
-                    throw new InvalidDataException("TICK_LITERAL_UNSUPPORTED " + attribute.SourceKey + ": Java floating literal needs faithful host parsing.");
+
                 return E(tag, new XAttribute("name", attribute.SourceName), new XAttribute("value", attribute.RawValue), new XAttribute("cache", "none"));
             }
 
@@ -1768,7 +1763,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             /// validator runs on every tick when and parameter value (ShimejiFormatValidator.ParseExpression), in the
             /// scope the validator gives that attribute. A body the grammar does not take is REFUSED with the
             /// attribute's qualified name and the parser's message, never approximated: Java and JavaScript forms
-            /// outside the subset (a hexadecimal floating literal, BACKLOG N-shimeji-host-01, among them) stop here.
+            /// outside the script grammar, including hexadecimal floating-point expressions, stop here.
             /// </summary>
             private string Script(ShimejiSourceAttribute attribute, ShimejiSourceElement owner, Func<string, bool> scope,
                 string nanReading = null)

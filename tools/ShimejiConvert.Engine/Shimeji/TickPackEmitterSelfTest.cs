@@ -60,7 +60,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "composite-size-refusal", Run = (Action)CompositeSizeRefusal },
                 new { Name = "hidden-pack-members", Run = (Action)HiddenPackMembers },
                 new { Name = "explicit-pack-metadata", Run = (Action)ExplicitPackMetadata },
-                new { Name = "java-literal-refusal", Run = (Action)JavaLiteralRefusal },
+                new { Name = "java-hex-literals", Run = (Action)JavaHexLiterals },
+                new { Name = "java-whitespace-literals", Run = (Action)JavaWhitespaceLiterals },
                 new { Name = "declaration-order", Run = (Action)DeclarationOrder },
                 new { Name = "missing-add-false", Run = (Action)MissingAddFalse },
                 new { Name = "duplicate-root-last-definition", Run = (Action)DuplicateRoot },
@@ -507,7 +508,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
         // The successor of expression-refusal: a body outside the host's tick grammar refuses, naming the
         // attribute and the parser's message, with no partial output. Unknown names, a hexadecimal floating
-        // literal (N-shimeji-host-01) and an action-only name in a selection condition refuse the same way.
+        // expression and an action-only name in a selection condition refuse the same way.
         private static void ExpressionGrammarRefusal()
         {
             foreach (string body in new[] { "${1 +}", "${Nope + 1}", "${0x1p4}" })
@@ -1201,25 +1202,34 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
         }
 
-        private static void JavaLiteralRefusal()
+        private static void JavaHexLiterals()
         {
-            using (var fixture = new Fixture())
-            {
-                XDocument actions = BuildActions();
-                actions.Descendants("Action").First().SetAttributeValue("Duration", "2f");
-                fixture.Actions(actions);
-                XDocument document = fixture.Convert();
-                Require(Bound(NamedNode(document, "Composite").Element(Ns + "act"), "param", "Duration") == "2f",
-                    "supported Java decimal suffix was refused or changed");
-            }
-            foreach (string literal in new[] { "0x1p4", "0x1p-4" })
+            CheckRawLiterals(new[] { "2f", "0x1p4", "-0X1.8P-4F", "+0x.8p+2d" });
+        }
+
+        private static void JavaWhitespaceLiterals()
+        {
+            // Java's numeric reader strips only U+0000 through U+0020. Each of these
+            // larger separators makes the padded spelling a string. ASCII space is the numeric control.
+            var paddingCases = new[] { " ", "\u0085", "\u00a0", "\u2007", "\u3000", "\u2028" };
+            CheckRawLiterals(paddingCases.Select(padding => padding + "0x1p4" + padding));
+        }
+
+        private static void CheckRawLiterals(IEnumerable<string> literals)
+        {
+            foreach (string literal in literals)
                 using (var fixture = new Fixture())
                 {
                     XDocument actions = BuildActions();
                     actions.Descendants("Action").First().SetAttributeValue("Duration", literal);
+                    actions.Root.Element("ActionList").Add(S("Action", A("Name", "Pace"), A("Type", "Stay"),
+                        A("Speed", literal), A("Duration", "${Speed*2}"), S("Animation", Pose("/p.png", 1))));
                     fixture.Actions(actions);
-                    Refusal(fixture, "TICK_LITERAL_UNSUPPORTED");
-                    Require(!Directory.Exists(fixture.Output), "Java-only literal refusal left a partial output");
+                    XDocument document = fixture.Convert();
+                    Require(Bound(NamedNode(document, "Composite").Element(Ns + "act"), "param", "Duration") == literal,
+                        "the standard literal changed during conversion");
+                    Require(Bound(NamedNode(document, "Pace").Element(Ns + "act"), "param", "Speed") == literal,
+                        "the custom literal changed during conversion");
                 }
         }
 
