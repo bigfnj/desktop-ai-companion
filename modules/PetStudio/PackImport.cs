@@ -39,7 +39,9 @@ namespace DesktopAICompanion.PetStudioModule
     ///
     /// Nothing is guessed from folder names (the converter lane's rule, recorded with its decision): the main member is
     /// the skin the author highlighted, every other member is a form unless the SOURCE chooser hides it (a leading dot,
-    /// or "unused"), and a startup is written only when the author chose one.
+    /// or "unused") or the source's own behaviour makes it a helper (<see cref="HelperShapedKeys"/>,
+    /// N-studio-helper-role-default-01), and a startup is written only when the author chose one. Those are the dialog's
+    /// starting rows; what the author chooses there is what is sent.
     /// </summary>
     internal static class PackImport
     {
@@ -68,8 +70,18 @@ namespace DesktopAICompanion.PetStudioModule
 
         /// <summary>The dialog's starting rows, in the converter's member order (ordinal): the highlighted skin is the
         /// main member and visible; a member the source chooser hides is a hidden helper, as the converter itself would
-        /// make it; every other member is a visible form.</summary>
+        /// make it; every other member is a visible form. The overload below also starts a helper-shaped member as a
+        /// hidden helper.</summary>
         internal static List<PackMemberChoice> DefaultChoices(IEnumerable<string> keys, string mainKey)
+        {
+            return DefaultChoices(keys, mainKey, null);
+        }
+
+        /// <summary>As above, and a member in <paramref name="helperShaped"/> (<see cref="HelperShapedKeys"/>) starts as a
+        /// hidden helper too (N-studio-helper-role-default-01): the source reaches it only as another member's BornMascot or
+        /// TransformMascot target, and it removes itself, so as a visible form it appeared in Add a companion as a companion
+        /// of its own and vanished on arrival. Only the starting row: the author's role and Hidden choices are sent as made.</summary>
+        internal static List<PackMemberChoice> DefaultChoices(IEnumerable<string> keys, string mainKey, ICollection<string> helperShaped)
         {
             var rows = new List<PackMemberChoice>();
             foreach (string key in (keys ?? Enumerable.Empty<string>()).Where(k => !string.IsNullOrEmpty(k))
@@ -77,12 +89,118 @@ namespace DesktopAICompanion.PetStudioModule
             {
                 if (string.Equals(key, mainKey, StringComparison.Ordinal))
                     rows.Add(new PackMemberChoice { Key = key, Role = RoleMain, Hidden = false });
-                else if (SourceHidden(key))
+                else if (SourceHidden(key) || (helperShaped != null && helperShaped.Contains(key)))
                     rows.Add(new PackMemberChoice { Key = key, Role = RoleHelper, Hidden = true });
                 else
                     rows.Add(new PackMemberChoice { Key = key, Role = RoleForm, Hidden = false });
             }
             return rows;
+        }
+
+        private const string ClassSelfDestruct = "com.group_finity.mascot.action.SelfDestruct";
+
+        /// <summary>
+        /// The members whose SOURCE says they are a helper (N-studio-helper-role-default-01), read from each member's
+        /// configuration as the source loads it (ShimejiParser.ParseSourcePack): another member names it, by a literal value,
+        /// as a BornMascot or TransformMascot target; every behaviour it has is Hidden; and every Sequence action it has ends,
+        /// through its last step, in a SelfDestruct. The main member is never one. A member whose configuration cannot be
+        /// read is not one either: the converter reports it. Never throws. Runs off the UI thread with the key listing.
+        /// </summary>
+        internal static HashSet<string> HelperShapedKeys(string packRoot, IEnumerable<string> keys, string mainKey)
+        {
+            var sources = new Dictionary<string, ShimejiSourceConfig>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(packRoot))
+                foreach (string key in (keys ?? Enumerable.Empty<string>()).Where(k => !string.IsNullOrEmpty(k)).Distinct(StringComparer.Ordinal))
+                {
+                    try
+                    {
+                        if (ShimejiParser.HasSourceConfiguration(packRoot, key)) sources[key] = ShimejiParser.ParseSourcePack(packRoot, key);
+                    }
+                    catch (Exception) { }
+                }
+            return HelperShaped(sources, mainKey);
+        }
+
+        /// <summary><see cref="HelperShapedKeys"/> over parsed configurations. Pure.</summary>
+        internal static HashSet<string> HelperShaped(IReadOnlyDictionary<string, ShimejiSourceConfig> sources, string mainKey)
+        {
+            var shaped = new HashSet<string>(StringComparer.Ordinal);
+            if (sources == null) return shaped;
+            var targets = new HashSet<string>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, ShimejiSourceConfig> member in sources)
+            {
+                if (member.Value == null || member.Value.Actions == null || member.Value.Actions.Root == null) continue;
+                foreach (ShimejiSourceElement element in member.Value.Actions.Root.DescendantsAndSelf())
+                    foreach (string parameter in new[] { "BornMascot", "TransformMascot" })
+                    {
+                        ShimejiSourceAttribute target = element.Attribute(parameter);
+                        if (target != null && target.Cache == ShimejiSourceCache.Literal && !string.Equals(target.RawValue, member.Key, StringComparison.Ordinal))
+                            targets.Add(target.RawValue);
+                    }
+            }
+            foreach (KeyValuePair<string, ShimejiSourceConfig> member in sources)
+                if (!string.Equals(member.Key, mainKey, StringComparison.Ordinal) && targets.Contains(member.Key)
+                    && AllBehavioursHidden(member.Value) && AllSequencesSelfDestruct(member.Value))
+                    shaped.Add(member.Key);
+            return shaped;
+        }
+
+        /// <summary>At least one behaviour, and every one Hidden (the source's Boolean.parseBoolean: "true" ignoring case).</summary>
+        private static bool AllBehavioursHidden(ShimejiSourceConfig source)
+        {
+            if (source == null || source.Behaviors == null || source.Behaviors.Root == null) return false;
+            List<ShimejiSourceElement> behaviours = source.Behaviors.Root.DescendantsAndSelf().Where(e => e.Kind == ShimejiSourceKind.Behavior).ToList();
+            return behaviours.Count > 0 && behaviours.All(b =>
+            {
+                ShimejiSourceAttribute hidden = b.Attribute("Hidden");
+                return hidden != null && string.Equals(hidden.RawValue, "true", StringComparison.OrdinalIgnoreCase);
+            });
+        }
+
+        /// <summary>At least one Sequence action, and every one ends in a SelfDestruct: its last step is a SelfDestruct, or
+        /// a reference to one, or a Sequence that ends in one. The action type is read in the document's own schema (a
+        /// Japanese document's 複合 is Sequence).</summary>
+        private static bool AllSequencesSelfDestruct(ShimejiSourceConfig source)
+        {
+            if (source == null || source.Actions == null || source.Actions.Root == null) return false;
+            ShimejiSourceDocument document = source.Actions;
+            List<ShimejiSourceElement> actions = document.Root.DescendantsAndSelf().Where(e => e.Kind == ShimejiSourceKind.Action).ToList();
+            var byName = new Dictionary<string, ShimejiSourceElement>(StringComparer.Ordinal);
+            foreach (ShimejiSourceElement action in document.Root.Children.Where(c => c.Kind == ShimejiSourceKind.ActionList)
+                         .SelectMany(list => list.Children).Where(c => c.Kind == ShimejiSourceKind.Action))
+            {
+                ShimejiSourceAttribute name = action.Attribute("Name");
+                if (name != null && !byName.ContainsKey(name.RawValue)) byName.Add(name.RawValue, action);
+            }
+            List<ShimejiSourceElement> sequences = actions.Where(a => TypeIs(document, a, "Sequence")).ToList();
+            return sequences.Count > 0 && sequences.All(s => EndsInSelfDestruct(document, s, byName, 0));
+        }
+
+        private static bool EndsInSelfDestruct(ShimejiSourceDocument document, ShimejiSourceElement step,
+            Dictionary<string, ShimejiSourceElement> byName, int depth)
+        {
+            if (step == null || depth > 32) return false;
+            if (step.Kind == ShimejiSourceKind.ActionReference)
+            {
+                ShimejiSourceAttribute name = step.Attribute("Name");
+                ShimejiSourceElement referenced;
+                return name != null && byName.TryGetValue(name.RawValue, out referenced) && EndsInSelfDestruct(document, referenced, byName, depth + 1);
+            }
+            if (step.Kind != ShimejiSourceKind.Action) return false;
+            if (TypeIs(document, step, "Embedded"))
+            {
+                ShimejiSourceAttribute cls = step.Attribute("Class");
+                return cls != null && string.Equals(cls.RawValue, ClassSelfDestruct, StringComparison.Ordinal);
+            }
+            if (!TypeIs(document, step, "Sequence")) return false;
+            ShimejiSourceElement last = step.Children.LastOrDefault(c => c.Kind == ShimejiSourceKind.Action || c.Kind == ShimejiSourceKind.ActionReference);
+            return EndsInSelfDestruct(document, last, byName, depth + 1);
+        }
+
+        private static bool TypeIs(ShimejiSourceDocument document, ShimejiSourceElement action, string type)
+        {
+            ShimejiSourceAttribute raw = action.Attribute("Type");
+            return raw != null && string.Equals(raw.RawValue, ShimejiParser.SchemaString(document.Schema, type), StringComparison.Ordinal);
         }
 
         /// <summary>What the Hidden box resets to when the author changes a member's role: the converter's default rule
@@ -405,6 +523,16 @@ namespace DesktopAICompanion.PetStudioModule
         internal static string EarlierCopyNote(IReadOnlyList<CompanionTypeInfo> installed, PackConversionResult pack, string packTitle,
             string libraryDirectory)
         {
+            return EarlierCopyNote(installed, pack, packTitle, libraryDirectory, true);
+        }
+
+        /// <param name="current">Whether <paramref name="installed"/> is the listing as it is now, after the install. Only
+        /// then is a card named by its caption (<see cref="CardName"/>); otherwise each earlier visible member is named by
+        /// its installed id, since the caption the pane shows now cannot be known from an older listing (Codex's review of
+        /// ade70ae9: the fallback named the card 'Alpha' while the pane showed 'Alpha (id)').</param>
+        internal static string EarlierCopyNote(IReadOnlyList<CompanionTypeInfo> installed, PackConversionResult pack, string packTitle,
+            string libraryDirectory, bool current)
+        {
             if (installed == null || pack == null || string.IsNullOrEmpty(pack.MainMember)) return "";
             List<string> others = installed
                 .Where(t => t != null && !t.IsBuiltIn && !string.IsNullOrEmpty(t.PackId) && !string.Equals(t.PackId, pack.PackId, StringComparison.Ordinal)
@@ -418,9 +546,16 @@ namespace DesktopAICompanion.PetStudioModule
                     .Where(t => t != null && !string.IsNullOrEmpty(t.TypeId) && string.Equals(t.PackId, other, StringComparison.Ordinal))
                     .OrderBy(t => t.TypeId, StringComparer.OrdinalIgnoreCase).ToList();
                 string listed = string.Join(", ", members.Select(t => "'" + t.PackMember + "' as '" + t.TypeId + "'"));
-                List<string> visible = members.Where(t => !t.PackHidden).Select(t => "'" + t.TypeId + "'").ToList();
+                // Each visible member by its card, named as Options, Companions names it (N-studio-pack-beside-cards-01): the
+                // earlier copy's main card shares its name with this pack's, so both cards show their ids, and so does this.
+                // With no current listing, by id instead: the caption is not guessed.
+                List<string> visible = members.Where(t => !t.PackHidden)
+                    .Select(t => "'" + (current ? CardName(t, installed) : t.TypeId) + "'").ToList();
                 List<string> hidden = members.Where(t => t.PackHidden).Select(t => "'" + t.TypeId + "'").ToList();
-                string remove = "To remove it, uninstall " + string.Join(", ", visible) + " in Options, Companions";
+                string remove = current
+                    ? "To remove it, uninstall the card" + (visible.Count == 1 ? " " : "s ") + string.Join(", ", visible) + " in Options, Companions"
+                    : "To remove it, uninstall the companion" + (visible.Count == 1 ? " with id " : "s with ids ") + string.Join(", ", visible)
+                      + " in Options, Companions";
                 if (hidden.Count > 0)
                     remove += ", and delete the folder" + (hidden.Count == 1 ? " " : "s ") + string.Join(", ", hidden) + " of its hidden "
                         + (hidden.Count == 1 ? "member, which has" : "members, which have") + " no card there, from "
@@ -429,6 +564,27 @@ namespace DesktopAICompanion.PetStudioModule
                     + "beside it, under other ids, so it stays installed as it was. " + remove + ".");
             }
             return " " + string.Join(" ", text);
+        }
+
+        /// <summary>
+        /// The name Options, Companions gives a type's card, by the host's own rule (CompanionsPaneControl.CardName,
+        /// N-studio-pack-beside-cards-01): its display name, with its id in brackets when another card there shows the same
+        /// name, ignoring case and surrounding spaces. The cards are the listed types Add a companion offers: a hidden pack
+        /// member has none. The built-in default keeps its name. Pure.
+        /// </summary>
+        internal static string CardName(CompanionTypeInfo type, IEnumerable<CompanionTypeInfo> listed)
+        {
+            if (type == null) return "";
+            string name = type.DisplayName ?? type.TypeId ?? "";
+            if (type.IsBuiltIn || string.IsNullOrEmpty(type.TypeId) || listed == null) return name;
+            foreach (CompanionTypeInfo other in listed)
+            {
+                if (other == null || other.PackHidden || ReferenceEquals(other, type)
+                    || string.Equals(other.TypeId, type.TypeId, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals((other.DisplayName ?? other.TypeId ?? "").Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return name + " (" + type.TypeId + ")";
+            }
+            return name;
         }
 
         /// <summary>The identity of each id's current occupant (its pack id and member key, "" when the id is not
@@ -726,9 +882,14 @@ namespace DesktopAICompanion.PetStudioModule
                 string directory;
                 try { directory = pets.CompanionsDirectory; }
                 catch (Exception) { directory = null; }
+                // Listed again AFTER the writes, so the note names each card as Options, Companions now shows it, with this
+                // pack's main card beside the earlier copy's (N-studio-pack-beside-cards-01). A listing that cannot be read
+                // now falls back to the one the ids were allocated from, and then the note names the earlier members by id,
+                // not by a caption that listing cannot know; the note is text, and nothing is written from it.
+                IReadOnlyList<CompanionTypeInfo> listedNow = Listing(pets, library);
                 outcome.Message = "Installed the pack: " + outcome.InstalledKeys.Count + " member(s). Add '" + result.MainMember +
                     "' (installed as '" + mainId + "') from Add a companion; its other members arrive through it."
-                    + EarlierCopyNote(types, result, packTitle, directory);
+                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, listedNow != null);
                 return outcome;
             }
             // A same-pack replace: the pack id is a hash of every member's name and source, so the install it replaces has

@@ -30,12 +30,90 @@ namespace DesktopAICompanion.PetStudioModule
         internal static void SelfCheckPackImport(SelfTestProbe probe)
         {
             CheckOptions(probe);
+            CheckHelperDefault(probe);
             CheckGuard(probe);
             CheckIds(probe);
             CheckWithSyntheticPack(probe);
             CheckRecovery(probe);
             CheckSoundRecovery(probe);
             CheckRefusedRecovery(probe);
+        }
+
+        // ---- N-studio-helper-role-default-01: a member the source makes a helper starts as a hidden helper ----
+
+        /// <summary>
+        /// A SYNTHETIC pack (configuration only, generated here): Alpha, the main member, breeds Needle and Epsilon and
+        /// transforms into Gamma. Needle's behaviours are all Hidden and both its sequences end in a SelfDestruct (one through
+        /// a nested sequence), so it starts as a hidden helper. Gamma is a target with one visible behaviour, Delta has
+        /// Needle's shape but nothing names it, and Epsilon is a hidden target whose sequence ends in a Stay: each stays a
+        /// visible form. The author's choice for Needle is then sent as made.
+        /// </summary>
+        private static void CheckHelperDefault(SelfTestProbe probe)
+        {
+            string scratch = Path.Combine(Path.GetTempPath(), "dp-petstudio-helper-default-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string packRoot = Path.Combine(scratch, "Helper Pack");
+                Func<string, XElement> stay = name => new XElement("Action", new XAttribute("Name", name), new XAttribute("Type", "Stay"),
+                    new XElement("Animation", new XElement("Pose", new XAttribute("Image", "/p.png"), new XAttribute("ImageAnchor", "2,3"),
+                        new XAttribute("Duration", 2), new XAttribute("Velocity", "0,0"))));
+                Func<string, string, string, XElement> embedded = (name, cls, extra) =>
+                {
+                    XElement a = stay(name);
+                    a.SetAttributeValue("Type", "Embedded");
+                    a.SetAttributeValue("Class", "com.group_finity.mascot.action." + cls);
+                    if (extra != null) a.SetAttributeValue(cls == "Transform" ? "TransformMascot" : "BornMascot", extra);
+                    return a;
+                };
+                Func<string, string[], XElement> sequence = (name, steps) => new XElement("Action", new XAttribute("Name", name),
+                    new XAttribute("Type", "Sequence"), steps.Select(s => new XElement("ActionReference", new XAttribute("Name", s))));
+                Func<string, string, bool, XElement> behaviour = (name, action, hidden) => new XElement("Behavior", new XAttribute("Name", name),
+                    new XAttribute("Action", action), new XAttribute("Frequency", hidden ? 0 : 1), new XAttribute("Hidden", hidden ? "true" : "false"));
+                Action<string, XElement[], XElement[]> member = (key, actions, behaviours) =>
+                {
+                    string conf = Path.Combine(packRoot, "img", key, "conf");
+                    Directory.CreateDirectory(conf);
+                    File.WriteAllText(Path.Combine(conf, "actions.xml"), new XDocument(new XElement("Mascot", new XElement("ActionList", actions))).ToString());
+                    File.WriteAllText(Path.Combine(conf, "behaviors.xml"), new XDocument(new XElement("Mascot", new XElement("BehaviorList", behaviours))).ToString());
+                };
+                member("Alpha", new[] { stay("Stand"), embedded("Throw", "Breed", "Needle"), embedded("Toss", "Breed", "Epsilon"), embedded("Change", "Transform", "Gamma") },
+                    new[] { behaviour("Main", "Stand", false), behaviour("Throwing", "Throw", false), behaviour("Tossing", "Toss", false), behaviour("Changing", "Change", false) });
+                member("Needle", new[] { sequence("Fly", new[] { "Drift", "Finish" }), sequence("Finish", new[] { "Vanish" }), stay("Drift"), embedded("Vanish", "SelfDestruct", null) },
+                    new[] { behaviour("Fly", "Fly", true), behaviour("Finish", "Finish", true) });
+                member("Gamma", new[] { sequence("Fly", new[] { "Drift", "Vanish" }), stay("Drift"), embedded("Vanish", "SelfDestruct", null) },
+                    new[] { behaviour("Fly", "Fly", true), behaviour("Main", "Drift", false) });
+                member("Delta", new[] { sequence("Fly", new[] { "Drift", "Vanish" }), stay("Drift"), embedded("Vanish", "SelfDestruct", null) },
+                    new[] { behaviour("Fly", "Fly", true) });
+                member("Epsilon", new[] { sequence("Fly", new[] { "Vanish", "Drift" }), stay("Drift"), embedded("Vanish", "SelfDestruct", null) },
+                    new[] { behaviour("Fly", "Fly", true) });
+
+                List<string> keys = PackImport.ListMemberKeys(packRoot);
+                HashSet<string> shaped = PackImport.HelperShapedKeys(packRoot, keys, "Alpha");
+                List<PackMemberChoice> rows = PackImport.DefaultChoices(keys, "Alpha", shaped);
+                Func<string, PackMemberChoice> row = key => rows.FirstOrDefault(r => r.Key == key);
+                string seen = string.Join(", ", rows.Select(r => r.Key + "=" + r.Role + (r.Hidden ? "/hidden" : "")));
+                probe.Check("helper default: a member the source reaches only as a Breed or Transform target, all Hidden and ending in "
+                    + "SelfDestruct, starts as a hidden helper (" + seen + ")",
+                    row("Needle") != null && row("Needle").Role == PackImport.RoleHelper && row("Needle").Hidden);
+                probe.Check("helper default: WITNESS a target with a visible behaviour, one nothing names and one not ending in SelfDestruct "
+                    + "stay visible forms (" + seen + ")",
+                    keys.Count == 5 && row("Alpha").Role == PackImport.RoleMain && !row("Alpha").Hidden
+                    && new[] { "Gamma", "Delta", "Epsilon" }.All(k => row(k) != null && row(k).Role == PackImport.RoleForm && !row(k).Hidden));
+
+                // The author's choice wins: Needle put back to a visible form is sent as one, explicitly.
+                row("Needle").Role = PackImport.RoleForm;
+                row("Needle").Hidden = PackImport.DefaultHidden("Needle", PackImport.RoleForm);
+                string refusal;
+                PackConversionOptions chosen = PackImport.SelectPackOptions(rows, "Alpha", null, null, out refusal);
+                probe.Check("helper default: the author's override is kept: Needle changed to a visible form is sent as one ("
+                    + (refusal ?? "built") + ")",
+                    chosen != null && chosen.Members["Needle"].Role == PackImport.RoleForm && chosen.Members["Needle"].Hidden == false);
+            }
+            catch (Exception ex) { probe.Check("the helper default checks ran without an exception: " + ex.GetType().Name + ": " + ex.Message, false); }
+            finally
+            {
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
+            }
         }
 
         // ---- decision 64: strict by default; "Import with recovery" is the author's choice, shown before Install ----
@@ -637,9 +715,12 @@ namespace DesktopAICompanion.PetStudioModule
                     XElement pack = XDocument.Parse(xml).Descendants().FirstOrDefault(e => e.Name.LocalName == "pack"
                         && e.Parent != null && e.Parent.Name.LocalName == "header");
                     if (pack == null) return null;
+                    // The display name from the header's petname, as the host's listing reads it (CompanionCatalog
+                    // HeaderNameFromText), so two copies of one main member read the same name here as in Options, Companions.
+                    XElement petname = pack.Parent.Elements().FirstOrDefault(e => e.Name.LocalName == "petname");
                     return new CompanionTypeInfo
                     {
-                        TypeId = typeId, DisplayName = typeId,
+                        TypeId = typeId, DisplayName = petname != null && !string.IsNullOrWhiteSpace(petname.Value) ? petname.Value : typeId,
                         PackId = (string)pack.Attribute("id"), PackMember = (string)pack.Attribute("member"),
                         PackRole = (string)pack.Attribute("role"), PackHidden = (string)pack.Attribute("hidden") == "true",
                     };
@@ -791,7 +872,34 @@ namespace DesktopAICompanion.PetStudioModule
             probe.Check("option (c): the install says the earlier copy stays installed and how to remove it: " + m,
                 m.IndexOf("An earlier copy of this pack may be installed: pack " + accepted.PackId + "-older, with 'Alpha' as 'synthetic-pack-alpha', 'Gone' as 'synthetic-pack-gone', '.Helper' as 'synthetic-pack-helper'.", StringComparison.Ordinal) >= 0
                 && m.IndexOf("This pack went in beside it, under other ids, so it stays installed as it was.", StringComparison.Ordinal) >= 0
-                && m.IndexOf("To remove it, uninstall 'synthetic-pack-alpha' in Options, Companions, and delete the folders 'synthetic-pack-gone', 'synthetic-pack-helper' of its hidden members, which have no card there, from the companion library folder.", StringComparison.Ordinal) >= 0);
+                && m.IndexOf("To remove it, uninstall the card ", StringComparison.Ordinal) >= 0
+                && m.IndexOf(" in Options, Companions, and delete the folders 'synthetic-pack-gone', 'synthetic-pack-helper' of its hidden members, which have no card there, from the companion library folder.", StringComparison.Ordinal) >= 0);
+            // N-studio-pack-beside-cards-01: this pack's main card went in beside the earlier copy's under the same name, so
+            // Options, Companions shows each card with its id, and the note names the earlier card exactly that way.
+            probe.Check("beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it, with its id: " + m,
+                m.IndexOf("uninstall the card 'Alpha (synthetic-pack-alpha)' in Options, Companions", StringComparison.Ordinal) >= 0);
+            var cards = new List<CompanionTypeInfo>
+            {
+                new CompanionTypeInfo { TypeId = "eSheep", DisplayName = "eSheep (default)", IsBuiltIn = true },
+                new CompanionTypeInfo { TypeId = "beside-beta", DisplayName = "Beta" },
+                new CompanionTypeInfo { TypeId = "beside-beta-helper", DisplayName = "Beta", PackHidden = true },
+                new CompanionTypeInfo { TypeId = "beside-gamma", DisplayName = "Gamma" },
+                new CompanionTypeInfo { TypeId = "beside-gamma-2", DisplayName = " gamma " },
+            };
+            string beta = PackImport.CardName(cards[1], cards), gamma = PackImport.CardName(cards[3], cards), sheep = PackImport.CardName(cards[0], cards);
+            // Codex's review of ade70ae9: the install goes in, and only the listing read AFTER it fails. The note cannot know the
+            // caption the pane shows now, so it names the earlier visible member by its id and guesses no card caption.
+            RecordingCompanionManager unrefreshed = OlderInstall(accepted, "Synthetic Pack", accepted.PackId + "-older");
+            unrefreshed.AfterInstall = id => { if (id == "synthetic-pack-alpha-2") unrefreshed.ThrowOnList = true; };
+            PackInstallOutcome blind = PackImport.InstallPackAsked(accepted, "Synthetic Pack", unrefreshed, delegate { return true; }, delegate { return accepted; });
+            string bm = blind.Message ?? "";
+            probe.Check("beside cards: with no listing after the install, the note names the earlier member by its id, not a card caption: " + bm,
+                blind.Complete && unrefreshed.Installs.Count == 3
+                && bm.IndexOf("To remove it, uninstall the companion with id 'synthetic-pack-alpha' in Options, Companions, and delete the folders 'synthetic-pack-gone', 'synthetic-pack-helper'", StringComparison.Ordinal) >= 0
+                && bm.IndexOf("uninstall the card", StringComparison.Ordinal) < 0);
+            probe.Check("beside cards: WITNESS a card no other card shares a name with is named alone, as is the built-in, a hidden "
+                + "member has no card to share one, and two of one name ignoring case and spaces show the id (" + beta + " / " + sheep + " / " + gamma + ")",
+                beta == "Beta" && sheep == "eSheep (default)" && gamma == "Gamma (beside-gamma)");
 
             RecordingCompanionManager stranger = OlderInstall(accepted, "Another Title", accepted.PackId + "-other");
             PackInstallOutcome alone = PackImport.InstallPackAsked(accepted, "Synthetic Pack", stranger, delegate { return true; }, delegate { return accepted; });

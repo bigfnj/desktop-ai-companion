@@ -5696,7 +5696,7 @@ Assert-True (
     ([regex]::Matches($petStudioWindowCode, 'PackImport\.ConvertGuarded\(').Count -eq 2) -and
     ($spRecoverBody -cmatch '(?s)await Task\.Run\(delegate\s*\{[^}]*PackImport\.ConvertGuarded\(packRoot, recovering, PackImport\.ConvertWithEngine, out r\);') -and
     ($spPackBody -cmatch '(?s)await Task\.Run\(delegate\s*\{[^}]*PackImport\.ConvertGuarded\(packRoot, options, PackImport\.ConvertWithEngine, out r\);') -and
-    ($spPackBody -cmatch 'await Task\.Run\(delegate \{ return PackImport\.ListMemberKeys\(packRoot\); \}\)')
+    ($spPackBody -cmatch '(?s)await Task\.Run\(delegate\s*\{\s*List<string> listed = PackImport\.ListMemberKeys\(packRoot\);\s*helperShaped = PackImport\.HelperShapedKeys\(packRoot, listed, mainKey\);\s*return listed;\s*\}\);')
 ) 'studio-packs: the pack is listed and converted on a pool thread: ConvertGuarded is called twice in the window (the import, and the author''s Import with recovery), each inside an awaited Task.Run, and the window never calls ConvertPack itself'
 
 # ---- lane feature/host-pack-abi ----
@@ -8566,6 +8566,18 @@ Assert-True ($offline51Desktop.Success -and $offline51Desktop.Index -lt $offline
              $offline51Child -gt $offline51Desktop.Index + $offline51Desktop.Length -and
              $offline51Code.IndexOf('foreach ($check in $mutationPython)', [StringComparison]::Ordinal) -lt $offline51Child) (
     "lane 1129-tools: the offline runner gives Windows PowerShell its own module path before its installer checks and its Python children (desktop at $($offline51Desktop.Index), installers at $offline51Installers, child at $offline51Child)")
+
+# ---- lane 1129-studio ----
+# N-studio-picker-owner-01: Studio's "Import skin folder" picker is a WinForms FolderBrowserDialog, and with no owner Studio
+# stayed enabled behind it, so a second press opened a second picker. A modal picker cannot be shown headless, so the
+# ARGUMENT is asserted: the one ShowDialog in ImportShimeji takes a DialogOwner built from `this`, and DialogOwner hands
+# the dialog this window's handle. Non-vacuity first: the method was sliced out and holds exactly one ShowDialog call.
+$s1129WindowCode = Remove-LineComments (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'modules\PetStudio\PetStudioWindow.cs'))
+$s1129ImportFolder = Get-MethodBody $s1129WindowCode 'private async void ImportShimeji()' @("`n        private ", "`n        internal ")
+Assert-True ($s1129ImportFolder.Length -gt 0 -and [regex]::Matches($s1129ImportFolder, 'ShowDialog\(').Count -eq 1 -and
+            $s1129ImportFolder -cmatch 'if \(dlg\.ShowDialog\(new DialogOwner\(this\)\) != System\.Windows\.Forms\.DialogResult\.OK\) return;' -and
+            $s1129WindowCode -cmatch 'internal DialogOwner\(Window window\) \{ _handle = new System\.Windows\.Interop\.WindowInteropHelper\(window\)\.Handle; \}' -and
+            $s1129WindowCode -cmatch 'public IntPtr Handle \{ get \{ return _handle; \} \}') 'lane 1129-studio: the skin folder picker is owned by the Studio window that opened it (N-studio-picker-owner-01)'
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

@@ -21948,10 +21948,12 @@ CASES = (
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
      "every other member defaults to a visible form"),
+    # Re-pointed by lane 1129-studio (N-studio-helper-role-default-01), whose helper-shaped members joined this branch:
+    # same intent, the source-hidden half of the condition gone.
     ("studio-packs: a source-hidden member is offered as a visible form",
      os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
-     b"                else if (SourceHidden(key))\n",
-     b"                else if (key == null)\n",
+     b"                else if (SourceHidden(key) || (helperShaped != null && helperShaped.Contains(key)))\n",
+     b"                else if (key == null || (helperShaped != null && helperShaped.Contains(key)))\n",
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
      "keeps the source's default, a hidden helper"),
@@ -30774,22 +30776,31 @@ CASES = (
      b'&& string.Equals(t.PackMember, pack.MainMember, StringComparison.Ordinal) && t.TypeId != null)',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', "WITNESS option (c): a pack under another title's ids is named by no earlier-copy note"),
-    # A documented two-label owner (measured with --only: COLLATERAL, these 2 labels and no other): the withdrawn
-    # earlier-version replace, back, takes the installed copy by its title's ids, so the install beside it and its note
-    # both fail. Never narrow.
+    # A documented three-label owner (measured with --only: COLLATERAL, these 2 labels and no other; a third since lane
+    # 1129-studio, measured with --only as FIRED-IN-GROUP with exactly this third label): the withdrawn earlier-version
+    # replace, back, takes the installed copy by its title's ids, so the install beside it, its note and the note's card
+    # name (N-studio-pack-beside-cards-01) all fail. Never narrow.
     ('bl/b: an updated pack replaces the earlier copy again (N-audit-1106-309 option (c))',
      os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
      b'            Dictionary<string, string> prior = PriorInstall(pets, pack.PackId, library);\n',
      b'            Dictionary<string, string> prior = (Listing(pets, library) ?? new List<CompanionTypeInfo>()).Where(t => t.PackMember != null && IsInstallIdOf(t.TypeId, packTitle, t.PackMember)).GroupBy(t => t.PackMember).ToDictionary(g => g.Key, g => g.First().TypeId);\n',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', ('option (c): an updated pack installs beside the earlier one under fresh ids',
-      'option (c): the install says the earlier copy stays installed and how to remove it')),
+      'option (c): the install says the earlier copy stays installed and how to remove it',
+      'beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it')),
+    # A documented three-label owner since lane 1129-studio (the second measured with --only as FIRED-IN-GROUP with exactly
+    # that label; the third declared from its check, which asserts the note's by-id text, and graded FIRED with all three):
+    # with no note, the note's card name (N-studio-pack-beside-cards-01) and its by-id form when the listing after the
+    # install fails (Codex's review of ade70ae9) are missing too. Re-pointed there from `types` to `listedNow`,
+    # the listing taken after the install, and then to its fallback form.
     ("bl/b: an updated pack's install leaves the earlier copy unnamed (N-audit-1106-309 option (c))",
      os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
-     b'                    + EarlierCopyNote(types, result, packTitle, directory);\n',
+     b'                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, listedNow != null);\n',
      b'                    ;\n',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
-     '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', 'option (c): the install says the earlier copy stays installed and how to remove it'),
+     '--module-selftest=petstudio', 'dp-module-petstudio-selftest.txt', ('option (c): the install says the earlier copy stays installed and how to remove it',
+      'beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it',
+      'beside cards: with no listing after the install, the note names the earlier member by its id')),
     ('bl/b: a paged sheet\'s thumbnails cut the first page only again (N-shimeji-pages-thumbnails-01)',
      os.path.join(REPO, "modules", "PetStudio", "PetSprite.cs"),
      b'                    sheets.Add(next);\n',
@@ -32571,6 +32582,48 @@ CASES = (
      b'    return os.path.relpath(path, REPO)\n',
      None, None,
      MUTATION_UNITTESTS, None, 'test_OFFLINE_SCRIPTS_MAIN_ACROSS_DRIVES'),
+    # ---- lane 1129-studio ----
+    # N-studio-pack-beside-cards-01: two installed cards of one name each show their id, and Studio's earlier-copy note names
+    # the earlier card the same way, from the listing taken after the install (where this pack's main card sits beside it).
+    ("lane 1129-studio: a pane card beside one of the same name shows its name alone again (N-studio-pack-beside-cards-01)",
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            string cardName = CardName(row, _pets.State != null ? _pets.State.Installed : null);\n',
+     b'            string cardName = row.DisplayName ?? row.Id;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "beside cards: a card whose name another card in the pane shows is drawn with its id"),
+    ("lane 1129-studio: the earlier-copy note names cards from the listing before the install again (N-studio-pack-beside-cards-01)",
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, listedNow != null);\n',
+     b'                    + EarlierCopyNote(types ?? listedNow, result, packTitle, directory, listedNow != null);\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "beside cards: the earlier-copy note names the earlier main card as Options, Companions shows it, with its id"),
+    # Codex's review of ade70ae9: when the listing after the install fails, the note names the earlier member by its id,
+    # never by a caption the older listing cannot know. The mutant treats the fallback as current.
+    ("lane 1129-studio: the earlier-copy note guesses a card caption from the listing before the install again (review of ade70ae9)",
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, listedNow != null);\n',
+     b'                    + EarlierCopyNote(listedNow ?? types, result, packTitle, directory, true);\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "beside cards: with no listing after the install, the note names the earlier member by its id, not a card caption"),
+    # N-studio-helper-role-default-01: a member the source makes a helper (a Breed or Transform target, every behaviour
+    # Hidden, every sequence ending in SelfDestruct) starts as a hidden helper in the pack dialog; the author's choice is sent.
+    ("lane 1129-studio: a helper-shaped member starts as a visible form again (N-studio-helper-role-default-01)",
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                else if (SourceHidden(key) || (helperShaped != null && helperShaped.Contains(key)))\n',
+     b'                else if (SourceHidden(key))\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "helper default: a member the source reaches only as a Breed or Transform target, all Hidden and ending in SelfDestruct"),
+    ("lane 1129-studio: a target that does not remove itself is made a helper (N-studio-helper-role-default-01)",
+     os.path.join(REPO, "modules", "PetStudio", "PackImport.cs"),
+     b'                    && AllBehavioursHidden(member.Value) && AllSequencesSelfDestruct(member.Value))\n',
+     b'                    && AllBehavioursHidden(member.Value))\n',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "helper default: WITNESS a target with a visible behaviour, one nothing names and one not ending in SelfDestruct"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

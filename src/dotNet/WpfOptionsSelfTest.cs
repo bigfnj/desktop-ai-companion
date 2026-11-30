@@ -1755,6 +1755,8 @@ namespace DesktopAICompanion
                 ok &= ModulesPaneGoneDuringTheDownload(sb);
                 // ---- burndown/w10-host-1 ----
                 ok &= ExitClosesTheAboutWindow(sb);
+                // ---- lane 1129-studio ----
+                ok &= SharedCardNames(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 
