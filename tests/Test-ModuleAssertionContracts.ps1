@@ -437,14 +437,20 @@ try {
         $runTemp = New-KeptRun 'kept-green'; $problems = @(); $runFinished = $true
         $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
         Check (-not [IO.Directory]::Exists($evidence)) 'MODULE_EVIDENCE_GREEN_RUN_COPIES_NOTHING'
-        [Environment]::SetEnvironmentVariable($evidenceVariable, $null, 'Process')
+        # ABSENT, not empty (N-tools-pwsh-null-env-restore-01): under pwsh SetEnvironmentVariable(name, $null) leaves an
+        # empty variable, so this leg tested '' there and an absent variable only under Windows PowerShell 5.1.
+        Remove-Item -LiteralPath ('Env:' + $evidenceVariable) -ErrorAction SilentlyContinue
+        Check ($null -eq [Environment]::GetEnvironmentVariable($evidenceVariable, 'Process')) 'MODULE_EVIDENCE_UNSET_VARIABLE_IS_ABSENT'
         $runTemp = New-KeptRun 'kept-unset'; $problems = @('remembrance : synthetic'); $runFinished = $true
         $before = @(Get-ChildItem -LiteralPath $fixture -Force -Recurse | ForEach-Object { $_.FullName }) -join '|'
         $null = @(. ([scriptblock]::Create($keptBranches[0].Extent.Text)) 6>&1)
         $after = @(Get-ChildItem -LiteralPath $fixture -Force -Recurse | ForEach-Object { $_.FullName }) -join '|'
         Check ($before -ceq $after -and (Copy-RunEvidence $runTemp '' @(Get-RunEvidenceNames)) -eq 0) 'MODULE_EVIDENCE_UNSET_VARIABLE_COPIES_NOTHING'
     }
-    finally { [Environment]::SetEnvironmentVariable($evidenceVariable, $savedEvidence, 'Process') }
+    finally {
+        if ($null -eq $savedEvidence) { Remove-Item -LiteralPath ('Env:' + $evidenceVariable) -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($evidenceVariable, $savedEvidence, 'Process') }
+    }
 }
 finally {
     # Only the fresh named fixture is removed; this check precedes recursive deletion.

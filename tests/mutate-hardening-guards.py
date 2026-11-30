@@ -825,6 +825,32 @@ def nuget_v7_span_variant(match, kind):
 
 
 CASES = (
+    # ---- lane 1129-tools ----
+    # N-tools-pwsh-null-env-restore-01: a saved environment value restored with SetEnvironmentVariable again, which under
+    # pwsh leaves an empty variable where the caller had none; and the scan's two halves (read-back detection, the guard's
+    # Remove-Item) broken, which its synthetic WITNESS must notice.
+    (
+        "1129-tools: a saved environment value is restored outside the null guard again",
+        os.path.join(REPO, "tests", "Test-ModuleAssertionContracts.ps1"),
+        b"        if ($null -eq $savedEvidence) { Remove-Item -LiteralPath ('Env:' + $evidenceVariable) -ErrorAction SilentlyContinue }\n"
+        b"        else { [Environment]::SetEnvironmentVariable($evidenceVariable, $savedEvidence, 'Process') }\n",
+        b"        [Environment]::SetEnvironmentVariable($evidenceVariable, $savedEvidence, 'Process')\n",
+        "outside the null guard: tests\\Test-ModuleAssertionContracts.ps1:",
+    ),
+    (
+        "1129-tools: the null-restore scan no longer recognises a read-back value",
+        HARDENING,
+        b"        $readBack = -not $literalNull -and $null -ne $root -and $saved.ContainsKey($root.ToLowerInvariant())\n",
+        b"        $readBack = $false\n",
+        "WITNESS the null-restore scan flags a literal",
+    ),
+    (
+        "1129-tools: the null-restore scan takes a guard that removes nothing",
+        HARDENING,
+        b"                        $n.Extent.Text -match '(?i)Env:' }, $true)).Count -ge 1) {\n",
+        b"                        $n.Extent.Text -match '(?i)Env:' }, $true)).Count -ge 0) {\n",
+        "WITNESS the null-restore scan flags a literal",
+    ),
     # ---- lane 1109-v ----
     (
         "1109-v suspended child verification is required",

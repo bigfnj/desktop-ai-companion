@@ -194,8 +194,11 @@ if ([Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process') 
     }
 }
 finally {
-    [Environment]::SetEnvironmentVariable('OFFLINE_DISPATCH_FAILURE', $oldFailure, 'Process')
-    [Environment]::SetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', $oldSilent, 'Process')
+    # A caller without them gets them back absent, not empty (pwsh sets '' for $null; N-tools-pwsh-null-env-restore-01).
+    if ($null -eq $oldFailure) { Remove-Item -LiteralPath 'Env:OFFLINE_DISPATCH_FAILURE' -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable('OFFLINE_DISPATCH_FAILURE', $oldFailure, 'Process') }
+    if ($null -eq $oldSilent) { Remove-Item -LiteralPath 'Env:OFFLINE_DISPATCH_SILENT' -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', $oldSilent, 'Process') }
     $resolved = [IO.Path]::GetFullPath($scratch)
     if (-not $resolved.StartsWith(($scratchBase.TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase) -or
         [IO.Path]::GetFileName($resolved) -cnotmatch '^offline-dispatch-[0-9a-f]{32}$') { throw 'Dispatch fixture cleanup boundary invalid.' }
