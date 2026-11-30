@@ -75,11 +75,13 @@ public sealed partial class AgentBrokerModule
 
     // Lane 1130-pane (the owner's decision of 2026-11-30): "Configuration: not checked" until someone pressed a button made a
     // working setup look unfinished. The module now runs the same read-only check once per broker connection: after the
-    // broker first reports ready, and again only when a new endpoint or a change of worker ownership drops the verdicts
-    // (clientEpoch, U5). The status poll itself still launches nothing; a manual check or a running one is not repeated.
+    // broker first reports ready, and again when a settings restart, a new endpoint or a change of worker ownership drops
+    // the verdicts (Restart, clientEpoch, U5). The status poll itself still launches nothing; a manual check or a running one is not repeated.
     internal bool AutoCheckClients;
     private int automaticCheckEpoch = -1;
     internal int AutomaticClientChecks;
+    // The running automatic check, so a Connect that finishes meanwhile waits for it instead of skipping its follow-up.
+    private Task automaticCheck = Task.CompletedTask;
 
     private void StartAutomaticClientCheck(WorkerStatus state)
     {
@@ -87,7 +89,7 @@ public sealed partial class AgentBrokerModule
             clientCheckOpen || shutDown || !settings.Enabled) return;
         automaticCheckEpoch = clientEpoch;
         AutomaticClientChecks++;
-        _ = AutomaticClientCheckAsync();
+        automaticCheck = AutomaticClientCheckAsync();
     }
 
     private async Task AutomaticClientCheckAsync()
@@ -120,6 +122,9 @@ public sealed partial class AgentBrokerModule
         }
         if (shutDown || generation != current || clientEpoch != epoch || token.IsCancellationRequested)
             return ObsoleteSetupResult(result.Text);
+        // Lane 1130-pane (Codex 4213): an automatic check still open would make the follow-up return "already running"
+        // and leave this client's line stale, so the follow-up waits for it first.
+        if (!automaticCheck.IsCompleted) await automaticCheck;
         await CheckClientSetupAsync(client);
         if (shutDown || generation != current || clientEpoch != epoch || token.IsCancellationRequested)
             return ObsoleteSetupResult(result.Text);
@@ -375,12 +380,13 @@ public sealed partial class AgentBrokerModule
         var row = clients.Single(item => item.Family == family);
         var other = clients.Single(item => item.Family == McpClientFamily.Other).LastToolsListUtc;
         string unidentified = other is { } seen && seen <= now.AddSeconds(5)
-            ? "; clients that did not identify themselves listed tools " + Age(seen, now) : "";
+            ? "; MCP traffic not attributed to Claude or Codex listed tools " + Age(seen, now) : "";
         if (row.LastToolsListUtc is { } listed && listed <= now.AddSeconds(5))
             return "\u2713 Tools: listed by this client " + Age(listed, now) + ".";
-        // Lane 1130-pane (the owner's decision of 2026-11-30): when clients that did not name themselves listed tools, this
-        // client may be one of them (an older client, or a request off its own initialize's connection), so the line is
-        // information without a reconnect step. Only no tool list from anyone keeps the warning and the advice.
+        // Lane 1130-pane (the owner's decision of 2026-11-30): when MCP traffic not attributed to Claude or Codex listed
+        // tools, this client may be part of it (an older client, or a request off its own initialize's connection), so
+        // the line is information without a reconnect step. The warning and its advice stay when no list is attributable
+        // to this client and no unattributed list was seen; a list from the other client alone leaves them.
         if (unidentified.Length != 0)
         {
             unnamed = true;

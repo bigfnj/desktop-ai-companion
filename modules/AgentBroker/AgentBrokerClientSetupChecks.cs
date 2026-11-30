@@ -147,6 +147,62 @@ public sealed partial class AgentBrokerModule
         unready.ApplyStatus(new(true, true, "running", view));
         check(beforeReady == 0 && unready.AutomaticClientChecks == 1,
             "CLIENTS_AUTO_CHECK_WAITS_FOR_READY: no client check starts before the endpoint is ready, and one starts once it is");
+        // Codex's review of 6655df48: a settings restart clears the verdicts; a standby companion that reconnects to the same
+        // endpoint (no ownership or endpoint change, so no clientEpoch bump) must still check again by itself.
+        string standbyDirectory = Path.Combine(Path.GetTempPath(), "agentbroker-client-autocheck-standby-synthetic");
+        var standbyHost = new TestHost();
+        standbyHost.UseStorage(Id, new TestStorage(standbyDirectory));
+        standbyHost.SettingsFor(Id).Set("enabled", "true");
+        var standby = new AgentBrokerModule(new StatusControl { Response = new(true, "ok", view) }, new TestSupervisor { View = view })
+            { ClientSetup = new(new ClientSetupCommand(new(0, "{}", ""))), AutoCheckClients = true };
+        try
+        {
+            standby.Init(standbyHost);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            bool Checked(int count) => standby.snapshot is not null && standby.AutomaticClientChecks == count && !standby.clientCheckOpen &&
+                standby.claudeInspection is not null && standby.codexInspection is not null;
+            while (!Checked(1) && watch.Elapsed < TimeSpan.FromSeconds(5)) { dispatcher.Drain(); Thread.Sleep(5); }
+            bool first = Checked(1) && !standby.ownsWorker;
+            standby.Restart();
+            watch.Restart();
+            while (!Checked(2) && watch.Elapsed < TimeSpan.FromSeconds(5)) { dispatcher.Drain(); Thread.Sleep(5); }
+            dispatcher.Drain();
+            check(first && Checked(2) && !standby.ownsWorker,
+                "CLIENTS_AUTO_CHECK_AFTER_RESTART: a settings restart on the same standby endpoint checks client setup again");
+        }
+        finally { standby.Shutdown(); }
+        // Codex 4213: a Connect that finishes while the automatic check is open still runs its own follow-up check.
+        string connectDirectory = Path.Combine(Path.GetTempPath(), "agentbroker-client-autocheck-connect-synthetic");
+        var connectHost = new TestHost();
+        connectHost.UseStorage(Id, new TestStorage(connectDirectory));
+        connectHost.SettingsFor(Id).Set("enabled", "true");
+        string codexEntry = "{\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":" +
+            System.Text.Json.JsonSerializer.Serialize(WorkerExecutable()) + ",\"args\":[\"--mcp-stdio\",\"--data\"," +
+            System.Text.Json.JsonSerializer.Serialize(connectDirectory) + "]}}";
+        var held = new ClientSetupCommand(new(0, codexEntry, "")) { DelayCall = 1 };
+        var connecting = new AgentBrokerModule(new StatusControl { Response = new(true, "ok", view) }, new StatusSupervisor(view))
+            { ClientSetup = new(held), AutoCheckClients = true };
+        try
+        {
+            connecting.Init(connectHost);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!(connecting.AutomaticClientChecks == 1 && held.Calls == 1) && watch.Elapsed < TimeSpan.FromSeconds(5)) { dispatcher.Drain(); Thread.Sleep(5); }
+            bool automaticHeld = connecting.AutomaticClientChecks == 1 && held.Calls == 1 && connecting.clientCheckOpen;
+            Task<string> connect = connecting.ConnectAndCheckAsync("codex");
+            watch.Restart();
+            // Connect's configure step makes its own call(s); then the follow-up either waits (fixed) or returns at once.
+            while (held.Calls < 2 && watch.Elapsed < TimeSpan.FromSeconds(5)) { dispatcher.Drain(); Thread.Sleep(5); }
+            watch.Restart();
+            while (watch.Elapsed < TimeSpan.FromMilliseconds(300)) { dispatcher.Drain(); Thread.Sleep(5); }
+            int beforeRelease = held.Calls;
+            held.Completion.SetResult(held.Result);
+            watch.Restart();
+            while (!(connect.IsCompleted && !connecting.clientCheckOpen) && watch.Elapsed < TimeSpan.FromSeconds(5)) { dispatcher.Drain(); Thread.Sleep(5); }
+            dispatcher.Drain();
+            check(automaticHeld && connect.IsCompleted && held.Calls - beforeRelease == 2 && connecting.codexInspection is not null,
+                "CLIENTS_CONNECT_WAITS_FOR_AUTOMATIC_CHECK: a Connect that finishes during the automatic check still runs its own follow-up check");
+        }
+        finally { connecting.Shutdown(); }
         check(new AgentBrokerModule().AutoCheckClients && !new AgentBrokerModule(new StatusControl(), new StatusSupervisor(view)).AutoCheckClients,
             "CLIENTS_AUTO_CHECK_DEFAULT: the installed module checks by itself; a fixture does not unless it asks");
     }

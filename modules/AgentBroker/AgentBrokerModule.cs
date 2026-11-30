@@ -442,6 +442,9 @@ public sealed partial class AgentBrokerModule : IModule
         lanFirewallStatus = "";
         // A check compared the entry with the previous port, worker and data directory; it no longer applies.
         claudeInspection = null; codexInspection = null; clientSetupResults.Clear();
+        // Lane 1130-pane (Codex's review of 6655df48): the cleared verdicts earn a new automatic check, even when the
+        // restarted connection keeps its endpoint and ownership and so bumps no clientEpoch.
+        automaticCheckEpoch = -1;
         SetStatus(!settings.Enabled ? "Disabled" : dataDirectory is null ? "Module storage unavailable" :
             !settings.Valid ? "Invalid broker settings" : ui is null ? "UI dispatcher unavailable" : "Starting");
         var selected = settings;

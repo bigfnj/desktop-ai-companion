@@ -5975,6 +5975,10 @@ the configured entry, and Codex's get starts its CLI too. Running that on the tw
 companion start, would start a vendor process per poll. A client row therefore says "not checked" until the person
 chooses **Check client setup**, a Connect action or the tray item, and a settings restart clears it, because the check
 compared the entry with the previous port and paths.
+*Reversed in part 2026-11-30 (AgentBroker 1.10.12, the owner's decision):* "not checked" made a working setup look
+unfinished, so the installed module now runs the same read-only check once per broker connection: when the broker
+first reports ready, and again after a settings restart, a new endpoint or a change of worker ownership. The poll
+itself still starts no vendor process, and the check is never repeated while one runs.
 
 **Most inboxes show as carrying no client identity, and that is the evidence, not a defect.** An inbox counts for
 Claude Code or Codex only when its own successful `register_agent` request carried that client's identity: its
@@ -5982,6 +5986,9 @@ initialize, or 2026 per-request metadata. Current clients mostly send stateless 
 inboxes are listed as unidentified. Refused alternatives: the session label (self-reported), the most recent
 initialize on the endpoint (another client's), and the existence of the client's MCP traffic (a connection is not an
 inbox). Clients that send per-request identity are attributed with no change here.
+*Tool traffic, 1.10.12:* a tools request that names no client is credited to the client its OWN loopback connection's
+successful initialize named (never another connection's, so the refused "most recent initialize on the endpoint"
+stays refused). Inbox attribution is unchanged: only the registration request's own identity counts.
 
 **The companion never launches a script shim for a vendor CLI.** `Process.Start` with a bare name finds only an
 `.exe`, so a CLI installed as an npm `claude.cmd` or `codex.cmd` shows "CLI not found". Running a `.cmd` means cmd.exe

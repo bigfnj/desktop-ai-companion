@@ -132,9 +132,9 @@ public sealed partial class AgentBrokerModule
         ClaudeToolsUnnamed(unnamed);
         string unnamedDisplay = unnamed.ClientDisplay("claude");
         check(Fold(ClaudeToolsUnnamed) && Summary(ClaudeToolsUnnamed) == "2 OK, 0 notes" &&
-            unnamedDisplay.Contains("\nTools: not attributed to this client; clients that did not identify themselves listed tools ", StringComparison.Ordinal) &&
+            unnamedDisplay.Contains("\nTools: not attributed to this client; MCP traffic not attributed to Claude or Codex listed tools ", StringComparison.Ordinal) &&
             !unnamedDisplay.Contains(ReconnectAction("claude"), StringComparison.Ordinal),
-            "CLIENTS_TOOLS_UNNAMED_INFORMATION: tools listed by clients that did not name themselves are information, without a reconnect step");
+            "CLIENTS_TOOLS_UNNAMED_INFORMATION: tools listed by MCP traffic not attributed to Claude or Codex are information, without a reconnect step");
         // A note that asks for nothing carries no warning sign.
         AgentBrokerModule plainNote = Fixture();
         Notes(plainNote, "claude-native", "claude_update_tolerant_delivery: Claude Code 2.1.322 is not a reviewed build; it is woken because Windows verified Anthropic's signature.");
