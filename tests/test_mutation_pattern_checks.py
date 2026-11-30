@@ -582,8 +582,12 @@ class GuardsScoreCarryOver(ScratchCase):
         default, so the real AgentBroker worker path is never walked). patches: further (object, name, value) for this run."""
         guards = self.guards
         out = io.StringIO()
+        # The artefact watch's host exe and dll (N-guards-concurrent-build-01) are scratch paths unless a test names its own,
+        # so a real build of this tree during the unit tests cannot read as a change under a synthetic run.
+        defaults = ((guards, "EXE", str(self.scratch / "bin" / "absent-host.exe")),
+                    (guards, "HOST_DLL", str(self.scratch / "bin" / "absent-host.dll")))
         with contextlib.ExitStack() as stack:
-            for target, name, value in patches:
+            for target, name, value in tuple(defaults) + tuple(patches):
                 stack.enter_context(mock.patch.object(target, name, value))
             for name, value in (("RUN_TEMP", str(self.scratch / "run")), ("CASES", list(catalogue or cases)),
                                 ("OWNED_TREES", dict(owned or {})),
@@ -649,6 +653,45 @@ class GuardsScoreCarryOver(ScratchCase):
         self.assertIn("switch restore of P.csproj after a mutant of A.dll", text)
         self.assertIn("switch restores: 1 rebuild(s)", text)
         self.assertEqual([Path(self.tree.source(name)).read_bytes() for name in ("a.cs", "b.cs")], [b"clean\n"] * 2)
+
+    def watched_run(self, replace_on_call):
+        """N-guards-concurrent-build-01: two cases on one target, with a fixture host exe and dll standing for the real ones.
+        On the self-test call numbered replace_on_call (1 is the baseline), another build replaces the fixture host exe."""
+        p, (a,) = self.tree.project("P.csproj", [("A.dll", ["a.cs"], "alpha guard")])
+        host = self.scratch / "bin" / "Host.exe"
+        host_dll = self.scratch / "bin" / "Host.dll"
+        host.write_bytes(b"host exe as this run found it")
+        host_dll.write_bytes(b"host dll as this run found it")
+        real, calls = self.tree.watched_selftest, []
+
+        def selftest(flag, marker):
+            calls.append(flag)
+            if len(calls) == replace_on_call:
+                host.write_bytes(b"host exe from another build")
+            return real(flag, marker)
+
+        self.tree.watched_selftest = selftest
+        cases = [self.case("first case", p, self.tree.source("a.cs"), a, "alpha"),
+                 self.case("second case", p, self.tree.source("a.cs"), a, "alpha")]
+        code, text, rows = self.score(cases, patches=((self.guards, "EXE", str(host)), (self.guards, "HOST_DLL", str(host_dll))))
+        return code, text, rows, host
+
+    def test_GUARDS_WATCH_HOST_REPLACED_DURING_A_CASE_STOPS(self):
+        code, text, rows, host = self.watched_run(2)
+        self.assertEqual(code, 2, text)
+        self.assertEqual(rows["first case"][0], "NOT GRADED (an artefact changed under the run while its self-test ran)", text)
+        self.assertNotIn("second case", rows, text)
+        self.assertIn("CHANGED UNDER THIS RUN -- %s: " % host, text)
+        self.assertIn("STOPPED: the cases graded above stand; the rest were not run.", text)
+        self.assertEqual(Path(self.tree.source("a.cs")).read_bytes(), b"clean\n")
+
+    def test_GUARDS_WATCH_UNCHANGED_HOST_GRADES_EVERY_CASE(self):
+        # WITNESS: the same run with nothing replaced grades both cases, and the watch says what it hashed.
+        code, text, rows, _ = self.watched_run(0)
+        self.assertEqual(code, 0, text)
+        self.assertEqual([rows["first case"][0], rows["second case"][0]], ["FIRED", "FIRED"], text)
+        self.assertIn("artefact watch: 3 file(s) hashed at baseline", text)
+        self.assertNotIn("CHANGED UNDER THIS RUN", text)
 
     def test_GUARDS_CARRYOVER_TEMPLATE_RESTORES(self):
         # A csproj-None case (TEMPLATE, MODULE-SELFTESTS) after a built target counts as a switch; a second one after it does

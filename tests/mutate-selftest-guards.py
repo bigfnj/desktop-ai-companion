@@ -32523,6 +32523,15 @@ CASES = (
      b'    if len(thrown) == 1 and expect in thrown[0]:\n',
      None, None,
      MUTATION_UNITTESTS, None, 'test_OFFLINE_SCRIPTS_GRADE'),
+    # N-guards-concurrent-build-01: a host exe replaced while a case's self-test runs is graded again.
+    ("lane 1129-tools: the guards harness grades a case whose host exe changed under it (N-guards-concurrent-build-01)",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'                    JOURNAL.clear()\n'
+     b'            underneath = watch.changed()\n',
+     b'                    JOURNAL.clear()\n'
+     b'            underneath = []\n',
+     None, None,
+     MUTATION_UNITTESTS, None, 'test_GUARDS_WATCH_HOST_REPLACED_DURING_A_CASE_STOPS'),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
@@ -33534,6 +33543,44 @@ def artifact_sha256(path):
         return hashlib.sha256(handle.read()).hexdigest().upper()
 
 
+# N-guards-concurrent-build-01: a host build or a module build made in this tree while a run is in flight replaced the host
+# exe or a module DLL under it, and the run went on grading cases against artefacts it never built (twice in one session a
+# run lost its later filters that way and was re-run whole). The host exe and its DLL (the self-tests run inside them) and
+# every artefact a selected case grades are hashed once the baseline is clean, and again after each build THIS run makes;
+# any other change, seen before a mutant is written, before a case's build or after its self-test, stops the run with the
+# file named and that case NOT GRADED. A change made during this run's own build cannot be told apart from it.
+ARTEFACT_CHANGED = "CHANGED UNDER THIS RUN -- %s: %s after this run's last build, %s now; another build replaced it"
+
+
+def watched_artefacts(cases):
+    return sorted(set([EXE, HOST_DLL] + [case[5] for case in cases if case[5] is not None]))
+
+
+def artefact_state(path):
+    try:
+        return artifact_sha256(path)[:16] if os.path.isfile(path) else "absent"
+    except OSError as error:
+        return "unreadable (%s)" % os_error_text(error)
+
+
+class ArtefactWatch(object):
+    def __init__(self, paths):
+        self.paths = list(paths)
+        self.expected = {}
+
+    def snapshot(self):
+        self.expected = dict((path, artefact_state(path)) for path in self.paths)
+
+    def changed(self):
+        """ARTEFACT_CHANGED lines, one per watched file whose state is not the one this run last recorded."""
+        lines = []
+        for path in self.paths:
+            now = artefact_state(path)
+            if now != self.expected.get(path):
+                lines.append(ARTEFACT_CHANGED % (path, self.expected.get(path), now))
+        return lines
+
+
 def rebuild_problem(artifact, before_mtime, baseline_sha):
     """Why a mutant build does not prove the mutant reached `artifact`, or None (round 6, c). The timestamp must have
     advanced AND the SHA-256 must differ from the baseline build's: a timestamp alone is touched by a no-op rebuild, and
@@ -33758,6 +33805,11 @@ def score(plan):
     if tree_stops:
         return 2
     restore_head = worktree_head() if restore_sha else None
+    watch = ArtefactWatch(watched_artefacts(cases))
+    watch.snapshot()
+    print("artefact watch: %d file(s) hashed at baseline (the host exe and dll and every graded artefact); a change this "
+          "run did not build stops it" % len(watch.paths))
+    underneath = []
 
     fired = 0
     not_run = 0
@@ -33787,9 +33839,14 @@ def score(plan):
             # alike, so a restore after the write would compile this case's mutant. The same csproj needs none: this case's own
             # build recompiles what the last one changed. A sibling's clean bytes are proven at the next switch, not here,
             # because a mutant in shared source can rightly change a sibling (a ModuleKit const is inlined into CoreTests.dll).
+            underneath = watch.changed()
+            if underneath:
+                print("  %-52s NOT GRADED (an artefact changed under the run before its mutant was written)" % name)
+                break
             if dirty is not None and dirty[0] != csproj:
                 restore_log, restore_stops, seconds = restore_switched_target(dirty[0], restore_sha[dirty[0]], restore_head,
                                                                               dirty[1])
+                watch.snapshot()
                 switches += 1
                 switch_seconds += seconds
                 for line in restore_log:
@@ -33824,7 +33881,12 @@ def score(plan):
                 if csproj is None:
                     report, code, leak = watched_selftest(flag, marker)
                 else:
+                    underneath = watch.changed()
+                    if underneath:
+                        print("  %-52s NOT GRADED (an artefact changed under the run before its build)" % name)
+                        break
                     built, _ = build(csproj)
+                    watch.snapshot()
                     dirty = (csproj, artifact)
                     problem = rebuild_problem(artifact, before, baseline_sha.get(artifact)) if built else None
                     if not built:
@@ -33840,6 +33902,10 @@ def score(plan):
                 # Only once the original bytes are back: a restore that raises keeps the record for the next run.
                 if JOURNAL is not None:
                     JOURNAL.clear()
+            underneath = watch.changed()
+            if underneath:
+                print("  %-52s NOT GRADED (an artefact changed under the run while its self-test ran)" % name)
+                break
 
             if leak:
                 leaked = name
@@ -33883,6 +33949,12 @@ def score(plan):
             print(rebuild_output[-800:])
     print("switch restores: %d rebuild(s) of a switched-away target, %.1f s in all" % (switches, switch_seconds))
     if restore_stopped:
+        return 2
+    if underneath:
+        for line in underneath:
+            print(line)
+        print("STOPPED: the cases graded above stand; the rest were not run. Run them again once no other build is using "
+              "this tree.")
         return 2
     if leaked is not None:
         print("STOPPED after the case %r: the real Documents\\Remembrance changed while it ran (above), so no further case "
