@@ -8679,13 +8679,11 @@ Added in the second review (Codex REWORK on 87628fe2, 2026-11-27; the coordinato
   microphone, that is said beside it as the evidence it is. It is never "not in a call": a listener can be in a meeting
   without Teams holding the microphone. The state keeps its internal name, NotInCall; only what is said about it
   changed.
-- The read-only check is an AUDITED BOUNDARY, not a selection of the files that name a UI Automation type. Every C#
-  source Remembrance compiles, its own and the ones `Remembrance.csproj` links in, is read. The reader's closure over the
-  types those sources declare, and every file that names the reader or its seam, must be on the audited list:
-  TeamsCaptionSource, CaptionModel, CaptionLog, the captions partial and the linked MeetingAppMicrophone. Anything else
-  fails by name until it has been read and added. No compiled source, self-test code included, and not the probe, may
-  hold an acting call. A two-file fixture proves the check fails both ways naming the helper, and the probe's own
-  withholding function is run on synthetic identifiers, an address among them.
+- The compiled Remembrance self-test resolves the member targets and type references of the two caption reader files,
+  including nested and compiler-generated types. Project-defined dependencies must belong to the reader itself.
+  A generic formatting extension and a disposable scope exercise the compiled check. The source gate inventories
+  the two files declaring the reader namespace and every caller of the reader seam. It also scans linked sources,
+  self-test code and the probe for acting calls. The probe's masking check uses synthetic identifiers.
 
 ## Known ABI gaps
 

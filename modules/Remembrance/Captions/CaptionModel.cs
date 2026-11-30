@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace DesktopAICompanion.RemembranceModule
+namespace DesktopAICompanion.RemembranceModule.CaptionReader
 {
     /// <summary>
     /// Where live captions come from (N-remembrance-captions-01, lane bl/f): one read of what is on screen now. The shipped

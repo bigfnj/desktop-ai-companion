@@ -32913,6 +32913,25 @@ CASES = (
      "captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, to delete whole"),
 )
 
+# Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
+# the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
+CASES += (
+    ("remembrance compiled caption reader: a generic formatting extension",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"        internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5);\n",
+     b"        internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5);\n"
+     b"        private static int Format(int value) => value.Echo<int>();\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "compiled members and types stay within the two reviewed reader files: DesktopAICompanion.RemembranceModule.CaptionDependencyFixtureExtensions"),
+    ("remembrance compiled caption reader: a disposable in a using declaration",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"        internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5);\n",
+     b"        internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5);\n"
+     b"        private static int Format(int value)\n        {\n            using var scope = new CaptionDependencyFixtureScope();\n            return value;\n        }\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "compiled members and types stay within the two reviewed reader files: DesktopAICompanion.RemembranceModule.CaptionDependencyFixtureScope"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

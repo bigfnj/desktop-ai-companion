@@ -8580,21 +8580,14 @@ Assert-True ($s1129ImportFolder.Length -gt 0 -and [regex]::Matches($s1129ImportF
             $s1129WindowCode -cmatch 'public IntPtr Handle \{ get \{ return _handle; \} \}') 'lane 1129-studio: the skin folder picker is owned by the Studio window that opened it (N-studio-picker-owner-01)'
 
 # ---- lane bl/f ----
-# THE CAPTION READER ONLY LOOKS (N-remembrance-captions-01). Remembrance reads Microsoft Teams' live captions from its
-# window through UI Automation while a meeting runs, and nothing it does may reach the meeting: no control pattern, no
-# focus, no event handler, no input, no window message. The module self-test reads a synthetic window through the reader,
-# which proves what it reads, not what it leaves alone; this proves the second half over an AUDITED BOUNDARY (lane bl/f,
-# second review): every C# source Remembrance compiles, its own and the ones Remembrance.csproj links in, is read; the
-# reader's closure over the types those sources declare, and every file that names the reader or its seam, must be on the
-# audited list below, and one that is not fails by name until it has been read and added; and no compiled production
-# source, nor the owner's probe, may hold an acting call. Patterns are the only way to act through UI Automation, so
-# refusing every way to GET one covers every pattern method a helper could reach. A FIXTURE of two synthetic files, a
-# reader calling a helper on no list that focuses, must fail both ways naming the helper: that is the WITNESS.
+# The module self-test checks compiled references from the reader and its model. This source check inventories the
+# files declaring that namespace, callers of the reader seam, and acting calls across all module sources and the probe.
 $blfActs = '\b(InvokePattern|TogglePattern|SelectionItemPattern|ScrollPattern|ScrollItemPattern|ValuePattern|ExpandCollapsePattern|WindowPattern|TransformPattern|LegacyIAccessiblePattern)\b|\.SetFocus\(|\b(GetCurrentPattern|TryGetCurrentPattern|GetCachedPattern|TryGetCachedPattern)\(|\bAdd\w*EventHandler\(|\bSendInput\b|\bPostMessage\b|\bSendMessage\b|\bkeybd_event\b|\bmouse_event\b|\bSetForegroundWindow\b|\bSendKeys\b|\bSendWait\b'
 $blfRemembrance = Join-Path $repoRoot 'modules\Remembrance'
 $blfAudited = @('Captions\TeamsCaptionSource.cs', 'Captions\CaptionModel.cs', 'Captions\CaptionLog.cs', 'RemembranceModule.Captions.cs',
                 '..\..\shared\MeetingApps\MeetingAppMicrophone.cs')
-$blfSelfTestOnly = @('Captions\SyntheticCaptionsWindow.cs', 'Captions\CaptionSelfCheck.cs', 'Captions\CaptionModuleSelfCheck.cs')
+$blfSelfTestOnly = @('Captions\SyntheticCaptionsWindow.cs', 'Captions\CaptionSelfCheck.cs', 'Captions\CaptionModuleSelfCheck.cs',
+                     'Captions\CaptionReaderDependencySelfCheck.cs')
 $blfSources = [ordered]@{}
 Get-ChildItem -LiteralPath $blfRemembrance -Recurse -Filter '*.cs' -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' } |
     Sort-Object FullName | ForEach-Object {
@@ -8606,69 +8599,38 @@ foreach ($blfLink in @($blfProjectDoc.SelectNodes('//*[local-name()="Compile"][@
     $blfInclude = $blfLink.GetAttribute('Include')
     $blfSources[$blfInclude] = Remove-LineComments (Get-Content -LiteralPath (Join-Path $blfRemembrance $blfInclude) -Raw)
 }
-# THE READER'S DEPENDENCY RULE (third review): the reader and its model may use no type and no method declared in any
-# other compiled file. A closure over TYPE names missed a call that names no type, an extension method ("s.Shout()")
-# above all; a METHOD name declared outside, in call form, now fails too, so the extension form and the static form of
-# one helper get the same verdict. A name the reader side declares itself is its own; the two BCL member names below are
-# also declared by module files, and are the List<T>.Add and Process.Dispose the reader calls. Every other file that
-# names the reader or its seam must be on the audited list.
 $blfReaderSide = @('Captions\TeamsCaptionSource.cs', 'Captions\CaptionModel.cs')
-$blfBclNames = @('Add', 'Dispose')
 $blfAuditBoundary = {
-    param($Sources, [string[]] $Audited, [string[]] $SelfTestOnly, [string[]] $ReaderSide, [string[]] $BclNames)
-    $typeDecl = '\b(?:class|struct|interface|enum|delegate\s+[\w<>\[\],\.\?]+)\s+([A-Za-z_]\w*)'
-    $methodDecl = '(?m)(?:^|[;{}])\s*(?:(?:public|internal|private|protected|static|override|async|virtual|sealed|new|unsafe|extern|readonly|partial)\s+)+[\w<>\[\],\.\?]+(?:\s*<[^>]*>)?\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\('
-    $code = @{}
-    foreach ($k in @($Sources.Keys)) { $code[$k] = [regex]::Replace($Sources[$k], '(?m)^\s*(namespace|using)\b.*$', '') }
-    $own = @{}
-    $outside = @{}
-    foreach ($k in @($Sources.Keys)) {
-        $into = if ($ReaderSide -contains $k) { $own } else { $outside }
-        foreach ($m in [regex]::Matches($code[$k], $typeDecl)) { $n = 'T:' + $m.Groups[1].Value; if (-not $into.ContainsKey($n)) { $into[$n] = @() }; if ($into[$n] -notcontains $k) { $into[$n] += $k } }
-        foreach ($m in [regex]::Matches($code[$k], $methodDecl)) { $n = 'M:' + $m.Groups[1].Value; if (-not $into.ContainsKey($n)) { $into[$n] = @() }; if ($into[$n] -notcontains $k) { $into[$n] += $k } }
-    }
-    $uses = @()
-    $useFiles = @()
-    foreach ($f in $ReaderSide) {
-        if (-not $code.ContainsKey($f)) { continue }
-        foreach ($key in @($outside.Keys)) {
-            $n = $key.Substring(2)
-            if ($own.ContainsKey('T:' + $n) -or $own.ContainsKey('M:' + $n) -or $BclNames -ccontains $n) { continue }
-            $pattern = if ($key.StartsWith('T:')) { '\b' + [regex]::Escape($n) + '\b' } else { '\b' + [regex]::Escape($n) + '\s*\(' }
-            if ($code[$f] -cmatch $pattern) {
-                $uses += ($f + ' uses ' + $n + ' (' + ($outside[$key] -join ', ') + ')')
-                $useFiles += $outside[$key]
-            }
-        }
-    }
-    $callers = @(@($Sources.Keys) | Where-Object { $ReaderSide -notcontains $_ -and $code[$_] -cmatch '\b(TeamsCaptionSource|ICaptionSource)\b' })
-    $unlisted = @(@(@($useFiles) + @($callers | Where-Object { $Audited -notcontains $_ -and $SelfTestOnly -notcontains $_ })) | Sort-Object -Unique)
-    $acts = @(foreach ($k in @($Sources.Keys)) { foreach ($m in [regex]::Matches($Sources[$k], $blfActs)) { $k + ': ' + $m.Value } })
-    return [pscustomobject]@{ Uses = $uses; Callers = $callers; Unlisted = $unlisted; Acts = $acts }
+    param($Sources, [string[]] $Audited, [string[]] $SelfTestOnly, [string[]] $ReaderSide)
+    $readerNamespace = '(?m)^\s*namespace\s+DesktopAICompanion\.RemembranceModule\.CaptionReader\b'
+    $namespaces = @($Sources.Keys | Where-Object { $Sources[$_] -cmatch $readerNamespace })
+    $misplaced = @(foreach ($file in $namespaces) { if ($ReaderSide -notcontains $file) { $file } })
+    $missing = @(foreach ($file in $ReaderSide) {
+        if ($namespaces -notcontains $file -or [regex]::Matches($Sources[$file], '(?m)^\s*namespace\s+').Count -ne 1) { $file }
+    })
+    $callers = @($Sources.Keys | Where-Object { $ReaderSide -notcontains $_ -and $Sources[$_] -cmatch '\b(TeamsCaptionSource|ICaptionSource)\b' })
+    $unlisted = @($callers | Where-Object { $Audited -notcontains $_ -and $SelfTestOnly -notcontains $_ })
+    $acts = @(foreach ($file in $Sources.Keys) { foreach ($m in [regex]::Matches($Sources[$file], $blfActs)) { $file + ': ' + $m.Value } })
+    return [pscustomobject]@{ Callers = $callers; Unlisted = @($unlisted + $misplaced + $missing | Sort-Object -Unique); Acts = $acts }
 }
 $blfFixture = [ordered]@{
-    'Captions\TeamsCaptionSource.cs' = 'internal sealed class TeamsCaptionSource { public void Read(object e) { UiaHelper.Touch(e); } }'
-    'Captions\UiaHelper.cs' = 'internal static class UiaHelper { public static void Touch(dynamic e) { e.SetFocus(); } }'
+    'Reader.cs' = "namespace DesktopAICompanion.RemembranceModule.CaptionReader { internal interface ICaptionSource {} }"
+    'Caller.cs' = 'internal class Caller { ICaptionSource reader; }'
 }
-$blfFixtureRun = & $blfAuditBoundary $blfFixture @('Captions\TeamsCaptionSource.cs') @() @('Captions\TeamsCaptionSource.cs') @()
-# Codex's harmless equivalence fixture: one formatting helper, called in extension form and in static form.
-$blfLabels = 'internal static class Labels { public static string Shout(this string s) { return s; } }'
-$blfExtensionRun = & $blfAuditBoundary ([ordered]@{ 'Reader.cs' = 'internal sealed class TeamsCaptionSource { string R(string s) { return s.Shout(); } }'; 'Labels.cs' = $blfLabels }) @('Reader.cs') @() @('Reader.cs') @()
-$blfStaticRun = & $blfAuditBoundary ([ordered]@{ 'Reader.cs' = 'internal sealed class TeamsCaptionSource { string R(string s) { return Labels.Shout(s); } }'; 'Labels.cs' = $blfLabels }) @('Reader.cs') @() @('Reader.cs') @()
-$blfReal = & $blfAuditBoundary $blfSources $blfAudited $blfSelfTestOnly $blfReaderSide $blfBclNames
+$blfFixtureRun = & $blfAuditBoundary $blfFixture @() @() @('Reader.cs')
+$blfReal = & $blfAuditBoundary $blfSources $blfAudited $blfSelfTestOnly $blfReaderSide
 $blfProbePath = Join-Path $repoRoot 'tools\remembrance\Describe-TeamsCaptions.ps1'
 $blfProbe = Remove-PsLineComments (Get-Content -LiteralPath $blfProbePath -Raw)
-Assert-True (@($blfFixtureRun.Unlisted) -join ',' -ceq 'Captions\UiaHelper.cs' -and @($blfFixtureRun.Acts) -join ',' -ceq 'Captions\UiaHelper.cs: .SetFocus(' -and
-    (@($blfExtensionRun.Unlisted) -join ',') -ceq 'Labels.cs' -and (@($blfStaticRun.Unlisted) -join ',') -ceq 'Labels.cs' -and
+Assert-True ((@($blfFixtureRun.Unlisted) -join ',') -ceq 'Caller.cs' -and
     'x.GetCachedPattern(p)' -cmatch $blfActs -and 'Automation.AddStructureChangedEventHandler(' -cmatch $blfActs -and
     $blfReal.Callers -contains 'RemembranceModule.Captions.cs' -and
     $blfSources.Contains('..\..\shared\MeetingApps\MeetingAppMicrophone.cs') -and
     @($blfSelfTestOnly | Where-Object { $blfSources.Contains($_) }).Count -eq $blfSelfTestOnly.Count -and
     $blfProbe -cmatch '\$Window\.GetUpdatedCache\(\$request\)') (
-    'lane bl/f: WITNESS a synthetic reader calling an unlisted helper that focuses fails both ways naming the helper, a helper called in extension form and in static form gets the same verdict, and the real scan reached the caller, the linked sources and the probe')
+    'lane bl/f: WITNESS an unlisted caller is named and the source scan includes acting calls, linked sources and the probe')
 Assert-True ($blfReal.Unlisted.Count -eq 0) (
-    "lane bl/f: the caption reader's audited boundary: the reader uses no type or method declared outside it, and every caller of the reader is audited" +
-    $(if ($blfReal.Unlisted.Count) { ' -- not audited: ' + ($blfReal.Unlisted -join ', ') + '; ' + ($blfReal.Uses -join '; ') } else { '' }))
+    "lane bl/f: the caption reader's audited boundary contains its two source files and every caller of the reader seam" +
+    $(if ($blfReal.Unlisted.Count) { ' -- not audited: ' + ($blfReal.Unlisted -join ', ') } else { '' }))
 $blfProbeActs = @([regex]::Matches($blfProbe, $blfActs) | ForEach-Object { 'tools\remembrance\Describe-TeamsCaptions.ps1: ' + $_.Value })
 $blfFound = @($blfReal.Acts) + $blfProbeActs
 Assert-True ($blfFound.Count -eq 0) (

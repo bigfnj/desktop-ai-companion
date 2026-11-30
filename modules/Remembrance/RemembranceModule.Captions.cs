@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using DesktopAICompanion.MeetingApps;
 using DesktopAICompanion.Modules;
 
+using DesktopAICompanion.RemembranceModule.CaptionReader;
+
 namespace DesktopAICompanion.RemembranceModule
 {
     /// <summary>

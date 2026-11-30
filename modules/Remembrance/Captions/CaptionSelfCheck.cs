@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
+using DesktopAICompanion.RemembranceModule.CaptionReader;
+
 namespace DesktopAICompanion.RemembranceModule
 {
     /// <summary>
@@ -30,6 +32,7 @@ namespace DesktopAICompanion.RemembranceModule
         /// <summary>Every captions check: the pure log, where the files go, and the module end to end.</summary>
         internal static void Run(Action<string, bool> check)
         {
+            CaptionReaderDependencySelfCheck.Run(check);
             RunLog(check);
             string scratch = Path.Combine(Path.GetTempPath(), "dp-remembrance-captions-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             try { RunStore(check, scratch); }

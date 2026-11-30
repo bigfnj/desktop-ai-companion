@@ -6,6 +6,8 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
 
+using DesktopAICompanion.RemembranceModule.CaptionReader;
+
 namespace DesktopAICompanion.RemembranceModule
 {
     /// <summary>

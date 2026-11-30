@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows.Automation;
 
-namespace DesktopAICompanion.RemembranceModule
+namespace DesktopAICompanion.RemembranceModule.CaptionReader
 {
     /// <summary>
     /// Reads Microsoft Teams' live captions from its own window through UI Automation (N-remembrance-captions-01, lane bl/f;

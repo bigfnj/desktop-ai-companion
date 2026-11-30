@@ -7354,16 +7354,16 @@ CASES = (
      b"    if ($Text -match '\\s') { return '<withheld: has spaces, ' + $Text.Length + ' chars>' }\n",
      b"",
      "lane bl/f: the captions probe withholds an id or class with a space"),
-    # The second review: an audited boundary over the reader's reach, a scan of every compiled source, a behavioural "@".
-    ("lane bl/f: the caption reader reaches a helper nobody audited",
-     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
-     b'        internal const string TeamsProcessName = "ms-teams";\n',
-     b'        internal const string TeamsProcessName = "ms-teams"; internal static readonly int Unaudited = SummaryPrompt.MaximumCharacters;\n',
+    # Reader dependencies are graded in the compiled module. These checks cover file ownership, callers and the probe.
+    ("remembrance caption reader: an unrelated source declares the reader namespace",
+     os.path.join(REPO, "modules", "Remembrance", "CaptureStore.cs"),
+     b"namespace DesktopAICompanion.RemembranceModule\n",
+     b"namespace DesktopAICompanion.RemembranceModule.CaptionReader\n",
      "lane bl/f: the caption reader's audited boundary"),
     ("lane bl/f: a file nobody audited holds the reader's seam",
      os.path.join(REPO, "modules", "Remembrance", "CaptureStore.cs"),
      b'        internal const string CaptionsSuffix = ".captions.txt";\n',
-     b'        internal const string CaptionsSuffix = ".captions.txt"; internal static ICaptionSource Unaudited;\n',
+     b'        internal const string CaptionsSuffix = ".captions.txt"; internal static CaptionReader.ICaptionSource Unaudited;\n',
      "lane bl/f: the caption reader's audited boundary"),
     ("lane bl/f: a compiled source off the reader's path focuses an element",
      os.path.join(REPO, "modules", "Remembrance", "FollowUp.cs"),
@@ -7375,12 +7375,6 @@ CASES = (
      b"    if ($Text.IndexOf('@') -ge 0) { return '<withheld: contains @>' }\n",
      b"",
      "lane bl/f: the captions probe withholds an id or class with a space"),
-    # The third review: a helper called in extension form names no type; the dependency rule catches it by its method.
-    ("lane bl/f: the caption reader calls a helper in extension form",
-     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
-     b"        internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5);\n",
-     b"        internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5); static string Unaudited(string s) { return s.Sanitize(); }\n",
-     "lane bl/f: the caption reader's audited boundary"),
 )
 
 
