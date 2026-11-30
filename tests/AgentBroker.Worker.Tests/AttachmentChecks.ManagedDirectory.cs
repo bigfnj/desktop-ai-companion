@@ -19,6 +19,8 @@ internal static partial class AttachmentChecks
         };
         var denied = new AttachmentStore(data, broker, true, null, null, observations);
         check(!File.Exists(denied.ReadmePath), "ATTACHMENTS_ROOT_README: startup leaves an unapproved managed directory untouched");
+        check(denied.View().QuarantineUnavailable == true,
+            "ATTACHMENTS_ROOT_STATUS: the startup snapshot reports a refused managed directory before any transfer");
 
         restricted = false;
         var files = new AttachmentStore(data, broker, true, null, null, observations);
@@ -63,5 +65,51 @@ internal static partial class AttachmentChecks
         restricted = false;
         check(!files.HasVerified(peer, incoming, entry) && !File.Exists(received),
             "ATTACHMENTS_ROOT_RECOVERY: ordinary cleanup works again after directory validation succeeds");
+        check(files.View().QuarantineUnavailable != true,
+            "ATTACHMENTS_ROOT_STATUS_RECOVERS: ordinary storage reports healthy after the refused directory is usable again");
+        ConfiguredDirectoryChecks(check);
+    }
+
+    private static void ConfiguredDirectoryChecks(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("attachment-configured-directory");
+        using var broker = new BrokerStore(Path.Combine(scratch.Root, "store"));
+        string target = Directory.CreateDirectory(Path.Combine(scratch.Root, "redirected-profile")).FullName;
+        string alias = Path.Combine(scratch.Root, "configured-profile");
+        HandoffClientChecks.CreateJunction(alias, target);
+        try
+        {
+            // The owner selected a folder inside this redirected profile. The data folder does not yet exist.
+            var files = new AttachmentStore(Path.Combine(alias, "data"), broker, true);
+            string physicalData = Path.Combine(target, "data");
+            check(File.Exists(Path.Combine(physicalData, "attachments", "README.txt")),
+                "ATTACHMENTS_CONFIGURED_ROOT: first use creates the attachment README in the configured profile");
+            byte[] body = "ordinary profile attachment"u8.ToArray();
+            string source = Source(scratch.Root, "ordinary.txt", body);
+            Guid peer = Guid.NewGuid(), outgoing = Guid.NewGuid(), incoming = Guid.NewGuid();
+            string envelope = files.Stage(outgoing, "Fixture", [source], out var discard);
+            var entry = new AttachmentEntry(0, "ordinary.txt", body.Length, Hash(body));
+            files.PublishVerified(peer, incoming, entry, body, envelope);
+            check(files.HasVerified(peer, incoming, entry) && files.OutboxBytes == body.Length &&
+                Path.GetFullPath(files.Root).Equals(Path.Combine(physicalData, "attachments"), StringComparison.OrdinalIgnoreCase),
+                "ATTACHMENTS_CONFIGURED_TRANSFER: ordinary staging and verified publication use the resolved data directory");
+            discard();
+            files.DeleteInbox(peer, incoming);
+            check(!Directory.Exists(files.OutboxFolder(outgoing)) && !Directory.Exists(files.InboxFolder(peer, incoming)) &&
+                files.View().QuarantineUnavailable != true,
+                "ATTACHMENTS_CONFIGURED_CLEANUP: the configured profile supports ordinary cleanup and reports healthy storage");
+        }
+        finally { Directory.Delete(alias); }
+
+        // A transiently unusable configuration must keep the broker available and recover on its sweep.
+        string unavailable = Source(scratch.Root, "not-a-directory", [42]);
+        var recovering = new AttachmentStore(unavailable, broker, true);
+        check(recovering.View().QuarantineUnavailable == true && recovering.View().ReadmePath is null,
+            "ATTACHMENTS_BASE_UNAVAILABLE: status remains readable when the selected data directory is unavailable");
+        File.Delete(unavailable);
+        Directory.CreateDirectory(unavailable);
+        recovering.Sweep();
+        check(recovering.View().QuarantineUnavailable != true && File.Exists(recovering.ReadmePath),
+            "ATTACHMENTS_BASE_RESTORED: the next sweep restores attachment storage after the data directory becomes usable");
     }
 }

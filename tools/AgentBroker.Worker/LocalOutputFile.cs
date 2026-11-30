@@ -163,6 +163,42 @@ internal static class LocalOutputFile
     internal static string? CleanupReport(Exception error) =>
         error.Data[CleanupDataKey] is TemporaryNotRemoved ? TemporaryNotRemoved : null;
 
+    // The broker owner chooses this directory. Follow that choice once, including a redirected
+    // profile. A new data directory inherits its nearest existing parent's physical location.
+    // Names supplied by a message are never resolved here.
+    internal static string ResolveConfiguredDirectory(string configured)
+    {
+        if (configured.Length < 3 || !char.IsAsciiLetter(configured[0]) ||
+            configured[1] != ':' || configured[2] != Path.DirectorySeparatorChar)
+            throw new InvalidDataException("invalid_output_path");
+        var missing = new Stack<string>();
+        string existing = configured;
+        while (true)
+        {
+            try
+            {
+                if ((File.GetAttributes(existing) & FileAttributes.Directory) == 0)
+                    throw new InvalidDataException("invalid_output_path");
+                break;
+            }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                missing.Push(Path.GetFileName(existing));
+                existing = Path.GetDirectoryName(existing) ?? throw new InvalidDataException("invalid_output_path", error);
+            }
+        }
+        using var handle = CreateFileW(@"\\?\" + existing, FileReadAttributes, FileShareRead | FileShareWrite | FileShareDelete,
+            IntPtr.Zero, OpenExisting, FileFlagBackupSemantics, IntPtr.Zero);
+        if (handle.IsInvalid) throw Unavailable(Marshal.GetLastPInvokeError());
+        string? finalPath = FinalPath(handle, VolumeNameDos);
+        if (finalPath is null || !finalPath.StartsWith(@"\\?\", StringComparison.Ordinal) || finalPath.Length < 7 ||
+            !char.IsAsciiLetter(finalPath[4]) || finalPath[5] != ':' || finalPath[6] != Path.DirectorySeparatorChar)
+            throw new InvalidDataException("invalid_output_path");
+        string physical = finalPath[4..];
+        foreach (string component in missing) physical = Path.Combine(physical, component);
+        return Path.TrimEndingDirectorySeparator(physical);
+    }
+
     // Step 2. The returned handle holds the validated parent for the whole publication: FILE_TRAVERSE makes it take part in
     // share checks and FILE_SHARE_DELETE is withheld, so nobody can rename or delete it, and on NTFS no ancestor can be
     // renamed while it is open (MS-FSA 2.1.4.2). canon is the file system's DOS spelling (the pin); volume is the volume

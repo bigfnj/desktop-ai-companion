@@ -2213,7 +2213,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # S-013b); measured 69 and 63 by the campaign-6 baselines (lanes/F/round6). F round 7 (DECISIONS 127):
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 81,
+                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 88,
                    ("network", ("--attachments-only",)): 83,
                    ("network", ATTACHMENT_LIFECYCLE_GROUP): 19, ("network", ATTACHMENT_FINISH_GROUP): 15}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
@@ -2928,7 +2928,17 @@ WITNESSES += (Witness("attachment-root-ordinary-create", ATTACHMENT_STORE, "work
     (("using var directory = HoldManagedDirectory(folder, create: true);\n                for (int index",
       "using var directory = HoldManagedDirectory(folder);\n                for (int index", 1),),
     "ATTACHMENTS_ROOT_CREATE: normal first use creates and validates each missing staging directory"),)
-EXPECTED_COUNTS[("worker", ATTACHMENT_ROOT_GROUP)] = 9
+WITNESSES += (
+    Witness("attachment-configured-requires-typed-base", "tools/AgentBroker.Worker/LocalOutputFile.cs", "worker", ATTACHMENT_ROOT_GROUP,
+            (("        string physical = finalPath[4..];",
+              "        string physical = finalPath[4..];\n        if (!string.Equals(physical, existing, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(\"invalid_output_path\");", 1),),
+            "ATTACHMENTS_CONFIGURED_ROOT: first use creates the attachment README in the configured profile"),
+    Witness("attachment-directory-status-omitted", ATTACHMENT_STORE, "worker", ATTACHMENT_ROOT_GROUP,
+            (("        (resolvedDirectory is null || Volatile.Read(ref refusedDirectory) is not null);",
+              "        resolvedDirectory is null;", 1),),
+            "ATTACHMENTS_ROOT_STATUS: the startup snapshot reports a refused managed directory before any transfer"),
+)
+EXPECTED_COUNTS[("worker", ATTACHMENT_ROOT_GROUP)] = 16
 
 WITNESSES += (Witness("attachment-finish-current-clears-deferral", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
     (("if (!pulls.ContainsKey(key)) firstPull.Remove(key);",

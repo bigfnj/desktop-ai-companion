@@ -28,6 +28,7 @@ public sealed partial class AgentBrokerModule
 
     private void LoadAttachmentValues(IDictionary<string, string> values) => values["attachments"] = AttachmentsText();
 
+    internal const string AttachmentStorageWarning = "An attachment folder is unavailable. Check write access, local NTFS storage and links inside the attachments folder.";
     internal const string AttachmentsWaitingText = "On in settings, but no running broker reports attachments on (see Status).";
     internal const string AttachmentsStillOnText = "Off in settings, but the running broker still sends files and may accept them from allowed brokers until it restarts.";
     internal const string AttachmentsUnsavedText = "On, but a change to the allow list is not saved yet. The broker retries about once a minute; a restart before then could bring back the old list.";
@@ -47,12 +48,11 @@ public sealed partial class AgentBrokerModule
         if (view?.PolicyUnsaved == true) return view.Enabled ? AttachmentsUnsavedText : AttachmentsUnsavedOffText;
         if (!settings.AttachmentsEnabled && !running)
             return "Off. When on, an agent can send up to 4 files (8 MiB each, 16 MiB per message) to a session here or on a paired broker that has attachments on and allows this one; files accepted from a paired broker are checked, quarantined and marked as downloaded from the internet.";
+        if (running && view?.QuarantineUnavailable == true) return AttachmentStorageWarning;
         if (!settings.AttachmentsEnabled) return AttachmentsStillOnText;
         if (!running)
             return AttachmentsWaitingText + " " + caps + "; files accepted from a paired broker are quarantined and marked as downloaded from the internet.";
-        // F-6: the worker could not store a received file (its data folder is not plain local NTFS, or access is denied).
-        if (view?.QuarantineUnavailable == true)
-            return "On, but a received file could not be stored: the broker's data folder failed its local NTFS folder checks, or access to it was denied, so files sent here are refused while that lasts. " + caps + ".";
+
         if (view?.PolicyUnreadable == true)
             return "On, but the allow list could not be read, so no broker may send files here until one is allowed under Brokers or a restart reads it. " + caps + "; files accepted from a paired broker are quarantined and marked as downloaded from the internet.";
         int allowed = view?.AllowedBrokers.Length ?? 0;
@@ -186,6 +186,13 @@ public sealed partial class AgentBrokerModule
             var onView = view with { Attachments = new AttachmentsView(true, [a.BrokerId], 2, 3 * 1024 * 1024, null, false) };
             module.ApplyStatus(new(true, false, "standby", onView));
             string on = module.AttachmentsText();
+            module.ApplyStatus(new(true, false, "standby", onView with { Attachments = onView.Attachments! with { QuarantineUnavailable = true } }));
+            string storageText = pane.Load()["attachments"];
+            bool storageShown = storageText == AttachmentStorageWarning && storageText.Length <= 280 &&
+                pane.Load()["status"].Contains(AttachmentStorageWarning, StringComparison.Ordinal);
+            module.ApplyStatus(new(true, false, "standby", onView));
+            check(storageShown && !pane.Load()["status"].Contains(AttachmentStorageWarning, StringComparison.Ordinal),
+                "ATTACHMENTS_STORAGE_VISIBLE: Status and File attachments show the storage refusal and clear it on recovery");
             module.ApplyStatus(new(true, false, "standby", view with { Attachments = new AttachmentsView(false, [a.BrokerId], 0, 0, null, false) }));
             module.settings = module.settings with { AttachmentsEnabled = false };
             string off = module.AttachmentsText();
