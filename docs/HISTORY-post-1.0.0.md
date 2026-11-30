@@ -1960,6 +1960,22 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: AgentBroker 1.10.12 (2026-11-30)
+
+The Clients pane checks Claude and Codex setup when the broker endpoint becomes ready. A settings restart triggers a fresh check, even on the same endpoint. Connect still checks its result if an automatic check was already running. If the broker restarts while Connect waits, the obsolete request ends there (`5d95a733`, `be244922`).
+
+When at least one of a client's chats receives at its own address and no registered inbox is attributed to that client, its Inbox row says "not needed". After a Claude or Codex update, the note saying delivery can continue to the publisher-verified build appears without a warning sign. When other MCP traffic listed tools but the broker cannot attribute that list to Claude or Codex, the pane says so without asking the user to reconnect. The worker can also credit an unnamed request to the client that initialized the same connection. A generic inbox gets a client label only when its own registration request identifies that client (`f2e689d1`, `6655df48`, `78912f91`).
+
+When Codex wake is unavailable, the pane groups affected chats by the reason AgentBroker can report. It distinguishes a time limit from cancellation, a program file in use from access denied, and a file comparison Windows could not perform from a confirmed mismatch. Long lists continue on the next line. The wake event records a fixed reason code, and a chat with Receive can still read its inbox (`115c0a0a`).
+
+Seven AgentBroker test programs passed 4,792 assertions. Worker passed 2,715 and Network passed 365 in both ordinary and elevated runs. Removing the image-reason group reduced Worker to 2,694 assertions. Removing a single connection-attribution check reduced it to 2,714. Both fell below the new minimum of 2,715 (`d03dccd2`). The 39.7-minute source gate reported one failure because the published payload and catalog still offered 1.10.11. Two unrelated Blinking LED checks that press a real key were withheld.
+
+Two separate builds of `9900cb15` produced byte-identical source manifests, output receipts and ZIPs. The 357-file ZIP was 51,797,102 bytes (SHA-256 prefix `dc89d89d`). Of those files, only the module and worker DLLs changed from 1.10.11. On both a source-built host and a private copy of installed host 1.13.1, the packaged module passed 824 assertions and all nine host checks.
+
+The payload commit `910f7c1b` published the ZIP and `deeb4367` advertised it in the catalog. The freshness check passed before master advanced from `42bbd9d5` to `deeb4367`. At 11:29 a.m. Pacific on November 30 the updater's public catalog matched the committed file byte for byte, and the ZIP at the address it listed matched the independently built archive.
+
+CI on `deeb4367` passed. The x64 build, test and packaging job took 35 minutes 49 seconds. The workflow skipped its manual leak soak. [GitHub Actions run 46495269249](https://github.com/bigfnj/desktop-ai-companion/actions/runs/46495269249)
+
 ## 🚢 Released: AgentBroker 1.10.11 (2026-11-30)
 
 AgentBroker 1.10.11 fixes attachment storage and retries. When attachments are on, Status reports a storage
