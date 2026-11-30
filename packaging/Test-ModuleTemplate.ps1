@@ -573,7 +573,11 @@ function Invoke-TemplateDotnetNew([string[]]$Arguments, [switch]$CallerHome) {
     try { return @(& dotnet new @Arguments 2>&1 | ForEach-Object { "$_" }) }
     finally {
         $ErrorActionPreference = $previousPreference
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        # A caller without the variable gets none back, not an empty one (pwsh sets '' for $null; N-tools-pwsh-null-env-restore-01).
+        foreach ($name in $saved.Keys) {
+            if ($null -eq $saved[$name]) { Remove-Item -LiteralPath ('Env:' + $name) -ErrorAction SilentlyContinue }
+            else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        }
     }
 }
 

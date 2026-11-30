@@ -55,6 +55,8 @@ $checks = @(
     @{ Name = 'Test-MutationHarnessRestoration.py'; Relative = 'tests/Test-MutationHarnessRestoration.py'; Summary = 'MutationRestorationChecks=1'; New = $true },
     @{ Name = 'run_mutation_capture_checks.py'; Relative = 'tests/run_mutation_capture_checks.py'; Summary = 'MutationCaptureChecks=1; Failures=0; Errors=0; Skipped=0'; New = $true },
     @{ Name = 'mutate-selftest-guards.py --check-patterns'; Relative = 'tests/mutate-selftest-guards.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
+    @{ Name = 'mutate-hardening-guards.py --check-patterns'; Relative = 'tests/mutate-hardening-guards.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
+    @{ Name = 'mutate-offline-scripts.py --check-patterns'; Relative = 'tests/mutate-offline-scripts.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
     @{ Name = 'run_agentbroker_hygiene_mutations.py --check'; Relative = 'tests/run_agentbroker_hygiene_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check'); New = $true },
     @{ Name = 'run_agentbroker_pin_diagnostic_mutations.py --check'; Relative = 'tests/run_agentbroker_pin_diagnostic_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check'); New = $true },
     @{ Name = 'test_shimeji_parity_policy.py --check'; Relative = 'tests/test_shimeji_parity_policy.py'; Summary = 'RESULT=PASS'; Args = @('--check'); New = $true },
@@ -194,8 +196,11 @@ if ([Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process') 
     }
 }
 finally {
-    [Environment]::SetEnvironmentVariable('OFFLINE_DISPATCH_FAILURE', $oldFailure, 'Process')
-    [Environment]::SetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', $oldSilent, 'Process')
+    # A caller without them gets them back absent, not empty (pwsh sets '' for $null; N-tools-pwsh-null-env-restore-01).
+    if ($null -eq $oldFailure) { Remove-Item -LiteralPath 'Env:OFFLINE_DISPATCH_FAILURE' -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable('OFFLINE_DISPATCH_FAILURE', $oldFailure, 'Process') }
+    if ($null -eq $oldSilent) { Remove-Item -LiteralPath 'Env:OFFLINE_DISPATCH_SILENT' -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', $oldSilent, 'Process') }
     $resolved = [IO.Path]::GetFullPath($scratch)
     if (-not $resolved.StartsWith(($scratchBase.TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase) -or
         [IO.Path]::GetFileName($resolved) -cnotmatch '^offline-dispatch-[0-9a-f]{32}$') { throw 'Dispatch fixture cleanup boundary invalid.' }

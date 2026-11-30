@@ -59,6 +59,39 @@ param([switch]$ParityOnly, [Alias('PythonPath')][string]$PythonExecutable = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# WINDOWS POWERSHELL GETS ITS OWN MODULE PATH (N-tools-offline-checks-under-51-01). Started as powershell.exe from a pwsh 7
+# parent, this runner inherited pwsh's PSModulePath with the PowerShell 7 module folders first, and the 5.1 engine then
+# autoloaded Get-FileHash from the 7-only Microsoft.PowerShell.Utility manifest it cannot run: Test-InstallerPathSafety.ps1
+# failed on "Get-FileHash is not recognized", and Test-InstallerMsiLogObservation.ps1's no-target fake caller with it, on a
+# clean tree (2026-11-28). Under the Desktop edition this process keeps only the WindowsPowerShell entries it inherited
+# plus the two system defaults (the block tests/runtime-hardening-selftest.ps1 and tests/run-gate.ps1 run), so its
+# in-process checks and every child it starts get that path. Under pwsh the process path is left alone, and the Python
+# children (test_shimeji_parity_scripts.py starts this runner again in Windows PowerShell) are handed the Windows
+# PowerShell path for their run. Either way the run says which path its Windows PowerShell children get, and the
+# caller's value is put back on every exit (the trap for a failing run, the last line for a passing one).
+function Get-WindowsPowerShellModulePath([string]$Inherited) {
+    $kept = @(($Inherited -split ';') | Where-Object { $_ -and $_ -match '(?i)windowspowershell' })
+    foreach ($default in @((Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'),
+                           (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'))) {
+        if (-not @($kept | Where-Object { $_ -ieq $default }).Count) { $kept += $default }
+    }
+    return ($kept -join ';')
+}
+$originalModulePath = $env:PSModulePath
+$windowsModulePath = Get-WindowsPowerShellModulePath $originalModulePath
+$inheritedModuleEntries = @(([string]$originalModulePath -split ';') | Where-Object { $_ })
+$droppedModuleEntries = @($inheritedModuleEntries | Where-Object { $_ -notmatch '(?i)windowspowershell' })
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $env:PSModulePath = $windowsModulePath
+    Write-Host ('PSModulePath: Windows PowerShell ' + $PSVersionTable.PSVersion + ' runner; this process and its children use ' +
+        'the Windows PowerShell default module path (' + $droppedModuleEntries.Count + ' inherited non-Windows PowerShell entries dropped)')
+}
+else {
+    Write-Host ('PSModulePath: PowerShell ' + $PSVersionTable.PSVersion + ' runner; its Python children, which start Windows ' +
+        'PowerShell, get the Windows PowerShell default module path (' + $droppedModuleEntries.Count + ' inherited entries left out)')
+}
+trap { $env:PSModulePath = $originalModulePath; break }
+
 $failures = New-Object 'Collections.Generic.List[string]'
 $ran = 0
 
@@ -290,6 +323,15 @@ Invoke-CheckedChild 'run_mutation_capture_checks.py' $PythonExecutable `
 # N-audit-1106-344 found the agentflow harness's check of this kind called by nothing. Read-only, about a second each.
 Invoke-CheckedChild 'mutate-selftest-guards.py --check-patterns' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-selftest-guards.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
+# The hardening harness's cases too (N-guards-hardening-check-patterns-01): it had no read-only mode, so a case whose bytes
+# moved was a NO-OP line in a whole run, and one whose replacement function raised stopped every whole run.
+Invoke-CheckedChild 'mutate-hardening-guards.py --check-patterns' $PythonExecutable `
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-hardening-guards.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
+# And the harness of the offline scripts no other harness runs (N-guards-unharnessed-scripts-01): Test-ModuleAssertionContracts,
+# Test-IsolatedDotnetEnvironment, Test-ModulePublishFreshnessRules and Test-InstallerNativeCheckTimeout. Its cases run one by
+# one with --only (a whole run is a lane check, not a gate step); here only their patterns are counted.
+Invoke-CheckedChild 'mutate-offline-scripts.py --check-patterns' $PythonExecutable `
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-offline-scripts.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
 Invoke-CheckedChild 'run_agentbroker_hygiene_mutations.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_hygiene_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
 # The pin-diagnostic runner's anchors too (N-bd-int-w3-15, AgentBroker 1.10.8 lane T): it had no read-only mode, so a
@@ -333,12 +375,15 @@ foreach ($check in $mutationPython) {
     $checkExit = $null
     $savedPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
+    # The Windows PowerShell module path for this child and whatever powershell.exe it starts (see the top of this file).
+    $runnerModulePath = $env:PSModulePath
+    $env:PSModulePath = $windowsModulePath
     try {
         & $PythonExecutable -X utf8 (Join-Path $repoTests $check[0]) $check[1] 2>&1 | ForEach-Object { Write-Host "$_" }
         $checkExit = $LASTEXITCODE
     }
     catch { $failures.Add("$label could not be started: " + $_.Exception.Message) }
-    finally { $ErrorActionPreference = $savedPreference }
+    finally { $ErrorActionPreference = $savedPreference; $env:PSModulePath = $runnerModulePath }
     if ($null -ne $checkExit -and $checkExit -ne 0) { $failures.Add("$label (exit $checkExit)") }
 }
 foreach ($check in $mutationPwsh) {
@@ -365,3 +410,5 @@ if ($failures.Count -gt 0) {
     throw ("$($failures.Count) of $ran offline script check(s) failed: " + ($failures -join ' | '))
 }
 Write-Host "PASS: $ran offline script checks."
+# The passing run's half of the PSModulePath restore; the trap at the top is the failing run's.
+$env:PSModulePath = $originalModulePath

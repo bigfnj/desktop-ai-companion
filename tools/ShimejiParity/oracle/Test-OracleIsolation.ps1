@@ -67,7 +67,12 @@ function Assert-OracleParentIsolation([string]$WrapperPath, [string]$Label) {
         Write-Output ('ORACLE_ISOLATION_PASS ' + $Label + ': child overrides verified; parent environment unchanged')
     }
     finally {
-        foreach ($name in $oracleKeys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        # An absent variable is restored absent: under pwsh SetEnvironmentVariable(name, $null) leaves it empty
+        # (N-tools-pwsh-null-env-restore-01).
+        foreach ($name in $oracleKeys) {
+            if ($null -eq $saved[$name]) { Remove-Item -LiteralPath ('Env:' + $name) -ErrorAction SilentlyContinue }
+            else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        }
     }
 }
 
@@ -103,7 +108,10 @@ try {
     }
 }
 finally {
-    foreach ($name in $oracleKeys) { [Environment]::SetEnvironmentVariable($name, $oracleSaved[$name], 'Process') }
+    foreach ($name in $oracleKeys) {
+        if ($null -eq $oracleSaved[$name]) { Remove-Item -LiteralPath ('Env:' + $name) -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($name, $oracleSaved[$name], 'Process') }
+    }
     foreach ($run in $oracleRuns) {
         foreach ($leaf in @('cache', 'evidence', 'data', 'temp')) {
             $directory = Assert-OracleOwnedPath (Join-Path $run $leaf)

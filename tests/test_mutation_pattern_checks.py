@@ -151,6 +151,253 @@ class GuardsPatternCheck(ScratchCase):
         self.assertIn("cannot be combined with --only", proc.stderr)
 
 
+class HardeningPatternCheck(ScratchCase):
+    """tests/mutate-hardening-guards.py --check-patterns (N-guards-hardening-check-patterns-01), fed sources it must refuse."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hardening = load("mutate-hardening-guards.py", "pattern_check_hardening_under_test")
+
+    @staticmethod
+    def case(name, path, old, new=b"replaced\n", expect="synthetic label"):
+        return (name, str(path), old, new, expect)
+
+    def check_cases(self, cases):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.hardening.check_patterns(cases)
+        return code, out.getvalue()
+
+    def test_HARDENING_PATTERN_ZERO_MATCH_FAILS(self):
+        # Zero and two matches alike, each after a healthy case that must not stand for it. One test, so a mutant of the
+        # NO-OP branch fails exactly one test (graded through mutate-selftest-guards.py's MUTATION_UNITTESTS).
+        healthy = self.source("a.ps1", b"alpha\n")
+        stale = self.source("b.ps1", b"beta\n")
+        code, out = self.check_cases([self.case("healthy first", healthy, b"alpha\n"), self.case("stale second", stale, b"gamma\n")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("NO-OP (pattern matched 0 times)  stale second", out)
+        self.assertNotIn("healthy first", out)
+        self.assertIn("2 cases, 1 not matching exactly once.", out)
+        code, out = self.check_cases([self.case("twice", self.source("c.ps1", b"same\nsame\n"), b"same\n")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("NO-OP (pattern matched 2 times)  twice", out)
+
+    def test_HARDENING_PATTERN_REGEX_COUNTED_AND_RAISING_REPLACEMENT_BROKEN(self):
+        path = self.source("a.yml", b"one\ntwo\n")
+        once = self.case("regex once", path, re.compile(rb"(?m)^one$"), lambda match: b"uno")
+        none = self.case("regex none", path, re.compile(rb"(?m)^three$"), lambda match: b"tres")
+
+        def refuse(match):
+            raise ValueError("SYNTHETIC_ANCHOR_GONE")
+
+        raising = self.case("regex raising", path, re.compile(rb"(?m)^two$"), refuse)
+        code, out = self.check_cases([once, none, raising])
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("regex once", out)
+        self.assertIn("NO-OP (pattern matched 0 times)  regex none", out)
+        self.assertIn("BROKEN (replacement raised ValueError: SYNTHETIC_ANCHOR_GONE)  regex raising", out)
+
+    def test_HARDENING_PATTERN_IDENTICAL_MUTANT_AND_EMPTY_LABEL_FAIL(self):
+        path = self.source("a.ps1", b"alpha\nbeta\n")
+        code, out = self.check_cases([self.case("same bytes", path, b"alpha\n", b"alpha\n"),
+                                      self.case("no label", path, b"beta\n", expect="  ")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("IDENTICAL MUTANT  same bytes", out)
+        self.assertIn("NO EXPECTED LABEL  no label", out)
+
+    def test_HARDENING_PATTERN_IDS_SHAPE_AND_FILE(self):
+        path = self.source("a.ps1", b"alpha\nbeta\n")
+        code, out = self.check_cases([self.case("same id", path, b"alpha\n"), self.case("Same ID", path, b"beta\n"),
+                                      self.case("", path, b"alpha\n"), ("short", str(path), b"alpha\n"),
+                                      self.case("absent", self.scratch / "absent.ps1", b"alpha\n")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("DUPLICATE CASE ID  Same ID", out)
+        self.assertIn("BAD CASE ID  ''", out)
+        self.assertIn("BAD CASE SHAPE  short (3 fields)", out)
+        self.assertIn("NO FILE  absent", out)
+        self.assertIn("5 cases, 4 not matching exactly once.", out)
+
+    def test_HARDENING_PATTERN_CRLF_FILE_LF_PATTERN_PASSES(self):
+        # WITNESS: an LF pattern over a CRLF file is the case main() matches through line_ending_variant.
+        code, out = self.check_cases([self.case("crlf", self.source("a.ps1", b"one\r\ntwo\r\n"), b"one\ntwo\n")])
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 cases, 0 not matching exactly once.", out)
+
+    def test_HARDENING_PATTERN_ONLY_REFUSED(self):
+        proc = subprocess.run([sys.executable, "-B", "-X", "utf8", str(TESTS / "mutate-hardening-guards.py"),
+                               "--check-patterns", "--only=synthetic"], capture_output=True, text=True, timeout=300)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("cannot be combined with --only", proc.stderr)
+        self.assertNotIn("baseline", proc.stdout)
+
+
+class OfflineScriptsPatternCheck(ScratchCase):
+    """tests/mutate-offline-scripts.py (N-guards-unharnessed-scripts-01): its pattern check and its grading, on synthetic
+    cases and output only; no PowerShell child is started."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.offline = load("mutate-offline-scripts.py", "pattern_check_offline_scripts_under_test")
+
+    def case(self, name, path, old, edition="pwsh", expect="synthetic label", script=None):
+        script = script if script is not None else self.source("Test-Synthetic.ps1", b"'ok'\n")
+        return (name, str(path), old, b"replaced\n", str(script), edition, expect)
+
+    def check_cases(self, cases):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.offline.check_patterns(cases)
+        return code, out.getvalue()
+
+    def test_OFFLINE_SCRIPTS_PATTERN_ZERO_MATCH_FAILS(self):
+        healthy = self.source("a.ps1", b"alpha\n")
+        stale = self.source("b.ps1", b"beta\n")
+        code, out = self.check_cases([self.case("healthy first", healthy, b"alpha\n"), self.case("stale second", stale, b"gamma\n")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("NO-OP (pattern matched 0 times)  stale second", out)
+        self.assertNotIn("healthy first", out)
+        self.assertIn("2 cases, 1 not matching exactly once.", out)
+
+    def test_OFFLINE_SCRIPTS_PATTERN_REFUSALS(self):
+        path = self.source("a.ps1", b"alpha\nbeta\n")
+        code, out = self.check_cases([
+            self.case("odd edition", path, b"alpha\n", edition="core"),
+            self.case("no script", path, b"alpha\n", script=self.scratch / "absent.ps1"),
+            self.case("no label", path, b"alpha\n", expect=" "),
+            ("same bytes", str(path), b"beta\n", b"beta\n", str(path), "desktop", "label"),
+            self.case("same bytes", path, b"beta\n"),
+        ])
+        self.assertEqual(code, 1, out)
+        self.assertIn("UNKNOWN EDITION  odd edition ('core')", out)
+        self.assertIn("NO SCRIPT  no script", out)
+        self.assertIn("NO EXPECTED LABEL  no label", out)
+        self.assertIn("IDENTICAL MUTANT  same bytes", out)
+        self.assertIn("DUPLICATE CASE ID  same bytes", out)
+        self.assertIn("5 cases, 5 not matching exactly once.", out)
+
+    def test_OFFLINE_SCRIPTS_PATTERN_CRLF_WITNESS(self):
+        code, out = self.check_cases([self.case("crlf", self.source("a.ps1", b"one\r\ntwo\r\n"), b"one\ntwo\n")])
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 cases, 0 not matching exactly once.", out)
+
+    def test_OFFLINE_SCRIPTS_GRADE(self):
+        marker = self.offline.CHILD_MARKER
+        grade = self.offline.grade
+        self.assertEqual(grade(1, "PASS a\n" + marker + "Script: THE LABEL here\n", "THE LABEL"), ("FIRED", "Script: THE LABEL here"))
+        self.assertEqual(grade(0, "PASS a\nPASS b\n", "THE LABEL"), ("SURVIVED", ""))
+        # Not FIRED without the label, without a non-zero exit, or with two thrown lines.
+        self.assertEqual(grade(1, marker + "Script: another check\n", "THE LABEL")[0], "WRONG")
+        self.assertEqual(grade(0, marker + "Script: THE LABEL\n", "THE LABEL")[0], "WRONG")
+        self.assertEqual(grade(1, marker + "THE LABEL\n" + marker + "THE LABEL\n", "THE LABEL")[0], "WRONG")
+        self.assertEqual(grade(1, "a crash with no thrown line\n", "THE LABEL"), ("WRONG", "exit 1 with no thrown line"))
+
+    def test_OFFLINE_SCRIPTS_CHILD_COMMAND_QUOTES_THE_PATH(self):
+        command = self.offline.child_command(r"C:\it's here\Test-X.ps1")
+        self.assertIn(r"& 'C:\it''s here\Test-X.ps1'", command)
+        self.assertIn("'" + self.offline.CHILD_MARKER + "'", command)
+        self.assertTrue(command.endswith("exit 0"), command)
+
+    def main_run(self, case, journal, argv=(), write=None):
+        """The real main() over one fixture case and a private journal. run() is a stand-in that reads the fixture: it
+        fails with the case's label while the mutant is in the file and passes otherwise, so no PowerShell child starts."""
+        offline = self.offline
+        target, mutant_text = case[1], case[3].rstrip(b"\n")
+
+        def run(script, edition):
+            if mutant_text in Path(target).read_bytes():
+                return 1, offline.CHILD_MARKER + "Fixture: " + case[6] + "\n"
+            return 0, "PASS fixture\n"
+
+        patches = [("CASES", (case,)), ("JOURNAL_PATH", str(journal)), ("JOURNAL", None), ("run", run)]
+        if write is not None:
+            patches.append(("write", write))
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for name, value in patches:
+                stack.enter_context(mock.patch.object(offline, name, value))
+            stack.enter_context(mock.patch.object(sys, "argv", ["mutate-offline-scripts.py", *argv]))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            code = offline.main()
+        return code, out.getvalue()
+
+    def test_OFFLINE_SCRIPTS_INTERRUPTED_RUN_REPAIRED_BEFORE_VALIDATION(self):
+        # Codex's review of 27a85b08: a run killed after writing its mutant leaves the mutant and the journal; the next
+        # ordinary run must put the original back byte-identical and remove the journal BEFORE validating the selected
+        # anchors (which no longer match the mutant), then go on. Fixture copy and private journal only.
+        original = b"alpha\r\nkeep me\r\n"
+        target = self.source("fixture.ps1", original)
+        script = self.source("Test-Fixture.ps1", b"'ok'\n")
+        journal = self.scratch / "private.restore-journal.json"
+        case = ("fixture case", str(target), b"alpha\n", b"MUTANT\n", str(script), "pwsh", "FIXTURE_LABEL")
+        real_write, writes = self.offline.write, []
+
+        def killed_during_restore(path, data):
+            writes.append(data)
+            if len(writes) == 2:
+                raise OSError("synthetic hard kill before the restore")
+            real_write(path, data)
+
+        with self.assertRaises(OSError):
+            self.main_run(case, journal, write=killed_during_restore)
+        self.assertIn(b"MUTANT", target.read_bytes())
+        self.assertTrue(journal.exists())
+        # --check-patterns stays read-only with the mutant stranded: it reports and writes nothing.
+        code, out = self.check_cases([case])
+        self.assertEqual(code, 1, out)
+        self.assertIn(b"MUTANT", target.read_bytes())
+        self.assertTrue(journal.exists())
+        code, out = self.main_run(case, journal)
+        self.assertEqual(code, 0, out)
+        self.assertIn("REPAIRED: %s" % target, out)
+        self.assertNotIn("REFUSED", out)
+        self.assertIn("fixture case", out)
+        self.assertIn("1/1 fired.", out)
+        self.assertEqual(target.read_bytes(), original)
+        self.assertFalse(journal.exists())
+
+    def other_drive_scratch(self):
+        """A fresh folder on a different drive from the repository, or None. Candidates: the TEMP this process was given and
+        the per-user temp folder under LOCALAPPDATA (the OS default TEMP); the first whose drive differs is used."""
+        repo_drive = os.path.splitdrive(os.path.abspath(self.offline.REPO))[0].lower()
+        candidates = [tempfile.gettempdir(), os.path.join(os.environ.get("LOCALAPPDATA") or "", "Temp")]
+        for candidate in candidates:
+            drive = os.path.splitdrive(os.path.abspath(candidate))[0].lower()
+            if candidate and os.path.isdir(candidate) and drive and drive != repo_drive:
+                folder = Path(tempfile.mkdtemp(prefix="pattern-check-xdrive-", dir=candidate))
+                self.addCleanup(shutil.rmtree, folder, True)
+                return folder
+        return None
+
+    def test_OFFLINE_SCRIPTS_MAIN_ACROSS_DRIVES(self):
+        # Codex's re-run of 12e7d2f9 with the OS default TEMP (C:) and the checkout on A:: main() printed
+        # os.path.relpath(script, REPO), which raises ValueError across drives, so a fixture there stopped the run. The
+        # fixture here is deliberately on another drive from the repository; an ordinary run must grade it and show the
+        # script's absolute path.
+        folder = self.other_drive_scratch()
+        if folder is None:
+            self.skipTest("only one drive is available (no temp folder on a drive other than the repository's), so the "
+                          "cross-drive case is not exercised")
+        target = folder / "fixture.ps1"
+        target.write_bytes(b"alpha\nkeep me\n")
+        script = folder / "Test-Fixture.ps1"
+        script.write_bytes(b"'ok'\n")
+        journal = folder / "private.restore-journal.json"
+        case = ("cross-drive case", str(target), b"alpha\n", b"MUTANT\n", str(script), "pwsh", "FIXTURE_LABEL")
+        code, out = self.main_run(case, journal)
+        self.assertEqual(code, 0, out)
+        self.assertIn("baseline PASS  %s (pwsh)" % os.path.abspath(str(script)), out)
+        self.assertIn("1/1 fired.", out)
+        self.assertEqual(target.read_bytes(), b"alpha\nkeep me\n")
+        self.assertFalse(journal.exists())
+
+    def test_OFFLINE_SCRIPTS_REAL_CATALOGUE_NAMES_EACH_SCRIPT(self):
+        # WITNESS: the real catalogue has at least one case for each of the four scripts the backlog item names.
+        scripts = set(os.path.basename(case[4]) for case in self.offline.CASES)
+        for name in ("Test-ModuleAssertionContracts.ps1", "Test-IsolatedDotnetEnvironment.ps1",
+                     "Test-ModulePublishFreshnessRules.ps1", "Test-InstallerNativeCheckTimeout.ps1"):
+            self.assertIn(name, scripts)
+
+
 class GuardsModuleGrade(ScratchCase):
     """Round 6 (lane T, DECISIONS 98): the guards runner's grade() and rebuild_problem(), on X2c's probe reports
     (handoff/x2c-01a1e8b9-99ab/outbox/f-audit/module-grader-probe.json) and the two real derived-line shapes."""
@@ -428,8 +675,12 @@ class GuardsScoreCarryOver(ScratchCase):
         default, so the real AgentBroker worker path is never walked). patches: further (object, name, value) for this run."""
         guards = self.guards
         out = io.StringIO()
+        # The artefact watch's host exe and dll (N-guards-concurrent-build-01) are scratch paths unless a test names its own,
+        # so a real build of this tree during the unit tests cannot read as a change under a synthetic run.
+        defaults = ((guards, "EXE", str(self.scratch / "bin" / "absent-host.exe")),
+                    (guards, "HOST_DLL", str(self.scratch / "bin" / "absent-host.dll")))
         with contextlib.ExitStack() as stack:
-            for target, name, value in patches:
+            for target, name, value in tuple(defaults) + tuple(patches):
                 stack.enter_context(mock.patch.object(target, name, value))
             for name, value in (("RUN_TEMP", str(self.scratch / "run")), ("CASES", list(catalogue or cases)),
                                 ("OWNED_TREES", dict(owned or {})),
@@ -495,6 +746,45 @@ class GuardsScoreCarryOver(ScratchCase):
         self.assertIn("switch restore of P.csproj after a mutant of A.dll", text)
         self.assertIn("switch restores: 1 rebuild(s)", text)
         self.assertEqual([Path(self.tree.source(name)).read_bytes() for name in ("a.cs", "b.cs")], [b"clean\n"] * 2)
+
+    def watched_run(self, replace_on_call):
+        """N-guards-concurrent-build-01: two cases on one target, with a fixture host exe and dll standing for the real ones.
+        On the self-test call numbered replace_on_call (1 is the baseline), another build replaces the fixture host exe."""
+        p, (a,) = self.tree.project("P.csproj", [("A.dll", ["a.cs"], "alpha guard")])
+        host = self.scratch / "bin" / "Host.exe"
+        host_dll = self.scratch / "bin" / "Host.dll"
+        host.write_bytes(b"host exe as this run found it")
+        host_dll.write_bytes(b"host dll as this run found it")
+        real, calls = self.tree.watched_selftest, []
+
+        def selftest(flag, marker):
+            calls.append(flag)
+            if len(calls) == replace_on_call:
+                host.write_bytes(b"host exe from another build")
+            return real(flag, marker)
+
+        self.tree.watched_selftest = selftest
+        cases = [self.case("first case", p, self.tree.source("a.cs"), a, "alpha"),
+                 self.case("second case", p, self.tree.source("a.cs"), a, "alpha")]
+        code, text, rows = self.score(cases, patches=((self.guards, "EXE", str(host)), (self.guards, "HOST_DLL", str(host_dll))))
+        return code, text, rows, host
+
+    def test_GUARDS_WATCH_HOST_REPLACED_DURING_A_CASE_STOPS(self):
+        code, text, rows, host = self.watched_run(2)
+        self.assertEqual(code, 2, text)
+        self.assertEqual(rows["first case"][0], "NOT GRADED (an artefact changed under the run while its self-test ran)", text)
+        self.assertNotIn("second case", rows, text)
+        self.assertIn("CHANGED UNDER THIS RUN -- %s: " % host, text)
+        self.assertIn("STOPPED: the cases graded above stand; the rest were not run.", text)
+        self.assertEqual(Path(self.tree.source("a.cs")).read_bytes(), b"clean\n")
+
+    def test_GUARDS_WATCH_UNCHANGED_HOST_GRADES_EVERY_CASE(self):
+        # WITNESS: the same run with nothing replaced grades both cases, and the watch says what it hashed.
+        code, text, rows, _ = self.watched_run(0)
+        self.assertEqual(code, 0, text)
+        self.assertEqual([rows["first case"][0], rows["second case"][0]], ["FIRED", "FIRED"], text)
+        self.assertIn("artefact watch: 3 file(s) hashed at baseline", text)
+        self.assertNotIn("CHANGED UNDER THIS RUN", text)
 
     def test_GUARDS_CARRYOVER_TEMPLATE_RESTORES(self):
         # A csproj-None case (TEMPLATE, MODULE-SELFTESTS) after a built target counts as a switch; a second one after it does

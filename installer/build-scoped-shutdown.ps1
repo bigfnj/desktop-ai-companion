@@ -73,7 +73,13 @@ try {
     foreach ($required in @('PATH','INCLUDE','LIB','VCToolsVersion','WindowsSDKVersion','WindowsSdkDir','UniversalCRTSdkDir','UCRTVersion')) {
         if (-not $compilerEnvironment.ContainsKey($required) -or [string]::IsNullOrWhiteSpace($compilerEnvironment[$required])) { throw ('Existing MSVC setup did not provide ' + $required + '. No tools were installed.') }
     }
-    foreach ($variable in $compilerVariables) { [Environment]::SetEnvironmentVariable($variable, $compilerEnvironment[$variable], 'Process') }
+    # A variable the MSVC setup did not print (EXTERNAL_INCLUDE or LIBPATH can be absent) is REMOVED, not set: under
+    # pwsh SetEnvironmentVariable(name, $null) leaves an empty variable that cl.exe and every child still inherit
+    # (N-tools-pwsh-null-env-restore-01).
+    foreach ($variable in $compilerVariables) {
+        if ($null -eq $compilerEnvironment[$variable]) { Remove-Item -LiteralPath ('Env:' + $variable) -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($variable, $compilerEnvironment[$variable], 'Process') }
+    }
     $compilerVersion = $env:VCToolsVersion.TrimEnd('\')
     $sdkVersion = $env:WindowsSDKVersion.TrimEnd('\')
     if ($ProbeOnly) { [pscustomobject]@{ ExistingMsvc = $true; InstallerRuntimeDependency = 'none' }; return }

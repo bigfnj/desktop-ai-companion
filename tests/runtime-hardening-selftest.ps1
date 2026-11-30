@@ -162,7 +162,11 @@ try {
     }
     catch { $witnessError = " [$witnessStage listing threw $($_.Exception.GetType().Name)]" }
 }
-finally { [Environment]::SetEnvironmentVariable('GIT_TRACE', $savedTrace, 'Process') }
+finally {
+    # Absent comes back absent: under pwsh SetEnvironmentVariable(name, $null) leaves GIT_TRACE empty (N-tools-pwsh-null-env-restore-01).
+    if ($null -eq $savedTrace) { Remove-Item -LiteralPath 'Env:GIT_TRACE' -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable('GIT_TRACE', $savedTrace, 'Process') }
+}
 $engineVacuous = $PSVersionTable.PSEdition -eq 'Core' -and $PSVersionTable.PSVersion -ge [version]'7.2'
 $engineNote = if ($engineVacuous) { ' [engine-vacuous: PowerShell 7.2 and later never convert redirected native stderr]' } else { '' }
 Assert-True ($null -ne $plainListing -and $null -ne $tracedListing -and $plainListing.Count -gt 0 -and
@@ -8335,6 +8339,233 @@ $w1129Site = if ($w1129Stage -ge 0 -and $w1129Serialize -gt $w1129Stage) {
 Assert-True ($w1129Site -ceq '$settings = New-FreshAgentBrokerSettings' -and
              [regex]::Matches($w1129Install, '\[ordered\]@\{ enabled = ').Count -eq 1) (
     'lane 1129-wake: the install writes the settings New-FreshAgentBrokerSettings returns at its fresh-settings site, and no other settings literal exists')
+
+# ---- lane 1129-tools ----
+# A SAVED ENVIRONMENT VALUE GOES BACK THROUGH THE NULL GUARD (N-tools-pwsh-null-env-restore-01). Under pwsh,
+# [Environment]::SetEnvironmentVariable(name, $null, 'Process') leaves an EMPTY variable instead of removing it: PowerShell
+# passes '' for $null to a .NET string parameter, and .NET 10 keeps an empty value (measured 2026-11-29: pwsh 7.6.5 on .NET
+# 10.0.11 present, Windows PowerShell 5.1 absent). A script that saved an absent variable and wrote it back that way left
+# every later child an empty one, and a test of "the variable is unset" tested '' under pwsh. Read by AST from every
+# tracked or untracked-not-ignored .ps1 ($ciScripts, above), so comments never count: a SetEnvironmentVariable call on
+# [Environment] whose value is the literal $null, or a variable (or an element of one) that the same file assigns from
+# GetEnvironmentVariable or an $env: read, must sit in the else branch of `if ($null -eq <that value>)` whose first
+# branch runs Remove-Item on Env:. A value from anywhere else (a literal, a computed path) is not judged, since only a
+# read-back value can be the null a restore writes. WITNESS first: a synthetic script with each shape, then the real
+# tree's guarded restores, then the real tree's offenders (none).
+function Get-NullEnvRestoreSites([System.Management.Automation.Language.Ast]$Ast) {
+    $unwrap = {
+        param($node)
+        while ($true) {
+            if ($node -is [System.Management.Automation.Language.ParenExpressionAst] -and
+                $node.Pipeline -is [System.Management.Automation.Language.PipelineAst] -and
+                $node.Pipeline.PipelineElements.Count -eq 1 -and
+                $node.Pipeline.PipelineElements[0] -is [System.Management.Automation.Language.CommandExpressionAst]) {
+                $node = $node.Pipeline.PipelineElements[0].Expression
+            }
+            elseif ($node -is [System.Management.Automation.Language.ConvertExpressionAst]) { $node = $node.Child }
+            else { return $node }
+        }
+    }
+    $rootName = {
+        param($node)
+        $node = & $unwrap $node
+        while ($node -is [System.Management.Automation.Language.IndexExpressionAst] -or
+               $node -is [System.Management.Automation.Language.MemberExpressionAst]) {
+            $node = if ($node -is [System.Management.Automation.Language.IndexExpressionAst]) { $node.Target } else { $node.Expression }
+            $node = & $unwrap $node
+        }
+        if ($node -is [System.Management.Automation.Language.VariableExpressionAst]) { return $node.VariablePath.UserPath }
+        return $null
+    }
+    $isEnvironmentCall = {
+        param($node, [string]$Member)
+        $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Static -and
+        $node.Expression -is [System.Management.Automation.Language.TypeExpressionAst] -and
+        $node.Expression.TypeName.FullName -match '^(?i)(System\.)?Environment$' -and
+        $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+        $node.Member.Value -ieq $Member
+    }
+    # The variable a SetEnvironmentVariable call names, and the one a Remove-Item of Env: removes, resolved the same way:
+    # 'lit:<name>' for a literal ('NAME', 'Env:NAME', a bare Env:NAME), 'var:<variable>' for $variable and
+    # ('Env:' + $variable). Anything else (an expandable string, a member, a call) is $null, and an unresolved name never
+    # matches, so a guard whose names cannot be read statically is refused (Codex's review of 9a97f47d).
+    $nameKey = {
+        param($node)
+        $node = & $unwrap $node
+        if ($node -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return 'lit:' + $node.Value.ToLowerInvariant() }
+        if ($node -is [System.Management.Automation.Language.VariableExpressionAst] -and -not $node.VariablePath.DriveName) {
+            return 'var:' + $node.VariablePath.UserPath.ToLowerInvariant()
+        }
+        return $null
+    }
+    $envPathKey = {
+        param($node)
+        $node = & $unwrap $node
+        if ($node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match '^(?i)env:\\?(.+)$') {
+            return 'lit:' + $Matches[1].ToLowerInvariant()
+        }
+        if ($node -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+            $node.Operator -eq [System.Management.Automation.Language.TokenKind]::Plus -and
+            $node.Left -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $node.Left.Value -match '^(?i)env:\\?$') {
+            return & $nameKey $node.Right
+        }
+        return $null
+    }
+    # The key a Remove-Item statement removes, or $null: its -LiteralPath/-Path argument, else its first positional one.
+    $removedKey = {
+        param($statement)
+        if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or $statement.PipelineElements.Count -ne 1) { return $null }
+        $command = $statement.PipelineElements[0]
+        if ($command -isnot [System.Management.Automation.Language.CommandAst] -or $command.GetCommandName() -ine 'Remove-Item') { return $null }
+        $elements = $command.CommandElements
+        $positional = $null
+        $named = $null
+        $hasNamed = $false
+        for ($i = 1; $i -lt $elements.Count; $i++) {
+            $element = $elements[$i]
+            if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
+                # A WhatIf in any spelling only previews, even -WhatIf:$false is refused (conservative): the full name, its
+                # alias -wi and every prefix from -Wh up. -W is refused too: WarningAction and WarningVariable also start
+                # with W, so it is ambiguous and the command fails to bind and removes nothing (measured on 5.1 and 7.6.5).
+                if ($element.ParameterName -match '^(?i)(w|wh|wha|what|whati|whatif|wi)$') { return $null }
+                $value = $element.Argument
+                if ($null -eq $value -and $element.ParameterName -notmatch '^(?i)(Force|Recurse|WhatIf|Confirm|Verbose|Debug)$' -and
+                    $i + 1 -lt $elements.Count) { $i++; $value = $elements[$i] }
+                if ($element.ParameterName -match '^(?i)(LiteralPath|Path|PSPath|LP)$') { $named = $value; $hasNamed = $true }
+            }
+            elseif ($null -eq $positional) { $positional = $element }
+        }
+        # Answered only once every element is read, so a WhatIf after the path refuses the guard as one before it does.
+        if ($hasNamed) { return & $envPathKey $named }
+        if ($null -eq $positional) { return $null }
+        return & $envPathKey $positional
+    }
+    $saved = @{}
+    foreach ($assignment in @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true))) {
+        $right = $assignment.Right
+        if ($right -is [System.Management.Automation.Language.PipelineAst] -and $right.PipelineElements.Count -eq 1) { $right = $right.PipelineElements[0] }
+        if ($right -isnot [System.Management.Automation.Language.CommandExpressionAst]) { continue }
+        $value = & $unwrap $right.Expression
+        $fromEnvironment = (& $isEnvironmentCall $value 'GetEnvironmentVariable') -or
+            ($value -is [System.Management.Automation.Language.VariableExpressionAst] -and $value.VariablePath.DriveName -ieq 'env')
+        if (-not $fromEnvironment) { continue }
+        $name = & $rootName $assignment.Left
+        if ($name) { $saved[$name.ToLowerInvariant()] = $true }
+    }
+    $sites = New-Object 'Collections.Generic.List[object]'
+    foreach ($call in @($Ast.FindAll({ param($n) & $isEnvironmentCall $n 'SetEnvironmentVariable' }, $true))) {
+        if ($null -eq $call.Arguments -or $call.Arguments.Count -lt 2) { continue }
+        $value = & $unwrap $call.Arguments[1]
+        $literalNull = $value -is [System.Management.Automation.Language.VariableExpressionAst] -and $value.VariablePath.UserPath -ieq 'null'
+        $root = & $rootName $value
+        $readBack = -not $literalNull -and $null -ne $root -and $saved.ContainsKey($root.ToLowerInvariant())
+        if (-not $literalNull -and -not $readBack) { continue }
+        $guarded = $false
+        $setKey = & $nameKey $call.Arguments[0]
+        if ($readBack -and $null -ne $setKey) {
+            $want = '$null -eq ' + $value.Extent.Text
+            $parent = $call.Parent
+            while ($null -ne $parent -and -not $guarded) {
+                if ($parent -is [System.Management.Automation.Language.IfStatementAst] -and $null -ne $parent.ElseClause -and
+                    $call.Extent.StartOffset -ge $parent.ElseClause.Extent.StartOffset -and
+                    $call.Extent.EndOffset -le $parent.ElseClause.Extent.EndOffset -and
+                    ($parent.Clauses[0].Item1.Extent.Text -replace '\s+', ' ') -ieq $want) {
+                    # The null branch must REMOVE THE SAME VARIABLE as one of its own top-level statements, reached before
+                    # any return, throw, exit, break or continue: a removal nested in another condition, loop or
+                    # scriptblock, or after a jump, may never run, and one of another variable leaves this one empty.
+                    foreach ($statement in $parent.Clauses[0].Item2.Statements) {
+                        if ($statement -is [System.Management.Automation.Language.ReturnStatementAst] -or
+                            $statement -is [System.Management.Automation.Language.ThrowStatementAst] -or
+                            $statement -is [System.Management.Automation.Language.ExitStatementAst] -or
+                            $statement -is [System.Management.Automation.Language.BreakStatementAst] -or
+                            $statement -is [System.Management.Automation.Language.ContinueStatementAst]) { break }
+                        if ((& $removedKey $statement) -ceq $setKey) { $guarded = $true; break }
+                    }
+                }
+                $parent = $parent.Parent
+            }
+        }
+        $sites.Add([pscustomobject]@{ Line = $call.Extent.StartLineNumber; Guarded = $guarded; LiteralNull = $literalNull })
+    }
+    return ,$sites
+}
+$nullEnvFixture = @'
+$keep = [Environment]::GetEnvironmentVariable('A', 'Process')
+$table = @{}
+$table['B'] = [System.Environment]::GetEnvironmentVariable('B', 'Process')
+$fromDrive = $env:C
+$computed = Join-Path 'x' 'y'
+[Environment]::SetEnvironmentVariable('A', $null, 'Process')
+[Environment]::SetEnvironmentVariable('A', $keep, 'Process')
+[Environment]::SetEnvironmentVariable('B', $table['B'], 'Process')
+[Environment]::SetEnvironmentVariable('C', ([string]$fromDrive), 'Process')
+if ($null -eq $keep) { Remove-Item -LiteralPath 'Env:A' -ErrorAction SilentlyContinue }
+else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $table['B']) { Write-Output 'kept' }
+else { [Environment]::SetEnvironmentVariable('B', $table['B'], 'Process') }
+[Environment]::SetEnvironmentVariable('D', $computed, 'Process')
+[Environment]::SetEnvironmentVariable('E', 'literal', 'Process')
+foreach ($n in @('B')) { if ($null -eq $table[$n]) { Remove-Item -LiteralPath ('Env:' + $n) -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable($n, $table[$n], 'Process') } }
+if ($null -eq $keep) { Remove-Item Env:OTHER } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { if ($false) { Remove-Item -LiteralPath 'Env:A' } } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { return; Remove-Item -LiteralPath 'Env:A' } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { Remove-Item -LiteralPath "Env:$n" } else { [Environment]::SetEnvironmentVariable("$n", $keep, 'Process') }
+foreach ($n in @('B')) { if ($null -eq $table[$n]) { Remove-Item -LiteralPath ('Env:' + $other) } else { [Environment]::SetEnvironmentVariable($n, $table[$n], 'Process') } }
+if ($null -eq $keep) { Remove-Item -LiteralPath 'Env:A' -WhatIf } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { Remove-Item -wi -LiteralPath 'Env:A' } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+if ($null -eq $keep) { Remove-Item -LiteralPath 'Env:A' -Wh:$false } else { [Environment]::SetEnvironmentVariable('A', $keep, 'Process') }
+'@
+$nullEnvFixtureTokens = $null
+$nullEnvFixtureErrors = $null
+$nullEnvFixtureAst = [System.Management.Automation.Language.Parser]::ParseInput($nullEnvFixture, [ref]$nullEnvFixtureTokens, [ref]$nullEnvFixtureErrors)
+$nullEnvFixtureSites = Get-NullEnvRestoreSites $nullEnvFixtureAst
+$nullEnvFixtureFlagged = (@($nullEnvFixtureSites | Where-Object { -not $_.Guarded -and $_.Line -lt 16 } | ForEach-Object { $_.Line }) -join ',')
+Assert-True ($nullEnvFixtureErrors.Count -eq 0 -and $nullEnvFixtureFlagged -ceq '6,7,8,9,13' -and
+             (@($nullEnvFixtureSites | Where-Object { $_.Guarded -and $_.Line -lt 16 } | ForEach-Object { $_.Line }) -join ',') -ceq '11') (
+    "lane 1129-tools: WITNESS the null-restore scan flags a literal `$null, an unguarded read-back value and a guard that removes nothing, and passes the guarded restore (flagged lines $nullEnvFixtureFlagged)")
+# Codex's review of 9a97f47d: a null branch that removes ANOTHER variable (17, 21), whose removal is nested in a condition
+# (18) or follows a return (19), or whose names cannot be read statically (20) is no guard; nor is a removal that only
+# previews, with WhatIf spelled out (22), as its alias -wi (23) or as a prefix, even set false (24, -Wh:$false; the
+# re-review of eb3b4533). Lines 11 and 16 (a literal name and a variable name) are the guards that pass.
+$nullEnvFixtureLoose = (@($nullEnvFixtureSites | Where-Object { -not $_.Guarded -and $_.Line -ge 16 } | ForEach-Object { $_.Line }) -join ',')
+$nullEnvFixtureGuarded = (@($nullEnvFixtureSites | Where-Object { $_.Guarded -and $_.Line -ge 16 } | ForEach-Object { $_.Line }) -join ',')
+Assert-True ($nullEnvFixtureLoose -ceq '17,18,19,20,21,22,23,24' -and $nullEnvFixtureGuarded -ceq '16') (
+    "lane 1129-tools: the null-restore scan refuses a guard that removes another variable, removes it only conditionally or after a return, names it dynamically or only previews it with WhatIf (refused lines $nullEnvFixtureLoose, guarded lines $nullEnvFixtureGuarded)")
+$nullEnvGuarded = 0
+$nullEnvOffenders = New-Object 'Collections.Generic.List[string]'
+foreach ($nullEnvScript in $ciScripts) {
+    $nullEnvTokens = $null
+    $nullEnvErrors = $null
+    $nullEnvAst = [System.Management.Automation.Language.Parser]::ParseFile($nullEnvScript, [ref]$nullEnvTokens, [ref]$nullEnvErrors)
+    foreach ($nullEnvSite in (Get-NullEnvRestoreSites $nullEnvAst)) {
+        if ($nullEnvSite.Guarded) { $nullEnvGuarded++ }
+        else { $nullEnvOffenders.Add($nullEnvScript.Substring($repoRoot.Length).TrimStart('\') + ':' + $nullEnvSite.Line) }
+    }
+}
+Assert-True ($nullEnvGuarded -ge 10) (
+    "lane 1129-tools: WITNESS the null-restore scan finds the tracked scripts' guarded environment restores (found $nullEnvGuarded, floor 10)")
+Assert-True ($nullEnvOffenders.Count -eq 0) (
+    'lane 1129-tools: no tracked script restores a saved environment value with SetEnvironmentVariable outside the null guard' +
+    $(if ($nullEnvOffenders.Count) { ': ' + ($nullEnvOffenders -join ', ') } else { '' }))
+
+# THE OFFLINE RUNNER'S WINDOWS POWERSHELL MODULE PATH (N-tools-offline-checks-under-51-01). Started as powershell.exe from a
+# pwsh parent, tests/Invoke-OfflineScriptChecks.ps1 failed Test-InstallerPathSafety.ps1 on "Get-FileHash is not recognized"
+# (pwsh's module folders first in the inherited PSModulePath). Asserted on the comment-stripped runner, by ORDER: under the
+# Desktop edition the process path is set to the Windows PowerShell one before the first in-process installer check, and
+# the Python children (one of which starts Windows PowerShell) get that path set before they start. WITNESS first.
+$offline51Code = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Invoke-OfflineScriptChecks.ps1') -Raw)
+$offline51Installers = $offline51Code.IndexOf("foreach (`$name in @('Test-InstallerMsiCallerSafety.ps1'", [StringComparison]::Ordinal)
+$offline51Python = $offline51Code.IndexOf('& $PythonExecutable -X utf8 (Join-Path $repoTests $check[0]) $check[1]', [StringComparison]::Ordinal)
+Assert-True ($offline51Installers -gt 0 -and $offline51Python -gt 0 -and
+             $offline51Code -cmatch '\$windowsModulePath = Get-WindowsPowerShellModulePath \$originalModulePath') (
+    'lane 1129-tools: WITNESS the offline runner has its in-process installer checks, its Python child call and the Windows PowerShell module path')
+$offline51Desktop = [regex]::Match($offline51Code, "if \(\`$PSVersionTable\.PSEdition -eq 'Desktop'\) \{\s*\`$env:PSModulePath = \`$windowsModulePath\s")
+$offline51Child = $offline51Code.LastIndexOf('$env:PSModulePath = $windowsModulePath', $(if ($offline51Python -gt 0) { $offline51Python } else { 0 }), [StringComparison]::Ordinal)
+Assert-True ($offline51Desktop.Success -and $offline51Desktop.Index -lt $offline51Installers -and
+             $offline51Child -gt $offline51Desktop.Index + $offline51Desktop.Length -and
+             $offline51Code.IndexOf('foreach ($check in $mutationPython)', [StringComparison]::Ordinal) -lt $offline51Child) (
+    "lane 1129-tools: the offline runner gives Windows PowerShell its own module path before its installer checks and its Python children (desktop at $($offline51Desktop.Index), installers at $offline51Installers, child at $offline51Child)")
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
