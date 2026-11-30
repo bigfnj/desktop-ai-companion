@@ -53,7 +53,11 @@ internal static class TombstoneChecks
             "WITNESS an unacknowledged message's text is in the store files before acknowledgement");
         var acknowledged = fixture.Tools.AcknowledgeMessage(delivered, recipient.Address, MessageStatus.Delivered);
         fixture.Tools.AcknowledgeMessage(refused, recipient.Address, MessageStatus.Refused);
-        check(!FilesContain(store, deliveredText) && !FilesContain(store, refusedText) &&
+        using var snapshot = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(store, "broker-state.json")));
+        var fullIds = snapshot.RootElement.GetProperty("Messages").EnumerateArray()
+            .Select(row => row.GetProperty("Message").GetProperty("Id").GetGuid()).ToHashSet();
+        check(!fullIds.Contains(delivered) && !fullIds.Contains(refused) &&
+            !FilesContain(store, deliveredText) && !FilesContain(store, refusedText) &&
             // The ID is read from the tombstone journal itself (1.10.6, X1d 033): broker-events.jsonl in the same folder may name
             // a message ID too, so a scan of every store file would not prove the tombstone.
             File.Exists(Path.Combine(store, "broker-tombstones.jsonl")) &&
@@ -453,22 +457,25 @@ internal static class TombstoneChecks
             var recipient = b.Runtime.RegisterPollingAgent(Guid.NewGuid(), Guid.NewGuid(), "Synthetic federated recipient", false);
             Guid id = Guid.NewGuid(), replyId = Guid.NewGuid();
             const string text = "Synthetic federated text 7d03e9 for the receipt comparison.";
-            a.Runtime.Store.Send(sender.Address, recipient.Address, id, text, null, 0, a.Runtime.Store.BrokerId);
+            var sentCopy = a.Runtime.Store.Send(sender.Address, recipient.Address, id, text, null, 0, a.Runtime.Store.BrokerId).Message;
             await Until(() => b.Runtime.Store.FindReceipt(id) is not null && a.Runtime.Store.FindReceipt(id)?.Status == MessageStatus.Submitted, 15);
             b.Runtime.Store.RecordRecipientReceipt(id, recipient.Address, b.Runtime.Store.BrokerId, MessageStatus.Delivered);
             check(FilesContain(Path.Combine(root, "b", "store"), text) && b.Runtime.Store.FindReceipt(id)?.Message.Text == text,
                 "a message from a paired broker keeps its text after acknowledgement, for its sender's receipt check");
-            var sentCopy = a.Runtime.Store.FindReceiptWithText(id)?.Message;
             var fetched = await a.Runtime.Federation.GetReceiptAsync(peerB, id, default);
-            check(sentCopy is not null && fetched is { Status: MessageStatus.Delivered } && fetched.Message == sentCopy,
+            check(fetched is { Status: MessageStatus.Delivered } && fetched.Message == sentCopy,
                 "the receipts route answers the sender's broker with the whole message, text included, which is what a 1.0.4 sender compares");
             await Until(() => a.Runtime.Store.FindReceipt(id)?.Status == MessageStatus.Delivered, 20);
             check(a.Runtime.Store.FindReceipt(id) is { Status: MessageStatus.Delivered } settled && settled.Message.Text.Length == 0 &&
                 !FilesContain(Path.Combine(root, "a", "store"), text),
                 "the sender's broker settles Delivered through its own reconciliation and then keeps only a tombstone");
-            var tombstoned = await b.Runtime.Federation.GetReceiptAsync(peerA, id, default);
-            var unknown = await b.Runtime.Federation.GetReceiptAsync(peerA, Guid.NewGuid(), default);
-            check(tombstoned is null && unknown is null,
+            async Task<bool> Missing(Guid requested)
+            {
+                try { return await b.Runtime.Federation.GetReceiptAsync(peerA, requested, default) is null; }
+                catch (HttpRequestException) { return false; }
+            }
+            bool tombstoned = await Missing(id), unknown = await Missing(Guid.NewGuid());
+            check(tombstoned && unknown,
                 "the receipts route answers a tombstoned ID as it answers an unknown one, so no empty text is ever sent to a peer");
             b.Runtime.Store.AcceptReply(id, replyId, "Synthetic federated reply.", b.Runtime.Store.BrokerId);
             await Until(() => a.Runtime.Store.FindReceipt(replyId) is not null, 15);

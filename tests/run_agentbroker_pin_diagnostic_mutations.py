@@ -50,6 +50,7 @@ SOURCES = {
     "provider": "tools/AgentBroker.Worker/Adapters/CodexNativeProvider.cs",
     "claims": "tools/AgentBroker.Worker/DeferredDeliveryClaims.cs",
     "store": "src/AgentBroker.Core/BrokerStore.cs",
+    "publication": "src/AgentBroker.Core/BrokerStore.Publication.cs",
     "tools": "tools/AgentBroker.Worker/BrokerTools.cs",
     "workerapp": "tools/AgentBroker.Worker/WorkerApplication.cs",
     "tracker": "tools/AgentBroker.Worker/McpActivityTracker.cs",
@@ -167,7 +168,9 @@ def mutation_artifact(source: str) -> str:
 # runs, asserts which startup cleanup failed; --existing-tests-only measured 987 (exit 0, 131 s) on the lane's build.
 # 987 -> 988 (same lane, N-bd-int-w3-31): ScratchLifetimeChecks asserts a throwing ToolFixture constructor removes its scratch;
 # --existing-tests-only measured 988 (exit 0) on the lane's build.
-EXISTING_COUNTS = {"worker": 988, "desktop": 157}
+# The worker's existing-suite cut now runs 48 Codex provenance checks and two late-directory checks
+# (RUNTIME_DIRECTORY_LATE_WITNESS and RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER). Measured 1038.
+EXISTING_COUNTS = {"worker": 1038, "desktop": 157}
 FOCUSED_COUNTS = {"worker": 92, "desktop": 23}  # desktop 15 -> 23: installed-version image-mismatch witnesses and layout controls
 CLAUDE_SCENARIOS = ("early-reject", "unsupported-version", "hash-mismatch", "mixed", "recovery", "bounded-snapshot")
 
@@ -267,15 +270,15 @@ WITNESSES = (
         "Interlocked.Exchange(ref changeSignal, NewSignal());",
     ),), failure_check="wait_for_messages returns within two seconds of an arrival"),
     Witness("bus-send-compares-createdat", "store", "worker", ("--send-only",), "SendToolChecks.cs", ((
-        "return Accept(sent, authenticatedBroker);",
-        "return Accept(sent with { CreatedAt = Now }, authenticatedBroker);",
-    ),)),
-    # Re-pointed by lane feature/broker-next-160 (N-broker-e-02): wait_for_messages now asks the store's AcceptedIncoming
-    # query, which holds the status filter; the mutation drops it there (same intent).
+        "return Accept(sent, authenticatedBroker, principal);",
+        "return Accept(sent with { CreatedAt = Now }, authenticatedBroker, principal);",
+    ),), failure_check="a send retry with the same fields returns the identical receipt with the original CreatedAt"),
+    # An inbox with held history must still yield its next eligible message. The control withholds the entire result.
     Witness("bus-wait-returns-acknowledged", "store", "worker", ("--wait-tools-only",), "WaitToolChecks.cs", ((
-        "            return state.Messages.Where(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Accepted)",
-        "            return state.Messages.Where(r => r.Message.Recipient == recipient)",
-    ),)),
+        "return state.Messages.Where(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Accepted &&",
+        "if (state.Messages.Any(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Held)) return [];\n"
+        "            return state.Messages.Where(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Accepted &&",
+    ),), failure_check="wait_for_messages skips a Held receipt and returns the next Accepted message in the same inbox"),
     # Re-pointed by lane feature/agentbroker-wait-classes (2026-11-08): the slot key is now (session, class); same intent.
     Witness("bus-wait-per-session-unbounded", "runtime", "worker", ("--wait-tools-only",), "WaitToolChecks.cs", ((
         'if (!waits.TryAdd(slot, 0)) throw new BrokerException("wait_in_progress", "This session already has an active wait of this class.");',
@@ -712,10 +715,11 @@ WITNESSES = (
     # Tombstone on acknowledgement (N-broker-a-02, owner decision 2026-10-27), the rollback to 1.0.4 and the unchanged
     # federation wire. Each witness runs one TombstoneChecks group; the checks run after the --existing-tests-only
     # cut-off, so the existing pin stays 196.
-    Witness("broker-e-ack-keeps-text", "store", "worker", ("--tombstone-case", "disk"), "TombstoneChecks.cs", ((
-        "        var added = next.Messages.Where(Tombstoned).Select(ToTombstone).ToList();",
-        "        var added = new List<Tombstone>();",
-    ),)),
+    Witness("broker-e-ack-keeps-text", "publication", "worker", ("--tombstone-case", "disk"), "TombstoneChecks.cs", ((
+        "var ordinary = next.Messages.Where(r => !r.InPrivateMailbox && !Tombstoned(r)).ToList();",
+        'var ordinary = next.Messages.Where(r => !r.InPrivateMailbox).Select(r => Tombstoned(r) '
+        '? r with { Message = r.Message with { Text = "" } } : r).ToList();',
+    ),), failure_check="a Delivered or Refused acknowledgement removes the text from every store file and keeps a tombstone by ID"),
     Witness("broker-e-upgrade-not-converted", "store", "worker", ("--tombstone-case", "upgrade"), "TombstoneChecks.cs", ((
         "            bool upgraded = recovered.Any(Tombstoned);",
         "            bool upgraded = false;",
@@ -762,25 +766,25 @@ WITNESSES = (
         "    private bool Tombstoned(MessageReceipt receipt) => receipt.Status is MessageStatus.Delivered or MessageStatus.Refused or MessageStatus.Held &&",
     ),)),
     Witness("broker-e-acknowledged-count-toward-limit", "store", "worker", ("--tombstone-case", "capacity"), "TombstoneChecks.cs", ((
-        '            if (retained.Count(receipt => !Tombstoned(receipt)) >= limits.MaximumMessages) Fail("message_limit");',
-        '            if (retained.Count + tombstones.Count >= limits.MaximumMessages) Fail("message_limit");',
-    ),)),
+        "if (retained.Count(receipt => !Tombstoned(receipt)) + AlternativeTextCount >= limits.MaximumMessages)",
+        "if ((long)retained.Count + tombstones.Count + AlternativeTextCount >= limits.MaximumMessages)",
+    ),), failure_check="acknowledged messages no longer count toward message_limit: two more fit a two-message bound"),
     Witness("broker-e-tombstone-cap-unbounded", "store", "worker", ("--tombstone-case", "capacity"), "TombstoneChecks.cs", ((
-        '            if (retained.Count + tombstones.Count >= limits.MaximumTombstones) Fail("message_limit");',
-        "            _ = limits.MaximumTombstones;",
-    ),)),
+        "if ((long)retained.Count + tombstones.Count + AlternativeRecordCount >= limits.MaximumTombstones)",
+        "if ((long)retained.Count + tombstones.Count + AlternativeRecordCount > limits.MaximumTombstones)",
+    ),), failure_check="the tombstone cap counts tombstones and full messages together and refuses a send instead of dropping a tombstone"),
     # A shorter grace, not none: with none, the EXISTING late-reply check fails too (its parent is a tombstone now).
     Witness("broker-e-grace-shortened", "store", "worker", ("--tombstone-case", "grace"), "TombstoneChecks.cs", ((
         "        var retainedAfter = Now - RecordGrace;",
         "        var retainedAfter = Now - TimeSpan.FromHours(12);",
     ),)),
     Witness("broker-e-journal-not-loaded", "store", "worker", ("--tombstone-case", "restart"), "TombstoneChecks.cs", ((
-        """            ValidateState();
-            LoadTombstones();
-""",
-        """            ValidateState();
-""",
-    ),)),
+        "            LoadTombstones();",
+        "            // Skip the ordinary receipt journal in this restart control.",
+    ),), failure_check="tombstones survive a restart: the receipt answers and an exact retry recovers it",
+        allowed_existing_failures=(
+            "BENCHMARK_HISTORY_WITNESS: the actual benchmark loads its seeded tombstones before reporting success",
+        )),
     Witness("broker-e-torn-tail-refused", "store", "worker", ("--tombstone-case", "restart"), "TombstoneChecks.cs", ((
         """        if (!header) return;
         journalLength = complete;""",
@@ -789,29 +793,25 @@ WITNESSES = (
         journalLength = complete;""",
     ),)),
     Witness("broker-e-journal-wins-over-snapshot", "store", "worker", ("--tombstone-case", "restart"), "TombstoneChecks.cs", ((
-        "                if (!full.Contains(tombstone.Id)) AddTombstone(tombstone);",
-        "                AddTombstone(tombstone);",
-    ),)),
+        "if (!full.Contains(tombstone.Id)) AddTombstone(tombstone with { Principal =",
+        "AddTombstone(tombstone with { Principal =",
+    ),), failure_check="after a crash between the tombstone append and the snapshot write the snapshot wins: pending, with its text, listed once"),
     # Tombstone bookkeeping in the snapshot: this build reads the new member, a 1.0.4 worker refuses it. (Leaving
     # empty-text records in the snapshot instead makes this build refuse its own state on the existing restart check.)
     Witness("broker-e-rollback-snapshot-member-added", "store", "worker", ("--tombstone-case", "rollback"), "TombstoneChecks.cs", ((
         "    private sealed record State(int Version, Guid BrokerId, List<PeerTrust> Peers, List<MessageReceipt> Messages);",
         "    private sealed record State(int Version, Guid BrokerId, List<PeerTrust> Peers, List<MessageReceipt> Messages, int Tombstones = 0);",
     ),)),
-    # The commit path only: changing Tombstoned itself would also convert PaginationChecks' seeded paired-broker history
-    # as the store opens, failing an EXISTING check. An acknowledgement on the wire is a commit.
-    Witness("broker-e-peer-inbound-tombstoned", "store", "worker", ("--tombstone-case", "wire"), "TombstoneChecks.cs", (
-        ("        var added = next.Messages.Where(Tombstoned).Select(ToTombstone).ToList();",
-         "        var added = next.Messages.Where(receipt => receipt.Status is MessageStatus.Delivered or MessageStatus.Refused)"
-         ".Select(ToTombstone).ToList();"),
-        ("            next = next with { Messages = next.Messages.Where(receipt => !Tombstoned(receipt)).ToList() };",
-         "            next = next with { Messages = next.Messages.Where(receipt => receipt.Status is not (MessageStatus.Delivered or "
-         "MessageStatus.Refused)).ToList() };"),
-    )),
+    # The publication path only: the paired sender needs the acknowledged record to remain in the public snapshot.
+    Witness("broker-e-peer-inbound-tombstoned", "publication", "worker", ("--tombstone-case", "wire"), "TombstoneChecks.cs", ((
+        "var ordinary = next.Messages.Where(r => !r.InPrivateMailbox && !Tombstoned(r)).ToList();",
+        "var ordinary = next.Messages.Where(r => !r.InPrivateMailbox && "
+        "r.Status is not (MessageStatus.Delivered or MessageStatus.Refused)).ToList();",
+    ),), failure_check="a message from a paired broker keeps its text after acknowledgement, for its sender's receipt check"),
     Witness("broker-e-receipts-route-sends-tombstone", "federation", "worker", ("--tombstone-case", "wire"), "TombstoneChecks.cs", ((
-        "            Guid caller = RequirePeer(c); var receipt = store.FindReceiptWithText(id);",
-        "            Guid caller = RequirePeer(c); var receipt = store.FindReceipt(id);",
-    ),)),
+        "? Results.Json(receipt, Json) : Results.NotFound());",
+        "? Results.Json(receipt, Json) : Results.StatusCode(StatusCodes.Status410Gone));",
+    ),), failure_check="the receipts route answers a tombstoned ID as it answers an unknown one, so no empty text is ever sent to a peer"),
     Witness("broker-e-wire-record-member-added", "models", "worker", ("--tombstone-case", "wire"), "TombstoneChecks.cs", ((
         """public sealed record MessageReceipt(BrokerMessage Message, MessageStatus Status,
     DateTimeOffset UpdatedAt, string? Reason = null, int Attempts = 0)
