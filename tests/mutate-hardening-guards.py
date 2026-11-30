@@ -856,6 +856,22 @@ CASES = (
         b"                        $n.Extent.Text -match '(?i)Env:' }, $true)).Count -ge 0) {\n",
         "WITNESS the null-restore scan flags a literal",
     ),
+    # N-tools-offline-checks-under-51-01: the offline runner keeps a pwsh parent's module path under Windows PowerShell
+    # again, or stops handing its Python children (one starts Windows PowerShell) the Windows PowerShell path.
+    (
+        "1129-tools: the offline runner keeps a pwsh module path under Windows PowerShell again",
+        os.path.join(REPO, "tests", "Invoke-OfflineScriptChecks.ps1"),
+        b"if ($PSVersionTable.PSEdition -eq 'Desktop') {\n    $env:PSModulePath = $windowsModulePath\n",
+        b"if ($PSVersionTable.PSEdition -eq 'Desktop') {\n    $null = $windowsModulePath\n",
+        "the offline runner gives Windows PowerShell its own module path before its installer checks",
+    ),
+    (
+        "1129-tools: the offline runner's Python children inherit the runner's module path again",
+        os.path.join(REPO, "tests", "Invoke-OfflineScriptChecks.ps1"),
+        b"    $runnerModulePath = $env:PSModulePath\n    $env:PSModulePath = $windowsModulePath\n",
+        b"    $runnerModulePath = $env:PSModulePath\n",
+        "the offline runner gives Windows PowerShell its own module path before its installer checks",
+    ),
     # ---- lane 1109-v ----
     (
         "1109-v suspended child verification is required",

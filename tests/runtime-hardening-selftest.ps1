@@ -8468,6 +8468,24 @@ Assert-True ($nullEnvOffenders.Count -eq 0) (
     'lane 1129-tools: no tracked script restores a saved environment value with SetEnvironmentVariable outside the null guard' +
     $(if ($nullEnvOffenders.Count) { ': ' + ($nullEnvOffenders -join ', ') } else { '' }))
 
+# THE OFFLINE RUNNER'S WINDOWS POWERSHELL MODULE PATH (N-tools-offline-checks-under-51-01). Started as powershell.exe from a
+# pwsh parent, tests/Invoke-OfflineScriptChecks.ps1 failed Test-InstallerPathSafety.ps1 on "Get-FileHash is not recognized"
+# (pwsh's module folders first in the inherited PSModulePath). Asserted on the comment-stripped runner, by ORDER: under the
+# Desktop edition the process path is set to the Windows PowerShell one before the first in-process installer check, and
+# the Python children (one of which starts Windows PowerShell) get that path set before they start. WITNESS first.
+$offline51Code = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Invoke-OfflineScriptChecks.ps1') -Raw)
+$offline51Installers = $offline51Code.IndexOf("foreach (`$name in @('Test-InstallerMsiCallerSafety.ps1'", [StringComparison]::Ordinal)
+$offline51Python = $offline51Code.IndexOf('& $PythonExecutable -X utf8 (Join-Path $repoTests $check[0]) $check[1]', [StringComparison]::Ordinal)
+Assert-True ($offline51Installers -gt 0 -and $offline51Python -gt 0 -and
+             $offline51Code -cmatch '\$windowsModulePath = Get-WindowsPowerShellModulePath \$originalModulePath') (
+    'lane 1129-tools: WITNESS the offline runner has its in-process installer checks, its Python child call and the Windows PowerShell module path')
+$offline51Desktop = [regex]::Match($offline51Code, "if \(\`$PSVersionTable\.PSEdition -eq 'Desktop'\) \{\s*\`$env:PSModulePath = \`$windowsModulePath\s")
+$offline51Child = $offline51Code.LastIndexOf('$env:PSModulePath = $windowsModulePath', $(if ($offline51Python -gt 0) { $offline51Python } else { 0 }), [StringComparison]::Ordinal)
+Assert-True ($offline51Desktop.Success -and $offline51Desktop.Index -lt $offline51Installers -and
+             $offline51Child -gt $offline51Desktop.Index + $offline51Desktop.Length -and
+             $offline51Code.IndexOf('foreach ($check in $mutationPython)', [StringComparison]::Ordinal) -lt $offline51Child) (
+    "lane 1129-tools: the offline runner gives Windows PowerShell its own module path before its installer checks and its Python children (desktop at $($offline51Desktop.Index), installers at $offline51Installers, child at $offline51Child)")
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever
