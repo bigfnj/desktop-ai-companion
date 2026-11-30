@@ -475,13 +475,13 @@ public sealed class AttachmentStore
         lock (gate) reservations.Remove((senderBroker, messageId));
     }
 
-    // After admission: the reservation ends and the folder counts as admitted bytes. In memory only: the message is already
-    // admitted, so a disk recount failing here must not turn that admission into an error for the sender (round 2b).
-    internal void Admitted(Guid senderBroker, Guid messageId)
+    // The committed folder counts as admitted independently of which pull owns the current reservation.
+    // In memory only: a recount failure must not turn an existing admission into an error for the sender.
+    internal void Admitted(Guid senderBroker, Guid messageId, bool releaseReservation = true)
     {
         lock (gate)
         {
-            reservations.Remove((senderBroker, messageId));
+            if (releaseReservation) reservations.Remove((senderBroker, messageId));
             admittedFolders.Add((senderBroker, messageId));
         }
     }
@@ -550,7 +550,6 @@ public sealed class AttachmentStore
             if (!RootIsReparsePoint())
                 lock (FolderGate(senderBroker, messageId)) DeleteFolder(InboxFolder(senderBroker, messageId));
         }
-        Release(senderBroker, messageId);
         Recount();
         return false;
     }

@@ -69,6 +69,7 @@ public sealed partial class PeerFederation
     internal long AttachmentBodyBytesRead;
     internal int AttachmentPullsStarted;
     internal int AttachmentPullStateCount { get { lock (attachmentGate) return pulls.Count; } }
+    internal int AttachmentDeferralCount { get { lock (attachmentGate) return firstPull.Count; } }
     // F-8 evidence: linked cancellation sources created for pulls and not yet disposed.
     internal int AttachmentLinkedSourcesLive;
     // Test seam (round 2b), null in production: runs inside the admission gate after the F-1 recheck and before the allow
@@ -321,22 +322,37 @@ public sealed partial class PeerFederation
                     return null;
             }
             var cancel = CancellationTokenSource.CreateLinkedTokenSource(attachmentStop.Token);
-            Interlocked.Increment(ref AttachmentLinkedSourcesLive);
-            var state = new PullState(peer.BrokerId, textSha256, cancel);
-            firstPull.TryAdd(key, clock.GetTimestamp());
-            pulls[key] = state;
-            Interlocked.Increment(ref AttachmentPullsStarted);
+            var state = TrackNewPull(key, textSha256, cancel);
             state.Task = Task.Run(async () =>
             {
                 var outcome = await PullAsync(peer, message.Id, envelope, message.Text, attachments, cancel.Token);
-                lock (attachmentGate) state.CompletedAt = clock.GetTimestamp();
-                // The reservation covers a RUNNING pull. Once it ends, what it published counts as unadmitted bytes on disk
-                // (AttachmentStore.Reserve), so holding it longer would only stop the sweep from ever removing a verified
-                // folder whose forward never came back.
-                attachments.Release(peer.BrokerId, message.Id);
+                RecordPullCompletion(key, state, attachments);
                 return outcome;
             });
             return state;
+        }
+    }
+
+    internal PullState TrackNewPull((Guid Peer, Guid Message) key, string textSha256, CancellationTokenSource cancel)
+    {
+        lock (attachmentGate)
+        {
+            var state = new PullState(key.Peer, textSha256, cancel);
+            pulls.Add(key, state);
+            firstPull.TryAdd(key, clock.GetTimestamp());
+            Interlocked.Increment(ref AttachmentLinkedSourcesLive);
+            Interlocked.Increment(ref AttachmentPullsStarted);
+            return state;
+        }
+    }
+
+    internal void RecordPullCompletion((Guid Peer, Guid Message) key, PullState state, AttachmentStore attachments)
+    {
+        lock (attachmentGate)
+        {
+            state.CompletedAt = clock.GetTimestamp();
+            // The finished files now count on disk. A replacement still owns its current reservation.
+            if (OwnsPull(key, state)) attachments.Release(key.Peer, key.Message);
         }
     }
 
@@ -354,34 +370,50 @@ public sealed partial class PeerFederation
             .Select(pair => pair.Key).ToArray()) firstPull.Remove(key);
     }
 
+    // Called with attachmentGate held. An absent key has already returned its reservation.
+    private bool OwnsPull((Guid Peer, Guid Message) key, PullState state) =>
+        pulls.TryGetValue(key, out var current) && ReferenceEquals(current, state);
+
     // A transient outcome or a stale Verified: the state goes, its reservation ends, verified files stay for the next pull.
     // Round 2b: a newer pull that already replaced this state keeps its own reservation.
-    private void Drop((Guid Peer, Guid Message) key, PullState state, AttachmentStore attachments)
+    internal void Drop((Guid Peer, Guid Message) key, PullState state, AttachmentStore attachments)
     {
-        bool own;
         lock (attachmentGate)
         {
-            own = !pulls.TryGetValue(key, out var current) || ReferenceEquals(current, state);
-            if (own) pulls.Remove(key);
+            if (OwnsPull(key, state))
+            {
+                pulls.Remove(key);
+                attachments.Release(key.Peer, key.Message);
+            }
+            DisposeWhenDone(state);
         }
-        if (own) attachments.Release(key.Peer, key.Message);
-        DisposeWhenDone(state);
     }
 
-    // Admitted: the state and the deferral entry go, and the folder now counts as admitted bytes.
-    private void Finish((Guid Peer, Guid Message) key, PullState state, AttachmentStore attachments)
+    // Durable admission and the currently registered pull can belong to different attempts.
+    internal void Finish((Guid Peer, Guid Message) key, PullState state, AttachmentStore attachments)
     {
-        lock (attachmentGate) { pulls.Remove(key); firstPull.Remove(key); }
-        attachments.Admitted(key.Peer, key.Message);
-        DisposeWhenDone(state);
+        lock (attachmentGate)
+        {
+            bool own = OwnsPull(key, state);
+            if (own) pulls.Remove(key);
+            // A committed message with no remaining pull no longer needs a retry deadline.
+            // A registered successor keeps its clock and its own reservation.
+            if (!pulls.ContainsKey(key)) firstPull.Remove(key);
+            attachments.Admitted(key.Peer, key.Message, releaseReservation: own);
+            DisposeWhenDone(state);
+        }
     }
 
-    // A definite refusal: the pull is cancelled and its folder deleted (which ends its reservation). Round 6 (S-017): true when
+    // A definite refusal retires the current reservation, cancels the pull and requests deletion. True when
     // the folder was kept instead because another forward of the message admitted it (AttachmentStore.DeleteInbox).
     internal bool Abandon((Guid Peer, Guid Message) key, AttachmentStore attachments)
     {
         PullState? state;
-        lock (attachmentGate) { pulls.Remove(key, out state); firstPull.Remove(key); }
+        lock (attachmentGate)
+        {
+            if (pulls.Remove(key, out state)) attachments.Release(key.Peer, key.Message);
+            firstPull.Remove(key);
+        }
         if (state is not null) { state.RequestCancellation(); DisposeWhenDone(state); }
         return attachments.DeleteInbox(key.Peer, key.Message);
     }

@@ -34,6 +34,7 @@ internal static partial class AttachmentFederationChecks
         check(retained && IsDisposed(activeSource),
             "ATTACHMENT_SOURCE_LIVES_THROUGH_PULL: the linked source stays usable until its task finishes and is then disposed");
         await AbandonActivePullAsync(scratch, identity, check);
+        await FinishOwnershipAsync(scratch, identity, check);
     }
 
     private static async Task AbandonActivePullAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)

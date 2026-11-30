@@ -899,6 +899,7 @@ ATTACHMENT_FED = "tools/AgentBroker.Worker/Federation/PeerFederation.Attachments
 ATTACHMENT_GROUP = ("--attachments-only",)
 # ---- lane 1108-p: attachment pull lifetime ----
 ATTACHMENT_LIFECYCLE_GROUP = ("--attachment-lifecycle-only",)
+ATTACHMENT_FINISH_GROUP = ("--attachment-finish-only",)
 ATTACHMENT_LIFECYCLE_WITNESSES = (
     Witness("attachment-abandon-disposed-source", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
             (("            try { cancel.Cancel(); }\n            catch (ObjectDisposedException) { }\n",
@@ -1215,9 +1216,10 @@ ATTACHMENT_R2_WITNESSES = (
     Witness("attachment-r2-paired-text", STORE, "network", ATTACHMENT_GROUP,
             (("        receipt.Message.Sender.BrokerId == state.BrokerId;", "        receipt.Message.Sender.BrokerId != Guid.Empty;", 1),),
             "ATTACHMENT_PAIRED_TEXT_KEPT: a paired sender's message keeps its text at the recipient after a reply and after acknowledge Delivered, so fetch still finds its file"),
-    Witness("attachment-r2-reservation-release", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("                attachments.Release(peer.BrokerId, message.Id);\n                return outcome;", "                return outcome;", 1),),
-            "ATTACHMENT_SWEPT_PULL_STARTS_AFRESH: after the sweep removes an unadmitted verified folder, the next forward pulls afresh and admits with the file present"),
+    Witness("attachment-r2-reservation-release", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
+            (("if (OwnsPull(key, state)) attachments.Release(key.Peer, key.Message);",
+              "if (state.Task.IsCanceled && OwnsPull(key, state)) attachments.Release(key.Peer, key.Message);", 1),),
+            "ATTACHMENT_COMPLETION_RELEASE: a completed current task frees its reservation while its state awaits admission"),
 )
 
 # ---- lane F round 2b (outbox/003-F-r2-audit-triage.md): the defects the round-2 completeness audit confirmed ----
@@ -1521,9 +1523,11 @@ ATTACHMENT_R6_WITNESSES = (
               "                else if (!reservations.ContainsKey(folder)) { orphan += size; if (folder.Peer == senderBroker) orphanPeer += size; }\n", 1),),
             "ATTACHMENT_PARTIAL_RETRY_COUNTS_OWN_BYTES_ONCE: a retry of the same message after a partial pull counts its kept files once on the per-peer admitted, pool and in-flight bounds, while another message still counts them"),
     # S-013b: Drop releases only its own state's reservation.
-    Witness("attachment-r6-drop-own", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("            own = !pulls.TryGetValue(key, out var current) || ReferenceEquals(current, state);\n", "            own = true;\n", 1),),
-            "ATTACHMENT_DROP_KEEPS_NEWER_RESERVATION: a forward's Drop after a newer forward replaced its pull state ends neither that pull's state nor its reservation"),
+    Witness("attachment-r6-drop-own", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
+            (("            if (OwnsPull(key, state))\n            {",
+              '            if (!OwnsPull(key, state)) throw new InvalidOperationException("already retired");\n'
+              "            if (OwnsPull(key, state))\n            {", 1),),
+            "ATTACHMENT_DROP_REPLACEMENT: a late drop preserves the current transfer and reservation"),
 )
 
 # ---- lane F round 7 (DECISIONS 127): the S-019 residue; the admitted text is bound to the received folder's manifest. ----
@@ -2210,8 +2214,8 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
                    ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 81,
-                   ("network", ("--attachments-only",)): 68,
-                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 4}
+                   ("network", ("--attachments-only",)): 83,
+                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 19, ("network", ATTACHMENT_FINISH_GROUP): 15}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
@@ -2925,6 +2929,11 @@ WITNESSES += (Witness("attachment-root-ordinary-create", ATTACHMENT_STORE, "work
       "using var directory = HoldManagedDirectory(folder);\n                for (int index", 1),),
     "ATTACHMENTS_ROOT_CREATE: normal first use creates and validates each missing staging directory"),)
 EXPECTED_COUNTS[("worker", ATTACHMENT_ROOT_GROUP)] = 9
+
+WITNESSES += (Witness("attachment-finish-current-clears-deferral", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
+    (("if (!pulls.ContainsKey(key)) firstPull.Remove(key);",
+      "if (state.Task.IsCanceled && !pulls.ContainsKey(key)) firstPull.Remove(key);", 1),),
+    "ATTACHMENT_FINISH_OWNER: the current completion retires its transfer, deferral and linked source"),)
 
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",

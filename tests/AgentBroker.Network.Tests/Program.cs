@@ -44,6 +44,11 @@ try
         CheckDnsBound(IPAddress.Parse("10.23.4.5"), DateTimeOffset.UtcNow);
         Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
     }
+    if (args.SequenceEqual(["--attachment-finish-only"]))
+    {
+        await AttachmentFederationChecks.FinishOwnershipAsync(scratch, Identity, Check);
+        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+    }
     if (args.SequenceEqual(["--attachment-lifecycle-only"]))
     {
         await AttachmentFederationChecks.RunLifecycleAsync(scratch, Identity, Check);
