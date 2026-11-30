@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using AgentBroker.Core;
 using AgentBroker.Worker;
 using AgentBroker.Worker.Security;
@@ -7,8 +9,9 @@ internal static class MailboxForwardChecks
 {
     internal static async Task RunAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
-        await using var a = await Node.Create(Path.Combine(scratch, "mailbox-forward-a"), TimeProvider.System, identity, attachments: true);
-        await using var b = await Node.Create(Path.Combine(scratch, "mailbox-forward-b"), TimeProvider.System, identity, attachments: true);
+        var clock = new MailboxClock();
+        await using var a = await Node.Create(Path.Combine(scratch, "mailbox-forward-a"), clock, identity, attachments: true);
+        await using var b = await Node.Create(Path.Combine(scratch, "mailbox-forward-b"), clock, identity, attachments: true);
         await a.Federation.RequestPairAsync(b.Advertisement, default);
         await b.Federation.ApprovePairAsync(b.Federation.PairingOffers.Single().RequestId, default);
         await a.Federation.ApprovePairAsync(a.Federation.PairingOffers.Single().RequestId, default);
@@ -113,6 +116,10 @@ internal static class MailboxForwardChecks
         a.Store.Send(sender.Address, reader.Address, id, envelope, null, 0, a.Store.BrokerId, SenderPrincipal.Unverified);
         check(a.Store.BeginDeliveryClaim() is null && a.Store.FindReceipt(id)?.Reason == SenderAdmission.PeerSupportRequired,
             "MAILBOX_NEW_BATCH_PROBES: a new batch cannot reuse capability evidence from a completed message");
+        using (var client = a.Client(b.Identity))
+        using (var response = await client.GetAsync($"federation/attachments/{id}/0"))
+            check(response.StatusCode == HttpStatusCode.NotFound && (await response.Content.ReadAsByteArrayAsync()).Length == 0,
+                "MAILBOX_HELD_FILE: a staged file returns an empty not-found response while its envelope waits for peer support");
         await worker.RefreshMailboxPeersAsync(a.Federation, default);
         var attachmentClaim = a.Store.BeginDeliveryClaim() ?? throw new InvalidOperationException("Missing protected attachment claim");
         await worker.DeliverAsync(attachmentClaim, default);
@@ -120,5 +127,78 @@ internal static class MailboxForwardChecks
             b.Store.AcceptedForDelivery(reader.Address, 16).Count == 0 &&
             File.ReadAllText(Path.Combine(b.Attachments.InboxFolder(a.Store.BrokerId, id), "0-mailbox-fixture.txt")) == "Synthetic mailbox attachment",
             "MAILBOX_ATTACHMENT_MANUAL: a staged synthetic file reaches the approved receiver and its envelope remains manual");
+        await LegacyForwardAsync(scratch, identity, b, check);
+    }
+
+    // Keep the first positive observation fresh throughout the real TLS exchanges so only a new batch can invalidate it.
+    private sealed class MailboxClock : TimeProvider
+    {
+        public override long GetTimestamp() => 0;
+    }
+
+    private static async Task LegacyForwardAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Node receiver, Action<bool, string> check)
+    {
+        string directory = Path.Combine(scratch, "legacy-mailbox-sender");
+        var target = receiver.Register("legacy-mailbox-reader").Address;
+        BrokerMessage original;
+        await using (var earlier = await Node.Create(directory, TimeProvider.System, identity))
+        {
+            await earlier.Federation.RequestPairAsync(receiver.Advertisement, default);
+            await receiver.Federation.ApprovePairAsync(receiver.Federation.PairingOffers.Single().RequestId, default);
+            await earlier.Federation.ApprovePairAsync(earlier.Federation.PairingOffers.Single().RequestId, default);
+            var sender = earlier.Register("legacy-mailbox-writer").Address;
+            Guid id = Guid.NewGuid();
+            var now = DateTimeOffset.UtcNow;
+            original = new(id, id, null, sender, target, "Synthetic pre-upgrade letter", now, now.AddMinutes(15));
+        }
+        // Add one schema-1 fixture record to the closed synthetic store, retaining its real test pairing.
+        string file = Path.Combine(directory, "broker-state.json");
+        var snapshot = JsonNode.Parse(File.ReadAllBytes(file))!;
+        snapshot["Messages"]!.AsArray().Add(JsonSerializer.SerializeToNode(
+            new MessageReceipt(original, MessageStatus.Accepted, original.CreatedAt, AttachmentCodes.FetchPending)));
+        File.WriteAllText(file, snapshot.ToJsonString());
+        byte[] before = File.ReadAllBytes(file);
+
+        await using var upgraded = await Node.Create(directory, TimeProvider.System, identity);
+        await using var runtime = new BrokerRuntime(upgraded.Store, upgraded.Federation, []);
+        int ordinary = 0, restricted = 0;
+        bool supported = false;
+        receiver.Pairing.BeforeMessages = _ => { ordinary++; return Task.FromResult(false); };
+        receiver.Pairing.BeforeMailbox = context =>
+        {
+            if (HttpMethods.IsPost(context.Request.Method)) restricted++;
+            if (!supported) context.Response.StatusCode = 404;
+            return Task.FromResult(!supported);
+        };
+        await runtime.RefreshMailboxPeersAsync(upgraded.Federation, default);
+        var held = upgraded.Store.FindReceipt(original.Id);
+        check(held?.Message == original && held is { Attempts: 0, Reason: SenderAdmission.PeerSupportRequired } &&
+            upgraded.Store.BeginDeliveryClaim() is null && ordinary == 0 && restricted == 0 && before.SequenceEqual(File.ReadAllBytes(file)),
+            "MAILBOX_LEGACY_HOLD: an old paired original waits with a read-time reason and no change to the ordinary snapshot");
+        using (var client = upgraded.Client(receiver.Identity))
+        using (var response = await client.GetAsync("federation/receipts/" + original.Id))
+            check(response.StatusCode == HttpStatusCode.NotFound && !upgraded.Store.MayServePeerAttachment(held!, AttachmentCodes.FetchPending),
+                "MAILBOX_LEGACY_PENDING_READ: the ordinary peer receipt and attachment paths keep the pending original private");
+        supported = true;
+        await runtime.RefreshMailboxPeersAsync(upgraded.Federation, default);
+        var pending = upgraded.Store.FindReceipt(original.Id);
+        check(pending?.Reason == AttachmentCodes.FetchPending && !upgraded.Store.MayServePeerAttachment(pending, AttachmentCodes.FetchPending),
+            "MAILBOX_LEGACY_OLD_FETCH: an old attachment deferral remains visible and waits for a current restricted submission");
+        var first = upgraded.Store.BeginDeliveryClaim() ?? throw new InvalidOperationException("Missing eligible legacy mailbox claim.");
+        check(upgraded.Store.MayServePeerAttachment(first.Receipt, AttachmentCodes.FetchPending),
+            "MAILBOX_LEGACY_CURRENT_FETCH: a capable peer can fetch during the current restricted claim");
+        supported = false;
+        await runtime.DeliverAsync(first, default);
+        check(restricted == 1 && ordinary == 0 && upgraded.Store.FindReceipt(original.Id) is
+            { Status: MessageStatus.Accepted, Attempts: 0, Reason: SenderAdmission.PeerSupportRequired },
+            "MAILBOX_LEGACY_RETRY: an unsupported restricted POST releases the original with no ordinary submission");
+        supported = true;
+        await runtime.RefreshMailboxPeersAsync(upgraded.Federation, default);
+        var claim = upgraded.Store.BeginDeliveryClaim() ?? throw new InvalidOperationException("Missing legacy retry after peer upgrade.");
+        await runtime.DeliverAsync(claim, default);
+        check(ordinary == 0 && restricted == 2 && upgraded.Store.FindReceipt(original.Id)?.Status == MessageStatus.Submitted &&
+            receiver.Store.ReadPendingInbox(target).Entries.Single().Receipt.Message == original &&
+            receiver.Store.AcceptedForDelivery(target, 16).Count == 0,
+            "MAILBOX_LEGACY_MANUAL: the receiver gets the original ID, text and deadline through the restricted route for manual reading");
     }
 }

@@ -78,7 +78,7 @@ internal static class SenderAdmissionChecks
             matches(false, null, 42, 100, 101) &&
             !matches(true, observed, 43, 100, 101) && !matches(true, observed, 42, 99, 101) &&
             !matches(true, observed, 42, 100, 99) && !matches(true, null, 42, 100, 101) &&
-            !matches(false, null, 42, 0, 101),
+            !matches(false, null, 42, 0, 101) && !matches(false, null, 4, 100, 101) && matches(false, null, 5, 100, 101),
             "ADMISSION_BRIDGE_PARENT: synthetic process observations must agree with the live parent's identity and creation order");
         if (!OperatingSystem.IsWindows()) return;
         using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
@@ -173,6 +173,9 @@ internal static class SenderAdmissionChecks
         check(ChannelGate.Decide(retry, channel, legacy).Decision == ChannelDecision.Defer &&
             ChannelGate.Decide(trusted, channel, legacy).Decision == ChannelDecision.Emit,
             "ADMISSION_CHANNEL_GATE: restricted mail stays pending while verified mail can reach the synthetic channel");
+        foreach (string reason in new[] { SenderAdmission.PairedMailboxReason, SenderAdmission.PeerSupportRequired })
+            check(ChannelGate.Decide(trusted with { Reason = reason }, channel, legacy) == (ChannelDecision.Defer, reason),
+                "ADMISSION_CHANNEL_PAIRED_HOLD: the bridge defers a paired mailbox receipt with its original reason");
         var restrictedReply = unknown.Tools.ReplyToMessage(trusted.Message.Id, Guid.NewGuid(), "Synthetic restricted reply");
         check(!restrictedReply.CanActuate && fixture.Store.FindReceipt(trusted.Message.Id)?.Status == MessageStatus.Accepted &&
             File.ReadLines(Path.Combine(fixture.Root, "store", "broker-events.jsonl")).Select(line => JsonNode.Parse(line)!).Any(line =>

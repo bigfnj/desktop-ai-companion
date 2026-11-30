@@ -50,9 +50,11 @@ public sealed partial class BrokerStore
         if (IsConflicted(receipt.Message.Id)) return receipt with { Reason = IdentityConflict };
         if (receipt.Status == MessageStatus.Accepted && IsMailboxOnlyOutbound(receipt))
         {
+            if (!receipt.InPrivateMailbox && evidence.Failure is not null) return receipt with { Reason = SenderAdmission.EvidenceReason };
             if (!MailboxPeerSupported(receipt.Message.Recipient.BrokerId)) return receipt with { Reason = SenderAdmission.PeerSupportRequired };
-            if (receipt.Reason == SenderAdmission.PeerSupportRequired)
+            if (receipt.Reason is null or SenderAdmission.PeerSupportRequired)
                 return receipt with { Reason = SenderAdmission.MailboxReason(receipt.Principal, receipt.ProtectedConversation) };
+            return receipt;
         }
         if (receipt.Status != MessageStatus.Accepted || receipt.InPrivateMailbox) return receipt;
         string? reason = evidence.Failure is not null ? SenderAdmission.EvidenceReason :

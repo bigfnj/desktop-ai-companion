@@ -5,13 +5,18 @@ public sealed partial class BrokerStore
     // A positive answer belongs to this pairing. Restart, revocation or a fresh pairing requires a new probe.
     private readonly Dictionary<Guid, (Guid Pairing, long ObservedAt)> mailboxForwardSupport = new();
 
+    // Route and storage are independent. An older ordinary original keeps this route across claims and restarts.
+    // Only Accepted records can start delivery. A previously submitted original stays in receipt reconciliation.
     public bool IsMailboxOnlyOutbound(MessageReceipt receipt) =>
-        receipt.InPrivateMailbox && !receipt.IncompletePublication &&
+        !receipt.IncompletePublication && (receipt.InPrivateMailbox || receipt.Principal == SenderPrincipal.Legacy) &&
         receipt.Message.Sender.BrokerId == BrokerId && receipt.Message.Recipient.BrokerId != BrokerId;
 
+    private bool MayForwardMailbox(MessageReceipt receipt) =>
+        IsMailboxOnlyOutbound(receipt) && !IsConflicted(receipt.Message.Id) &&
+        (receipt.InPrivateMailbox || evidence.Failure is null);
+
     private bool MayStartDelivery(MessageReceipt receipt) =>
-        MayDispatch(receipt) || IsMailboxOnlyOutbound(receipt) && !IsConflicted(receipt.Message.Id) &&
-        MailboxPeerSupported(receipt.Message.Recipient.BrokerId);
+        MayDispatch(receipt) || MayForwardMailbox(receipt) && MailboxPeerSupported(receipt.Message.Recipient.BrokerId);
 
     private bool MailboxPeerSupported(Guid peer) =>
         mailboxForwardSupport.TryGetValue(peer, out var observation) &&
@@ -24,7 +29,7 @@ public sealed partial class BrokerStore
         {
             EnsureOpen();
             var waiting = state.Messages.Where(r => r.Status == MessageStatus.Accepted && r.Message.ExpiresAt > Now &&
-                IsMailboxOnlyOutbound(r) && !IsConflicted(r.Message.Id)).Select(r => r.Message.Recipient.BrokerId).ToHashSet();
+                MayForwardMailbox(r)).Select(r => r.Message.Recipient.BrokerId).ToHashSet();
             return state.Peers.Where(p => waiting.Contains(p.BrokerId)).ToArray();
         }
     }
@@ -47,7 +52,8 @@ public sealed partial class BrokerStore
             if (receipt is null || IsConflicted(id) || receipt.IncompletePublication) return null;
             // A remote sender already knows its message and may reconcile the recipient's manual acknowledgement.
             // A remote recipient must never retrieve the held outbound text through the old receipt endpoint.
-            return receipt.Message.Sender.BrokerId == peer || !receipt.InPrivateMailbox && receipt.Message.Recipient.BrokerId == peer
+            return receipt.Message.Sender.BrokerId == peer || receipt.Message.Recipient.BrokerId == peer &&
+                !receipt.InPrivateMailbox && !IsMailboxOnlyOutbound(receipt)
                 ? receipt : null;
         }
     }
@@ -56,10 +62,11 @@ public sealed partial class BrokerStore
     {
         lock (gate)
         {
-            if (!receipt.InPrivateMailbox) return true;
-            return IsMailboxOnlyOutbound(receipt) && !IsConflicted(receipt.Message.Id) &&
+            if (!receipt.InPrivateMailbox && !IsMailboxOnlyOutbound(receipt)) return true;
+            return MayForwardMailbox(receipt) &&
                 MailboxPeerSupported(receipt.Message.Recipient.BrokerId) &&
-                (receipt.Status == MessageStatus.Submitting || receipt.Status == MessageStatus.Accepted && receipt.Reason == pendingFetchReason);
+                (receipt.Status == MessageStatus.Submitting || receipt.Status == MessageStatus.Accepted &&
+                    receipt.Reason == pendingFetchReason && (receipt.InPrivateMailbox || receipt.ClaimNonce != Guid.Empty));
         }
     }
 

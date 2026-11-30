@@ -2812,7 +2812,7 @@ WITNESSES += tuple(
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 73
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 77
 
 MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
 WITNESSES += (
@@ -2822,6 +2822,17 @@ WITNESSES += (
     Witness("sender-bridge-parent-timestamp-bound", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs", "worker", SENDER_REVIEW_GROUP,
             (("parentCreated <= bridgeCreated", "parentCreated < bridgeCreated", 1),),
             "ADMISSION_BRIDGE_PARENT: synthetic process observations must agree with the live parent's identity and creation order"),
+    Witness("mailbox-channel-paired-refusal", "tools/AgentBroker.Worker/McpChannelBridge.cs", "worker", SENDER_REVIEW_GROUP,
+            (("return (ChannelDecision.Defer, receipt.Reason);",
+              "return (receipt.Reason == SenderAdmission.PairedMailboxReason ? ChannelDecision.Refuse : ChannelDecision.Defer, receipt.Reason);", 1),),
+            "ADMISSION_CHANNEL_PAIRED_HOLD: the bridge defers a paired mailbox receipt with its original reason"),
+    Witness("mailbox-held-file-response", "tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs", "network", MAILBOX_NETWORK_GROUP,
+            (("!store.MayServePeerAttachment(receipt, AttachmentCodes.FetchPending) ||",
+              '(store.MayServePeerAttachment(receipt, AttachmentCodes.FetchPending) ? false : throw new InvalidDataException("Denied synthetic fetch")) ||', 1),),
+            "MAILBOX_HELD_FILE: a staged file returns an empty not-found response while its envelope waits for peer support"),
+    Witness("mailbox-file-approved-claim", "src/AgentBroker.Core/BrokerStore.MailboxForwarding.cs", "network", MAILBOX_NETWORK_GROUP,
+            (("return MayForwardMailbox(receipt) &&", "return receipt.Status != MessageStatus.Submitting && MayForwardMailbox(receipt) &&", 1),),
+            "MAILBOX_ATTACHMENT_MANUAL: a staged synthetic file reaches the approved receiver and its envelope remains manual"),
     Witness("mailbox-old-peer-hold", STORE, "network", MAILBOX_NETWORK_GROUP,
             (("receipt = receipt with { Reason = SenderAdmission.PeerSupportRequired };",
               "receipt = receipt with { Status = MessageStatus.Refused, Reason = SenderAdmission.PeerSupportRequired };", 1),),
@@ -2836,7 +2847,7 @@ WITNESSES += (
             (("clock.Advance(TimeSpan.FromMinutes(2));", "clock.Advance(TimeSpan.FromSeconds(30));", 1),),
             "MAILBOX_HOLD_EXPIRES: the original deadline ends an unsupported hold without forwarding or restarting its lifetime"),
 )
-EXPECTED_COUNTS[("network", MAILBOX_NETWORK_GROUP)] = 12
+EXPECTED_COUNTS[("network", MAILBOX_NETWORK_GROUP)] = 19
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

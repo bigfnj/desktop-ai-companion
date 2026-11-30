@@ -8,6 +8,7 @@ internal static class SenderRollbackChecks
         OlderReader(check);
         CombinedCapacity(check);
         PublicationAtCapacity(check);
+        PrivateReadLimit(check);
         ConflictRetention(check);
         RecoverInterruptedStatus(check);
         AmbiguousReplacement(check);
@@ -132,6 +133,31 @@ internal static class SenderRollbackChecks
             "ADMISSION_RETRY_FILE_BOUND: an exact retry stays private while the ordinary file is full and publishes after a slot is freed");
     }
 
+    private static void PrivateReadLimit(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-private-file-limit");
+        string folder = Path.Combine(scratch.Root, "store");
+        var clock = new ToolFixture.ManualClock();
+        var limits = new BrokerLimits(MaximumMessages: 2);
+        Guid first = Guid.NewGuid(), second = Guid.NewGuid();
+        using (var writer = new BrokerStore(folder, limits, clock))
+        {
+            var sender = Register(writer, "sender", clock).Address;
+            var target = Register(writer, "recipient", clock).Address;
+            foreach (Guid id in new[] { first, second })
+                writer.Send(sender, target, id, "Synthetic boundary record", null, 0, writer.BrokerId, SenderPrincipal.Unverified);
+        }
+        string file = Path.Combine(folder, "broker-private-mail.json");
+        byte[] original = File.ReadAllBytes(file);
+        bool refused = false;
+        try { using var tooSmall = new BrokerStore(folder, new BrokerLimits(MaximumMessages: 1), clock); }
+        catch (InvalidDataException error) when (error.Message.StartsWith("Protected mailbox state", StringComparison.Ordinal)) { refused = true; }
+        using var restored = new BrokerStore(folder, limits, clock);
+        check(refused && original.SequenceEqual(File.ReadAllBytes(file)) &&
+            restored.FindReceipt(first)?.InPrivateMailbox == true && restored.FindReceipt(second)?.InPrivateMailbox == true,
+            "ADMISSION_PRIVATE_OPEN_BOUND: a file one message above the read limit is preserved and reopens intact at its original limit");
+    }
+
     private static void AmbiguousReplacement(Action<bool, string> check)
     {
         using var scratch = OwnedScratch.Create("sender-ambiguous-replace");
@@ -204,18 +230,24 @@ internal static class SenderRollbackChecks
         using var scratch = OwnedScratch.Create("sender-conflict-retention");
         string directory = Path.Combine(scratch.Root, "store");
         var clock = new ToolFixture.ManualClock();
-        Guid peer = Guid.NewGuid(), id = Guid.NewGuid();
+        Guid peer = Guid.NewGuid(), id = Guid.NewGuid(), interrupted = Guid.NewGuid();
         BrokerSession sender, target;
         using (var current = new BrokerStore(directory, clock: clock))
         {
             sender = Register(current, "sender", clock); target = Register(current, "target", clock);
             current.AuthorizePeer(new(peer, "Fixture", "https://192.0.2.7/", new string('D', 64), clock.GetUtcNow()));
             current.Send(sender.Address, target.Address, id, "Private variant", null, 1, current.BrokerId, SenderPrincipal.Unverified);
+            current.Send(sender.Address, target.Address, interrupted, "Private interrupted variant", null, 1, current.BrokerId, SenderPrincipal.Unverified);
         }
         using (var old = new Older.BrokerStore(directory, clock: clock))
         {
-            Register(old, target.Address, clock);
             var now = clock.GetUtcNow();
+            old.Register(new(OlderAddress(target.Address), "Fixture", "synthetic",
+                Older.SessionCapabilities.Receive | Older.SessionCapabilities.WakeIdle | Older.SessionCapabilities.Reply,
+                Older.SessionActivity.Idle, now.AddMinutes(1)));
+            old.Accept(new(interrupted, interrupted, null, new(peer, "earlier-peer-sender", Guid.NewGuid()), OlderAddress(target.Address),
+                "Ordinary interrupted variant", now, now.AddHours(23)), peer);
+            if (old.BeginDelivery()?.Message.Id != interrupted) throw new InvalidOperationException("Expected an interrupted old claim.");
             old.Accept(new(id, id, null, new(peer, "peer-sender", Guid.NewGuid()), OlderAddress(target.Address),
                 "Ordinary variant", now, now.AddHours(23)), peer);
         }
@@ -223,6 +255,13 @@ internal static class SenderRollbackChecks
         using (var current = new BrokerStore(directory, clock: clock))
         {
             current.RevokePeer(peer);
+            var recovered = current.FindReceiptWithText(interrupted);
+            current.Register(sender with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+            current.Register(target with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+            var next = current.Send(sender.Address, target.Address, Guid.NewGuid(), "Independent delivery", null, 0, current.BrokerId, SenderPrincipal.BrokerToken);
+            check(recovered is { Status: MessageStatus.Uncertain, Attempts: 1, Reason: "restart_during_submission" } &&
+                current.FindReceipt(interrupted)?.Reason == "sender_identity_conflict" && current.BeginDeliveryClaim()?.Message.Id == next.Message.Id,
+                "ADMISSION_CONFLICT_OPEN: reopening an interrupted conflicting receipt releases its recipient while preserving the read-only conflict");
             var ordinary = current.Messages(target.Address).Single(r => r.Message.Id == id);
             string variants = Path.Combine(directory, "broker-mail-conflicts.json");
             check(ordinary is { Status: MessageStatus.Accepted, Reason: "sender_identity_conflict", Message.Text: "Ordinary variant" } &&
