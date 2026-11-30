@@ -290,6 +290,10 @@ Invoke-CheckedChild 'run_mutation_capture_checks.py' $PythonExecutable `
 # N-audit-1106-344 found the agentflow harness's check of this kind called by nothing. Read-only, about a second each.
 Invoke-CheckedChild 'mutate-selftest-guards.py --check-patterns' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-selftest-guards.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
+# The hardening harness's cases too (N-guards-hardening-check-patterns-01): it had no read-only mode, so a case whose bytes
+# moved was a NO-OP line in a whole run, and one whose replacement function raised stopped every whole run.
+Invoke-CheckedChild 'mutate-hardening-guards.py --check-patterns' $PythonExecutable `
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-hardening-guards.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
 Invoke-CheckedChild 'run_agentbroker_hygiene_mutations.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_hygiene_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
 # The pin-diagnostic runner's anchors too (N-bd-int-w3-15, AgentBroker 1.10.8 lane T): it had no read-only mode, so a

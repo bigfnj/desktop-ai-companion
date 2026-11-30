@@ -151,6 +151,86 @@ class GuardsPatternCheck(ScratchCase):
         self.assertIn("cannot be combined with --only", proc.stderr)
 
 
+class HardeningPatternCheck(ScratchCase):
+    """tests/mutate-hardening-guards.py --check-patterns (N-guards-hardening-check-patterns-01), fed sources it must refuse."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hardening = load("mutate-hardening-guards.py", "pattern_check_hardening_under_test")
+
+    @staticmethod
+    def case(name, path, old, new=b"replaced\n", expect="synthetic label"):
+        return (name, str(path), old, new, expect)
+
+    def check_cases(self, cases):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.hardening.check_patterns(cases)
+        return code, out.getvalue()
+
+    def test_HARDENING_PATTERN_ZERO_MATCH_FAILS(self):
+        # Zero and two matches alike, each after a healthy case that must not stand for it. One test, so a mutant of the
+        # NO-OP branch fails exactly one test (graded through mutate-selftest-guards.py's MUTATION_UNITTESTS).
+        healthy = self.source("a.ps1", b"alpha\n")
+        stale = self.source("b.ps1", b"beta\n")
+        code, out = self.check_cases([self.case("healthy first", healthy, b"alpha\n"), self.case("stale second", stale, b"gamma\n")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("NO-OP (pattern matched 0 times)  stale second", out)
+        self.assertNotIn("healthy first", out)
+        self.assertIn("2 cases, 1 not matching exactly once.", out)
+        code, out = self.check_cases([self.case("twice", self.source("c.ps1", b"same\nsame\n"), b"same\n")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("NO-OP (pattern matched 2 times)  twice", out)
+
+    def test_HARDENING_PATTERN_REGEX_COUNTED_AND_RAISING_REPLACEMENT_BROKEN(self):
+        path = self.source("a.yml", b"one\ntwo\n")
+        once = self.case("regex once", path, re.compile(rb"(?m)^one$"), lambda match: b"uno")
+        none = self.case("regex none", path, re.compile(rb"(?m)^three$"), lambda match: b"tres")
+
+        def refuse(match):
+            raise ValueError("SYNTHETIC_ANCHOR_GONE")
+
+        raising = self.case("regex raising", path, re.compile(rb"(?m)^two$"), refuse)
+        code, out = self.check_cases([once, none, raising])
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("regex once", out)
+        self.assertIn("NO-OP (pattern matched 0 times)  regex none", out)
+        self.assertIn("BROKEN (replacement raised ValueError: SYNTHETIC_ANCHOR_GONE)  regex raising", out)
+
+    def test_HARDENING_PATTERN_IDENTICAL_MUTANT_AND_EMPTY_LABEL_FAIL(self):
+        path = self.source("a.ps1", b"alpha\nbeta\n")
+        code, out = self.check_cases([self.case("same bytes", path, b"alpha\n", b"alpha\n"),
+                                      self.case("no label", path, b"beta\n", expect="  ")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("IDENTICAL MUTANT  same bytes", out)
+        self.assertIn("NO EXPECTED LABEL  no label", out)
+
+    def test_HARDENING_PATTERN_IDS_SHAPE_AND_FILE(self):
+        path = self.source("a.ps1", b"alpha\nbeta\n")
+        code, out = self.check_cases([self.case("same id", path, b"alpha\n"), self.case("Same ID", path, b"beta\n"),
+                                      self.case("", path, b"alpha\n"), ("short", str(path), b"alpha\n"),
+                                      self.case("absent", self.scratch / "absent.ps1", b"alpha\n")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("DUPLICATE CASE ID  Same ID", out)
+        self.assertIn("BAD CASE ID  ''", out)
+        self.assertIn("BAD CASE SHAPE  short (3 fields)", out)
+        self.assertIn("NO FILE  absent", out)
+        self.assertIn("5 cases, 4 not matching exactly once.", out)
+
+    def test_HARDENING_PATTERN_CRLF_FILE_LF_PATTERN_PASSES(self):
+        # WITNESS: an LF pattern over a CRLF file is the case main() matches through line_ending_variant.
+        code, out = self.check_cases([self.case("crlf", self.source("a.ps1", b"one\r\ntwo\r\n"), b"one\ntwo\n")])
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 cases, 0 not matching exactly once.", out)
+
+    def test_HARDENING_PATTERN_ONLY_REFUSED(self):
+        proc = subprocess.run([sys.executable, "-B", "-X", "utf8", str(TESTS / "mutate-hardening-guards.py"),
+                               "--check-patterns", "--only=synthetic"], capture_output=True, text=True, timeout=300)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("cannot be combined with --only", proc.stderr)
+        self.assertNotIn("baseline", proc.stdout)
+
+
 class GuardsModuleGrade(ScratchCase):
     """Round 6 (lane T, DECISIONS 98): the guards runner's grade() and rebuild_problem(), on X2c's probe reports
     (handoff/x2c-01a1e8b9-99ab/outbox/f-audit/module-grader-probe.json) and the two real derived-line shapes."""

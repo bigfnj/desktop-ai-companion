@@ -32497,6 +32497,17 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'PEER_CLOCK_PANE_FIX'),
+    # ---- lane 1129-tools ---- the two new pattern checks stop counting a case that matches nothing
+    # (N-guards-hardening-check-patterns-01, N-guards-unharnessed-scripts-01), graded through MUTATION_UNITTESTS.
+    ("lane 1129-tools: the hardening pattern check passes a case that matches nothing (N-guards-hardening-check-patterns-01)",
+     os.path.join(REPO, "tests", "mutate-hardening-guards.py"),
+     b'            print("  NO-OP (pattern matched %d times)  %s" % (count, name))\n'
+     b'            bad += 1\n'
+     b'        elif mutant == base:\n',
+     b'            print("  NO-OP (pattern matched %d times)  %s" % (count, name))\n'
+     b'        elif mutant == base:\n',
+     None, None,
+     MUTATION_UNITTESTS, None, 'test_HARDENING_PATTERN_ZERO_MATCH_FAILS'),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

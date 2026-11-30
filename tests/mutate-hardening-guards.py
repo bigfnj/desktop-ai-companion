@@ -138,9 +138,14 @@ def nuget_fake_steps_in_job_name(match):
     upload_header = b"      - name: Upload the ZIP, MSI and author packages\n"
     if body.count(upload_header) != 1:
         raise ValueError("RA190_FAKE_NAME_UPLOAD_ANCHOR")
-    fake_upload = body[body.index(upload_header):].rstrip(b"\n") + b"\n"
-    if re.search(rb"(?m)^      - ", fake_upload[len(upload_header):]):
-        raise ValueError("RA190_FAKE_NAME_UPLOAD_MUST_BE_LAST")
+    # The upload step alone, up to the next step. It was the job's last step when this was written, and this raised
+    # RA190_FAKE_NAME_UPLOAD_MUST_BE_LAST once 1a2cd011 added the budget report after it, which stopped every whole run of
+    # this harness at this case with a traceback (lane 1129-tools, found by --check-patterns). The fake still goes at
+    # the end of the job, after the real (renamed) steps.
+    upload_start = body.index(upload_header)
+    following = re.search(rb"(?m)^      - ", body[upload_start + len(upload_header):])
+    upload_end = len(body) if following is None else upload_start + len(upload_header) + following.start()
+    fake_upload = body[upload_start:upload_end].rstrip(b"\n") + b"\n"
     pack_block = (b"        run: |\n"
                   b"          .\\tests\\Test-NuGetPackagePrivacyRules.ps1\n"
                   b"          .\\packaging\\New-NuGetPackages.ps1 -OutputDirectory dist\\nuget\n")
@@ -2027,13 +2032,26 @@ CASES = (
 
     # RA-248 / RA-249: the uninstall site bypasses the save-then-restart gate again (a bare marker write and a
     # bare restart), so the helper-call and restart-site counts come apart.
+    # Re-pointed 2026-11-29 by lane 1129-tools (N-guards-hardening-check-patterns-01, found by --check-patterns): the
+    # uninstall delegate became a block that writes the admitted id with MarkForRemovalWithIdentity (N-audit-1106-241),
+    # so the old one-line delegate matched nothing and the case had been a NO-OP since. Same intent, new bytes: the marker
+    # write and the restart come out of the helper call.
     (
         "the Modules pane's uninstall site bypasses the save-then-restart gate again",
         PETSPANE_MODULES,
         b"                Program.TryRequestRestartAfterSave(\n"
-        b"                    delegate { DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id); return true; },\n"
+        b"                    delegate\n"
+        b"                    {\n"
+        b"                        // The folder AND the id the loader ADMITTED its module under, in one write (N-audit-1106-241; Codex\n"
+        b"                        // ff5c1ae9, point 3b: never a fresh read of Info, which a module can change): data and the sign-in\n"
+        b"                        // grant go only under that id; a module that was not loaded proves none, and keeps both.\n"
+        b"                        string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;\n"
+        b"                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, admitted ?? \"\");\n"
+        b"                        return true;\n"
+        b"                    },\n"
         b"                    RestartToApply);\n",
-        b"                DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id);\n"
+        b"                string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;\n"
+        b"                DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, admitted ?? \"\");\n"
         b"                RestartToApply();\n",
         # Re-pointed 2026-10-02 by lane feature/modules-update-all: Update all added the fifth restart site, and
         # the fragment is the label's opening words, ahead of where powershell.exe wraps a thrown message.
@@ -7292,6 +7310,68 @@ def repair_stranded_mutant():
     return None
 
 
+def check_patterns(cases):
+    """Every case's pattern counted against its file; nothing is run or mutated (N-guards-hardening-check-patterns-01, the
+    port of tests/mutate-selftest-guards.py's check_patterns). Until this existed a case whose bytes moved was found only
+    when it was run, as one NO-OP line among seven hundred, and a regex case whose replacement function raised stopped the
+    whole run with a traceback. Counted exactly as main() counts: read() bytes, line_ending_variant for a byte pattern,
+    subn for a compiled one, exactly once. Also refused: a blank or duplicate case name (--only selects by substring, so a
+    duplicate is two cases nobody can run apart), a case of the wrong shape, an empty expected label (it is matched by
+    substring, so '' is in every line and any failure would read FIRED), and a mutant equal to the source (it can only
+    SURVIVE). 1 on any of them."""
+    bad = 0
+    seen = set()
+    rejected = set()
+    for index, case in enumerate(cases):
+        name = case[0] if isinstance(case, (tuple, list)) and case else None
+        if not isinstance(name, str) or not name.strip():
+            print("  BAD CASE ID  %r" % (name,))
+            bad += 1
+            rejected.add(index)
+            continue
+        identity = name.casefold()
+        if identity in seen:
+            print("  DUPLICATE CASE ID  %s" % name)
+            bad += 1
+        seen.add(identity)
+    for index, case in enumerate(cases):
+        if index in rejected:
+            continue
+        if len(case) != 5:
+            print("  BAD CASE SHAPE  %s (%d fields)" % (case[0], len(case)))
+            bad += 1
+            continue
+        name, path, old, new, expect = case
+        if not isinstance(expect, str) or not expect.strip():
+            print("  NO EXPECTED LABEL  %s" % name)
+            bad += 1
+            continue
+        if not os.path.isfile(path):
+            print("  NO FILE  %s (%s)" % (name, path))
+            bad += 1
+            continue
+        base = read(path)
+        if hasattr(old, "subn"):
+            try:
+                mutant, count = old.subn(new, base)
+            except Exception as error:
+                print("  BROKEN (replacement raised %s: %s)  %s" % (type(error).__name__, error, name))
+                bad += 1
+                continue
+        else:
+            old_v, new_v = line_ending_variant(base, old, new)
+            count = base.count(old_v)
+            mutant = base.replace(old_v, new_v)
+        if count != 1:
+            print("  NO-OP (pattern matched %d times)  %s" % (count, name))
+            bad += 1
+        elif mutant == base:
+            print("  IDENTICAL MUTANT  %s" % name)
+            bad += 1
+    print("%d cases, %d not matching exactly once." % (len(cases), bad))
+    return 1 if bad else 0
+
+
 def main():
     global JOURNAL
     # Before anything is printed: a redirected cp1252 stdout cannot encode a marker a printed line may quote
@@ -7299,7 +7379,14 @@ def main():
     utf8_stdio()
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", default=None)
+    parser.add_argument("--check-patterns", action="store_true",
+                        help="count every case's pattern in its file and exit 1 on any not matching once; runs nothing")
     args = parser.parse_args()
+    if args.check_patterns:
+        # Every case or none: a selection would leave the rest unread, which is the gap this flag exists to close.
+        if args.only is not None:
+            parser.error("--check-patterns reads every case; it cannot be combined with --only")
+        return check_patterns(CASES)
     # Selected BEFORE the baseline run, and an empty selection is refused where it costs nothing (RA-353,
     # N-petstudio-01): a mistyped substring would otherwise run the baseline and print "0/0 fired." with
     # exit 0. Case-insensitive, like tests/mutate-selftest-guards.py.
