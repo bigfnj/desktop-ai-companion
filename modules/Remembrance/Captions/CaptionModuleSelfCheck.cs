@@ -349,6 +349,41 @@ namespace DesktopAICompanion.RemembranceModule
                         try { module.Shutdown(); } catch { }
                     }
 
+                    // A flush before the cut can succeed even though a later write left post-cut words in its staging file.
+                    {
+                        var fake = new FakeCaptionSource().Then(Lines("Avery", "before the cut"),
+                            Lines("Avery", "before the cut", "Blake", "private staging words"));
+                        clock = TimeSpan.Zero;
+                        RemembranceModule module = start(true, fake, "stagedtrim");
+                        QuestionsHost host = hosts[hosts.Count - 1];
+                        module.StartRecordingForSelfTest();
+                        ui.Drain();
+                        CapturePaths paths = module.LastCaptureForSelfTest;
+                        tickAt(module, 1);
+                        string partial = paths.Captions + PartialSuffix;
+                        int attempts = 0;
+                        WriteCaptionsText = delegate(string path, string text)
+                        {
+                            if (++attempts == 1) File.WriteAllText(partial, text);
+                            return "IOException";
+                        };
+                        tickAt(module, 20);
+                        clock = TimeSpan.FromSeconds(25);
+                        module.StopRecording(false, TimeSpan.FromSeconds(10), "synthetic trim");
+                        pumpUntil(delegate { return !module.IsRecordingForSelfTest && module.PendingSavesForSelfTest.All(t => t.IsCompleted); });
+                        WriteCaptionsText = savedWrite;
+                        string row = load(module)[CaptionsRowId];
+                        string earlier = Path.GetFileName(paths.Captions), staged = Path.GetFileName(partial);
+                        bool BothFiles(string value) => value.Contains(earlier + "\"") && value.Contains(staged + "\"");
+                        check("captions in the module: a pre-cut flush and stale staging file get the two-file deletion warning",
+                            attempts == 3 && File.Exists(paths.Captions) && File.ReadAllText(paths.Captions).Contains("before the cut") &&
+                            !File.ReadAllText(paths.Captions).Contains("private staging words") && File.Exists(partial) &&
+                            File.ReadAllText(partial).Contains("private staging words") && BothFiles(row) &&
+                            row.Contains("Delete") && host.LoggedLines.Any(line => BothFiles(line) &&
+                                line.Contains("delete") && !line.Contains("private staging words")));
+                        try { module.Shutdown(); } catch { }
+                    }
+
                     // ---- the meeting-end trim when its write fails: one retry, then the user is told which file holds what ----
                     {
                         // ONE LINE FIRST SEEN BEFORE THE CUT AND CORRECTED AFTER IT (third review): the earlier flush shows its
@@ -360,6 +395,7 @@ namespace DesktopAICompanion.RemembranceModule
                         clock = TimeSpan.Zero;
                         RemembranceModule module = start(true, fake, "trimfail");
                         QuestionsHost host = hosts[hosts.Count - 1];
+                        host.SettingsFor(Id).Set(FolderLayout.SettingKey, FolderLayout.ByDate);
                         module.StartRecordingForSelfTest();
                         ui.Drain();
                         CapturePaths paths = module.LastCaptureForSelfTest;
@@ -378,12 +414,13 @@ namespace DesktopAICompanion.RemembranceModule
                         var trimWrong = new List<string>();
                         if (!flushed) trimWrong.Add("the earlier flush did not show the corrected line under its first time");
                         if (attempts != 2) trimWrong.Add(attempts + " attempts");
-                        if (!row.EndsWith(" ⚠ Last recording: the trimmed captions could not be written, so \"" + paths.Captions + "\" may still hold words " +
-                                   "from after the meeting-end cut at 00:00:10. Delete that whole file, and \"recording.captions.txt.partial\" beside it if it is there.",
+                        if (!row.EndsWith(" ⚠ Last recording: the trimmed captions could not be written. Either \"" + paths.Captions +
+                                   "\" or \"" + Path.GetFileName(paths.Captions) + ".partial\" beside it may still hold words from after the meeting-end cut at 00:00:10. Delete both files if present.",
                                    StringComparison.Ordinal) ||
                             row.Contains("lines after")) trimWrong.Add("row: " + row);
                         if (!logged.Any(l => l.Contains("captions: the trimmed captions could not be written after a retry (IOException)") &&
-                                             l.Contains("may still hold words from after the meeting-end cut at 00:00:10: delete that captions file, and its .partial if there is one")))
+                                             !l.Contains(Path.GetFileName(paths.Captions)) &&
+                                             l.Contains("Either \"<recording name>.captions.txt\" or \"<recording name>.captions.txt.partial\" may still hold words from after the meeting-end cut at 00:00:10. Please delete both files if present.")))
                             trimWrong.Add("no log line advising the whole file");
                         if (logged.Any(l => l.Contains("said after the cut") || l.Contains("Later Speaker") || l.Contains(CaptionMarker))) trimWrong.Add("the log holds caption words");
                         check("captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, to delete whole, and the log names no words" +

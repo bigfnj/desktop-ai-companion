@@ -203,10 +203,9 @@ namespace DesktopAICompanion.RemembranceModule
                     // ONE RETRY AT THE STOP (lane bl/f review): the last write is the one that applies the trim, so a single
                     // failed attempt is not left to stand when a second may get through.
                     if (!written) written = WriteCaptionsFile(s, s.StoppedAt);
-                    // AN EARLIER WRITE MAY HOLD WHAT THE TRIM CUT: a periodic write after the cut put those words on disk, and
-                    // only the trimmed write could have replaced them. When it cannot, the user is told which file and what
-                    // to do; nothing deletes the user's file for them.
-                    staleAfterCut = !written && cut && s.HasWritten && s.LastWrite > cutAt;
+                    // A failed periodic write can leave untrimmed text in the staging file even when the last successful
+                    // flush preceded the cut. After two failed final writes either file may need the user's attention.
+                    staleAfterCut = !written && cut;
                     failure = s.LastWriteFailure;
                     lines = s.Log.LineCount;
                     gaps = s.Log.GapCount;
@@ -214,17 +213,20 @@ namespace DesktopAICompanion.RemembranceModule
                 Log("captions: " + (written ? "saved " : "could not save ") + Plural(lines, "line") + ", " + Plural(gaps, "gap"));
                 if (staleAfterCut)
                 {
-                    // The log names the recording by its start (its file and folder names carry the meeting's title, which
-                    // the log never holds); the pane, which already shows the storage folder, names the file.
+                    string captionName = Path.GetFileName(s.Paths.Captions);
+                    // A date-layout filename may contain a meeting title. Use the start time and filename pattern in the log.
+                    string logName = captionName == CaptureStore.FolderPrefix + CaptureStore.CaptionsSuffix
+                        ? captionName : "<recording name>" + CaptureStore.CaptionsSuffix;
                     Log("captions: the trimmed captions could not be written after a retry (" + (failure ?? "unknown") +
-                        "); the captions file of the recording started " +
+                        ") for the recording started " +
                         s.Paths.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH-mm", CultureInfo.InvariantCulture) +
-                        " may still hold words from after the meeting-end cut at " + CaptionLog.Stamp(cutAt) +
-                        ": delete that captions file, and its .partial if there is one");
-                    _lastCaptionsLine = "⚠ Last recording: the trimmed captions could not be written, so \"" + s.Paths.Captions +
+                        ". Either \"" + logName + "\" or \"" + logName + PartialSuffix +
                         "\" may still hold words from after the meeting-end cut at " + CaptionLog.Stamp(cutAt) +
-                        ". Delete that whole file, and \"" + Path.GetFileName(s.Paths.Captions) + PartialSuffix +
-                        "\" beside it if it is there.";
+                        ". Please delete both files if present.");
+                    _lastCaptionsLine = "⚠ Last recording: the trimmed captions could not be written. Either \"" +
+                        s.Paths.Captions + "\" or \"" + captionName + PartialSuffix +
+                        "\" beside it may still hold words from after the meeting-end cut at " + CaptionLog.Stamp(cutAt) +
+                        ". Delete both files if present.";
                     // THE WHOLE FILE, NEVER ITS LATER LINES (lane bl/f, third review): a line first seen before the cut and
                     // corrected after it keeps its earlier time in the file, so "delete the lines after the cut" would keep
                     // words and a speaker from after it.
