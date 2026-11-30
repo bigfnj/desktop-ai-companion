@@ -104,5 +104,26 @@ internal static partial class AttachmentChecks
         view = files.View();
         check(overlapped && view.InboxFiles == 2 && view.InboxBytes == 2 * incoming.Length && files.OutboxBytes == outgoing.Length,
             "ATTACHMENT_SNAPSHOT_DURING_PUBLICATION: a usage scan started during publication counts each completed file once");
+
+        Guid removed = Guid.NewGuid();
+        files.PublishVerified(peer, removed, entry, incoming, envelope);
+        string removedFolder = files.InboxFolder(peer, removed);
+        bool moved = false, complete = true;
+        files.BeforeQuotaFiles = folder =>
+        {
+            if (folder != removedFolder) return;
+            Directory.Move(removedFolder, Path.Combine(scratch.Root, "removed-from-inbox"));
+            moved = true;
+        };
+        try { files.Sweep(); }
+        catch (IOException) { complete = false; }
+        finally { files.BeforeQuotaFiles = null; }
+        view = files.View();
+        Guid probe = Guid.NewGuid();
+        bool reserved = files.Reserve(reservationPeer, probe, 8) == ReserveResult.Reserved;
+        files.Release(reservationPeer, probe);
+        check(moved && complete && view.QuarantineUnavailable != true && view.InboxFiles == 2 &&
+            view.InboxBytes == 2 * incoming.Length && files.OutboxBytes == outgoing.Length && reserved,
+            "ATTACHMENT_SNAPSHOT_FOLDER_REMOVED: a listed folder removed during the scan holds zero bytes and leaves admission open");
     }
 }

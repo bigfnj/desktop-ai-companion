@@ -2214,9 +2214,9 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # S-013b); measured 69 and 63 by the campaign-6 baselines (lanes/F/round6). F round 7 (DECISIONS 127):
                    # Network 64 (ATTACHMENT_ONE_TEXT_BOUND_TO_MANIFEST), derived from the added check() call, to be measured
                    # by the rebase campaign's baseline.
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 97,
-                   ("network", ("--attachments-only",)): 83,
-                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 19, ("network", ATTACHMENT_FINISH_GROUP): 15}
+                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 98,
+                   ("network", ("--attachments-only",)): 84,
+                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 20, ("network", ATTACHMENT_FINISH_GROUP): 15}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
@@ -2951,7 +2951,18 @@ WITNESSES += (
             (("            quotaReadFailed = false;", "            if (!quotaReadFailed) quotaReadFailed = false;", 1),),
             "ATTACHMENT_SNAPSHOT_READ_RECOVERS: a complete scan restores admission with the correct totals"),
 )
-EXPECTED_COUNTS[("worker", ATTACHMENT_QUOTA_GROUP)] = 9
+EXPECTED_COUNTS[("worker", ATTACHMENT_QUOTA_GROUP)] = 10
+
+WITNESSES += (
+    Witness("attachment-refusal-recount-escapes", ATTACHMENT_STORE, "network", ATTACHMENT_LIFECYCLE_GROUP,
+            (("        TryRecount();\n        return false;\n    }\n\n    // ---- fetch_attachment ----",
+              "        Recount();\n        return false;\n    }\n\n    // ---- fetch_attachment ----", 1),),
+            "ATTACHMENT_REFUSAL_RECOUNT: a missing staged file keeps its refusal while a failed usage scan warns and recovers"),
+    Witness("attachment-quota-missing-folder-incomplete", ATTACHMENT_STORE, "worker", ATTACHMENT_QUOTA_GROUP,
+            (("        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return []; }",
+              "        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { throw; }", 1),),
+            "ATTACHMENT_SNAPSHOT_FOLDER_REMOVED: a listed folder removed during the scan holds zero bytes and leaves admission open"),
+)
 
 WITNESSES += (Witness("attachment-finish-current-clears-deferral", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
     (("if (!pulls.ContainsKey(key)) firstPull.Remove(key);",

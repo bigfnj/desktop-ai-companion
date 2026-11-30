@@ -626,7 +626,8 @@ public sealed class AttachmentStore
             if (!RootIsReparsePoint())
                 lock (FolderGate(senderBroker, messageId)) DeleteFolder(InboxFolder(senderBroker, messageId));
         }
-        Recount();
+        // Preserve the definite refusal if rebuilding usage after deletion fails.
+        TryRecount();
         return false;
     }
 
@@ -769,15 +770,14 @@ public sealed class AttachmentStore
     }
 
     // GUID-named plain directories directly under parent; a reparse point is never followed or deleted.
-    private static IEnumerable<(Guid Id, DirectoryInfo Folder)> GuidFolders(string parent, bool complete = false, bool mayBeMissing = true)
+    private static IEnumerable<(Guid Id, DirectoryInfo Folder)> GuidFolders(string parent, bool complete = false)
     {
         DirectoryInfo[] children;
         try
         {
             if (complete)
             {
-                // Directory.Exists also returns false on denied access. Only an explicit missing
-                // inbox or outbox can be counted as empty when installing a quota snapshot.
+                // Directory.Exists also returns false on denied access. Only a missing folder counts as empty.
                 var attributes = File.GetAttributes(parent);
                 children = (attributes & FileAttributes.ReparsePoint) == 0 ? new DirectoryInfo(parent).GetDirectories() : [];
             }
@@ -787,7 +787,7 @@ public sealed class AttachmentStore
                     ? new DirectoryInfo(parent).GetDirectories() : [];
             }
         }
-        catch (Exception error) when (mayBeMissing && error is (FileNotFoundException or DirectoryNotFoundException)) { yield break; }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { yield break; }
         catch (Exception error) when (!complete && error is (IOException or UnauthorizedAccessException)) { yield break; }
         foreach (var child in children)
             if ((child.Attributes & FileAttributes.ReparsePoint) == 0 && Guid.TryParseExact(child.Name, "D", out Guid id))
@@ -912,7 +912,7 @@ public sealed class AttachmentStore
         if (plainRoot)
         {
             foreach (var (senderBroker, brokerFolder) in GuidFolders(InboxRoot, complete: true))
-                foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName, complete: true, mayBeMissing: false))
+                foreach (var (messageId, folder) in GuidFolders(brokerFolder.FullName, complete: true))
                 {
                     long bytes = 0;
                     foreach (var file in SafeFiles(folder)) if (IsStoredFileName(file.Name)) { bytes += file.Length; files++; }
@@ -941,8 +941,12 @@ public sealed class AttachmentStore
 
     private IEnumerable<FileInfo> SafeFiles(DirectoryInfo folder)
     {
-        BeforeQuotaFiles?.Invoke(folder.FullName);
-        return folder.GetFiles().Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0);
+        try
+        {
+            BeforeQuotaFiles?.Invoke(folder.FullName);
+            return folder.GetFiles().Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return []; }
     }
 
     internal Protocol.AttachmentsView View()
