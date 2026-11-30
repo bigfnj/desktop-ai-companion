@@ -203,6 +203,42 @@ public sealed partial class AgentBrokerModule
                 "CLIENTS_CONNECT_WAITS_FOR_AUTOMATIC_CHECK: a Connect that finishes during the automatic check still runs its own follow-up check");
         }
         finally { connecting.Shutdown(); }
+        // Codex 4216: a settings restart during that wait makes the Connect obsolete, and its follow-up launches nothing.
+        string staleDirectory = Path.Combine(Path.GetTempPath(), "agentbroker-client-autocheck-stale-synthetic");
+        var staleHost = new TestHost();
+        staleHost.UseStorage(Id, new TestStorage(staleDirectory));
+        staleHost.SettingsFor(Id).Set("enabled", "true");
+        string staleEntry = "{\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":" +
+            System.Text.Json.JsonSerializer.Serialize(WorkerExecutable()) + ",\"args\":[\"--mcp-stdio\",\"--data\"," +
+            System.Text.Json.JsonSerializer.Serialize(staleDirectory) + "]}}";
+        var staleHeld = new ClientSetupCommand(new(0, staleEntry, "")) { DelayCall = 1 };
+        var stale = new AgentBrokerModule(new StatusControl { Response = new(true, "ok", view) }, new StatusSupervisor(view))
+            { ClientSetup = new(staleHeld), AutoCheckClients = true };
+        try
+        {
+            stale.Init(staleHost);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!(stale.AutomaticClientChecks == 1 && staleHeld.Calls == 1) && watch.Elapsed < TimeSpan.FromSeconds(5)) { dispatcher.Drain(); Thread.Sleep(5); }
+            bool heldFirst = stale.AutomaticClientChecks == 1 && staleHeld.Calls == 1 && stale.clientCheckOpen;
+            // No further automatic check after the restart, so every later call could only be this Connect's.
+            stale.AutoCheckClients = false;
+            Task<string> connect = stale.ConnectAndCheckAsync("codex");
+            watch.Restart();
+            while (staleHeld.Calls < 2 && watch.Elapsed < TimeSpan.FromSeconds(5)) { dispatcher.Drain(); Thread.Sleep(5); }
+            watch.Restart();
+            while (watch.Elapsed < TimeSpan.FromMilliseconds(300)) { dispatcher.Drain(); Thread.Sleep(5); }
+            bool waiting = !connect.IsCompleted;
+            stale.Restart();
+            int beforeRelease = staleHeld.Calls;
+            staleHeld.Completion.SetResult(staleHeld.Result);
+            watch.Restart();
+            while (!connect.IsCompleted && watch.Elapsed < TimeSpan.FromSeconds(5)) { dispatcher.Drain(); Thread.Sleep(5); }
+            dispatcher.Drain();
+            check(heldFirst && waiting && connect.IsCompleted && staleHeld.Calls == beforeRelease &&
+                connect.Result.Contains("The broker connection changed while this action was running", StringComparison.Ordinal),
+                "CLIENTS_CONNECT_STALE_AFTER_WAIT: a restart during Connect's wait leaves it obsolete with no follow-up command");
+        }
+        finally { stale.Shutdown(); }
         check(new AgentBrokerModule().AutoCheckClients && !new AgentBrokerModule(new StatusControl(), new StatusSupervisor(view)).AutoCheckClients,
             "CLIENTS_AUTO_CHECK_DEFAULT: the installed module checks by itself; a fixture does not unless it asks");
     }

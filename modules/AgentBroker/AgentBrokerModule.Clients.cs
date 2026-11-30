@@ -124,7 +124,14 @@ public sealed partial class AgentBrokerModule
             return ObsoleteSetupResult(result.Text);
         // Lane 1130-pane (Codex 4213): an automatic check still open would make the follow-up return "already running"
         // and leave this client's line stale, so the follow-up waits for it first.
-        if (!automaticCheck.IsCompleted) await automaticCheck;
+        if (!automaticCheck.IsCompleted)
+        {
+            await automaticCheck;
+            // Codex 4216: a restart or a new endpoint during that wait makes this Connect obsolete; its follow-up must not
+            // launch a vendor check against the new connection.
+            if (shutDown || generation != current || clientEpoch != epoch || token.IsCancellationRequested)
+                return ObsoleteSetupResult(result.Text);
+        }
         await CheckClientSetupAsync(client);
         if (shutDown || generation != current || clientEpoch != epoch || token.IsCancellationRequested)
             return ObsoleteSetupResult(result.Text);
