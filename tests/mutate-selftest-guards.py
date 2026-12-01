@@ -33105,6 +33105,16 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "instance slots: a read-only slot lock file is reported as an unwritable data folder"),
+    ("fbcore: F-B21 the footer refresh returns on a withdrawn offer before repainting again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+     b"            await check().ConfigureAwait(true);\n"
+     b"            ApplyRefreshedStamp(label, runningVersion, cachedLatest());\n",
+     b"            bool offers = await check().ConfigureAwait(true);\n"
+     b"            if (!offers || label == null) return;\n"
+     b"            ApplyRefreshedStamp(label, runningVersion, cachedLatest());\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "update footer: a successful answer that withdraws the offer repaints the open footer as the plain version"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

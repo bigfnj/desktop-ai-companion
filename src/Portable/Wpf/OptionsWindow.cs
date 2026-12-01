@@ -246,6 +246,14 @@ namespace DesktopAICompanion.Wpf
             label.ToolTip = "A newer version is available — open the releases page";
         }
 
+        /// <summary>The footer stamp as the plain version hint the constructor builds: muted, no hand, no tooltip.</summary>
+        private static void MarkAsVersionHint(TextBlock label)
+        {
+            label.Foreground = new SolidColorBrush(Color.FromRgb(0x80, 0x80, 0x80));
+            label.Cursor = null;
+            label.ToolTip = null;
+        }
+
         /// <summary>
         /// The footer click. Opens the releases page only while a newer version is on offer, read from the
         /// CACHED check at click time rather than captured when the label was built, which is what lets
@@ -408,22 +416,50 @@ namespace DesktopAICompanion.Wpf
         {
             try
             {
-                if (Program.MyData == null) return;
-                bool offers = await AppUpdateCheck.MaybeCheckAsync(
-                    Program.MyData, runningVersion, AppUpdateCheck.InteractiveInterval,
-                    System.Threading.CancellationToken.None).ConfigureAwait(true);
-                if (!offers || label == null) return;
-                string latest = Program.MyData.GetAppUpdateLatestVersion();
-                if (!AppUpdateCheck.OffersUpdate(runningVersion, latest)) return;
+                var data = Program.MyData;
+                if (data == null) return;
+                await RefreshUpdateStampCoreAsync(label, runningVersion,
+                    () => AppUpdateCheck.MaybeCheckAsync(
+                        data, runningVersion, AppUpdateCheck.InteractiveInterval,
+                        System.Threading.CancellationToken.None),
+                    () => data.GetAppUpdateLatestVersion()).ConfigureAwait(true);
+            }
+            catch { }
+        }
+
+        /// <summary>The refresh with its two dependencies passed in: the check (the network) and the cached answer it
+        /// leaves. The self-test's seam, so the footer's repaint is asserted with no request and no window.</summary>
+        internal static async System.Threading.Tasks.Task RefreshUpdateStampCoreAsync(TextBlock label, string runningVersion,
+            Func<System.Threading.Tasks.Task<bool>> check, Func<string> cachedLatest)
+        {
+            // The footer follows the CACHED answer whatever the check returned (marathon 2026-12-01, F-B21). It returned
+            // on false, which a successful answer that WITHDRAWS an offer also gives (a catalog rolled back, or this build
+            // caught up), so the open footer kept the old link while its click, which rereads the cache, did nothing. A
+            // failed read leaves the cache, and so the footer, as it was.
+            await check().ConfigureAwait(true);
+            ApplyRefreshedStamp(label, runningVersion, cachedLatest());
+        }
+
+        /// <summary>Paint the footer stamp from the cached answer: the link while a newer version is on offer, the plain
+        /// version hint otherwise.</summary>
+        internal static void ApplyRefreshedStamp(TextBlock label, string runningVersion, string latest)
+        {
+            if (label == null) return;
+            string text = AppUpdateCheck.FooterText(runningVersion, latest);
+            if (AppUpdateCheck.OffersUpdate(runningVersion, latest))
+            {
                 // Already showing it (the cached answer was current) — nothing to redraw.
-                string text = AppUpdateCheck.FooterText(runningVersion, latest);
                 if (string.Equals(label.Text, text, StringComparison.Ordinal)) return;
                 // Restyle only. The click handler was attached once, in the constructor, and reads the
                 // cached answer when clicked (F373).
                 label.Text = text;
                 MarkAsUpdateLink(label);
+                return;
             }
-            catch { }
+            // The offer was withdrawn (a catalog that rolled back, or the running build caught up): the stamp goes back
+            // to the plain version hint, so a link whose click the cached answer now ignores does not stay on screen.
+            label.Text = text;
+            MarkAsVersionHint(label);
         }
 
         private void ApplyCurrent()

@@ -2460,6 +2460,36 @@ namespace DesktopAICompanion
                     }
                 }
 
+                // F-B21 (marathon 2026-12-01): an open Preferences footer kept a withdrawn update offer. A successful check
+                // that found the running version current, or a catalog rolled back to an older one, clears the cached offer and
+                // answers false, and the refresh returned on that false before repainting, so the link and its hand cursor
+                // stayed while its click, which rereads the cache, did nothing. The refresh's seam runs here on a bare
+                // TextBlock with a fake check: no request, no window.
+                {
+                    Func<string, bool, string, System.Windows.Controls.TextBlock> refreshed = delegate (string cachedBefore, bool answer, string cachedAfter)
+                    {
+                        var stamp = new System.Windows.Controls.TextBlock();
+                        Wpf.OptionsWindow.ApplyRefreshedStamp(stamp, "2.0", cachedBefore);
+                        System.Threading.Tasks.Task refresh = Wpf.OptionsWindow.RefreshUpdateStampCoreAsync(stamp, "2.0",
+                            () => System.Threading.Tasks.Task.FromResult(answer), () => cachedAfter);
+                        return refresh.IsCompleted && !refresh.IsFaulted ? stamp : null;
+                    };
+                    Func<System.Windows.Controls.TextBlock, bool> isLink = delegate (System.Windows.Controls.TextBlock stamp)
+                    {
+                        return stamp != null && stamp.Cursor == System.Windows.Input.Cursors.Hand && stamp.ToolTip != null;
+                    };
+                    // A current or an older catalog answer both leave the cache cleared ("") and answer false (AppUpdateCheck).
+                    var withdrawn = refreshed("2.1", false, "");
+                    Check("update footer: a successful answer that withdraws the offer repaints the open footer as the plain version (" +
+                          (withdrawn == null ? "refresh did not complete" : "'" + withdrawn.Text + "', link " + isLink(withdrawn)) + ")",
+                        withdrawn != null && withdrawn.Text == AppUpdateCheck.FooterText("2.0", "") && !isLink(withdrawn));
+                    var failed = refreshed("2.1", false, "2.1");
+                    var newer = refreshed("2.1", true, "2.2");
+                    Check("update footer: WITNESS a failed read keeps the cached offer's link and a newer release replaces it",
+                        failed != null && failed.Text == AppUpdateCheck.FooterText("2.0", "2.1") && isLink(failed) &&
+                        newer != null && newer.Text == AppUpdateCheck.FooterText("2.0", "2.2") && isLink(newer));
+                }
+
                 // WINDOW_BOTTOM is 0x80 and so falls OUTSIDE the 0x7F that NONE happens to equal. That makes
                 // the NONE short-circuit in Eligible load-bearing rather than defensive: without it an
                 // unconditional edge would be the one kind that stopped firing under a window.
