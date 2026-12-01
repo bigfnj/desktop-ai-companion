@@ -3105,6 +3105,22 @@ WITNESSES += (
             "WHOAMI_RESOLVER_OPENABLE_IPV4: an owner this process can open is resolved as itself and never reported as access denied"),
 )
 
+# ---- lane m1201-abtests (N-tests-control-pipe-fixed-deadline-01, marathon 1201, 2026-11-30) ----
+# Each pipe block in ControlPipeChecks owns a CancellationTokenSource(ControlRoundTrip.Budget) that governs its connect. A zero
+# budget at the first block (an already-cancelled source, so the mutant is deterministic, not a race with a 1 ms timer) must
+# fail that block's first named check. Before the follow-up commit a cancelled connect escaped as TaskCanceledException, not a
+# named check, so this witness could not qualify; the connect's cancellation is now folded into that check.
+# --pipe-security-only was not pinned before; its count is unchanged at 20.
+M1201_PIPE_BUDGET = ("        await using (var client = ControlPipeSecurity.CreateClient(name))\n        {\n"
+                     "            using var deadline = new CancellationTokenSource(ControlRoundTrip.Budget);")
+WITNESSES += (
+    Witness("m1201-pipe-security-connect-budget-zero", "tests/AgentBroker.Worker.Tests/ControlPipeChecks.cs", "worker",
+            ("--pipe-security-only",),
+            ((M1201_PIPE_BUDGET, M1201_PIPE_BUDGET.replace("ControlRoundTrip.Budget", "TimeSpan.Zero"), 1),),
+            "the actual control server, connected within the shared budget, is verified by User SID and kernel server PID"),
+)
+EXPECTED_COUNTS[("worker", ("--pipe-security-only",))] = 20
+
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",

@@ -57,13 +57,11 @@ internal static class ControlPipeChecks
         await using (var client = ControlPipeSecurity.CreateClient(name))
         {
             using var deadline = new CancellationTokenSource(ControlRoundTrip.Budget);
-            var watch = ControlRoundTrip.Start();
-            Task connected = server.WaitForConnectionAsync(deadline.Token);
-            await client.ConnectAsync(deadline.Token);
-            await connected;
-            ControlRoundTrip.Done("pipe security connect", watch, connected.IsCompletedSuccessfully);
-            check(ControlPipeSecurity.ValidateConnectedServer(client, Environment.ProcessId) == Environment.ProcessId,
-                "the actual connected control server is verified by User SID and kernel server PID");
+            // A connect the budget cancels fails this block's first named check, not an unnamed TaskCanceledException, so the
+            // budget's own witness (m1201-pipe-security-connect-budget-zero) can name it.
+            bool joined = await Connect(server, client, deadline.Token, "pipe security connect");
+            check(joined && ControlPipeSecurity.ValidateConnectedServer(client, Environment.ProcessId) == Environment.ProcessId,
+                "the actual control server, connected within the shared budget, is verified by User SID and kernel server PID");
             bool wrongPidRefused = false;
             try { ControlPipeSecurity.ValidateConnectedServer(client, Environment.ProcessId + 1); }
             catch (IOException) { wrongPidRefused = true; }
@@ -88,15 +86,30 @@ internal static class ControlPipeChecks
         await using (var client = ControlPipeSecurity.CreateClient(hostileName))
         {
             using var deadline = new CancellationTokenSource(ControlRoundTrip.Budget);
-            var watch = ControlRoundTrip.Start();
-            Task connected = server.WaitForConnectionAsync(deadline.Token);
-            await client.ConnectAsync(deadline.Token);
-            await connected;
-            ControlRoundTrip.Done("foreign-writable pipe connect", watch, connected.IsCompletedSuccessfully);
+            bool joined = await Connect(server, client, deadline.Token, "foreign-writable pipe connect");
             bool refused = false;
-            try { ControlPipeSecurity.ValidateConnectedServer(client, Environment.ProcessId); }
-            catch (UnauthorizedAccessException) { refused = true; }
-            check(refused, "an actual same-user process with a foreign-writable pipe is refused before any request bytes");
+            if (joined)
+            {
+                try { ControlPipeSecurity.ValidateConnectedServer(client, Environment.ProcessId); }
+                catch (UnauthorizedAccessException) { refused = true; }
+            }
+            check(joined && refused,
+                "an actual same-user process with a foreign-writable pipe, connected within the shared budget, is refused before any request bytes");
         }
+    }
+
+    // Both ends of one pipe connect under the block's own budget token. False when that token cancels the connect; a connect
+    // slower than the old 5 s prints a NOTE (ControlRoundTrip.Done) without failing.
+    private static async Task<bool> Connect(NamedPipeServerStream server, NamedPipeClientStream client, CancellationToken budget, string operation)
+    {
+        var watch = ControlRoundTrip.Start();
+        try
+        {
+            Task connected = server.WaitForConnectionAsync(budget);
+            await client.ConnectAsync(budget);
+            await connected;
+            return ControlRoundTrip.Done(operation, watch, connected.IsCompletedSuccessfully);
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested) { return false; }
     }
 }
