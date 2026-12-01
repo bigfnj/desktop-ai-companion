@@ -1,0 +1,163 @@
+// Frozen pre-discovery-status client fixture from 84f82dc2742d4c7e994ba91ebc9d486b49aac679.
+// tools/AgentBroker.Worker/ControlProtocol.cs (Git blob 080008296584853175e1f7916272606088287915).
+// Test namespace only.
+// Linked into the thin module. This protocol contains no host or ASP.NET dependencies.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace AgentBroker.Worker.Tests.PreDiscoveryStatus;
+
+public sealed record PeerView(Guid BrokerId, string Name, string Endpoint, string CertificateSha256);
+public sealed record PairingView(Guid RequestId, PeerView Peer, string VerificationCode,
+    DateTimeOffset ExpiresAt, bool Outbound, bool LocalApproved = false, bool RemoteApproved = false);
+// Engine: a native adapter's report-only engine binding for the row (lane broker-163), omitted while there is none.
+public sealed record SessionView(string SessionId, Guid Incarnation, string Label, string Adapter,
+    string Activity, bool CanReceive, bool CanWake, bool IsPrivate, bool IsMuted,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EngineBindingView? Engine = null);
+// Report only (N-agentbroker-code-owner-provenance-01): bound, and the reason code. Nothing is refused on it.
+public sealed record EngineBindingView(bool Bound, string Reason);
+public enum McpClientFamily { Other = 0, Claude = 1, Codex = 2 }
+public sealed record McpClientActivityView(McpClientFamily Family, DateTimeOffset? LastInitializeUtc = null,
+    DateTimeOffset? LastSuccessfulRequestUtc = null, DateTimeOffset? LastToolsListUtc = null,
+    DateTimeOffset? LastSuccessfulToolUtc = null);
+// A generic inbox whose successful register_agent call itself carried a verified Claude or Codex
+// client identity. Registrations without one are never attributed, and a label never is.
+public sealed record McpInboxAttributionView(string SessionId, Guid Incarnation, McpClientFamily Family);
+// Optional trailing members are omitted while null, so a snapshot without them still reads in an older module.
+public sealed record McpStatusView(bool EndpointReady, DateTimeOffset? LastSuccessfulRequestUtc,
+    DateTimeOffset? LastToolsListUtc, McpClientActivityView[] Clients,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] McpInboxAttributionView[]? Inboxes = null);
+// Fixed codes only, never an address, interface name, network name or rule text. Category is the
+// Windows network category of the interface that carries the advertised LAN address; Rule is this
+// worker's own firewall rule as read without elevation; LastInboundUtc is the last HTTPS request that
+// reached the LAN listener from another private address since this worker started.
+public sealed record LanProfileView(string Category, string Rule, int RuleProfiles, DateTimeOffset? CheckedUtc,
+    DateTimeOffset? LastInboundUtc);
+// Delivery notices the store dropped since the worker started, by why they could not be admitted (counts only).
+public sealed record NoticeDropView(int SenderUnavailable, int StoreFull, int QueueFull, DateTimeOffset? LastUtc);
+// Local clock comparison from an authenticated paired HTTPS response, never a federation or expiry field.
+public sealed record PeerClockView(Guid BrokerId, string State, double? OffsetSeconds, double? UncertaintySeconds,
+    double? RoundTripSeconds, DateTimeOffset? CheckedUtc, double? AgeSeconds, bool Warning);
+public sealed record ApprovalPromptView(string State, int? VisiblePromptCount, DateTimeOffset? ObservedAtUtc);
+// File attachments (lane F, 1.10.5): the master switch, the paired brokers allowed to send files, what the quarantine
+// holds (counts only), and the README the pane reveals. Local control pipe only; never sent to a peer.
+public sealed record AttachmentsView(bool Enabled, Guid[] AllowedBrokers, int InboxFiles, long InboxBytes, string? ReadmePath,
+    bool PolicyUnreadable,
+    // Round 2 (F-6): the quarantine could not hold a received file (its folder is not a plain local NTFS folder).
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? QuarantineUnavailable = null,
+    // Round 2b: a change to the allow list is in force but not yet saved; the worker retries every minute.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PolicyUnsaved = null);
+// Lane 1109-q (AgentBroker 1.10.9): queued Codex wake for the pane. Rows are the discovered codex: chats (host "vscode" or
+// "desktop", the index of the Codex home their lock is in: 0 the default home, 1 the configured additional one). Grants were
+// "owner" (with the expiry) or "automatic" in 1.10.9; since lane 1129-wake they are the owner's stops, "stopped", or a stop whose
+// save failed, "revocation_not_saved" (the record is unchanged). The three flags are the actionable causes the pane names;
+// Elevation is lane V's worker_elevated or worker_elevation_unknown. Local control pipe only; absent while the switch is off
+// and nothing is stopped or flagged, so that snapshot is exactly the one before 1.10.9.
+public sealed record CodexWakeRowView(Guid ThreadId, string Host, int HomeIndex, bool Eligible);
+// GrantId (R5): a stable reference to the saved grant (its thread and canonical home as saved), so a grant whose home is no
+// longer configured (HomeIndex -1) can still be named by its id (CodexWakeControl.StopRetry, CodexWakeControl.Allow).
+public sealed record CodexWakeGrantView(Guid ThreadId, int HomeIndex, string Kind,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExpiresAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid GrantId = default);
+public sealed record CodexWakeView(bool Enabled, int Homes, CodexWakeRowView[] Rows, CodexWakeGrantView[] Grants,
+    bool BridgeUnmatched, bool EngineUnmatched, bool GrantsUnavailable,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Elevation = null,
+    // A15: lane V could not verify the worker's own program file, so automatic enrolment is off until the worker restarts.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WorkerImageUnverified = false,
+    // Lane 1129-wake (Codex code review, finding 1): true from a worker whose Grants are the owner's stops and whose stop and allow
+    // are durable (1.10.10 and later). Absent from a 1.10.9 worker, so a newer pane offers it no stop or allow controls. Like
+    // CodexWake itself in 1.10.9, a module that predates this member cannot read a view that carries it (Disallow).
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Stops = false);
+public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackEndpoint, string? LanEndpoint,
+    PeerView[] Discovered, PeerView[] Paired, PairingView[] PairingOffers, SessionView[] Sessions,
+    IReadOnlyDictionary<string, string> AdapterErrors, string? CertificateSha256 = null, McpStatusView? Mcp = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LanProfileView? Lan = null,
+    // Absent while nothing was dropped, so that snapshot is exactly the one before this field existed.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NoticeDropView? DroppedNotices = null,
+    // Count-only notes about some of an adapter's sessions (lane broker-163), absent while there are none.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, string>? AdapterNotes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PeerClockView[]? PeerClocks = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ApprovalPromptView? ApprovalPrompts = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AttachmentsView? Attachments = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodexWakeView? CodexWake = null);
+// HomeIndex (lane 1109-q): the stop operation names the chat by Id (its thread) and its Codex home by index. Lane 1129-wake:
+// the operations are CodexWakeControl's; codex-wake-allow names one stop by its own id and takes no HomeIndex.
+// Lane 1129-wake (Codex's second code review): Stop and its retry have names a 1.10.9 worker does not know, so it answers
+// unknown_control_operation instead of "ok" for a stop it would not record, and a 1.10.10 worker confirms each change with its
+// own code, so a pane reads success only from that code, never from "ok" or from the shape of the view.
+public static class CodexWakeControl
+{
+    public const string Stop = "codex-wake-stop";
+    public const string StopRetry = "codex-wake-stop-retry";
+    public const string Allow = "codex-wake-allow";
+    public const string Stopped = "codex_wake_stopped";
+    public const string Allowed = "codex_wake_allowed";
+}
+public sealed record ControlRequest(string Operation, Guid Id = default, PeerView? Peer = null,
+    string? SessionId = null, bool Value = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ApprovalPromptCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ApprovalObservedAtUtc = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? HomeIndex = null);
+public sealed record LocalConnection(string McpEndpoint, string? BearerToken);
+public sealed record PeerDiagnosticView(Guid BrokerId, string Endpoint, string CertificateSha256,
+    bool Success, string Code, int? ReturnedSessionCount, string AuthenticationStatus, DateTimeOffset? CheckedAtUtc,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PeerClockView? Clock = null);
+public sealed record ControlResponse(bool Success, string Code, BrokerSnapshot? Snapshot = null,
+    LocalConnection? Connection = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PeerDiagnosticView[]? PeerDiagnostics = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WaitingMailView? WaitingMail = null);
+// Only the separate waiting-mail operation returns these members. Legacy status/session JSON stays unchanged.
+public sealed record WaitingMailView(Guid BrokerId, DateTimeOffset ObservedAtUtc, int NoticeAfterSeconds,
+    WaitingMailSessionView[] Sessions);
+public sealed record WaitingMailSessionView(string SessionId, Guid Incarnation, int PendingCount, int QueuedCount,
+    int BlockedCount, int BusyCount, int UnobservedBlockedCount, DateTimeOffset? OldestBusyObservedAtUtc,
+    long? OldestBusyObservedAgeMilliseconds);
+
+public static class ControlProtocol
+{
+    public const int MaximumFrameBytes = 512 * 1024;
+    // Between an adapter's notes in BrokerSnapshot.AdapterNotes, one per line. A note's status text never holds a control
+    // character (AdapterDiscoveryDiagnostic.ToStatusText), so a module splits on it without ambiguity, and the snapshot keeps
+    // its shape: an older module, which strips control characters, still reads one string.
+    public const char NoteSeparator = '\n';
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+      MaxDepth = 16 };
+    public static string PipeName(string dataDirectory) => "desktop-ai-companion.agentbroker." +
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory)).ToUpperInvariant())))[..24];
+    public static bool IsPairingOperation(string? operation) => operation is "pair-request" or "pair-approve";
+    // Requesting pairing performs two ten-second HTTPS exchanges. The worker must finish
+    // and report a classified result before its caller's outer deadline expires.
+    public static TimeSpan ClientTimeout(string? operation) => TimeSpan.FromSeconds(IsPairingOperation(operation) ? 30 :
+        operation == "peer-diagnostics" ? 8 : 3);
+    public static TimeSpan ServerTimeout(string? operation) => TimeSpan.FromSeconds(IsPairingOperation(operation) ? 25 :
+        operation == "peer-diagnostics" ? 7 : 20);
+    public static string FailureCode(string? operation, Exception error)
+    {
+        if (!IsPairingOperation(operation)) return "control_request_failed";
+        if (error is OperationCanceledException) return "pairing_network_timeout";
+        if (error is UnauthorizedAccessException) return "pairing_identity_refused";
+        if (error is HttpRequestException http)
+        {
+            if (http.HttpRequestError == HttpRequestError.SecureConnectionError || http.InnerException is AuthenticationException)
+                return "pairing_tls_failed";
+            if (http.StatusCode == HttpStatusCode.Forbidden) return "pairing_peer_refused";
+            if (http.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict) return "pairing_offer_invalid";
+            if (http.StatusCode is not null) return "pairing_http_failed";
+            if (http.InnerException is SocketException socket && socket.SocketErrorCode == SocketError.ConnectionRefused)
+                return "pairing_connection_refused";
+            return "pairing_connection_failed";
+        }
+        if (error is InvalidDataException or JsonException or ArgumentException) return "pairing_offer_invalid";
+        return "pairing_transport_failed";
+    }
+}
