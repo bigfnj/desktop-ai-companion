@@ -56,9 +56,9 @@ internal static class ChannelBridgeChecks
                 McpChannelBridge.MaximumInstructionsLength == 1800 && channelInstructions.Length <= McpChannelBridge.MaximumInstructionsLength,
                 "CARD_CHANNEL_BOUND: initialize carries the actual channel instructions within their separate 1800-character bound");
             check(channelInstructions is not null &&
-                channelInstructions.Contains("After 5 minutes of fresh observed Busy, local senders may get an advisory, not a failure.", StringComparison.Ordinal) &&
-                channelInstructions.Contains("Observations reset on worker restart; waits metadata is local-only.", StringComparison.Ordinal),
-                "CARD_CHANNEL_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata");
+                channelInstructions.Contains("After 5 minutes of fresh observed Busy or codex_wake_queued awaiting ack, local senders may get a nonterminal advisory.", StringComparison.Ordinal) &&
+                channelInstructions.Contains("Worker restart resets timing. Wait data is local.", StringComparison.Ordinal),
+                "CARD_CHANNEL_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data");
             var listedTools = (await client.RequestAsync("tools/list", new { })).GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
             var tools = listedTools
                 .Select(tool => tool.GetProperty("name").GetString()).Order(StringComparer.Ordinal).ToArray();
