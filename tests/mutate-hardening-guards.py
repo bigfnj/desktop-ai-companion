@@ -7261,6 +7261,11 @@ CASES = (
      b'                    if (log != null) log("module loaded: " + a.LoadSummary);\n',
      b'                    if (log != null) log("module loaded: " + ((IModule)module).Info.Id);\n',
      'F-B2 MODULE_INFO_READ_ONCE_AT_ADMISSION'),
+    ('F-B2: the success log reads Info through a property pattern',
+     MODULE_HOST_CS,
+     b'                    if (log != null) log("module loaded: " + a.LoadSummary);\n',
+     b'                    if (log != null && module is { Info: { } now }) log("module loaded: " + now.Id);\n',
+     'F-B2 MODULE_INFO_READ_ONCE_AT_ADMISSION'),
     # ---- lane bl/d round 2 ----
     # N-audit-1106-233 (revised 2026-11-28): LoadFrom no longer names the legacy folders, or a move comes back.
     ('lane bl/d r2: LoadFrom never moves a legacy data folder (N-audit-1106-233)',
