@@ -824,6 +824,67 @@ namespace DesktopAICompanion
                           crash == "injected crash" && Sha(backup) == shaA && Sha(file) == shaC);
                     if (crashIntents.Count == 1) File.Delete(backup);
 
+                    // Codex B's round-one review, finding 1: the replaced file is verified while the displaced bytes are still
+                    // there; a target that reads back as other bytes, or cannot be read, keeps them and says Conflict.
+                    clean();
+                    put(a);
+                    CatalogAct overwritten = fox.WriteIfUnchanged("animations.xml", c, fox.Observe("animations.xml"), true,
+                        new CatalogWriteHooks { AfterReplace = delegate (string target) { File.WriteAllBytes(target, b); } });
+                    bool overwrittenKept = File.Exists(file + ".kept-1") && Sha(file + ".kept-1") == shaA && Sha(file) == shaB;
+                    clean();
+                    put(a);
+                    FileStream holder = null;
+                    CatalogAct unreadableBack;
+                    try
+                    {
+                        unreadableBack = fox.WriteIfUnchanged("animations.xml", c, fox.Observe("animations.xml"), true, new CatalogWriteHooks
+                        {
+                            AfterReplace = delegate (string target) { holder = new FileStream(target, FileMode.Open, FileAccess.ReadWrite, FileShare.None); },
+                        });
+                    }
+                    finally { if (holder != null) holder.Dispose(); }
+                    check("catalog install: a replaced file that does not read back as written keeps the bytes it displaced and says conflict (" +
+                          overwritten + "; " + unreadableBack + ")",
+                          overwritten.Result == CatalogActResult.Conflict && overwritten.Kept == "animations.xml.kept-1" && overwrittenKept &&
+                          unreadableBack.Result == CatalogActResult.Conflict && unreadableBack.Kept == "animations.xml.kept-1" &&
+                          Sha(file + ".kept-1") == shaA && Sha(file) == shaC);
+
+                    // Finding 2: displaced bytes that cannot be found are a conflict, for the app's own old file and for one
+                    // the user agreed to have replaced alike; never Done.
+                    Func<bool, CatalogAct> lose = delegate (bool ownOld)
+                    {
+                        clean();
+                        put(a);
+                        var seen = new List<CatalogReplaceIntent>();
+                        return fox.WriteIfUnchanged("animations.xml", c, fox.Observe("animations.xml"), ownOld, new CatalogWriteHooks
+                        {
+                            BeforeReplace = seen.Add,
+                            AfterReplace = delegate (string target) { File.Delete(Path.Combine(folder, seen[0].Backup)); },
+                        });
+                    };
+                    CatalogAct lostOwn = lose(true);
+                    CatalogAct lostApproved = lose(false);
+                    check("catalog install: a replace whose displaced bytes cannot be found says conflict, never done (" + lostOwn + "; " + lostApproved + ")",
+                          lostOwn.Result == CatalogActResult.Conflict && lostOwn.Kept == null &&
+                          lostApproved.Result == CatalogActResult.Conflict && lostApproved.Kept == null &&
+                          Sha(file) == shaC && Names(folder) == "animations.xml");
+
+                    // Finding 3, inert: at the replace itself, after the intent callback, the folder the names reach must still be
+                    // the held one. The binding seam answers another folder's identity once the callback has run.
+                    clean();
+                    put(a);
+                    bool swapped = false;
+                    CatalogAct rebound;
+                    CatalogFiles.BindSeam = delegate (string held, string identity) { return swapped ? "elsewhere:" + identity : identity; };
+                    try
+                    {
+                        rebound = fox.WriteIfUnchanged("animations.xml", c, fox.Observe("animations.xml"), true,
+                            new CatalogWriteHooks { BeforeReplace = delegate (CatalogReplaceIntent i) { swapped = true; } });
+                    }
+                    finally { CatalogFiles.BindSeam = null; }
+                    check("catalog install: a replace is refused when the folder its names reach is no longer the held one at the replace (" + rebound + ")",
+                          rebound.Result == CatalogActResult.Unsafe && Sha(file) == shaA && Names(folder) == "animations.xml");
+
                     // Containment (amendment A3): the held folder cannot move, and a temporary file outside it is refused.
                     clean();
                     put(a);
@@ -833,7 +894,8 @@ namespace DesktopAICompanion
                     {
                         Race = delegate (string target)
                         {
-                            try { Directory.Move(folder, moved); moveSaid = "renamed"; }
+                            // Moved back at once when the move succeeds, so a mutant that lets it fails this leg alone.
+                            try { Directory.Move(folder, moved); moveSaid = "renamed"; Directory.Move(moved, folder); }
                             catch (IOException ex) { moveSaid = "refused: " + ex.GetType().Name; }
                             catch (UnauthorizedAccessException ex) { moveSaid = "refused: " + ex.GetType().Name; }
                         },
@@ -873,6 +935,35 @@ namespace DesktopAICompanion
                       linkRemoved.Result == CatalogActResult.NotAFile &&
                       linkListed.Count == 1 && linkListed[0].Path == "jx" && linkListed[0].Reason == CatalogFiles.LinkReason &&
                       Directory.Exists(memberLink) && Sha(Path.Combine(linkTarget, "animations.xml")) == shaA);
+
+                // Finding 3, with a real link: a folder opened through a LINKED library root is written at the held folder's
+                // final path. The link is pointed at a decoy library while the write is under way; nothing reaches the decoy.
+                string rootLink = Path.Combine(scratch, "library-link");
+                string decoyFox = Path.Combine(scratch, "decoy", "fox");
+                Directory.CreateDirectory(decoyFox);
+                File.WriteAllBytes(Path.Combine(decoyFox, "animations.xml"), b);
+                foreach (string leftover in Directory.GetFiles(folder)) File.Delete(leftover);
+                File.WriteAllBytes(file, a);
+                bool rootLinked = MakeJunction(rootLink, library);
+                if (rootLinked) links.Add(rootLink);
+                string retargeted = "not tried";
+                CatalogAct throughLink = null;
+                CatalogFolderOpen viaRootLink = CatalogFiles.OpenFolder(rootLink, "fox");
+                if (viaRootLink.Folder != null)
+                    using (CatalogFolder linkedFox = viaRootLink.Folder)
+                        throughLink = linkedFox.WriteIfUnchanged("animations.xml", c, linkedFox.Observe("animations.xml"), true, new CatalogWriteHooks
+                        {
+                            Race = delegate (string target)
+                            {
+                                try { Directory.Delete(rootLink, false); retargeted = MakeJunction(rootLink, Path.Combine(scratch, "decoy")) ? "retargeted" : "not relinked"; }
+                                catch (Exception ex) { retargeted = "refused: " + ex.GetType().Name; }
+                            },
+                        });
+                check("catalog install: a folder opened through a linked library root is written at its held final path, never through the link (" +
+                      (throughLink == null ? viaRootLink.Result + ": " + viaRootLink.Reason : throughLink.ToString()) + "; " + retargeted + ")",
+                      rootLinked && throughLink != null && throughLink.Result == CatalogActResult.Done && retargeted == "retargeted" &&
+                      Sha(file) == shaC && Names(folder) == (innerLinked ? "animations.xml, lnk" : "animations.xml") &&
+                      Sha(Path.Combine(decoyFox, "animations.xml")) == shaB && Names(decoyFox) == "animations.xml");
 
                 // ListFolder: every entry by its library path, folders descended through held handles, links not followed.
                 File.WriteAllText(Path.Combine(folder, "notes.txt"), "mine");

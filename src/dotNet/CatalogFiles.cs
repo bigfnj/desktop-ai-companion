@@ -44,7 +44,9 @@ namespace DesktopAICompanion
     /// <summary>What a remove, rename, write or folder removal did. Done and AlreadyAbsent leave nothing behind; every
     /// other result changed nothing at the path it names, except where <see cref="CatalogAct.Kept"/> says where the
     /// bytes a replace displaced were kept.</summary>
-    internal enum CatalogActResult { Done, AlreadyAbsent, Changed, InUse, Unreadable, NotAFile, Unsafe, Exists, NotEmpty }
+    /// <remarks>Conflict: a replace happened but cannot be accounted for: the replaced file does not read back as the
+    /// bytes written, or the bytes it displaced could not be found. Never a success (Codex B's round-one review).</remarks>
+    internal enum CatalogActResult { Done, AlreadyAbsent, Changed, InUse, Unreadable, NotAFile, Unsafe, Exists, NotEmpty, Conflict }
 
     internal sealed class CatalogAct
     {
@@ -56,6 +58,9 @@ namespace DesktopAICompanion
         /// the user (<c>&lt;name&gt;.kept-&lt;n&gt;</c>, or the backup name when even that rename could not be made); null
         /// when nothing was kept.</summary>
         public string Kept;
+        /// <summary>The file named by <see cref="Kept"/> was there but could not be read, so what it holds is not
+        /// verified.</summary>
+        public bool KeptUnverified;
 
         public bool Succeeded { get { return Result == CatalogActResult.Done || Result == CatalogActResult.AlreadyAbsent; } }
 
@@ -63,8 +68,26 @@ namespace DesktopAICompanion
         {
             string text = Result.ToString();
             if (Reason.Length > 0) text += ": " + Reason;
-            if (Kept != null) text += " (the replaced bytes were kept as " + Kept + ")";
+            if (Kept != null) text += " (the replaced bytes were kept as " + Kept + (KeptUnverified ? ", unverified" : "") + ")";
             return text;
+        }
+    }
+
+    /// <summary>What became of the bytes a replace displaced: removed (the app's own, verified), kept under
+    /// <see cref="Name"/> (observed there; <see cref="Unverified"/> when it could not be read), or MISSING, which no
+    /// caller may report as success.</summary>
+    internal sealed class CatalogDisplaced
+    {
+        public bool Removed;
+        public bool Missing;
+        public string Name;
+        public bool Unverified;
+
+        public string Describe()
+        {
+            if (Removed) return "the app's earlier copy was removed";
+            if (Missing) return "the bytes it replaced could not be found";
+            return "the bytes it replaced were kept as " + Name + (Unverified ? " (unverified)" : "");
         }
     }
 
@@ -121,19 +144,23 @@ namespace DesktopAICompanion
     {
         private SafeFileHandle _handle;
         private SafeFileHandle _parent;
+        private readonly string _identity;
 
-        internal CatalogFolder(string path, string finalPath, SafeFileHandle handle, SafeFileHandle ownedParent)
+        internal CatalogFolder(string path, string finalPath, SafeFileHandle handle, SafeFileHandle ownedParent, string identity)
         {
             Path = path;
             FinalPath = finalPath;
             _handle = handle;
             _parent = ownedParent;
+            _identity = identity;
         }
 
-        /// <summary>The folder as it was opened.</summary>
+        /// <summary>The folder as the caller named it: for what the user reads, never for an operation.</summary>
         internal string Path { get; private set; }
 
-        /// <summary>The held handle's final path, the parent every file it touches must have.</summary>
+        /// <summary>The held handle's final path: where every operation goes (Join) and the parent every file it touches
+        /// must have. Never the caller's spelling, which can pass through a link that changes underneath (Codex B's
+        /// round-one review: OpenRoot accepts a linked library root).</summary>
         internal string FinalPath { get; private set; }
 
         public void Dispose()
@@ -146,7 +173,21 @@ namespace DesktopAICompanion
         {
             CatalogFiles.CheckName(name);
             if (_handle == null) throw new ObjectDisposedException("CatalogFolder");
-            return System.IO.Path.Combine(Path, name);
+            return System.IO.Path.Combine(FinalPath, name);
+        }
+
+        /// <summary>Null when the folder a by-name operation reaches at <see cref="FinalPath"/> is, right now, the very
+        /// folder this object holds (same volume and file id); otherwise why not. Called immediately before an operation
+        /// that resolves names again (File.Replace, a rename), after every callback.</summary>
+        internal string Bind()
+        {
+            if (_handle == null) throw new ObjectDisposedException("CatalogFolder");
+            string there = CatalogFiles.IdentityAt(FinalPath, true);
+            Func<string, string, string> seam = CatalogFiles.BindSeam;
+            if (seam != null) there = seam(FinalPath, there);
+            if (there == null || !string.Equals(there, _identity, StringComparison.Ordinal))
+                return "the folder at " + FinalPath + " is no longer the one the operation holds";
+            return null;
         }
 
         /// <summary>What <paramref name="name"/> holds now, read through a handle whose final path is in this folder.</summary>
@@ -202,6 +243,8 @@ namespace DesktopAICompanion
                 if (now.State != CatalogFileState.Hashed) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " " + now);
                 if (!string.Equals(now.Hash, expectedSha, StringComparison.OrdinalIgnoreCase))
                     return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");
+                string unbound = Bind();
+                if (unbound != null) return CatalogFiles.Act(CatalogActResult.Unsafe, now, name + " was not renamed: " + unbound);
                 int error = CatalogFiles.RenameHandle(handle, FinalPath, newName);
                 if (CatalogFiles.IsExists(error)) return CatalogFiles.Act(CatalogActResult.Exists, now, newName + " already exists");
                 if (error == CatalogFiles.RenamedElsewhere) return CatalogFiles.Act(CatalogActResult.Unsafe, now, name + " was renamed outside " + FinalPath);
@@ -215,11 +258,16 @@ namespace DesktopAICompanion
         /// (Absent or Hashed). The bytes go to a temporary file in this folder first, flushed to disk; then the target is
         /// checked against <paramref name="expected"/> once more. Expected absent: the temporary file is renamed to the
         /// name through its own handle, never over an existing file. Expected bytes: the intent goes to
-        /// <see cref="CatalogWriteHooks.BeforeReplace"/>, then File.Replace with a backup, and the backup is settled: when
-        /// <paramref name="oldProven"/> (the old bytes are the app's own written row) and the backup still equals
-        /// <paramref name="expected"/> it is removed through <see cref="RemoveIfUnchanged"/>; in every other case it is the
-        /// user's and is kept as <c>&lt;name&gt;.kept-&lt;n&gt;</c> (design amendment A7: never decided from a hash match
-        /// alone). Finally the target is read back and must hash to the bytes written.
+        /// <see cref="CatalogWriteHooks.BeforeReplace"/>; then, immediately before File.Replace (which resolves every name
+        /// again), the folder at the operation path must still be the held one (<see cref="Bind"/>), the temporary file
+        /// still this call's own, and the target still <paramref name="expected"/>. After the replace the target is read
+        /// back FIRST, while the displaced bytes are still there: when it does not hash to the bytes written, or cannot be
+        /// read, the displaced bytes are kept (<c>&lt;name&gt;.kept-&lt;n&gt;</c>) and the result is Conflict. Only a
+        /// verified target lets the backup be settled: when <paramref name="oldProven"/> (the old bytes are the app's own
+        /// written row) and the backup still equals <paramref name="expected"/> it is removed through
+        /// <see cref="RemoveIfUnchanged"/>; in every other case it is the user's and is kept (design amendment A7: never
+        /// decided from a hash match alone). A backup that cannot be found is Conflict, never Done (Codex B's round-one
+        /// review).
         /// </summary>
         internal CatalogAct WriteIfUnchanged(string name, byte[] bytes, CatalogFileObservation expected, bool oldProven, CatalogWriteHooks hooks)
         {
@@ -237,7 +285,7 @@ namespace DesktopAICompanion
 
             string tempName = "." + name + "." + Guid.NewGuid().ToString("N") + ".tmp";
             Func<string, string, string> seam = CatalogFiles.TempPathSeam;
-            string tempPath = seam != null ? seam(Path, tempName) : Join(tempName);
+            string tempPath = seam != null ? seam(FinalPath, tempName) : Join(tempName);
             SafeFileHandle temp = CatalogFiles.CreateTemp(tempPath);
             if (temp.IsInvalid)
             {
@@ -252,11 +300,12 @@ namespace DesktopAICompanion
                 if (outside != null)
                     return CatalogFiles.Act(CatalogActResult.Unsafe, null, "the temporary file for " + name + " " + outside);
                 CatalogFiles.WriteAll(temp, bytes);
-                if (hooks.Race != null) hooks.Race(path);
 
-                string kept = null;
                 if (expected.State == CatalogFileState.Absent)
                 {
+                    if (hooks.Race != null) hooks.Race(path);
+                    string unbound = Bind();
+                    if (unbound != null) return CatalogFiles.Act(CatalogActResult.Unsafe, null, name + " was not written: " + unbound);
                     int error = CatalogFiles.RenameHandle(temp, FinalPath, name);
                     if (error != 0)
                     {
@@ -273,48 +322,83 @@ namespace DesktopAICompanion
                     }
                     temp.Dispose();
                     tempHeld = false;
-                }
-                else
-                {
-                    temp.Dispose();
-                    tempHeld = false;
-                    string backupName = "." + name + "." + Guid.NewGuid().ToString("N") + ".replaced";
-                    try
-                    {
-                        if (hooks.BeforeReplace != null)
-                            hooks.BeforeReplace(new CatalogReplaceIntent
-                            {
-                                Folder = Path, File = name, Backup = backupName, Expected = expected, NewSha = newSha, OldProven = oldProven,
-                            });
-                        File.Replace(tempPath, path, Join(backupName), true);
-                    }
-                    catch (Exception ex)
-                    {
-                        // Nothing was replaced, or the replace stopped part way: the temporary file goes only if it still
-                        // holds these bytes, and a backup the replace made is the user's and stays, under its name.
-                        RemoveIfUnchanged(tempName, newSha);
-                        CatalogFileObservation backupSeen = Observe(backupName);
-                        CatalogFileObservation there = Observe(name);
-                        if (ex is FileNotFoundException && backupSeen.State == CatalogFileState.Absent)
-                            return CatalogFiles.Act(CatalogActResult.Changed, there, name + " was removed before it was replaced (now " + there + ")");
-                        CatalogAct failed = CatalogFiles.Act(CatalogActResult.Unreadable, there, name + " could not be replaced: " + ex.Message);
-                        if (backupSeen.State != CatalogFileState.Absent) failed.Kept = backupName;
-                        if (!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw;
-                        return failed;
-                    }
-                    if (hooks.AfterReplace != null) hooks.AfterReplace(path);
-                    kept = SettleBackup(backupName, name, expected, oldProven);
+                    CatalogFileObservation created = Observe(name);
+                    if (created.State != CatalogFileState.Hashed || !string.Equals(created.Hash, newSha, StringComparison.OrdinalIgnoreCase))
+                        return CatalogFiles.Act(CatalogActResult.Changed, created, name + " does not read back as the bytes written (now " + created + ")");
+                    return CatalogFiles.Act(CatalogActResult.Done, created, "");
                 }
 
+                // File.Replace needs the temporary file closed. Its identity is kept, so the name it is replaced from can
+                // be bound to this very file at the replace itself.
+                string tempIdentity = CatalogFiles.IdentityOf(temp);
+                temp.Dispose();
+                tempHeld = false;
+                string backupName = "." + name + "." + Guid.NewGuid().ToString("N") + ".replaced";
+                try
+                {
+                    if (hooks.BeforeReplace != null)
+                        hooks.BeforeReplace(new CatalogReplaceIntent
+                        {
+                            Folder = Path, File = name, Backup = backupName, Expected = expected, NewSha = newSha, OldProven = oldProven,
+                        });
+                    // Bound at the replace itself, after the intent callback: File.Replace resolves the temporary file, the
+                    // target and the backup by name again, so the folder those names reach must still be the held one, the
+                    // temporary file still this call's, and the target still what the caller decided on.
+                    string unbound = Bind();
+                    if (unbound == null) unbound = CatalogFiles.SameFileAt(tempPath, tempIdentity, FinalPath);
+                    if (unbound != null)
+                    {
+                        RemoveIfUnchanged(tempName, newSha);
+                        return CatalogFiles.Act(CatalogActResult.Unsafe, null, name + " was not replaced: " + unbound);
+                    }
+                    CatalogFileObservation last = Observe(name);
+                    if (!last.SameAs(expected))
+                    {
+                        RemoveIfUnchanged(tempName, newSha);
+                        return CatalogFiles.Act(CatalogActResult.Changed, last, name + " changed since it was looked at (" + expected + ", now " + last + ")");
+                    }
+                    if (hooks.Race != null) hooks.Race(path);
+                    File.Replace(tempPath, path, Join(backupName), true);
+                }
+                catch (Exception ex)
+                {
+                    // Nothing was replaced, or the replace stopped part way: the temporary file goes only if it still
+                    // holds these bytes, and a backup the replace made is the user's and stays, under its name.
+                    RemoveIfUnchanged(tempName, newSha);
+                    CatalogFileObservation backupSeen = Observe(backupName);
+                    CatalogFileObservation there = Observe(name);
+                    if (ex is FileNotFoundException && backupSeen.State == CatalogFileState.Absent)
+                        return CatalogFiles.Act(CatalogActResult.Changed, there, name + " was removed before it was replaced (now " + there + ")");
+                    CatalogAct failed = CatalogFiles.Act(CatalogActResult.Unreadable, there, name + " could not be replaced: " + ex.Message);
+                    if (backupSeen.State != CatalogFileState.Absent)
+                    {
+                        failed.Kept = backupName;
+                        failed.KeptUnverified = backupSeen.State != CatalogFileState.Hashed;
+                    }
+                    if (!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw;
+                    return failed;
+                }
+                if (hooks.AfterReplace != null) hooks.AfterReplace(path);
+
+                // The target is verified FIRST, while the bytes it displaced are still under the backup name. A target
+                // that does not read back as the bytes written keeps them, whoever they belonged to, and says Conflict.
                 CatalogFileObservation after = Observe(name);
                 if (after.State != CatalogFileState.Hashed || !string.Equals(after.Hash, newSha, StringComparison.OrdinalIgnoreCase))
                 {
-                    CatalogAct wrong = CatalogFiles.Act(CatalogActResult.Changed, after, name + " does not read back as the bytes written (now " + after + ")");
-                    wrong.Kept = kept;
-                    return wrong;
+                    CatalogDisplaced held = KeepDisplaced(backupName, name);
+                    CatalogAct conflict = CatalogFiles.Act(CatalogActResult.Conflict, after,
+                        name + " does not read back as the bytes written (now " + after + "); " + held.Describe());
+                    conflict.Kept = held.Name;
+                    conflict.KeptUnverified = held.Unverified;
+                    return conflict;
                 }
+                CatalogDisplaced settled = SettleBackup(backupName, name, expected, oldProven);
+                if (settled.Missing)
+                    return CatalogFiles.Act(CatalogActResult.Conflict, after,
+                        name + " was replaced, and " + settled.Describe() + " under " + backupName + ", so the earlier version is not accounted for");
                 CatalogAct done = CatalogFiles.Act(CatalogActResult.Done, after, "");
-                done.Kept = kept;
+                done.Kept = settled.Name;
+                done.KeptUnverified = settled.Unverified;
                 return done;
             }
             finally
@@ -329,34 +413,48 @@ namespace DesktopAICompanion
             }
         }
 
-        /// <summary>The bytes a replace displaced: removed only when they are the app's own (<paramref name="oldProven"/>)
-        /// and still equal <paramref name="expected"/>; otherwise kept for the user as <c>&lt;name&gt;.kept-&lt;n&gt;</c>.
-        /// Returns the name they were kept under, or null when they were removed.</summary>
-        private string SettleBackup(string backupName, string name, CatalogFileObservation expected, bool oldProven)
+        /// <summary>The bytes a VERIFIED replace displaced: removed only when they are the app's own
+        /// (<paramref name="oldProven"/>) and still equal <paramref name="expected"/>; otherwise kept for the user as
+        /// <c>&lt;name&gt;.kept-&lt;n&gt;</c>. A backup that is not there is Missing for both kinds, never settled.</summary>
+        private CatalogDisplaced SettleBackup(string backupName, string name, CatalogFileObservation expected, bool oldProven)
         {
-            string keepSha;
             if (oldProven)
             {
                 CatalogAct removed = RemoveIfUnchanged(backupName, expected.Hash);
-                if (removed.Succeeded) return null;
-                if (removed.Result != CatalogActResult.Changed) return backupName;
-                keepSha = removed.Now.Hash;
+                if (removed.Result == CatalogActResult.Done) return new CatalogDisplaced { Removed = true };
+                if (removed.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true };
+                if (removed.Result != CatalogActResult.Changed) return new CatalogDisplaced { Name = backupName, Unverified = true };
+                return KeepAs(backupName, name, removed.Now.Hash);
             }
-            else
-            {
-                CatalogFileObservation seen = Observe(backupName);
-                if (seen.State == CatalogFileState.Absent) return null;
-                if (seen.State != CatalogFileState.Hashed) return backupName;
-                keepSha = seen.Hash;
-            }
+            return KeepDisplaced(backupName, name);
+        }
+
+        /// <summary>The displaced bytes kept for the user as <c>&lt;name&gt;.kept-&lt;n&gt;</c> (under the backup name
+        /// when no rename can be made), Missing when they are not there, Unverified when they cannot be read.</summary>
+        private CatalogDisplaced KeepDisplaced(string backupName, string name)
+        {
+            CatalogFileObservation seen = Observe(backupName);
+            if (seen.State == CatalogFileState.Absent) return new CatalogDisplaced { Missing = true };
+            if (seen.State != CatalogFileState.Hashed) return new CatalogDisplaced { Name = backupName, Unverified = true };
+            return KeepAs(backupName, name, seen.Hash);
+        }
+
+        private CatalogDisplaced KeepAs(string backupName, string name, string keepSha)
+        {
             for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
             {
                 string keptName = name + ".kept-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 CatalogAct renamed = RenameIfUnchanged(backupName, keepSha, keptName);
-                if (renamed.Result == CatalogActResult.Done) return keptName;
-                if (renamed.Result != CatalogActResult.Exists) return backupName;
+                if (renamed.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = keptName };
+                if (renamed.Result != CatalogActResult.Exists)
+                    return new CatalogDisplaced
+                    {
+                        Name = backupName,
+                        Unverified = renamed.Result == CatalogActResult.Unreadable || renamed.Result == CatalogActResult.InUse ||
+                            renamed.Result == CatalogActResult.NotAFile,
+                    };
             }
-            return backupName;
+            return new CatalogDisplaced { Name = backupName };
         }
 
         /// <summary>A subfolder of this folder, held the same way and required to sit directly in it. The caller keeps this
@@ -386,6 +484,10 @@ namespace DesktopAICompanion
         private const uint GenericWrite = 0x40000000;
         private const uint Delete = 0x00010000;
         private const uint FileReadAttributes = 0x00000080;
+        /// <summary>FILE_LIST_DIRECTORY. A held folder is opened with it because a handle that may only read attributes
+        /// takes no part in share checks: such a handle did NOT keep the folder from being renamed once no file in it
+        /// was open (found by round two's move of the race point to the replace itself).</summary>
+        private const uint FileListDirectory = 0x00000001;
         private const uint ShareRead = 0x00000001;
         private const uint ShareWrite = 0x00000002;
         private const uint ShareDelete = 0x00000004;
@@ -419,6 +521,56 @@ namespace DesktopAICompanion
         /// <summary>Self-test only, null in the product: where WriteIfUnchanged puts its temporary file, given the held
         /// folder and the temporary name. The containment control points it outside the folder.</summary>
         internal static Func<string, string, string> TempPathSeam;
+
+        /// <summary>Self-test only, null in the product: given a held folder's final path and the identity a by-name open
+        /// of it found, the identity <see cref="CatalogFolder.Bind"/> compares. The binding control answers another
+        /// folder's identity, as a link swapped above the held folder would, with no real redirection.</summary>
+        internal static Func<string, string, string> BindSeam;
+
+        /// <summary>A file or folder's identity: its volume serial number and file id.</summary>
+        private static string IdentityOf(ByHandleFileInformation information)
+        {
+            return information.VolumeSerialNumber.ToString("x8", System.Globalization.CultureInfo.InvariantCulture) + ":" +
+                information.FileIndexHigh.ToString("x8", System.Globalization.CultureInfo.InvariantCulture) +
+                information.FileIndexLow.ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>The identity of the file behind <paramref name="handle"/>, or null when it cannot be read.</summary>
+        internal static string IdentityOf(SafeFileHandle handle)
+        {
+            ByHandleFileInformation information;
+            return GetFileInformationByHandle(handle, out information) ? IdentityOf(information) : null;
+        }
+
+        /// <summary>The identity of what <paramref name="path"/> names now, opened by name for attributes only and
+        /// sharing everything (a folder when <paramref name="folder"/>), the link itself and never its target; null when it
+        /// cannot be opened.</summary>
+        internal static string IdentityAt(string path, bool folder)
+        {
+            using (SafeFileHandle probe = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting,
+                       FileFlagOpenReparsePoint | (folder ? FileFlagBackupSemantics : 0), IntPtr.Zero))
+            {
+                if (probe.IsInvalid) return null;
+                return IdentityOf(probe);
+            }
+        }
+
+        /// <summary>Null when <paramref name="path"/> names, now, the file whose identity is <paramref name="identity"/>,
+        /// directly in <paramref name="folderFinal"/>; otherwise why not.</summary>
+        internal static string SameFileAt(string path, string identity, string folderFinal)
+        {
+            using (SafeFileHandle probe = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting,
+                       FileFlagOpenReparsePoint, IntPtr.Zero))
+            {
+                if (probe.IsInvalid) return Path.GetFileName(path) + " could not be opened: " + Win32Message(Marshal.GetLastWin32Error());
+                string outside = ContainmentProblem(probe, folderFinal);
+                if (outside != null) return Path.GetFileName(path) + " " + outside;
+                string now = IdentityOf(probe);
+                if (identity == null || now == null || !string.Equals(now, identity, StringComparison.Ordinal))
+                    return Path.GetFileName(path) + " is no longer the file this operation wrote";
+                return null;
+            }
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct ByHandleFileInformation
@@ -611,7 +763,7 @@ namespace DesktopAICompanion
             rootFinal = null;
             if (string.IsNullOrEmpty(libraryRoot) || !SecureDownload.IsSafeId(id))
                 return new CatalogFolderOpen { Result = CatalogActResult.Unsafe, Reason = "\"" + (id ?? "") + "\" is not a library folder name" };
-            SafeFileHandle handle = CreateFile(libraryRoot, FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
+            SafeFileHandle handle = CreateFile(libraryRoot, FileListDirectory | FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
                 FileFlagBackupSemantics, IntPtr.Zero);
             if (handle.IsInvalid)
             {
@@ -640,7 +792,7 @@ namespace DesktopAICompanion
 
         internal static CatalogFolderOpen OpenHeld(string path, string parentFinal, SafeFileHandle ownedParent)
         {
-            SafeFileHandle handle = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
+            SafeFileHandle handle = CreateFile(path, FileListDirectory | FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
                 FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero);
             if (handle.IsInvalid)
             {
@@ -668,7 +820,11 @@ namespace DesktopAICompanion
                 handle.Dispose();
                 return new CatalogFolderOpen { Result = CatalogActResult.Unsafe, Reason = Path.GetFileName(path) + " " + outside };
             }
-            return new CatalogFolderOpen { Result = CatalogActResult.Done, Folder = new CatalogFolder(path, final, handle, ownedParent) };
+            return new CatalogFolderOpen
+            {
+                Result = CatalogActResult.Done,
+                Folder = new CatalogFolder(path, final, handle, ownedParent, IdentityOf(information)),
+            };
         }
 
         private static CatalogFolderOpen FolderRefused(int error, string what)
@@ -739,7 +895,8 @@ namespace DesktopAICompanion
         private static void ListInto(CatalogFolder folder, string relative, List<CatalogListed> listed, int depth)
         {
             List<FileSystemInfo> entries;
-            try { entries = new List<FileSystemInfo>(new DirectoryInfo(folder.Path).EnumerateFileSystemInfos()); }
+            // Listed at the held folder's final path, never the caller's spelling (Codex B's round-one review).
+            try { entries = new List<FileSystemInfo>(new DirectoryInfo(folder.FinalPath).EnumerateFileSystemInfos()); }
             catch (Exception ex)
             {
                 listed.Add(new CatalogListed { Path = relative, Folder = true, Reason = "could not be listed: " + ex.Message });
