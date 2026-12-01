@@ -3030,15 +3030,23 @@ WITNESSES += tuple(
         ("sender-refusal-cache-capacity", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
          'decisions.Count >= 64', 'decisions.Count >= 65',
          "ADMISSION_SENDER_REFUSAL_BOUND: the cache retains a recent refusal and evicts its oldest after 64 identities"),
-        # These mutations affect only the impossible test lifetime or a DLL passed to the isolated
-        # verification stage. Live admission resolves client executable images.
+        # The synthetic lifetime can never identify this process. The selected verifier and product
+        # composition omissions below always refuse; the checks must still observe the missing step.
         ("sender-wiring-process-binding", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
-         'return verify is not null && VerifyRunningSenderImage(peer, verify, SenderPublishers);',
-         'return verify is not null && ((peer.ProcessId == Environment.ProcessId && peer.StartFileTime == 1) || VerifyRunningSenderImage(peer, verify, SenderPublishers));',
-         "ADMISSION_SENDER_PROCESS_BINDING: a recognized client name cannot qualify a mismatched Windows process lifetime"),
+         'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers);',
+         'return verify is not null && ((peer.ProcessId == Environment.ProcessId && peer.StartFileTime == 1) || VerifyRunningSenderImage(peer, verify, publishers));',
+         "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
+        ("sender-wiring-selected-verifier", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'VerifyRunningSenderImage(peer, verify, publishers);',
+         'VerifyRunningSenderImage(peer, peer.ProcessId == Environment.ProcessId ? (_, _) => false : verify, publishers);',
+         "ADMISSION_SENDER_SELECTED_SIGNER: the current process reaches the selected Authenticode check and is refused"),
         ("sender-wiring-product-reader", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
-         '() => System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
-         '() => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? "Claude Code" : System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
+         'observed = System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
+         'observed = path == typeof(object).Assembly.Location ? "Claude Code" : System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
+         "ADMISSION_CLAUDE_FILE_PRODUCT: the real product metadata on a held Microsoft runtime file refuses Claude Code classification"),
+        ("sender-wiring-product-composition", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
+         'return VerifyHeldCodeProduct(path, file, publisher, out product);',
+         'if (path == typeof(object).Assembly.Location) { product = null; return false; }\n        return VerifyHeldCodeProduct(path, file, publisher, out product);',
          "ADMISSION_CLAUDE_FILE_PRODUCT: the real product metadata on a held Microsoft runtime file refuses Claude Code classification"),
         ("sender-wiring-held-publisher", "tools/AgentBroker.CodexDesktopAdapter/WindowsDesktopConnection.cs",
          '() => WindowsPublisherImageTrust.VerifyHeldPublisher(file, path)',
@@ -3050,10 +3058,17 @@ WITNESSES += tuple(
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 90
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 91
 
 MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
 WITNESSES += (
+    # For this process only, move the lifetime comparison after the publisher observation. A stale
+    # lifetime still cannot be accepted. The check must detect the premature call on the held file.
+    Witness("sender-wiring-lifetime-order", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs", "worker", SENDER_REVIEW_GROUP,
+            (("if (created == 0 || CodexImageFile.Created(process) != created) return false;",
+              "if (created == 0 || (peer.ProcessId != Environment.ProcessId && CodexImageFile.Created(process) != created)) return false;", 1),
+             ("return image is not null;", "return image is not null && CodexImageFile.Created(process) == created;", 1)),
+            "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
     Witness("sender-recovered-status-reason", STORE, "worker", SENDER_REVIEW_GROUP,
             (('UpdatedAt = now, Reason = "restart_during_submission"', 'UpdatedAt = now, Reason = "restart_status_unknown"', 1),),
             "ADMISSION_CONFLICT_RESTART: interrupted read-only receipts release their recipient without another submission"),

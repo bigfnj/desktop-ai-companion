@@ -44,17 +44,24 @@ internal static class WindowsClaudePublicImageTrust
 
     internal static bool VerifyHeldCodeImage(string path, SafeFileHandle file) => VerifyHeldCodeImage(path, file, out _);
 
-    internal static bool VerifyHeldCodeImage(string path, SafeFileHandle file, out ClaudePublicImageTrust publisher)
+    internal static bool VerifyHeldCodeImage(string path, SafeFileHandle file, out ClaudePublicImageTrust publisher) =>
+        VerifyHeldCodeImage(path, file, VerifyAuthenticode, out publisher, out _);
+
+    internal static bool VerifyHeldCodeImage(string path, SafeFileHandle file,
+        Func<SafeFileHandle, string, ClaudePublicImageTrust> readPublisher, out ClaudePublicImageTrust publisher, out string? product)
     {
         AgentBroker.ClaudeAdapter.CredentialPathPolicy.RejectReparseComponents(path, File.GetAttributes);
         VerifyHeldPath(file, path);
-        publisher = VerifyAuthenticode(file, path);
-        return VerifyHeldCodeProduct(path, file, publisher);
+        publisher = readPublisher(file, path);
+        return VerifyHeldCodeProduct(path, file, publisher, out product);
     }
 
-    internal static bool VerifyHeldCodeProduct(string path, SafeFileHandle file, ClaudePublicImageTrust publisher)
+    private static bool VerifyHeldCodeProduct(string path, SafeFileHandle file, ClaudePublicImageTrust publisher, out string? product)
     {
-        if (!IsCodeProduct(publisher, () => System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName)) return false;
+        string? observed = null;
+        bool accepted = IsCodeProduct(publisher, () => observed = System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName);
+        product = observed;
+        if (!accepted) return false;
         VerifyHeldPath(file, path);
         return true;
     }

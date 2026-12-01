@@ -15,12 +15,7 @@ internal static class SenderImageChecks
             WindowsCodexEnrollmentEvidence.SenderVerifier("node.exe") is null,
             "ADMISSION_SENDER_FAMILY: each engine name selects its own verifier and other direct clients get no verifier");
 
-        // A synthetic lifetime cannot match this process. The name takes the normal production
-        // dispatch branch, and no file or second process is created.
-        using var stale = new AgentBroker.ClaudeAdapter.KernelProcessImage(Environment.ProcessId,
-            new ClaudeUpdateTolerantChecks.DiscoveryKernelOperations(Path.Combine(AppContext.BaseDirectory, "claude.exe"), 1));
-        check(!WindowsCodexEnrollmentEvidence.IsVerifiedClient(stale),
-            "ADMISSION_SENDER_PROCESS_BINDING: a recognized client name cannot qualify a mismatched Windows process lifetime");
+        CheckRunningProcess(check);
 
         var expected = ClaudePublicImageTrust.ExpectedPublisher;
         bool Allowed(ClaudePublicImageTrust publisher, string? product) =>
@@ -55,8 +50,11 @@ internal static class SenderImageChecks
         {
             string? product = System.Diagnostics.FileVersionInfo.GetVersionInfo(runtimeFile).ProductName;
             bool accepted = WindowsClaudePublicImageTrust.VerifyHeldCodeImage(runtimeFile, file, out var actualSigner);
-            check(!string.IsNullOrEmpty(product) && product != "Claude Code" && !accepted &&
-                !WindowsClaudePublicImageTrust.VerifyHeldCodeProduct(runtimeFile, file, expected),
+            bool classified = WindowsClaudePublicImageTrust.VerifyHeldCodeImage(runtimeFile, file,
+                (held, path) => held == file && path == runtimeFile ? expected : ClaudePublicImageTrust.Unavailable,
+                out var supplied, out string? observedProduct);
+            check(!string.IsNullOrEmpty(product) && product != "Claude Code" && !accepted && !classified &&
+                supplied == expected && observedProduct == product,
                 "ADMISSION_CLAUDE_FILE_PRODUCT: the real product metadata on a held Microsoft runtime file refuses Claude Code classification");
             check(actualSigner == ClaudePublicImageTrust.UnexpectedPublisher &&
                 !DesktopCompatibilityProfile.VerifyHeldCodexSender(runtimeFile, file, verifiedExtensionLocation: true),
@@ -85,6 +83,42 @@ internal static class SenderImageChecks
         }
         check(!bounded.Verify(key with { Pid = 164 }, Allow) && bounded.Verify(key with { Pid = 100 }, Allow),
             "ADMISSION_SENDER_REFUSAL_BOUND: the cache retains a recent refusal and evicts its oldest after 64 identities");
+    }
+
+    private static void CheckRunningProcess(Action<bool, string> check)
+    {
+        using var current = new AgentBroker.ClaudeAdapter.KernelProcessImage(Environment.ProcessId);
+        var cache = CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System);
+        ClaudePublicImageTrust? observed = null;
+        bool VerifyAsClaude(string path, SafeFileHandle file)
+        {
+            bool accepted = WindowsClaudePublicImageTrust.VerifyHeldCodeImage(path, file, out var signer);
+            observed = signer;
+            return accepted;
+        }
+
+        bool accepted = WindowsCodexEnrollmentEvidence.IsVerifiedClient(current,
+            name => name == Path.GetFileName(current.ImagePath) ? VerifyAsClaude : null, cache);
+        check(!accepted && (observed is ClaudePublicImageTrust.UnexpectedPublisher or ClaudePublicImageTrust.UntrustedSignature),
+            "ADMISSION_SENDER_SELECTED_SIGNER: the current process reaches the selected Authenticode check and is refused");
+
+        // Prove the exact path can reach the publisher with its real lifetime. This observer always
+        // refuses and uses a distinct cache so a previous signature decision cannot hide the call.
+        int calls = 0;
+        bool ObserveOnly(string path, SafeFileHandle file)
+        {
+            if (path == current.ImagePath && !file.IsInvalid && !file.IsClosed) calls++;
+            return false;
+        }
+        bool control = WindowsCodexEnrollmentEvidence.VerifyRunningSenderImage(current, ObserveOnly,
+            CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System));
+        int controlCalls = calls;
+        using var stale = new AgentBroker.ClaudeAdapter.KernelProcessImage(Environment.ProcessId,
+            new ClaudeUpdateTolerantChecks.DiscoveryKernelOperations(current.ImagePath, 1));
+        bool staleAccepted = WindowsCodexEnrollmentEvidence.IsVerifiedClient(stale, _ => ObserveOnly,
+            CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System));
+        check(current.StartFileTime > 1 && !control && controlCalls == 1 && !staleAccepted && calls == controlCalls,
+            "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher");
     }
 
     internal static void CheckSocket(HttpContext request, bool elevated, Action<bool, string> check)
