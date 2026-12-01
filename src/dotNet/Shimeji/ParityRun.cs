@@ -1286,12 +1286,32 @@ namespace DesktopAICompanion.Shimeji
         /// <see cref="EventSequenceSha256"/> exactly as a traced run forms it, but no event or per-tick state line is
         /// written; <see cref="FinalStates"/> writes the last tick's states once. Its pair with a traced run of the same
         /// scenario proves that observing changes nothing (ShimejiWindowSelfTest's trace-on/off proof).</param>
-        public ParityTraceWriter(TextWriter output, Dictionary<string, ParityMap> maps, bool traceOff = false)
+        /// <param name="scriptSites">CONTRACT v1.5 12.5's source-aware observation: true binds the members' verified map/4
+        /// call tables to script draws; false (the command's sites-off) binds none, so every script draw is unresolved
+        /// map-absent and the header omits the capability. Either way every supplied map was validated before the run.</param>
+        public ParityTraceWriter(TextWriter output, Dictionary<string, ParityMap> maps, bool traceOff = false, bool scriptSites = true)
         {
             _trace = output;
             _traceOff = traceOff;
             _out = new EventSink(traceOff ? null : output);
             _maps = maps;
+            _scriptSites = scriptSites;
+        }
+
+        private readonly bool _scriptSites;
+
+        /// <summary>CONTRACT v1.5 12.1: the host declares scriptSites only when every participating member has an applied and
+        /// verified map/4, and observation is on. A map/3 member (legacy), a map/4 not yet bound, or no member at all leaves it
+        /// off.</summary>
+        public bool ScriptSitesDeclared
+        {
+            get
+            {
+                if (!_scriptSites || _maps.Count == 0) return false;
+                foreach (ParityMap map in _maps.Values)
+                    if (map.Version != 4 || !map.ScriptSitesBound) return false;
+                return true;
+            }
         }
 
         public int Tick { set { _tick = value; } }
@@ -1366,6 +1386,7 @@ namespace DesktopAICompanion.Shimeji
             }
             w.Raw("build", b.Append('}').ToString()).Raw("rng", rngJson).Num("tickMs", 40).Num("dpiScale", dpiScale)
                 .Str("runId", runId).Str("startedUtc", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
+            if (ScriptSitesDeclared) w.Num("scriptSites", 1);
             _trace.WriteLine(w.End());
         }
 
@@ -1577,6 +1598,39 @@ namespace DesktopAICompanion.Shimeji
         {
             _draws++;
             _out.WriteLine(Event(mascot, "rng-draw").Str("site", site).Num("occurrence", _draws).Num("value", value).Str("purpose", purpose).End());
+        }
+
+        /// <summary>
+        /// A script draw (CONTRACT v1.5 12.1, 12.3): site "script:draw", then scriptSite, last on the line: the source site
+        /// the owner member's verified map/4 binds to this program's k-th call, by lookup alone, or null with the reason no
+        /// active table names it (map-absent with observation off, with no map for the owner or with a map/4 not bound;
+        /// map-legacy for a map/3). The owner is the member whose configuration holds the program, never the companion's
+        /// current type. A program the owner's bound map/4 has no table for, or a call past it, or no owner at all, is an
+        /// attribution fault: thrown before anything is counted or written, so the run ends in error with no fabricated
+        /// site and its counts are those of the records written.
+        /// </summary>
+        public void ScriptDrawn(TickMascot mascot, TickType owner, ScriptProgram program, int k, double value)
+        {
+            string site = null, unresolved = null;
+            ParityMap map = null;
+            if (!_scriptSites) unresolved = "map-absent";
+            else if (owner == null) throw new TickAttributionException("tick " + _tick + " " + mascot.Sid + ": a script draw has no owner member to find a map by");
+            else if (!_maps.TryGetValue(owner.Name, out map) || (map.Version == 4 && !map.ScriptSitesBound)) unresolved = "map-absent";
+            else if (map.Version != 4) unresolved = "map-legacy";
+            else
+            {
+                ParityMap.ScriptSite[] sites;
+                if (!map.TryGetScriptSites(program, out sites) || k < 1 || k > sites.Length)
+                    throw new TickAttributionException("tick " + _tick + " " + mascot.Sid + ": call " + k + " of '" + (program == null ? "" : program.Source)
+                        + "' is bound to no source site by member " + owner.Name + "'s verified map/4");
+                ParityMap.ScriptSite s = sites[k - 1];
+                site = "{\"ref\":" + JsonLine.Quote(s.RefKey) + ",\"attr\":" + JsonLine.Quote(s.Attribute) + ",\"k\":" + s.SourceOrdinal.ToString(CultureInfo.InvariantCulture) + "}";
+            }
+            _draws++;
+            JsonLine line = Event(mascot, "rng-draw").Str("site", "script:draw").Num("occurrence", _draws).Num("value", value).Str("purpose", "script");
+            if (site != null) line.Raw("scriptSite", site);
+            else line.Raw("scriptSite", "null").Str("unresolved", unresolved);
+            _out.WriteLine(line.End());
         }
 
         /// <summary>CONTRACT 10.3: the message in the engine's own words, byte for byte, and the typed error object beside
@@ -1915,7 +1969,7 @@ namespace DesktopAICompanion.Shimeji
         {
             if (args.Length < at + 5)
             {
-                log.WriteLine("usage: " + Flag + " <scenario.json> <pets dir> <trace out> <converter exe> [" + TraceOffFlag + "]");
+                log.WriteLine("usage: " + Flag + " <scenario.json> <pets dir> <trace out> <converter exe> [" + TraceOffFlag + "] [" + SitesOffFlag + "]");
                 return 2;
             }
             // N-bd-w12-review-03, as the coordinator decided after two follow-ups: a trace path where anything already is (a
@@ -1983,7 +2037,20 @@ namespace DesktopAICompanion.Shimeji
                 { "converterSha256", converterSha256 },
             };
             // Use the same admitted inputs and loaded build for both halves of the observation proof.
-            return ParityRun.Run(scenario, args[at + 2], args[at + 3], build, log, TraceOffAsked(args, at), engine, false);
+            return ParityRun.Run(scenario, args[at + 2], args[at + 3], build, log, TraceOffAsked(args, at), engine, false, !SitesOffAsked(args, at));
+        }
+
+        /// <summary>CONTRACT v1.5 12.5's qualification mode with source-aware observation off: no call table is active, the
+        /// header omits scriptSites, every script draw is site "script:draw" with scriptSite null and unresolved "map-absent",
+        /// and a supplied map/4 is still validated (a malformed one is refused before the run, exit 2). Any token after the
+        /// five required arguments, so it combines with <see cref="TraceOffFlag"/>, which keeps its fifth place.</summary>
+        public const string SitesOffFlag = "sites-off";
+
+        internal static bool SitesOffAsked(string[] args, int at)
+        {
+            for (int i = at + 5; i < args.Length; i++)
+                if (string.Equals(args[i], SitesOffFlag, StringComparison.Ordinal)) return true;
+            return false;
         }
 
         /// <summary>The optional fifth argument, <c>off</c> (N-bd-host-policy-1-06; the spelling lane A's comparer
@@ -2606,8 +2673,10 @@ namespace DesktopAICompanion.Shimeji
         /// <param name="engine">The EXE and engine this process loaded, read by the caller before anything is opened.</param>
         /// <param name="synthetic">True when the caller is not ParityRunCommand: the build values were supplied, not read
         /// by this process, and the run says so (H :80, :187).</param>
+        /// <param name="scriptSites">CONTRACT v1.5 12.5's source-aware observation (the command's sites-off turns it off):
+        /// whether the writer binds the verified map/4 call tables. Every map is validated either way.</param>
         internal static int Run(ScenarioFile scenarioFile, string petsDir, string tracePath, Dictionary<string, string> build, TextWriter log, bool traceOff,
-            ParityLoadedEngine engine, bool synthetic)
+            ParityLoadedEngine engine, bool synthetic, bool scriptSites = true)
         {
             string scenarioPath = scenarioFile.Argument;
             // N-parity-1107-03, Codex's closure ruling Q-c (H :150): the run's one runId is made here, at the core run's
@@ -2808,7 +2877,7 @@ namespace DesktopAICompanion.Shimeji
                 using (StreamWriter trace = opened)
                 {
                     trace.NewLine = "\n";
-                    return Run(scenario, scenarioFile.Sha256, packSha256, pets, trace, build, log, traceOff, engine, synthetic, runId);
+                    return Run(scenario, scenarioFile.Sha256, packSha256, pets, trace, build, log, traceOff, engine, synthetic, runId, scriptSites);
                 }
             }
         }
@@ -3087,8 +3156,17 @@ namespace DesktopAICompanion.Shimeji
             return 2;
         }
 
+        /// <summary>The world a parity run steps (and the window self-test's in-process parity legs, so they step the same
+        /// one): an attribution fault ends the run instead of one companion (CONTRACT v1.5 12.2), so no draw or site is
+        /// fabricated and nothing steps after it.</summary>
+        internal static TickWorld ParityWorld(ITickEnvironment environment, ITickRandom random, ITickSettings settings, ITickObserver writer)
+        {
+            return new TickWorld(environment, random, settings, writer) { EndRunOnAttributionFault = true };
+        }
+
         private static int Run(Scenario scenario, string scenarioSha256, string packSha256, List<KeyValuePair<TickType, ParityMap>> pets,
-            TextWriter trace, Dictionary<string, string> build, TextWriter log, bool traceOff, ParityLoadedEngine engine, bool synthetic, string runId)
+            TextWriter trace, Dictionary<string, string> build, TextWriter log, bool traceOff, ParityLoadedEngine engine, bool synthetic, string runId,
+            bool scriptSites)
         {
             {
                 JsonElement s = scenario.Root;
@@ -3101,7 +3179,7 @@ namespace DesktopAICompanion.Shimeji
                 }
 
                 ParityRandom random = scenario.Random;
-                var writer = new ParityTraceWriter(trace, maps, traceOff);
+                var writer = new ParityTraceWriter(trace, maps, traceOff, scriptSites);
                 // N-parity-1107-03 (signed revision H :80, :150, :158): the invocation's one runId, made at the core run's
                 // entry beside the loaded-engine line (Codex Q-c) and handed to the header, so every closure line this run
                 // logs carries the same one. On a run below the command, the synthetic label follows the header, since it
@@ -3110,7 +3188,7 @@ namespace DesktopAICompanion.Shimeji
                 writer.Header(scenario.Id, scenarioSha256, packSha256, build, scenario.Rng, scenario.DpiScale, runId);
                 if (synthetic) log.WriteLine(ParityRunLog.SyntheticWitnessLine(runId));
 
-                var world = new TickWorld(scenario.Environment, random, scenario.Settings, writer);
+                TickWorld world = ParityWorld(scenario.Environment, random, scenario.Settings, writer);
                 foreach (TickType t in types) world.AddType(t);
                 // policy:birth-cap's witness (H :158): every decision Breed's loop makes, in order, with the operands of the
                 // comparison itself, logged once after the run with the world's limit write record. A parity run installs no

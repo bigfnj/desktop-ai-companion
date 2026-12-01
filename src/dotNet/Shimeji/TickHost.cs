@@ -494,6 +494,7 @@ namespace DesktopAICompanion.Shimeji
         }
 
         public void RandomDrawn(TickMascot mascot, string site, double value, string purpose) { }
+        public void ScriptDrawn(TickMascot mascot, TickType owner, ScriptProgram program, int k, double value) { }
 
         // The product logs the message alone, as before; the typed cause and wrapper are the parity trace's (CONTRACT 10.3).
         public void Fault(TickMascot mascot, string message, TickFaultCause cause, string via)

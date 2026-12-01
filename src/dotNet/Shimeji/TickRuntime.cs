@@ -20,6 +20,19 @@ namespace DesktopAICompanion.Shimeji
     }
 
     /// <summary>
+    /// A script draw that cannot be attributed (CONTRACT v1.5 12.2, 12.3): an offset that is no direct call of the program
+    /// being evaluated (no parsed program produces one), or, in a parity run, a draw whose program its owner's verified map/4
+    /// binds no call table to. It is thrown before anything is fabricated: an unattributable offset draws nothing, and an
+    /// unbound program's draw has been made and is written nowhere. A parity run lets it end the run in error before anything
+    /// else steps (<see cref="TickWorld.EndRunOnAttributionFault"/>); anywhere else it is an internal fault that ends its
+    /// companion, as any other.
+    /// </summary>
+    internal sealed class TickAttributionException : Exception
+    {
+        public TickAttributionException(string message) : base(message) { }
+    }
+
+    /// <summary>
     /// CONTRACT 10.3.2 and 10.3.3: a fault's typed cause, formed only where the cause arises (the failed lookup or read)
     /// from operands already stored at that site: the member searched and the name it was asked for, or the failing
     /// action's own refKey (its actionStack entry) and the parameter it read. Nothing is evaluated again to form one,
@@ -136,6 +149,13 @@ namespace DesktopAICompanion.Shimeji
         void DisposeRequested(TickMascot mascot, string reason);
         void Disposed(TickMascot mascot);
         void RandomDrawn(TickMascot mascot, string site, double value, string purpose);
+
+        /// <summary>A script's Math.random drew <paramref name="value"/> (CONTRACT v1.5 12.1, 12.3): the <paramref name="k"/>-th
+        /// direct call of <paramref name="program"/>, a program of <paramref name="owner"/>'s configuration (the type that built
+        /// the action, or holds the edge, evaluating it; a Transform does not change it). Told after the engine's one draw, with
+        /// values it already has: an observer looks the call up and must evaluate nothing. Builtin draws keep
+        /// <see cref="RandomDrawn"/>.</summary>
+        void ScriptDrawn(TickMascot mascot, TickType owner, ScriptProgram program, int k, double value);
 
         /// <summary>A fault: <paramref name="message"/> in the engine's own words (the product log and its throttle read
         /// it); <paramref name="cause"/> the typed cause formed where it arose, or null for unclassified; <paramref
@@ -367,23 +387,28 @@ namespace DesktopAICompanion.Shimeji
         private readonly TickVars _vars;
         private readonly Dictionary<string, ScriptValue> _constants;
         private ScriptProgram _program;
-        private string _attribute;
 
-        public TickScriptContext(TickWorld world, TickMascot mascot, TickVars vars, Dictionary<string, ScriptValue> constants)
+        /// <summary>The type whose configuration holds every program this context evaluates (CONTRACT v1.5 12.3): the
+        /// action's OwnerType, or for behaviour selection the type whose edges are read. Never the companion's current type,
+        /// which a Transform replaces while a program built for the old one runs on.</summary>
+        private readonly TickType _owner;
+
+        public TickScriptContext(TickWorld world, TickMascot mascot, TickVars vars, Dictionary<string, ScriptValue> constants, TickType owner)
         {
             _world = world;
             _mascot = mascot;
             _vars = vars;
             _constants = constants;
+            _owner = owner;
         }
 
-        /// <summary>Evaluate a program, naming the attribute it came from so each random draw gets its site.</summary>
+        /// <summary>Evaluate a program; a draw inside it is the innermost program's (a parameter a script reads is evaluated
+        /// as its own program). <paramref name="attribute"/> names what is read, for a caller's reading only: a draw is named
+        /// by the program and its call (CONTRACT v1.5 12.3), never by this label.</summary>
         public ScriptValue Evaluate(ScriptProgram program, string attribute)
         {
             ScriptProgram outerProgram = _program;
-            string outerAttribute = _attribute;
             _program = program;
-            _attribute = attribute;
             try
             {
                 return program.Evaluate(this);
@@ -391,7 +416,6 @@ namespace DesktopAICompanion.Shimeji
             finally
             {
                 _program = outerProgram;
-                _attribute = outerAttribute;
             }
         }
 
@@ -520,24 +544,23 @@ namespace DesktopAICompanion.Shimeji
             _mascot.Anchor = new TickPoint(unchecked(a.X + dx), unchecked(a.Y + dy));
         }
 
-        /// <summary>A script's Math.random. Its site name is the host's own (image set, attribute label, ordinal), not
-        /// CONTRACT v1.1 section 2's <c>script:&lt;refKey&gt;#&lt;attribute&gt;#&lt;k&gt;</c>: map/2 has no table from the
-        /// host's (node, attribute, ordinal) to the source site, and conversion merges and moves script expressions, so the
-        /// comparer judges a directed comparison with a script draw pending (section 9). When a map revision adds the
-        /// table, name the site through the member that owns the program, not _mascot.Type, which a Transform replaces.</summary>
+        /// <summary>
+        /// A script's Math.random (CONTRACT v1.5 12.1 to 12.3): the engine's one draw, told with the program being evaluated,
+        /// its owner and the call's 1-based ordinal among the program's direct calls (RandomSites, the parser's Math-token
+        /// offsets in source order), so a parity map can name the source site by lookup alone. An offset that is not one of
+        /// them cannot come from a parsed program: it is an attribution fault, thrown before anything is drawn, and never
+        /// given a default ordinal (the k = 1 this replaced named a missing position as the first call).
+        /// </summary>
         public double Random(int site)
         {
-            int k = 1;
+            int k = 0;
             if (_program != null)
-            {
-                int i = 0;
-                foreach (int offset in _program.RandomSites)
-                {
-                    i++;
-                    if (offset == site) { k = i; break; }
-                }
-            }
-            return _world.Draw(_mascot, "script:" + _mascot.Type.Name + "#" + (_attribute ?? "?") + "#" + k, "script");
+                for (int i = 0; i < _program.RandomSites.Count; i++)
+                    if (_program.RandomSites[i] == site) { k = i + 1; break; }
+            if (k == 0)
+                throw new TickAttributionException("a script draw at offset " + site + " is no direct call of "
+                    + (_program == null ? "any program being evaluated" : "'" + _program.Source + "'"));
+            return _world.DrawScript(_mascot, _owner, _program, k);
         }
 
         // A script's own fault (a parameter that refers to itself, a script error) has no typed cause: the context does not
@@ -663,7 +686,7 @@ namespace DesktopAICompanion.Shimeji
             Mascot = mascot;
             // The scan target belongs to the action that chose it; a scanning class sets it again after this.
             mascot.Target = null;
-            Context = new TickScriptContext(World, mascot, Vars, null);
+            Context = new TickScriptContext(World, mascot, Vars, null, OwnerType);
             SetTime(0);
             Vars.Init();
         }
@@ -1662,6 +1685,11 @@ namespace DesktopAICompanion.Shimeji
                 _world.ReportFault(this, e.Message, e.Cause, null);
                 Dispose("error");
             }
+            catch (TickAttributionException) when (_world.EndRunOnAttributionFault)
+            {
+                // A parity run's attribution fault ends the run, not this companion (CONTRACT v1.5 12.2).
+                throw;
+            }
             catch (Exception e)
             {
                 // Anything else is a fault the source would have died of too (a null Affordance at ActionBase.java:95,
@@ -1984,6 +2012,11 @@ namespace DesktopAICompanion.Shimeji
                 if (string.IsNullOrEmpty(behaviour)) m.SetBehaviour(BuildNextBehaviour(type, m, null), LastSelectionCause);
                 else EnterBehaviourByName(m, type, behaviour, "forced");
             }
+            catch (TickAttributionException) when (EndRunOnAttributionFault)
+            {
+                // As in TickMascot.Tick: a parity run's attribution fault ends the run.
+                throw;
+            }
             catch (Exception e)
             {
                 // Main.createMascot catches a first behaviour that cannot be built (a missing name, a class that refuses
@@ -2140,6 +2173,22 @@ namespace DesktopAICompanion.Shimeji
             return value;
         }
 
+        /// <summary>A script draw (CONTRACT v1.5 12.3): exactly the single Random.Next a script draw has always made, then
+        /// the observer is told which call of which program of which member drew it. Nothing is evaluated to say so.</summary>
+        public double DrawScript(TickMascot mascot, TickType owner, ScriptProgram program, int k)
+        {
+            double value = Random.Next();
+            Observer.ScriptDrawn(mascot, owner, program, k, value);
+            return value;
+        }
+
+        /// <summary>
+        /// Whether a <see cref="TickAttributionException"/> ends the run (CONTRACT v1.5 12.2): false in the product, where it is
+        /// an internal fault that ends its companion as any other; a parity run (ParityRun.ParityWorld) sets it, so the fault
+        /// leaves the step and the run ends in error before anything else steps, with no fabricated draw or site.
+        /// </summary>
+        public bool EndRunOnAttributionFault { get; set; }
+
         /// <summary>Every fault goes through here, with its cause and wrapper stated by the caller: the site that formed
         /// the cause, or the wrapper that caught the exception carrying it. Null cause: unclassified; null via: none.</summary>
         public void ReportFault(TickMascot mascot, string message, TickFaultCause cause, string via) { Observer.Fault(mascot, message, cause, via); }
@@ -2223,7 +2272,7 @@ namespace DesktopAICompanion.Shimeji
         /// </summary>
         public TickBehaviour BuildNextBehaviour(TickType type, TickMascot mascot, string previousName)
         {
-            var context = new TickScriptContext(this, mascot, null, type.Constants);
+            var context = new TickScriptContext(this, mascot, null, type.Constants, type);
             var candidates = new List<TickEdgeDef>();
             var fromNext = new List<bool>();
             long total = 0;
@@ -2415,6 +2464,7 @@ namespace DesktopAICompanion.Shimeji
             public void DisposeRequested(TickMascot mascot, string reason) { }
             public void Disposed(TickMascot mascot) { }
             public void RandomDrawn(TickMascot mascot, string site, double value, string purpose) { }
+            public void ScriptDrawn(TickMascot mascot, TickType owner, ScriptProgram program, int k, double value) { }
             public void Fault(TickMascot mascot, string message, TickFaultCause cause, string via) { }
             public void Muted(TickMascot mascot, string clip, TickAction activation, TickParamRead read) { }
             public void MuteReadNoEvent(TickMascot mascot, TickAction activation, TickParamRead read) { }
