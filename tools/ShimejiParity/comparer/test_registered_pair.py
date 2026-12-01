@@ -207,7 +207,7 @@ def cli_footprint_controls(args):
             with contextlib.redirect_stdout(diagnostic), contextlib.redirect_stderr(diagnostic):
                 code = compare.main(cli)
             report = json.loads(output.read_bytes())
-            finding = report["findings"][0]["message"]
+            finding = next((item["message"] for item in report["findings"]), "")
             expected = (1, "fail") if category == "policy-not-qualified" else (2, "unjudgeable")
             assert (code, report["verdict"]) == expected and report["class"] == category and detail in finding, (
                 label, code, report["verdict"], report["class"], finding)
@@ -227,27 +227,62 @@ def cli_footprint_controls(args):
                 for key, value in (("attempt", float(ordinal)), ("reason", "different"), ("child", "m1.b18"),
                                    ("ordinal", ordinal)):
                     check(f"refusal {ordinal} {key}", 1, refusal, edit(key, value), "'birth-refused'")
-            for child in ("m1.b16", "m1.b17"):
+            def first_refusal(row):
+                return row.get("kind") == "birth-refused" and row.get("attempt") == 16
+
+            def swap_next(trace, index):
+                trace[index], trace[index + 1] = trace[index + 1], trace[index]
+
+            check("refusals out of order", 1, first_refusal, swap_next, "'attempt': 17")
+            for ordinal in (16, 17):
+                child = f"m1.b{ordinal}"
+                def entry_event(row):
+                    return row.get("kind") == "behavior" and row.get("sid") == child
+
+                def request(row):
+                    return row.get("kind") == "birth-request" and row.get("child") == child
+
                 def activation(row):
                     return row.get("kind") == "birth-activate" and row.get("child") == child
 
+                check(child + " forced entry missing", 0, entry_event, lambda trace, i: trace.pop(i), "'forced'")
+                for key, value in (("attempt", float(ordinal)), ("ordinal", float(ordinal)),
+                                   ("anchor", [640.0, 680]), ("anchor", [640, 680.0])):
+                    check(f"{child} birth request {key} {value}", 0, request, edit(key, value), f"'{key}': {value}")
                 check(child + " activation missing", 0, activation, lambda trace, i: trace.pop(i), "'birth-activate'")
                 for tick in (6, 7):
                     def child_state(row):
                         return row["type"] == "state" and row["sid"] == child and row["tick"] == tick
 
-                    for key, value in (("actionAge", 12), ("lookRight", True), ("vars", {"other": 1})):
+                    pose = {"image": "img/Alpha/shime5.png", "imageRight": None, "index": 0}
+                    for key, value in (("actionAge", 12), ("lookRight", True), ("vars", {"other": 1}),
+                                       ("pose", pose), ("poseAnchor", [31, 64]), ("origin", [609, 616]),
+                                       ("visible", tick == 6)):
                         check(f"{child} tick {tick} {key}", 0, child_state, edit(key, value),
                               f"{child} differs from same-age m1.b1 in {key}")
         else:
             effect = "window-minimize" if entry.case == "window-minimize-off" else "window-move"
-            ticks = {"window-minimize-off": [6], "window-carry-off": [1, 35, 70],
-                     "window-throw-off": [1, 5, 10]}[entry.case]
+            ticks = {"window-minimize-off": (6,), "window-carry-off": range(1, 71),
+                     "window-throw-off": range(1, 11)}[entry.case]
+            source_effect = next(r for r in original[0] if r.get("kind") == effect)
+            first_tick = source_effect["tick"]
+            def first_host_state(row):
+                return row.get("type") == "state" and row["tick"] == first_tick
+
+            check("unexpected host " + effect, 1, first_host_state,
+                  lambda trace, i: trace.insert(i, copy.deepcopy(source_effect)), repr(effect))
+            def skipped_action(trace, index):
+                trace[index]["action"] = "Stand"
+
+            check("host skipped base action", 1, first_host_state, skipped_action, "expected ")
             for tick in ticks:
                 def at_tick(row):
                     return row.get("kind") == effect and row["tick"] == tick
 
                 check(f"{effect} missing tick {tick}", 0, at_tick, lambda trace, i: trace.pop(i), repr(effect))
+                check(f"{effect} wrong sid at {tick}", 0, at_tick, edit("sid", "m2"), "'sid': 'm2'")
+                if tick == 1:
+                    check(effect + " boolean tick", 0, at_tick, edit("tick", True), "'tick': True")
                 if effect == "window-move":
                     for key in ("from", "to"):
                         for edge in range(4):
