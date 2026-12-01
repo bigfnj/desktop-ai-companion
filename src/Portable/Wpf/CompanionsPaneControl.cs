@@ -241,8 +241,47 @@ namespace DesktopAICompanion.Wpf
                 Dictionary<string, int> mix = BuildMixDict();
                 foreach (CompanionRow row in _pets.State.Installed)
                     _grid.Children.Add(BuildCard(row, mix));
+                // A first download that did not finish has no card of its own (its main file was never written), so it is
+                // listed here with an action that works without the catalog (Codex's re-review, 2026-11-27).
+                foreach (string unfinished in CatalogTickInstall.UnfinishedInstalls(AppPaths.LibraryPetsDirectory))
+                    _grid.Children.Add(BuildUnfinishedCard(unfinished));
             }
             catch (Exception ex) { _status.Text = "Couldn't list companions: " + ex.Message; }
+        }
+
+        /// <summary>A card for a first download that did not finish: what it is, and "Remove what it left".</summary>
+        private FrameworkElement BuildUnfinishedCard(string entryId)
+        {
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock
+            {
+                Text = "An unfinished download of “" + entryId + "” left files in your companion library.",
+                TextWrapping = TextWrapping.Wrap,
+                FontWeight = FontWeights.SemiBold,
+            });
+            var remove = new Button { Content = "Remove what it left", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
+            remove.Click += delegate { RemoveUnfinished(entryId); };
+            sp.Children.Add(remove);
+            return new Border { BorderBrush = Brushes.OrangeRed, BorderThickness = new Thickness(1), Margin = new Thickness(4), Padding = new Thickness(6), Width = 224, Child = sp };
+        }
+
+        /// <summary>Cancel a first download that did not finish: the files its record proves it wrote go (each one observed
+        /// again first), then the record and the folder if nothing else is in it. Local only: no catalog is needed. Anything
+        /// the record cannot prove, or a damaged record, is asked about by name first (CatalogTickInstall.Decide).</summary>
+        private void RemoveUnfinished(string entryId)
+        {
+            string library = AppPaths.LibraryPetsDirectory;
+            var outcome = new TickInstallOutcome();
+            TickInstallPlan plan = CatalogTickInstall.PlanUninstall(entryId, library, true);
+            TickConsent consent = CatalogTickInstall.Decide(ref plan,
+                delegate { return CatalogTickInstall.PlanUninstall(entryId, library, true); }, library, entryId,
+                Ask("Remove unfinished download"), outcome);
+            if (consent != null) outcome = CatalogTickInstall.RemovePartners(plan, consent, library, RemoveFromScreen, null);
+            foreach (string removedId in outcome.Removed) CompanionCatalog.Forget(removedId);
+            _status.Text = outcome.Complete
+                ? "Removed what the unfinished download of " + entryId + " left (" + outcome.Removed.Count + " folder(s))."
+                : "Nothing more was removed: " + PaneText.Short(outcome.Refusal ?? outcome.Error) + ".";
+            Reload();
         }
 
         // Open Companion Studio straight into its Shimeji import flow. Companion Studio owns the converter; the Pets pane
@@ -938,12 +977,19 @@ namespace DesktopAICompanion.Wpf
             // No sound TOGGLE, unlike the installed card: that preference is per installed pet and there is
             // nothing yet to apply it to. Absent counts mean an older catalog, and then this renders the
             // size line by itself exactly as before.
+            //
+            // The numbers describe what THIS host would download: the tick variant's (its main member's counts, every
+            // member's bytes) at or above the variant's floor, the classic file's otherwise (N-shipped-shimeji-tick-01).
+            CatalogTickVariant offered = CatalogTickInstall.Choose(pet, CatalogTickInstall.RunningHostVersion);
+            int animations = offered != null ? offered.Animations : pet.Animations;
+            int sounds = offered != null ? offered.Sounds : pet.Sounds;
+            long downloadBytes = offered != null ? offered.TotalBytes : pet.Bytes;
             string contains = "";
-            if (pet.Animations > 0)
+            if (animations > 0)
             {
-                contains = pet.Animations + (pet.Animations == 1 ? " animation" : " animations");
-                if (pet.Sounds > 0)
-                    contains += "  ·  " + pet.Sounds + (pet.Sounds == 1 ? " sound" : " sounds");
+                contains = animations + (animations == 1 ? " animation" : " animations");
+                if (sounds > 0)
+                    contains += "  ·  " + sounds + (sounds == 1 ? " sound" : " sounds");
             }
             if (contains.Length > 0)
             {
@@ -955,11 +1001,23 @@ namespace DesktopAICompanion.Wpf
                     Margin = new Thickness(0, 2, 0, 0),
                 });
             }
-            if (pet.Bytes > 0)
+            // An earlier download of this entry that did not finish (its record is still open): Download finishes it.
+            if (CatalogTickInstall.HasPending(pet.Id, AppPaths.LibraryPetsDirectory))
             {
                 sp.Children.Add(new TextBlock
                 {
-                    Text = FormatBytes(pet.Bytes) + " download",
+                    Text = "An earlier download did not finish; Download finishes it.",
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 10,
+                    Foreground = Brushes.OrangeRed,
+                    Margin = new Thickness(0, 2, 0, 0),
+                });
+            }
+            if (downloadBytes > 0)
+            {
+                sp.Children.Add(new TextBlock
+                {
+                    Text = FormatBytes(downloadBytes) + " download",
                     FontSize = 10,
                     Foreground = Brushes.Gray,
                     Margin = new Thickness(0, 2, 0, 0),
@@ -996,64 +1054,144 @@ namespace DesktopAICompanion.Wpf
             if (pet == null) return;
             string display = CompanionCatalog.DisplayName(pet.Id, pet.Name);
 
-            if (isUpdate)
-            {
-                // Only ask when there is something to lose. Classify decides that, not this method, so the
-                // prompt cannot disagree with the badge the card is showing.
-                CompanionFreshness freshness = FreshnessOf(pet);
-                if (CompanionProvenance.UpdateWouldDiscardChanges(freshness) &&
-                    MessageBox.Show(
-                        "Update “" + display + "”?\n\n" + CompanionProvenance.Describe(freshness),
-                        "Update companion", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-                    return;
-            }
-
+            // No question before the download (Codex's re-review, 2026-11-27): a yes given before the final plan exists
+            // cannot name what it agrees to. The questions come after the plan, from CatalogTickInstall.Decide, and name
+            // every file with what was observed in it.
             if (trigger != null) trigger.IsEnabled = false;
             _status.Text = (isUpdate ? "Updating " : "Downloading ") + display + "…";
             _downloadsInFlight++;
             try
             {
                 if (_netCts == null) _netCts = new CancellationTokenSource();
-                // The host's own Install or Update: the proxy sign-in may go with it (N-audit-1106-387).
-                byte[] bytes = await RemoteCatalogClient.DownloadVerifiedAsync(
-                    pet.Url, pet.Sha256, CompanionXmlValidator.MaximumXmlBytes, proxySignIn: true, cancellationToken: _netCts.Token);
-                if (!IsLoaded) return;
-
-                // A downloaded file is never trusted blindly: validate structure before it lands on disk.
-                string xml = SecureDownload.DecodeUtf8(bytes);
-                XmlData.RootNode parsed;
-                string validationError;
-                if (!CompanionXmlValidator.TryParse(xml, out parsed, out validationError))
+                string libraryRoot = AppPaths.LibraryPetsDirectory;
+                string bundledRoot = AppPaths.BundledPetsDirectory;
+                // What this host installs for the entry: its tick variant at or above the variant's floor, else the
+                // classic file every app reads (N-shipped-shimeji-tick-01). The freshness the update card showed was
+                // decided by the same choice and the same plan (CompanionProvenance.FreshnessOfInstalled).
+                CatalogTickVariant variant = CatalogTickInstall.Choose(pet, CatalogTickInstall.RunningHostVersion);
+                var memberBytes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                // ONE download loop for both file sets: the variant's members, or the classic file as the single asset
+                // under the key "". One call site, so the pane keeps exactly one Install/Update download.
+                List<CatalogTickMember> assets = variant != null
+                    ? variant.Members
+                    : new List<CatalogTickMember> { new CatalogTickMember { Key = "", Url = pet.Url, Sha256 = pet.Sha256 } };
+                foreach (CatalogTickMember asset in assets)
                 {
-                    _status.Text = display + " failed validation: " + PaneText.Short(validationError);
-                    return;
+                    // The host's own Install or Update: the proxy sign-in may go with it (N-audit-1106-387).
+                    memberBytes[asset.Key] = await RemoteCatalogClient.DownloadVerifiedAsync(
+                        asset.Url, asset.Sha256, CompanionXmlValidator.MaximumXmlBytes, proxySignIn: true, cancellationToken: _netCts.Token);
+                    if (!IsLoaded) return;
+                }
+                byte[] bytes = null;
+                TickInstallPlan plan;
+                if (variant != null)
+                {
+                    // Every member validated, held to the catalog's pack id, keys and main, and checked as one pack,
+                    // before anything lands on disk. Off the UI thread: a pack is several full documents.
+                    string refusal = await Task.Run(delegate { return CatalogTickInstall.CheckMembers(variant, memberBytes); })
+                        .ConfigureAwait(true);
+                    if (!IsLoaded) return;
+                    if (refusal != null)
+                    {
+                        _status.Text = display + " failed validation: " + PaneText.Short(refusal);
+                        return;
+                    }
+                    plan = CatalogTickInstall.PlanVariant(pet, variant, libraryRoot, bundledRoot);
+                }
+                else
+                {
+                    bytes = memberBytes[""];
+
+                    // A downloaded file is never trusted blindly: validate structure before it lands on disk.
+                    string xml = SecureDownload.DecodeUtf8(bytes);
+                    XmlData.RootNode parsed;
+                    string validationError;
+                    if (!CompanionXmlValidator.TryParse(xml, out parsed, out validationError))
+                    {
+                        _status.Text = display + " failed validation: " + PaneText.Short(validationError);
+                        return;
+                    }
+                    plan = CatalogTickInstall.PlanClassic(pet, libraryRoot, bundledRoot);
                 }
 
-                string directory = CompanionProvenance.SafeLibraryDirectory(pet.Id);
-                Directory.CreateDirectory(directory);
-                SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);
-                // Record what was installed, so a LATER catalog change can be told apart from a local edit.
-                // Written from the same bytes the hash was verified against, not by re-reading the file.
-                CompanionProvenance.WriteStamp(directory, CompanionProvenance.HashBytes(bytes));
-
-                // The file on disk is now a DIFFERENT pet, so every per-id cache keyed off it is wrong.
+                // The questions only the user can answer, asked now that the final plan exists and naming exactly its items:
+                // a damaged record (set it aside?), and every file the plan would replace, empty or migrate that the catalog
+                // cannot prove it wrote, with what was observed in it. The yes binds to those observations; each file is
+                // observed again right before it is touched, and a change stops the install (CatalogTickInstall.Decide).
+                Func<TickInstallPlan> replan = delegate
+                {
+                    return variant != null
+                        ? CatalogTickInstall.PlanVariant(pet, variant, libraryRoot, bundledRoot)
+                        : CatalogTickInstall.PlanClassic(pet, libraryRoot, bundledRoot);
+                };
+                var installed = new TickInstallOutcome();
+                TickConsent consent = CatalogTickInstall.Decide(ref plan, replan, libraryRoot, display,
+                    Ask(isUpdate ? "Update companion" : "Download companion"), installed);
+                if (consent != null && variant != null)
+                {
+                    installed = CatalogTickInstall.Install(plan, memberBytes, consent, libraryRoot, RemoveFromScreen, null);
+                }
+                else if (consent != null)
+                {
+                    // The classic file, written as it always was, inside the entry's transaction: the record is opened first,
+                    // the main file observed again right before it is replaced, and a tick install's other members emptied
+                    // after the write (a host below a raised floor, a variant withdrawn).
+                    if (CatalogTickInstall.Admit(plan, consent, installed))
+                    {
+                        try
+                        {
+                            CatalogTickInstall.Open(plan, libraryRoot);
+                            string changed = CatalogTickInstall.Unchanged(plan.Writes[0], libraryRoot);
+                            if (changed != null) installed.Error = changed;
+                            else
+                            {
+                                string directory = CompanionProvenance.SafeLibraryDirectory(pet.Id);
+                                Directory.CreateDirectory(directory);
+                                SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);
+                                // Record what was installed, so a LATER catalog change can be told apart from a local edit.
+                                // Written from the same bytes the hash was verified against, not by re-reading the file.
+                                CompanionProvenance.WriteStamp(directory, CompanionProvenance.HashBytes(bytes));
+                                installed.Written.Add(pet.Id);
+                                CatalogTickInstall.Finish(plan, consent, libraryRoot, RemoveFromScreen, null, installed);
+                            }
+                        }
+                        catch (Exception ex) { installed.Error = ex.Message; }
+                    }
+                }
+                // The file on disk is now a DIFFERENT pet (or none), so every per-id cache keyed off it is wrong.
                 // Both are process-lifetime and neither expires, so this is the one place that can know.
-                // ONE call: Forget raises Forgotten, and this pane's static constructor subscribes ForgetStats
+                // ONE call each: Forget raises Forgotten, and this pane's static constructor subscribes ForgetStats
                 // to it (F249, F336), so the stats and icon caches follow through the same call every other
                 // writer makes. The explicit ForgetStats that stood beside it was a second copy of that rule,
                 // and the source invariant that pinned the literal made the correct cleanup fail the gate (RA-314).
-                CompanionCatalog.Forget(pet.Id);
+                foreach (string id in installed.Written) CompanionCatalog.Forget(id);
+                foreach (string id in installed.Removed) CompanionCatalog.Forget(id);
+                if (!installed.Complete) { ReportUnfinished(installed, display, isUpdate); return; }
+                List<string> written = installed.Written, removed = installed.Removed;
 
                 // An update to a pet that is ON SCREEN should take effect now, not "next time you respawn
                 // it". Before this the user had to remove and re-add the pet by hand, and even that did not
                 // work: the type registry caches the parse, so a manual remove-then-add brought the OLD
-                // skin back. See StartUp.ReloadPetType.
+                // skin back. See StartUp.ReloadPetType. Then a pack's other members, quietly (every file is written
+                // already, so the order does not matter): the line reports the companion the user asked to update.
                 string outcome = "";
-                if (isUpdate) outcome = ReloadOnScreen(pet.Id, display);
+                if (isUpdate)
+                {
+                    outcome = ReloadOnScreen(pet.Id, display);
+                    foreach (string id in written)
+                        if (!string.Equals(id, pet.Id, StringComparison.OrdinalIgnoreCase)) ReloadQuietly(id);
+                }
+                int others = written.Count - 1;
+                string members = others > 0
+                    ? " Its pack's " + others + (others == 1 ? " other member was" : " other members were") + " installed with it."
+                    : "";
+                if (removed.Count > 0)
+                    members += " " + removed.Count + (removed.Count == 1 ? " member" : " members") +
+                        " of the version it replaced " + (removed.Count == 1 ? "was" : "were") + " removed.";
 
                 _status.Text = isUpdate
-                    ? ("Updated " + display + "." + outcome)
-                    : ("Added " + display + " to your companions.");
+                    ? ("Updated " + display + "." + members + outcome)
+                    : ("Added " + display + " to your companions." + members);
                 Reload();                        // the new pet is now a local card
                 RenderAvailable(DiffNew());      // re-diff against the cached catalog (no re-fetch)
                 RemoteCatalog cached = _lastCatalog;
@@ -1083,7 +1221,49 @@ namespace DesktopAICompanion.Wpf
         private static CompanionFreshness FreshnessOf(CatalogCompanion pet)
         {
             if (pet == null) return CompanionFreshness.NotInstalled;
-            return CompanionProvenance.FreshnessOfInstalled(pet.Id, pet.Sha256);
+            // Against what this host would install for the entry, its tick variant or its classic file.
+            return CompanionProvenance.FreshnessOfInstalled(pet);
+        }
+
+        /// <summary>What a download or update that did not finish says: a refusal wrote nothing, and a failure part way is
+        /// recorded in the entry's open record, which the next attempt finishes (CatalogTickInstall.Install).</summary>
+        private void ReportUnfinished(TickInstallOutcome installed, string display, bool isUpdate)
+        {
+            _status.Text = installed.Refusal != null
+                ? "Nothing was changed: " + PaneText.Short(installed.Refusal) + "."
+                : "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": " + PaneText.Short(installed.Error) +
+                  ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
+            Reload();
+            RenderAvailable(DiffNew());
+        }
+
+        /// <summary>The message box a plan's questions go through (CatalogTickInstall.Decide); the self-test passes its own.</summary>
+        private static Func<string, bool> Ask(string title)
+        {
+            return delegate (string question)
+            {
+                return MessageBox.Show(question, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+            };
+        }
+
+        /// <summary>Take every companion of a type off the screen before its folder goes, as an uninstall does.</summary>
+        private static void RemoveFromScreen(string id)
+        {
+            try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }
+        }
+
+        /// <summary>Swap a pack member's copies on screen onto its new file, saying nothing: a failure here costs only
+        /// the next spawn, as for the companion itself.</summary>
+        private static void ReloadQuietly(string id)
+        {
+            try
+            {
+                if (Program.Mainthread == null) return;
+                int reloaded;
+                string reloadError;
+                Program.Mainthread.ReloadPetType(id, out reloaded, out reloadError);
+            }
+            catch { }
         }
 
         /// <summary>A stale companion together with the classification that made it stale, so the
@@ -1393,8 +1573,30 @@ namespace DesktopAICompanion.Wpf
 
         private void UninstallPet(string id, string name)
         {
+            // A catalog entry's tick pack goes as one unit (N-shipped-shimeji-tick-01): the members its RECORD names
+            // (CatalogTickInstall.PlanUninstall), never every folder that declares the pack, so a copy installed by
+            // Companion Studio or by hand stays. A hidden helper has no card of its own, so it must not outlive its main
+            // member's card: the members go FIRST and the main member last, and a failure part way leaves the card to
+            // uninstall again from. An entry with no record removes its own folder only, as it always did. Named in the
+            // question, edited ones marked, so nothing is deleted that the user was not told about.
+            TickInstallPlan owned = CatalogTickInstall.PlanUninstall(id, AppPaths.LibraryPetsDirectory, false);
+            var partners = new List<string>();
+            var changedPartners = new List<string>();
+            foreach (TickPlanItem partner in owned.Removals)
+            {
+                partners.Add(partner.Id);
+                if (partner.NeedsConsent) changedPartners.Add(partner.Id + " (" + partner.Observed + ")");
+            }
+            string alsoRemoved = owned.RecordProblem != null
+                ? " The record of what the catalog installed with it is damaged (" + owned.RecordProblem + "), so its pack's other " +
+                  "members cannot be identified and stay installed."
+                : partners.Count == 0 ? "" :
+                " The other " + (partners.Count == 1 ? "member" : partners.Count + " members") + " of its pack (" +
+                string.Join(", ", partners.ToArray()) + ") " + (partners.Count == 1 ? "goes" : "go") + " with it." +
+                (changedPartners.Count == 0 ? "" : " Changed since the catalog installed " + (changedPartners.Count == 1 ? "it" : "them") +
+                    ": " + string.Join(", ", changedPartners.ToArray()) + ".");
             if (MessageBox.Show(
-                    "Uninstall “" + name + "”? This deletes it from your companion library.",
+                    "Uninstall “" + name + "”? This deletes it from your companion library." + alsoRemoved,
                     "Uninstall companion", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
                 return;
             try
@@ -1410,6 +1612,20 @@ namespace DesktopAICompanion.Wpf
                     _status.Text = "Refused: " + ex.Message;
                     return;
                 }
+                // The pack's other members FIRST, each off the screen before its folder goes, under the entry's record:
+                // a failure stops here with the main member, its card and its record in place to uninstall again from.
+                // The yes above names these members and what was seen in each; it covers exactly those observations.
+                TickInstallOutcome partnersOut = owned.RecordProblem != null
+                    ? new TickInstallOutcome { Complete = true }
+                    : CatalogTickInstall.RemovePartners(owned, TickConsent.To(owned), AppPaths.LibraryPetsDirectory, RemoveFromScreen, null);
+                foreach (string partner in partnersOut.Removed) CompanionCatalog.Forget(partner);
+                if (!partnersOut.Complete)
+                {
+                    _status.Text = "Couldn't uninstall " + name + ": " + PaneText.Short(partnersOut.Refusal ?? partnersOut.Error) + ". " + name +
+                        " is still installed; Uninstall again to finish.";
+                    Reload();
+                    return;
+                }
                 // EVERY companion of this type goes before its folder does, the ones born this session included
                 // (N-bd-w10-host-1-01). This called RemoveOnePet once per pet the card counted, and that count is
                 // OnScreenMix's, which leaves born companions out, so a hatchling of the type kept running from the
@@ -1420,7 +1636,9 @@ namespace DesktopAICompanion.Wpf
                 // The file is gone, so the name, icon and counts cached under this id are for a pet that no
                 // longer exists; a later reinstall under the same id would have shown the old ones (F249).
                 CompanionCatalog.Forget(id);
-                _status.Text = "Uninstalled " + name + ".";
+                _status.Text = "Uninstalled " + name + "." + (partnersOut.Removed.Count == 0 ? "" :
+                    " " + partnersOut.Removed.Count + (partnersOut.Removed.Count == 1 ? " other member" : " other members") +
+                    " of its pack " + (partnersOut.Removed.Count == 1 ? "was" : "were") + " removed with it.");
             }
             catch (Exception ex) { _status.Text = "Couldn't uninstall: " + ex.Message; }
             Reload();

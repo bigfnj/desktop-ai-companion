@@ -26,6 +26,64 @@ namespace DesktopAICompanion
         // predates these fields, and the card then shows the size line alone as it always did.
         public int Animations;
         public int Sounds;
+
+        /// <summary>
+        /// The entry's optional tick variant (N-shipped-shimeji-tick-01), or null when it has none or this build refused
+        /// it. Url, Sha256 and Bytes above stay the CLASSIC file, which is what every app released before the variant
+        /// installs: those apps read an entry by its known keys and ignore "tick" whatever it holds (shown on the
+        /// released 1.11.0, 1.11.2 and 1.12.0 builds; the register's bl/c entry). A host installs the variant only at
+        /// or above its floor, through <see cref="CatalogTickInstall.Choose"/>.
+        /// </summary>
+        public CatalogTickVariant Tick;
+    }
+
+    /// <summary>One member of a tick variant: its exact member key (the image-set name the pack's documents use for
+    /// it) and the file that holds it.</summary>
+    internal sealed class CatalogTickMember
+    {
+        public string Key;
+        public string Url;
+        public string Sha256;
+        public int Bytes;
+    }
+
+    /// <summary>
+    /// A companion's tick-runtime version: a pack of one or more member documents, offered beside the classic file to
+    /// hosts at or above <see cref="MinHostVersion"/>. Every member's header must declare <see cref="PackId"/> and its own
+    /// key, and the <see cref="MainKey"/> member must be the pack's main member; the install checks all three on the
+    /// downloaded bytes, because the catalog can only say what the files should be.
+    /// </summary>
+    internal sealed class CatalogTickVariant
+    {
+        public string MinHostVersion;
+        public string PackId;
+        public string MainKey;
+        /// <summary>Counts over the main member, made with the classic counts' patterns; 0 when the catalog gave none.</summary>
+        public int Animations;
+        public int Sounds;
+        public readonly List<CatalogTickMember> Members = new List<CatalogTickMember>();
+
+        /// <summary>The main member, or null (never, once the parser accepted the variant).</summary>
+        public CatalogTickMember Main
+        {
+            get
+            {
+                foreach (CatalogTickMember member in Members)
+                    if (member != null && string.Equals(member.Key, MainKey, StringComparison.Ordinal)) return member;
+                return null;
+            }
+        }
+
+        /// <summary>What installing the variant downloads, every member together.</summary>
+        public long TotalBytes
+        {
+            get
+            {
+                long total = 0;
+                foreach (CatalogTickMember member in Members) if (member != null) total += member.Bytes;
+                return total;
+            }
+        }
     }
 
     internal sealed class CatalogPack
@@ -75,6 +133,26 @@ namespace DesktopAICompanion
         /// (feature/catalog-insight; the decision is under that heading in docs/DESIGN-REGISTER.md).
         /// </summary>
         public readonly List<CatalogRejection> Rejected = new List<CatalogRejection>();
+
+        /// <summary>
+        /// The tick variants this build refused, each on an entry it KEPT: the entry is in <see cref="Pets"/> with its
+        /// classic file and no variant. Kept apart from <see cref="Rejected"/>, whose entries are offered nowhere, so a
+        /// pane or a weekly check counting refusals is not told a companion is missing when it is offered
+        /// (N-shipped-shimeji-tick-01). --catalog-parse-file fails on either list, so the gate refuses to publish one.
+        /// </summary>
+        public readonly List<CatalogRejection> VariantsRefused = new List<CatalogRejection>();
+
+        /// <summary>How many offered entries carry an accepted tick variant: what --catalog-parse-file reports beside the
+        /// entry counts, so a generator that stopped emitting variants shows in the line the gate prints.</summary>
+        internal int TickVariantCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (CatalogCompanion pet in Pets) if (pet != null && pet.Tick != null) count++;
+                return count;
+            }
+        }
 
         /// <summary>When this catalog was parsed, local time: the "read at" a pane shows beside a refusal.</summary>
         public readonly DateTime ReadAt = DateTime.Now;
@@ -333,6 +411,17 @@ namespace DesktopAICompanion
                 foreach (CatalogRejection refused in catalog.Rejected) parts.Add(refused.ToString());
             return "catalog read with " + Number(parts.Count) + (parts.Count == 1 ? " entry" : " entries") +
                    " refused and not offered: " + string.Join("; ", parts.ToArray());
+        }
+
+        /// <summary>The log line for a read with tick variants refused: each entry is still offered, with its classic file
+        /// (N-shipped-shimeji-tick-01), so this is a line apart from the refused-and-not-offered one.</summary>
+        internal static string VariantsRefusedForLog(RemoteCatalog catalog)
+        {
+            var parts = new List<string>();
+            if (catalog != null)
+                foreach (CatalogRejection refused in catalog.VariantsRefused) parts.Add(refused.ToString());
+            return "catalog read with " + Number(parts.Count) + (parts.Count == 1 ? " tick variant" : " tick variants") +
+                   " refused, each entry offered with its classic file: " + string.Join("; ", parts.ToArray());
         }
 
         // ---- the Modules pane's problem panel (the owner's mockup M2, 2026-10-06) ----
@@ -669,6 +758,8 @@ namespace DesktopAICompanion
             // panes summarise (feature/catalog-insight).
             if (parsed.Rejected.Count > 0)
                 StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.warning, "[catalog] " + CatalogText.RefusedForLog(parsed));
+            if (parsed.VariantsRefused.Count > 0)
+                StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.warning, "[catalog] " + CatalogText.VariantsRefusedForLog(parsed));
             return parsed;
         }
 
@@ -978,6 +1069,18 @@ namespace DesktopAICompanion
                         Refuse(catalog, CatalogRejection.Companion, index, named, rule, pet != null ? pet.Name : "", "", category);
                         continue;
                     }
+                    // The tick variant is read only on an entry that is offered, and a variant this build refuses costs
+                    // the variant alone: the entry stays, with the classic file every older app installs.
+                    string variantRule;
+                    try { pet.Tick = ReadTickVariant(pets[index] as JsonObject, pet.Id, out variantRule); }
+                    catch (Exception ex) { pet.Tick = null; variantRule = "could not be read (" + CatalogText.Echo(ex.Message, 120) + ")"; }
+                    if (variantRule != null)
+                        catalog.VariantsRefused.Add(new CatalogRejection
+                        {
+                            Kind = CatalogRejection.Companion, Index = index, Id = pet.Id,
+                            Rule = "tick variant " + variantRule + ", so the classic file is offered",
+                            Name = CatalogText.Echo(pet.Name, 64), Category = CatalogRefusalReason.Other,
+                        });
                     catalog.Pets.Add(pet);
                 }
 
@@ -1163,6 +1266,116 @@ namespace DesktopAICompanion
                 return "url is not this repository's Companions/" + pet.Id + "/animations.xml on raw.githubusercontent.com";
             category = CatalogRefusalReason.Other;
             return null;
+        }
+
+        /// <summary>The most members one tick variant may list: about twenty times the largest pack in the shipped set.</summary>
+        internal const int MaximumTickMembers = 64;
+
+        /// <summary>
+        /// The entry's tick variant (N-shipped-shimeji-tick-01): null with a null rule when it has none, null with the
+        /// rule broken when this build refuses it, or the variant. Every clause is the variant's own; the entry's rules
+        /// have already passed. The floor is read STRICTLY, unlike a module's MinHostVersion, which is permissive by
+        /// design (ModuleHostRequirement): a module whose floor cannot be read still loads, but a variant whose floor
+        /// cannot be read must not reach a host that may be too old for it, so the variant is refused and the classic
+        /// file, which every host reads, is what is offered.
+        /// </summary>
+        private static CatalogTickVariant ReadTickVariant(JsonObject entry, string id, out string rule)
+        {
+            rule = null;
+            JsonNode node = entry != null ? entry["tick"] : null;
+            if (node == null) return null;
+            JsonObject tick = node as JsonObject;
+            if (tick == null) { rule = "is not a JSON object"; return null; }
+            var variant = new CatalogTickVariant
+            {
+                MinHostVersion = JsonRead.Str(tick["minHostVersion"]).Trim(),
+                PackId = JsonRead.Str(tick["pack"]),
+                MainKey = JsonRead.Str(tick["main"]),
+                Animations = JsonRead.IntOrNull(tick["animations"]) ?? 0,
+                Sounds = JsonRead.IntOrNull(tick["sounds"]) ?? 0,
+            };
+            rule = TickVariantRule(variant, tick["members"], id);
+            return rule == null ? variant : null;
+        }
+
+        /// <summary>A tick variant's rules: the rule broken, or null. Fills <paramref name="variant"/>'s members as it reads
+        /// them.</summary>
+        private static string TickVariantRule(CatalogTickVariant variant, JsonNode membersNode, string id)
+        {
+            if (variant.MinHostVersion.Length == 0) return "has no minHostVersion";
+            if (variant.MinHostVersion.Length > 32) return CatalogText.TooLong("minHostVersion", variant.MinHostVersion.Length, 32);
+            if (!CatalogTickInstall.TryParseFloor(variant.MinHostVersion))
+                return "minHostVersion \"" + CatalogText.Echo(variant.MinHostVersion, 32) + "\" is not 1 to 4 dot-separated numbers";
+            // Bounded here, not judged: the format's pack id rule is the validator's, and the install holds every downloaded
+            // member's validated header to this exact id, so an id the format refuses can never be installed. Restating the
+            // rule here would be a second copy of it, in a file Companion Studio does not link.
+            if (variant.PackId.Length < 1 || variant.PackId.Length > 64 || HasControl(variant.PackId))
+                return "pack \"" + CatalogText.Echo(variant.PackId, 64) + "\" is not 1 to 64 characters without a control character";
+            if (variant.Animations < 0 || variant.Animations > MaximumCountedItems)
+                return CatalogText.OutOfRange("animations", variant.Animations, 0, MaximumCountedItems);
+            if (variant.Sounds < 0 || variant.Sounds > MaximumCountedItems)
+                return CatalogText.OutOfRange("sounds", variant.Sounds, 0, MaximumCountedItems);
+            JsonArray members = membersNode as JsonArray;
+            if (members == null) return "has no members list";
+            if (members.Count < 1 || members.Count > MaximumTickMembers)
+                return CatalogText.OutOfRange("members", members.Count, 1, MaximumTickMembers);
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int position = 0; position < members.Count; position++)
+            {
+                JsonObject token = members[position] as JsonObject;
+                string where = "member " + (position + 1).ToString(CultureInfo.InvariantCulture);
+                if (token == null) return where + " is not a JSON object";
+                var member = new CatalogTickMember
+                {
+                    Key = JsonRead.Str(token["key"]),
+                    Url = JsonRead.Str(token["url"]).Trim(),
+                    Sha256 = JsonRead.Str(token["sha256"]).Trim().ToLowerInvariant(),
+                    Bytes = JsonRead.IntOrNull(token["bytes"]) ?? 0,
+                };
+                if (!ShimejiFormatValidator.IsMemberKey(member.Key))
+                    return where + " key \"" + CatalogText.Echo(member.Key, 64) + "\" is not a member key";
+                where += " \"" + CatalogText.Echo(member.Key, 64) + "\"";
+                if (!keys.Add(member.Key)) return where + " is listed twice";
+                if (member.Bytes < 1 || member.Bytes > CompanionXmlValidator.MaximumXmlBytes)
+                    return where + " " + CatalogText.OutOfRange("bytes", member.Bytes, 1, CompanionXmlValidator.MaximumXmlBytes);
+                if (!IsSha256(member.Sha256)) return where + " sha256 is not 64 hex characters";
+                string file;
+                if (!IsTickMemberUrl(member.Url, id, out file))
+                    return where + " url is not this repository's Companions/" + id + "/tick/<file>.xml on raw.githubusercontent.com";
+                if (!files.Add(file)) return where + " url names a file another member uses";
+                variant.Members.Add(member);
+            }
+            if (!keys.Contains(variant.MainKey))
+                return "main \"" + CatalogText.Echo(variant.MainKey, 64) + "\" is not one of its members";
+            return null;
+        }
+
+        private static bool HasControl(string text)
+        {
+            foreach (char c in text) if (char.IsControl(c)) return true;
+            return false;
+        }
+
+        /// <summary>A tick member's address: owner / repo / &lt;ref&gt; / Companions / &lt;id&gt; / tick / &lt;file&gt;.xml, the file a
+        /// safe id, so it is a name the generator chose rather than a member key (which may hold spaces).</summary>
+        private static bool IsTickMemberUrl(string url, string id, out string file)
+        {
+            file = null;
+            Uri uri;
+            string error;
+            if (!SecureDownload.TryValidateBranchRawGitHubUrl(url, Owner, Repository, out uri, out error)) return false;
+            string[] p = uri.AbsolutePath.Trim('/').Split('/');
+            if (p.Length < 7 ||
+                !string.Equals(p[p.Length - 4], "Companions", StringComparison.Ordinal) ||
+                !string.Equals(p[p.Length - 3], id, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(p[p.Length - 2], "tick", StringComparison.Ordinal) ||
+                !p[p.Length - 1].EndsWith(".xml", StringComparison.Ordinal))
+                return false;
+            string stem = p[p.Length - 1].Substring(0, p[p.Length - 1].Length - ".xml".Length);
+            if (!SecureDownload.IsSafeId(stem)) return false;
+            file = p[p.Length - 1];
+            return true;
         }
 
         /// <summary>A pack entry's own rules, in the old condition's order: the rule broken, or null, with its category
@@ -1858,6 +2071,9 @@ namespace DesktopAICompanion
             {
                 Check("online verdict: the verdict threw " + ex.GetType().Name + ": " + ex.Message, false);
             }
+
+            // ---- lane bl/c: a companion's tick variant (N-shipped-shimeji-tick-01) ----
+            CatalogTickVariantSelfTest.Run(Check);
 
             report.AppendLine("catalog_parse=" + (ok ? "PASS" : "FAIL"));
             report.AppendLine(ok ? "RESULT=PASS" : "RESULT=FAIL");

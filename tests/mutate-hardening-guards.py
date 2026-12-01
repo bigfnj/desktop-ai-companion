@@ -2198,8 +2198,10 @@ CASES = (
     (
         "the download forgets the stats cache twice again",
         PETSPANE,
-        b"                CompanionCatalog.Forget(pet.Id);\n\n                // An update to a pet that is ON SCREEN",
-        b"                CompanionCatalog.Forget(pet.Id);\n                ForgetStats(pet.Id);\n\n                // An update to a pet that is ON SCREEN",
+        # Re-pointed by lane bl/c: the one Forget is now the loop over every id the download wrote; same intent.
+        b"                foreach (string id in installed.Written) CompanionCatalog.Forget(id);\n",
+        b"                foreach (string id in installed.Written) CompanionCatalog.Forget(id);\n"
+        b"                foreach (string id in installed.Written) ForgetStats(id);\n",
         "through the one Forget call",
     ),
     # RA-315: UninstallPet grows its inline containment copy back.
@@ -3288,8 +3290,8 @@ CASES = (
     (
         "catalog-insight: --catalog-parse-file passes a catalog with entries refused",
         os.path.join(REPO, "src", "dotNet", "Program.cs"),
-        b"                        if (parsedCatalog.Rejected.Count == 0)",
-        b"                        if (parsedCatalog.Rejected.Count >= 0)",
+        b"                        if (refusedCount == 0)",
+        b"                        if (refusedCount >= 0)",
         "--catalog-parse-file reads the file as a fetch does and passes only",
     ),
     (
@@ -7380,6 +7382,73 @@ CASES = (
      b"    if ($Text.IndexOf('@') -ge 0) { return '<withheld: contains @>' }\n",
      b"",
      "lane bl/f: the captions probe withholds an id or class with a space"),
+    # ---- lane bl/c ----
+    # A catalog companion's tick variant (N-shipped-shimeji-tick-01): the pane's download, uninstall and unfinished-download
+    # wiring and the --catalog-parse-file verdict, pinned in runtime-hardening-selftest.ps1, after Codex's reviews (messages
+    # 0b68db70 and 49871561). Generated from the live source bytes (lanes/c/rework2/gen_hardening2.py).
+    (
+        'bl/c: the catalog download installs tick members it never checked',
+        PETSPANE,
+        b'string refusal = await Task.Run(delegate { return CatalogTickInstall.CheckMembers(variant, memberBytes); })',
+        b'string refusal = await Task.Run(delegate { return (string)null; })',
+        'bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs',
+    ),
+    (
+        'bl/c: a refused tick pack is installed anyway',
+        PETSPANE,
+        b'                        _status.Text = display + " failed validation: " + PaneText.Short(refusal);\n                        return;\n',
+        b'                        _status.Text = display + " failed validation: " + PaneText.Short(refusal);\n',
+        'bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs',
+    ),
+    (
+        'bl/c: the download asks a generic question before the plan exists again (re-review 1)',
+        PETSPANE,
+        b"            // No question before the download (Codex's re-review, 2026-11-27): a yes given before the final plan exists\n",
+        b'            // No question before the download (Codex\'s re-review, 2026-11-27): a yes given before the final plan exists\n            if (isUpdate && MessageBox.Show("Update?", "Update companion", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;\n',
+        'bl/c: the catalog download asks no question of its own before the plan exists',
+    ),
+    (
+        'bl/c: the classic file is written without being observed again (re-review 1)',
+        PETSPANE,
+        b'                            string changed = CatalogTickInstall.Unchanged(plan.Writes[0], libraryRoot);\n                            if (changed != null) installed.Error = changed;\n                            else\n',
+        b'                            string changed = null;\n                            if (changed != null) installed.Error = changed;\n                            else\n',
+        'bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs',
+    ),
+    (
+        "bl/c: a failed member removal still deletes the main member's folder (review 3)",
+        PETSPANE,
+        b'                        " is still installed; Uninstall again to finish.";\n                    Reload();\n                    return;\n',
+        b'                        " is still installed; Uninstall again to finish.";\n                    Reload();\n',
+        'bl/c: uninstalling a catalog entry names its recorded members, removes them first under that yes',
+    ),
+    (
+        'bl/c: the unfinished-download removal reaches for the catalog (re-review 4)',
+        PETSPANE,
+        b'            string library = AppPaths.LibraryPetsDirectory;\n            var outcome = new TickInstallOutcome();\n',
+        b'            string library = AppPaths.LibraryPetsDirectory;\n            var outcome = new TickInstallOutcome();\n            _lastCatalog = null;\n',
+        'bl/c: an unfinished first download is listed with the installed companions and removed without the catalog',
+    ),
+    (
+        'bl/c: an unfinished first download is no longer listed (re-review 4)',
+        PETSPANE,
+        b'                foreach (string unfinished in CatalogTickInstall.UnfinishedInstalls(AppPaths.LibraryPetsDirectory))\n                    _grid.Children.Add(BuildUnfinishedCard(unfinished));\n',
+        b'',
+        'bl/c: an unfinished first download is listed with the installed companions and removed without the catalog',
+    ),
+    (
+        'bl/c: --catalog-parse-file passes a catalog with a tick variant refused',
+        os.path.join(REPO, "src", "dotNet", "Program.cs"),
+        b'int refusedCount = parsedCatalog.Rejected.Count + parsedCatalog.VariantsRefused.Count;',
+        b'int refusedCount = parsedCatalog.Rejected.Count;',
+        '--catalog-parse-file reads the file as a fetch does and passes only',
+    ),
+    (
+        'bl/c: the download stops reloading the copies on screen (the widened window still sees the call)',
+        PETSPANE,
+        b'                    outcome = ReloadOnScreen(pet.Id, display);\n',
+        b'',
+        'replacing a pet file reloads any copies of it that are on screen',
+    ),
 )
 
 
