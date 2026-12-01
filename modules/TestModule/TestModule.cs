@@ -20,7 +20,17 @@ namespace DesktopAICompanion.TestModule
         private IHost _host;
         private ICompanionPreview _preview;
 
-        public ModuleInfo Info { get; } = new ModuleInfo
+        public ModuleInfo Info
+        {
+            get
+            {
+                if (_host != null && Environment.GetEnvironmentVariable("DESKTOP_AI_COMPANION_TESTMODULE_INFO_AFTER_INIT_THROWS") == "1")
+                    throw new InvalidOperationException("self-test: module Info stopped after Init");
+                return _info;
+            }
+        }
+
+        private readonly ModuleInfo _info = new ModuleInfo
         {
             Id = "testmodule",
             Name = "Test Module",

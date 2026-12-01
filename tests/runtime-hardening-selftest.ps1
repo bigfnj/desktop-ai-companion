@@ -8221,6 +8221,9 @@ $bld2Loader = Get-MethodBody $bld2Host 'public int LoadFrom(string modulesRoot, 
 $bld2Admit = $bld2Loader.IndexOf('admitted.Add(new Admitted {', [StringComparison]::Ordinal)
 $bld2Move = $bld2Loader.IndexOf('NoteLegacyDataFolders(admitted.ConvertAll(x => x.Id), DataRootForSelfTest ?? Path.Combine(AppPaths.DataRoot, "modules"), log);', [StringComparison]::Ordinal)
 $bld2Init = $bld2Loader.IndexOf('module.Init(host)', [StringComparison]::Ordinal)
+$fb2Info = [regex]::Matches($bld2Loader, '\bmodule\s*\.\s*Info\b')
+Assert-True ($fb2Info.Count -eq 1 -and $fb2Info[0].Index -lt $bld2Admit -and $bld2Admit -lt $bld2Init) (
+    'F-B2 MODULE_INFO_READ_ONCE_AT_ADMISSION')
 Assert-True ($bld2Loader.Length -gt 0 -and $bld2Admit -ge 0 -and $bld2Init -ge 0) (
     'lane bl/d r2: WITNESS LoadFrom was found in comment-stripped ModuleHost.cs, with its admission and its Init')
 Assert-True ($bld2Move -gt $bld2Admit -and $bld2Init -gt $bld2Move -and [regex]::Matches($bld2Loader, 'NoteLegacyDataFolders\(').Count -eq 1 -and

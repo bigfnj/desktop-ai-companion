@@ -947,6 +947,29 @@ namespace DesktopAICompanion.Plugins
                     loader.ShutdownAll(delegate { });
                 }
 
+                const string infoSwitch = "DESKTOP_AI_COMPANION_TESTMODULE_INFO_AFTER_INIT_THROWS";
+                string previousInfo = Environment.GetEnvironmentVariable(infoSwitch);
+                try
+                {
+                    Environment.SetEnvironmentVariable(infoSwitch, "1");
+                    var owner = new CompanionHost(null);
+                    var lines = new List<string>();
+                    using (var loader = new ModuleHost { DataRootForSelfTest = Path.Combine(root, "module-data") })
+                    {
+                        int loaded = loader.LoadFrom(root, owner, lines.Add);
+                        bool getterStopped = false;
+                        if (loader.Modules.Count == 1)
+                        {
+                            try { _ = loader.Modules[0].Info; }
+                            catch (InvalidOperationException ex) { getterStopped = ex.Message == "self-test: module Info stopped after Init"; }
+                        }
+                        ok &= Check(sb, "F-B2 MODULE_INFO_ADMISSION_SNAPSHOT", loaded == 1 && getterStopped && loader.Failures.Count == 0 &&
+                            owner.OptionsPanes.Count == 1 && owner.ModuleOwningPane(owner.OptionsPanes[0]) == "testmodule" &&
+                            lines.Exists(line => line.StartsWith("module loaded: testmodule 1.0.0", StringComparison.Ordinal)));
+                    }
+                }
+                finally { Environment.SetEnvironmentVariable(infoSwitch, previousInfo); }
+
                 Environment.SetEnvironmentVariable(Switch, "1");
                 var failed = new CompanionHost(null);
                 using (var loader = new ModuleHost())
