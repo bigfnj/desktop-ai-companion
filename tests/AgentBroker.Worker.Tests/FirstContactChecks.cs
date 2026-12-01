@@ -181,7 +181,8 @@ internal static class FirstContactChecks
             listener.Start();
             int serverPort = ((IPEndPoint)listener.LocalEndpoint).Port;
             var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
             info.ArgumentList.Add(typeof(FirstContactChecks).Assembly.Location);
             info.ArgumentList.Add("--whoami-resolver-child"); info.ArgumentList.Add(label); info.ArgumentList.Add(serverPort.ToString());
             using var child = Process.Start(info) ?? throw new IOException("Synthetic resolver child not started.");
