@@ -6468,6 +6468,30 @@ CASES = (
         b"                registry.DropIfUnused(entry);\n",
         "w14-host-1: WITNESS ForgetInstalledEntry was located",
     ),
+    # N-bd-w14-review-08 (marathon 1201, host lane): the witness matched the lookup followed by any text without ; { or },
+    # so each of these kept it true while nothing was ever forgotten. It now compares the comment-stripped condition as
+    # text. "bd-w14-review-08:" for one --only.
+    (
+        "bd-w14-review-08: ForgetInstalledEntry's condition is negated (N-bd-w14-review-08)",
+        STARTUP,
+        b"            if (registry != null && registry.TryGet(typeId, out entry) && IsOfInstalledType(entry, typeId))\n",
+        b"            if (!(registry != null && registry.TryGet(typeId, out entry) && IsOfInstalledType(entry, typeId)))\n",
+        "w14-host-1: WITNESS ForgetInstalledEntry was located",
+    ),
+    (
+        "bd-w14-review-08: ForgetInstalledEntry's condition gains a false conjunct (N-bd-w14-review-08)",
+        STARTUP,
+        b"            if (registry != null && registry.TryGet(typeId, out entry) && IsOfInstalledType(entry, typeId))\n",
+        b"            if (registry != null && registry.TryGet(typeId, out entry) && IsOfInstalledType(entry, typeId) && false)\n",
+        "w14-host-1: WITNESS ForgetInstalledEntry was located",
+    ),
+    (
+        "bd-w14-review-08: ForgetInstalledEntry's condition gains an extra type test (N-bd-w14-review-08)",
+        STARTUP,
+        b"            if (registry != null && registry.TryGet(typeId, out entry) && IsOfInstalledType(entry, typeId))\n",
+        b"            if (registry != null && registry.TryGet(typeId, out entry) && IsOfInstalledType(entry, typeId) && entry.IsTransient)\n",
+        "w14-host-1: WITNESS ForgetInstalledEntry was located",
+    ),
     # ---- burndown/w14-packaging-ci-1 ----
     # N-bd-w13-contracts-1-02: the shipped-DLL scan loses a build-identity rule (graded by the synthetic leg that rule
     # serves, the first leg to fail), or the freshness check stops proving, recording, throwing or redacting what it

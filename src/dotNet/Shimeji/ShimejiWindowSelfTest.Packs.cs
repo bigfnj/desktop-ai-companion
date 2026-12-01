@@ -231,6 +231,7 @@ namespace DesktopAICompanion.Shimeji
             {
                 { "sp-alpha", Serialize(AlphaTossDoc(), Color.Red, Color.DarkRed) },
                 { "sp-ball", Serialize(BallDoc(), Color.Blue) },
+                { "sp-cube", Serialize(CubeDoc(), Color.Green) },
             };
             var sizes = new LocalData(new AppSettingsStore(Path.Combine(scratch, "uninstall-birth-sizes.json"), null));
             ActiveCompanionSource.PackReader read = delegate (string id, out string xml, out string error)
@@ -242,6 +243,7 @@ namespace DesktopAICompanion.Shimeji
             CompanionPackIndex index = CompanionPackIndex.Build(new[]
             {
                 IndexEntry("sp-alpha", "Alpha", "main", false), IndexEntry("sp-ball", "Ball", "helper", true),
+                IndexEntry("sp-cube", "Cube", "helper", true),
             });
             var tickEntries = new Dictionary<string, CompanionTypeRegistry.Entry>(StringComparer.Ordinal);
 
@@ -307,12 +309,29 @@ namespace DesktopAICompanion.Shimeji
                 forms.Add(tosserWindow);
                 TickMascot tosser = host.Spawn(alpha.Name, new TickPoint(work.Left + work.Width / 4, work.Bottom), false, "Toss", tosserWindow);
 
-                // WITNESS: another type's uninstall leaves the birth queued. An id with no companion here: an uninstall retires the
-                // type it names (TickHost.RetireTypes) and no later birth of it gets a window (N-bd-w13-review-04), so naming the
-                // kept Alpha would refuse the window its fallback birth below must take.
-                int other = StartUp.RemovePendingBirthsOfInstalledType(host, tickEntries, "sp-other");
-                check(other == 0 && child.InManager && spawnedBall != null && spawnedBall.InManager && tosser != null && tosser.InManager,
-                    "uninstall: WITNESS a birth queued for the next step is found, and removing another type leaves it pending (dropped " + other + ")");
+                // A third installed type, Cube, staged as the app stages one: its own registry entry, host type and tick entry,
+                // and no companion here.
+                CompanionTypeRegistry.Entry cubeEntry = stageType("sp-cube");
+                TickType cube = TickStaging.Of(cubeEntry.Xml);
+                host.AddType(binding.Describe(cubeEntry, cube));
+                tickEntries[cube.Name] = cubeEntry;
+                CompanionTypeRegistry.Entry cubeLookedUp;
+                bool cubeInstalled = registry.TryGet("sp-cube", out cubeLookedUp) && ReferenceEquals(cubeLookedUp, cubeEntry) &&
+                    StartUp.IsOfInstalledType(cubeEntry, "sp-cube");
+
+                // WITNESS: another installed type's uninstall leaves the birth queued. Cube is uninstalled: an installed type
+                // with an entry, so the decision declines Ball's birth on the entry's id and not on a missing entry
+                // (N-bd-w14-review-08: this named "sp-other", which has none, so it no longer exercised declining a type that
+                // has one). Not the kept Alpha: an uninstall retires the type it names (TickHost.RetireTypes) and no later
+                // birth of it gets a window (N-bd-w13-review-04), which would refuse the window its fallback birth below must
+                // take. A failed witness ends the leg, since every check below needs the birth still pending.
+                int other = StartUp.RemovePendingBirthsOfInstalledType(host, tickEntries, "sp-cube");
+                bool otherKept = cubeInstalled && other == 0 && child.InManager && spawnedBall != null && spawnedBall.InManager &&
+                    tosser != null && tosser.InManager;
+                check(otherKept,
+                    "uninstall: WITNESS a birth queued for the next step is found, and removing another type leaves it pending (another " +
+                    "installed type with its own registry and tick entries " + cubeInstalled + ", dropped " + other + ")");
+                if (!otherKept) return;
 
                 // Ball is uninstalled: its births still queued go first, then its windows close (the id in another case).
                 int dropped = StartUp.RemovePendingBirthsOfInstalledType(host, tickEntries, "SP-Ball");
@@ -320,7 +339,7 @@ namespace DesktopAICompanion.Shimeji
                     "uninstall: a birth of the type still queued is dropped, and one the app spawned in its own window is left to that window (dropped " + dropped + ")");
                 // The pane deletes the folder next: the reader and the pack index no longer have Ball.
                 docs.Remove("sp-ball");
-                index = CompanionPackIndex.Build(new[] { IndexEntry("sp-alpha", "Alpha", "main", false) });
+                index = CompanionPackIndex.Build(new[] { IndexEntry("sp-alpha", "Alpha", "main", false), IndexEntry("sp-cube", "Cube", "helper", true) });
                 ballWindow.Kill();
                 int windowsBefore = windowsOpened;
                 host.Step();
@@ -1326,6 +1345,17 @@ namespace DesktopAICompanion.Shimeji
                 PackRoute(1), PackBehaviour(10, "Laid"),
                 PackAct(20, "Laid", "Transform", new[] { PackParam("TransformMascot", "Alpha"), PackParam("TransformBehavior", "Throw") },
                     new XmlData.PoseNode { Frame = 0, Ticks = 1 }, new XmlData.PoseNode { Frame = 1, Ticks = 1 }),
+            });
+        }
+
+        /// <summary>Cube: Sit, a still pose, and nothing else. The installed type no companion runs, whose uninstall the
+        /// pending-birth WITNESS makes (N-bd-w14-review-08).</summary>
+        private static XmlData.RootNode CubeDoc()
+        {
+            return PackMember("Cube", "helper", null, 1, new[]
+            {
+                PackRoute(1), PackBehaviour(10, "Sit"),
+                PackAct(20, "Sit", null, new[] { PackParam("Duration", "500") }, new XmlData.PoseNode { Frame = 0, Ticks = 1 }),
             });
         }
 

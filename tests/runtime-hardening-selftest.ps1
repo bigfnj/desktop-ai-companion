@@ -7321,9 +7321,17 @@ Assert-True ($w13Scan -gt $w13Unfolded -and $w13Said -gt $w13Scan -and $w13Verdi
 # the windows PetsOfInstalledType selects, which the w11-options-ui-1 block asserts first, so no input could make it the
 # failure (w14 review); the walk stays that block's to pin.
 $w14Every = Get-MethodBody $startUpCodeHost 'internal int RemoveEveryPetOfType(string id)' @("`n        private ", "`n        internal ", "`n        public ")
+# N-bd-w14-review-08 (marathon 1201, host lane): the witness matched the lookup followed by any text without ; { or }, so a
+# negated condition, an added false conjunct or an extra installed-type test kept it true while nothing was ever forgotten.
+# It now pins the whole comment-stripped body: one declaration, then the forget as the body of an if whose condition is
+# EXACTLY the real one, compared as text.
 $w14Forget = Get-MethodBody $startUpCodeHost 'internal static void ForgetInstalledEntry(CompanionTypeRegistry registry, string typeId)' @("`n        private ", "`n        internal ", "`n        public ")
-Assert-True ($w14Forget.Length -gt 0 -and $w14Forget -cmatch 'registry\.TryGet\(typeId, out entry\)[^;{}]*\)\s*registry\.Forget\(entry\);') (
-    'w14-host-1: WITNESS ForgetInstalledEntry was located and takes the entry it finds under the id off through CompanionTypeRegistry.Forget')
+$w14ForgetCondition = 'registry != null && registry.TryGet(typeId, out entry) && IsOfInstalledType(entry, typeId)'
+$w14ForgetShape = $w14Forget -cmatch '^internal static void ForgetInstalledEntry\(CompanionTypeRegistry registry, string typeId\)\s*\{\s*CompanionTypeRegistry\.Entry entry;\s*if \((?<condition>[^\r\n]*)\)\s*registry\.Forget\(entry\);\s*\}\s*$'
+$w14ForgetFound = if ($w14ForgetShape) { $Matches['condition'] } else { '<no single if/Forget body>' }
+Assert-True ($w14Forget.Length -gt 0 -and $w14ForgetShape -and $w14ForgetFound -ceq $w14ForgetCondition) (
+    'w14-host-1: WITNESS ForgetInstalledEntry was located and takes the entry it finds under the id off through CompanionTypeRegistry.Forget, ' +
+    'under exactly the condition ' + $w14ForgetCondition + ' (N-bd-w14-review-08; found: ' + $w14ForgetFound + ')')
 Assert-True ($w14Every -cmatch 'if \(RemovePetInstance\(pet\)\) removed\+\+;\s*ForgetInstalledEntry\(registry, id\);\s*return removed;') (
     'w14-host-1: an uninstall takes the type''s registry entry off its id after its windows, through the app''s registry (N-bd-w13-review-05)')
 # ---- burndown/w14-packaging-ci-1 ----

@@ -28821,6 +28821,19 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--shimeji-window-selftest", "dp-shimeji-window-selftest.txt",
      "uninstall: WITNESS a birth queued for the next step is found, and removing another type leaves it pending"),
+    # N-bd-w14-review-08 (marathon 1201, host lane): the uninstall drops every queued birth, whatever its type, once the id
+    # it names has an installed entry. The 'another type' witness named "sp-other", which has no entry, so it declined
+    # nothing under this mutant; it now uninstalls Cube, a third installed type with its own registry and tick entries.
+    # Births only: retirement keeps the real selection. A first version changed the shared selection, which retired
+    # every type, so the transformed-companion leg also threw on the kept Alpha's spawn (FIRED-IN-GROUP, 2 labels).
+    ("bd-w14-review-08: an uninstall drops every queued birth regardless of its type (N-bd-w14-review-08)",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            int dropped = host.RemovePendingBirths(ofType);\n',
+     b'            int dropped = host.RemovePendingBirths(delegate (Shimeji.TickHostType t) { foreach (CompanionTypeRegistry.Entry e in '
+     b'entries.Values) if (IsOfInstalledType(e, typeId)) return true; return false; });\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--shimeji-window-selftest", "dp-shimeji-window-selftest.txt",
+     "uninstall: WITNESS a birth queued for the next step is found, and removing another type leaves it pending"),
     # ---- burndown/w12-shimeji-host-1 ----
     # N-bd-w11-shimeji-host-1-01: each path argument of --shimeji-parity-run that names nothing is refused by name with
     # exit 2 and no trace. Each case narrows one argument's catch filter to nothing, so that argument's exception escapes
