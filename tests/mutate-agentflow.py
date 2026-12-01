@@ -3322,11 +3322,21 @@ CASES = (
         "cdp guard (jsonc, comment)",
     ),
     (
+        # Codex B's review of 6d6dd9cb: the reader that shipped there, a // comment ended at LF alone.
+        "lane 1201-afguard rework: a // comment ends at LF only",
+        JSONC,
+        'int end = _text.IndexOfAny(LineEnds, _at + 2);',
+        "int end = _text.IndexOf('" + BS + "n', _at + 2);",
+        "cdp guard (jsonc, CR line ends)",
+    ),
+    (
         "lane 1201-afguard rework: text after the root object is ignored",
         JSONC,
         'if (!reader.AtEnd) return false;   // something after the root object',
         'if (reader.AtEnd && false) return false;',
-        "cdp guard (jsonc, trailing)",
+        # Four times by design: each line-ending check's second half is post-root validation running past a comment.
+        ("cdp guard (jsonc, trailing)", "cdp guard (jsonc, LF line ends)", "cdp guard (jsonc, CRLF line ends)",
+         "cdp guard (jsonc, CR line ends)"),
     ),
     (
         "lane 1201-afguard: an unset cdpPort falls back to the default for a connection under the guard",

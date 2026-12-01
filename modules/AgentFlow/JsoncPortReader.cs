@@ -18,6 +18,7 @@ namespace DesktopAICompanion.AgentFlow
     internal static class JsoncPortReader
     {
         private const int MaxDepth = 64;
+        private static readonly char[] LineEnds = { '\r', '\n' };
 
         /// <summary>
         /// True with 0: a complete document whose root object has no top-level property <paramref name="key"/>. True with a
@@ -100,8 +101,12 @@ namespace DesktopAICompanion.AgentFlow
                     if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { _at++; continue; }
                     if (c == '/' && _at + 1 < _text.Length && _text[_at + 1] == '/')
                     {
-                        int newline = _text.IndexOf('\n', _at + 2);
-                        _at = newline < 0 ? _text.Length : newline + 1;
+                        // At CR or LF, as System.Text.Json and VS Code's own config parser end it (Codex B's review of
+                        // 6d6dd9cb): ending only at LF read a CR-only file's comment to the end of the document, so the port
+                        // after it went unread and anything after the root object went unchecked. The line end itself is
+                        // whitespace, taken by the next turn of this loop.
+                        int end = _text.IndexOfAny(LineEnds, _at + 2);
+                        _at = end < 0 ? _text.Length : end;
                         continue;
                     }
                     if (c == '/' && _at + 1 < _text.Length && _text[_at + 1] == '*')

@@ -426,6 +426,28 @@ namespace DesktopAICompanion.AgentFlow
                     CdpGuard.RealArgvPorts(new[] { "comment-unterminated" }, reads) == null);
                 sound &= probe.Check("cdp guard (jsonc, trailing): anything after the root object (an extra brace) is unknown",
                     CdpGuard.RealArgvPorts(new[] { "after-root" }, reads) == null);
+
+                // A // comment ends at CR or LF (Codex B's review of 6d6dd9cb), checked in two places for each line ending:
+                // before the port, which must then be read, and after the root object, where the extra brace on the next
+                // line must still be found. One label per ending, so a reader that ends comments at LF alone fails CR only.
+                foreach (KeyValuePair<string, string> ending in new[]
+                {
+                    new KeyValuePair<string, string>("LF", "\n"), new KeyValuePair<string, string>("CRLF", "\r\n"),
+                    new KeyValuePair<string, string>("CR", "\r"),
+                })
+                {
+                    string nl = ending.Value;
+                    string commentBefore = "{" + nl + "\t// a note" + nl + "\t\"" + VsCodeSetup.PortKey + "\": \"27\"" + nl + "}" + nl;
+                    string commentAfter = "{ \"" + VsCodeSetup.PortKey + "\": \"27\" }" + nl + "// a note" + nl + "}" + nl;
+                    int beforePort, afterPort;
+                    bool beforeKnown = VsCodeSetup.TryReadPortStrict(commentBefore, out beforePort);
+                    bool afterKnown = VsCodeSetup.TryReadPortStrict(commentAfter, out afterPort);
+                    sound &= probe.Check("cdp guard (jsonc, " + ending.Key + " line ends): a // comment ends at the line end, so "
+                                         + "the port after one is read (" + (beforeKnown ? beforePort.ToString(CultureInfo.InvariantCulture) : "unknown")
+                                         + ") and text after the root object past one is still validated ("
+                                         + (afterKnown ? "known" : "unknown") + ")",
+                        beforeKnown && beforePort == 27 && !afterKnown);
+                }
                 List<int> denied = CdpGuard.RealArgvPorts(new[] { "named", "denied" }, reads);
                 List<int> locked = CdpGuard.RealArgvPorts(new[] { "locked" }, reads);
                 sound &= probe.Check("cdp guard (allowance, unreadable): an argv.json that exists and cannot be read (access "
