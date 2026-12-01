@@ -3332,6 +3332,15 @@ CASES = (
         'return value != null;',
         "WITNESS cdp guard: unset, 0, empty or true do not ask for it",
     ),
+    # ---- lane 1201-afguard, the owner's request of 2026-11-30 ---- the session-limit pause default is 88 %, not 90 %;
+    # one self-test check pins the value, and the pane check reads it relative to the constant.
+    (
+        "lane 1201-afguard 88: the session-limit pause default is 90 % again",
+        SESSIONLIMIT,
+        'internal const int DefaultThreshold = 88;',
+        'internal const int DefaultThreshold = 90;',
+        "session limit: the switch is OFF until the user turns it on, at 88 %",
+    ),
 )
 
 

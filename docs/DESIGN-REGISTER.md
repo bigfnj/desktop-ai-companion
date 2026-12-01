@@ -5195,7 +5195,7 @@ from this module, because Escape there is Deny. The weekly limit is said and not
 session, so the message asks for a resume note first; the note is what to pick up from if the session closes. Sessions
 in the Claude desktop app or a terminal cannot be typed into, and the companion names how many there are instead.
 
-**Off by default, 80-98 %, default 90 (owner).** It runs in Notify and auto-approve, never in Off, and only while VS
+**Off by default, 80-98 %, default 88 (owner; 90 until the owner's change of 2026-11-30, a saved value kept).** It runs in Notify and auto-approve, never in Off, and only while VS
 Code's debugging port answers. Once a minute rather than every 10 s tick, because usage moves slower than prompts
 (30 s until 1.8.1; the owner chose 60 s on measured costs of 26-114 ms a read for four panels, 2-7 ms inside each, and
 the listener catches usage events between reads either way).
