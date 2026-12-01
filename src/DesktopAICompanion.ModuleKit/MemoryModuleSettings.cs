@@ -40,6 +40,10 @@ namespace DesktopAICompanion.ModuleKit
             return fallback;
         }
 
+        // The invariant culture is the WRITERS' culture (F-A18): the options pane when it clamps a bounded field, ModuleKit's
+        // SpeechStyleSettings and AgentBroker's BrokerSettings all format with it, so every reader parses with it, the
+        // host's settings from host 1.14.0 and FakeModuleSettings included. They parsed with the current culture, which in
+        // ar-EG, fa-IR and he-IL rejects the ASCII "-7" this accepts.
         public int GetInt(string key, int fallback)
         {
             int parsed;

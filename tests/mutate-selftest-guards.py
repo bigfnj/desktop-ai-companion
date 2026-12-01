@@ -33022,6 +33022,21 @@ CASES = (
      b"",
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "16-bit samples (a partial frame) did not answer null."),
+    # F-A18 (ModuleKit side): a reader of integer settings parses with the current culture again, one implementation per
+    # case; every writer formats with the invariant culture. CoreTests' settings doubles group reads a stored -7 under
+    # sv-SE, fi-FI, ar-EG, fa-IR and he-IL; the current culture rejects it in the last three.
+    ("kit-audit-1201: F-A18 FakeModuleSettings parses integers with the current culture again",
+     MODULEKIT_FAKES,
+     b"            return value != null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)\n",
+     b"            return value != null && int.TryParse(value, out parsed)\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "FakeModuleSettings did not read the invariant -7 back under"),
+    ("kit-audit-1201: F-A18 MemoryModuleSettings parses integers with the current culture",
+     MODULEKIT_MEMORY_SETTINGS,
+     b"            if (raw != null && int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))\n",
+     b"            if (raw != null && int.TryParse(raw, out parsed))\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "MemoryModuleSettings did not read the invariant -7 back under"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers

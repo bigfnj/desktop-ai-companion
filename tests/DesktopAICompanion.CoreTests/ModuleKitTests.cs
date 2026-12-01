@@ -679,6 +679,41 @@ namespace DesktopAICompanion
             AssertEqual("", fake.Get("cleared", "fallback"), "FakeModuleSettings stored a null instead of \"\".");
             AssertTrue(fake.Save(), "A plain Save on the fake failed.");
             AssertEqual("", fake.Get("cleared", "fallback"), "The cleared key did not survive Save as \"\".");
+
+            // A negative integer round-trips in every culture (F-A18). Every writer of an integer setting formats with the
+            // invariant culture, so every reader parses with it: MemoryModuleSettings always did, while FakeModuleSettings (and
+            // the host, until 1.14.0) parsed with the current culture, which in ar-EG, fa-IR and he-IL rejects the ASCII -7.
+            // WITNESS first: the current-culture parse rejects it in at least one of the five, so the culture axis is live.
+            string stored = (-7).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            System.Globalization.CultureInfo startCulture = System.Globalization.CultureInfo.CurrentCulture;
+            string[] cultures = { "sv-SE", "fi-FI", "ar-EG", "fa-IR", "he-IL" };
+            try
+            {
+                var rejecting = new List<string>();
+                foreach (string name in cultures)
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
+                    int current;
+                    if (!int.TryParse(stored, out current) || current != -7) rejecting.Add(name);
+                }
+                Console.WriteLine("  NOTE: the current culture rejects the invariant -7 in " +
+                    (rejecting.Count == 0 ? "none" : string.Join(", ", rejecting)) + " of " + string.Join(", ", cultures) + ".");
+                AssertTrue(rejecting.Count > 0, "WITNESS: the current culture parsed the invariant -7 in every one of " +
+                    string.Join(", ", cultures) + ", so no culture here tells an invariant reader from a current-culture one.");
+                foreach (string name in cultures)
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
+                    var memoryNegative = new MemoryModuleSettings();
+                    memoryNegative.Set("n", stored);
+                    AssertEqual(-7, memoryNegative.GetInt("n", 999),
+                        "MemoryModuleSettings did not read the invariant -7 back under " + name + ".");
+                    var fakeNegative = new FakeModuleSettings();
+                    fakeNegative.Set("n", stored);
+                    AssertEqual(-7, fakeNegative.GetInt("n", 999),
+                        "FakeModuleSettings did not read the invariant -7 back under " + name + ".");
+                }
+            }
+            finally { System.Globalization.CultureInfo.CurrentCulture = startCulture; }
         }
 
         private static void TestModuleKitRecordingHost()

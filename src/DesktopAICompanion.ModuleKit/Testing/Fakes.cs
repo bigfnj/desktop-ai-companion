@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using DesktopAICompanion.Modules;
 
@@ -47,11 +48,16 @@ namespace DesktopAICompanion.ModuleKit.Testing
             return key != null && _values.TryGetValue(key, out value) ? value : fallback;
         }
 
+        /// <summary>Parsed with the invariant culture, the culture every writer of an integer setting formats with (the
+        /// options pane when it clamps a bounded field, ModuleKit's SpeechStyleSettings, AgentBroker's BrokerSettings), as
+        /// MemoryModuleSettings and, from host 1.14.0, the host's own settings do (F-A18). The current culture rejected the
+        /// ASCII "-7" those writers store in ar-EG, fa-IR and he-IL.</summary>
         public int GetInt(string key, int fallback)
         {
             int parsed;
             string value = Get(key, null);
-            return value != null && int.TryParse(value, out parsed) ? parsed : fallback;
+            return value != null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)
+                ? parsed : fallback;
         }
 
         public bool GetBool(string key, bool fallback)
