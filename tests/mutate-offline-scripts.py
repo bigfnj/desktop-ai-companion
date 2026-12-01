@@ -153,6 +153,24 @@ CASES = (
         os.path.join(TESTS, "Test-HarnessOutputContracts.ps1"), "desktop",
         "CORE_RELEASE_ACTUAL_CALLER_REFUSES_148_UNDER_EXIT_0",
     ),
+    # F-A9: build.ps1 stays in the caller's directory again, so the muxer reads the CALLER's global.json for --version,
+    # restore and build. The mutant keeps the try/finally balanced and pushes the location it already had.
+    (
+        "1201-fa: F-A9: build.ps1 runs dotnet from the caller's directory again (Windows PowerShell)",
+        os.path.join(REPO, "build.ps1"),
+        b"Push-Location -LiteralPath $repoRoot\ntry {\n$dotnet = Resolve-DotnetCli\n",
+        b"Push-Location -LiteralPath (Get-Location).Path\ntry {\n$dotnet = Resolve-DotnetCli\n",
+        os.path.join(TESTS, "Test-BuildSdkPin.ps1"), "desktop",
+        "BUILD_SDK_PIN_CALLER_CWD",
+    ),
+    (
+        "1201-fa: F-A9: build.ps1 runs dotnet from the caller's directory again (PowerShell 7)",
+        os.path.join(REPO, "build.ps1"),
+        b"Push-Location -LiteralPath $repoRoot\ntry {\n$dotnet = Resolve-DotnetCli\n",
+        b"Push-Location -LiteralPath (Get-Location).Path\ntry {\n$dotnet = Resolve-DotnetCli\n",
+        os.path.join(TESTS, "Test-BuildSdkPin.ps1"), "pwsh",
+        "BUILD_SDK_PIN_CALLER_CWD",
+    ),
 )
 
 

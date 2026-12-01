@@ -148,6 +148,14 @@ $runtimeManifest = @(Get-RuntimeManifest)
 Write-Host "Product : Desktop AI Companion $productVersion" -ForegroundColor DarkGray
 Write-Host "Project : $projectPath" -ForegroundColor DarkGray
 
+# EVERY dotnet CALL RUNS FROM THE REPOSITORY ROOT (codexA F-A9). The muxer resolves global.json from the CURRENT
+# DIRECTORY upward, not from the project path, so this script called from another project's folder ran --version, restore
+# and build under THAT folder's pin: a failure blamed on this repository's pin below, or another SDK where both are
+# installed (an agent whose cwd is one worktree running another worktree's build.ps1). Every path here comes from
+# $PSScriptRoot, so the location matters to the muxer alone. The finally at the end of this file restores the caller's
+# location, after a throw too. tests\Test-BuildSdkPin.ps1 runs this script from a folder holding a conflicting pin.
+Push-Location -LiteralPath $repoRoot
+try {
 $dotnet = Resolve-DotnetCli
 $commonArguments = @(
     '-c', $configuration,
@@ -385,4 +393,8 @@ if ($Zip) {
 if ($Run) {
     Write-Host 'Launching DesktopAICompanion...' -ForegroundColor Cyan
     Start-Process -FilePath $executablePath -WorkingDirectory $outputDirectory
+}
+}
+finally {
+    Pop-Location
 }
