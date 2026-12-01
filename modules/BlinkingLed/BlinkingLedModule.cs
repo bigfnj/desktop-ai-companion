@@ -2441,6 +2441,24 @@ namespace DesktopAICompanion.BlinkingLed
             SelfCheckPaneApplyDuringStop(probe);
             SelfCheckFailedTrayPickDuringStop(probe);
             SelfCheckPaneWritesOnlyItsChanges(probe);
+            SelfCheckSendInputCount(probe);
+        }
+
+        /// <summary>codexA F-A8: SendInput answers the NUMBER of events it inserted, so 1 of the pair (key down, no key up) is
+        /// a partial delivery and must be refused, never counted as a whole blink with its error cleared. The verdict is a
+        /// pure function of the count, judged here on fake counts of 0, 1 and 2 and a fake last-error reader: nothing is sent.</summary>
+        private static void SelfCheckSendInputCount(SelfTestProbe probe)
+        {
+            int none, partialSilent, partialWithError, whole;
+            bool noneOk = ScrollLockBlinker.DeliveryAccepted(0, 2, delegate { return 5; }, out none);
+            bool partialSilentOk = ScrollLockBlinker.DeliveryAccepted(1, 2, delegate { return 0; }, out partialSilent);
+            bool partialWithErrorOk = ScrollLockBlinker.DeliveryAccepted(1, 2, delegate { return 87; }, out partialWithError);
+            bool wholeOk = ScrollLockBlinker.DeliveryAccepted(2, 2, delegate { return 99; }, out whole);
+            probe.Check("a SendInput that inserted 1 of the 2 events is refused as a partial delivery, never a whole blink (0, 1 and 2 of 2)",
+                !noneOk && none == 5 &&
+                !partialSilentOk && partialSilent == ScrollLockBlinker.PartialDeliveryWin32Error &&
+                !partialWithErrorOk && partialWithError == 87 &&
+                wholeOk && whole == 0);
         }
 
         /// <summary>

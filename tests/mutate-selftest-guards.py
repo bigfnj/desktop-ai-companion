@@ -33111,6 +33111,15 @@ CASES += (
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
      "a zero-weight edge never wins the display: a live border edge beside it is natural on contact, and zero-weight edges alone are forced"),
+    # F-A8: any nonzero SendInput count reads as a whole blink again, so 1 of the pair is counted and its error cleared. The
+    # check feeds fake counts to the pure verdict; nothing is sent, so this case runs with real input withheld.
+    ("1201-fa: F-A8: a partial SendInput delivery counts as a whole blink again",
+     SCROLLLOCK_BLINKER,
+     b"            if (requested > 0 && sent == requested) { win32Error = 0; return true; }\n",
+     b"            if (sent != 0) { win32Error = 0; return true; }\n",
+     BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
+     "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
+     "a SendInput that inserted 1 of the 2 events is refused as a partial delivery, never a whole blink (0, 1 and 2 of 2)"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
