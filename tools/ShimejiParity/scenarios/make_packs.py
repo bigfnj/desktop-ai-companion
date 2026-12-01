@@ -1737,6 +1737,56 @@ for cache in ("action", "frame"):
         tape(0.5)))
 
 
+def pack_hotspot_receiver(root, variant):
+    """A transform can leave an Alpha behaviour holding a hotspot on a Beta mascot."""
+    def pat(name, image):
+        return act(name, "Stay", [anim([img(image, ticks=1)], hotspots=[hotspot(0, 0, 20, 20, "H")])],
+                   Duration=500, Draggable="true")
+
+    def hit(member_name, image):
+        return posed(member_name + "HAct", "Stay", [img(image, ticks=1)], Duration=500)
+
+    def hit_behaviour(member_name):
+        attributes = {"Toggleable": "true"} if variant == member_name.lower() + "-toggle" else {}
+        return beh("H", 0, Action=member_name + "HAct", **attributes)
+
+    alpha_actions = [pat("Pat", "shime1.png"), hit("Alpha", "shime2.png")]
+    alpha_behaviours = [beh("Pat", 1), hit_behaviour("Alpha")]
+    for name, destination in (("MorphToPat", "BPat"), ("MorphBlank", "")):
+        alpha_actions.append(posed(name, "Embedded", [img("shime1.png", ticks=1), img("shime2.png", ticks=1)],
+                                   cls="Transform", TransformMascot="Beta", TransformBehavior=destination))
+        alpha_behaviours.append(beh(name, 0, nxt=[("Pat", 1)], add="false"))
+    member(root, "Alpha", alpha_actions, alpha_behaviours)
+    beta_actions = [pat("BPat", "shime3.png")]
+    beta_behaviours = [beh("BPat", 1)]
+    if variant != "absent":
+        beta_actions.append(hit("Beta", "shime6.png"))
+        beta_behaviours.append(hit_behaviour("Beta"))
+    member(root, "Beta", beta_actions, beta_behaviours)
+
+
+for variant in ("plain", "absent", "beta-toggle", "alpha-toggle"):
+    pack = "hotspot-receiver-" + variant
+    PACKS[pack] = lambda root, variant=variant: pack_hotspot_receiver(root, variant)
+    PACK_MAIN[pack] = "Alpha"
+
+for leg, variant, initial, description in (
+        (0, "plain", "Pat", "Alpha holds and builds H before any transform"),
+        (1, "plain", "MorphToPat", "a successful transform leaves Beta holding and building H"),
+        (2, "plain", "MorphBlank", "Beta admits H and the retained Alpha behaviour builds AlphaHAct"),
+        (3, "absent", "MorphBlank", "Beta lacks H, so the retained Alpha behaviour starts a drag"),
+        (4, "beta-toggle", "MorphBlank", "Beta disables its H, so the retained Alpha behaviour starts a drag"),
+        (5, "plain", "MorphBlank", "a press outside Alpha's retained hotspot starts a drag"),
+        (6, "alpha-toggle", "MorphBlank", "Beta admits H but disables Alpha's toggleable definition at construction")):
+    cursor = [650, 660] if leg == 5 else [618, 626]
+    overrides = {"Beta": {"behaviour:H": False}} if leg in (4, 6) else {}
+    SCENARIOS.append(scenario(
+        f"S-hotspot-receiver-L{leg}", description, "hotspot-receiver-" + variant, 8,
+        [mascot("m1", "Alpha", initial, 640)], tape(0.5),
+        input=[{"tick": 0, "cursor": cursor}, {"tick": 6, "sid": "m1", "click": "left"}],
+        **({"typeSettings": overrides} if overrides else {})))
+
+
 OUTPUT_MANIFEST = ".make-packs-manifest.json"
 OUTPUT_SCHEMA = "shimeji-parity-pack-output/1"
 
