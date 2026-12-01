@@ -32842,6 +32842,15 @@ CASES = (
      ("captions in the module: the log says reading started, the outcomes and the counts, and never a caption",
       "captions in the module: WITNESS no log line from any of these recordings carries a caption")),
     # ---- lane bl/f, the review round (Codex REWORK on cd19c17c) ----
+    # N-remembrance-captions-summary-01 (marathon-1201): the summary route that receives the speaker-labelled transcript
+    # must say so. The local Ollama route's disclosure row loses the sentence; its route check must fail.
+    ("remembrance captions: the local summary route stops disclosing speaker names",
+     REMEMBRANCE_MODULE,
+     b'["ollamaSends"] = "The configured Ollama server receives the transcript text. " + SummaryRoute.SpeakerDisclosure,',
+     b'["ollamaSends"] = "The configured Ollama server receives the transcript text.",',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions transcript: local receives the saved speaker transcript and discloses names"),
     ("remembrance captions: Summarize a transcript reads a captions file",
      REMEMBRANCE_MODULE,
      b'                if (CaptureStore.IsCaptionsPath(transcriptPath)) return "\xe2\x9c\x97 " + CaptureStore.CaptionsNeverSent;\n',
