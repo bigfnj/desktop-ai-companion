@@ -1669,8 +1669,8 @@ NATIVE_R1_GRACE_WITNESSES = (
             (("            if (lost > 0) line[\"eventsLost\"] = lost;\n", "", 1),),
             "UNCERTAIN_NOTICE_EVENTS_WRITE_FAILURE: a failed event write leaves the settlement committed and is counted into the next line as eventsLost"),
     Witness("native-r1-events-text-included", STORE, "core", NOTICE_GROUP,
-            (("            [\"messageId\"] = source.Message.Id.ToString(\"D\"),\n",
-              "            [\"messageId\"] = source.Message.Id.ToString(\"D\"), [\"text\"] = settled?.Message.Text,\n", 1),),
+            (("            [\"event\"] = \"advisory_withheld\",\n",
+              "            [\"event\"] = \"advisory_withheld\", [\"text\"] = settled?.Message.Text,\n", 1),),
             "UNCERTAIN_NOTICE_EVENTS_NO_TEXT: neither the current nor the rotated events file holds message text, while both name their messages"),
 )
 
