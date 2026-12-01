@@ -176,7 +176,12 @@ namespace DesktopAICompanion.Plugins
                         log("module '" + ownId + "' loads from the folder '" + loadedFolder + "', which is not named after its id; " +
                             "its data and sign-in grant are kept under the id");
 
-                    admitted.Add(new Admitted { Module = module, Alc = alc, Dir = dir, Folder = loadedFolder, Id = ownId, Requirement = requirement });
+                    // Third-party metadata can change or throw after Init. Keep the values this launch admitted.
+                    admitted.Add(new Admitted {
+                        Module = module, Alc = alc, Dir = dir, Folder = loadedFolder, Id = ownId, InitOwner = info?.Id,
+                        LoadSummary = (info == null ? "(no ModuleInfo) ?" : info.Id + " " + info.Version) +
+                            (requirement.Length > 0 ? " (" + requirement + ")" : ""),
+                    });
                 }
                 catch (Exception ex)
                 {
@@ -191,7 +196,7 @@ namespace DesktopAICompanion.Plugins
             {
                 IModule module = a.Module;
                 ModuleLoadContext alc = a.Alc;
-                string loadedFolder = a.Folder, ownId = a.Id, requirement = a.Requirement;
+                string loadedFolder = a.Folder, ownId = a.Id;
                 try
                 {
                     // Attribute everything registered inside Init to this module. The finally is the
@@ -200,7 +205,7 @@ namespace DesktopAICompanion.Plugins
                     // after contributing is rolled back (tray items, panes, responders, hotkeys, event
                     // subscriptions), so the module the pane reports as failed holds nothing in the host.
                     var attributing = host as CompanionHost;
-                    if (attributing != null) attributing.BeginModuleInit(module.Info != null ? module.Info.Id : null);
+                    if (attributing != null) attributing.BeginModuleInit(a.InitOwner);
                     bool initialised = false;
                     try { module.Init(host); initialised = true; }
                     finally
@@ -214,23 +219,7 @@ namespace DesktopAICompanion.Plugins
                     _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId });
                     PublishSnapshot();
                     count++;
-                    // GUARDED, like the two reads of Info above it. This line dereferenced it bare,
-                    // inside the same try that had already written `module.Info != null ? ... : null`
-                    // twenty lines earlier -- and it runs AFTER _loaded.Add, so a null Info threw into
-                    // the catch below and the module ended up in BOTH Modules and Failures, with
-                    // alc.Unload() requested underneath a module whose Init had already registered
-                    // panes and tray items. The class promises the opposite at the top of this file:
-                    // "a module that fails to load or init is isolated ... so one bad module can never
-                    // take the host down."
-                    //
-                    // Not reachable with any in-repo module -- all eight declare Info -- so this is the
-                    // third-party path. Which is exactly the path the isolation promise is FOR.
-                    ModuleInfo loadedInfo = module.Info;
-                    if (log != null)
-                        log("module loaded: " +
-                            (loadedInfo != null ? loadedInfo.Id : "(no ModuleInfo)") + " " +
-                            (loadedInfo != null ? loadedInfo.Version : "?") +
-                            (requirement.Length > 0 ? " (" + requirement + ")" : ""));
+                    if (log != null) log("module loaded: " + a.LoadSummary);
                 }
                 catch (Exception ex)
                 {
@@ -257,7 +246,8 @@ namespace DesktopAICompanion.Plugins
         /// <summary>A module the walk admitted, waiting for its Init.</summary>
         private sealed class Admitted
         {
-            public IModule Module; public ModuleLoadContext Alc; public string Dir; public string Folder; public string Id; public string Requirement;
+            public IModule Module; public ModuleLoadContext Alc; public string Dir; public string Folder; public string Id;
+            public string InitOwner; public string LoadSummary;
         }
 
         /// <summary>--module-host-selftest: the data root the legacy note looks in; null for the app's own.</summary>

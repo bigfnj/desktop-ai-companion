@@ -185,10 +185,18 @@ namespace DesktopAICompanion
             string trimmed = value.Trim();
             if (trimmed == "." || trimmed == "..") return false;
 
-            string name = trimmed.Split('.')[0].ToUpperInvariant();
+            return !IsReservedDeviceName(trimmed);
+        }
+
+        internal static bool IsReservedDeviceName(string value)
+        {
+            string name = value.Split('.')[0].TrimEnd(' ').ToUpperInvariant()
+                .Replace('¹', '1').Replace('²', '2').Replace('³', '3');
             switch (name)
             {
                 case "CON":
+                case "CONIN$":
+                case "CONOUT$":
                 case "PRN":
                 case "AUX":
                 case "NUL":
@@ -210,9 +218,9 @@ namespace DesktopAICompanion
                 case "LPT7":
                 case "LPT8":
                 case "LPT9":
-                    return false;
-                default:
                     return true;
+                default:
+                    return false;
             }
         }
 

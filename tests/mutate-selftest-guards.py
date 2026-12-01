@@ -853,9 +853,8 @@ CASES = (
     # F353: the discarded payload stays on disk again.
     ("a discarded update leaves its staging folder behind again",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleUpdates.cs"),
-     b"                        discard = true;\n"
-     b"                        if (log != null) log(\"module '\" + id + \"' is no longer installed; discarded its update\");",
-     b"                        if (log != null) log(\"module '\" + id + \"' is no longer installed; discarded its update\");",
+     b"                directories.DeleteIfPresent(staged);\n",
+     b"                if (installed) directories.DeleteIfPresent(staged);\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "a discarded payload's staging folder is removed"),
@@ -2956,11 +2955,39 @@ CASES = (
     # RA-296: the update marker's write swallows again.
     ("burn/host-shell: a failed update-marker write is swallowed again",
      PENDING_UPDATES,
-     b"            File.WriteAllLines(markerPath, ids, new UTF8Encoding(false));\n        }\n",
-     b"            try { File.WriteAllLines(markerPath, ids, new UTF8Encoding(false)); } catch { }\n        }\n",
+     b"            File.WriteAllLines(markerPath, known, new UTF8Encoding(false));\n        }\n",
+     b"            try { File.WriteAllLines(markerPath, known, new UTF8Encoding(false)); } catch { }\n        }\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "an update marker that cannot be written throws"),
+
+    ("F-B3: a failed restore falls through to the uninstalled-module case",
+     PENDING_UPDATES,
+     b'''                    throw new IOException("could not recover module '" + id + "' from an interrupted update: " + ex.Message, ex);\n''',
+     b'''                    log?.Invoke("could not recover module '" + id + "': " + ex.Message);\n''',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "F-B3 INTERRUPTED_UPDATE_RETRIES_RESTORE"),
+
+    ("F-B4: an enumeration error is classified as an empty staged update",
+     PENDING_UPDATES,
+     b'                throw new IOException("The staged module could not be inspected. " + ex.Message, ex);\n',
+     b'                return false;\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "F-B4 UNREADABLE_STAGED_UPDATE_RETRIES"),
+
+    ("F-B4: the staged folder is checked with Directory.Exists",
+     PENDING_UPDATES,
+     b'            bool hasStaged = directories.Present(staged);\n',
+     b'            bool hasStaged = Directory.Exists(staged);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "F-B4 INACCESSIBLE_STAGED_FOLDER_RETRIES"),
+
+    ("F-B4: an access-denied folder is reported missing",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleUpdateDirectories.cs"),
+     b'                    if (error == 2 || error == 3) { handle.Dispose(); return null; }\n',
+     b'                    if (error == 2 || error == 3 || error == 5) { handle.Dispose(); return null; }\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "F-B4 INACCESSIBLE_STAGED_FOLDER_RETRIES"),
 
     # RA-297: an unreadable marker reads as an empty one again, so the sweep runs over a marked payload.
     ("burn/host-shell: an unreadable update marker reads as empty again",
@@ -5915,10 +5942,10 @@ CASES = (
      PENDING_UPDATES,
      b"            foreach (string id in ids)\n"
      b"            {\n"
-     b"                string staged = null;\n",
+     b"                try\n",
      b"            foreach (string id in ids.GetRange(0, Math.Min(1, ids.Count)))\n"
      b"            {\n"
-     b"                string staged = null;\n",
+     b"                try\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "several ids marked at once (Update all) are all applied"),
@@ -5933,8 +5960,8 @@ CASES = (
     # IsStaged, the pane's "staged, applies at the next restart" row: both halves of its rule.
     ("feature/modules-update-all: IsStaged answers true for a marked id with no payload",
      PENDING_UPDATES,
-     b"            try { return HasAnyFile(StagedDirectory(wanted, stagingRoot)); }\n",
-     b"            try { return wanted.Length > 0 || HasAnyFile(StagedDirectory(wanted, stagingRoot)); }\n",
+     b"                    return directories.Present(path) && HasAnyFile(path);\n",
+     b"                    return marked || (directories.Present(path) && HasAnyFile(path));\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "IsStaged answers false for a marked id with no payload"),
@@ -5943,14 +5970,14 @@ CASES = (
     ("feature/modules-update-all: IsStaged answers true for a payload nothing marks",
      PENDING_UPDATES,
      b"            if (!marked) return false;\n",
-     b"            if (!marked && wanted.Length < 0) return false;\n",
+     b"            if (!marked && moduleId.Length < 0) return false;\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "IsStaged answers false for a marked id with no payload"),
     ("feature/modules-update-all: IsStaged never finds a staged update",
      PENDING_UPDATES,
-     b"                if (string.Equals(id, wanted, StringComparison.OrdinalIgnoreCase)) { marked = true; break; }\n",
-     b"                if (string.Equals(id, wanted + \"-\", StringComparison.OrdinalIgnoreCase)) { marked = true; break; }\n",
+     b"                if (string.Equals(id, moduleId, StringComparison.OrdinalIgnoreCase)) { marked = true; break; }\n",
+     b"                if (string.Equals(id, moduleId + \"-\", StringComparison.OrdinalIgnoreCase)) { marked = true; break; }\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "WITNESS IsStaged answers true for a marked id whose payload is in the staging folder"),
@@ -13215,8 +13242,8 @@ CASES = (
     # that tells this cause from a held swap is the line that must fire.
     ("host-runtime: MarkForUpdate keeps only the id it marks",
      PENDING_UPDATES,
-     b"            var ids = new HashSet<string>(known, StringComparer.OrdinalIgnoreCase);\n",
-     b"            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);\n",
+     b"            if (!known.Exists(id => string.Equals(id, moduleId, StringComparison.OrdinalIgnoreCase))) known.Add(moduleId);\n",
+     b"            known.Clear(); known.Add(moduleId);\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "WITNESS three ids marked back to back are all in the marker"),

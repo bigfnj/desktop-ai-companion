@@ -993,6 +993,29 @@ namespace DesktopAICompanion.Plugins
                     loader.ShutdownAll(delegate { });
                 }
 
+                const string infoSwitch = "DESKTOP_AI_COMPANION_TESTMODULE_INFO_AFTER_INIT_THROWS";
+                string previousInfo = Environment.GetEnvironmentVariable(infoSwitch);
+                try
+                {
+                    Environment.SetEnvironmentVariable(infoSwitch, "1");
+                    var owner = new CompanionHost(null);
+                    var lines = new List<string>();
+                    using (var loader = new ModuleHost { DataRootForSelfTest = Path.Combine(root, "module-data") })
+                    {
+                        int loaded = loader.LoadFrom(root, owner, lines.Add);
+                        bool getterStopped = false;
+                        if (loader.Modules.Count == 1)
+                        {
+                            try { _ = loader.Modules[0].Info; }
+                            catch (InvalidOperationException ex) { getterStopped = ex.Message == "self-test: module Info stopped after Init"; }
+                        }
+                        ok &= Check(sb, "F-B2 MODULE_INFO_ADMISSION_SNAPSHOT", loaded == 1 && getterStopped && loader.Failures.Count == 0 &&
+                            owner.OptionsPanes.Count == 1 && owner.ModuleOwningPane(owner.OptionsPanes[0]) == "testmodule" &&
+                            lines.Exists(line => line.StartsWith("module loaded: testmodule 1.0.0", StringComparison.Ordinal)));
+                    }
+                }
+                finally { Environment.SetEnvironmentVariable(infoSwitch, previousInfo); }
+
                 Environment.SetEnvironmentVariable(Switch, "1");
                 var failed = new CompanionHost(null);
                 using (var loader = new ModuleHost())
@@ -1597,6 +1620,234 @@ namespace DesktopAICompanion.Plugins
             return ok;
         }
 
+        private static bool UnreadableUpdateRetry(StringBuilder sb, string scratch)
+        {
+            const string id = "demo";
+            string root = Directory.CreateDirectory(Path.Combine(scratch, "unreadable-update")).FullName;
+            string modules = Path.Combine(root, "modules"), staging = Path.Combine(root, "staging");
+            string marker = Path.Combine(root, "updates.txt");
+            string installed = Directory.CreateDirectory(Path.Combine(modules, id)).FullName;
+            File.WriteAllText(Path.Combine(installed, "version"), "old");
+            string staged = PendingModuleUpdates.PrepareStagingDirectory(id, staging);
+            DirectoryInfo nested = Directory.CreateDirectory(Path.Combine(staged, "resources"));
+            File.WriteAllText(Path.Combine(nested.FullName, "version"), "new");
+            PendingModuleUpdates.MarkForUpdate(id, marker);
+            Directory.SetLastWriteTimeUtc(staged, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromHours(1));
+
+            var restricted = FileSystemAclExtensions.GetAccessControl(nested);
+            System.Security.AccessControl.FileSystemAccessRule deny;
+            using (var user = System.Security.Principal.WindowsIdentity.GetCurrent())
+                deny = new System.Security.AccessControl.FileSystemAccessRule(user.User,
+                    System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.AccessControlType.Deny);
+            restricted.AddAccessRule(deny);
+            bool refused = false;
+            var lines = new List<string>();
+            FileSystemAclExtensions.SetAccessControl(nested, restricted);
+            try
+            {
+                try { Directory.GetFiles(nested.FullName); }
+                catch (UnauthorizedAccessException) { refused = true; }
+                PendingModuleUpdates.ProcessPending(modules, staging, marker, lines.Add);
+            }
+            finally
+            {
+                try
+                {
+                    var restore = FileSystemAclExtensions.GetAccessControl(nested);
+                    restore.RemoveAccessRuleSpecific(deny);
+                    FileSystemAclExtensions.SetAccessControl(nested, restore);
+                }
+                catch (DirectoryNotFoundException) { }
+            }
+            bool kept = File.Exists(marker) && File.ReadAllText(marker).Trim() == id &&
+                File.ReadAllText(Path.Combine(installed, "version")) == "old" &&
+                File.Exists(Path.Combine(nested.FullName, "version")) &&
+                lines.Exists(line => line.Contains("could not be inspected") && line.Contains("next launch can retry"));
+            PendingModuleUpdates.ProcessPending(modules, staging, marker, lines.Add);
+            string applied = Path.Combine(installed, "resources", "version");
+            bool passed = refused && kept && File.Exists(applied) && File.ReadAllText(applied) == "new" && !File.Exists(marker);
+            if (!passed) sb.AppendLine("  unreadable update: enumeration refused=" + refused + ", retained=" + kept +
+                ", applied=" + File.Exists(applied) + ", marker=" + File.Exists(marker) + ", log=" + string.Join(" | ", lines));
+            return Check(sb, "F-B4 UNREADABLE_STAGED_UPDATE_RETRIES", passed);
+        }
+
+        private static bool InaccessibleStagedFolderRetries(StringBuilder sb, string scratch)
+        {
+            const string id = "demo";
+            string root = Directory.CreateDirectory(Path.Combine(scratch, "unreadable-stage-root")).FullName;
+            string modules = Path.Combine(root, "modules");
+            var staging = new DirectoryInfo(Path.Combine(root, "staging"));
+            string marker = Path.Combine(root, "updates.txt");
+            string installed = Directory.CreateDirectory(Path.Combine(modules, id)).FullName;
+            string version = Path.Combine(installed, "version");
+            File.WriteAllText(version, "old");
+            var staged = new DirectoryInfo(PendingModuleUpdates.PrepareStagingDirectory(id, staging.FullName));
+            string payload = Path.Combine(staged.FullName, "version");
+            File.WriteAllText(payload, "new");
+            PendingModuleUpdates.MarkForUpdate(id, marker);
+
+            var lines = new List<string>();
+            bool existsReportedMissing;
+            using (var user = System.Security.Principal.WindowsIdentity.GetCurrent())
+            {
+                var denyList = System.Security.AccessControl.FileSystemRights.ListDirectory;
+                var denyAttributes = System.Security.AccessControl.FileSystemRights.ReadAttributes;
+                var deny = System.Security.AccessControl.AccessControlType.Deny;
+                var blockedParent = staging.GetAccessControl();
+                var blockedChild = staged.GetAccessControl();
+                var parentRule = new System.Security.AccessControl.FileSystemAccessRule(user.User, denyList, deny);
+                var childRule = new System.Security.AccessControl.FileSystemAccessRule(user.User, denyList | denyAttributes, deny);
+                blockedParent.AddAccessRule(parentRule);
+                blockedChild.AddAccessRule(childRule);
+                staged.SetAccessControl(blockedChild);
+                try
+                {
+                    staging.SetAccessControl(blockedParent);
+                    try
+                    {
+                        existsReportedMissing = !Directory.Exists(staged.FullName);
+                        PendingModuleUpdates.ProcessPending(modules, staging.FullName, marker, lines.Add);
+                    }
+                    finally
+                    {
+                        blockedParent.RemoveAccessRuleSpecific(parentRule);
+                        staging.SetAccessControl(blockedParent);
+                    }
+                }
+                finally
+                {
+                    blockedChild.RemoveAccessRuleSpecific(childRule);
+                    staged.SetAccessControl(blockedChild);
+                }
+            }
+
+            bool kept = File.Exists(marker) && File.ReadAllText(marker).Trim() == id &&
+                File.ReadAllText(version) == "old" && File.Exists(payload) && File.ReadAllText(payload) == "new" &&
+                lines.Exists(line => line.Contains("next launch can retry"));
+            PendingModuleUpdates.ProcessPending(modules, staging.FullName, marker, lines.Add);
+            bool applied = File.ReadAllText(version) == "new" && !File.Exists(marker);
+            if (!existsReportedMissing || !kept || !applied)
+                sb.AppendLine("  staged folder: Exists reported missing=" + existsReportedMissing + ", retained=" +
+                    kept + ", applied=" + applied + ", log=" + string.Join(" | ", lines));
+            return Check(sb, "F-B4 INACCESSIBLE_STAGED_FOLDER_RETRIES", existsReportedMissing && kept && applied);
+        }
+
+        // These two checks use only the path decision and directory reader. They also run in the
+        // stand-alone negative controls, which have no update, move or deletion implementation.
+        private static bool UpdateBoundaryDecisions(StringBuilder sb, string root, string junction, string sentinel)
+        {
+            bool refused(Action read)
+            {
+                try { read(); return false; }
+                catch (InvalidDataException) { return true; }
+            }
+            string leaf = "child";
+            string nested = Path.Combine(root, "group", leaf);
+            bool ok = Check(sb, "F-B13 EXACT_UPDATE_PARENT", Directory.Exists(nested) &&
+                refused(() => ModuleUpdateDirectories.RequireDirectChild(root, nested, leaf)) &&
+                !refused(() => ModuleUpdateDirectories.RequireDirectChild(Path.GetDirectoryName(nested), nested, leaf)));
+            using (var directories = new ModuleUpdateDirectories())
+            {
+                ok &= Check(sb, "F-B13 REFUSE_UPDATE_JUNCTION",
+                    refused(() => directories.Present(junction)) && refused(() => directories.Present(Path.Combine(junction, "nested"))) &&
+                    directories.Present(nested) && File.ReadAllText(sentinel) == "keep");
+            }
+            return ok;
+        }
+
+        private static bool UpdatePathBoundaries(StringBuilder sb, string scratch)
+        {
+            string test = Directory.CreateDirectory(Path.Combine(scratch, "update-boundaries")).FullName;
+            string modules = Directory.CreateDirectory(Path.Combine(test, "modules")).FullName;
+            string stage = Directory.CreateDirectory(Path.Combine(test, "stage")).FullName;
+            string outside = Path.Combine(test, "outside");
+            Directory.CreateDirectory(Path.Combine(outside, "nested"));
+            string keep = Path.Combine(outside, "keep.txt");
+            File.WriteAllText(keep, "keep");
+            Directory.CreateDirectory(Path.Combine(modules, "group", "child"));
+            string marker = Path.Combine(test, "updates.txt");
+            string[] aliases = { @"modules\linked", @"stage\unpacked.staged", @"stage\saved.replaced" };
+            var links = new List<string>();
+            try
+            {
+                foreach (string alias in aliases)
+                {
+                    // All command operands are fixed fixture names. The scratch path is only the working directory.
+                    var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                        "/d /c mklink /J " + alias + " outside")
+                    { WorkingDirectory = test, UseShellExecute = false, CreateNoWindow = true };
+                    using (var process = System.Diagnostics.Process.Start(start))
+                    {
+                        if (!process.WaitForExit(5000)) { process.Kill(); process.WaitForExit(); throw new IOException("Timed out creating the test junction."); }
+                        if (process.ExitCode != 0) throw new IOException("Could not create the test junction.");
+                    }
+                    links.Add(Path.Combine(test, alias));
+                }
+
+                if (!UpdateBoundaryDecisions(sb, modules, links[0], keep)) return false;
+                bool badNamesRefused = true;
+                foreach (string name in new[] { ".", "..", @"group\child", "group/child", "CON.txt", "LPT²", " padded", "padded ", "name.", "name:stream" })
+                    badNamesRefused &= !ModuleUpdateDirectories.IsValidName(name);
+                bool ok = Check(sb, "F-B13 LEGAL_UPDATE_NAME", badNamesRefused &&
+                    ModuleUpdateDirectories.IsValidName("Demo 2.0") && ModuleUpdateDirectories.IsValidName("my-module"));
+
+                string[] markedLinks = { "linked", "unpacked", "saved" };
+                File.WriteAllLines(marker, markedLinks);
+                PendingModuleUpdates.ProcessPending(modules, stage, marker, null);
+                ok &= Check(sb, "F-B13 ALL_UPDATE_TARGETS_CHECKED", File.Exists(marker) &&
+                    string.Join("|", File.ReadAllLines(marker)) == string.Join("|", markedLinks) && File.ReadAllText(keep) == "keep");
+
+                string stale = Directory.CreateDirectory(Path.Combine(stage, "saved.staged")).FullName;
+                File.WriteAllText(Path.Combine(stale, "version"), "keep staged");
+                Directory.SetLastWriteTimeUtc(stale, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromMinutes(5));
+                File.WriteAllLines(marker, Array.Empty<string>());
+                PendingModuleUpdates.ProcessPending(modules, stage, marker, null);
+                PendingModuleUpdates.ProcessPending(modules, Path.Combine(links[0], "nested"), marker, null);
+                ok &= Check(sb, "F-B13 SWEEP_REQUIRES_PLAIN_TARGETS", File.Exists(Path.Combine(stale, "version")) &&
+                    Directory.Exists(Path.Combine(outside, "nested")) && File.ReadAllText(keep) == "keep");
+
+                string[] invalid = { @"group\child", " padded ", "" };
+                File.WriteAllLines(marker, invalid);
+                string install = Directory.CreateDirectory(Path.Combine(modules, "valid")).FullName;
+                string payload = PendingModuleUpdates.PrepareStagingDirectory("valid", stage);
+                File.WriteAllText(Path.Combine(payload, "version"), "new");
+                PendingModuleUpdates.MarkForUpdate("valid", marker);
+                PendingModuleUpdates.ProcessPending(modules, stage, marker, null);
+                return Check(sb, "F-B13 MARKER_RETAINS_ORIGINAL_NAMES", File.Exists(marker) &&
+                    string.Join("|", File.ReadAllLines(marker)) == string.Join("|", invalid) &&
+                    File.ReadAllText(Path.Combine(install, "version")) == "new" &&
+                    Directory.Exists(Path.Combine(modules, "group", "child")) && File.ReadAllText(keep) == "keep") && ok;
+            }
+            finally { foreach (string link in links) Directory.Delete(link, false); }
+        }
+
+        private static bool InterruptedUpdateRetry(StringBuilder sb, string scratch)
+        {
+            const string id = "demo";
+            string root = Directory.CreateDirectory(Path.Combine(scratch, "restore-retry")).FullName;
+            string modules = Directory.CreateDirectory(Path.Combine(root, "modules")).FullName;
+            string stagingRoot = Path.Combine(root, "staging"), marker = Path.Combine(root, "updates.txt");
+            string installed = Path.Combine(modules, id);
+            string staged = PendingModuleUpdates.PrepareStagingDirectory(id, stagingRoot);
+            string previous = Directory.CreateDirectory(PendingModuleUpdates.ReplacedDirectory(id, stagingRoot)).FullName;
+            File.WriteAllText(Path.Combine(previous, "version"), "old");
+            File.WriteAllText(Path.Combine(staged, "version"), "new");
+            Directory.SetLastWriteTimeUtc(staged, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromHours(1));
+            PendingModuleUpdates.MarkForUpdate(id, marker);
+
+            // The backup is a verified directory but still in use. Its restore must fail on this launch.
+            var messages = new List<string>();
+            using (var held = new FileStream(Path.Combine(previous, "version"), FileMode.Open, FileAccess.Read, FileShare.None))
+                PendingModuleUpdates.ProcessPending(modules, stagingRoot, marker, messages.Add);
+            bool retained = File.Exists(marker) && File.ReadAllText(marker).Trim() == id &&
+                File.Exists(Path.Combine(previous, "version")) && File.Exists(Path.Combine(staged, "version")) &&
+                messages.Exists(line => line.Contains("recover") && line.Contains(id));
+            PendingModuleUpdates.ProcessPending(modules, stagingRoot, marker, messages.Add);
+            string result = Path.Combine(installed, "version");
+            return Check(sb, "F-B3 INTERRUPTED_UPDATE_RETRIES_RESTORE", retained && File.Exists(result) &&
+                File.ReadAllText(result) == "new" && !File.Exists(marker) && !Directory.Exists(staged) && !Directory.Exists(previous));
+        }
+
         /// <summary>
         /// The deferred module-update swap (<see cref="PendingModuleUpdates"/>), on throwaway directories. It
         /// is the only place an update can go wrong destructively, so all four outcomes are asserted: a staged
@@ -1613,6 +1864,10 @@ namespace DesktopAICompanion.Plugins
             bool ok = true;
             try
             {
+                ok &= UpdatePathBoundaries(sb, root);
+                ok &= InterruptedUpdateRetry(sb, root);
+                ok &= UnreadableUpdateRetry(sb, root);
+                ok &= InaccessibleStagedFolderRetries(sb, root);
                 string modulesRoot = Path.Combine(root, "modules");
                 string stagingRoot = Path.Combine(root, "module-staging");
                 string marker = Path.Combine(root, "pending-module-updates.txt");
