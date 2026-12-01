@@ -250,8 +250,28 @@ def source_path(root: Path, relative: str) -> Path:
     return path
 
 
+# Match literals before comments so their slashes and escaped quotes survive.
+CSHARP_LITERALS_AND_COMMENTS = re.compile(r"""
+    (?P<raw>(?P<quotes>"{3,})(?!").*?(?P=quotes))
+  | @\$?"(?:""|[^"])*"
+  | "(?:\\.|[^"\\\r\n])*"
+  | '(?:\\.|[^'\\\r\n])*'
+  | (?P<comment>//[^\r\n]*|/\*.*?(?:\*/|\Z))
+""", re.VERBOSE | re.DOTALL)
+
+
+def without_csharp_comments(source: str) -> str:
+    def replace(match: re.Match) -> str:
+        if match.group("comment") is None:
+            return match.group()
+        return "\n" * match.group().count("\n") or " "
+
+    return CSHARP_LITERALS_AND_COMMENTS.sub(replace, source)
+
+
 def contains_failure_label(source: str, label: str) -> bool:
     """Find the literal label or one emitted by the test's parameterized cases."""
+    source = without_csharp_comments(source)
     if json.dumps(label, ensure_ascii=False) in source:
         return True
 
