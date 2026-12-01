@@ -33081,13 +33081,28 @@ CASES += (
      "--trayquestions-selftest", "dp-trayquestions-selftest.txt",
      "rules: a lone surrogate half is dropped and a whole surrogate pair is kept"),
     # F-A3: the composite's cloud-probe record is last-to-finish-wins again, so an older probe landing late overwrites it.
+    # Its own leaf is the completion-order check; the separated entry-order leaf (Codex A's schedule) passes under it. A
+    # documented two-label owner: the reviewer's first entry-order schedule, kept as extra coverage, fails under it too.
     ("1201-fa: F-A3: an older cloud probe landing late overwrites the newer one's answer again",
      os.path.join(REPO, "modules", "AiBrain", "engine", "FallbackBackend.cs"),
-     b"                        if (sequence < _primaryProbeLanded) return;\n",
+     b"                        if (generation < _primaryProbeLanded) return;\n",
      b"",
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "aibrain 1201-fa: the newest-started cloud probe's answer stands when an older one lands after it, for routing and listing"),
+     ("aibrain 1201-fa: the newest-started cloud probe's answer stands when an older one lands after it, for routing and listing",
+      "aibrain 1201-fa: an older call held in its local leg, whose answer lands after a newer call has recorded, cannot overwrite that answer")),
+    # F-A3 rework (the reviewer's entry-order cases): the generation is taken when the answer is RECORDED again, as at
+    # 01b8b5a0, so a call held in its local leg numbers itself after a later call. Its own leaf is the separated entry-order
+    # check; the completion-order check passes under it. The same documented second label as the case above.
+    ("1201-fa: F-A3: a probe is numbered when its answer is recorded again",
+     os.path.join(REPO, "modules", "AiBrain", "engine", "FallbackBackend.cs"),
+     b"        private void RememberPrimaryProbe(Task<bool> probe, int generation)\n        {\n",
+     b"        private void RememberPrimaryProbe(Task<bool> probe, int generation)\n        {\n"
+     b"            generation = Interlocked.Increment(ref _primaryProbeStarted);\n",
+     AIBRAIN_CSPROJ, AIBRAIN_DLL,
+     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
+     ("aibrain 1201-fa: a cloud probe is numbered when its call starts: an older call held in its local leg, answering first, does not outrank a newer call that answers after it",
+      "aibrain 1201-fa: an older call held in its local leg, whose answer lands after a newer call has recorded, cannot overwrite that answer")),
     # F-A4: a zero-weight edge counts again, so kind order lets it beat a live edge of another kind in the timeline's display.
     ("1201-fa: F-A4: a zero-weight sequence edge beats a live border edge in the timeline again",
      BEHAVIOUR_CHAIN,

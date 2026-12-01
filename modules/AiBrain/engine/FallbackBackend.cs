@@ -178,9 +178,10 @@ namespace DesktopAICompanion.Ai
         /// </summary>
         public async Task<bool> IsAvailableAsync(CancellationToken ct)
         {
+            int generation = StartPrimaryProbe();
             Task<bool> primary = _primary.IsAvailableAsync(ct);
             Task<bool> local = _local.IsAvailableAsync(ct);
-            RememberPrimaryProbe(primary);
+            RememberPrimaryProbe(primary, generation);
             bool up = await FirstUpAsync(primary, local).ConfigureAwait(false);
             _answeredDown = !up;
             return up;
@@ -247,15 +248,21 @@ namespace DesktopAICompanion.Ai
         /// once the local leg answers, for up to the probe deadline, so a probe started while the cloud's traffic was
         /// dropped could land after a newer one the cloud answered and record "down" over it: the next remark then went
         /// to the local model and the listing answered null, until the next probe. The reverse, an older "up" landing on
-        /// a newer "down", tried the cloud for a remark it had just failed to answer. Each probe takes a sequence number
-        /// when it starts, and an answer older than the one already recorded is dropped.</summary>
+        /// a newer "down", tried the cloud for a remark it had just failed to answer. Each probe takes a generation number
+        /// at ENTRY to IsAvailableAsync or EnsureServerAsync, before either leg is asked (<see cref="StartPrimaryProbe"/>),
+        /// and an answer older than the one already recorded is dropped. Numbering at entry, not when the answer is
+        /// recorded: a call whose cloud probe had started and which was then held up in its local leg used to take its
+        /// number after a later call had recorded, and its late answer overwrote the newer one (the reviewer's entry-order
+        /// cases).</summary>
         private int _primaryProbeStarted;
         private int _primaryProbeLanded;
         private readonly object _primaryProbeLock = new object();
 
-        private void RememberPrimaryProbe(Task<bool> probe)
+        /// <summary>This probe's generation, taken before either leg is asked.</summary>
+        private int StartPrimaryProbe() { return Interlocked.Increment(ref _primaryProbeStarted); }
+
+        private void RememberPrimaryProbe(Task<bool> probe, int generation)
         {
-            int sequence = Interlocked.Increment(ref _primaryProbeStarted);
             _primaryProbeRecorded = probe.ContinueWith(
                 delegate(Task<bool> finished)
                 {
@@ -265,8 +272,8 @@ namespace DesktopAICompanion.Ai
                     else answer = PrimaryAnsweredNo() ? PrimaryRedirected : PrimaryDown;
                     lock (_primaryProbeLock)
                     {
-                        if (sequence < _primaryProbeLanded) return;
-                        _primaryProbeLanded = sequence;
+                        if (generation < _primaryProbeLanded) return;
+                        _primaryProbeLanded = generation;
                         _primaryProbe = answer;
                     }
                 },
@@ -299,9 +306,10 @@ namespace DesktopAICompanion.Ai
         /// `ollama serve`.</summary>
         public async Task<bool> EnsureServerAsync(CancellationToken ct)
         {
+            int generation = StartPrimaryProbe();
             Task<bool> primary = _primary.EnsureServerAsync(ct);
             Task<bool> local = _local.EnsureServerAsync(ct);
-            RememberPrimaryProbe(primary);
+            RememberPrimaryProbe(primary, generation);
             await Task.WhenAll(primary, local).ConfigureAwait(false);
             bool readied = primary.Result || local.Result;
             _answeredDown = !readied;
