@@ -115,6 +115,17 @@ CASES = (
         os.path.join(TESTS, "Test-InstallerNativeCheckTimeout.ps1"), "desktop",
         "Test-InstallerNativeCheckTimeout.ps1: fake: actual wrapper refuses successful markers from a timed-out checker",
     ),
+    # ---- lane 1201-fa ---- the codexA source review (marathon-1201). Named "1201-fa: F-A<n>: ..." for one --only.
+    # F-A5: the manual publish's catalog guard reads the ZIP alone again, so a metadata-only modules.json edit goes on to
+    # the catalog uncommitted (the 84f82dc2 guard put back).
+    (
+        "1201-fa: F-A5: the catalog guard ignores an uncommitted modules.json again",
+        os.path.join(REPO, "packaging", "New-ModulePublish.ps1"),
+        b"    return @(Invoke-Git @('-C', $Repository, 'status', '--porcelain', '--', $ZipRelativePath, 'modules-dist/modules.json') 'git status payload')\n",
+        b"    return @(Invoke-Git @('-C', $Repository, 'status', '--porcelain', '--', $ZipRelativePath) 'git status payload')\n",
+        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "desktop",
+        "MODULE_COMMIT_GUARD_MANIFEST",
+    ),
 )
 
 

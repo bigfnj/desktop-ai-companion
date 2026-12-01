@@ -6,7 +6,7 @@ $source = Join-Path $RepoRoot 'packaging\New-ModulePublish.ps1'
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw 'MODULE_COMMIT_SOURCE: publisher source does not parse.' }
-foreach ($name in @('Invoke-Git', 'Invoke-ModulePayloadCommit')) {
+foreach ($name in @('Invoke-Git', 'Invoke-ModulePayloadCommit', 'Get-UncommittedPayloadPaths')) {
     $functions = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true))
     if ($functions.Count -ne 1) { throw 'MODULE_COMMIT_SOURCE: expected one publisher function.' }
     . ([scriptblock]::Create($functions[0].Extent.Text))
@@ -41,6 +41,27 @@ try {
     try { $repeated = Invoke-ModulePayloadCommit $fixture 'modules-dist/broker.zip' 'synthetic repeated publication' 'synthetic body'; $repeatSucceeded = $true } catch { }
     $after = Invoke-Git @('-C', $fixture, 'rev-parse', 'HEAD') 'reread head'
     if (-not $repeatSucceeded -or $repeated -or [string]$head -cne [string]$after) { throw 'MODULE_COMMIT_NOOP: an unchanged payload must continue without a commit.' }
+    $checks++
+    # THE CATALOG GUARD (codexA F-A5): a manual publish may go on to the catalog only when the ZIP AND modules.json are
+    # committed, since the catalog copies the manifest's name and description. The ZIP is clean here and foreign.txt is
+    # still staged: unrelated staged work alone must not stop it; a metadata-only manifest edit, unstaged or staged, must.
+    $clean = @(Get-UncommittedPayloadPaths $fixture 'modules-dist/broker.zip')
+    if ($clean.Count -ne 0) { throw ('MODULE_COMMIT_GUARD_UNRELATED: unrelated staged work stopped the catalog: ' + ($clean -join ', ')) }
+    $checks++
+    $manifest = Join-Path $fixture 'modules-dist/modules.json'
+    [IO.File]::WriteAllText($manifest, '{"desc":"a revised description"}')
+    $unstaged = @(Get-UncommittedPayloadPaths $fixture 'modules-dist/broker.zip')
+    $null = Invoke-Git @('-C', $fixture, 'add', '--', 'modules-dist/modules.json') 'stage the manifest edit'
+    $staged = @(Get-UncommittedPayloadPaths $fixture 'modules-dist/broker.zip')
+    [IO.File]::WriteAllText($manifest, '{}')
+    $null = Invoke-Git @('-C', $fixture, 'add', '--', 'modules-dist/modules.json') 'restore the manifest'
+    if ($unstaged.Count -ne 1 -or $staged.Count -ne 1) {
+        throw ('MODULE_COMMIT_GUARD_MANIFEST: a metadata-only modules.json edit did not stop the catalog (unstaged ' +
+               $unstaged.Count + ', staged ' + $staged.Count + ' path(s) reported).')
+    }
+    $checks++
+    $restored = @(Get-UncommittedPayloadPaths $fixture 'modules-dist/broker.zip')
+    if ($restored.Count -ne 0) { throw 'MODULE_COMMIT_GUARD_RESTORED: the restored manifest still reads as uncommitted.' }
     $checks++
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixture)
