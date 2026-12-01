@@ -258,7 +258,7 @@ try
     Console.WriteLine($"RESULT=PASS assertions={assertions}");
     return 0;
 }
-catch (Exception ex) { scratchAudit.PrimaryFailureReported = true; Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 finally
 {
     // Only exact keys returned by this invocation's new scratch identities. Never enumerate the key store.
@@ -268,7 +268,12 @@ finally
         try { using var key = CngKey.Open(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); key.Delete(); }
         catch (CryptographicException ex) { cleanupFailures.Add(ex); }
     }
-    if (cleanupFailures.Count != 0) { scratchAudit.PrimaryFailureReported = true; throw new AggregateException("Owned test key cleanup failed.", cleanupFailures); }
+    if (cleanupFailures.Count != 0)
+    {
+        var failure = new AggregateException("Owned test key cleanup failed.", cleanupFailures);
+        scratchAudit.ReportFailure(failure);
+        throw failure;
+    }
     // The invocation-owned tree is removed after all nodes and exact CNG keys have been disposed.
 }
 
