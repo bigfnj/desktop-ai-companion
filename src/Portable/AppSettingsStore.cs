@@ -1262,6 +1262,9 @@ namespace DesktopAICompanion
             {
                 target.Normalize();
                 MergeChangedFields(settings, _baseline, target);
+                // The merged document again (marathon 2026-12-01, F-B18): each side was normalized alone, but a pair with
+                // an invariant between its fields can arrive half from each, as the random-drop interval and its jitter do.
+                target.Normalize();
             }
 
             if (!SaveCore(target)) return false;
@@ -1545,7 +1548,13 @@ namespace DesktopAICompanion
                                 "Settings file exceeds its size limit.");
                         memory.Write(buffer, 0, read);
                     }
-                    return StrictUtf8.GetString(memory.ToArray());
+                    // A UTF-8 byte-order mark is the encoding's signature, not text (marathon 2026-12-01, F-B17): the strict
+                    // decoder keeps it as U+FEFF and the JSON reader refuses that as a value's start, so a settings.json an
+                    // editor re-saved with a mark was classed unreadable and replaced by the older backup or the defaults.
+                    // AtomicFile writes no mark, so the next save drops it. The AI settings store fixed the same shape (F098).
+                    byte[] bytes = memory.ToArray();
+                    int start = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+                    return StrictUtf8.GetString(bytes, start, bytes.Length - start);
                 }
             }
         }

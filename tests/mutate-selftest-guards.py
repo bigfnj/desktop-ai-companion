@@ -33748,6 +33748,84 @@ CASES += (
      'parity script draw: a malformed map/4 is refused in both observation modes, by the reader and by a run, before any state'),
 )
 
+# ---- marathon 2026-12-01, lane fbcore (host core findings F-B14 to F-B22) ----
+# Each case undoes one fix. The tray question cases grade through CoreTests, which drives src/dotNet/TrayQuestions.cs with a
+# fake clock and a recording card: --trayquestions-selftest is not used for them, because its card section shows a real
+# card on the live desktop. Names carry "fbcore:" so one --only runs the lane.
+CASES += (
+    ("fbcore: F-B14 a press at or past the absolute deadline answers Chosen again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"            if (e.Deadline.HasValue && now >= e.Deadline.Value)\n            {\n                End(e, TrayQuestionOutcome.TimedOut, e.TimeoutChoiceId);\n                Reevaluate();\n",
+     b"            if (e.Deadline.HasValue && now >= e.Deadline.Value.AddYears(100))\n            {\n                End(e, TrayQuestionOutcome.TimedOut, e.TimeoutChoiceId);\n                Reevaluate();\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: a press at or after the absolute deadline answers TimedOut"),
+    ("fbcore: F-B15 a card whose Show threw falls through to the shown line and the first-shown hook again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                return;\n            }\n            e.ShowFailed = false;\n",
+     b"            }\n            e.ShowFailed = false;\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: a card that could not be shown is not reported as shown"),
+    ("fbcore: F-B16 the Answer row's override admits whatever replaces the chosen card again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"            bool overridden = _overrideSeq != -1 && _overrideSeq == head.Seq;\n",
+     b"            bool overridden = _overrideSeq != -1 && (_overrideSeq == head.Seq || (_visible != null && _overrideSeq == _visible.Seq));\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: the Answer row's override admits only the question it chose"),
+    ("fbcore: F-B17 a UTF-8 byte-order mark sends readable settings through recovery again",
+     APPSETTINGS_STORE,
+     b"                    int start = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;\n",
+     b"                    int start = 0;\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings UTF-8 byte-order mark"),
+    ("fbcore: F-B18 the merged settings document is written without being normalized again",
+     APPSETTINGS_STORE,
+     b"                // an invariant between its fields can arrive half from each, as the random-drop interval and its jitter do.\n"
+     b"                target.Normalize();\n",
+     b"                // an invariant between its fields can arrive half from each, as the random-drop interval and its jitter do.\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings merged random-drop pair"),
+    ("fbcore: F-B19 the window self-test's --keep-scratch is refused at the front door again",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"                    Array.IndexOf(args, Shimeji.ShimejiWindowSelfTest.Flag) >= 0) continue;\n",
+     b"                    Array.IndexOf(args, Shimeji.ShimejiWindowSelfTest.Flag) >= 0 && false) continue;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "launch switches: the window self-test's --keep-scratch is accepted beside it"),
+    ("fbcore: F-B20 the refusal probe skips the slots' own lock files again",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"                // the other answer and is left to the running-instance message.\n"
+     b"                for (int slot = 1; slot <= 2; slot++)\n",
+     b"                // the other answer and is left to the running-instance message.\n"
+     b"                for (int slot = 1; slot <= 0; slot++)\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "instance slots: a read-only slot lock file is reported as an unwritable data folder"),
+    ("fbcore: F-B21 the footer refresh returns on a withdrawn offer before repainting again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+     b"            await check().ConfigureAwait(true);\n"
+     b"            ApplyRefreshedStamp(label, runningVersion, cachedLatest());\n",
+     b"            bool offers = await check().ConfigureAwait(true);\n"
+     b"            if (!offers || label == null) return;\n"
+     b"            ApplyRefreshedStamp(label, runningVersion, cachedLatest());\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "update footer: a successful answer that withdraws the offer repaints the open footer as the plain version"),
+    ("fbcore: F-B22 a repair count logs an inconclusive final check as recovered again",
+     os.path.join(REPO, "src", "dotNet", "TrayIconPresence.cs"),
+     b"            if (!last.HasValue)\n                return repairs > 0\n",
+     b"            if (!last.HasValue && repairs == 0)\n                return repairs > 0\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "tray presence: a final inconclusive check is said as inconclusive"),
+    ("fbcore: F-B22 an inconclusive final check claims every check was unknown again",
+     os.path.join(REPO, "src", "dotNet", "TrayIconPresence.cs"),
+     b"                    : \"final tray icon presence check was inconclusive\";\n",
+     b"                    : \"tray icon presence stayed unknown across 9 checks\";\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "tray presence: a final inconclusive check is said as inconclusive"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

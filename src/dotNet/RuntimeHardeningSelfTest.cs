@@ -2448,6 +2448,144 @@ namespace DesktopAICompanion
                 Check("launch switches: valid diagnostics and restart options remain accepted",
                     Program.FindUnknownSwitch(new[] { "--hardening-selftest", "--audio-selftest", "--module-selftest=fixture",
                         "--catalog-parse-file=C:\\fixture.json", "--reopen-options=modules", "--MODULE-SELFTEST=\"fixture\"" }) == null);
+                // F-B19 (marathon 2026-12-01): the window self-test's documented modifier was refused at the front door, so
+                // the pair exited 2 before the diagnostic or its scratch-keeping branch could run. It is a switch only
+                // beside the diagnostic it modifies: alone it would start the full app, and a misspelling stays refused.
+                {
+                    string window = Shimeji.ShimejiWindowSelfTest.Flag, keep = Shimeji.ShimejiWindowSelfTest.KeepScratchFlag;
+                    Check("launch switches: the window self-test's --keep-scratch is accepted beside it, in either order, and refused alone or misspelt",
+                        Program.FindUnknownSwitch(new[] { window, keep }) == null &&
+                        Program.FindUnknownSwitch(new[] { keep, window }) == null &&
+                        Program.FindUnknownSwitch(new[] { keep }) == keep &&
+                        Program.FindUnknownSwitch(new[] { "--hardening-selftest", keep }) == keep &&
+                        Program.FindUnknownSwitch(new[] { window, "--keep-scratc" }) == "--keep-scratc");
+                }
+
+                // F-B20 (marathon 2026-12-01): a slot whose lock file cannot be opened for writing refuses the launch as surely
+                // as a held one, and the refusal's follow-up probe tested a different file, so two read-only slot files (or
+                // one beside a live instance) were reported as "already running" with no instance running. The probe runs on a
+                // scratch root here, never the real data root; a held slot is a lock file open with no sharing, as a live
+                // instance holds it (CrossSessionLock).
+                {
+                    string slotRoot = null;
+                    try
+                    {
+                        slotRoot = Plugins.SelfTestScratch.Create("instance-slots");
+                        string lock1 = Program.InstanceSlotPath(slotRoot, 1) + ".lock";
+                        string lock2 = Program.InstanceSlotPath(slotRoot, 2) + ".lock";
+                        File.WriteAllText(lock1, "");
+                        File.WriteAllText(lock2, "");
+                        string SlotProbe(bool readOnly1, bool readOnly2, bool held1, bool held2)
+                        {
+                            FileStream h1 = null, h2 = null;
+                            try
+                            {
+                                File.SetAttributes(lock1, readOnly1 ? FileAttributes.ReadOnly : FileAttributes.Normal);
+                                File.SetAttributes(lock2, readOnly2 ? FileAttributes.ReadOnly : FileAttributes.Normal);
+                                if (held1) h1 = new FileStream(lock1, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                                if (held2) h2 = new FileStream(lock2, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                                string slotFault;
+                                return Program.TryProbeDataRootWritable(slotRoot, out slotFault) ? "writable" : "refused: " + slotFault;
+                            }
+                            finally
+                            {
+                                if (h1 != null) h1.Dispose();
+                                if (h2 != null) h2.Dispose();
+                                File.SetAttributes(lock1, FileAttributes.Normal);
+                                File.SetAttributes(lock2, FileAttributes.Normal);
+                            }
+                        }
+                        string bothReadOnly = SlotProbe(true, true, false, false);
+                        string secondReadOnly = SlotProbe(false, true, true, false);
+                        string firstReadOnly = SlotProbe(true, false, false, true);
+                        Check("instance slots: a read-only slot lock file is reported as an unwritable data folder, never as a running instance (both: " +
+                              bothReadOnly + "; slot 1 held, slot 2 read-only: " + secondReadOnly + "; slot 2 held, slot 1 read-only: " + firstReadOnly + ")",
+                            bothReadOnly.StartsWith("refused: ", StringComparison.Ordinal) && bothReadOnly.Contains(".instance-slot-1.lock") &&
+                            secondReadOnly.StartsWith("refused: ", StringComparison.Ordinal) && secondReadOnly.Contains(".instance-slot-2.lock") &&
+                            firstReadOnly.StartsWith("refused: ", StringComparison.Ordinal) && firstReadOnly.Contains(".instance-slot-1.lock"));
+                        string bothHeld = SlotProbe(false, false, true, true);
+                        string bothFree = SlotProbe(false, false, false, false);
+                        Check("instance slots: WITNESS two held slots and two free ones still probe writable, so two live instances keep the running message (" +
+                              bothHeld + ", " + bothFree + ")",
+                            bothHeld == "writable" && bothFree == "writable");
+                    }
+                    finally
+                    {
+                        if (slotRoot != null)
+                        {
+                            string slotRelease;
+                            if (!Plugins.SelfTestScratch.TryRelease(slotRoot, out slotRelease))
+                                sb.AppendLine("NOTE: instance-slot scratch left for the next sweep (" + slotRelease + ")");
+                        }
+                    }
+                }
+
+                // F-B21 (marathon 2026-12-01): an open Preferences footer kept a withdrawn update offer. A successful check
+                // that found the running version current, or a catalog rolled back to an older one, clears the cached offer and
+                // answers false, and the refresh returned on that false before repainting, so the link and its hand cursor
+                // stayed while its click, which rereads the cache, did nothing. The refresh's seam runs here on a bare
+                // TextBlock with a fake check: no request, no window.
+                {
+                    Func<string, bool, string, System.Windows.Controls.TextBlock> refreshed = delegate (string cachedBefore, bool answer, string cachedAfter)
+                    {
+                        var stamp = new System.Windows.Controls.TextBlock();
+                        Wpf.OptionsWindow.ApplyRefreshedStamp(stamp, "2.0", cachedBefore);
+                        System.Threading.Tasks.Task refresh = Wpf.OptionsWindow.RefreshUpdateStampCoreAsync(stamp, "2.0",
+                            () => System.Threading.Tasks.Task.FromResult(answer), () => cachedAfter);
+                        return refresh.IsCompleted && !refresh.IsFaulted ? stamp : null;
+                    };
+                    Func<System.Windows.Controls.TextBlock, bool> isLink = delegate (System.Windows.Controls.TextBlock stamp)
+                    {
+                        return stamp != null && stamp.Cursor == System.Windows.Input.Cursors.Hand && stamp.ToolTip != null;
+                    };
+                    // A current or an older catalog answer both leave the cache cleared ("") and answer false (AppUpdateCheck).
+                    var withdrawn = refreshed("2.1", false, "");
+                    Check("update footer: a successful answer that withdraws the offer repaints the open footer as the plain version (" +
+                          (withdrawn == null ? "refresh did not complete" : "'" + withdrawn.Text + "', link " + isLink(withdrawn)) + ")",
+                        withdrawn != null && withdrawn.Text == AppUpdateCheck.FooterText("2.0", "") && !isLink(withdrawn));
+                    var failed = refreshed("2.1", false, "2.1");
+                    var newer = refreshed("2.1", true, "2.2");
+                    Check("update footer: WITNESS a failed read keeps the cached offer's link and a newer release replaces it",
+                        failed != null && failed.Text == AppUpdateCheck.FooterText("2.0", "2.1") && isLink(failed) &&
+                        newer != null && newer.Text == AppUpdateCheck.FooterText("2.0", "2.2") && isLink(newer));
+                }
+
+                // F-B22 (marathon 2026-12-01): the tray presence schedule's last line. A positive repair count won before the
+                // final reading was asked whether it was known, so an INCONCLUSIVE last reading after one or three re-adds was
+                // logged "recovered", which told the operator the icon was back when nothing said so. The verdict is given the
+                // final reading and the repair count only, so it speaks of the final check, never of a history it does not
+                // have (Codex A's tick fixture: nine present readings, then one inconclusive final check, no repair). Each
+                // schedule below is folded the way PresenceTimer_Tick folds it: a re-add for every definite absence among the
+                // nine tick readings (ShouldRepair), then the separate final reading.
+                {
+                    Func<bool?[], bool?, string> scheduleVerdict = delegate (bool?[] ticks, bool? final)
+                    {
+                        int repairs = 0;
+                        foreach (bool? reading in ticks) if (TrayIconPresence.ShouldRepair(reading)) repairs++;
+                        bool isError;
+                        string line = TrayIconPresence.FinalVerdict(final, repairs, out isError);
+                        return (isError ? "error " : "info ") + (line ?? "(none)");
+                    };
+                    bool?[] ninePresent = { true, true, true, true, true, true, true, true, true };
+                    bool?[] oneRepair = { false, true, true, true, true, true, true, true, true };
+                    bool?[] threeRepairs = { false, false, false, true, true, true, true, true, true };
+                    bool?[] noneKnown = { null, null, null, null, null, null, null, null, null };
+                    string ninePresentThenInconclusive = scheduleVerdict(ninePresent, null);
+                    string oneRepairThenInconclusive = scheduleVerdict(oneRepair, null);
+                    string threeRepairsThenInconclusive = scheduleVerdict(threeRepairs, null);
+                    Check("tray presence: a final inconclusive check is said as inconclusive, never as recovered or as unknown throughout (" +
+                          ninePresentThenInconclusive + "; " + oneRepairThenInconclusive + "; " + threeRepairsThenInconclusive + ")",
+                        ninePresentThenInconclusive == "info final tray icon presence check was inconclusive" &&
+                        oneRepairThenInconclusive == "info final tray icon presence check was inconclusive after 1 repair attempt(s)" &&
+                        threeRepairsThenInconclusive == "info final tray icon presence check was inconclusive after 3 repair attempt(s)" &&
+                        scheduleVerdict(noneKnown, null) == "info final tray icon presence check was inconclusive");
+                    Check("tray presence: WITNESS a final absence is an error, a final presence after repairs is recovery, and a healthy run logs nothing",
+                        scheduleVerdict(ninePresent, false) == "error tray icon STILL missing after 0 repair attempt(s); the shell is refusing it" &&
+                        scheduleVerdict(threeRepairs, false) == "error tray icon STILL missing after 3 repair attempt(s); the shell is refusing it" &&
+                        scheduleVerdict(oneRepair, true) == "info tray icon recovered after 1 repair attempt(s)" &&
+                        scheduleVerdict(threeRepairs, true) == "info tray icon recovered after 3 repair attempt(s)" &&
+                        scheduleVerdict(ninePresent, true) == "info (none)");
+                }
 
                 // WINDOW_BOTTOM is 0x80 and so falls OUTSIDE the 0x7F that NONE happens to equal. That makes
                 // the NONE short-circuit in Eligible load-bearing rather than defensive: without it an

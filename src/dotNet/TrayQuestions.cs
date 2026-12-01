@@ -44,6 +44,7 @@ namespace DesktopAICompanion
         internal bool Ended;
         internal DateTimeOffset ShownUtc;
         internal QuestionHold HeldFor;   // the hold last logged for it, so "held" is logged once per hold, not per tick
+        internal bool ShowFailed;        // the card's last Show threw, logged once until a show succeeds (F-B15)
         internal TaskCompletionSource<TrayAnswer> Completion;
         internal CancellationTokenRegistration Registration;
 
@@ -354,15 +355,26 @@ namespace DesktopAICompanion
         }
 
         /// <summary>A button on the card. Ignored unless it names the question still on the card, a real choice of it,
-        /// and arrives after the click guard.</summary>
+        /// and arrives after the click guard. One that arrives at or past the question's Deadline is too late: it ends
+        /// the question TimedOut with the timeout choice, as the next tick would have.</summary>
         internal void Choose(int seq, string choiceId)
         {
             QuestionEntry e = _visible;
             if (e == null || e.Seq != seq || e.Ended) return;
             if (_utcNow() - e.ShownUtc < ClickGuard) return;
+            DateTimeOffset now = _utcNow();
             bool known = false;
             foreach (TrayChoice c in e.Choices) if (string.Equals(c.Id, choiceId, StringComparison.Ordinal)) known = true;
             if (!known) return;
+            // The Deadline is the question's absolute end (marathon 2026-12-01, F-B14). Only Tick compared it, so a press
+            // that reached the UI thread after the end, but before the next tick, answered Chosen where tick-first would
+            // have answered TimedOut, at exactly the deadline as well as past it: the outcome hung on event order.
+            if (e.Deadline.HasValue && now >= e.Deadline.Value)
+            {
+                End(e, TrayQuestionOutcome.TimedOut, e.TimeoutChoiceId);
+                Reevaluate();
+                return;
+            }
             End(e, TrayQuestionOutcome.Chosen, choiceId);
             Reevaluate();
         }
@@ -419,9 +431,25 @@ namespace DesktopAICompanion
                 if (_visible != null) HideCard();
                 return;
             }
-            bool overridden = _overrideSeq != -1 && (_overrideSeq == head.Seq || (_visible != null && _overrideSeq == _visible.Seq));
+            // The Answer row's override admits through the hold the ONE question the user chose, never the card about to be
+            // displayed in its place (marathon 2026-12-01, F-B16). It used to count for the head whenever the OUTGOING card
+            // was the chosen one, so an urgent question queued while the chosen card was up was displayed through the
+            // presenting hold, a question the user never selected, on a shared screen. Now the chosen card stays and the
+            // head that is not it waits, held.
+            bool overridden = _overrideSeq != -1 && _overrideSeq == head.Seq;
+            bool chosenOnCard = _overrideSeq != -1 && _visible != null && !_visible.Ended && _overrideSeq == _visible.Seq;
             if (hold != QuestionHold.None && !overridden)
             {
+                if (chosenOnCard)
+                {
+                    if (head.HeldFor != hold)
+                    {
+                        head.HeldFor = hold;
+                        _log(head.ModuleId, "[question] held key=" + head.Key + " #" + head.Seq + " reason=" + HoldWord(hold));
+                    }
+                    try { _view.Update(_visible, WaitingBehind()); } catch { }
+                    return;
+                }
                 if (_visible != null) HideCard();
                 if (head.HeldFor != hold)
                 {
@@ -494,13 +522,31 @@ namespace DesktopAICompanion
             }
             bool first = !e.WasShown;
             e.Visible = true;
-            e.WasShown = true;
             e.ShownUtc = now;
             e.HeldFor = QuestionHold.None;
             _visible = e;
             int seq = e.Seq;
             try { _view.Show(e, WaitingBehind(), id => Choose(seq, id)); }
-            catch (Exception ex) { _log(e.ModuleId, "[question] the card could not be shown: " + ex.GetType().Name); }
+            catch (Exception ex)
+            {
+                // NOT ON SCREEN, SO NOT SHOWN (marathon 2026-12-01, F-B15). The flags used to be set before the view was
+                // asked and the catch fell through to the shown line and the first-shown hook, so a card that never
+                // opened was charged its visible countdown and answered TimedOut with WasShown true, which the contract
+                // defines as the card having been on screen. It is treated as held instead: an ordinary question waits
+                // with its countdown standing still, a RunsWhileHeld or Deadline question ends Expired, and the next
+                // evaluation tries the card again. Logged once per question, not once a tick.
+                e.Visible = false;
+                _visible = null;
+                try { _view.Hide(); } catch { }
+                if (!e.ShowFailed)
+                {
+                    e.ShowFailed = true;
+                    _log(e.ModuleId, "[question] the card could not be shown: " + ex.GetType().Name + " key=" + e.Key + " #" + e.Seq);
+                }
+                return;
+            }
+            e.ShowFailed = false;
+            e.WasShown = true;
             _log(e.ModuleId, "[question] shown key=" + e.Key + " #" + e.Seq);
             if (first) { try { _firstShown(e); } catch { } }
             RaiseStateChanged();

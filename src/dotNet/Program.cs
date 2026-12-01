@@ -505,6 +505,11 @@ namespace DesktopAICompanion
                 // "--reopen-options=Modules --hardening-selftest" would start the full app as a restart.
                 if (HoldsSwitchAfterSeparator(arg)) return arg;
                 if (Array.IndexOf(known, arg) >= 0) continue;
+                // A modifier is a switch only beside the diagnostic it modifies (marathon 2026-12-01, F-B19): the window
+                // self-test reads --keep-scratch, and refusing it here exited 2 before that diagnostic could run. Alone, or
+                // beside any other diagnostic, it stays refused, since nothing else reads it.
+                if (string.Equals(arg, Shimeji.ShimejiWindowSelfTest.KeepScratchFlag, StringComparison.Ordinal) &&
+                    Array.IndexOf(args, Shimeji.ShimejiWindowSelfTest.Flag) >= 0) continue;
                 if (arg.StartsWith("--module-selftest=", StringComparison.OrdinalIgnoreCase))
                 {
                     // Reuse dispatch's normalization so an empty/quoted-empty diagnostic cannot
@@ -624,7 +629,13 @@ namespace DesktopAICompanion
         /// probes the same slots the launch takes (RA-245).</summary>
         internal static string InstanceSlotPath(int slot)
         {
-            return Path.Combine(AppPaths.DataRoot, ".instance-slot-" + slot);
+            return InstanceSlotPath(AppPaths.DataRoot, slot);
+        }
+
+        /// <summary>The same path under a given data root, so the refusal probe below can be asserted on a scratch root.</summary>
+        internal static string InstanceSlotPath(string dataRoot, int slot)
+        {
+            return Path.Combine(dataRoot, ".instance-slot-" + slot);
         }
 
         /// <summary>Take instance slot 1 or 2, waiting at most <paramref name="timeoutMilliseconds"/> for
@@ -691,10 +702,22 @@ namespace DesktopAICompanion
         /// </summary>
         internal static bool TryProbeDataRootWritable(out string fault)
         {
+            string root;
+            try { root = AppPaths.DataRoot; }
+            catch (Exception ex)
+            {
+                fault = ex.GetType().Name + ": " + ex.Message;
+                return false;
+            }
+            return TryProbeDataRootWritable(root, out fault);
+        }
+
+        /// <summary>The probe above for a given data root: the self-test's seam, so it runs on a scratch root.</summary>
+        internal static bool TryProbeDataRootWritable(string root, out string fault)
+        {
             fault = null;
             try
             {
-                string root = AppPaths.DataRoot;
                 if (string.IsNullOrWhiteSpace(root))
                 {
                     fault = "no data folder is configured";
@@ -709,6 +732,31 @@ namespace DesktopAICompanion
                     1,
                     FileOptions.DeleteOnClose))
                 {
+                }
+                // THE SLOTS' OWN LOCK FILES (marathon 2026-12-01, F-B20). The file above is a different file, so a root that
+                // takes new files while both slot files are read-only (or one is, beside a live instance) passed this probe,
+                // and the refusal was reported as two running instances with none running. A lock file this process may not
+                // open for writing refuses the launch as surely as a held one; one a live instance holds (no sharing) is
+                // the other answer and is left to the running-instance message.
+                for (int slot = 1; slot <= 2; slot++)
+                {
+                    string lockPath = InstanceSlotPath(root, slot) + ".lock";
+                    if (!File.Exists(lockPath)) continue;
+                    try
+                    {
+                        using (new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None))
+                        {
+                        }
+                    }
+                    catch (UnauthorizedAccessException ex)
+                    {
+                        fault = "the instance lock file " + lockPath + " cannot be written (" + ex.GetType().Name + ": " + ex.Message + ")";
+                        return false;
+                    }
+                    catch (IOException)
+                    {
+                        // Held: a running instance has it open.
+                    }
                 }
                 return true;
             }
