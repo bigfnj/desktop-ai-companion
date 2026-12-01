@@ -71,6 +71,13 @@ def line_ending_variant(base, old, new):
 # (name, file mutated, old bytes, new bytes, script run, edition, expected label). The script throws at its first failing
 # check, so the expected label is the one check the mutation must break.
 CASES = (
+    (
+        "isolated gate allows MSBuild nodes to outlive its private SDK home",
+        os.path.join(TESTS, "Invoke-IsolatedGate.ps1"),
+        b"    MSBUILDDISABLENODEREUSE = '1'\n", b"",
+        os.path.join(TESTS, "Test-IsolatedDotnetEnvironment.ps1"), "pwsh",
+        "Test-IsolatedDotnetEnvironment.ps1: Gate child requires MSBUILDDISABLENODEREUSE=1 before SDK",
+    ),
     # ---- lane 1129-tools ----
     # Test-ModuleAssertionContracts.ps1 guards HarnessOutput.ps1's module counter reader: two counters from one module must
     # be refused, since either could be the stale one.

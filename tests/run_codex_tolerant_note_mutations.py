@@ -1,6 +1,7 @@
 """Focused mutation witnesses for publisher-verified Codex build notes.
 
 Default: dry plan. --self-test uses scratch synthetic files, without builds.
+--check-anchors checks each source edit and its expected test failure label without writing or building.
 For an exclusive build window after offline restore:
   python tests/run_codex_tolerant_note_mutations.py --apply --report <scratch/new.json>
 Repeat --case to select. --restore-config may be supplied explicitly or inherited
@@ -51,7 +52,7 @@ FAMILIES = {
     "worker": Family("tests/AgentBroker.Worker.Tests/AgentBroker.Worker.Tests.csproj",
                      WORKER_OUTPUT / "AgentBroker.Worker.Tests.dll", WORKER_OUTPUT / "AgentBroker.Worker.dll",
                      ("--codex-tolerant-note-only",), "CodexTolerantNoteChecks.cs",
-                     "System.InvalidOperationException: ", "CodexTolerantNoteChecks.cs: WITNESS:", 57),
+                     "System.InvalidOperationException: ", "CodexTolerantNoteChecks.cs: WITNESS:", 60),
     "desktop-pin": Family("tests/AgentBroker.Desktop.Tests/AgentBroker.Desktop.Tests.csproj",
                           DESKTOP_OUTPUT / "AgentBroker.Desktop.Tests.dll", DESKTOP_OUTPUT / "AgentBroker.CodexDesktopAdapter.dll",
                           ("--pin-diagnostics-only",), "CodexPinMetadataChecks.cs", "System.InvalidOperationException: ",
@@ -81,6 +82,18 @@ class Witness:
 
 
 PROVIDER = "tools/AgentBroker.Worker/Adapters/CodexNativeProvider.cs"
+CODEX_PANE_RENDERING = ("CLIENT_NOTE_PANE_RENDERING[codex-combined]: each client's singular, plural and "
+                       "combined pane notes stay whole on separate lines without cross-client leakage")
+SAVE_DISCOVERY_STATE = """            bindings.Clear(); foreach (var pair in found) bindings.Add(pair.Key, pair.Value);
+            publishedBindings = observations;
+            slowLookups.Clear(); slowLookups.UnionWith(slow);
+            lookupOrder.Clear();
+            lookupOrder.AddRange(ordered.Where(row => unreached.Contains(row.ConversationId))
+                .Concat(ordered.Where(row => !unreached.Contains(row.ConversationId))).Select(row => row.ConversationId));
+            skippedLastPass = skipped.Count;
+            staleLastPass = stale; missingLastPass = missing; invalidLastPass = invalid;
+"""
+COMPLETE_DISCOVERY = "            provider.CompleteDiscovery(updateTolerant);"
 WITNESSES = (
     Witness("profile-error-reporting", PROVIDER,
             "                diagnostics.Add(profilePinDiagnostic);\n", "",
@@ -137,34 +150,33 @@ WITNESSES = (
             "                if (identity.Item1 == observedRouter.Pid && routerPinDiagnostic is not null && routerPinRefusal is not null)",
             "a different observer router keeps its exact error despite a carried owner (samePid=True)", case="observer"),
     Witness("adapter-completion", "tools/AgentBroker.Worker/Adapters/CodexNativeAdapter.cs",
-            "            provider.CompleteDiscovery(carried, updateTolerant);\n", "",
-            "the real adapter completes discovery with its freshly resolved guarded update-tolerant binding", case="completion"),
+            COMPLETE_DISCOVERY + "\n", "",
+            "CODEX_NO_UNUSED_AUTHORITY: completion reports mode without another unused per-row authorization", case="completion"),
     Witness("component-collision", PROVIDER,
             "        passDiagnostics = Array.AsReadOnly(diagnostics.ToArray());",
             "        passDiagnostics = Array.AsReadOnly(diagnostics.Distinct().ToArray());",
             "equal-valued profile and unrelated observer refusals keep the observer error when only the profile is carried", case="observer"),
     Witness("notes-own-line", "modules/AgentBroker/AgentBrokerModule.Clients.cs",
-            "            foreach (string note in joined.Split(ControlProtocol.NoteSeparator, StringSplitOptions.RemoveEmptyEntries).Take(8))",
-            "            foreach (string note in (client == \"codex\" && !wrapTrayNotes ? new[] { joined } : joined.Split(ControlProtocol.NoteSeparator, StringSplitOptions.RemoveEmptyEntries)).Take(8))",
-            "CODEX_TOLERANT_NOTE_LINE: a combined Codex build note and a second note are whole on separate lines beside the healthy native line", family="module"),
+            "        foreach (var note in ClientNotes().Where(note => note.Adapter == adapter).Take(8))",
+            "        var shownNotes = ClientNotes().Where(note => note.Adapter == adapter).Take(8);\n"
+            '        if (!wrapTrayNotes && adapter == "codex-native" && shownNotes.Any(note => IsNoActionClientNote(adapter, note.Text)))\n'
+            '            shownNotes = shownNotes.GroupBy(note => note.Adapter).Select(group => '
+            '(Adapter: group.Key, Text: string.Join(" ", group.Select(note => note.Text))));\n'
+            "        foreach (var note in shownNotes)",
+            CODEX_PANE_RENDERING, family="module"),
     Witness("notes-whole", "modules/AgentBroker/AgentBrokerModule.Clients.cs",
-            "                else yield return \"\\u26A0 \" + description;",
-            "                else yield return \"\\u26A0 \" + Safe(description, 116);",
-            "CODEX_TOLERANT_NOTE_LINE: a combined Codex build note and a second note are whole on separate lines beside the healthy native line", family="module"),
+            "            string description = Safe(StripCode(note.Text), 320);",
+            '            string description = Safe(StripCode(note.Text), '
+            '!wrapTrayNotes && adapter == "codex-native" && IsNoActionClientNote(adapter, note.Text) ? 116 : 320);',
+            CODEX_PANE_RENDERING, family="module"),
     Witness("tray-notes-whole", "modules/AgentBroker/AgentBrokerModule.Clients.cs",
             "ClientStateLines(current, wrapTrayNotes: true)", "ClientStateLines(current, wrapTrayNotes: false)",
             "CODEX_TOLERANT_TRAY_NOTE_WHOLE: actual Codex tray children preserve both build names and the complete signature sentence in bounded continuation items", family="module"),
     Witness("completion-binding-retained", "tools/AgentBroker.Worker/Adapters/CodexNativeAdapter.cs",
-            "            bindings.Clear(); foreach (var pair in found) bindings.Add(pair.Key, pair.Value);\n"
-            "            slowLookups.Clear(); slowLookups.UnionWith(slow);\n"
-            "            skippedLastPass = skipped.Count;\n"
+            SAVE_DISCOVERY_STATE +
             "            // Reporting cannot prevent a successfully resolved binding from being saved. Empty passes still report\n"
-            "            // publisher verification; a note never grants delivery authority.\n"
-            "            provider.CompleteDiscovery(carried, updateTolerant);",
-            "            provider.CompleteDiscovery(carried, updateTolerant);\n"
-            "            bindings.Clear(); foreach (var pair in found) bindings.Add(pair.Key, pair.Value);\n"
-            "            slowLookups.Clear(); slowLookups.UnionWith(slow);\n"
-            "            skippedLastPass = skipped.Count;",
+            "            // publisher verification; a note never grants delivery authority.\n" + COMPLETE_DISCOVERY,
+            COMPLETE_DISCOVERY + "\n" + SAVE_DISCOVERY_STATE.rstrip("\n"),
             "report completion failure does not discard an admitted binding before a synthetic submission can use it", case="completion-failure"),
     Witness("image-mismatch-note-meaning", PROVIDER,
             '? " (image differs from reviewed build)" : "";', '? "" : "";',
@@ -236,6 +248,57 @@ def source_path(root: Path, relative: str) -> Path:
         raise ValueError("Source leaves its explicit root.")
     refuse_links(path)
     return path
+
+
+# Match literals before comments so their slashes and escaped quotes survive.
+CSHARP_LITERALS_AND_COMMENTS = re.compile(r"""
+    (?P<raw>(?P<quotes>"{3,})(?!").*?(?P=quotes))
+  | @\$?"(?:""|[^"])*"
+  | "(?:\\.|[^"\\\r\n])*"
+  | '(?:\\.|[^'\\\r\n])*'
+  | (?P<comment>//[^\r\n]*|/\*.*?(?:\*/|\Z))
+""", re.VERBOSE | re.DOTALL)
+
+
+def without_csharp_comments(source: str) -> str:
+    def replace(match: re.Match) -> str:
+        if match.group("comment") is None:
+            return match.group()
+        return "\n" * match.group().count("\n") or " "
+
+    return CSHARP_LITERALS_AND_COMMENTS.sub(replace, source)
+
+
+def contains_failure_label(source: str, label: str) -> bool:
+    """Find the literal label or one emitted by the test's parameterized cases."""
+    source = without_csharp_comments(source)
+    if json.dumps(label, ensure_ascii=False) in source:
+        return True
+
+    # Each worker fixture appends its own foreach value to the assertion text.
+    loops = re.finditer(r'(?m)^( *)foreach \((?:string|bool) (\w+) in new\[\] \{ ([^{}\n]+) \}\)\n\1\{\n', source)
+    for loop in loops:
+        indent, variable, choices = loop.groups()
+        body = source[loop.end():].split("\n" + indent + "}", 1)[0]
+        try:
+            values = json.loads("[" + choices + "]")
+        except json.JSONDecodeError:
+            continue
+        for value in values:
+            suffix = str(value) + ")"
+            if label.endswith(suffix):
+                prefix = json.dumps(label[:-len(suffix)], ensure_ascii=False)
+                if f'{prefix} + {variable} + ")"' in body:
+                    return True
+
+    # The pane reports a list of failed fixture names inside one label.
+    pane = re.fullmatch(r'(CLIENT_NOTE_PANE_RENDERING\[)([\w-]+)(\]: .+)', label)
+    if pane:
+        prefix, fixture, suffix = pane.groups()
+        return (f'paneNoteRendering.Add(("{fixture}",' in source and
+                re.search(re.escape(json.dumps(prefix)) + r'\s*\+\s*string\.Join\(",", failedPaneNoteFixtures\)\s*\+\s*'
+                          + re.escape(json.dumps(suffix, ensure_ascii=False)), source) is not None)
+    return False
 
 
 def replace_once(data: bytes, witness: Witness) -> bytes:
@@ -509,8 +572,9 @@ def self_test(folder: Path) -> dict:
         "output": negative["output"] + "FAIL: UNEXPECTED\n"}, sample))
     rejects("extra exception header refused", lambda: grade_negative({**negative,
         "output": negative["output"] + "System.IO.IOException: UNEXPECTED\n"}, sample))
-    grade_healthy({"exitCode":0,"output":"PASS: CodexTolerantNoteChecks.cs: WITNESS: synthetic\nRESULT=PASS assertions=57\n"})
-    rejects("healthy without witness refused", lambda: grade_healthy({"exitCode":0,"output":"RESULT=PASS assertions=57\n"}))
+    worker_summary = f"RESULT=PASS assertions={FAMILIES['worker'].assertions}\n"
+    grade_healthy({"exitCode":0,"output":"PASS: CodexTolerantNoteChecks.cs: WITNESS: synthetic\n" + worker_summary})
+    rejects("healthy without witness refused", lambda: grade_healthy({"exitCode":0,"output":worker_summary}))
     for family in ("desktop-pin", "desktop-observer"):
         expected = FAMILIES[family]
         healthy = {"exitCode": 0, "output": expected.healthy_label + " " + str(expected.assertions) + "\n"}
@@ -594,15 +658,32 @@ def self_test(folder: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--apply", action="store_true")
+    modes.add_argument("--check-anchors", action="store_true")
     parser.add_argument("--case", action="append", choices=[item.name for item in WITNESSES])
     parser.add_argument("--report", type=Path, help="A new JSON report under a chosen scratch directory.")
-    parser.add_argument("--self-test", action="store_true")
+    modes.add_argument("--self-test", action="store_true")
     parser.add_argument("--restore-config", type=Path, default=os.environ.get("RestoreConfigFile"),
                         help="Offline NuGet config; defaults to inherited RestoreConfigFile.")
     args = parser.parse_args()
-    if args.apply and args.self_test:
-        parser.error("Choose --apply or --self-test, not both.")
+    if args.check_anchors:
+        if args.case or args.report:
+            parser.error("--check-anchors checks all witnesses and writes no report.")
+        stale = 0
+        for item in WITNESSES:
+            try:
+                replace_once(source_path(ROOT, item.source).read_bytes(), item)
+                family = FAMILIES[item.family]
+                test = Path(family.project).with_name(family.failure_file).as_posix()
+                labels = source_path(ROOT, test).read_text(encoding="utf-8-sig")
+                if not contains_failure_label(labels, item.failure_label):
+                    raise ValueError(f"missing failure label in {test}: {item.failure_label}")
+            except (OSError, ValueError, RuntimeError) as error:
+                print(f"STALE {item.name} in {item.source}: {error}")
+                stale += 1
+        print(f"{len(WITNESSES)} witnesses, {stale} stale")
+        return int(stale != 0)
     selected = [item for item in WITNESSES if not args.case or item.name in args.case]
     report_path = args.report.absolute() if args.report else None
     if report_path is not None:

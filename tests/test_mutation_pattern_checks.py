@@ -47,6 +47,96 @@ class ScratchCase(unittest.TestCase):
         return path
 
 
+class ConcurrentBuildChecks(ScratchCase):
+    def run_case(self, harness_name, replace_host, restore_failure=None):
+        harness = load("mutate-" + harness_name + ".py", "watch_case_" + harness_name)
+        source = self.source("source.cs", b"original")
+        exe = self.source("host.exe", b"host")
+        host_dll = self.source("host.dll", b"host code")
+        module = self.source("module.dll", b"module code")
+        marker = self.scratch / "pane.txt"
+        builds = []
+
+        target = module if harness_name == "agentflow" else exe
+
+        def build(*args, **kwargs):
+            builds.append(source.read_bytes())
+            if restore_failure and len(builds) == 3:
+                if restore_failure == "launch":
+                    raise PermissionError("fixture output is still locked")
+                return False, "fixture output is still locked"
+            stamp = target.stat().st_mtime + 2
+            target.write_bytes(source.read_bytes())
+            os.utime(target, (stamp, stamp))
+            return True, ""
+
+        def selftest():
+            if source.read_bytes() == b"original":
+                return "PASS: WITNESS\nRESULT=PASS\n", 0
+            if replace_host:
+                host_dll.write_bytes(b"another build")
+            return "PASS: WITNESS\nFAIL: expected assertion\nRESULT=FAIL\n", 1
+
+        def run_pane(*args, **kwargs):
+            result, code = selftest()
+            marker.write_text(result, encoding="utf-8")
+            return subprocess.CompletedProcess(args, code)
+
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(out):
+            def patch(name, value):
+                stack.enter_context(mock.patch.object(harness, name, value))
+            patch("EXE", str(exe))
+            if harness_name == "agentflow":
+                patch("DLL", str(module))
+                patch("TARGETS", [str(source)])
+                patch("build", build)
+                patch("run_selftest", selftest)
+                stack.enter_context(mock.patch.object(harness.time, "sleep"))
+                case = ("replace host", str(source), "original", "mutant", "expected assertion")
+                code = harness.score(types.SimpleNamespace(cases=[case], indices=[1]))
+            else:
+                patch("ROOT", str(self.scratch))
+                patch("WPF_RESULT", str(marker))
+                patch("build_host", build)
+                patch("run_bytes", run_pane)
+                patch("CASES", [("replace host", source.name, "original", "mutant", "wpf", "expected assertion")])
+                code = harness.score(harness.parse_arguments([]))
+        self.assertEqual(source.read_bytes(), b"original")
+        output = out.getvalue()
+        if replace_host:
+            self.assertEqual(code, 2, output)
+            self.assertIn("NOT GRADED: replace host", output)
+            self.assertEqual(output.count("CHANGED UNDER THIS RUN -- "), 1, output)
+            self.assertIn("CHANGED UNDER THIS RUN -- " + str(host_dll), output)
+            self.assertNotIn("FIRED", output)
+        else:
+            self.assertEqual(code, 0, output)
+            self.assertIn("FIRED", output)
+        self.assertEqual(builds, [b"original", b"mutant", b"original"], "restored source must be rebuilt")
+        self.assertEqual(target.read_bytes(), b"mutant" if restore_failure else b"original")
+        if restore_failure:
+            self.assertIn("the last mutant's", output, output)
+            self.assertIn("fixture output is still locked", output)
+
+    def test_agentflow_refuses_replaced_host(self):
+        self.run_case("agentflow", True)
+
+    def test_diagnostics_refuses_replaced_host(self):
+        self.run_case("diagnostics", True)
+
+    def test_locked_output_reports_failed_restoration(self):
+        for name in ("agentflow", "diagnostics"):
+            for failure in ("build", "launch"):
+                with self.subTest(harness=name, failure=failure):
+                    self.run_case(name, True, restore_failure=failure)
+
+    def test_unchanged_host_allows_both_harnesses_to_grade(self):
+        for name in ("agentflow", "diagnostics"):
+            with self.subTest(harness=name):
+                self.run_case(name, False)
+
+
 class GuardsPatternCheck(ScratchCase):
     @classmethod
     def setUpClass(cls):

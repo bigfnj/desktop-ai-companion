@@ -91,6 +91,9 @@ if ($shimejiBuilt) {
             $shimejiSelfTestExit = $LASTEXITCODE
             foreach ($line in $shimejiSelfTestOutput) { Write-Host $line }
             if ($shimejiSelfTestExit -ne 0) { $failures.Add("ShimejiConvert selftest (exit $shimejiSelfTestExit)") }
+            if ($env:GITHUB_ACTIONS -eq 'true' -and ($shimejiSelfTestOutput -cmatch '^\s*DEGRADED: bundle file links:')) {
+                $failures.Add('ShimejiConvert CI must exercise both bundle file-link refusals. See the DEGRADED lines above.')
+            }
             foreach ($line in $shimejiSelfTestOutput) {
                 if ($line -like 'SELFTEST-COUNT:*') { $shimejiSuiteCount = [int]$line.Substring('SELFTEST-COUNT: '.Length) }
             }

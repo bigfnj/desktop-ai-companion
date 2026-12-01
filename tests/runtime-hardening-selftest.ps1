@@ -6204,29 +6204,22 @@ Assert-True (@([regex]::Matches($respawnChild, $w3ToVirtual)).Count -eq 1 -and
     $respawnChild -cnotmatch 'VirtualToMonitorLocal\(' -and @([regex]::Matches($w3Doubled, $w3ToVirtual)).Count -eq 2) (
     "w3-tests-core-1: PlayChild converts the child's local position to virtual exactly once (WITNESS: a doubled conversion counts 2; found $(@([regex]::Matches($respawnChild, $w3ToVirtual)).Count))")
 # ---- burndown/w3-tests-harness-1 ----
-# THE OFFLINE SCRIPT CHECKS RUN THE MUTATION TOOLING'S OWN CHECKS (N-audit-1106-344, N-release-180-02). The two harnesses'
-# --check-patterns, the two native runners' --self-test and the shard controller's three synthetic checks were called by
-# no gate or CI step. tests\Invoke-OfflineScriptChecks.ps1 (which run-gate.ps1 and build.yml both call) lists each, runs
-# each list entry, and adds a failure on a nonzero exit; ORDER: every failure is added before the final throw.
+# The mutation check lists must reach the shared child runner, which reads the exit code and
+# collects failures before the final throw. The dispatch fixtures exercise each actual route.
 $w3Offline = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Invoke-OfflineScriptChecks.ps1') -Raw)
-# Since the master merge of 905c03b9 the installer runner's --self-test and the shard controller's three checks run in
-# master's summary-checked rows instead, so the two exit-code lists hold the three Python entries below and the MSI suites.
-$w3Wanted = @("@('mutate-agentflow.py', '--check-patterns')", "@('mutate-diagnostics.py', '--check-patterns')",
-    "@('run_codex_tolerant_note_mutations.py', '--self-test')")
-$w3Missing = @($w3Wanted | Where-Object { $w3Offline.IndexOf($_, [StringComparison]::Ordinal) -lt 0 })
-$w3PythonLoop = $w3Offline.IndexOf('foreach ($check in $mutationPython) {', [StringComparison]::Ordinal)
-$w3PwshLoop = $w3Offline.IndexOf('foreach ($check in $mutationPwsh) {', [StringComparison]::Ordinal)
-$w3ExitAdds = @([regex]::Matches($w3Offline, [regex]::Escape('if ($null -ne $checkExit -and $checkExit -ne 0) { $failures.Add("$label (exit $checkExit)") }')) | ForEach-Object { $_.Index })
+$w3Wanted = @("@('mutate-agentflow.py', '--check-patterns',", "@('mutate-diagnostics.py', '--check-patterns',",
+    "@('run_codex_tolerant_note_mutations.py', '--self-test',")
+$w3PythonList = [regex]::Match($w3Offline, '(?ms)^\$mutationPython = @\(.*?\)\)\r?$').Value
+$w3Missing = @($w3Wanted | Where-Object { -not $w3PythonList.Contains($_) })
+$w3Child = [regex]::Match($w3Offline, '(?ms)^function Invoke-CheckedChild\b.*?^}').Value
+$w3ReadsExit = $w3Child -cmatch '\$output = @\(& \$Executable @Arguments\)\s+\$childExit = \$LASTEXITCODE'
+$w3FailsExit = $w3Child.Contains('if ($null -eq $childExit -or $childExit -ne 0) { $script:failures.Add("$Name (exit $childExit)") }')
+$w3PwshAt = $w3Offline.IndexOf('Invoke-CheckedChild $check.Name $pwshPath', [StringComparison]::Ordinal)
+$w3PythonAt = $w3Offline.IndexOf('Invoke-CheckedChild $label $PythonExecutable $arguments $check[2]', [StringComparison]::Ordinal)
 $w3Throw = $w3Offline.IndexOf('if ($failures.Count -gt 0) {', [StringComparison]::Ordinal)
-# Each loop reads its child's exit code straight after the call, the line a no-op mutation would replace with a constant.
-$w3ExitReads = @([regex]::Matches($w3Offline, '(?m)^\s*\$checkExit = \$LASTEXITCODE\r?$') | ForEach-Object { $_.Index })
-# Both counts first: -and stops at the first false, so no index below is read past the end of its list.
-Assert-True ($w3Offline.Length -gt 0 -and $w3Missing.Count -eq 0 -and $w3PythonLoop -ge 0 -and $w3PwshLoop -gt $w3PythonLoop -and
-    $w3ExitAdds.Count -eq 2 -and $w3ExitReads.Count -eq 2 -and
-    $w3ExitReads[0] -gt $w3PythonLoop -and $w3ExitReads[0] -lt $w3ExitAdds[0] -and $w3ExitAdds[0] -lt $w3PwshLoop -and
-    $w3ExitReads[1] -gt $w3PwshLoop -and $w3ExitReads[1] -lt $w3ExitAdds[1] -and $w3Throw -gt $w3ExitAdds[1]) (
-    "w3-tests-harness-1: the offline script checks run every mutation-tooling check and fail on its exit code before the throw" +
-    " (loops at $w3PythonLoop and $w3PwshLoop, exit reads at $($w3ExitReads -join ', '), exit checks at $($w3ExitAdds -join ', '), throw at $w3Throw)" +
+Assert-True ($w3Missing.Count -eq 0 -and $w3ReadsExit -and $w3FailsExit -and
+    $w3PwshAt -ge 0 -and $w3PythonAt -gt $w3PwshAt -and $w3Throw -gt $w3PythonAt) (
+    'w3-tests-harness-1: the offline script checks run every mutation-tooling check through the checked child and fail on exit errors' +
     $(if ($w3Missing.Count) { ' -- not listed: ' + ($w3Missing -join ', ') } else { '' }))
 # ---- burndown/w4-converter-1 ----
 # THE CONVERTER STARTS FFMPEG FROM PATH BY ITS FULL PATH (N-audit-1106-153). A bare "ffmpeg" with UseShellExecute=false
@@ -6714,7 +6707,7 @@ Assert-True ($w8sFresh.Length -gt 0 -and -not $w8sOld.Holds) (
 Assert-True ($w8sNow.Holds) (
     "w8-studio-1: every freshness verdict is reported before one throw carrying them all ($($w8sNow.Detail))")
 # ---- burndown/w8-packaging-ci-1 ----
-# THE RELEASE RUNS THE CHECKS THAT JUDGE SHIPPED BYTES, AND THE CONVERTER CHECKS HAVE ONE COPY (N-bd-w5-packaging-ci-1-02).
+# The release runs the AgentBroker harnesses, plus the converter and border checks on shipped content (N-bd-w5-packaging-ci-1-02).
 # release.yml's test step ran neither Test-AgentBroker.ps1, the ShimejiConvert verify and selftest over Companions\, nor
 # companion-border-invariants.ps1, so a tag on a commit build.yml never ran published without them. The converter block sat
 # inline in the gate and in build.yml, so it became tests\Invoke-ShimejiConvertChecks.ps1 before release.yml could call it.
@@ -6728,7 +6721,7 @@ Assert-True ($w8pTestList.Success -and $w8pListed -ccontains 'tests\Test-ModuleS
 $w8pMissing = @(@('tests\Test-AgentBroker.ps1', 'tests\Invoke-ShimejiConvertChecks.ps1', 'tests\companion-border-invariants.ps1') |
     Where-Object { $w8pListed -cnotcontains $_ })
 Assert-True ($w8pListed.Count -gt 0 -and $w8pMissing.Count -eq 0) (
-    'w8-packaging-ci-1: the release runs the shipped-bytes checks: AgentBroker harnesses, converter checks, border invariants' +
+    'w8-packaging-ci-1: the release invokes the AgentBroker harnesses, converter checks and border invariants' +
     $(if ($w8pMissing.Count) { ' -- not in its runner list: ' + ($w8pMissing -join ', ') } else { '' }))
 # build.yml's corpus step runs the shared runner as its whole body, with no if: or continue-on-error to skip or excuse it.
 $w8pBuildYml = (Get-Content -LiteralPath (Join-Path $repoRoot '.github\workflows\build.yml') -Raw) -replace '(?m)^[ \t]*#.*$', ''
@@ -6757,6 +6750,13 @@ $w8pCopies = @(foreach ($w8pCaller in @(@('tests\run-gate.ps1', $w8pGate), @('bu
 Assert-True ($w8pRunner -cmatch $w8pCopyRule -and $w8pCopies.Count -eq 0) (
     'w8-packaging-ci-1: the converter build, verbs and suite floor live only in the shared runner (WITNESS: the rule matches the runner)' +
     $(if ($w8pCopies.Count) { ' -- an inline copy in: ' + ($w8pCopies -join ', ') } else { '' }))
+$w8pConverterOutputAt = $w8pRunner.IndexOf('$shimejiSelfTestOutput = @(& $shimejiExe selftest', [StringComparison]::Ordinal)
+$w8pCiCondition = 'if ($env:GITHUB_ACTIONS -eq ''true'' -and ($shimejiSelfTestOutput -cmatch ''^\s*DEGRADED: bundle file links:''))'
+$w8pCiFailure = '$failures.Add(''ShimejiConvert CI must exercise both bundle file-link refusals.'
+$w8pCiFileLinks = [regex]::Match($w8pRunner,
+    '(?m)^[ \t]*' + [regex]::Escape($w8pCiCondition) + '\s*\{\s*' + [regex]::Escape($w8pCiFailure))
+Assert-True ($w8pConverterOutputAt -ge 0 -and $w8pCiFileLinks.Success -and $w8pCiFileLinks.Index -gt $w8pConverterOutputAt) (
+    'the shared converter runner fails CI on a degraded bundle file-link selftest after collecting its output')
 # ---- burndown/w8-host-1 ----
 # N-bd-w7-host-1-01: Blinking LED's engine withholds every real Scroll Lock press when
 # DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT reads 1 in ANY process, because a lane build that started as the full app
@@ -6783,19 +6783,15 @@ Assert-True (
 ) 'w8-host-1: the window-underside border roll declines a pick that would not hang before it sounds'
 
 # ---- burndown/w9-tests-scripts-1 ----
-# THE MSI API LOGGING PROBE'S TWO SUITES RUN IN THE OFFLINE CHECKS (N-audit-1106-367, N-audit-1106-368). Nothing called
-# tests\Test-IsolatedMsiApiLogging.ps1 or tests\Test-IsolatedMsiApiLoggingCase.ps1, so their checks guarded nothing
-# unless run by hand. Both are #requires 7, so they belong in tests\Invoke-OfflineScriptChecks.ps1's PowerShell 7 list,
-# whose loop reads each child's exit code and adds a failure before the throw (pinned by w3-tests-harness-1 above).
-# Asserted inside that list's literal, comment-stripped, so an entry left in a comment or in another list does not count.
-# WITNESS: the slice is not empty, and the file read holds the TEMP-budget check as master's summary-checked row (it left
-# this list at the master merge of 905c03b9), so a slice that found nothing, or a read of the wrong file, cannot pass.
+# The MSI logging probe's two in-memory suites run through the PowerShell 7 registry (N-audit-1106-367/368).
 $w9tsOffline = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Invoke-OfflineScriptChecks.ps1') -Raw)
-$w9tsPwshList = [regex]::Match($w9tsOffline, '(?s)\$mutationPwsh = @\((.*?\))\)\r?\n').Groups[1].Value
-Assert-True ($w9tsPwshList.Length -gt 0 -and
-    $w9tsOffline.Contains('@{ Name = ''Test-MutationTempBudget.ps1''; Path = (Join-Path $PSScriptRoot ''Test-MutationTempBudget.ps1'')')) 'w9-tests-scripts-1: WITNESS the offline checks'' PowerShell 7 list was sliced'
-Assert-True ($w9tsPwshList.Contains("@('Test-IsolatedMsiApiLogging.ps1', '')") -and $w9tsPwshList.Contains("@('Test-IsolatedMsiApiLoggingCase.ps1', '')")) (
-    'w9-tests-scripts-1: the offline checks run both MSI API logging suites in PowerShell 7, judged by exit code')
+$w9tsPwshList = [regex]::Match($w9tsOffline, '(?ms)^\$powerShellChecks = @\((.*?)^\)').Groups[1].Value
+Assert-True ($w9tsPwshList.Contains('@{ Name = ''Test-MutationTempBudget.ps1''; Path = (Join-Path $PSScriptRoot ''Test-MutationTempBudget.ps1'')')) 'w9-tests-scripts-1: WITNESS the offline checks'' PowerShell 7 list was sliced'
+$w9tsMissing = @('Test-IsolatedMsiApiLogging.ps1', 'Test-IsolatedMsiApiLoggingCase.ps1' | Where-Object {
+    -not $w9tsPwshList.Contains('Name = ''SUITE''; Path = (Join-Path $PSScriptRoot ''SUITE''); Args = @(); Summary ='.Replace('SUITE', $_))
+})
+Assert-True ($w9tsMissing.Count -eq 0) (
+    'w9-tests-scripts-1: the offline checks run both MSI API logging suites in PowerShell 7 with passing summaries')
 # NO TEST PROJECT PINS A WARNING LEVEL BELOW THE SDK DEFAULT (N-bd-w6-tests-core-1-01). w6-tests-core-1's rule above covers
 # CoreTests alone, and the window soak harness kept a WarningLevel 4 pin on net10.0-windows, so warning waves 5 to 10 were
 # off there and TreatWarningsAsErrors could not fire on them (measured 2026-11-08: a type with an all-lowercase name,
@@ -7078,18 +7074,14 @@ Assert-True ($w10Gate.Length -gt 0 -and $w10SelfTests -ge 0) 'w10-tests-scripts-
 Assert-True ($w10ProbeAt -gt $w10SelfTests -and $w10ExitRead -gt $w10ProbeAt -and $w10ExitAdd -gt $w10ExitRead -and $w10Verdict -gt $w10ExitAdd -and
     $w10Gate.Contains('Test-PetTypeRegistryConcurrency.ps1: it needs PowerShell 7.4, and pwsh is not on PATH, so it did not run')) (
     "w10-tests-scripts-1: the gate runs the registry self-test in two concurrent processes after the self-tests and fails on its exit code (self-tests at $w10SelfTests, probe at $w10ProbeAt, exit read at $w10ExitRead, exit check at $w10ExitAdd, verdict at $w10Verdict)")
-# THE OFFLINE CHECKS RUN THE PARITY SCRIPT TEST'S OFFLINE-RUNNER LEG (N-bd-w9-tests-scripts-2-01). Nothing ran
-# tests\test_shimeji_parity_scripts.py, so its OFFLINE_RUNNER_WITNESS broke unseen. Asserted inside the Python list's
-# literal, comment-stripped, so an entry left in a comment or another list does not count; that list's loop fails on a
-# nonzero exit (pinned by w3-tests-harness-1 above), and the list sits in the block -ParityOnly skips, because the leg
-# runs -ParityOnly itself. WITNESS: the slice holds the agentflow --check-patterns entry.
+# The parity script itself calls -ParityOnly. It belongs in the ordinary runner's Python list.
 $w10Offline = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Invoke-OfflineScriptChecks.ps1') -Raw)
-$w10PythonList = [regex]::Match($w10Offline, '(?s)\$mutationPython = @\((.*?\))\)\r?\n').Groups[1].Value
+$w10PythonList = [regex]::Match($w10Offline, '(?ms)^\$mutationPython = @\(.*?\)\)\r?$').Value
 $w10ListAt = $w10Offline.IndexOf('$mutationPython = @(', [StringComparison]::Ordinal)
-Assert-True ($w10PythonList.Length -gt 0 -and $w10PythonList.Contains("@('mutate-agentflow.py', '--check-patterns')")) 'w10-tests-scripts-1: WITNESS the offline checks'' Python list was sliced'
-Assert-True ($w10PythonList.Contains("@('test_shimeji_parity_scripts.py', '--only=offline-runner')") -and
+Assert-True ($w10PythonList.Contains("@('mutate-agentflow.py', '--check-patterns',")) 'w10-tests-scripts-1: WITNESS the offline checks'' Python list was sliced'
+Assert-True ($w10PythonList.Contains("@('test_shimeji_parity_scripts.py', '--only=offline-runner',") -and
     $w10ListAt -gt $w10Offline.LastIndexOf('if (-not $ParityOnly) {', [StringComparison]::Ordinal)) (
-    'w10-tests-scripts-1: the offline checks run the parity script test''s offline-runner leg outside -ParityOnly, judged by exit code')
+    'w10-tests-scripts-1: the offline checks run the parity script test''s offline-runner leg outside -ParityOnly, with its passing summary')
 # THE WORKER-CLEANUP AND INSTALLER-SHUTDOWN TESTS REMOVE THEIR SCRATCH TREES ON A PASS (N-audit-1106-363, N-audit-1106-366).
 # Each run left artifacts\worker-cleanup-tests-<guid> (a Git repository and its worktree) or build\scoped-shutdown-tests\<guid>
 # (six copies of the synthetic exe) behind. The shutdown test, comment-stripped: past its failure throw (itself after its
@@ -8556,15 +8548,17 @@ Assert-True ($nullEnvOffenders.Count -eq 0) (
 # the Python children (one of which starts Windows PowerShell) get that path set before they start. WITNESS first.
 $offline51Code = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Invoke-OfflineScriptChecks.ps1') -Raw)
 $offline51Installers = $offline51Code.IndexOf("foreach (`$name in @('Test-InstallerMsiCallerSafety.ps1'", [StringComparison]::Ordinal)
-$offline51Python = $offline51Code.IndexOf('& $PythonExecutable -X utf8 (Join-Path $repoTests $check[0]) $check[1]', [StringComparison]::Ordinal)
+$offline51Python = $offline51Code.IndexOf('Invoke-CheckedChild $label $PythonExecutable $arguments $check[2]', [StringComparison]::Ordinal)
 Assert-True ($offline51Installers -gt 0 -and $offline51Python -gt 0 -and
              $offline51Code -cmatch '\$windowsModulePath = Get-WindowsPowerShellModulePath \$originalModulePath') (
     'lane 1129-tools: WITNESS the offline runner has its in-process installer checks, its Python child call and the Windows PowerShell module path')
 $offline51Desktop = [regex]::Match($offline51Code, "if \(\`$PSVersionTable\.PSEdition -eq 'Desktop'\) \{\s*\`$env:PSModulePath = \`$windowsModulePath\s")
 $offline51Child = $offline51Code.LastIndexOf('$env:PSModulePath = $windowsModulePath', $(if ($offline51Python -gt 0) { $offline51Python } else { 0 }), [StringComparison]::Ordinal)
+$offline51Loop = $offline51Code.IndexOf('foreach ($check in $mutationPython)', [StringComparison]::Ordinal)
 Assert-True ($offline51Desktop.Success -and $offline51Desktop.Index -lt $offline51Installers -and
              $offline51Child -gt $offline51Desktop.Index + $offline51Desktop.Length -and
-             $offline51Code.IndexOf('foreach ($check in $mutationPython)', [StringComparison]::Ordinal) -lt $offline51Child) (
+             $offline51Child -lt $offline51Loop -and $offline51Loop -lt $offline51Python -and
+             $offline51Code.IndexOf('finally { $env:PSModulePath = $runnerModulePath }', [StringComparison]::Ordinal) -gt $offline51Python) (
     "lane 1129-tools: the offline runner gives Windows PowerShell its own module path before its installer checks and its Python children (desktop at $($offline51Desktop.Index), installers at $offline51Installers, child at $offline51Child)")
 
 # ---- lane 1129-studio ----

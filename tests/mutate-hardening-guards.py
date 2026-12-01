@@ -903,8 +903,8 @@ CASES = (
     (
         "1129-tools: the offline runner's Python children inherit the runner's module path again",
         os.path.join(REPO, "tests", "Invoke-OfflineScriptChecks.ps1"),
-        b"    $runnerModulePath = $env:PSModulePath\n    $env:PSModulePath = $windowsModulePath\n",
-        b"    $runnerModulePath = $env:PSModulePath\n",
+        b"    $env:PSModulePath = $windowsModulePath\n    foreach ($check in $mutationPython) {\n",
+        b"    foreach ($check in $mutationPython) {\n",
         "the offline runner gives Windows PowerShell its own module path before its installer checks",
     ),
     # ---- lane 1109-v ----
@@ -5381,33 +5381,25 @@ CASES = (
         "w3-tests-core-1: PlayChild converts the child's local position to virtual exactly once",
     ),
     # ---- burndown/w3-tests-harness-1 ----
-    # The offline script checks (gate and CI) lose one of the mutation tooling's checks, or stop reading its exit code.
-    # "bd-w3-tests-harness-1:" for one --only.
     (
         "bd-w3-tests-harness-1: the offline checks drop the diagnostics pattern check (N-audit-1106-344)",
         os.path.join(REPO, "tests", "Invoke-OfflineScriptChecks.ps1"),
-        b"    @('mutate-diagnostics.py', '--check-patterns'),\n",
+        b"    @('mutate-diagnostics.py', '--check-patterns', '^[1-9][0-9]* cases, 0 not matching exactly once\\.$'),\n",
         b"",
         "w3-tests-harness-1: the offline script checks run every mutation-tooling check",
     ),
     (
         "bd-w3-tests-harness-1: the offline checks read no exit code from a runner self-test (N-release-180-02)",
         os.path.join(REPO, "tests", "Invoke-OfflineScriptChecks.ps1"),
-        # Re-pointed at the step 11 master merge: the runner resolves one interpreter up front ($PythonExecutable, master's
-        # Python resolution) and the loop calls it directly; same mutant.
-        b"        & $PythonExecutable -X utf8 (Join-Path $repoTests $check[0]) $check[1] 2>&1 | ForEach-Object { Write-Host \"$_\" }\n"
-        b"        $checkExit = $LASTEXITCODE\n",
-        b"        & $PythonExecutable -X utf8 (Join-Path $repoTests $check[0]) $check[1] 2>&1 | ForEach-Object { Write-Host \"$_\" }\n"
-        b"        $checkExit = 0\n",
+        b"        $childExit = $LASTEXITCODE\n",
+        b"        $childExit = 0\n",
         "w3-tests-harness-1: the offline script checks run every mutation-tooling check",
     ),
     (
         "bd-w3-tests-harness-1: the offline checks never fail on a shard controller check (N-release-180-02)",
         os.path.join(REPO, "tests", "Invoke-OfflineScriptChecks.ps1"),
-        # Re-pointed by burndown/w9-tests-scripts-2 (N-bd-w5-contracts-1-01): the mutation-tooling block now closes its own
-        # -not $ParityOnly block, so one more "}" stands before the throw. Same mutant: the pwsh loop's exit check goes.
-        b"    if ($null -ne $checkExit -and $checkExit -ne 0) { $failures.Add(\"$label (exit $checkExit)\") }\n}\n}\n\nif ($failures.Count -gt 0) {",
-        b"}\n}\n\nif ($failures.Count -gt 0) {",
+        b"    if ($null -eq $childExit -or $childExit -ne 0) { $script:failures.Add(\"$Name (exit $childExit)\") }\n",
+        b"    if ($null -eq $childExit -or $childExit -ne 0) { return }\n",
         "w3-tests-harness-1: the offline script checks run every mutation-tooling check",
     ),
     # ---- burndown/w4-contracts-1 ----
@@ -5748,6 +5740,13 @@ CASES = (
         b"        $shimejiSuiteFloor = 9\n",
         "ShimejiConvert suite floor equals the suites run",
     ),
+    (
+        "converter file links: CI ignores a degraded bundle file-link selftest",
+        os.path.join(REPO, "tests", "Invoke-ShimejiConvertChecks.ps1"),
+        b"$env:GITHUB_ACTIONS -eq 'true' -and ($shimejiSelfTestOutput -cmatch",
+        b"$false -and ($shimejiSelfTestOutput -cmatch",
+        "the shared converter runner fails CI on a degraded bundle file-link selftest after collecting its output",
+    ),
     # ---- burndown/w5-converter-1 ----
     # N-bd-w2-docs-1-01: Pet Studio embeds the base-conf XML again without copying its BSD notice to its output.
     # "bd-w5-converter-1:" for one --only.
@@ -5882,7 +5881,7 @@ CASES = (
         "stale-pet-xml: a companion added by id",
     ),
     # ---- burndown/w8-packaging-ci-1 ----
-    # N-bd-w5-packaging-ci-1-02: the release's test step drops one of the three checks that judge shipped bytes, or names
+    # N-bd-w5-packaging-ci-1-02: the release's test step drops a required runner, or names
     # the converter runner only outside the list its loop invokes; build.yml's corpus step echoes the shared runner or may
     # fail without failing the job; the gate names the runner without invoking it, passes a run that reported no suite
     # count, or a caller grows its own converter build or floor again. "bd-w8-packaging-ci-1:" for one --only.
@@ -5891,7 +5890,7 @@ CASES = (
         RELEASE_YML,
         b"                                     'tests\\runtime-hardening-selftest.ps1', 'tests\\Test-AgentBroker.ps1',\n",
         b"                                     'tests\\runtime-hardening-selftest.ps1',\n",
-        "w8-packaging-ci-1: the release runs the shipped-bytes checks",
+        "w8-packaging-ci-1: the release invokes the AgentBroker harnesses, converter checks and border invariants",
     ),
     (
         "bd-w8-packaging-ci-1: the release names the converter runner only in an echo after its loop",
@@ -5914,14 +5913,14 @@ CASES = (
         b"            }\n"
         b"          }\n"
         b"          Write-Host 'tests\\Invoke-ShimejiConvertChecks.ps1'\n",
-        "w8-packaging-ci-1: the release runs the shipped-bytes checks",
+        "w8-packaging-ci-1: the release invokes the AgentBroker harnesses, converter checks and border invariants",
     ),
     (
         "bd-w8-packaging-ci-1: the release drops the companion border invariants from its runner list",
         RELEASE_YML,
         b"                                     'tests\\Invoke-ShimejiConvertChecks.ps1', 'tests\\companion-border-invariants.ps1')) {\n",
         b"                                     'tests\\Invoke-ShimejiConvertChecks.ps1')) {\n",
-        "w8-packaging-ci-1: the release runs the shipped-bytes checks",
+        "w8-packaging-ci-1: the release invokes the AgentBroker harnesses, converter checks and border invariants",
     ),
     (
         "bd-w8-packaging-ci-1: build.yml's corpus step only echoes the shared converter runner",
@@ -6013,20 +6012,18 @@ CASES = (
         "w8-host-1: the window-underside border roll declines a pick that would not hang before it sounds",
     ),
     # ---- burndown/w9-tests-scripts-1 ----
-    # "bd-w9-tests-scripts-1:" for one --only. The offline checks stop running one of the MSI API logging probe's two
-    # in-memory suites (N-audit-1106-367, N-audit-1106-368).
     (
         "bd-w9-tests-scripts-1: the offline checks drop the MSI API logging facade suite (N-audit-1106-367)",
         os.path.join(REPO, "tests", "Invoke-OfflineScriptChecks.ps1"),
-        b"    @('Test-IsolatedMsiApiLogging.ps1', ''),\n",
+        b"    @{ Name = 'Test-IsolatedMsiApiLogging.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedMsiApiLogging.ps1'); Args = @(); Summary = '^PASS: [1-9][0-9]* in-memory MSI API logging checks; no MSI, registry, process, GUI, configuration or protected fixture access\\.$' },\n",
         b"",
         "w9-tests-scripts-1: the offline checks run both MSI API logging suites in PowerShell 7",
     ),
     (
         "bd-w9-tests-scripts-1: the offline checks drop the MSI API logging orchestration suite (N-audit-1106-368)",
         os.path.join(REPO, "tests", "Invoke-OfflineScriptChecks.ps1"),
-        b"    @('Test-IsolatedMsiApiLogging.ps1', ''),\n    @('Test-IsolatedMsiApiLoggingCase.ps1', ''))\n",
-        b"    @('Test-IsolatedMsiApiLogging.ps1', ''))\n",
+        b"    @{ Name = 'Test-IsolatedMsiApiLoggingCase.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedMsiApiLoggingCase.ps1'); Args = @(); Summary = '^PASS: [1-9][0-9]* in-memory orchestration checks; no install, process, MSI, registry, GUI, configuration or protected fixtures accessed\\.$' },\n",
+        b"",
         "w9-tests-scripts-1: the offline checks run both MSI API logging suites in PowerShell 7",
     ),
     # N-bd-w6-tests-core-1-01: the window soak harness pins WarningLevel 4 again, or a level one below its framework's
@@ -6198,8 +6195,8 @@ CASES = (
     (
         "bd-w10-tests-scripts-1: the offline checks drop the parity script test's runner leg (N-bd-w9-tests-scripts-2-01)",
         os.path.join(REPO, "tests", "Invoke-OfflineScriptChecks.ps1"),
-        b"    @('run_codex_tolerant_note_mutations.py', '--self-test'),\n    @('test_shimeji_parity_scripts.py', '--only=offline-runner'))\n",
-        b"    @('run_codex_tolerant_note_mutations.py', '--self-test'))\n",
+        b"    @('test_shimeji_parity_scripts.py', '--only=offline-runner',",
+        b"    @('test_shimeji_parity_scripts.py', '--only=generator',",
         "w10-tests-scripts-1: the offline checks run the parity script test's offline-runner leg",
     ),
     (

@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $pwsh = @(Get-Command -Name 'pwsh' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
 if ($null -eq $pwsh) { throw 'Dispatch fixtures require PowerShell 7.' }
+$runnerShell = if ($PSVersionTable.PSEdition -eq 'Desktop') { Join-Path $PSHOME 'powershell.exe' } else { $pwsh.Source }
 if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
     $PythonExecutable = [Environment]::GetEnvironmentVariable('TOOLBOX_PYTHON', 'Process')
     if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
@@ -58,21 +59,19 @@ $checks = @(
     @{ Name = 'mutate-hardening-guards.py --check-patterns'; Relative = 'tests/mutate-hardening-guards.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
     @{ Name = 'mutate-offline-scripts.py --check-patterns'; Relative = 'tests/mutate-offline-scripts.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
     @{ Name = 'run_agentbroker_hygiene_mutations.py --check'; Relative = 'tests/run_agentbroker_hygiene_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check'); New = $true },
+    @{ Name = 'run_codex_tolerant_note_mutations.py --check-anchors'; Relative = 'tests/run_codex_tolerant_note_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check-anchors'); New = $true },
     @{ Name = 'run_agentbroker_pin_diagnostic_mutations.py --check'; Relative = 'tests/run_agentbroker_pin_diagnostic_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check'); New = $true },
     @{ Name = 'test_shimeji_parity_policy.py --check'; Relative = 'tests/test_shimeji_parity_policy.py'; Summary = 'RESULT=PASS'; Args = @('--check'); New = $true },
-    # The burn-down's nine offline checks (step 11 master merge of 905c03b9). Healthy scenario only (New = $false): the
-    # corpus check and the two exit-code loops judge by exit code and the two parity checks by their own fixed line, not
-    # by a summary regex, so the missing-summary scenario cannot fail them. The parity pack generator's Pillow probe runs
-    # in the real interpreter, so the healthy run needs Pillow in the one it is given.
+    # The corpus and parity fixtures use their own checks. The parity pack generator probes Pillow in the real interpreter.
     @{ Name = 'build-corpus.sh --check'; Relative = 'src/Fortunes/build-corpus.sh'; Summary = ''; New = $false },
     @{ Name = 'Shimeji parity comparer --self-test'; Relative = 'tools/ShimejiParity/comparer/compare.py'; Summary = 'SELF-TEST PASS'; SelfTest = $true; New = $false },
     @{ Name = 'Shimeji parity pack generator --self-test'; Relative = 'tools/ShimejiParity/scenarios/make_packs.py'; Summary = 'MAKE-PACKS SELF-TEST PASS'; SelfTest = $true; New = $false },
-    @{ Name = 'mutate-agentflow.py --check-patterns'; Relative = 'tests/mutate-agentflow.py'; Summary = ''; Args = @('--check-patterns'); New = $false },
-    @{ Name = 'mutate-diagnostics.py --check-patterns'; Relative = 'tests/mutate-diagnostics.py'; Summary = ''; Args = @('--check-patterns'); New = $false },
-    @{ Name = 'run_codex_tolerant_note_mutations.py --self-test'; Relative = 'tests/run_codex_tolerant_note_mutations.py'; Summary = ''; SelfTest = $true; New = $false },
-    @{ Name = 'test_shimeji_parity_scripts.py --only=offline-runner'; Relative = 'tests/test_shimeji_parity_scripts.py'; Summary = ''; Args = @('--only=offline-runner'); New = $false },
-    @{ Name = 'Test-IsolatedMsiApiLogging.ps1'; Relative = 'tests/Test-IsolatedMsiApiLogging.ps1'; Summary = ''; New = $false },
-    @{ Name = 'Test-IsolatedMsiApiLoggingCase.ps1'; Relative = 'tests/Test-IsolatedMsiApiLoggingCase.ps1'; Summary = ''; New = $false }
+    @{ Name = 'mutate-agentflow.py --check-patterns'; Relative = 'tests/mutate-agentflow.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
+    @{ Name = 'mutate-diagnostics.py --check-patterns'; Relative = 'tests/mutate-diagnostics.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
+    @{ Name = 'run_codex_tolerant_note_mutations.py --self-test'; Relative = 'tests/run_codex_tolerant_note_mutations.py'; Summary = '  "result": "PASS",'; SelfTest = $true; New = $true },
+    @{ Name = 'test_shimeji_parity_scripts.py --only=offline-runner'; Relative = 'tests/test_shimeji_parity_scripts.py'; Summary = 'SHIMEJI PARITY SCRIPT CHECKS PASS; tracked source unchanged'; Args = @('--only=offline-runner'); New = $true },
+    @{ Name = 'Test-IsolatedMsiApiLogging.ps1'; Relative = 'tests/Test-IsolatedMsiApiLogging.ps1'; Summary = 'PASS: 1 in-memory MSI API logging checks; no MSI, registry, process, GUI, configuration or protected fixture access.'; New = $true },
+    @{ Name = 'Test-IsolatedMsiApiLoggingCase.ps1'; Relative = 'tests/Test-IsolatedMsiApiLoggingCase.ps1'; Summary = 'PASS: 1 in-memory orchestration checks; no install, process, MSI, registry, GUI, configuration or protected fixtures accessed.'; New = $true }
 )
 $scratchBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $scratch = Join-Path $scratchBase ('offline-dispatch-' + [guid]::NewGuid().ToString('N'))
@@ -93,21 +92,29 @@ try {
         [void][IO.Directory]::CreateDirectory((Split-Path $path -Parent))
         $requiresSelfTest = $check.ContainsKey('SelfTest') -and $check.SelfTest
         if ($path.EndsWith('.py', [StringComparison]::Ordinal)) {
+            # A Python script may have more than one offline command. Match the complete argument list for each.
+            if ([IO.File]::Exists($path)) { continue }
+            $routes = @(foreach ($row in $checks) {
+                if ($row.Relative -cne $check.Relative) { continue }
+                $arguments = @()
+                if ($row.ContainsKey('Args')) { $arguments = @($row.Args) }
+                elseif ($row.ContainsKey('SelfTest') -and $row.SelfTest) { $arguments = @('--self-test') }
+                @{ name = $row.Name; args = $arguments; summary = $row.Summary }
+            })
             $stub = @'
 import os, sys
-name = NAME
-if sys.argv[1:] != ARGS:
+routes = ROUTES
+matching = [row for row in routes if row["args"] == sys.argv[1:]]
+if len(matching) != 1:
     raise SystemExit(23)
+name = matching[0]["name"]
 print("DISPATCH-WITNESS:" + name, flush=True)
 if os.environ.get("OFFLINE_DISPATCH_FAILURE") == name:
     raise SystemExit(17)
 if os.environ.get("OFFLINE_DISPATCH_SILENT") != name:
-    print(SUMMARY)
+    print(matching[0]["summary"])
 '@
-            # A check's own Args (lane T's --check-patterns and --check), else --self-test or none.
-            $expectedArgs = if ($check.ContainsKey('Args')) { ConvertTo-Json -InputObject @($check.Args) -Compress }
-                elseif ($requiresSelfTest) { '["--self-test"]' } else { '[]' }
-            $stub = $stub.Replace('NAME', ($check.Name | ConvertTo-Json -Compress)).Replace('ARGS', $expectedArgs).Replace('SUMMARY', ($check.Summary | ConvertTo-Json -Compress))
+            $stub = $stub.Replace('ROUTES', (ConvertTo-Json -InputObject $routes -Depth 4 -Compress))
         }
         elseif ($path.EndsWith('.mjs', [StringComparison]::Ordinal)) {
             $stub = @'
@@ -161,7 +168,7 @@ if ([Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process') 
         $savedPreference = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $output = @(& $pwsh.Source -NoProfile -File (Join-Path $scratch 'tests/Invoke-OfflineScriptChecks.ps1') -PythonExecutable $PythonExecutable 2>&1)
+            $output = @(& $runnerShell -NoProfile -File (Join-Path $scratch 'tests/Invoke-OfflineScriptChecks.ps1') -PythonExecutable $PythonExecutable 2>&1)
             $code = $LASTEXITCODE
         }
         finally { $ErrorActionPreference = $savedPreference }
