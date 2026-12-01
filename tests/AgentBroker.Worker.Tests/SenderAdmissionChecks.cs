@@ -99,12 +99,19 @@ internal static class SenderAdmissionChecks
         // class has its own label, and every run prints which one it had (CodexProvenanceChecks reads the same bit).
         bool elevated = AgentBroker.ClaudeAdapter.KernelProcessImage.IsCurrentProcessElevated();
         Console.WriteLine("ADMISSION_OS_TOKEN: elevated=" + (elevated ? "true" : "false"));
+        var verifiedImage = AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(request, _ => true);
+        bool socketOwned = AgentBroker.Worker.Adapters.LoopbackConnectionOwner.Resolve(clientEndpoint, endpoint) == Environment.ProcessId;
+        if (elevated)
+            check(socketOwned && verifiedImage == SenderPrincipal.Unverified,
+                "ADMISSION_OS_LOOPBACK_ELEVATED: the owned socket stays unverified for an elevated caller");
+        else
+            check(socketOwned && verifiedImage == SenderPrincipal.SameWindowsUser,
+                "ADMISSION_OS_LOOPBACK: a verified image on this real same-account socket qualifies for automatic delivery");
         var loopback = AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(request);
         var admit = AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.AdmitDirectClient;
         // The real socket belongs to this test program. The paired observations exercise the publisher
         // decision even on elevated runners, where the OS refuses the test process before image inspection.
-        check(AgentBroker.Worker.Adapters.LoopbackConnectionOwner.Resolve(clientEndpoint, endpoint) == Environment.ProcessId &&
-            loopback == SenderPrincipal.Unverified && admit(same, false, _ => true) && !admit(same, false, _ => false) &&
+        check(socketOwned && loopback == SenderPrincipal.Unverified && admit(same, false, _ => true) && !admit(same, false, _ => false) &&
             !admit(same, true, _ => true) && !admit(different, false, _ => true),
             "ADMISSION_DIRECT_CLIENT: only a verified direct client qualifies and the real test socket stays mailbox-only");
         request.Connection.RemotePort = 0;

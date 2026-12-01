@@ -2917,13 +2917,18 @@ WITNESSES += tuple(
          "!hasOrigin && peer.IsCurrentUser && verify(peer);",
          "!hasOrigin && peer.IsCurrentUser;",
          "ADMISSION_DIRECT_CLIENT: only a verified direct client qualifies and the real test socket stays mailbox-only"),
+        # The positive OS path requires an unelevated Windows runner (ADMISSION_OS_TOKEN: elevated=false).
+        ("sender-direct-client-denied", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         "return LocalAccountPrincipal(peer, StableSocket(), false);",
+         "return SenderPrincipal.Unverified;",
+         "ADMISSION_OS_LOOPBACK: a verified image on this real same-account socket qualifies for automatic delivery"),
         ("sender-empty-evidence", "src/AgentBroker.Core/BrokerStore.AdmissionEvidence.cs",
          "if (stream.Length == 0) return;",
          "if (stream.Length == 0) throw new InvalidDataException();",
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 77
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 78
 
 MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
 WITNESSES += (

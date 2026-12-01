@@ -47,7 +47,9 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
 
     private static CodexEnrollmentCheck Refuse(string reason) => new(CodexEnrollmentRoute.None, reason);
 
-    internal static SenderPrincipal IdentifyLocalSender(HttpContext request)
+    internal static SenderPrincipal IdentifyLocalSender(HttpContext request) => IdentifyLocalSender(request, IsVerifiedClient);
+
+    internal static SenderPrincipal IdentifyLocalSender(HttpContext request, Func<KernelProcessImage, bool> verify)
     {
         if (!OperatingSystem.IsWindows() || request.Request.IsHttps ||
             request.Connection.RemoteIpAddress is not { } remote || request.Connection.LocalIpAddress is not { } local)
@@ -64,7 +66,7 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
             bool StableSocket() => !peer.HasExited && LoopbackConnectionOwner.Resolve(client, server) == pid;
             if (!bridge)
             {
-                if (!AdmitDirectClient(peer, hasOrigin, IsVerifiedClient)) return SenderPrincipal.Unverified;
+                if (!AdmitDirectClient(peer, hasOrigin, verify)) return SenderPrincipal.Unverified;
                 return LocalAccountPrincipal(peer, StableSocket(), false);
             }
 
