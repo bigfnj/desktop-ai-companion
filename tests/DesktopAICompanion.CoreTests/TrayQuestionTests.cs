@@ -16,9 +16,11 @@ namespace DesktopAICompanion
     {
         private static readonly DateTimeOffset TrayEpoch = new DateTimeOffset(2026, 12, 1, 16, 0, 0, TimeSpan.Zero);
 
-        /// <summary>A card that records what the arbiter asks of it.</summary>
+        /// <summary>A card that records what the arbiter asks of it. Throws from Show while <see cref="Fails"/>, the way the
+        /// real card can before its window is on screen (it creates the window's handle first, TrayQuestionCard.Show).</summary>
         private sealed class TrayRecordingCard : IQuestionCardView
         {
+            public bool Fails;
             public int Attempts, Displayed;
             public readonly List<string> DisplayedKeys = new List<string>();
             public QuestionEntry Shown;
@@ -27,6 +29,7 @@ namespace DesktopAICompanion
             public void Show(QuestionEntry question, int othersWaiting, Action<string> onChoice)
             {
                 Attempts++;
+                if (Fails) throw new System.IO.IOException("the card could not be created (CoreTests fixture)");
                 Displayed++;
                 DisplayedKeys.Add(question.Key);
                 Shown = question;
@@ -113,6 +116,42 @@ namespace DesktopAICompanion
                     AssertEqual("TimedOut/skip shown=true", got,
                         "A press " + ms + " ms after the question was asked, at or past its 6 s deadline, did not answer TimedOut with the timeout choice.");
             }
+        }
+
+        /// <summary>F-B15. WasShown is "whether the card was on screen at any point" (PluginApi.cs, TrayAnswer). A card whose
+        /// Show threw was never on screen: it is not logged as shown, the first-shown hook (the bubble heads-up) does not
+        /// fire, an ordinary question's countdown does not run for a card nobody can see, and a RunsWhileHeld one ends
+        /// Expired, unseen. Once the card can be shown, it is, and counts down as before.</summary>
+        private static void TestTrayQuestionFailedShow()
+        {
+            var rig = new TrayRig();
+            rig.Card.Fails = true;
+            Task<TrayAnswer> ordinary = rig.Ask("calendar.reminder", 15, false, null);
+            AssertTrue(rig.Card.Attempts >= 1 && rig.Card.Displayed == 0, "WITNESS: the failing card was never asked to show the question.");
+            AssertEqual(0, rig.FirstShown, "The first-shown hook fired for a card that could not be shown.");
+            AssertFalse(rig.Arbiter.CardShown, "The arbiter believes a card is on screen after its Show threw.");
+            AssertFalse(rig.Log.Exists(l => l.StartsWith("[question] shown", StringComparison.Ordinal)),
+                "A card that could not be shown was logged as shown.");
+            rig.Ticks(16);
+            AssertEqual("unanswered", TrayAnswerText(ordinary),
+                "An ordinary question whose card could not be shown was charged its visible countdown and ended.");
+            AssertEqual(1, rig.Log.FindAll(l => l.Contains("could not be shown")).Count,
+                "The failed show was not logged exactly once across the retries.");
+            rig.Card.Fails = false;
+            rig.Ticks(1);
+            AssertTrue(rig.Card.Displayed == 1 && rig.FirstShown == 1 && rig.Arbiter.CardShown,
+                "WITNESS: once the card could be shown, the question was not shown with its first-shown hook.");
+            rig.Ticks(15);
+            AssertEqual("TimedOut/skip shown=true", TrayAnswerText(ordinary),
+                "WITNESS: a question shown after a failed attempt did not count down and time out as seen.");
+
+            var held = new TrayRig();
+            held.Card.Fails = true;
+            Task<TrayAnswer> urgent = held.Ask("remembrance.limit", 15, true, null, "remembrance");
+            held.Ticks(16);
+            AssertEqual("Expired/skip shown=false", TrayAnswerText(urgent),
+                "A RunsWhileHeld question whose card could not be shown did not end Expired, unseen.");
+            AssertEqual(0, held.FirstShown, "The first-shown hook fired for a RunsWhileHeld card that was never shown.");
         }
     }
 }

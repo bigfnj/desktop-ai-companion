@@ -33064,6 +33064,12 @@ CASES += (
      b"            if (e.Deadline.HasValue && now >= e.Deadline.Value.AddYears(100))\n            {\n                End(e, TrayQuestionOutcome.TimedOut, e.TimeoutChoiceId);\n                Reevaluate();\n",
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Tray questions: a press at or after the absolute deadline answers TimedOut"),
+    ("fbcore: F-B15 a card whose Show threw falls through to the shown line and the first-shown hook again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                return;\n            }\n            e.ShowFailed = false;\n",
+     b"            }\n            e.ShowFailed = false;\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: a card that could not be shown is not reported as shown"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
