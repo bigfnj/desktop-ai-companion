@@ -33088,6 +33088,14 @@ CASES += (
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
      "aibrain 1201-fa: the newest-started cloud probe's answer stands when an older one lands after it, for routing and listing"),
+    # F-A4: a zero-weight edge counts again, so kind order lets it beat a live edge of another kind in the timeline's display.
+    ("1201-fa: F-A4: a zero-weight sequence edge beats a live border edge in the timeline again",
+     BEHAVIOUR_CHAIN,
+     b"                    if (e == null || e.To != toId || e.Kind != kind || e.Probability <= 0) continue;\n",
+     b"                    if (e == null || e.To != toId || e.Kind != kind) continue;\n",
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "a zero-weight edge never wins the display: a live border edge beside it is natural on contact, and zero-weight edges alone are forced"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

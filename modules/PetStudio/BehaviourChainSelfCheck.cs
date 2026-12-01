@@ -97,6 +97,26 @@ namespace DesktopAICompanion.PetStudioModule
             ChainJoin live = BehaviourChain.Classify(from, 5);
             ok &= Check(sb, "a zero-weight twin loses to the edge that can be taken (weight 5)",
                 live.Kind == ChainLink.Sequence && live.Probability == 5);
+            // codexA F-A4: kind order beat weight ACROSS kinds, so a zero-weight sequence edge outranked a live border edge
+            // to the same target and the tooltip said "plays next on its own (weight 0)". In both edge orders, and a pair
+            // joined by zero-weight edges alone, which nothing will ever take, is forced.
+            var mixed = new AnimNode { Id = 11, Name = "mixed" };
+            mixed.Edges.Add(new AnimEdge { To = 12, Probability = 0, Kind = "sequence" });
+            mixed.Edges.Add(new AnimEdge { To = 12, Probability = 50, Kind = "border", Only = "taskbar" });
+            var reversed = new AnimNode { Id = 13, Name = "reversed" };
+            reversed.Edges.Add(new AnimEdge { To = 12, Probability = 50, Kind = "border", Only = "taskbar" });
+            reversed.Edges.Add(new AnimEdge { To = 12, Probability = 0, Kind = "sequence" });
+            var dead = new AnimNode { Id = 14, Name = "dead" };
+            dead.Edges.Add(new AnimEdge { To = 12, Probability = 0, Kind = "sequence" });
+            dead.Edges.Add(new AnimEdge { To = 12, Probability = 0, Kind = "gravity" });
+            ChainJoin onContact = BehaviourChain.Classify(mixed, 12);
+            ChainJoin onContactReversed = BehaviourChain.Classify(reversed, 12);
+            ChainJoin never = BehaviourChain.Classify(dead, 12);
+            ok &= Check(sb, "a zero-weight edge never wins the display: a live border edge beside it is natural on contact, and zero-weight edges alone are forced",
+                onContact.Kind == ChainLink.Border && onContact.Probability == 50 && onContact.Only == "taskbar"
+                && onContact.Describe().Contains("natural on contact")
+                && onContactReversed.Kind == ChainLink.Border && onContactReversed.Probability == 50
+                && never.Kind == ChainLink.Forced && never.Describe().StartsWith("FORCED"));
             ok &= Check(sb, "border is preferred over gravity when a pair has both",
                 BehaviourChain.Classify(from, 6).Kind == ChainLink.Border);
 
