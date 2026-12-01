@@ -3369,6 +3369,32 @@ namespace DesktopAICompanion.Plugins
                 return "EXC: " + inner.GetType().Name + ": " + inner.Message;
             }
         }
+        private static bool RetryAfterModuleDllIsGone(StringBuilder sb, string scratch)
+        {
+            string test = Directory.CreateDirectory(Path.Combine(scratch, "uninstall-missing-dll")).FullName;
+            string root = Path.Combine(test, "modules"), data = Path.Combine(test, "data");
+            string stage = Path.Combine(test, "stage"), marker = Path.Combine(test, "queue.txt");
+            const string folder = "optional-module";
+            InstallRemovalFixture(root, folder);
+            string install = Path.Combine(root, folder);
+            string prefs = Directory.CreateDirectory(Path.Combine(data, folder)).FullName;
+            string sidecar = Path.Combine(install, "settings");
+            PendingModuleRemovals.MarkForRemoval(folder, marker);
+            var removed = new List<string>();
+            using (var held = new FileStream(sidecar, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                PendingModuleRemovals.ProcessPending(root, marker, data, stage, null, removed);
+            string proof = ModuleRemovalTarget.ReceiptPath(marker, folder);
+            bool ok = Check(sb, "REMOVAL_INSTALL_LOCK_RETAINS_DLL_AND_RECEIPT",
+                File.Exists(proof) && File.Exists(Path.Combine(install, folder + ".dll")) && removed.Count == 0);
+            File.Move(Path.Combine(install, folder + ".dll"), Path.Combine(test, "saved-module.dll"));
+            var reported = new Dictionary<string, string>();
+            var pending = PendingModuleRemovals.ProcessPending(root, marker, data, stage, null, removed,
+                (id, message) => reported[id] = message);
+            return Check(sb, "REMOVAL_PRESENT_INSTALL_RECHECKED_ON_RETRY",
+                pending.Count == 1 && removed.Count == 0 && File.Exists(sidecar) && Directory.Exists(prefs) && File.Exists(proof) &&
+                reported.TryGetValue(folder, out string notice) && notice == folder + " was not removed: it does not look like an installed module.") && ok;
+        }
+
         private static bool ResumeVerifiedRemoval(StringBuilder sb, string scratch)
         {
             string test = Directory.CreateDirectory(Path.Combine(scratch, "removal-resume")).FullName;
@@ -3384,7 +3410,8 @@ namespace DesktopAICompanion.Plugins
             using (var held = new FileStream(preferences, FileMode.Open, FileAccess.Read, FileShare.None))
                 pending = PendingModuleRemovals.ProcessPending(root, marker, data, stage, null, removed);
             string proof = ModuleRemovalTarget.ReceiptPath(marker, folder);
-            bool ok = Check(sb, "REMOVAL_CLEANUP_DEFERRED", pending.Count == 1 && removed.Count == 0 &&
+            bool ok = RetryAfterModuleDllIsGone(sb, scratch);
+            ok &= Check(sb, "REMOVAL_CLEANUP_DEFERRED", pending.Count == 1 && removed.Count == 0 &&
                 !Directory.Exists(Path.Combine(root, folder)) && File.Exists(preferences) && File.Exists(proof));
             pending = PendingModuleRemovals.ProcessPending(root, marker, data, stage, null, removed);
             return Check(sb, "REMOVAL_VERIFIED_CLEANUP_RETRY", pending.Count == 0 && removed.Count == 1 &&

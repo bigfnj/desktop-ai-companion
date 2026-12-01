@@ -1952,6 +1952,42 @@ namespace DesktopAICompanion
 
         internal const string PendingRemovalNote = "Set to be uninstalled at the next start.";
 
+        private static bool RemovalOutcomeOnNextOpen(StringBuilder sb, string root)
+        {
+            const string folder = "unused-folder";
+            const string cleanup = "finished-install";
+            var probe = new ModulesPaneProbe(root, "removal-outcome");
+            string data = Path.Combine(root, "preferences");
+            string installed = Directory.CreateDirectory(Path.Combine(probe.ModulesRoot, folder)).FullName;
+            string preferences = Directory.CreateDirectory(Path.Combine(data, folder)).FullName;
+            string staged = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareStagingDirectory(folder, probe.StagingRoot);
+            probe.Build();
+            bool ok = Check(sb, "REMOVAL_PANE_LISTS_FOLDER", probe.CountText(folder) == 1);
+            DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(folder, probe.RemovalMarker);
+            probe.Installed(cleanup, "Finished install", "1.0.0");
+            probe.Loaded.Clear(); // A new host has not loaded either module at startup.
+            DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(cleanup, probe.RemovalMarker);
+            string locked = Path.Combine(Directory.CreateDirectory(Path.Combine(data, cleanup)).FullName, "settings");
+            var logged = new List<string>();
+            var removed = new List<string>();
+            using (var held = new FileStream(locked, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                DesktopAICompanion.Plugins.PendingModuleRemovals.ProcessPending(probe.ModulesRoot, probe.RemovalMarker,
+                    data, probe.StagingRoot, logged.Add, removed, (id, message) => probe.RemovalNotices[id] = message);
+
+            const string refusal = folder + " was not removed: it does not look like an installed module.";
+            ok &= Check(sb, "REMOVAL_REFUSAL_KEEPS_MODULE_DATA_STAGING_AND_GRANT", Directory.Exists(installed) &&
+                Directory.Exists(preferences) && Directory.Exists(staged) && removed.Count == 0 &&
+                DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked(folder, probe.RemovalMarker));
+            ok &= Check(sb, "REMOVAL_LOGS_NAMED_REFUSAL", logged.Exists(line => line.StartsWith(refusal, StringComparison.Ordinal)));
+            probe.Build();
+            ok &= Check(sb, "REMOVAL_PANE_SHOWS_NAMED_REFUSAL", probe.CountText(refusal) == 1 && probe.CountText(PendingRemovalNote) == 0);
+            string cleanupNotice;
+            ok &= Check(sb, "REMOVAL_PANE_SHOWS_PENDING_CLEANUP_WITHOUT_INSTALL", !Directory.Exists(Path.Combine(probe.ModulesRoot, cleanup)) &&
+                probe.RemovalNotices.TryGetValue(cleanup, out cleanupNotice) && cleanupNotice.StartsWith(cleanup + " was removed, but its cleanup could not finish", StringComparison.Ordinal) &&
+                probe.CountText(cleanupNotice) == 1);
+            return ok;
+        }
+
         /// <summary>
         /// N-audit-1106-258: a module whose uninstall waits for the next start (the restart was declined) says so on its
         /// row, and a row that still offers Update or Reinstall says that pressing it cancels the uninstall, which is what
@@ -1963,6 +1999,7 @@ namespace DesktopAICompanion
             string root = DesktopAICompanion.Plugins.SelfTestScratch.Create("uninstall-pending");
             try
             {
+                ok &= RemovalOutcomeOnNextOpen(sb, root);
                 var probe = new ModulesPaneProbe(root, "pending");
                 probe.Installed("plain", "Plain", "1.0.0");
                 probe.Offer("alpha", "Alpha", "1.0.0", "1.1.0");
@@ -4096,6 +4133,7 @@ namespace DesktopAICompanion
             internal readonly string StagingRoot;
             internal readonly string Marker;
             internal readonly string RemovalMarker;
+            internal readonly Dictionary<string, string> RemovalNotices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             internal readonly Dictionary<string, ModuleInfo> Loaded = new Dictionary<string, ModuleInfo>(StringComparer.OrdinalIgnoreCase);
             internal readonly RemoteCatalog Catalog = new RemoteCatalog();
             /// <summary>Module ids, in the order their downloads began.</summary>
@@ -4191,6 +4229,7 @@ namespace DesktopAICompanion
                     MarkForUpdate = delegate (string id) { DesktopAICompanion.Plugins.PendingModuleUpdates.MarkForUpdate(id, Marker); },
                     IsStaged = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleUpdates.IsStaged(id, Marker, StagingRoot); },
                     IsBeingRemoved = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked(id, RemovalMarker); },
+                    RemovalNotices = () => RemovalNotices,
                     UnmarkRemoval = delegate (string id) { DesktopAICompanion.Plugins.PendingModuleRemovals.Unmark(id, RemovalMarker); },
                     LoadedInfo = delegate (string id)
                     {

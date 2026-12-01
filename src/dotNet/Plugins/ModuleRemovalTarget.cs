@@ -37,7 +37,7 @@ namespace DesktopAICompanion.Plugins
         internal static void RequireModuleFile(string moduleFile)
         {
             if (moduleFile == null || (File.GetAttributes(moduleFile) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                throw new InvalidDataException("The host could not identify an installed module in this folder.");
+                throw new InvalidDataException("it does not look like an installed module.");
         }
 
         private const uint ReadAttributes = 0x80, DeleteAccess = 0x10000;
@@ -87,7 +87,7 @@ namespace DesktopAICompanion.Plugins
         }
 
         // The receipt is separate from the editable queue. It binds restarts to the exact directory
-        // the host recognized, even if removal already consumed its DLL or the whole install.
+        // the host recognized. A still-present install must also pass fresh DLL recognition.
         internal static string ReceiptPath(string marker, string folder) =>
             marker + "." + Digest(folder.ToUpperInvariant()) + ".removing";
 
@@ -158,10 +158,10 @@ namespace DesktopAICompanion.Plugins
                     string target = FinalPath(install);
                     RequireInstalledChild(finalRoot, target, folder);
                     string moduleFile = ModuleHost.FindModuleDll(target);
+                    RequireModuleFile(moduleFile);
                     string installIdentity = Identity(install);
                     if (recorded == null)
                     {
-                        RequireModuleFile(moduleFile);
                         if (!DesktopAICompanion.ModuleKit.AtomicFile.TryWriteAllText(proof, binding + ":" + installIdentity, null))
                             throw new IOException("The host could not save the verified uninstall receipt.");
                     }

@@ -202,10 +202,14 @@ namespace DesktopAICompanion.Plugins
         /// process trying to remove it, and hand the returned ids to LoadFrom so a folder whose delete threw
         /// is not loaded and locked again by this launch either. A no-op when nothing is pending.
         /// </summary>
-        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, Action<string> log)
+        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, Action<string> log) =>
+            ProcessPending(modulesRoot, log, null);
+
+        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, Action<string> log, Action<string, string> reportFailure)
         {
             var removed = new List<string>();
-            IReadOnlyList<string> unfinished = ProcessPending(modulesRoot, FilePath, DefaultModuleDataRoot, PendingModuleUpdates.DefaultStagingRoot, log, removed);
+            IReadOnlyList<string> unfinished = ProcessPending(modulesRoot, FilePath, DefaultModuleDataRoot,
+                PendingModuleUpdates.DefaultStagingRoot, log, removed, reportFailure);
             // A removed module's grant of the shared Claude Code sign-in goes with it (host 1.8.0), and so does a no the user
             // recorded for it, so a module installed later under the same id is asked afresh; the saved token itself stays for
             // the other modules allowed it, since uninstalling one module is not a Remove token. Only for the ids removed.
@@ -244,7 +248,10 @@ namespace DesktopAICompanion.Plugins
             string moduleDataRoot,
             string stagingRoot,
             Action<string> log,
-            List<string> removed)
+            List<string> removed) => ProcessPending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, null);
+
+        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, string markerPath,
+            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure)
         {
             List<string> ids = ReadIds(markerPath);
             var unfinished = new List<string>();
@@ -267,11 +274,13 @@ namespace DesktopAICompanion.Plugins
                 // module may declare; an unknown identity leaves both alone.
                 string id = FolderOf(line);
                 string identity = IdentityOf(line);
+                bool installRemoved = false;
                 try
                 {
                     // Install folder first, data folder second, in ONE try: a locked install folder must not
                     // cost the user their settings while the module itself survives.
                     ModuleRemovalTarget.Remove(modulesRoot, id, markerPath, line);
+                    installRemoved = true;
                     // The data directory's PATH, never the mkdir helper CompanionHost.ModuleDataDir, which creates
                     // the folder it names: a removal must not bring into existence the thing it is about to delete.
                     if (identity != null)
@@ -301,9 +310,10 @@ namespace DesktopAICompanion.Plugins
                 {
                     unfinished.Add(id);
                     unfinishedLines.Add(line);
-                    if (log != null)
-                        log("could not finish removing '" + id + "': " + ex.Message +
-                            " -- it stays marked, is not loaded this launch, and is retried next launch");
+                    string message = installRemoved ? id + " was removed, but its cleanup could not finish: " + ex.Message
+                        : id + " was not removed: " + ex.Message;
+                    log?.Invoke(message + " The uninstall stays marked for the next start.");
+                    reportFailure?.Invoke(id, message);
                 }
             }
             // Rewrite rather than delete: the ids that DID go must not be retried, and the ones that did not
