@@ -859,11 +859,15 @@ namespace DesktopAICompanion
         /// remove them cannot starve the 16 real slots.</summary>
         private const int MAX_PREVIEW_PETS = 4;
 
+        /// <summary>Only a transient child's window is subject to the preview cap. Installed and default
+        /// types still use the global pet limit checked by OpenBornTickPet.</summary>
         internal static bool RefusePreviewBirth(CompanionTypeRegistry.Entry entry, string capRefusal)
         {
             return entry != null && entry.IsTransient && capRefusal != null;
         }
 
+        /// <summary>Why no preview may spawn now (the pet cap, or the preview cap), or null. The ONE statement of both caps,
+        /// shared by a single preview and a whole-pack preview (1.10.0), so the two cannot drift apart.</summary>
         private string PreviewCapRefusal()
         {
             int previews = 0;
