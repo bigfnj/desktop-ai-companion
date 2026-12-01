@@ -26,22 +26,19 @@
     provenance APIs plus an in-memory metadata reader against owned copies. They require PowerShell 7 and the
     recorded baseline commit locally, attempt no fetch, and perform no SDK build, install or payload execution.
 
-    The mutation tooling's own checks joined on 2026-11-07 (N-audit-1106-344, N-release-180-02): the agentflow and
-    diagnostics harnesses' --check-patterns, the installer-shutdown and tolerant-note runners' --self-test, and the shard
-    controller's -SelfTest, remainder and TEMP-budget checks, each in a child judged by its exit code. They read the
-    repository and build nothing; the TEMP-budget check creates and removes synthetic folders under TEMP. The isolated
-    MSI API logging probe's facade and orchestration suites joined that PowerShell 7 list on 2026-11-08
-    (N-audit-1106-367, N-audit-1106-368): in-memory fakes only, no MSI, registry, process or GUI access. Since the merge
-    of master 905c03b9, the installer-shutdown --self-test and the shard controller's three checks run as master's
-    summary-checked rows instead, so the two exit-code lists no longer name them.
+    Invoke-CheckedChild requires a zero exit code and the expected summary from the AgentFlow and diagnostics
+    pattern checks, installer-shutdown and tolerant-note self-tests, and the shard controller's self-test,
+    remainder and TEMP-budget checks. The TEMP-budget check creates and removes synthetic folders under TEMP.
+    The MSI API logging probe's facade and orchestration suites use in-memory fakes in PowerShell 7 children.
+    Each suite provides its own required summary.
 
     The bundled fortune corpus joined the same day (N-audit-1106-137): src\Fortunes\build-corpus.sh --check, run in
     Git Bash located from git itself and judged by its exit code; it writes only a staging folder beside the corpus,
     which it removes.
 
     The four installer checks signal failure by throwing, so they run in this process inside a try/catch. The privacy
-    self-test is `#requires -Version 7`, which Windows PowerShell refuses to run in-process, so it always runs in a
-    pwsh child and is judged by its exit code; a missing pwsh is a FAILURE that says so, never a skip. Every check runs
+    self-test requires PowerShell 7. Its pwsh child must exit zero and print the public privacy self-test summary
+    with a positive case count. The runner reports a missing pwsh as a failure. Every check runs
     whatever the one before it did, and the failures are thrown together at the end, which fails a CI step and is
     collected by the gate like its other .ps1 steps. The parity comparer runs through Python and must both exit zero
     and print its exact SELF-TEST PASS line. The synthetic pack generator also runs its self-test and must exit zero
