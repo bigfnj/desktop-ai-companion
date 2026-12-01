@@ -939,8 +939,8 @@ ATTACHMENT_WITNESSES = (
             (("             pending.Code == AttachmentCodes.FetchPending)", '             pending.Code == "attachment_fetch_pending_mutant")', 1),),
             "ATTACHMENT_DEFERRAL_MAPPED: attachment_fetch_pending releases the message unsubmitted for a later forward"),
     Witness("attachment-refusal-codes", "tools/AgentBroker.Worker/Federation/PeerAdmissionRefusal.cs", "worker", ATTACHMENT_GROUP,
-            (('                "recipient_queue_full" or "message_limit") && !AgentBroker.Core.AttachmentCodes.IsAdmissionCode(code)) return false;',
-              '                "recipient_queue_full" or "message_limit")) return false;', 1),),
+            ((' &&\n                !AgentBroker.Core.AttachmentCodes.IsAdmissionCode(code)) return false;',
+              ') return false;', 1),),
             "ATTACHMENT_REFUSAL_CODES_TRAVEL: the attachment admission codes are read as refusals; an unknown code stays unknown"),
     Witness("attachment-policy-cert", "tools/AgentBroker.Worker/Attachments/AttachmentPolicy.cs", "worker", ATTACHMENT_GROUP,
             (("            entry.CertificateSha256.Equals(peer.CertificateSha256, StringComparison.OrdinalIgnoreCase) &&", "            true &&", 1),),
@@ -1861,11 +1861,11 @@ WITNESSES = (
             (("            : m.Recipient.BrokerId != state.BrokerId\n", "            : m.Recipient.BrokerId != Guid.Empty\n", 1),),
             "LOCAL_REFUSAL_ATTRIBUTED: a local refusal still reads as refused by this broker"),
     Witness("hygiene-text-limit-chars-both", STORE, "core", ("--hygiene-only",),
-            (("Encoding.UTF8.GetByteCount(m.Text) > limits.MaximumTextBytes", "m.Text.Length > limits.MaximumTextBytes", 2),),
+            (("Encoding.UTF8.GetByteCount(m.Text) > limits.MaximumTextBytes", "m.Text.Length > limits.MaximumTextBytes", 1),),
             "TEXT_LIMIT_UTF8_OVER: a 16,386-byte text of the same character count is refused invalid_message"),
     Witness("hygiene-text-limit-chars-load", STORE, "core", ("--hygiene-only",),
-            (("Encoding.UTF8.GetByteCount(m.Text) > limits.MaximumTextBytes || m.ExpiresAt <= m.CreatedAt",
-              "m.Text.Length > limits.MaximumTextBytes || m.ExpiresAt <= m.CreatedAt", 1),),
+            (("if (!ValidMessageShape(receipt.Message) ||",
+              "if (!ValidMessageShape(receipt.Message is { Text: { } text } ? receipt.Message with { Text = new string('x', text.Length) } : receipt.Message) ||", 1),),
             "TEXT_LIMIT_LOAD_OVER: durable state with a 16,386-byte text of the same character count is refused on open"),
     Witness("hygiene-card-wait-reverted", CARD, "worker", ("--instructions-only",),
             (('One message/reply wait per inbox plus one wait_for_receipt. ', 'one wait per inbox. ', 1),),
@@ -2465,9 +2465,13 @@ V1109_CASES = (
      "if (row.State == 0) continue;",
      "CODEX_WAKE_TCP_OWNER_EXACT: ambiguous, non-established and foreign reverse rows refuse InterNetwork"),
     ("publisher-cache", "CodexEnrollmentPublisherCache",
-     "clock.GetElapsedTime(stamp, now) < TimeSpan.FromHours(1)",
-     "clock.GetElapsedTime(stamp, now) < TimeSpan.Zero",
+     "entry.Trusted ? VerifiedLifetime : RefusedLifetime",
+     "entry.Trusted ? TimeSpan.Zero : RefusedLifetime",
      "CODEX_WAKE_PUBLISHER_CACHE: repeated identical verified file and engine reuse the publisher verdict"),
+    ("publisher-start-time", "CodexEnrollmentPublisherCache",
+     "decisions[key] = (trusted ? now : clock.GetTimestamp(), trusted);",
+     "decisions[key] = (clock.GetTimestamp(), trusted);",
+     "CODEX_WAKE_PUBLISHER_CACHE_START: time spent verifying counts toward the one-hour positive lease"),
     ("publisher-expiry", "CodexEnrollmentPublisherCache",
      "TimeSpan.FromHours(1)",
      "TimeSpan.FromHours(2)",
@@ -2530,7 +2534,7 @@ WITNESSES += tuple(
             ((original, mutant, 1),), label)
     for name, file, original, mutant, label in V1109_CASES
 )
-EXPECTED_COUNTS.update({("worker", V1109_GROUP): 66})
+EXPECTED_COUNTS.update({("worker", V1109_GROUP): 67})
 WITNESSES += (
     Witness("v1109-unconfirmed-termination", "tools/AgentBroker.Worker/Adapters/CodexNoticeProcess.cs",
             "worker", V1109_GROUP,
@@ -2999,13 +3003,40 @@ WITNESSES += tuple(
          "return LocalAccountPrincipal(peer, StableSocket(), false);",
          "return SenderPrincipal.Unverified;",
          "ADMISSION_OS_LOOPBACK: a verified image on this real same-account socket qualifies for automatic delivery"),
+        ("sender-verifier-codex-name", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'name.Equals("codex.exe", StringComparison.OrdinalIgnoreCase)', 'name.Equals("unused-test-name", StringComparison.OrdinalIgnoreCase)',
+         "ADMISSION_SENDER_FAMILY: each engine name selects its own verifier and other direct clients get no verifier"),
+        ("sender-claude-publisher", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
+         'publisher == ClaudePublicImageTrust.ExpectedPublisher && readProduct() == "Claude Code"', 'readProduct() == "Claude Code"',
+         "ADMISSION_CLAUDE_PUBLISHER: the expected product still requires a verified Anthropic publisher"),
+        ("sender-claude-product", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
+         'publisher == ClaudePublicImageTrust.ExpectedPublisher && readProduct() == "Claude Code"', 'publisher == ClaudePublicImageTrust.ExpectedPublisher',
+         "ADMISSION_CLAUDE_PRODUCT: a verified Anthropic signature qualifies only the Claude Code product"),
+        ("sender-codex-location", "tools/AgentBroker.CodexDesktopAdapter/WindowsDesktopConnection.cs",
+         'InstalledApplicationVersion(Path.Combine(app, "ChatGPT.exe")) is null) return false;', 'false) return false;',
+         "ADMISSION_CODEX_LOCATION: a package sender requires its installed package, resources directory and engine name"),
+        ("sender-codex-ext-publisher", "tools/AgentBroker.CodexDesktopAdapter/WindowsDesktopConnection.cs",
+         'if (verifiedExtensionLocation) return verifiedPublisher();', 'if (verifiedExtensionLocation) return false;',
+         "ADMISSION_CODEX_PUBLISHER: both supported locations require the engine publisher"),
+        ("sender-codex-protected", "tools/AgentBroker.CodexDesktopAdapter/WindowsDesktopConnection.cs",
+         'return protectedPackageFile() && verifiedPublisher();', 'return verifiedPublisher();',
+         "ADMISSION_CODEX_PROTECTED: a signed package engine requires a protected file"),
+        ("sender-refusal-cache-disabled", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
+         'new(clock, cacheRefusals: true);', 'new(clock, cacheRefusals: false);',
+         "ADMISSION_SENDER_REFUSAL_CACHE: only the same identity reuses the refusal and verification resumes at ten seconds"),
+        ("sender-refusal-cache-expiry", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
+         'RefusedLifetime = TimeSpan.FromSeconds(10);', 'RefusedLifetime = TimeSpan.FromSeconds(11);',
+         "ADMISSION_SENDER_REFUSAL_CACHE: only the same identity reuses the refusal and verification resumes at ten seconds"),
+        ("sender-refusal-cache-capacity", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
+         'decisions.Count >= 64', 'decisions.Count >= 65',
+         "ADMISSION_SENDER_REFUSAL_BOUND: the cache retains a recent refusal and evicts its oldest after 64 identities"),
         ("sender-empty-evidence", "src/AgentBroker.Core/BrokerStore.AdmissionEvidence.cs",
          "if (stream.Length == 0) return;",
          "if (stream.Length == 0) throw new InvalidDataException();",
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 78
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 87
 
 MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
 WITNESSES += (

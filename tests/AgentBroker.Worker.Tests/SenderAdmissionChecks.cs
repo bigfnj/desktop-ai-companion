@@ -11,6 +11,7 @@ internal static class SenderAdmissionChecks
     {
         Identity(check);
         Evidence(check);
+        SenderImageChecks.Run(check);
         await LocalWindowsCallerAsync(check);
         await MailboxAsync(check);
         await ChannelResponseAsync(check);
@@ -114,6 +115,7 @@ internal static class SenderAdmissionChecks
         check(socketOwned && loopback == SenderPrincipal.Unverified && admit(same, false, _ => true) && !admit(same, false, _ => false) &&
             !admit(same, true, _ => true) && !admit(different, false, _ => true),
             "ADMISSION_DIRECT_CLIENT: only a verified direct client qualifies and the real test socket stays mailbox-only");
+        SenderImageChecks.CheckSocket(request, elevated, check);
         request.Connection.RemotePort = 0;
         check(AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(request) == SenderPrincipal.Unverified,
             "ADMISSION_OS_UNAVAILABLE: missing caller evidence leaves the synthetic request unverified");

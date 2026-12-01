@@ -42,15 +42,20 @@ internal static class WindowsClaudePublicImageTrust
 {
     internal const string ExpectedPublisher = "Anthropic, PBC";
 
-    internal static bool VerifyHeldCodeImage(string path, SafeFileHandle file)
+    internal static bool VerifyHeldCodeImage(string path, SafeFileHandle file) => VerifyHeldCodeImage(path, file, out _);
+
+    internal static bool VerifyHeldCodeImage(string path, SafeFileHandle file, out ClaudePublicImageTrust publisher)
     {
         AgentBroker.ClaudeAdapter.CredentialPathPolicy.RejectReparseComponents(path, File.GetAttributes);
         VerifyHeldPath(file, path);
-        if (VerifyAuthenticode(file, path) != ClaudePublicImageTrust.ExpectedPublisher ||
-            System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName != "Claude Code") return false;
+        publisher = VerifyAuthenticode(file, path);
+        if (!IsCodeProduct(publisher, () => System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName)) return false;
         VerifyHeldPath(file, path);
         return true;
     }
+
+    internal static bool IsCodeProduct(ClaudePublicImageTrust publisher, Func<string?> readProduct) =>
+        publisher == ClaudePublicImageTrust.ExpectedPublisher && readProduct() == "Claude Code";
 
     internal static ClaudePublicImageTrustResult Observe(string path)
     {
