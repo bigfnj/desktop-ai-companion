@@ -2574,6 +2574,19 @@ Q1109_ADAPTER = "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs"
 Q1109_GRANTS = "tools/AgentBroker.Worker/Adapters/CodexWakeGrants.cs"
 Q1109_GROUP = ("--codex-engine-queue-only",)
 LANE_1109_Q_WITNESSES = (
+    Witness("codex-lock-page-restarts", "tools/AgentBroker.CodexDesktopAdapter/CodexLockDirectory.cs", "worker", Q1109_GROUP,
+            (("bool continuation = cursor is not null;", "ResetCursor(); bool continuation = false;", 1),),
+            "CODEX_LOCK_PAGES_ADVANCE: bounded passes reach every stable lock name and the later home"),
+    Witness("codex-lock-page-drops-remainder", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("pendingPage = remaining.Length == 0 ? null : listing with { Threads = remaining };", "pendingPage = null;", 1),),
+            "CODEX_LOCK_PAGE_DEADLINE: an unfinished page reaches its remaining names before the next listing"),
+    Witness("codex-lock-page-forgets-live", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("var known = rows.Values.OrderBy(row => row.ObservedAt).Select(row => row.Thread).ToArray();",
+              "var known = Array.Empty<Guid>();", 1),),
+            "CODEX_LOCK_PAGE_LIVE: a previously bound chat is freshly queried while other pages pass"),
+    Witness("codex-lock-page-claims-census", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((" && !listing.IsPartialPage &&", " &&", 1),),
+            "CODEX_LOCK_PAGE_CENSUS: a fully queried partial page still reports a partial directory"),
     Witness("codex-census-ignores-truncation", Q1109_ADAPTER, "worker", Q1109_GROUP,
             ((" && listing.Truncated == 0 &&", " &&", 1),),
             "CODEX_CENSUS_TRUNCATED: an omitted lock name cannot establish the absence of a busy recipient"),
@@ -2648,7 +2661,7 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 126})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 134})
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
     ("file-open", "CodexImageFile", V1109_GROUP,

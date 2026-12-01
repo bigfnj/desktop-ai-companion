@@ -20,6 +20,7 @@ internal static class CodexEngineQueueWakeChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         Pure(check);
+        LockDirectoryPages(check);
         await DiscoveryAsync(check);
         await DeliveryOutcomesAsync(check);
         await GatesAsync(check);
@@ -42,6 +43,84 @@ internal static class CodexEngineQueueWakeChecks
         await DefaultOnAsync(check);
         await ImageReasonsAsync(check);
         await PartialCensusAsync(check);
+        await PartialPageQueriesAsync(check);
+    }
+
+    private static async Task PartialPageQueriesAsync(Action<bool, string> check)
+    {
+        await using var f = Fixture.Create();
+        var live = Guid.NewGuid();
+        await f.EligibleRowAsync(live);
+        var stale = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).ToArray();
+        foreach (var thread in stale) f.Locks.Holdings.Add(thread, new(thread, -1, null, null, "unheld"));
+        f.Locks.Page = stale;
+        f.Locks.QueryLimit = 1;
+        bool renewed = false;
+        var reached = new HashSet<Guid>();
+        for (int pass = 0; pass < 8; pass++)
+        {
+            var sessions = await f.PassAsync();
+            reached.UnionWith(f.Locks.LastQuery);
+            if (f.Locks.LastQuery.Contains(live) && sessions.Any(s => s.Address.SessionId == CodexQueueAdapter.SessionIdOf(live)))
+                renewed = true;
+            f.Locks.Page = [];
+        }
+        check(stale.All(reached.Contains), "CODEX_LOCK_PAGE_DEADLINE: an unfinished page reaches its remaining names before the next listing");
+        check(renewed, "CODEX_LOCK_PAGE_LIVE: a previously bound chat is freshly queried while other pages pass");
+        check(!f.Adapter.DiscoveryCensusComplete && f.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_lock_bound"),
+            "CODEX_LOCK_PAGE_CENSUS: a fully queried partial page still reports a partial directory");
+    }
+
+    private static void LockDirectoryPages(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("codex-lock-pages");
+        string first = Path.Combine(scratch.Root, "first");
+        string second = Path.Combine(scratch.Root, "second");
+        string firstLocks = Directory.CreateDirectory(Path.Combine(first, "thread-writer-locks")).FullName;
+        string secondLocks = Directory.CreateDirectory(Path.Combine(second, "thread-writer-locks")).FullName;
+        var expected = new HashSet<Guid>();
+        for (int i = 1; i <= CodexLockNames.MaximumThreads * 4 + 3; i++)
+        {
+            var thread = new Guid(i, 0, 0, new byte[8]);
+            expected.Add(thread);
+            File.WriteAllBytes(Path.Combine(firstLocks, thread.ToString("D") + ".lock"), []);
+        }
+        var last = Guid.NewGuid();
+        File.WriteAllBytes(Path.Combine(secondLocks, last.ToString("D") + ".lock"), []);
+        expected.Add(last);
+        ICodexLockSource source = new WindowsCodexLockSource(first, [second]);
+        using var lifetime = source as IDisposable;
+        var seen = new HashSet<Guid>();
+        bool boundedPages = true;
+        for (int pass = 0; pass < 8 && seen.Count < expected.Count; pass++)
+        {
+            var page = source.List(default);
+            boundedPages &= page.Failure is null && page.Threads.Count <= CodexLockNames.MaximumThreads && page.IsPartialPage;
+            seen.UnionWith(page.Threads);
+        }
+        check(seen.SetEquals(expected), "CODEX_LOCK_PAGES_ADVANCE: bounded passes reach every stable lock name and the later home");
+        check(boundedPages, "CODEX_LOCK_PAGES_PARTIAL: even the last page of a multi-pass listing cannot prove absence");
+        ICodexLockSource small = new WindowsCodexLockSource(second, []);
+        using var smallLifetime = small as IDisposable;
+        var complete = small.List(default);
+        check(complete.Failure is null && complete.Threads.SequenceEqual([last]) && !complete.IsPartialPage,
+            "CODEX_LOCK_PAGES_COMPLETE: a small directory returns a complete fresh census");
+        for (int i = 1; i < CodexLockNames.MaximumThreads; i++)
+            File.WriteAllBytes(Path.Combine(secondLocks, new Guid(i, 0, 0, new byte[8]).ToString("D") + ".lock"), []);
+        var exact = small.List(default);
+        check(exact.Threads.Count == CodexLockNames.MaximumThreads && !exact.IsPartialPage,
+            "CODEX_LOCK_PAGES_EXACT_BOUND: exactly 256 distinct names fit in one complete listing");
+
+        string sparse = Path.Combine(scratch.Root, "sparse");
+        string sparseLocks = Directory.CreateDirectory(Path.Combine(sparse, "thread-writer-locks")).FullName;
+        for (int i = 0; i <= CodexLockNames.MaximumThreads * 4; i++)
+            File.WriteAllBytes(Path.Combine(sparseLocks, $"placeholder-{i}.lock"), []);
+        ICodexLockSource sparseSource = new WindowsCodexLockSource(sparse, [second]);
+        using var sparseLifetime = sparseSource as IDisposable;
+        var skipped = sparseSource.List(default);
+        var resumed = sparseSource.List(default);
+        check(skipped.Threads.Count == 0 && skipped.IsPartialPage && resumed.Threads.Contains(last),
+            "CODEX_LOCK_PAGES_RAW_BOUND: invalid names consume bounded work and a later pass still reaches the next home");
     }
 
     private static async Task PartialCensusAsync(Action<bool, string> check)
@@ -1407,15 +1486,22 @@ internal static class CodexEngineQueueWakeChecks
         internal HashSet<uint>? Unreadable;
         internal HashSet<int>? UnverifiedHomes;
         internal int Truncated;
+        internal Guid[]? Page;
+        internal int QueryLimit = int.MaxValue;
+        internal Guid[] LastQuery = [];
         internal bool SnapshotFailed;
         internal void Hold(Guid thread, CodexEngine engine, int home = 0)
         { lock (Holdings) Holdings[thread] = new(thread, home, engine, EngineImage, engine.Host == CodexEngineHost.Code ? "code_engine" : "desktop_engine"); }
-        public CodexLockListing List(CancellationToken token) { lock (Holdings) return new(Holdings.Keys.ToList(), Homes.ToList(), null, Truncated); }
+        public CodexLockListing List(CancellationToken token)
+        {
+            lock (Holdings) return new(Page ?? Holdings.Keys.ToArray(), Homes.ToList(), null, Truncated) { IsPartialPage = Page is not null };
+        }
         public CodexLockQuery Query(IReadOnlyList<Guid> threads, CancellationToken token)
         {
             lock (Holdings)
             {
-                var found = threads.Where(Holdings.ContainsKey).ToDictionary(thread => thread, thread => Holdings[thread]);
+                LastQuery = threads.Take(QueryLimit).ToArray();
+                var found = LastQuery.Where(Holdings.ContainsKey).ToDictionary(thread => thread, thread => Holdings[thread]);
                 if (SnapshotFailed) return new(found, Homes.ToList(), null, "codex_engine_snapshot_failed");
                 var live = Live ?? Holdings.Values.Where(h => h.Holder is not null).Select(h => h.Holder!).Distinct().ToList();
                 return new(found, Homes.ToList(), live, null, Unreadable, UnverifiedHomes);
