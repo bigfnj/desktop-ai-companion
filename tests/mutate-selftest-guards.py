@@ -33076,6 +33076,12 @@ CASES += (
      b"            bool overridden = _overrideSeq != -1 && (_overrideSeq == head.Seq || (_visible != null && _overrideSeq == _visible.Seq));\n",
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Tray questions: the Answer row's override admits only the question it chose"),
+    ("fbcore: F-B17 a UTF-8 byte-order mark sends readable settings through recovery again",
+     APPSETTINGS_STORE,
+     b"                    int start = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;\n",
+     b"                    int start = 0;\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings UTF-8 byte-order mark"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

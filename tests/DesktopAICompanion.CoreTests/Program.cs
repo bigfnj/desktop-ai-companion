@@ -51,6 +51,7 @@ namespace DesktopAICompanion
                 Run("Settings partial document", TestSettingsPartialDocument);
                 Run("Settings quiet test seed", TestSettingsQuietSeed);
                 Run("Settings lock-failure fallback", TestSettingsLockFailureFallback);
+                Run("Settings UTF-8 byte-order mark", TestSettingsUtf8ByteOrderMark);
                 Run("Tray questions: a press at or after the absolute deadline answers TimedOut", TestTrayQuestionDeadlinePress);
                 Run("Tray questions: a card that could not be shown is not reported as shown", TestTrayQuestionFailedShow);
                 Run("Tray questions: the Answer row's override admits only the question it chose", TestTrayQuestionPresentingOverrideScope);
@@ -1140,6 +1141,32 @@ namespace DesktopAICompanion
             AssertTrue(merged.MonthlyModuleUpdateCheck == true,
                 "A stale writer lost the other process's monthly module-update change.");
             AssertEqual(0.9, merged.Volume, "The stale writer did not save its own change.");
+        }
+
+        /// <summary>F-B17 (marathon 2026-12-01). A settings.json an editor re-saved with a UTF-8 byte-order mark is the same
+        /// settings: it must load as written, with no recovery notice and no backup restored over it. The strict decoder
+        /// kept U+FEFF in the string and the JSON reader refused it, so the store treated a readable file as corrupt and
+        /// restored the older backup (or the defaults). The AI settings store fixed the same shape as F098.</summary>
+        private static void TestSettingsUtf8ByteOrderMark()
+        {
+            foreach (bool backup in new[] { false, true })
+            {
+                string directory = NewDirectory("settings-bom-" + (backup ? "with-backup" : "no-backup"));
+                string path = Path.Combine(directory, "settings.json");
+                const string json = "{\"schemaVersion\":2,\"volume\":0.76}";
+                File.WriteAllText(path, json, new UTF8Encoding(true));
+                byte[] written = File.ReadAllBytes(path);
+                AssertTrue(written.Length > 3 && written[0] == 0xEF && written[1] == 0xBB && written[2] == 0xBF,
+                    "WITNESS: the fixture file does not start with a UTF-8 byte-order mark.");
+                if (backup) File.WriteAllText(path + ".bak", "{\"schemaVersion\":2,\"volume\":0.41}", new UTF8Encoding(false));
+                var store = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument loaded = store.Load();
+                AssertEqual(0.76, loaded.Volume,
+                    "A settings file with a UTF-8 byte-order mark did not load as written" +
+                    (backup ? " (0.41 is the older backup restored over it)." : " (0.3 is the defaults it was replaced with)."));
+                AssertTrue(string.IsNullOrEmpty(store.LastRecoveryNotice),
+                    "A settings file with a UTF-8 byte-order mark produced a recovery notice: " + store.LastRecoveryNotice);
+            }
         }
 
         private static void TestSettingsRandomDrop()
