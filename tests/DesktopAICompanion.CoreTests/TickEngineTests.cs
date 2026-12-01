@@ -81,6 +81,34 @@ namespace DesktopAICompanion
             public void DisposeRequested(TickMascot m, string reason) { Events.Add(m.Sid + " dispose-request " + reason); }
             public void Disposed(TickMascot m) { Events.Add(m.Sid + " disposed"); }
             public void RandomDrawn(TickMascot m, string site, double value, string purpose) { Draws.Add(site); }
+            // A script draw in the form these tests have always read, "script:<owner>#<label>#<k>", the label rebuilt here
+            // from the program's place in its owner (the engine names a draw by program and call, not by label).
+            public void ScriptDrawn(TickMascot m, TickType owner, ScriptProgram program, int k, double value)
+            {
+                Draws.Add("script:" + (owner == null ? "?" : owner.Name) + "#" + SlotLabel(owner, program) + "#" + k);
+            }
+
+            private static string SlotLabel(TickType owner, ScriptProgram program)
+            {
+                if (owner == null) return "?";
+                foreach (TickEdgeDef e in owner.Root) if (ReferenceEquals(e.When, program)) return "when:" + e.Target.Name;
+                foreach (TickBehaviourDef b in owner.BehavioursById.Values)
+                {
+                    foreach (TickEdgeDef e in b.Next) if (ReferenceEquals(e.When, program)) return "when:" + e.Target.Name;
+                    foreach (KeyValuePair<string, TickParamDef> p in b.Binds) if (ReferenceEquals(p.Value.Program, program)) return "param:" + p.Key;
+                }
+                foreach (TickActDef a in owner.ActionsById.Values)
+                {
+                    foreach (KeyValuePair<string, TickParamDef> p in a.Params) if (ReferenceEquals(p.Value.Program, program)) return "param:" + p.Key;
+                    foreach (TickChildDef c in a.Children)
+                        foreach (KeyValuePair<string, TickParamDef> p in c.Binds) if (ReferenceEquals(p.Value.Program, program)) return "param:" + p.Key;
+                    if (ReferenceEquals(a.GuardWhen, program)) return "guard:Condition";
+                    if (ReferenceEquals(a.GuardDuration, program)) return "guard:Duration";
+                    if (ReferenceEquals(a.GuardDraggable, program)) return "guard:Draggable";
+                    foreach (TickVariantDef v in a.Variants) if (ReferenceEquals(v.When, program)) return "variant";
+                }
+                return "?";
+            }
             public void Fault(TickMascot m, string message, TickFaultCause cause, string via) { Faults.Add(m.Sid + ": " + message); Order.Add("fault"); }
             /// <summary>Faults and birth refusals in the order they were reported (the two go to separate lists above).</summary>
             public readonly List<string> Order = new List<string>();
@@ -212,7 +240,7 @@ namespace DesktopAICompanion
             var beta = new TickType { Name = "installed-B", Member = "Beta" };
             var world = TickWorldOf(new TickLog(), null, alpha, beta);
             var asker = new TickMascot(world, "first", alpha);
-            var context = new TickScriptContext(world, asker, null, null);
+            var context = new TickScriptContext(world, asker, null, null, alpha);
             AssertTrue(context.ManagerImageSetCount("Alpha") == null, "A mascot without a manager has no manager count.");
             world.Add(asker);
             world.Add(new TickMascot(world, "second", alpha));
@@ -830,7 +858,7 @@ namespace DesktopAICompanion
             string error;
             AssertTrue(SafeScript.TryParse("var p = mascot.manager.getMascotWithAffordance('Signal'); p != null && p.get() != null ? p.get().anchor.x : -1",
                 n => false, out look, out error), "The lookup did not parse: " + error);
-            var context = new TickScriptContext(w, m, null, null);
+            var context = new TickScriptContext(w, m, null, null, m.Type);
             m.Affordances.Clear();
             peer.Affordances.Clear();
             AssertEqual(-1.0, context.Evaluate(look, "test").Number, "A lookup nobody answers did not miss.");

@@ -366,6 +366,37 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             public ShimejiSourceElement Source;
             public string Condition;
             public int Id;
+            // The source origins of Condition's direct calls (map/4), the enclosing Conditions' first.
+            public ScriptOrigin Origins;
+        }
+
+        // CONTRACT v1.5 12.2 (map/4): one direct Math.random() call of an emitted expression, named by the source element,
+        // the attribute as the source spells it, and its 1-based position among that attribute's direct calls.
+        internal sealed class CallOrigin
+        {
+            public string RefKey, Attribute;
+            public int Ordinal;
+        }
+
+        // The origins of an emitted expression's direct calls, in emitted order, annotated on the element that carries the
+        // expression (a param, a bind, an edge). Like the Sound annotation it never enters animations.xml and is read only
+        // while the parity map is written, so a defect in it refuses only a conversion that asks for maps (P1-G).
+        internal sealed class ScriptOrigin
+        {
+            public readonly List<CallOrigin> Calls = new List<CallOrigin>();
+            // Why the origins could not be established (the source text and the lowered body differ in their direct calls),
+            // or null.
+            public string Defect;
+
+            // A merged selection condition: Combine writes "(first) && (second)", so the first's calls come first.
+            public static ScriptOrigin Join(ScriptOrigin first, ScriptOrigin second)
+            {
+                if (first == null) return second;
+                var joined = new ScriptOrigin { Defect = first.Defect ?? second.Defect };
+                joined.Calls.AddRange(first.Calls);
+                joined.Calls.AddRange(second.Calls);
+                return joined;
+            }
         }
         private sealed class Frame
         {
@@ -465,6 +496,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 public string Value;
                 public ShimejiSourceCache Cache;
             }
+            // The origins of the body Script lowered last, taken at once by ScriptParameter or SelectionCondition.
+            private ScriptOrigin _lastOrigins;
             private int _next = 2;
             // The feature tokens the validator demands for what this member USES (grimoire/06 sections 1 and 10).
             private bool _lifecycle, _social, _windows, _hotspots, _expressions, _variables, _statements;
@@ -632,7 +665,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 foreach (string name in _rootOrder)
                 {
                     RootBehaviour root = _roots[name];
-                    route.Element(Ns + "sequence").Add(Edge(root.Id, Int(root.Source, "Frequency", null), root.Condition));
+                    route.Element(Ns + "sequence").Add(Edge(root.Id, Int(root.Source, "Frequency", null), root.Condition, root.Origins));
                 }
                 _nodes.Insert(0, route);
                 int anchorX, anchorY, tilesX, tilesY;
@@ -719,9 +752,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     (n.Name == Ns + "param" || n.Name == Ns + "bind") &&
                     IsMemberParameter((string)n.Attribute("name")));
                 return new PreparedMember { Name = _member, Xml = xml,
-                    MapFactory = () => JsonSerializer.Serialize(new { schema = "shimeji-parity-map/3", imageSet = _member,
+                    MapFactory = () => JsonSerializer.Serialize(new { schema = "shimeji-parity-map/4", imageSet = _member,
                         frames = frameMap, actions = _actionMap, children = _childMap, behaviours = _behaviourMap,
-                        sourceNames = _sourceNames, poses = poseMap, soundParameters = SoundParameters() },
+                        sourceNames = _sourceNames, poses = poseMap, soundParameters = SoundParameters(), scriptDrawSites = ScriptDrawSites() },
                         new JsonSerializerOptions { WriteIndented = true }) + "\n",
                     CrossMember = crossMember, Dropped = _dropped, DroppedClips = _droppedClips,
                     Warnings = _warnings, SourceIdentity = SourceIdentity(), BehaviourNames = _rootOrder.ToDictionary(name => name, BehaviourName, StringComparer.Ordinal) };
@@ -804,20 +837,99 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 return new InvalidDataException("TICK_MAP_SOUND_PROVENANCE: " + reason);
             }
 
-            private void CollectRoots(ShimejiSourceElement parent, string condition)
+            /// <summary>
+            /// CONTRACT v1.5 12.2, map/4's scriptDrawSites: one row per emitted expression the host compiles to a program
+            /// with at least one direct call, keyed by the slot the host finds that program at (action, child, behaviour,
+            /// guard, variant or edge, with compiled positions), holding the emitted text and cache and, per direct call,
+            /// its ordinal, the UTF-16 offset of its Math token in the emitted text (the host parser's RandomSites, read
+            /// here with that same parser) and its source origin. The emitted XML is walked as TickType.Compile walks it: an
+            /// action's params, guard, variants and its children's binds, a behaviour's binds, and every node's edges, the
+            /// route's included. A literal or an empty expression compiles to no program and has no row; an empty list is a
+            /// member with no program that draws.
+            /// </summary>
+            private List<object> ScriptDrawSites()
+            {
+                var rows = new List<object>();
+                foreach (XElement node in _nodes)
+                {
+                    string id = (string)node.Attribute("id");
+                    XElement action = node.Element(Ns + "act");
+                    if (action != null)
+                    {
+                        foreach (XElement parameter in action.Elements(Ns + "param"))
+                            AddScriptSite(rows, "action:" + id + ":" + (string)parameter.Attribute("name"), parameter, "value", true);
+                        // A converted guard or variant reads a parameter (a guard's when names Condition, a variant's when names
+                        // AnimationCondition<n>) and carries no direct call, so neither ever has an origin: ScriptSiteRow refuses
+                        // one that would draw, which asserts that (the host still reads guard and variant rows of a hand-built map).
+                        XElement guard = action.Element(Ns + "guard");
+                        if (guard != null)
+                            foreach (string attribute in new[] { "when", "duration", "draggable" })
+                                AddScriptSite(rows, "guard:" + id + ":" + attribute, guard, attribute, false);
+                        XElement variants = action.Element(Ns + "variants");
+                        if (variants != null)
+                        {
+                            int index = 0;
+                            foreach (XElement variant in variants.Elements(Ns + "variant"))
+                                AddScriptSite(rows, "variant:" + id + ":" + (index++).ToString(Invariant), variant, "when", false);
+                        }
+                        XElement children = action.Element(Ns + "children");
+                        if (children != null)
+                        {
+                            int index = 0;
+                            foreach (XElement child in children.Elements(Ns + "child"))
+                            {
+                                foreach (XElement binding in child.Elements(Ns + "bind"))
+                                    AddScriptSite(rows, "child:" + id + ":" + index.ToString(Invariant) + ":" + (string)binding.Attribute("name"), binding, "value", true);
+                                index++;
+                            }
+                        }
+                    }
+                    XElement behaviour = node.Element(Ns + "behaviour");
+                    if (behaviour != null)
+                        foreach (XElement binding in behaviour.Elements(Ns + "bind"))
+                            AddScriptSite(rows, "behaviour:" + id + ":" + (string)binding.Attribute("name"), binding, "value", true);
+                    XElement sequence = node.Element(Ns + "sequence");
+                    if (sequence != null)
+                    {
+                        int index = 0;
+                        foreach (XElement edge in sequence.Elements(Ns + "next"))
+                            AddScriptSite(rows, "edge:" + id + ":" + (index++).ToString(Invariant), edge, "when", false);
+                    }
+                }
+                return rows;
+            }
+
+            /// <summary>One expression's row (<see cref="ScriptSiteRow"/>), when it draws. A parameter or binding is a
+            /// program only with a cache; a guard, variant or edge expression always is, and its cache is none.</summary>
+            private void AddScriptSite(List<object> rows, string slot, XElement element, string attribute, bool parameter)
+            {
+                string text = (string)element.Attribute(attribute);
+                string cache = parameter ? (string)element.Attribute("cache") : "none";
+                if (string.IsNullOrEmpty(text) || (parameter && cache == "none")) return;
+                Dictionary<string, object> row = ScriptSiteRow(_member, slot, text, cache, element.Annotation<ScriptOrigin>());
+                if (row != null) rows.Add(row);
+            }
+
+            /// <param name="origins">The source origins of <paramref name="condition"/>'s direct calls (map/4): each enclosing
+            /// Condition's, outermost first, as Combine writes them.</param>
+            private void CollectRoots(ShimejiSourceElement parent, string condition, ScriptOrigin origins = null)
             {
                 foreach (ShimejiSourceElement node in parent.Children)
                 {
                     if (node.Kind == ShimejiSourceKind.Condition)
                     {
                         Check(node, "Condition");
-                        CollectRoots(node, CheckedCombine(condition, SelectionCondition(node), node));
+                        ScriptOrigin own;
+                        string selected = SelectionCondition(node, out own);
+                        CollectRoots(node, CheckedCombine(condition, selected, node), ScriptOrigin.Join(origins, own));
                     }
                     else if (node.Kind == ShimejiSourceKind.Behavior)
                     {
                         string name = Required(node, "Name");
                         if (!_roots.ContainsKey(name)) _rootOrder.Add(name);
-                        _roots[name] = new RootBehaviour { Source = node, Condition = CheckedCombine(condition, SelectionCondition(node), node) };
+                        ScriptOrigin own;
+                        string selected = SelectionCondition(node, out own);
+                        _roots[name] = new RootBehaviour { Source = node, Condition = CheckedCombine(condition, selected, node), Origins = ScriptOrigin.Join(origins, own) };
                     }
                     // Configuration.loadBehaviors takes only Condition and Behaviour children (Configuration.java:104-121):
                     // any other child of the root list, or of a Condition in it, is never read, so it is skipped.
@@ -1364,8 +1476,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             /// <summary><paramref name="scriptedCondition"/>: some enclosing Condition is a script. <paramref
             /// name="enclosingFalse"/>: some enclosing Condition is the literal false (decision 117 reads it only when no
             /// enclosing Condition is a script).</summary>
+            /// <param name="origins">The source origins of <paramref name="condition"/>'s direct calls (map/4), as for
+            /// CollectRoots.</param>
             private void EmitNextEntries(ShimejiSourceElement parent, string condition, XElement sequence, string owner, bool scriptedCondition,
-                bool enclosingFalse = false)
+                bool enclosingFalse = false, ScriptOrigin origins = null)
             {
                 foreach (ShimejiSourceElement entry in parent.Children)
                 {
@@ -1373,10 +1487,13 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     {
                         Check(entry, "Condition");
                         ShimejiSourceAttribute wrapper = entry.Attribute("Condition");
+                        ScriptOrigin own;
+                        string selected = SelectionCondition(entry, out own);
                         // SelectionCondition has refused a literal other than true or false, so "false" is the whole test.
-                        EmitNextEntries(entry, CheckedCombine(condition, SelectionCondition(entry), entry), sequence, owner,
+                        EmitNextEntries(entry, CheckedCombine(condition, selected, entry), sequence, owner,
                             scriptedCondition || (wrapper != null && wrapper.Cache != ShimejiSourceCache.Literal),
-                            enclosingFalse || (wrapper != null && wrapper.Cache == ShimejiSourceCache.Literal && wrapper.RawValue == "false"));
+                            enclosingFalse || (wrapper != null && wrapper.Cache == ShimejiSourceCache.Literal && wrapper.RawValue == "false"),
+                            ScriptOrigin.Join(origins, own));
                     }
                     else if (entry.Kind == ShimejiSourceKind.BehaviorReference)
                     {
@@ -1432,9 +1549,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                             continue;
                         }
                         int id = _next++;
-                        string when = CheckedCombine(condition, SelectionCondition(entry), entry);
+                        ScriptOrigin entryOrigins;
+                        string entryCondition = SelectionCondition(entry, out entryOrigins);
+                        string when = CheckedCombine(condition, entryCondition, entry);
                         EmitBehaviour(entry, when, id);
-                        sequence.Add(Edge(id, Int(entry, "Frequency", null), when));
+                        sequence.Add(Edge(id, Int(entry, "Frequency", null), when, ScriptOrigin.Join(origins, entryOrigins)));
                     }
                     // BehaviorBuilder.loadBehaviors takes only Condition and BehaviourReference children
                     // (BehaviorBuilder.java:102-121): any other child of a next list is never read, so it is skipped.
@@ -1739,9 +1858,23 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 return E(tag, new XAttribute("name", attribute.SourceName), new XAttribute("value", attribute.RawValue), new XAttribute("cache", "none"));
             }
 
+            /// <summary>A ${} or #{} source value as a parameter or binding (<see cref="ScriptParameterValue"/>), annotated with
+            /// the source origins of its direct calls (map/4): <paramref name="owner"/>'s element and the attribute as written,
+            /// so a parameter moved onto a reference or behaviour keeps that element, and a lowered Animation Condition its
+            /// Animation.</summary>
+            private XElement ScriptParameter(string tag, string name, ShimejiSourceAttribute attribute, ShimejiSourceElement owner)
+            {
+                _lastOrigins = null;
+                XElement parameter = ScriptParameterValue(tag, name, attribute, owner);
+                // Script records them for every body it lowers, and a body it cannot lower has already refused.
+                parameter.AddAnnotation(_lastOrigins);
+                _lastOrigins = null;
+                return parameter;
+            }
+
             /// <summary>A ${} or #{} source value as a parameter or binding: the BODY, without its wrapper, whose kind
             /// becomes the cache (grimoire/06 4.1: ${} is "action", #{} is "frame").</summary>
-            private XElement ScriptParameter(string tag, string name, ShimejiSourceAttribute attribute, ShimejiSourceElement owner)
+            private XElement ScriptParameterValue(string tag, string name, ShimejiSourceAttribute attribute, ShimejiSourceElement owner)
             {
                 string reading = NaNReading(name, _readerAction);
                 // Decision 54, review D54-A: the lowered parameter is also a variable of the action's map, under its
@@ -1805,6 +1938,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 bool parsed = DesktopAICompanion.SafeScript.TryParse(body, scope, out program, out error);
                 if (!parsed) Fail(owner, "TICK_EXPRESSION_UNSUPPORTED " + attribute.QualifiedName + ": " + error);
                 _expressions = true;
+                _lastOrigins = Origins(attribute, owner, program);
                 // The validator demands 'variables' of an expression its parser finds reading or writing them, and
                 // 'statements' of one that uses the statement grammar or the extended object model.
                 if (program != null && program.UsesVariables) _variables = true;
@@ -1816,6 +1950,33 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                         _warnings.Add("TICK_SCRIPT_ABSENT_PROPERTY: " + attribute.QualifiedName + " reads '" + absent
                             + "', which the source's object has no property for; it reads undefined there and here");
                 return body;
+            }
+
+            /// <summary>The source origins of a lowered body's direct calls (<see cref="AttributeOrigins"/>): the element that
+            /// holds the attribute, in its own document, and the attribute as the source spells it.</summary>
+            private ScriptOrigin Origins(ShimejiSourceAttribute attribute, ShimejiSourceElement owner, DesktopAICompanion.ScriptProgram program)
+            {
+                return AttributeOrigins(Ref(OwnerDocument(owner), owner), attribute.QualifiedName, attribute.Expression,
+                    attribute.QualifiedName + " at " + owner.SourceKey, program);
+            }
+
+            /// <summary>The document an attribute-bearing element belongs to: a Behavior, BehaviorReference or Condition is the
+            /// behaviour document's, an Action, ActionReference or Animation the action document's.</summary>
+            private ShimejiSourceDocument OwnerDocument(ShimejiSourceElement owner)
+            {
+                return owner.Kind == ShimejiSourceKind.Behavior || owner.Kind == ShimejiSourceKind.BehaviorReference
+                    || owner.Kind == ShimejiSourceKind.Condition ? _source.Behaviors : _source.Actions;
+            }
+
+            /// <summary>A selection condition as <see cref="SelectionCondition(ShimejiSourceElement)"/> gives it, with the
+            /// source origins of its direct calls (none for a literal or an absent one).</summary>
+            private string SelectionCondition(ShimejiSourceElement source, out ScriptOrigin origins)
+            {
+                _lastOrigins = null;
+                string condition = SelectionCondition(source);
+                origins = _lastOrigins ?? new ScriptOrigin();
+                _lastOrigins = null;
+                return condition;
             }
 
             /// <summary>
@@ -2348,11 +2509,126 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 E("end", E("x", "0"), E("y", "0"), E("interval", "40")),
                 kind, E("sequence", new XAttribute("repeat", "0"), new XAttribute("repeatfrom", 0)));
         }
-        private static XElement Edge(int id, int weight, string condition)
+        private static XElement Edge(int id, int weight, string condition, ScriptOrigin origins = null)
         {
             var edge = E("next", new XAttribute("probability", weight), id);
             if (condition != null) edge.Add(new XAttribute("when", condition));
+            if (origins != null) edge.AddAnnotation(origins);
             return edge;
+        }
+
+        /// <summary>CONTRACT v1.5 12.1's direct calls in a source script: a zero-argument call to the non-computed member
+        /// random of the global Math, a Math no '.' precedes. Counted on the text's tokens, so whitespace between them does
+        /// not change a call and a string holding the text contributes none. -1 when the text does not lex.</summary>
+        internal static int SourceDirectCalls(string expression)
+        {
+            List<DesktopAICompanion.SafeScript.Token> tokens;
+            string error;
+            if (expression == null || !DesktopAICompanion.SafeScript.Lexer.TryLex(expression, out tokens, out error)) return -1;
+            int calls = 0;
+            for (int i = 0; i + 4 < tokens.Count; i++)
+                if (TokenIs(tokens[i], DesktopAICompanion.SafeScript.TokenKind.Name, "Math")
+                    && (i == 0 || !TokenIs(tokens[i - 1], DesktopAICompanion.SafeScript.TokenKind.Op, "."))
+                    && TokenIs(tokens[i + 1], DesktopAICompanion.SafeScript.TokenKind.Op, ".")
+                    && TokenIs(tokens[i + 2], DesktopAICompanion.SafeScript.TokenKind.Name, "random")
+                    && TokenIs(tokens[i + 3], DesktopAICompanion.SafeScript.TokenKind.Op, "(")
+                    && TokenIs(tokens[i + 4], DesktopAICompanion.SafeScript.TokenKind.Op, ")"))
+                    calls++;
+            return calls;
+        }
+
+        private static bool TokenIs(DesktopAICompanion.SafeScript.Token token, DesktopAICompanion.SafeScript.TokenKind kind, string text)
+        { return token.Kind == kind && token.Text == text; }
+
+        /// <summary>
+        /// CONTRACT v1.5 12.1 and 12.2: the source origin of each direct call of a lowered body, numbered from 1 in the
+        /// attribute's own source order, calls a branch skips at run time included. Every rewrite between the source text and
+        /// the body keeps an attribute's direct calls one for one and in order (BeanProperties, BindAnimationCoordinates and
+        /// BindSelectionConstants rewrite names and getters; NaNLowering refuses to drop a draw), so the k-th direct call of
+        /// the body is the k-th of the source. That is checked rather than assumed: the source text's own direct calls are
+        /// counted (<see cref="SourceDirectCalls"/>), and a different count is a defect the map writer refuses with.
+        /// </summary>
+        internal static ScriptOrigin AttributeOrigins(string refKey, string attribute, string sourceExpression, string where,
+            DesktopAICompanion.ScriptProgram program)
+        {
+            var origins = new ScriptOrigin();
+            int emitted = program == null ? 0 : program.RandomSites.Count;
+            int source = SourceDirectCalls(sourceExpression);
+            if (source != emitted)
+                origins.Defect = where + " has " + source + " direct Math.random() calls in its source text and " + emitted + " in its lowered body";
+            for (int k = 1; k <= emitted; k++)
+                origins.Calls.Add(new CallOrigin { RefKey = refKey, Attribute = attribute, Ordinal = k });
+            return origins;
+        }
+
+        /// <summary>
+        /// One scriptDrawSites row (CONTRACT v1.5 12.2), or null for an expression with no direct call: the slot, the emitted
+        /// text and cache, and per direct call its ordinal, the UTF-16 offset of its Math token in the emitted text (the
+        /// host parser's RandomSites, read with that same parser) and its source origin. The origins must be exactly one per
+        /// direct call, carry no defect, form for each (source refKey, attribute) one contiguous block numbered from 1 and
+        /// name <paramref name="member"/>; anything else refuses the map by name (TICK_MAP_SCRIPT_PROVENANCE). The host
+        /// verifies the same rows against its own compiled programs; these checks keep a lowering that lost an origin from
+        /// writing a map at all.
+        /// </summary>
+        internal static Dictionary<string, object> ScriptSiteRow(string member, string slot, string text, string cache, ScriptOrigin origin)
+        {
+            DesktopAICompanion.ScriptProgram program;
+            string error;
+            if (!DesktopAICompanion.SafeScript.TryParse(text, name => true, out program, out error))
+                throw ScriptProvenance("the expression at " + slot + " does not parse: " + error);
+            IReadOnlyList<int> sites = program.RandomSites;
+            if (origin != null && origin.Defect != null) throw ScriptProvenance(origin.Defect + " (" + slot + ")");
+            int claimed = origin == null ? 0 : origin.Calls.Count;
+            if (claimed != sites.Count)
+                throw ScriptProvenance(slot + " has " + sites.Count + " direct calls and " + claimed + " source origins");
+            if (sites.Count == 0) return null;
+            CheckSourceBlocks(member, slot, origin.Calls);
+            var calls = new List<object>();
+            for (int i = 0; i < sites.Count; i++)
+            {
+                CallOrigin call = origin.Calls[i];
+                calls.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "ordinal", i + 1 }, { "emittedOffset", sites[i] }, { "sourceRefKey", call.RefKey },
+                    { "sourceAttribute", call.Attribute }, { "sourceOrdinal", call.Ordinal },
+                });
+            }
+            return new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "slot", slot }, { "emittedValue", text }, { "emittedCache", cache }, { "calls", calls },
+            };
+        }
+
+        /// <summary>CONTRACT v1.5 12.2: within a slot, each (source refKey, attribute) pair's calls are one contiguous block
+        /// whose source ordinals are 1 to its length, and every refKey names the member.</summary>
+        private static void CheckSourceBlocks(string member, string slot, List<CallOrigin> calls)
+        {
+            var finished = new HashSet<string>(StringComparer.Ordinal);
+            string open = null;
+            int next = 0;
+            foreach (CallOrigin call in calls)
+            {
+                if (call.RefKey == null || !call.RefKey.StartsWith(member + "|", StringComparison.Ordinal))
+                    throw ScriptProvenance(slot + " has a call whose source refKey does not name member " + member);
+                if (string.IsNullOrEmpty(call.Attribute))
+                    throw ScriptProvenance(slot + " has a call whose source attribute is empty");
+                string block = call.RefKey + "\n" + call.Attribute;
+                if (block != open)
+                {
+                    if (open != null) finished.Add(open);
+                    if (finished.Contains(block))
+                        throw ScriptProvenance(slot + ": the calls of " + call.Attribute + " at " + call.RefKey + " are not one contiguous block");
+                    open = block;
+                    next = 1;
+                }
+                if (call.Ordinal != next++)
+                    throw ScriptProvenance(slot + ": the calls of " + call.Attribute + " at " + call.RefKey + " are not numbered from 1 in order");
+            }
+        }
+
+        private static InvalidDataException ScriptProvenance(string reason)
+        {
+            return new InvalidDataException("TICK_MAP_SCRIPT_PROVENANCE: " + reason);
         }
         /// <summary>Java's <c>String.equalsIgnoreCase</c> (String.regionMatches with ignoreCase): equal lengths, and each
         /// pair of UTF-16 units equal, or equal upper-cased, or equal lower-cased after upper-casing. .NET's invariant

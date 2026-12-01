@@ -124,6 +124,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "sprite-changed-refusal", Run = (Action)SpriteChangedRefusal },
                 new { Name = "source-names-map", Run = (Action)SourceNamesMap },
                 new { Name = "source-pose-map", Run = (Action)SourcePoseMap },
+                new { Name = "script-draw-sites", Run = (Action)ScriptDrawSites },
+                new { Name = "script-draw-site-checks", Run = (Action)ScriptDrawSiteChecks },
             };
             if (onlyCase != null && !cases.Any(c => c.Name == onlyCase))
             {
@@ -3252,7 +3254,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 using (JsonDocument map = JsonDocument.Parse(File.ReadAllText(fixture.MapPath)))
                 {
                     JsonElement root = map.RootElement;
-                    Require(root.GetProperty("schema").GetString() == "shimeji-parity-map/3", "sound-parameter-map: schema is not map/3");
+                    Require(root.GetProperty("schema").GetString() == "shimeji-parity-map/4", "sound-parameter-map: schema is not map/4");
                     JsonElement[] rows = root.GetProperty("soundParameters").EnumerateArray().ToArray();
                     Require(rows.Length == 9, "sound-parameter-map: every emitted Sound definition, including non-Mute and unselected, must have one row");
                     Func<string, int> id = name => (int)NamedNode(document, name).Attribute("id");
@@ -3968,9 +3970,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 Validate(document, "source-pose-map");
                 using (JsonDocument map = JsonDocument.Parse(File.ReadAllText(fixture.MapPath)))
                 {
-                    Require(map.RootElement.GetProperty("schema").GetString() == "shimeji-parity-map/3"
-                        && map.RootElement.GetProperty("soundParameters").GetArrayLength() == 0,
-                        "source-pose-map: map schema 3 requires an empty Sound table when no Sound definition exists");
+                    Require(map.RootElement.GetProperty("schema").GetString() == "shimeji-parity-map/4"
+                        && map.RootElement.GetProperty("soundParameters").GetArrayLength() == 0
+                        && map.RootElement.GetProperty("scriptDrawSites").GetArrayLength() == 0,
+                        "source-pose-map: map schema 4 requires empty Sound and script draw tables when no definition has one");
                     JsonElement poses = map.RootElement.GetProperty("poses");
                     string walkId = (string)NamedNode(document, "Walk").Attribute("id");
                     JsonElement first = poses.GetProperty(walkId + ":0:0"), second = poses.GetProperty(walkId + ":0:1");
@@ -4000,6 +4003,217 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                         "source-pose-map: every emitted source pose has exactly one final-position entry");
                 }
             }
+        }
+
+        /// <summary>One scriptDrawSites row as one line: slot, [emitted value], cache, then each call as {ordinal offset
+        /// refKey attribute sourceOrdinal}, with the numbers as their raw JSON tokens.</summary>
+        private static string DrawRow(JsonElement row)
+        {
+            var b = new StringBuilder(row.GetProperty("slot").GetString() + " [" + row.GetProperty("emittedValue").GetString() + "] "
+                + row.GetProperty("emittedCache").GetString());
+            foreach (JsonElement call in row.GetProperty("calls").EnumerateArray())
+                b.Append(" {").Append(call.GetProperty("ordinal").GetRawText()).Append(' ').Append(call.GetProperty("emittedOffset").GetRawText())
+                    .Append(' ').Append(call.GetProperty("sourceRefKey").GetString()).Append(' ').Append(call.GetProperty("sourceAttribute").GetString())
+                    .Append(' ').Append(call.GetProperty("sourceOrdinal").GetRawText()).Append('}');
+            return b.ToString();
+        }
+
+        /// <summary>A declared row in <see cref="DrawRow"/>'s form. Each origin is "refKey attribute sourceOrdinal"; the k-th
+        /// call's offset is where the k-th "Math." starts in <paramref name="value"/>, found by plain search (no fixture
+        /// here holds "Math." anywhere but in a direct call).</summary>
+        private static string DeclaredDrawRow(string slot, string value, string cache, params string[] origins)
+        {
+            var b = new StringBuilder(slot + " [" + value + "] " + cache);
+            int at = -1;
+            for (int k = 0; k < origins.Length; k++)
+            {
+                at = value.IndexOf("Math.", at + 1, StringComparison.Ordinal);
+                b.Append(" {").Append(k + 1).Append(' ').Append(at).Append(' ').Append(origins[k]).Append('}');
+            }
+            return b.ToString();
+        }
+
+        /// <summary>
+        /// CONTRACT v1.5 12.2 (marathon-1201 lane sdraw): map/4's scriptDrawSites for a member with a drawing program in every
+        /// slot kind the converter emits. Walk's own TargetX skips its first call at run time and still numbers both. Stand's
+        /// scripted Condition is the cached parameter its guard names, and the guard has no row; its first Animation's
+        /// Condition is lowered to AnimationCondition1, named by that Animation. The first reference to Walk moves a TargetX
+        /// onto the child slot. Main (inside a root Condition) and the next reference (inside a next-list Condition) carry
+        /// behaviour bindings and merged selection conditions, each contributor with source ordinal 1, outermost first. A
+        /// literal Affordance spelled like a call compiles to no program and has no row. Every row is declared here.
+        /// </summary>
+        private static void ScriptDrawSites()
+        {
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions();
+                XElement composite = actions.Descendants("Action").Single(a => (string)a.Attribute("Name") == "Composite");
+                composite.Elements("ActionReference").First().SetAttributeValue("TargetX", "${Math.random() * 0 + 11}");
+                XElement stand = actions.Descendants("Action").Single(a => (string)a.Attribute("Name") == "Stand");
+                stand.SetAttributeValue("Condition", "#{Math.random() < 2}");
+                stand.SetAttributeValue("Affordance", "Math.random()");
+                stand.Element("Animation").SetAttributeValue("Condition", "${Math.random() < 2 && Math.random() < 3}");
+                stand.Add(S("Animation", Pose("/p.png", 2)));
+                XElement walk = actions.Descendants("Action").Single(a => (string)a.Attribute("Name") == "Walk");
+                walk.SetAttributeValue("TargetX", "${1 > 2 ? Math.random() : Math.random() * 100}");
+                fixture.Actions(actions);
+                XDocument behaviors = BuildBehaviors();
+                XElement main = behaviors.Descendants("Behavior").First();
+                main.SetAttributeValue("Condition", "#{Math.random() >= 0}");
+                main.SetAttributeValue("Duration", "${Math.random() < 2 ? 9 : 8}");
+                XElement stood = main.Descendants("BehaviorReference").First();
+                stood.SetAttributeValue("Condition", "${Math.random() < 5}");
+                stood.SetAttributeValue("TargetX", "#{Math.random() * 0 + 77}");
+                stood.ReplaceWith(S("Condition", A("Condition", "${Math.random() < 4}"), new XElement(stood)));
+                main.ReplaceWith(S("Condition", A("Condition", "${Math.random() < 2}"), new XElement(main)));
+                fixture.Behaviors(behaviors);
+                XDocument document = fixture.Convert();
+                Validate(document, "script-draw-sites");
+
+                Func<string, string> id = name => (string)NamedNode(document, name).Attribute("id");
+                string mainId = (string)RootBehavior(document, "Main").Attribute("id");
+                XElement[] routeEdges = Nodes(document).Single(n => n.Element(Ns + "route") != null).Element(Ns + "sequence").Elements(Ns + "next").ToArray();
+                int mainEdge = Array.FindIndex(routeEdges, e => e.Value == mainId);
+                string referenceId = RootBehavior(document, "Main").Element(Ns + "sequence").Elements(Ns + "next").First().Value;
+                const string actionKey = "A|conf/actions.xml|/Mascot[1]/ActionList[1]/";
+                const string outer = "A|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Condition[1]";
+                const string mainKey = outer + "/Behavior[1]";
+                const string nextCondition = mainKey + "/NextBehaviorList[1]/Condition[1]";
+                const string referenceKey = nextCondition + "/BehaviorReference[1]";
+                var declared = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    { "walk", DeclaredDrawRow("action:" + id("Walk") + ":TargetX", "1 > 2 ? Math.random() : Math.random() * 100", "action",
+                        actionKey + "Action[3] TargetX 1", actionKey + "Action[3] TargetX 2") },
+                    { "animation", DeclaredDrawRow("action:" + id("Stand") + ":AnimationCondition1", "Math.random() < 2 && Math.random() < 3", "action",
+                        actionKey + "Action[2]/Animation[1] Condition 1", actionKey + "Action[2]/Animation[1] Condition 2") },
+                    { "condition", DeclaredDrawRow("action:" + id("Stand") + ":Condition", "Math.random() < 2", "frame", actionKey + "Action[2] Condition 1") },
+                    { "child", DeclaredDrawRow("child:" + id("Composite") + ":0:TargetX", "Math.random() * 0 + 11", "action",
+                        actionKey + "Action[1]/ActionReference[1] TargetX 1") },
+                    { "main", DeclaredDrawRow("behaviour:" + mainId + ":Duration", "Math.random() < 2 ? 9 : 8", "action", mainKey + " Duration 1") },
+                    { "reference", DeclaredDrawRow("behaviour:" + referenceId + ":TargetX", "Math.random() * 0 + 77", "frame", referenceKey + " TargetX 1") },
+                    { "route", DeclaredDrawRow("edge:1:" + mainEdge, "(Math.random() < 2) && (Math.random() >= 0)", "none",
+                        outer + " Condition 1", mainKey + " Condition 1") },
+                    { "next", DeclaredDrawRow("edge:" + mainId + ":0", "(Math.random() < 4) && (Math.random() < 5)", "none",
+                        nextCondition + " Condition 1", referenceKey + " Condition 1") },
+                };
+                using (JsonDocument map = JsonDocument.Parse(File.ReadAllText(fixture.MapPath)))
+                {
+                    JsonElement[] rows = map.RootElement.GetProperty("scriptDrawSites").EnumerateArray().ToArray();
+                    var written = rows.ToDictionary(r => r.GetProperty("slot").GetString(), DrawRow, StringComparer.Ordinal);
+                    Func<string, string> found = key =>
+                    {
+                        string slot = declared[key].Substring(0, declared[key].IndexOf(' '));
+                        string row;
+                        return written.TryGetValue(slot, out row) ? row : "no row for " + slot;
+                    };
+                    var expectedSlots = declared.Values.Select(r => r.Substring(0, r.IndexOf(' '))).OrderBy(s => s, StringComparer.Ordinal).ToArray();
+                    Require(map.RootElement.GetProperty("schema").GetString() == "shimeji-parity-map/4"
+                        && written.Keys.OrderBy(s => s, StringComparer.Ordinal).SequenceEqual(expectedSlots) && rows.Length == expectedSlots.Length,
+                        "script-draw-sites: every drawing program has exactly one row, and a literal spelled like a call has none: "
+                        + string.Join(", ", written.Keys));
+                    Require(found("walk") == declared["walk"],
+                        "script-draw-sites: an action parameter's calls carry their ordinal, Math offset and source ordinal, a skipped first call included: " + found("walk"));
+                    Require(found("animation") == declared["animation"],
+                        "script-draw-sites: a lowered Animation Condition is its parameter's row, named by the Animation: " + found("animation"));
+                    Require(found("condition") == declared["condition"] && !written.Keys.Any(s => s.StartsWith("guard:", StringComparison.Ordinal) || s.StartsWith("variant:", StringComparison.Ordinal)),
+                        "script-draw-sites: a guard or variant that reads a parameter has no row; the parameter has: " + found("condition"));
+                    Require(found("child") == declared["child"],
+                        "script-draw-sites: a reference's binding is the child row, named by the reference: " + found("child"));
+                    Require(found("main") == declared["main"] && found("reference") == declared["reference"],
+                        "script-draw-sites: a behaviour's binding is the behaviour row, named by its Behavior or BehaviorReference: " + found("main") + " | " + found("reference"));
+                    Require(found("route") == declared["route"] && found("next") == declared["next"],
+                        "script-draw-sites: a merged selection condition names each contributor with source ordinal 1, outermost first: " + found("route") + " | " + found("next"));
+                    Require(rows.All(r => r.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal)
+                            .SequenceEqual(new[] { "calls", "emittedCache", "emittedValue", "slot" })
+                        && r.GetProperty("calls").EnumerateArray().All(c => c.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal)
+                            .SequenceEqual(new[] { "emittedOffset", "ordinal", "sourceAttribute", "sourceOrdinal", "sourceRefKey" }))),
+                        "script-draw-sites: each row holds exactly slot, emittedValue, emittedCache and calls, and each call exactly its five fields");
+                }
+            }
+        }
+
+        /// <summary>
+        /// The map/4 writer's own refusals (CONTRACT v1.5 12.2), reached with crafted origins through the two helpers the
+        /// writer builds every row with, since no source pack makes a correct lowering lose an origin. Each rule is its own
+        /// label and compares the whole TICK_MAP_SCRIPT_PROVENANCE message with a declared one, so another refusal or another
+        /// exception type fails rather than substitutes; the labels run in the order the helper checks.
+        /// </summary>
+        private static void ScriptDrawSiteChecks()
+        {
+            Func<string, DesktopAICompanion.ScriptProgram> parse = text =>
+            {
+                DesktopAICompanion.ScriptProgram program;
+                string error;
+                Require(DesktopAICompanion.SafeScript.TryParse(text, name => true, out program, out error), "script-draw-site-checks: a fixture did not parse: " + error);
+                return program;
+            };
+            const string x = "A|conf/actions.xml|/Mascot[1]/ActionList[1]/Action[1]", y = "A|conf/actions.xml|/Mascot[1]/ActionList[1]/Action[2]";
+            Func<string, string, int, TickPackEmitter.CallOrigin> call = (refKey, attribute, ordinal) =>
+                new TickPackEmitter.CallOrigin { RefKey = refKey, Attribute = attribute, Ordinal = ordinal };
+            Func<TickPackEmitter.CallOrigin[], TickPackEmitter.ScriptOrigin> origins = calls =>
+            {
+                var made = new TickPackEmitter.ScriptOrigin();
+                made.Calls.AddRange(calls);
+                return made;
+            };
+            Func<string, TickPackEmitter.ScriptOrigin, string> refusal = (text, origin) =>
+            {
+                try { TickPackEmitter.ScriptSiteRow("A", "action:2:TargetX", text, "action", origin); return "accepted"; }
+                catch (InvalidDataException error) { return error.Message; }
+                catch (Exception error) { return error.GetType().Name + ": " + error.Message; }
+            };
+            const string at = "TICK_MAP_SCRIPT_PROVENANCE: action:2:TargetX";
+
+            string counted = string.Join(",", new[] { "Math.random()", " Math . random ( ) ", "'Math.random()' + \"Math.random()\"", "a.Math.random()",
+                "Math.random(1)", "Math.random", "Math.random() < Math.random()", "#" }.Select(TickPackEmitter.SourceDirectCalls));
+            Require(counted == "1,1,0,0,0,0,2,-1",
+                "script-draw-site-checks: direct calls are counted on tokens, never in a string, behind a member or with an argument: " + counted);
+
+            TickPackEmitter.ScriptOrigin equal = TickPackEmitter.AttributeOrigins(x, "TargetX", "Math.random() + Math.random()", "TargetX at here",
+                parse("Math.random() + Math.random()"));
+            TickPackEmitter.ScriptOrigin differs = TickPackEmitter.AttributeOrigins(x, "TargetX", "Math.random() + Math.random()", "TargetX at here",
+                parse("Math.random()"));
+            string numbered = string.Join("; ", equal.Calls.Select(c => c.RefKey + " " + c.Attribute + " " + c.Ordinal));
+            Require(equal.Defect == null && numbered == x + " TargetX 1; " + x + " TargetX 2"
+                && differs.Defect == "TargetX at here has 2 direct Math.random() calls in its source text and 1 in its lowered body",
+                "script-draw-site-checks: a source text whose direct calls differ from its lowered body's is a defect; equal ones are numbered from 1: "
+                + (equal.Defect ?? numbered) + " | " + (differs.Defect ?? "no defect"));
+
+            string none = refusal("Math.random()", null), two = refusal("Math.random()", origins(new[] { call(x, "TargetX", 1), call(x, "TargetX", 2) }));
+            Require(none == at + " has 1 direct calls and 0 source origins" && two == at + " has 1 direct calls and 2 source origins",
+                "script-draw-site-checks: a call count other than the origin count is refused, none or two for one: " + none + " | " + two);
+
+            TickPackEmitter.ScriptOrigin defective = origins(new[] { call(x, "TargetX", 1) });
+            defective.Defect = "TargetX at here has 2 direct Math.random() calls in its source text and 1 in its lowered body";
+            string defect = refusal("Math.random()", defective);
+            Require(defect == "TICK_MAP_SCRIPT_PROVENANCE: " + defective.Defect + " (action:2:TargetX)",
+                "script-draw-site-checks: an origin defect is refused with its reason: " + defect);
+
+            string foreign = refusal("Math.random()", origins(new[] { call("B|conf/actions.xml|/Mascot[1]/ActionList[1]/Action[1]", "TargetX", 1) }));
+            Require(foreign == at + " has a call whose source refKey does not name member A",
+                "script-draw-site-checks: a call whose refKey names another member is refused: " + foreign);
+
+            string unnamed = refusal("Math.random()", origins(new[] { call(x, "", 1) }));
+            Require(unnamed == at + " has a call whose source attribute is empty",
+                "script-draw-site-checks: a call with an empty source attribute is refused: " + unnamed);
+
+            string reopened = refusal("Math.random() + Math.random() + Math.random()",
+                origins(new[] { call(x, "TargetX", 1), call(y, "TargetX", 1), call(x, "TargetX", 2) }));
+            Require(reopened == at + ": the calls of TargetX at " + x + " are not one contiguous block",
+                "script-draw-site-checks: a source block that is not contiguous is refused: " + reopened);
+
+            string misnumbered = refusal("Math.random()", origins(new[] { call(x, "TargetX", 2) }));
+            Require(misnumbered == at + ": the calls of TargetX at " + x + " are not numbered from 1 in order",
+                "script-draw-site-checks: a source block not numbered from 1 is refused: " + misnumbered);
+
+            Dictionary<string, object> row = TickPackEmitter.ScriptSiteRow("A", "action:2:TargetX", "false ? Math.random() : Math.random() * 100", "action",
+                origins(new[] { call(x, "TargetX", 1), call(x, "TargetX", 2) }));
+            string shaped = row == null ? "no row" : JsonSerializer.Serialize(row);
+            Require(shaped == "{\"slot\":\"action:2:TargetX\",\"emittedValue\":\"false ? Math.random() : Math.random() * 100\",\"emittedCache\":\"action\",\"calls\":["
+                    + "{\"ordinal\":1,\"emittedOffset\":8,\"sourceRefKey\":\"" + x + "\",\"sourceAttribute\":\"TargetX\",\"sourceOrdinal\":1},"
+                    + "{\"ordinal\":2,\"emittedOffset\":24,\"sourceRefKey\":\"" + x + "\",\"sourceAttribute\":\"TargetX\",\"sourceOrdinal\":2}]}"
+                && TickPackEmitter.ScriptSiteRow("A", "action:2:TargetX", "1 + 2", "action", null) == null,
+                "script-draw-site-checks: a drawing expression's row has each call's ordinal, Math offset and origin, and a call-free one has none: " + shaped);
         }
 
         /// <summary>CONTRACT v1.1 section 9 (decision 67): the parity map names the source's name of every node whose

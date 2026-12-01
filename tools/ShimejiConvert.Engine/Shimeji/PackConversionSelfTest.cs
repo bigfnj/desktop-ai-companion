@@ -162,7 +162,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     "composite literal reference binding was lost");
                 using (JsonDocument map = JsonDocument.Parse(Member(result, "Alpha").ParityMapJson))
                 {
-                    Require(map.RootElement.GetProperty("schema").GetString() == "shimeji-parity-map/3"
+                    Require(map.RootElement.GetProperty("schema").GetString() == "shimeji-parity-map/4"
                         && map.RootElement.GetProperty("soundParameters").GetArrayLength() == 0
                         && map.RootElement.GetProperty("frames").GetArrayLength() == 3,
                         "requested public parity map was absent or lost the explicit right image");
@@ -444,7 +444,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 }
                 using (JsonDocument map = JsonDocument.Parse(member.ParityMapJson))
                 {
-                    Require(map.RootElement.GetProperty("schema").GetString() == "shimeji-parity-map/3"
+                    Require(map.RootElement.GetProperty("schema").GetString() == "shimeji-parity-map/4"
                         && map.RootElement.GetProperty("soundParameters").GetArrayLength() == 3,
                         "sound-product-map: requested map lost an own, reference or non-Mute behaviour Sound definition");
                 }
