@@ -2901,6 +2901,18 @@ LANE_1129_WAKE_WITNESSES = (
 )
 WITNESSES = WITNESSES + LANE_1129_WAKE_WITNESSES
 
+DISCOVERY_STATUS_GROUP = ("--discovery-only",)
+LOCAL_STATUS_GROUP = ("--local-snapshot-mapping-only",)
+WITNESSES += (
+    Witness("discovery-interface-error-overwritten", "tools/AgentBroker.Worker/Discovery/MdnsDiscovery.cs", "network", DISCOVERY_STATUS_GROUP,
+            (('offlineStatus = "discovery_unavailable_manual_pairing_available";', 'offlineStatus = "discovery_waiting_for_private_lan";', 1),),
+            "DISCOVERY_INTERFACE_ERROR: a failed interface read stays unavailable while manual pairing remains available"),
+    Witness("discovery-status-drops-note", "tools/AgentBroker.Worker/LocalControlServer.cs", "worker", LOCAL_STATUS_GROUP,
+            (("notes[ControlProtocol.PeerDiscoveryNoteKey] = discovery +", 'notes["discarded-discovery"] = discovery +', 1),),
+            "LOCAL_CONTROL_DISCOVERY_STATUS: the status request survives an interface failure and reports discovery as unavailable"),
+)
+EXPECTED_COUNTS.update({("network", DISCOVERY_STATUS_GROUP): 19, ("worker", LOCAL_STATUS_GROUP): 6})
+
 # 1.10.10 MCP startup. The group exercises real stdio, owner-validated control pipes and a token-required worker.
 STDIO_STARTUP_GROUP = ("--stdio-initialize-only",)
 STDIO_STARTUP_SOURCE = "tools/AgentBroker.Worker/McpStdioBridge.cs"

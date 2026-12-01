@@ -43,6 +43,15 @@ internal static class DiscoveryLifetimeChecks
         check(true, "concurrent parent cancellation and discovery disposal complete without callbacks using disposed state");
 
         var scenario = new Scenario();
+        await using (var failed = new MdnsDiscovery(own, TimeProvider.System,
+            () => throw new System.Net.NetworkInformation.NetworkInformationException(),
+            _ => throw new InvalidOperationException("An unavailable interface cannot open a transport."),
+            TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)))
+        {
+            await failed.StartAsync(default);
+            check(failed.Status == "discovery_unavailable_manual_pairing_available",
+                "DISCOVERY_INTERFACE_ERROR: a failed interface read stays unavailable while manual pairing remains available");
+        }
         var recovery = new MdnsDiscovery(own, TimeProvider.System, scenario.ReadAddresses, scenario.Connect,
             TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(30));
         try

@@ -42,10 +42,14 @@ public sealed class MdnsDiscovery : IAsyncDisposable
     private Task? disposal;
     private Task? supervisor;
     public IReadOnlyList<BrokerAdvertisement> Entries => cache.Entries;
-    public string Status { get; private set; } = "manual_pairing_available";
+    private volatile string status = "manual_pairing_available";
+    public string Status { get => status; private set => status = value; }
 
     public MdnsDiscovery(BrokerAdvertisement own, TimeProvider clock)
-        : this(own, clock, Federation.PeerFederation.PrivateAddresses, addresses => new UdpMdnsTransport(addresses),
+        : this(own, clock, Federation.PeerFederation.PrivateAddresses) { }
+
+    internal MdnsDiscovery(BrokerAdvertisement own, TimeProvider clock, Func<IReadOnlyList<IPAddress>> addressSource)
+        : this(own, clock, addressSource, addresses => new UdpMdnsTransport(addresses),
             TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(45)) { }
 
     internal MdnsDiscovery(BrokerAdvertisement own, TimeProvider clock,
@@ -91,6 +95,7 @@ public sealed class MdnsDiscovery : IAsyncDisposable
             while (!token.IsCancellationRequested)
             {
                 IPAddress[] current;
+                string offlineStatus = "discovery_waiting_for_private_lan";
                 try
                 {
                     current = addressSource().Select(Security.NetworkPolicy.Normalize)
@@ -98,12 +103,12 @@ public sealed class MdnsDiscovery : IAsyncDisposable
                         .OrderBy(a => a.ToString(), StringComparer.Ordinal).Take(4).ToArray();
                 }
                 catch (System.Net.NetworkInformation.NetworkInformationException)
-                { current = []; Status = "discovery_unavailable_manual_pairing_available"; }
+                { current = []; offlineStatus = "discovery_unavailable_manual_pairing_available"; }
                 if (session is not null && (session.Run.IsCompleted || !session.Addresses.SequenceEqual(current)))
                 { var retired = session; session = null; await RetireAsync(retired); }
                 if (session is null)
                 {
-                    if (current.Length == 0) Status = "discovery_waiting_for_private_lan";
+                    if (current.Length == 0) Status = offlineStatus;
                     else
                     {
                         IMdnsTransport? transport = null;

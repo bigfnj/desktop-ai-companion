@@ -63,6 +63,8 @@ public sealed partial class AgentBrokerModule
     {
         if (snapshot is null) return "";
         var lines = new List<string>();
+        if (snapshot.AdapterNotes?.TryGetValue(ControlProtocol.PeerDiscoveryNoteKey, out var discovery) == true)
+            lines.Add(Safe(StripCode(discovery), 320));
         bool clockWarned = false;
         foreach (var peer in snapshot.Paired.OrderBy(SafeBrokerName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(peer => peer.BrokerId).Take(BrokerGroupLimit))

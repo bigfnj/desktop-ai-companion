@@ -15,8 +15,13 @@ internal static class LocalSnapshotMappingChecks
         {
             var adapter = new MappingAdapter();
             await using var worker = await WorkerApplication.CreateAsync(new WorkerOptions(root, "Synthetic mapping", LoopbackPort: 0,
-                EnableLan: false) { EnableCodexNativeDiscovery = false, EnableClaudeNativeDiscovery = false }, [adapter]);
+                LanPort: 0, EnableLan: true) { LanListenAddress = System.Net.IPAddress.Loopback,
+                EnableCodexNativeDiscovery = false, EnableClaudeNativeDiscovery = false }, [adapter]);
             keyName = BrokerIdentity.KeyNameFor(root, worker.Runtime.Store.BrokerId);
+            var federation = (AgentBroker.Worker.Federation.PeerFederation)worker.Runtime.Federation;
+            int interfaceFailure = 1;
+            federation.ReadPrivateAddresses = () => Volatile.Read(ref interfaceFailure) == 1
+                ? throw new System.Net.NetworkInformation.NetworkInformationException() : [];
             await worker.StartAsync();
             for (int i = 0; i < 100 && (worker.Runtime.Store.Directory().Count == 0 ||
                 !worker.Runtime.AdapterNotes.ContainsKey("codex-native")); i++) await Task.Delay(25);
@@ -24,6 +29,9 @@ internal static class LocalSnapshotMappingChecks
             await using var control = new LocalControlServer(worker);
             ControlResponse response = await control.HandleAsync(new("status"), default);
             var snapshot = response.Snapshot;
+            check(response.Success && snapshot?.AdapterNotes?.TryGetValue("peer-discovery", out string? discoveryNote) == true &&
+                discoveryNote.StartsWith("discovery_unavailable_manual_pairing_available: ", StringComparison.Ordinal),
+                "LOCAL_CONTROL_DISCOVERY_STATUS: the status request survives an interface failure and reports discovery as unavailable");
             var mapped = snapshot?.Sessions.SingleOrDefault(session => session.SessionId == adapter.SessionId);
             check(response.Success && snapshot?.BrokerId == worker.Runtime.Store.BrokerId &&
                 mapped is { Label: "Synthetic mapped row", Adapter: "codex-native", Activity: "Interrupted",
@@ -36,6 +44,13 @@ internal static class LocalSnapshotMappingChecks
                 "LOCAL_CONTROL_NOTE_MAPPING: actual status handler preserves adapter notes separately from errors");
             check(snapshot?.PeerClocks is null,
                 "LOCAL_CONTROL_CLOCK_ABSENT: actual status omits peer-clock data while no peer is paired");
+            Volatile.Write(ref interfaceFailure, 0);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            while (federation.DiscoveryStatus != "discovery_waiting_for_private_lan") await Task.Delay(25, timeout.Token);
+            var offline = await control.HandleAsync(new("status"), default);
+            check(offline.Snapshot?.AdapterNotes?.TryGetValue("peer-discovery", out string? waitingNote) == true &&
+                waitingNote.StartsWith("discovery_waiting_for_private_lan: ", StringComparison.Ordinal),
+                "LOCAL_CONTROL_DISCOVERY_OFFLINE: a successful empty interface read replaces the failure note in live status");
             Guid peer = Guid.NewGuid();
             worker.Runtime.Store.AuthorizePeer(new(peer, "Synthetic uncontacted peer", "https://192.0.2.15/",
                 new string('A', 64), DateTimeOffset.UtcNow));

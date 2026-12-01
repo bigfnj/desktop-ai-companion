@@ -80,7 +80,7 @@ public sealed record BrokerSnapshot(Guid BrokerId, string Name, string LoopbackE
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LanProfileView? Lan = null,
     // Absent while nothing was dropped, so that snapshot is exactly the one before this field existed.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NoticeDropView? DroppedNotices = null,
-    // Count-only notes about some of an adapter's sessions (lane broker-163), absent while there are none.
+    // Per-adapter notes and the reserved peer-discovery note, absent while there are none.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, string>? AdapterNotes = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PeerClockView[]? PeerClocks = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ApprovalPromptView? ApprovalPrompts = null,
@@ -126,6 +126,8 @@ public static class ControlProtocol
     // character (AdapterDiscoveryDiagnostic.ToStatusText), so a module splits on it without ambiguity, and the snapshot keeps
     // its shape: an older module, which strips control characters, still reads one string.
     public const char NoteSeparator = '\n';
+    // A known key in AdapterNotes keeps peer-discovery diagnostics readable by older status clients.
+    public const string PeerDiscoveryNoteKey = "peer-discovery";
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
       MaxDepth = 16 };
