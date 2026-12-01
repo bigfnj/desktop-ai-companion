@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
+using DesktopAICompanion.Plugins;
 
 namespace DesktopAICompanion
 {
@@ -372,6 +373,17 @@ namespace DesktopAICompanion
                   a1Orphan + "; " + a1Absent + "; " + a1Schema2 + ")",
                   a1Orphan.Kind == CatalogKind.Damaged && a1Absent.Kind == CatalogKind.Damaged && a1Schema2.Kind == CatalogKind.Damaged &&
                   a1Schema2.Reason.IndexOf("unreleased build", StringComparison.Ordinal) >= 0);
+
+            // ---- design 2.5: the module API refuses a catalog install, a pack member included ---------------------------
+            reset();
+            place("dp-studio-plain", f.Main);
+            string refusedMain = CompanionManagerBridge.CatalogRefusal(EntryId, library);
+            string refusedMember = CompanionManagerBridge.CatalogRefusal(HelperId, library);
+            string refusedPlain = CompanionManagerBridge.CatalogRefusal("dp-studio-plain", library);
+            check("catalog install: 2.5 the module API refuses to uninstall a catalog install, a pack member included, and leaves a plain folder to its own uninstall (" +
+                  (refusedMember ?? "not refused") + ")",
+                  refusedMain != null && refusedMember != null && refusedPlain == null &&
+                  refusedMember.IndexOf("“" + HelperId + "” was installed from the catalog; uninstall it in Options, Companions", StringComparison.Ordinal) == 0);
 
             // ---- A2 and A7 (g): a crash right after a member's replace --------------------------------------------------
             reset();

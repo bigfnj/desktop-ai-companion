@@ -8762,6 +8762,15 @@ $blcProven = Get-MethodBody $blcInstallCode 'internal static string ProvenSha(Ca
 $blcNamed = Get-MethodBody $blcInstallCode 'public List<string> NamedIds()' @("`n        public ", "`n        private ", "`n        internal ")
 Assert-True ($blcProven.Length -gt 0 -and $blcProven -cnotmatch 'Pending' -and $blcNamed -cmatch 'Pending') (
     'bl/c: ownership is only the written rows: ProvenSha never reads the pending operation (WITNESS: NamedIds does)')
+# H6 (design 2.5): the module API's UninstallType refuses a catalog install, a pack member included, before its
+# recursive delete, which stays for Studio-created and hand-placed companions. ORDER: the refusal, its return, the delete.
+$blcHostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw)
+$blcUninstallType = Get-MethodBody $blcHostCode 'public bool UninstallType(string typeId, out string error)' @("`n        public ", "`n        private ", "`n        internal ")
+$blcRefuse = & $blcAt $blcUninstallType 'string refusal = CatalogRefusal(typeId, AppPaths.LibraryPetsDirectory);'
+$blcRefuseReturn = & $blcAt $blcUninstallType 'if (refusal != null) { error = refusal; return false; }'
+$blcTypeDelete = & $blcAt $blcUninstallType 'Directory.Delete(directory, true);'
+Assert-True ($blcRefuse -ge 0 -and $blcRefuseReturn -gt $blcRefuse -and $blcTypeDelete -gt $blcRefuseReturn) (
+    "bl/c: the module API's UninstallType refuses a catalog install before its recursive delete (refusal $blcRefuse, return $blcRefuseReturn, delete $blcTypeDelete)")
 
 # ---- lane bl/c r4 ----
 # H4 (N-shipped-shimeji-tick-01, design 4.3, amendment A3): the catalog install looks at a file only by OPENING it and

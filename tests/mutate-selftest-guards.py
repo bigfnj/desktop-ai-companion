@@ -33450,6 +33450,49 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: displaced bytes that cannot be verified at settlement make the replace a conflict, named unverified'),
+    # ---- lane bl/c r5 pane ----
+    # The pane's catalog uninstall (design 4.1 items 1 and 10, A5, A6) graded by --wpf-options-selftest, and the module
+    # API's refusal (design 2.5) graded by --catalog-selftest. Neither flag loads a module. "bl/c r5 pane:" for one --only.
+    ('bl/c r5 pane: 2.5 the module API refuses nothing',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+     b'            if (kind.Kind == CatalogKind.NotCatalog) return null;\n',
+     b'            if (kind != null) return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: 2.5 the module API refuses to uninstall a catalog install'),
+    ('bl/c r5 pane: 1 the catalog uninstall also deletes the folder recursively',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            foreach (string removed in outcome.Removed) CompanionCatalog.Forget(removed);\n            _status.Text = CatalogTickInstall.StatusText(name, outcome);\n',
+     b'            foreach (string removed in outcome.Removed) CompanionCatalog.Forget(removed);\n            if (Directory.Exists(CompanionProvenance.SafeLibraryDirectory(id))) Directory.Delete(CompanionProvenance.SafeLibraryDirectory(id), true);\n            _status.Text = CatalogTickInstall.StatusText(name, outcome);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     # Measured (runs/c4-pane): a 2-label owner; the recursive delete also takes the tombstone entry's folder, so its
+     # card is gone as well.
+     (
+        'catalog uninstall (pane): 1 the pane\'s uninstall keeps the main file edited during its question',
+        'catalog uninstall (pane): A6 a kept file leaves a tombstone card',
+     )),
+    ('bl/c r5 pane: A5 the result dialog has no Copy list',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            buttons.Children.Add(copy);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): A5 the result lists every file left'),
+    ('bl/c r5 pane: 10 a damaged cancel says nothing',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            if (outcome.Damaged || outcome.Left.Count > 0) Inform("Remove unfinished download", said);\n',
+     b'            if (!outcome.Damaged && outcome.Left.Count > 0) Inform("Remove unfinished download", said);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): 10 removing an unfinished download over a damaged record'),
+    ('bl/c r5 pane: A6 the tombstone card cannot show what was kept',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            if (unfinished.State == CatalogUnfinishedState.Tombstone)\n            {\n                var show = ',
+     b'            if (unfinished.State == (CatalogUnfinishedState)99)\n            {\n                var show = ',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): A6 a kept file leaves a tombstone card'),
     # ---- lane bl/c r5 ----
     # The proven-files removal rule's engine (design 4.1 items 1-10, scope S1-S5, amendments A1, A2, A6, A7 and the
     # adopted set-aside reservation; marathon-1201 tick lane, round two). Each mutant takes away one proof or one keeping

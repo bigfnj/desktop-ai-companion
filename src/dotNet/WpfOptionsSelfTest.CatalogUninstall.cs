@@ -1,0 +1,177 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace DesktopAICompanion
+{
+    internal static partial class WpfOptionsSelfTest
+    {
+        /// <summary>
+        /// The Companions pane's catalog uninstall under the proven-files rule (N-shipped-shimeji-tick-01, design 4.1 items
+        /// 1 and 10, amendments A5 and A6; marathon-1201 tick lane, round two): the pane's own UninstallPet and
+        /// RemoveUnfinished on a library inside this run's private data root, with CompanionsPaneControl.AskSeam answering
+        /// the question and InformSeam receiving the result dialog's text. Refused outright when the data root is not
+        /// overridden, because these legs write into the companion library.
+        /// </summary>
+        private static bool CatalogUninstallLegs(StringBuilder sb)
+        {
+            if (!AppPaths.IsDataRootOverridden)
+                return Check(sb, "catalog uninstall (pane): not run, because the data root is not overridden and the library would be the user's", false);
+            bool ok = true;
+            string library = AppPaths.LibraryPetsDirectory;
+            const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
+            var created = new List<string>();
+            var informed = new List<string>();
+            Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
+            MethodInfo uninstall = paneType.GetMethod("UninstallPet", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo removeUnfinished = paneType.GetMethod("RemoveUnfinished", BindingFlags.Instance | BindingFlags.NonPublic);
+            byte[] bytes = new UTF8Encoding(false).GetBytes(Properties.Resources.animations);
+            byte[] edited = new UTF8Encoding(false).GetBytes(Properties.Resources.animations + "\n<!-- edited -->");
+            // Master's uninstall asks through a real message box, which would hang a headless run: the pane is driven only
+            // for an id KindOf calls a catalog install, and the leg fails instead of invoking it otherwise.
+            Func<string, bool> catalogKind = delegate (string id) { return CatalogTickInstall.KindOf(id, library).Kind != CatalogKind.NotCatalog; };
+            Func<string, string> install = delegate (string id)
+            {
+                var pet = new CatalogCompanion { Id = id, Name = id, Sha256 = CompanionProvenance.HashBytes(bytes) };
+                TickInstallPlan plan = CatalogTickInstall.PlanInstall(pet, null, library, null, true);
+                TickInstallOutcome done = CatalogTickInstall.Execute(plan, new Dictionary<string, byte[]> { { "", bytes } },
+                    CatalogConsent.To(plan), library, null, null);
+                created.Add(Path.Combine(library, id));
+                return done.Complete ? null : (done.Error ?? done.Refusal ?? "not complete");
+            };
+            try
+            {
+                Directory.CreateDirectory(library);
+                DesktopAICompanion.Wpf.CompanionsPaneControl.InformSeam = delegate (string title, string text) { informed.Add(text); };
+                var pane = new DesktopAICompanion.Wpf.CompanionsPaneControl();
+                ok &= Check(sb, "catalog uninstall (pane): UninstallPet and RemoveUnfinished are reachable", uninstall != null && removeUnfinished != null);
+                if (uninstall == null || removeUnfinished == null) return ok;
+
+                // Item 1 through the pane: the main file edited while the question is up, a sidecar and a set-aside record.
+                string recordedDir = Path.Combine(library, recorded);
+                string installedOne = install(recorded);
+                File.WriteAllText(Path.Combine(recordedDir, "notes.txt"), "mine");
+                File.WriteAllText(Path.Combine(recordedDir, CatalogTickInstall.RecordFileName + ".damaged"), "{ an earlier record");
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question)
+                {
+                    File.WriteAllBytes(Path.Combine(recordedDir, "animations.xml"), edited);
+                    return true;
+                };
+                informed.Clear();
+                if (catalogKind(recorded)) uninstall.Invoke(pane, new object[] { recorded, "WPF pet" });
+                string said = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                ok &= Check(sb, "catalog uninstall (pane): 1 the pane's uninstall keeps the main file edited during its question, a sidecar and a set-aside record, and says so (" +
+                    (installedOne ?? "installed") + "; " + said.Split('\n')[0] + ")",
+                    installedOne == null &&
+                    CompanionProvenance.HashFile(Path.Combine(recordedDir, "animations.xml")) == CompanionProvenance.HashBytes(edited) &&
+                    File.Exists(Path.Combine(recordedDir, "notes.txt")) && File.Exists(Path.Combine(recordedDir, CatalogTickInstall.RecordFileName + ".damaged")) &&
+                    said.IndexOf("is still installed", StringComparison.Ordinal) >= 0 &&
+                    said.IndexOf(recorded + "\\notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
+                    said.IndexOf(recorded + "\\" + CatalogTickInstall.RecordFileName + ".damaged (a damaged record the app set aside)", StringComparison.Ordinal) >= 0);
+
+                // A5: every file is listed (22 here, past bl/c's cap of 20), and the dialog scrolls and copies the whole text.
+                string manyDir = Path.Combine(library, many);
+                string installedMany = install(many);
+                for (int i = 1; i <= 22; i++) File.WriteAllText(Path.Combine(manyDir, "sidecar-" + i.ToString("00") + ".txt"), "mine");
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question) { return true; };
+                informed.Clear();
+                if (catalogKind(many)) uninstall.Invoke(pane, new object[] { many, "Many" });
+                string listed = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                int sidecars = 0;
+                for (int i = 1; i <= 22; i++)
+                    if (listed.IndexOf(many + "\\sidecar-" + i.ToString("00") + ".txt (not written by the app)", StringComparison.Ordinal) >= 0) sidecars++;
+                Window dialog = DesktopAICompanion.Wpf.CompanionsPaneControl.BuildLeftDialog("Uninstall companion", listed);
+                List<string> buttons = ButtonsIn(dialog.Content as DependencyObject);
+                TextBox box = FirstTextBox(dialog.Content as DependencyObject);
+                ok &= Check(sb, "catalog uninstall (pane): A5 the result lists every file left, 22 of 22, in a dialog that scrolls and offers Copy list (" +
+                    (installedMany ?? "installed") + "; " + sidecars + " listed; buttons " + string.Join(", ", buttons.ToArray()) + ")",
+                    installedMany == null && sidecars == 22 && box != null && box.Text == listed && box.IsReadOnly &&
+                    box.VerticalScrollBarVisibility == ScrollBarVisibility.Auto && buttons.Contains("Copy list") && buttons.Contains("OK"));
+                dialog.Close();
+
+                // Item 10 through the pane: removing an unfinished download whose record is damaged removes nothing and says so.
+                string damagedDir = Path.Combine(library, damaged);
+                Directory.CreateDirectory(damagedDir);
+                created.Add(damagedDir);
+                File.WriteAllText(Path.Combine(damagedDir, CatalogTickInstall.RecordFileName), "{ damaged");
+                File.WriteAllText(Path.Combine(damagedDir, "left.txt"), "a file it may have written");
+                informed.Clear();
+                removeUnfinished.Invoke(pane, new object[] { damaged });
+                string tenSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                ok &= Check(sb, "catalog uninstall (pane): 10 removing an unfinished download over a damaged record removes nothing, says why, and keeps its card (" +
+                    tenSaid.Split('\n')[0] + ")",
+                    tenSaid.IndexOf("is damaged", StringComparison.Ordinal) >= 0 && tenSaid.IndexOf("cannot be identified", StringComparison.Ordinal) >= 0 &&
+                    File.Exists(Path.Combine(damagedDir, "left.txt")) && File.ReadAllText(Path.Combine(damagedDir, CatalogTickInstall.RecordFileName)) == "{ damaged" &&
+                    CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == damaged && u.State == CatalogUnfinishedState.Damaged));
+
+                // A6: an uninstall that keeps a file leaves a tombstone, and the pane lists it with Clear and Show what was kept.
+                string tombDir = Path.Combine(library, tomb);
+                string installedTomb = install(tomb);
+                File.WriteAllText(Path.Combine(tombDir, "notes.txt"), "mine");
+                informed.Clear();
+                if (catalogKind(tomb)) uninstall.Invoke(pane, new object[] { tomb, "Tomb" });
+                paneType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(pane, null);
+                var grid = (Panel)paneType.GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+                FrameworkElement tombCard = null;
+                foreach (UIElement child in grid.Children)
+                {
+                    List<string> text = TextOf(child);
+                    if (text.Exists(t => t.IndexOf("“" + tomb + "” was uninstalled; some of its files were kept", StringComparison.Ordinal) >= 0))
+                        tombCard = child as FrameworkElement;
+                }
+                List<string> tombButtons = ButtonsIn(tombCard);
+                ok &= Check(sb, "catalog uninstall (pane): A6 a kept file leaves a tombstone card with Clear and Show what was kept (" +
+                    (installedTomb ?? "installed") + "; " + (tombCard == null ? "no card" : string.Join(", ", tombButtons.ToArray())) + ")",
+                    installedTomb == null && tombCard != null && tombButtons.Contains("Clear") && tombButtons.Contains("Show what was kept") &&
+                    File.Exists(Path.Combine(tombDir, "notes.txt")) && !File.Exists(Path.Combine(tombDir, "animations.xml")));
+            }
+            catch (Exception ex)
+            {
+                ok &= Check(sb, "catalog uninstall (pane): the legs threw " + ex.GetType().Name + ": " + (ex.InnerException ?? ex).Message, false);
+            }
+            finally
+            {
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = null;
+                DesktopAICompanion.Wpf.CompanionsPaneControl.InformSeam = null;
+                CatalogTickInstall.ResetForSelfTest();
+                foreach (string dir in created) { try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch (Exception) { } }
+                bool gone = true;
+                foreach (string dir in created) if (Directory.Exists(dir)) gone = false;
+                ok &= Check(sb, "catalog uninstall (pane): the legs' library folders were removed", gone);
+            }
+            return ok;
+        }
+
+        /// <summary>The text of every Button under <paramref name="root"/>, by the logical tree (headless: no template).</summary>
+        private static List<string> ButtonsIn(DependencyObject root)
+        {
+            var found = new List<string>();
+            if (root == null) return found;
+            var button = root as Button;
+            if (button != null && button.Content is string) found.Add((string)button.Content);
+            foreach (object child in LogicalTreeHelper.GetChildren(root))
+            {
+                var d = child as DependencyObject;
+                if (d != null) found.AddRange(ButtonsIn(d));
+            }
+            return found;
+        }
+
+        private static TextBox FirstTextBox(DependencyObject root)
+        {
+            if (root == null) return null;
+            var box = root as TextBox;
+            if (box != null) return box;
+            foreach (object child in LogicalTreeHelper.GetChildren(root))
+            {
+                TextBox found = FirstTextBox(child as DependencyObject);
+                if (found != null) return found;
+            }
+            return null;
+        }
+    }
+}

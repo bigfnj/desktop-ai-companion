@@ -7484,6 +7484,13 @@ CASES = (
         b'            foreach (CatalogWrittenRow row in record.Written)\n                if (string.Equals(row.File, file, StringComparison.OrdinalIgnoreCase)) return row.Sha256;\n            if (record.Pending != null) foreach (CatalogPackFile p in record.Pending.Planned) if (p.Id + "/" + FileName == file) return p.Sha256;\n            return null;\n',
         'bl/c: ownership is only the written rows',
     ),
+    (
+        'bl/c r5: H6 UninstallType deletes a catalog install again',
+        os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+        b'                if (refusal != null) { error = refusal; return false; }\n',
+        b'',
+        "bl/c: the module API's UninstallType refuses a catalog install before its recursive delete",
+    ),
     # ---- lane bl/c r4 ----
     # H4 (N-shipped-shimeji-tick-01, design 4.3): the catalog install looks at a file only by opening it and removes one only
     # through the handle that proved its bytes. Each mutant puts back one of the three shapes H4 refuses, in either file; the

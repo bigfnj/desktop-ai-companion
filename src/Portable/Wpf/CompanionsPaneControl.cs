@@ -307,10 +307,42 @@ namespace DesktopAICompanion.Wpf
             Reload();
         }
 
-        /// <summary>An information box for what an operation did and left (every file, amendment A5).</summary>
+        /// <summary>What an operation did and left, in full (amendment A5): every file with its reason, in a dialog that
+        /// scrolls and offers the whole text to the clipboard.</summary>
         private static void Inform(string title, string text)
         {
-            MessageBox.Show(text, title, MessageBoxButton.OK, MessageBoxImage.Information);
+            Action<string, string> seam = InformSeam;
+            if (seam != null) { seam(title, text); return; }
+            BuildLeftDialog(title, text).ShowDialog();
+        }
+
+        /// <summary>The result dialog (amendment A5): the full text in a read-only box that scrolls, no cap on the list,
+        /// "Copy list" putting the whole text on the clipboard, and OK. Built apart from showing it, so the self-test can
+        /// look at it.</summary>
+        internal static Window BuildLeftDialog(string title, string text)
+        {
+            var box = new TextBox
+            {
+                Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, BorderThickness = new Thickness(0),
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            };
+            var copy = new Button { Content = "Copy list", MinWidth = 90, Margin = new Thickness(0, 0, 8, 0) };
+            copy.Click += delegate { try { Clipboard.SetText(text); } catch (Exception) { } };
+            var close = new Button { Content = "OK", MinWidth = 90, IsDefault = true, IsCancel = true };
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+            buttons.Children.Add(copy);
+            buttons.Children.Add(close);
+            var dock = new DockPanel { Margin = new Thickness(12) };
+            DockPanel.SetDock(buttons, Dock.Bottom);
+            dock.Children.Add(buttons);
+            dock.Children.Add(box);
+            var window = new Window
+            {
+                Title = title, Content = dock, Width = 640, Height = 420, ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            };
+            close.Click += delegate { window.Close(); };
+            return window;
         }
 
         // Open Companion Studio straight into its Shimeji import flow. Companion Studio owns the converter; the Pets pane
@@ -1237,9 +1269,19 @@ namespace DesktopAICompanion.Wpf
         {
             return delegate (string question)
             {
+                Func<string, string, bool> seam = AskSeam;
+                if (seam != null) return seam(title, question);
                 return MessageBox.Show(question, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
             };
         }
+
+        /// <summary>--wpf-options-selftest only, null in the product: answers the plan's and the uninstall's questions
+        /// (title, question) in place of a message box. Master's own uninstall question is not routed here.</summary>
+        internal static Func<string, string, bool> AskSeam;
+
+        /// <summary>--wpf-options-selftest only, null in the product: receives (title, text) in place of the result
+        /// dialog.</summary>
+        internal static Action<string, string> InformSeam;
 
         /// <summary>Take every companion of a type off the screen before its folder goes, as an uninstall does.</summary>
         private static void RemoveFromScreen(string id)

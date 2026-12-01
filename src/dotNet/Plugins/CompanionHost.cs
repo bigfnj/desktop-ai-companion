@@ -1970,6 +1970,16 @@ namespace DesktopAICompanion.Plugins
             }
         }
 
+        /// <summary>Why the module API refuses to uninstall <paramref name="typeId"/>: it was installed from the catalog
+        /// (CatalogTickInstall.KindOf is anything but NotCatalog), so only the Companions pane's uninstall, which removes
+        /// only the files the app can show it wrote, may remove it. Null for a Studio-created or hand-placed companion.</summary>
+        internal static string CatalogRefusal(string typeId, string libraryRoot)
+        {
+            CatalogEntryKind kind = CatalogTickInstall.KindOf(typeId, libraryRoot);
+            if (kind.Kind == CatalogKind.NotCatalog) return null;
+            return "“" + typeId + "” was installed from the catalog; uninstall it in Options, Companions, which removes only the files the app can show it wrote.";
+        }
+
         public bool UninstallType(string typeId, out string error)
         {
             error = null;
@@ -1978,6 +1988,10 @@ namespace DesktopAICompanion.Plugins
                 if (string.IsNullOrWhiteSpace(typeId) || !SecureDownload.IsSafeId(typeId))
                 { error = "Unsafe pet id."; return false; }
                 string directory = CompanionProvenance.SafeLibraryDirectory(typeId);
+                // A catalog-installed companion (a pack member included) is uninstalled only by the proven-files rule,
+                // in the Companions pane (N-shipped-shimeji-tick-01, design 2.5); this deletes Studio's and hand-placed ones.
+                string refusal = CatalogRefusal(typeId, AppPaths.LibraryPetsDirectory);
+                if (refusal != null) { error = refusal; return false; }
                 if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 CompanionCatalog.Forget(typeId);   // the caches hold a pet that no longer exists (F249)
                 return true;
