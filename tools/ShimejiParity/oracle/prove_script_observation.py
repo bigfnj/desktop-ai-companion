@@ -178,7 +178,8 @@ def run(args, driver):
         cases.append(result)
     driver.validate_v1_build(state, (driver.HERE / "edit-spec.json").read_bytes(), driver.HERE / "draft")
     driver.validate_draft_resources(args, state)
-    summary = dict(status="pass", artifact=state["artifact"], runner=str(runner), cases=cases, evidence=str(root))
+    summary = dict(status="pass", artifact=state["artifact"], runner=str(runner), cases=cases, evidence=str(root),
+                   comparerSha256=driver.sha(Path(compare.__file__).read_bytes()))
     driver.write_json(root / "results.json", summary)
     return summary
 
