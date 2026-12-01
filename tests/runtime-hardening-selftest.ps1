@@ -6750,6 +6750,13 @@ $w8pCopies = @(foreach ($w8pCaller in @(@('tests\run-gate.ps1', $w8pGate), @('bu
 Assert-True ($w8pRunner -cmatch $w8pCopyRule -and $w8pCopies.Count -eq 0) (
     'w8-packaging-ci-1: the converter build, verbs and suite floor live only in the shared runner (WITNESS: the rule matches the runner)' +
     $(if ($w8pCopies.Count) { ' -- an inline copy in: ' + ($w8pCopies -join ', ') } else { '' }))
+$w8pConverterOutputAt = $w8pRunner.IndexOf('$shimejiSelfTestOutput = @(& $shimejiExe selftest', [StringComparison]::Ordinal)
+$w8pCiCondition = 'if ($env:GITHUB_ACTIONS -eq ''true'' -and ($shimejiSelfTestOutput -cmatch ''^\s*DEGRADED: bundle file links:''))'
+$w8pCiFailure = '$failures.Add(''ShimejiConvert CI must exercise both bundle file-link refusals.'
+$w8pCiFileLinks = [regex]::Match($w8pRunner,
+    '(?m)^[ \t]*' + [regex]::Escape($w8pCiCondition) + '\s*\{\s*' + [regex]::Escape($w8pCiFailure))
+Assert-True ($w8pConverterOutputAt -ge 0 -and $w8pCiFileLinks.Success -and $w8pCiFileLinks.Index -gt $w8pConverterOutputAt) (
+    'the shared converter runner fails CI on a degraded bundle file-link selftest after collecting its output')
 # ---- burndown/w8-host-1 ----
 # N-bd-w7-host-1-01: Blinking LED's engine withholds every real Scroll Lock press when
 # DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT reads 1 in ANY process, because a lane build that started as the full app

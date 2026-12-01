@@ -5740,6 +5740,13 @@ CASES = (
         b"        $shimejiSuiteFloor = 9\n",
         "ShimejiConvert suite floor equals the suites run",
     ),
+    (
+        "converter file links: CI ignores a degraded bundle file-link selftest",
+        os.path.join(REPO, "tests", "Invoke-ShimejiConvertChecks.ps1"),
+        b"$env:GITHUB_ACTIONS -eq 'true' -and ($shimejiSelfTestOutput -cmatch",
+        b"$false -and ($shimejiSelfTestOutput -cmatch",
+        "the shared converter runner fails CI on a degraded bundle file-link selftest after collecting its output",
+    ),
     # ---- burndown/w5-converter-1 ----
     # N-bd-w2-docs-1-01: Pet Studio embeds the base-conf XML again without copying its BSD notice to its output.
     # "bd-w5-converter-1:" for one --only.
