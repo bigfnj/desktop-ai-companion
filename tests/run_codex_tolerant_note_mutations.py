@@ -1,7 +1,7 @@
 """Focused mutation witnesses for publisher-verified Codex build notes.
 
 Default: dry plan. --self-test uses scratch synthetic files, without builds.
---check-anchors verifies every witness against the checkout without writing or building.
+--check-anchors checks each source edit and its expected test failure label without writing or building.
 For an exclusive build window after offline restore:
   python tests/run_codex_tolerant_note_mutations.py --apply --report <scratch/new.json>
 Repeat --case to select. --restore-config may be supplied explicitly or inherited
@@ -248,6 +248,37 @@ def source_path(root: Path, relative: str) -> Path:
         raise ValueError("Source leaves its explicit root.")
     refuse_links(path)
     return path
+
+
+def contains_failure_label(source: str, label: str) -> bool:
+    """Find the literal label or one emitted by the test's parameterized cases."""
+    if json.dumps(label, ensure_ascii=False) in source:
+        return True
+
+    # Each worker fixture appends its own foreach value to the assertion text.
+    loops = re.finditer(r'(?m)^( *)foreach \((?:string|bool) (\w+) in new\[\] \{ ([^{}\n]+) \}\)\n\1\{\n', source)
+    for loop in loops:
+        indent, variable, choices = loop.groups()
+        body = source[loop.end():].split("\n" + indent + "}", 1)[0]
+        try:
+            values = json.loads("[" + choices + "]")
+        except json.JSONDecodeError:
+            continue
+        for value in values:
+            suffix = str(value) + ")"
+            if label.endswith(suffix):
+                prefix = json.dumps(label[:-len(suffix)], ensure_ascii=False)
+                if f'{prefix} + {variable} + ")"' in body:
+                    return True
+
+    # The pane reports a list of failed fixture names inside one label.
+    pane = re.fullmatch(r'(CLIENT_NOTE_PANE_RENDERING\[)([\w-]+)(\]: .+)', label)
+    if pane:
+        prefix, fixture, suffix = pane.groups()
+        return (f'paneNoteRendering.Add(("{fixture}",' in source and
+                re.search(re.escape(json.dumps(prefix)) + r'\s*\+\s*string\.Join\(",", failedPaneNoteFixtures\)\s*\+\s*'
+                          + re.escape(json.dumps(suffix, ensure_ascii=False)), source) is not None)
+    return False
 
 
 def replace_once(data: bytes, witness: Witness) -> bytes:
@@ -623,6 +654,11 @@ def main() -> int:
         for item in WITNESSES:
             try:
                 replace_once(source_path(ROOT, item.source).read_bytes(), item)
+                family = FAMILIES[item.family]
+                test = Path(family.project).with_name(family.failure_file).as_posix()
+                labels = source_path(ROOT, test).read_text(encoding="utf-8-sig")
+                if not contains_failure_label(labels, item.failure_label):
+                    raise ValueError(f"missing failure label in {test}: {item.failure_label}")
             except (OSError, ValueError, RuntimeError) as error:
                 print(f"STALE {item.name} in {item.source}: {error}")
                 stale += 1
