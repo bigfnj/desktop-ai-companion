@@ -87,6 +87,8 @@ function New-IsolatedGateEnvironment([string]$RunRoot, [string]$TempRoot) {
     DOTNET_CLI_HOME = (Join-Path $RunRoot 'dotnet-home')
     # A fresh CLI home must not append its disposable tools directory to User PATH.
     DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
+    # Reusable MSBuild nodes can outlive this run's private SDK home.
+    MSBUILDDISABLENODEREUSE = '1'
     DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     DOTNET_NOLOGO = '1'
     PYTHONUNBUFFERED = '1'

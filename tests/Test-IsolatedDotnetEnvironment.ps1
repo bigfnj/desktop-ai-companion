@@ -206,7 +206,8 @@ $guard = [Environment]::GetEnvironmentVariable('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH'
 $cliHome = [Environment]::GetEnvironmentVariable('DOTNET_CLI_HOME', 'Process')
 if ($guard -cne '0') { Write-Output 'GuardRefusedBeforeSdk=True'; exit 74 }
 if (-not [string]::Equals($cliHome, $ExpectedHome, [StringComparison]::Ordinal)) { Write-Output 'WrongCliHome=True'; exit 75 }
-Write-Output 'Guard=0;ExpectedCliHome=True;SdkCommandsExecuted=0;PersistentPathWrites=0'
+if ($env:MSBUILDDISABLENODEREUSE -cne '1') { Write-Output 'MSBuildNodeReuseRefusedBeforeSdk=True'; exit 77 }
+Write-Output 'Guard=0;ExpectedCliHome=True;MSBuildNodeReuseDisabled=True;SdkCommandsExecuted=0;PersistentPathWrites=0'
 if ($Outcome -ceq 'Failure') { exit 17 }
 exit 0
 '@
@@ -239,8 +240,9 @@ function Invoke-Probe([string]$CliHome, [string]$Outcome, [switch]$RefuseGitIden
 }
 function Assert-ProbeResult($Result, [string]$Outcome, [string]$Lane) {
     $expected = if ($Outcome -ceq 'Failure') { 17 } else { 0 }
+    Check ($Result.Code -ne 77) ($Lane + ' child requires MSBUILDDISABLENODEREUSE=1 before SDK')
     Check ($Result.Code -eq $expected) ($Lane + ' child refuses unsafe environment before SDK, actual exit ' + $Result.Code)
-    Check ($Result.Text.Trim() -ceq 'Guard=0;ExpectedCliHome=True;SdkCommandsExecuted=0;PersistentPathWrites=0') ($Lane + ' child observed guard and isolated home')
+    Check ($Result.Text.Trim() -ceq 'Guard=0;ExpectedCliHome=True;MSBuildNodeReuseDisabled=True;SdkCommandsExecuted=0;PersistentPathWrites=0') ($Lane + ' child observed both guards and isolated home')
 }
 
 # ---- lane 1108-t ----
@@ -252,7 +254,7 @@ $gitIdentity = @('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE', 'GIT_
 $gitSeed = @{ GIT_AUTHOR_NAME = 'Inherited Publisher'; GIT_AUTHOR_EMAIL = 'inherited-publisher'; GIT_AUTHOR_DATE = '2001-02-03T04:05:06Z'
     GIT_COMMITTER_NAME = 'Inherited Publisher'; GIT_COMMITTER_EMAIL = 'inherited-publisher'; GIT_COMMITTER_DATE = '2001-02-03T04:05:06Z' }
 $caller = @{}
-foreach ($name in @('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_HOME', 'PATH') + $gitIdentity) {
+foreach ($name in @('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_HOME', 'MSBUILDDISABLENODEREUSE', 'PATH') + $gitIdentity) {
     $caller[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 try {
@@ -267,6 +269,7 @@ try {
         $seedHome = if ($seed -ceq 'Absent') { $null } else { Join-Path $scratch ('caller-' + $seed) }
         foreach ($outcome in @('Success', 'Failure')) {
             Set-ProcessValue 'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH' $seedGuard
+            Set-ProcessValue 'MSBUILDDISABLENODEREUSE' $seedGuard
             Set-ProcessValue 'DOTNET_CLI_HOME' $seedHome
             if ($Case -ne 'Controller') {
                 $gateRun = Join-Path $scratch ('gate-' + $seed + '-' + $outcome)
@@ -286,6 +289,7 @@ try {
                 Check ($message -ceq $(if ($outcome -ceq 'Failure') { 'owned_probe_requested_failure' } else { '' })) 'Gate preserved success or failure'
                 Check (Same-Value ([Environment]::GetEnvironmentVariable('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'Process')) $seedGuard) 'Gate restored caller guard including absence'
                 Check (Same-Value ([Environment]::GetEnvironmentVariable('DOTNET_CLI_HOME', 'Process')) $seedHome) 'Gate restored caller home including absence'
+                Check (Same-Value ([Environment]::GetEnvironmentVariable('MSBUILDDISABLENODEREUSE', 'Process')) $seedGuard) 'Gate restored caller MSBuild node reuse setting including absence'
                 Check (Same-Value ([Environment]::GetEnvironmentVariable('PATH', 'Process')) $caller.PATH) 'Gate preserved caller process PATH'
                 $gateScenarios++
             }
