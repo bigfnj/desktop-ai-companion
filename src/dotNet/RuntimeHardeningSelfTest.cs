@@ -2401,6 +2401,65 @@ namespace DesktopAICompanion
                         Program.FindUnknownSwitch(new[] { window, "--keep-scratc" }) == "--keep-scratc");
                 }
 
+                // F-B20 (marathon 2026-12-01): a slot whose lock file cannot be opened for writing refuses the launch as surely
+                // as a held one, and the refusal's follow-up probe tested a different file, so two read-only slot files (or
+                // one beside a live instance) were reported as "already running" with no instance running. The probe runs on a
+                // scratch root here, never the real data root; a held slot is a lock file open with no sharing, as a live
+                // instance holds it (CrossSessionLock).
+                {
+                    string slotRoot = null;
+                    try
+                    {
+                        slotRoot = Plugins.SelfTestScratch.Create("instance-slots");
+                        string lock1 = Program.InstanceSlotPath(slotRoot, 1) + ".lock";
+                        string lock2 = Program.InstanceSlotPath(slotRoot, 2) + ".lock";
+                        File.WriteAllText(lock1, "");
+                        File.WriteAllText(lock2, "");
+                        string SlotProbe(bool readOnly1, bool readOnly2, bool held1, bool held2)
+                        {
+                            FileStream h1 = null, h2 = null;
+                            try
+                            {
+                                File.SetAttributes(lock1, readOnly1 ? FileAttributes.ReadOnly : FileAttributes.Normal);
+                                File.SetAttributes(lock2, readOnly2 ? FileAttributes.ReadOnly : FileAttributes.Normal);
+                                if (held1) h1 = new FileStream(lock1, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                                if (held2) h2 = new FileStream(lock2, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                                string slotFault;
+                                return Program.TryProbeDataRootWritable(slotRoot, out slotFault) ? "writable" : "refused: " + slotFault;
+                            }
+                            finally
+                            {
+                                if (h1 != null) h1.Dispose();
+                                if (h2 != null) h2.Dispose();
+                                File.SetAttributes(lock1, FileAttributes.Normal);
+                                File.SetAttributes(lock2, FileAttributes.Normal);
+                            }
+                        }
+                        string bothReadOnly = SlotProbe(true, true, false, false);
+                        string secondReadOnly = SlotProbe(false, true, true, false);
+                        string firstReadOnly = SlotProbe(true, false, false, true);
+                        Check("instance slots: a read-only slot lock file is reported as an unwritable data folder, never as a running instance (both: " +
+                              bothReadOnly + "; slot 1 held, slot 2 read-only: " + secondReadOnly + "; slot 2 held, slot 1 read-only: " + firstReadOnly + ")",
+                            bothReadOnly.StartsWith("refused: ", StringComparison.Ordinal) && bothReadOnly.Contains(".instance-slot-1.lock") &&
+                            secondReadOnly.StartsWith("refused: ", StringComparison.Ordinal) && secondReadOnly.Contains(".instance-slot-2.lock") &&
+                            firstReadOnly.StartsWith("refused: ", StringComparison.Ordinal) && firstReadOnly.Contains(".instance-slot-1.lock"));
+                        string bothHeld = SlotProbe(false, false, true, true);
+                        string bothFree = SlotProbe(false, false, false, false);
+                        Check("instance slots: WITNESS two held slots and two free ones still probe writable, so two live instances keep the running message (" +
+                              bothHeld + ", " + bothFree + ")",
+                            bothHeld == "writable" && bothFree == "writable");
+                    }
+                    finally
+                    {
+                        if (slotRoot != null)
+                        {
+                            string slotRelease;
+                            if (!Plugins.SelfTestScratch.TryRelease(slotRoot, out slotRelease))
+                                sb.AppendLine("NOTE: instance-slot scratch left for the next sweep (" + slotRelease + ")");
+                        }
+                    }
+                }
+
                 // WINDOW_BOTTOM is 0x80 and so falls OUTSIDE the 0x7F that NONE happens to equal. That makes
                 // the NONE short-circuit in Eligible load-bearing rather than defensive: without it an
                 // unconditional edge would be the one kind that stopped firing under a window.

@@ -33096,6 +33096,15 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "launch switches: the window self-test's --keep-scratch is accepted beside it"),
+    ("fbcore: F-B20 the refusal probe skips the slots' own lock files again",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"                // the other answer and is left to the running-instance message.\n"
+     b"                for (int slot = 1; slot <= 2; slot++)\n",
+     b"                // the other answer and is left to the running-instance message.\n"
+     b"                for (int slot = 1; slot <= 0; slot++)\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "instance slots: a read-only slot lock file is reported as an unwritable data folder"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
