@@ -105,5 +105,36 @@ $ciCalls = @($ciSyntax.FindAll({ param($node)
 Check ($block.Success -and $errors.Count -eq 0 -and $ciCalls.Count -eq 1 -and
     $ciCalls[0].Parent -is [Management.Automation.Language.NamedBlockAst]) 'CORE_CI_DIRECT_GUARD_REQUIRED'
 Refuses { . ([scriptblock]::Create($ciCalls[0].Extent.Text)) } 'CORE_CI_ACTUAL_CALLER_REFUSES_REGISTRATION_LOSS'
+# release.yml's own CoreTests block (codexA F-A6): it graded the exit code alone, so a tag whose build.yml was red or never
+# ran could publish a CoreTests that exited 0 with too few groups. The ACTUAL block, everything in the step's run before
+# the self-test runner, runs here with `dotnet build` stubbed to succeed and the CoreTests exe replaced by a stand-in that
+# prints the given lines and sets the given exit code. A short summary under exit 0 must land in $failures; 149 must not.
+$releaseWorkflow = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot -Parent) '.github\workflows\release.yml'))
+$releaseStep = [regex]::Match($releaseWorkflow, '(?ms)^      - name: Test the build being released\r?\n.*?        run: \|\r?\n(?<body>(?:          [^\r\n]*\r?\n|\r?\n)+)')
+$releaseBody = $releaseStep.Groups['body'].Value
+$releaseCut = $releaseBody.IndexOf('$output = @()')
+$coreExeCall = "& '.\tests\DesktopAICompanion.CoreTests\bin\Release\DesktopAICompanion.CoreTests.exe'"
+$releaseCore = if ($releaseCut -gt 0) { $releaseBody.Substring(0, $releaseCut) } else { '' }
+Check ($releaseStep.Success -and $releaseCut -gt 0 -and
+    ($releaseCore.Length - $releaseCore.Replace($coreExeCall, '').Length) -eq $coreExeCall.Length) 'CORE_RELEASE_BLOCK_FOUND'
+$releaseCore = $releaseCore.Replace($coreExeCall, '& $fakeCoreTests')
+$null = [Management.Automation.Language.Parser]::ParseInput($releaseCore, [ref]$tokens, [ref]$errors)
+Check ($errors.Count -eq 0) 'CORE_RELEASE_BLOCK_PARSES'
+function dotnet { $global:LASTEXITCODE = 0 }
+foreach ($case in @(
+    [pscustomobject]@{ Name = 'ACCEPTS_149'; Lines = @('PASS: 149 DesktopAICompanion core regression groups.'); Exit = 0; Refused = $false },
+    [pscustomobject]@{ Name = 'REFUSES_148_UNDER_EXIT_0'; Lines = @('PASS: 148 DesktopAICompanion core regression groups.'); Exit = 0; Refused = $true },
+    [pscustomobject]@{ Name = 'REFUSES_A_MISSING_SUMMARY_UNDER_EXIT_0'; Lines = @('No groups ran.'); Exit = 0; Refused = $true },
+    [pscustomobject]@{ Name = 'REFUSES_A_NONZERO_EXIT'; Lines = @('PASS: 149 DesktopAICompanion core regression groups.'); Exit = 13; Refused = $true }
+)) {
+    $fakeLines = $case.Lines
+    $fakeExit = $case.Exit
+    $fakeCoreTests = { $fakeLines; $global:LASTEXITCODE = $fakeExit }
+    $failures = @()
+    Push-Location -LiteralPath (Split-Path $PSScriptRoot -Parent)
+    try { $null = . ([scriptblock]::Create($releaseCore)) 6>$null } finally { Pop-Location }
+    Check (($failures.Count -gt 0) -eq $case.Refused) ('CORE_RELEASE_ACTUAL_CALLER_' + $case.Name)
+}
+Remove-Item -LiteralPath Function:\dotnet
 & (Join-Path $PSScriptRoot 'Test-ModuleAssertionContracts.ps1')
 Write-Output "HarnessOutputChecks=$checks"

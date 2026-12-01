@@ -5888,7 +5888,8 @@ Assert-True ($w2pStepAt.Count -eq 4 -and $w2pStepHits -eq 4) (
     "w2-packaging-ci-1: release.yml's MSI, scrub, test and assemble steps were located once each (found $($w2pStepAt.Count) in $w2pStepHits)")
 $w2pTestStep = $w2pReleaseSteps[$w2pStepAt['Test the build being released']]
 Assert-True (($w2pTestStep -cmatch '(?m)^          try \{ \$output = @\(& \.\\tests\\Invoke-SelfTests\.ps1 -ExecutablePath \$exe -OutputRoot \$outputRoot\) \}') -and
-    ($w2pTestStep -cmatch "(?m)^            & '\.\\tests\\DesktopAICompanion\.CoreTests\\bin\\Release\\DesktopAICompanion\.CoreTests\.exe'") -and
+    ($w2pTestStep -cmatch "(?m)^            \`$coreOutput = @\(& '\.\\tests\\DesktopAICompanion\.CoreTests\\bin\\Release\\DesktopAICompanion\.CoreTests\.exe'\)") -and
+    ($w2pTestStep -cmatch '(?m)^              try \{ \$null = Assert-CoreRegressionSummary \$coreOutput \}') -and
     ($w2pTestStep -cmatch "'tests\\Test-ModuleSelfTests\.ps1'") -and ($w2pTestStep -cmatch "'tests\\runtime-hardening-selftest\.ps1'") -and
     ($w2pTestStep -cmatch '(?m)^            throw "\$\(\$failures\.Count\) failure\(s\) in the build being released')) (
     'w2-packaging-ci-1: release test step runs core tests, self-tests, module self-tests and invariants, and throws on a failure')

@@ -283,8 +283,17 @@ jobs:
             -c Release -p:Platform=x64 --nologo -v:minimal
           if ($LASTEXITCODE -ne 0) { $failures += "CoreTests did not build (exit $LASTEXITCODE)" }
           else {
-            & '.\tests\DesktopAICompanion.CoreTests\bin\Release\DesktopAICompanion.CoreTests.exe'
-            if ($LASTEXITCODE -ne 0) { $failures += "Core tests failed (exit $LASTEXITCODE)" }
+            $coreOutput = @(& '.\tests\DesktopAICompanion.CoreTests\bin\Release\DesktopAICompanion.CoreTests.exe')
+            $coreExit = $LASTEXITCODE
+            $coreOutput | ForEach-Object { Write-Host $_ }
+            if ($coreExit -ne 0) { $failures += "Core tests failed (exit $coreExit)" }
+            else {
+              # The same 149-group floor build.yml and tests\run-gate.ps1 apply: a CoreTests that lost a Run(...) registration
+              # still exits 0, and this step is the test a tag gets when its build.yml was red or never ran (codexA F-A6).
+              . .\tests\HarnessOutput.ps1
+              try { $null = Assert-CoreRegressionSummary $coreOutput }
+              catch { $failures += "Core tests summary refused: $($_.Exception.Message)" }
+            }
           }
           $output = @()
           $runnerAborted = $false

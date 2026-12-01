@@ -144,6 +144,15 @@ CASES = (
         os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "pwsh",
         "MODULE_COMMIT_CALLER_GUARD",
     ),
+    # F-A6: release.yml grades CoreTests by its exit code alone again, so a run that lost groups and exited 0 publishes.
+    (
+        "1201-fa: F-A6: release.yml stops applying the CoreTests group floor",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"              try { $null = Assert-CoreRegressionSummary $coreOutput }\n",
+        b"              try { }\n",
+        os.path.join(TESTS, "Test-HarnessOutputContracts.ps1"), "desktop",
+        "CORE_RELEASE_ACTUAL_CALLER_REFUSES_148_UNDER_EXIT_0",
+    ),
 )
 
 

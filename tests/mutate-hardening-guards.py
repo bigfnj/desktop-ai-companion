@@ -7380,6 +7380,13 @@ CASES = (
      b"    if ($Text.IndexOf('@') -ge 0) { return '<withheld: contains @>' }\n",
      b"",
      "lane bl/f: the captions probe withholds an id or class with a space"),
+    # ---- lane 1201-fa ---- (codexA F-A6) the w2-packaging-ci-1 release-step rule now also requires the CoreTests group
+    # floor: release.yml without its Assert-CoreRegressionSummary line must fail it.
+    ("1201-fa: F-A6: release.yml's test step drops the CoreTests group floor",
+     RELEASE_YML,
+     b"              try { $null = Assert-CoreRegressionSummary $coreOutput }\n",
+     b"",
+     "w2-packaging-ci-1: release test step runs core tests, self-tests, module self-tests and invariants, and throws on a failure"),
 )
 
 
