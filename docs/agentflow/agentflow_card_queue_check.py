@@ -54,7 +54,10 @@ build to 1.9.0's behaviour, as it always did; --control 1.10.0 holds it to 1.10.
 
 It never touches VS Code, its debugging port, the companion you run, its data root, ~/.claude or ~/.codex:
 the copy's transcript roots are empty folders. The copy does put its default companion on screen for the
-length of the run, with AgentFlow's speech, sound and animation switched off. Needs websocket-client.
+length of the run, with AgentFlow's speech, sound and animation switched off. Every request to the browser goes through
+agentflow_child_identity.BrowserLink (beside this file), which re-proves before each connection that the browser this
+run launched is still that process and its listener's only owner, and connects only to 127.0.0.1:<port>; it needs no
+websocket package.
 
     python agentflow_card_queue_check.py --exe <build>/DesktopAICompanion.exe [--agentflow <module folder>]
         [--control [1.9.0|1.10.0]] [--check-seconds N] [--browser <msedge.exe or chrome.exe>] [--work <folder>]
@@ -75,11 +78,13 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 
-import websocket  # websocket-client
+# Beside this file. Every request to the browser this run launches goes through its BrowserLink, the one transport that
+# re-proves the child's identity before each connection (cleanup included) and connects only to 127.0.0.1:<port>.
+import agentflow_child_identity as identity
 
-import agentflow_child_identity as identity  # beside this file: the launched browser's pid, creation time and listener
+# The one transport to the launched browser, set in main() the moment it is launched.
+LINK = None
 
 TICK = 10            # AgentFlow's approve sweep, in seconds; --check-seconds sets it (1.11.0)
 CAP = 5              # presses of one card before the repeat guard leaves it alone; 3 under --control
@@ -281,10 +286,19 @@ def free_port():
     return port
 
 
-def http_json(url, method="GET", timeout=3):
-    request = urllib.request.Request(url, method=method)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+def http_json(path, method="GET", timeout=3):
+    """The browser's JSON endpoints, through the one checked transport (identity.BrowserLink)."""
+    return LINK.http_json(path, method=method, timeout=timeout)
+
+
+def close_tab(target_id):
+    """Cleanup goes through the same checked transport. Refused, nothing is sent, and the run says so."""
+    try:
+        LINK.close_tab(target_id)
+    except identity.Refused as refusal:
+        print("tab %s not closed: %s" % (target_id, refusal))
+    except Exception:
+        pass
 
 
 def find_browser(given):
@@ -301,15 +315,9 @@ def find_browser(given):
 
 
 def call(ws_url, method, params):
-    ws = websocket.create_connection(ws_url, timeout=5, suppress_origin=True)
-    try:
-        ws.send(json.dumps({"id": 1, "method": method, "params": params}))
-        while True:
-            reply = json.loads(ws.recv())
-            if reply.get("id") == 1:
-                return reply.get("result", {})
-    finally:
-        ws.close()
+    """One CDP command, through the one checked transport: the URL discovery handed back must be the launched
+    browser's own 127.0.0.1:<port>, and the browser must still be that process and its listener's only owner."""
+    return LINK.call(ws_url, method, params)
 
 
 def evaluate(ws_url, expression):
@@ -321,13 +329,15 @@ def open_page(cdp_port, url, scenario):
     """A new tab, navigated by Page.navigate. NOT /json/new?<url>: that endpoint cut the url at its first
     '&' on the first run of this harness, so every scenario after the first loaded the page's defaults and
     ran a queue under another scenario's name. The page has to say which scenario it is running."""
-    target = http_json("http://127.0.0.1:%d/json/new" % cdp_port, method="PUT")
+    target = LINK.new_tab()
     ws_url = target["webSocketDebuggerUrl"]
     call(ws_url, "Page.navigate", {"url": url})
     deadline = time.time() + 15
     while time.time() < deadline:
         try:
             state = page_state(ws_url)
+        except identity.Refused:
+            raise
         except Exception:
             state = None
         if state and state.get("scenario") == scenario:
@@ -421,10 +431,7 @@ def run_scenario(name, control, cdp_port, web_port, diag, results):
         time.sleep(2 * TICK + 2)                 # two more sweeps: a press past the cap would land in them
     state = page_state(ws_url) or {}
     seen = lines()
-    try:
-        urllib.request.urlopen("http://127.0.0.1:%d/json/close/%s" % (cdp_port, target["id"]), timeout=3).read()
-    except Exception:
-        pass
+    close_tab(target["id"])
     time.sleep(TICK + 2)                         # an empty sweep between scenarios, as between real prompts
 
     clicked, stood, disabled, notice = count(CLICKED), count(STANDDOWN), count(DISABLED), count(NOTICE)
@@ -519,10 +526,7 @@ def run_multi(name, control, cdp_port, web_port, diag, results):
     states = [page_state(ws) or {} for _, ws in tabs]
     seen = lines()
     for target, _ in tabs:
-        try:
-            urllib.request.urlopen("http://127.0.0.1:%d/json/close/%s" % (cdp_port, target["id"]), timeout=3).read()
-        except Exception:
-            pass
+        close_tab(target["id"])
     time.sleep(TICK + 2)
 
     clicked, stood = count(CLICKED), count(STANDDOWN)
@@ -578,10 +582,7 @@ def run_codex(name, control, cdp_port, web_port, diag, results):
     time.sleep(TICK + 2)                         # one more sweep, to see nothing late
     state = page_state(ws_url) or {}
     seen = log_lines(diag)[start:]
-    try:
-        urllib.request.urlopen("http://127.0.0.1:%d/json/close/%s" % (cdp_port, target["id"]), timeout=3).read()
-    except Exception:
-        pass
+    close_tab(target["id"])
     time.sleep(TICK + 2)                         # an empty sweep between scenarios
 
     clicked = sum(1 for line in seen if CODEX_CLICKED in line)
@@ -676,6 +677,8 @@ def main():
     # The launched browser's identity, read at once: its pid and creation time name THIS process for its whole life, and
     # are what AgentFlow's test-port allowance is handed and checks again at every connection (CdpGuard).
     browser_created = identity.creation_filetime(browser_proc.pid)
+    global LINK
+    LINK = identity.BrowserLink(cdp_port, browser_proc.pid, browser_created)
     app = None
     results = []
     try:
@@ -694,8 +697,11 @@ def main():
                 return 2
             if verdict == "ready":
                 try:
-                    http_json("http://127.0.0.1:%d/json/version" % cdp_port)
+                    http_json("/json/version")   # through the link, which re-proves the identity first
                     break
+                except identity.Refused as refusal:
+                    print("cannot run: %s; nothing was sent to port %d" % (refusal, cdp_port))
+                    return 2
                 except Exception:
                     pass
             if time.time() > deadline:
@@ -768,12 +774,18 @@ def main():
               + "; check interval %d s, repeat cap %d" % (TICK, CAP))
 
         for name in names:
-            if name in MULTI:
-                run_multi(name, args.control, cdp_port, web_port, diag, results)
-            elif name in CODEX_SCENARIOS:
-                run_codex(name, args.control, cdp_port, web_port, diag, results)
-            else:
-                run_scenario(name, args.control, cdp_port, web_port, diag, results)
+            try:
+                if name in MULTI:
+                    run_multi(name, args.control, cdp_port, web_port, diag, results)
+                elif name in CODEX_SCENARIOS:
+                    run_codex(name, args.control, cdp_port, web_port, diag, results)
+                else:
+                    run_scenario(name, args.control, cdp_port, web_port, diag, results)
+            except identity.Refused as refusal:
+                # The browser is no longer provably the one this run launched: stop, having sent it nothing more.
+                print("STOPPED in %s: %s; nothing more was sent to port %d" % (name, refusal, cdp_port))
+                results.append((name, "the launched browser's identity held for the whole scenario", False))
+                break
 
         print("")
         print("---- agentflow lines ----")
