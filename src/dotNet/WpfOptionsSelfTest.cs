@@ -1956,6 +1956,7 @@ namespace DesktopAICompanion
         {
             const string folder = "unused-folder";
             const string cleanup = "finished-install";
+            const string missing = "missing-install";
             var probe = new ModulesPaneProbe(root, "removal-outcome");
             string data = Path.Combine(root, "preferences");
             string installed = Directory.CreateDirectory(Path.Combine(probe.ModulesRoot, folder)).FullName;
@@ -1967,6 +1968,7 @@ namespace DesktopAICompanion
             probe.Installed(cleanup, "Finished install", "1.0.0");
             probe.Loaded.Clear(); // A new host has not loaded either module at startup.
             DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(cleanup, probe.RemovalMarker);
+            DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(missing, probe.RemovalMarker);
             string locked = Path.Combine(Directory.CreateDirectory(Path.Combine(data, cleanup)).FullName, "settings");
             var logged = new List<string>();
             var removed = new List<string>();
@@ -1974,7 +1976,7 @@ namespace DesktopAICompanion
                 DesktopAICompanion.Plugins.PendingModuleRemovals.ProcessPending(probe.ModulesRoot, probe.RemovalMarker,
                     data, probe.StagingRoot, logged.Add, removed, (id, message) => probe.RemovalNotices[id] = message);
 
-            const string refusal = folder + " was not removed: it does not look like an installed module.";
+            const string refusal = folder + " was not removed: the folder has no recognizable module DLL. Restore the original module files and restart to retry.";
             ok &= Check(sb, "REMOVAL_REFUSAL_KEEPS_MODULE_DATA_STAGING_AND_GRANT", Directory.Exists(installed) &&
                 Directory.Exists(preferences) && Directory.Exists(staged) && removed.Count == 0 &&
                 DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked(folder, probe.RemovalMarker));
@@ -1984,7 +1986,9 @@ namespace DesktopAICompanion
             string cleanupNotice;
             ok &= Check(sb, "REMOVAL_PANE_SHOWS_PENDING_CLEANUP_WITHOUT_INSTALL", !Directory.Exists(Path.Combine(probe.ModulesRoot, cleanup)) &&
                 probe.RemovalNotices.TryGetValue(cleanup, out cleanupNotice) && cleanupNotice.StartsWith(cleanup + " was removed, but its cleanup could not finish", StringComparison.Ordinal) &&
-                probe.CountText(cleanupNotice) == 1);
+                cleanupNotice.Contains("restart to retry", StringComparison.Ordinal) && probe.CountText(cleanupNotice) == 1);
+            ok &= Check(sb, "REMOVAL_PANE_MISSING_INSTALL_GUIDANCE", probe.CountText(missing +
+                " was not removed: the installed folder is missing and there is no receipt of an earlier uninstall. Restore the original module folder and restart to retry.") == 1);
             return ok;
         }
 

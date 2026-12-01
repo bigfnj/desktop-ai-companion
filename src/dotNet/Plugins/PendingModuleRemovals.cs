@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -310,8 +311,9 @@ namespace DesktopAICompanion.Plugins
                 {
                     unfinished.Add(id);
                     unfinishedLines.Add(line);
-                    string message = installRemoved ? id + " was removed, but its cleanup could not finish: " + ex.Message
-                        : id + " was not removed: " + ex.Message;
+                    string reason = FailureReason(ex);
+                    string message = installRemoved ? id + " was removed, but its cleanup could not finish: " + reason
+                        : id + " was not removed: " + reason;
                     log?.Invoke(message + " The uninstall stays marked for the next start.");
                     reportFailure?.Invoke(id, message);
                 }
@@ -336,6 +338,23 @@ namespace DesktopAICompanion.Plugins
                         " -- the finished ids are retried next launch against folders that are already gone");
             }
             return unfinished;
+        }
+
+        private static string FailureReason(Exception error)
+        {
+            int code = error is Win32Exception native ? native.NativeErrorCode :
+                (uint)error.HResult >> 16 == 0x8007 ? error.HResult & 0xffff : 0;
+            switch (code)
+            {
+                case 2:
+                case 3: return "a required folder or file is missing. Restore the original path and restart to retry.";
+                case 5: return "access to the module files was denied. Check the folder permissions and restart to retry.";
+                case 32:
+                case 33: return "a module file or folder is in use. Close other copies of the app and any program using the files, then restart to retry.";
+                default: return error is Win32Exception
+                    ? "Windows could not verify or finish the uninstall (error " + code + "). Check that the module folder is accessible and restart to retry."
+                    : error.Message;
+            }
         }
 
         /// <summary>Write the id list, or delete the marker when it is empty. THROWS on a failed write or

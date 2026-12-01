@@ -116,6 +116,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= SharedContextChannel(sb);
                 ok &= ContextRaisedOnUiThread(sb);
                 ok &= RemovalBoundaries(sb, scratch);
+                ok &= RemovalDirectoryHandles(sb, scratch);
                 ok &= ResumeVerifiedRemoval(sb, scratch);
                 ok &= PendingRemovalRetry(sb);
                 // ---- lane feature/followups2 ----
@@ -3392,7 +3393,7 @@ namespace DesktopAICompanion.Plugins
                 (id, message) => reported[id] = message);
             return Check(sb, "REMOVAL_PRESENT_INSTALL_RECHECKED_ON_RETRY",
                 pending.Count == 1 && removed.Count == 0 && File.Exists(sidecar) && Directory.Exists(prefs) && File.Exists(proof) &&
-                reported.TryGetValue(folder, out string notice) && notice == folder + " was not removed: it does not look like an installed module.") && ok;
+                reported.TryGetValue(folder, out string notice) && notice == folder + " was not removed: the folder has no recognizable module DLL. Restore the original module files and restart to retry.") && ok;
         }
 
         private static bool ResumeVerifiedRemoval(StringBuilder sb, string scratch)
@@ -3424,7 +3425,80 @@ namespace DesktopAICompanion.Plugins
             File.WriteAllText(Path.Combine(path, folder + ".dll"), "fixture for module discovery by filename");
         }
 
-        // The refusal cases exercise the decision only. They never invoke recursive deletion.
+        private static bool RemovalDirectoryHandles(StringBuilder sb, string scratch)
+        {
+            string test = Directory.CreateDirectory(Path.Combine(scratch, "uninstall-links")).FullName;
+            string root = Directory.CreateDirectory(Path.Combine(test, "modules")).FullName;
+            string outside = Directory.CreateDirectory(Path.Combine(test, "outside")).FullName;
+            Directory.CreateDirectory(Path.Combine(outside, "nested"));
+            string sentinel = Path.Combine(outside, "keep.txt");
+            File.WriteAllText(sentinel, "keep");
+            string link = Path.Combine(root, "linked");
+            // Both operands are fixed relative paths. The scratch path never enters the command text.
+            var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                @"/d /c mklink /J modules\linked outside")
+            {
+                WorkingDirectory = test, UseShellExecute = false, CreateNoWindow = true
+            };
+            using (var process = System.Diagnostics.Process.Start(start))
+            {
+                if (!process.WaitForExit(5000))
+                {
+                    process.Kill();
+                    process.WaitForExit();
+                    throw new IOException("Timed out creating the test junction.");
+                }
+                if (process.ExitCode != 0) throw new IOException("Could not create the test junction.");
+            }
+            try
+            {
+                bool rejectsLink(bool forRemoval)
+                {
+                    try { using (ModuleRemovalTarget.OpenDirectory(link, forRemoval)) return false; }
+                    catch (InvalidDataException) { return true; }
+                }
+                // Exercise the guard at the native handle call site before any uninstall is attempted.
+                bool leaf = rejectsLink(true), ancestor = rejectsLink(false);
+                bool ok = Check(sb, "REMOVAL_JUNCTION_HANDLE_REFUSED", leaf && ancestor &&
+                    File.ReadAllText(sentinel) == "keep");
+                if (!ok) return false;
+
+                bool refusesRecord(string modules, string folder)
+                {
+                    string marker = Path.Combine(test, "queue.txt");
+                    File.WriteAllLines(marker, new[] { folder });
+                    string reason = null;
+                    var pending = PendingModuleRemovals.ProcessPending(modules, marker, null, null, null, null,
+                        (_, text) => reason = text);
+                    return pending.Count == 1 && pending[0] == folder && File.ReadAllText(marker).TrimEnd() == folder &&
+                        reason != null && reason.Contains("linked folder", StringComparison.Ordinal) &&
+                        File.ReadAllText(sentinel) == "keep";
+                }
+                ok &= Check(sb, "REMOVAL_INSTALL_JUNCTION", refusesRecord(root, "linked"));
+                ok &= Check(sb, "REMOVAL_ANCESTOR_JUNCTION", refusesRecord(Path.Combine(link, "nested"), "demo"));
+
+                bool deniedDeleteAccess = false;
+                using (var parent = ModuleRemovalTarget.OpenDirectory(root, false))
+                {
+                    try { using (ModuleRemovalTarget.OpenDirectory(root, true)) { } }
+                    catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 32) { deniedDeleteAccess = true; }
+                }
+                using (var released = ModuleRemovalTarget.OpenDirectory(root, true))
+                    ok &= Check(sb, "REMOVAL_ANCESTOR_DENIES_DELETE_UNTIL_RELEASE", deniedDeleteAccess && !released.IsInvalid);
+
+                const string missing = "missing-module";
+                string missingMarker = Path.Combine(test, "missing.txt");
+                File.WriteAllLines(missingMarker, new[] { missing });
+                string notice = null;
+                var remaining = PendingModuleRemovals.ProcessPending(root, missingMarker, null, null, null, null,
+                    (_, text) => notice = text);
+                return Check(sb, "REMOVAL_MISSING_INSTALL_GUIDANCE", remaining.Count == 1 &&
+                    notice == missing + " was not removed: the installed folder is missing and there is no receipt of an earlier uninstall. Restore the original module folder and restart to retry.") && ok;
+            }
+            finally { Directory.Delete(link, false); }
+        }
+
+        // These decisions can also be exercised without native handles.
         private static bool RemovalBoundaries(StringBuilder sb, string scratch)
         {
             bool Refused(Action check)

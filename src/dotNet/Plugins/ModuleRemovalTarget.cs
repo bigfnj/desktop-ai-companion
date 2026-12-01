@@ -18,29 +18,29 @@ namespace DesktopAICompanion.Plugins
             if (string.IsNullOrWhiteSpace(name) || name == "." || name == ".." ||
                 name != name.Trim() || name.EndsWith(".", StringComparison.Ordinal) ||
                 name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name != Path.GetFileName(name))
-                throw new InvalidDataException("The uninstall record does not name one installed module folder.");
+                throw new InvalidDataException("the uninstall record does not name a single module folder. Reinstall the intended module before requesting its removal again.");
         }
 
         internal static void RequireInstalledChild(string root, string target, string folder)
         {
             if (!string.Equals(Path.GetDirectoryName(target), root, StringComparison.Ordinal) ||
                 !string.Equals(Path.GetFileName(target), folder, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("The selected directory is not the named direct child of the modules folder.");
+                throw new InvalidDataException("the folder does not match the installed module. Restore the original module folder and restart to retry.");
         }
 
         internal static void RequirePlainDirectory(FileAttributes attributes)
         {
             if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
-                throw new InvalidDataException("The uninstall directory path contains a reparse point or a non-directory.");
+                throw new InvalidDataException("the install path contains a linked folder or a file where a regular folder is required. Restore the original folder path and restart to retry.");
         }
 
         internal static void RequireModuleFile(string moduleFile)
         {
             if (moduleFile == null || (File.GetAttributes(moduleFile) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                throw new InvalidDataException("it does not look like an installed module.");
+                throw new InvalidDataException("the folder has no recognizable module DLL. Restore the original module files and restart to retry.");
         }
 
-        private const uint ReadAttributes = 0x80, DeleteAccess = 0x10000;
+        private const uint ReadAttributes = 0x80, Traverse = 0x20, DeleteAccess = 0x10000;
         private const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
         private const int AttributeTagInfo = 9, DispositionInfo = 4, FileIdInfo = 18;
         private const int HexDigestLength = 64, ReceiptBytes = HexDigestLength * 2 + 1;
@@ -58,10 +58,13 @@ namespace DesktopAICompanion.Plugins
         [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
         private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass, ref byte value, uint size);
 
-        private static SafeFileHandle OpenDirectory(string path, bool forRemoval)
+        internal static SafeFileHandle OpenDirectory(string path, bool forRemoval)
         {
-            SafeFileHandle handle = CreateFileW(path, ReadAttributes | (forRemoval ? DeleteAccess : 0),
-                FileShare.Read, IntPtr.Zero, 3, OpenReparsePoint | BackupSemantics, IntPtr.Zero);
+            // Traverse participates in share checks so an open ancestor denies rename until disposal.
+            // The receipt can live under one of these ancestors. Its writer also needs write sharing there.
+            uint access = ReadAttributes | (forRemoval ? DeleteAccess : Traverse);
+            SafeFileHandle handle = CreateFileW(path, access, forRemoval ? FileShare.Read : FileShare.ReadWrite,
+                IntPtr.Zero, 3, OpenReparsePoint | BackupSemantics, IntPtr.Zero);
             try
             {
                 if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, AttributeTagInfo, out AttributeTag info, 8))
@@ -152,6 +155,10 @@ namespace DesktopAICompanion.Plugins
                     // The parent is pinned. Only a proved, previously recognized removal may finish
                     // its remaining data, staging and grant cleanup without an install directory.
                     return;
+                }
+                catch (Win32Exception ex) when (ex.NativeErrorCode == 2 && recorded == null)
+                {
+                    throw new IOException("the installed folder is missing and there is no receipt of an earlier uninstall. Restore the original module folder and restart to retry.", ex);
                 }
                 using (var install = targetHandle)
                 {
