@@ -2199,6 +2199,39 @@ namespace DesktopAICompanion.ReminderModule
                 });
                 check("...and the events arrive once the background read lands",
                     arrived != null && arrived.Events[0].Id == "a");
+
+                // ---- a feed object with no usable "events" array is a failed read, not an empty calendar ----
+                // CALENDAR-FEED.md makes events[] required. An object without it, with "events": null, or with one
+                // object where the array belongs (what `@{events=$x} | ConvertTo-Json` writes when the pipeline held
+                // nothing or exactly one result) landed as a healthy empty snapshot: it replaced the last good list,
+                // the aggregate marked the slot healthy, PruneFiredAgainstFeed dropped the slot's fired ids, and the
+                // events announced again when the exporter wrote them back (codexA F-A1). Each shape must land as an
+                // error that keeps the last good events and the slot's fired ids, through a real one-slot aggregate.
+                var feedSlot = new AggregateCalendarSource(new[]
+                {
+                    new AggregateCalendarSource.Slot { Id = "cal1", Label = "Work", Source = local },
+                });
+                var unusable = new List<string>();
+                foreach (string shape in new[]
+                {
+                    "{\"updated\":\"2026-01-05T08:00:00+00:00\"}",
+                    "{\"updated\":\"2026-01-05T08:00:00+00:00\",\"events\":null}",
+                    "{\"events\":{\"id\":\"b\",\"title\":\"Retro\",\"start\":\"2026-01-05T10:00:00+00:00\"}}",
+                })
+                {
+                    CalendarSnapshot landed = LandFeed(local, feedPath, shape);
+                    var marks = new HashSet<string>(new[] { "cal1|a@15" }, StringComparer.Ordinal);
+                    PruneFiredAgainstFeed(feedSlot.Fetch(), marks, monday);
+                    if (landed == null || string.IsNullOrEmpty(landed.Error) || landed.Events == null || landed.Events.Count != 1
+                        || landed.Events[0].Id != "a" || !marks.Contains("cal1|a@15"))
+                        unusable.Add(shape);
+                }
+                check("a feed object with no events array (absent, null or one object) is an error that keeps the last good events and fired ids"
+                    + (unusable.Count == 0 ? "" : " -- served as a healthy calendar: " + string.Join(" | ", unusable)),
+                    unusable.Count == 0);
+                CalendarSnapshot cleared = LandFeed(local, feedPath, "{\"updated\":\"2026-01-05T08:00:00+00:00\",\"events\":[]}");
+                check("...while an explicit empty events array is a healthy empty calendar",
+                    cleared != null && cleared.Error == null && cleared.Events != null && cleared.Events.Count == 0);
             }
             finally
             {
@@ -3196,6 +3229,17 @@ namespace DesktopAICompanion.ReminderModule
         /// Polling rather than a handshake because Fetch's contract IS "answer now, refresh behind you" --
         /// a test that waited on a signal would be testing something the source does not promise. Returns
         /// null on timeout so the caller's assertion fails rather than hanging the suite.</summary>
+        /// <summary>Writes a feed file, forces a re-read and returns the snapshot that landed, or null when the read
+        /// did not land within 10 s. The source's 10 s interval keeps the second Fetch from kicking another read.</summary>
+        private static CalendarSnapshot LandFeed(LocalJsonSource source, string path, string json)
+        {
+            System.IO.File.WriteAllText(path, json);
+            source.Invalidate();
+            source.Fetch();
+            if (!System.Threading.SpinWait.SpinUntil(delegate { return !source.IsRefreshing; }, TimeSpan.FromSeconds(10))) return null;
+            return source.Fetch();
+        }
+
         private static CalendarSnapshot WaitForFeed(ICalendarSource source, Func<CalendarSnapshot, bool> until)
         {
             DateTime deadline = DateTime.UtcNow.AddSeconds(5);

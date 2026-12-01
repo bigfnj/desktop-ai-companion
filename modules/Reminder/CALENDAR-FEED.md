@@ -24,7 +24,7 @@ Point the module at the file in **Options → Reminders → Reminder feed file (
 | Field       | Required | Notes |
 |-------------|:--------:|-------|
 | `updated`   | no       | ISO 8601 timestamp of when the feed was last written. Shown as a staleness hint. |
-| `events[]`  | yes      | The upcoming event instances (write, say, the next few days). |
+| `events[]`  | yes      | The upcoming event instances (write, say, the next few days). Always an array: write `[]` for an empty calendar. A file with no `events`, with `"events": null`, or with one object where the array belongs (what `@{events=$x} \| ConvertTo-Json` writes when `$x` came from a pipeline with zero or one result) is a failed read, and the companion keeps the last good feed. |
 | `.id`       | **yes**  | A **stable** per-instance key. Same meeting instance = same id across every refresh, so a reminder fires exactly once and a restart does not re-nag. A row without an `id` is skipped. |
 | `.title`    | no       | Display text. Missing → announced as "an event". |
 | `.start`    | **yes**  | ISO 8601 **with an offset** (`...-07:00` or `...Z`). No offset is treated as local time. A row without a parseable `start` is skipped. |

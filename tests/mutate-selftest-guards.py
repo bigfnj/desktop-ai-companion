@@ -33053,6 +33053,20 @@ CASES += (
      "a supported layout keeps the ready wording in both idle switch states"),
 )
 
+# ---- lane 1201-fa ---- the codexA source review's findings (marathon-1201). Named "1201-fa: F-A<n>: ..." so one
+# --only=1201-fa runs the lane and --only="1201-fa: F-A<n>:" runs one finding. Each mutant is the shipped defect put back.
+CASES += (
+    # F-A1: a feed object with no usable "events" array landed as a healthy empty calendar again.
+    ("1201-fa: F-A1: a local feed with no events array is a healthy empty calendar again",
+     os.path.join(REPO, "modules", "Reminder", "LocalJsonSource.cs"),
+     b"                        empty.Error = \"Reminder file has no \\\"events\\\" array, so the last good feed is kept.\";\n"
+     b"                        return empty;\n",
+     b"                        return new CalendarSnapshot { Events = new List<CalendarEvent>(), Error = null };\n",
+     REMINDER_CSPROJ, REMINDER_DLL,
+     "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
+     "a feed object with no events array (absent, null or one object) is an error that keeps the last good events and fired ids"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

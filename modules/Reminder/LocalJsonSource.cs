@@ -14,7 +14,8 @@ namespace DesktopAICompanion.ReminderModule
     /// effect on the next tick with no restart.
     ///
     /// Format: { "updated": "&lt;ISO8601&gt;", "events": [ { "id", "title", "start" (ISO8601 with offset),
-    /// "end"?, "location"? } ] }. Malformed events are skipped, not fatal, so one bad row never blanks the feed.
+    /// "end"?, "location"? } ] }. Malformed events are skipped, not fatal, so one bad row never blanks the feed. A file
+    /// with no "events" array at all is a failed read, so it never blanks the feed either.
     ///
     /// Derives from CachingCalendarSource like its two siblings. It used to implement ICalendarSource
     /// directly, on the reasoning that a local file is fast -- but CALENDAR-FEED.md describes this path as a
@@ -75,32 +76,40 @@ namespace DesktopAICompanion.ReminderModule
                 using (JsonDocument doc = JsonDocument.Parse(json))
                 {
                     JsonElement root = doc.RootElement;
+                    // events[] is REQUIRED (CALENDAR-FEED.md). A root that is not an object, an object without it,
+                    // "events": null, or one object where the array belongs (what `@{events=$x} | ConvertTo-Json`
+                    // writes when the pipeline held nothing or exactly one result) is a failed read, not an empty
+                    // calendar: as an error the base keeps the last good events and the aggregate does not vouch for
+                    // the slot, so PruneFiredAgainstFeed keeps its fired ids and nothing announces twice. These used
+                    // to land as a healthy empty snapshot (codexA F-A1). An explicit [] is still an empty calendar.
+                    JsonElement arr;
+                    if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("events", out arr)
+                        || arr.ValueKind != JsonValueKind.Array)
+                    {
+                        empty.Error = "Reminder file has no \"events\" array, so the last good feed is kept.";
+                        return empty;
+                    }
                     DateTimeOffset? updated = ReadOffset(root, "updated");
 
                     var events = new List<CalendarEvent>();
-                    JsonElement arr;
-                    if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("events", out arr)
-                        && arr.ValueKind == JsonValueKind.Array)
+                    foreach (JsonElement e in arr.EnumerateArray())
                     {
-                        foreach (JsonElement e in arr.EnumerateArray())
+                        if (e.ValueKind != JsonValueKind.Object) continue;
+                        string id = ReadString(e, "id");
+                        DateTimeOffset? start = ReadOffset(e, "start");
+                        if (string.IsNullOrEmpty(id) || start == null) continue;   // skip a malformed row
+                        events.Add(new CalendarEvent
                         {
-                            if (e.ValueKind != JsonValueKind.Object) continue;
-                            string id = ReadString(e, "id");
-                            DateTimeOffset? start = ReadOffset(e, "start");
-                            if (string.IsNullOrEmpty(id) || start == null) continue;   // skip a malformed row
-                            events.Add(new CalendarEvent
-                            {
-                                Id = id,
-                                Title = ReadString(e, "title"),
-                                Start = start.Value,
-                                End = ReadOffset(e, "end"),
-                                Location = ReadString(e, "location"),
-                                Description = ReadString(e, "description"),
-                                AllDay = ReadBool(e, "allDay"),
-                                ResponseStatus = ReadString(e, "status"),
-                                Attendees = ReadAttendees(e),
-                            });
-                        }
+                            Id = id,
+                            Title = ReadString(e, "title"),
+                            Start = start.Value,
+                            End = ReadOffset(e, "end"),
+                            Location = ReadString(e, "location"),
+                            Description = ReadString(e, "description"),
+                            AllDay = ReadBool(e, "allDay"),
+                            ResponseStatus = ReadString(e, "status"),
+                            Attendees = ReadAttendees(e),
+                        });
                     }
                     return new CalendarSnapshot { Events = events, Updated = updated, Error = null };
                 }
