@@ -100,6 +100,12 @@ internal static class CodexEngineQueueWakeChecks
         }
         check(seen.SetEquals(expected), "CODEX_LOCK_PAGES_ADVANCE: bounded passes reach every stable lock name and the later home");
         check(boundedPages, "CODEX_LOCK_PAGES_PARTIAL: even the last page of a multi-pass listing cannot prove absence");
+        var firstPage = source.List(default);
+        var canceled = source.List(new CancellationToken(true));
+        var resumedPage = source.List(default);
+        check(canceled.IsPartialPage && canceled.Threads.Count == 0 &&
+            firstPage.Threads.Union(resumedPage.Threads).Count() > CodexLockNames.MaximumThreads,
+            "CODEX_LOCK_PAGE_CANCELED: a discovery deadline preserves progress for the next healthy listing");
         ICodexLockSource small = new WindowsCodexLockSource(second, []);
         using var smallLifetime = small as IDisposable;
         var complete = small.List(default);

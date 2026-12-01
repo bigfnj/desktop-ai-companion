@@ -2574,6 +2574,10 @@ Q1109_ADAPTER = "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs"
 Q1109_GRANTS = "tools/AgentBroker.Worker/Adapters/CodexWakeGrants.cs"
 Q1109_GROUP = ("--codex-engine-queue-only",)
 LANE_1109_Q_WITNESSES = (
+    Witness("codex-lock-page-cancel-rewinds", "tools/AgentBroker.CodexDesktopAdapter/CodexLockDirectory.cs", "worker", Q1109_GROUP,
+            (("if (token.IsCancellationRequested)\n                return new([], homes, null) { IsPartialPage = true };",
+              "if (token.IsCancellationRequested) { ResetCursor(); return new([], homes, null) { IsPartialPage = true }; }", 1),),
+            "CODEX_LOCK_PAGE_CANCELED: a discovery deadline preserves progress for the next healthy listing"),
     Witness("codex-lock-page-restarts", "tools/AgentBroker.CodexDesktopAdapter/CodexLockDirectory.cs", "worker", Q1109_GROUP,
             (("bool continuation = cursor is not null;", "ResetCursor(); bool continuation = false;", 1),),
             "CODEX_LOCK_PAGES_ADVANCE: bounded passes reach every stable lock name and the later home"),
@@ -2661,7 +2665,7 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 134})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 135})
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
     ("file-open", "CodexImageFile", V1109_GROUP,

@@ -132,10 +132,7 @@ public sealed class WindowsCodexLockSource : ICodexLockSource, IDisposable
         try
         {
             if (token.IsCancellationRequested)
-            {
-                ResetCursor();
                 return new([], homes, null) { IsPartialPage = true };
-            }
             if (cursor is null)
             {
                 cursorDirectories = directories.ToArray();
@@ -151,7 +148,7 @@ public sealed class WindowsCodexLockSource : ICodexLockSource, IDisposable
                 if (!cursor.MoveNext()) ResetCursor();
             }
             bool partial = continuation || cursor is not null || token.IsCancellationRequested;
-            if (token.IsCancellationRequested) ResetCursor();
+            // A pass deadline does not end the adapter's ownership of its directory cursor.
             return new(threads.ToArray(), homes, null) { IsPartialPage = partial };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
