@@ -62,10 +62,10 @@ internal static class LocalOutputFileChecks
         string canonRoot = "";
         bool heldPlain = Safe("HELD_PLAIN", () =>
         {
-            using (var held = LocalOutputFile.OpenHeldDirectory(plain, null, out string canon, out string volume))
+            using (var held = OpenObserved(plain, out string canon, out string volume))
                 if (held.IsInvalid || !string.Equals(canon, plain, StringComparison.OrdinalIgnoreCase) ||
                     !volume.StartsWith(@"\\?\Volume{", StringComparison.Ordinal)) return false;
-            using (var held = LocalOutputFile.OpenHeldDirectory(root, null, out canonRoot, out _))
+            using (var held = OpenObserved(root, out canonRoot, out _))
             {
                 Console.WriteLine("NOTE: LOCAL_OUTPUT_ROOT_SPELLING=" + (string.Equals(canonRoot, root, StringComparison.Ordinal) ? "exact" : "case-variant"));
                 return !held.IsInvalid && string.Equals(canonRoot, root, StringComparison.OrdinalIgnoreCase);
@@ -519,6 +519,51 @@ internal static class LocalOutputFileChecks
     }
 
     // Every read inside a check is wrapped, so an unexpected exception makes the check false instead of escaping unnamed.
+    // Diagnostic branch only. Each observer returns the exact production value it received.
+    private static SafeFileHandle OpenObserved(string directory, out string canon, out string volume)
+    {
+        Console.WriteLine("HELD_PROBE requested=" + directory);
+        var observations = new LocalOutputFile.Seams
+        {
+            ParentVolumePath = value => Observe("guid", value),
+            ParentFinalPath = value => Observe("dos", value),
+            FileSystemName = value => Observe("filesystem", value),
+            ChainAttributes = (path, value) => Observe("attributes " + path, value),
+            CaseSensitiveFlags = (path, value) => Observe("case-flags " + path, value)
+        };
+        try { return LocalOutputFile.OpenHeldDirectory(directory, observations, out canon, out volume); }
+        catch (Exception error)
+        {
+            Console.WriteLine("HELD_PROBE refused: " + error);
+            // The production check may stop before it asks Windows for the DOS path or filesystem.
+            // Query both path forms and the filesystem on a second attribute-only handle for context.
+            using var sample = Native.CreateFileW(@"\\?\" + directory, Native.ReadAttributes,
+                Native.ShareRead | Native.ShareWrite | Native.ShareDelete, IntPtr.Zero, Native.OpenExisting,
+                Native.BackupSemantics | 0x00200000 /* FILE_FLAG_OPEN_REPARSE_POINT */, IntPtr.Zero);
+            if (sample.IsInvalid) Console.WriteLine("HELD_SAMPLE open-error=" + Marshal.GetLastPInvokeError());
+            else
+            {
+                foreach (var (name, flags) in new[] { ("dos", 0u), ("guid", 1u) })
+                {
+                    var path = new StringBuilder(32768);
+                    uint count = Native.GetFinalPathNameByHandleW(sample, path, (uint)path.Capacity, flags);
+                    Observe("independent " + name, count == 0 ? "Win32 " + Marshal.GetLastPInvokeError() :
+                        count >= path.Capacity ? "required length " + count : path.ToString());
+                }
+                var fs = new StringBuilder(261);
+                bool ok = Native.GetVolumeInformationByHandleW(sample, null, 0, out _, out _, out _, fs, (uint)fs.Capacity);
+                Observe("independent filesystem", ok ? fs.ToString() : "Win32 " + Marshal.GetLastPInvokeError());
+            }
+            throw;
+        }
+
+        static T Observe<T>(string name, T value)
+        {
+            Console.WriteLine($"HELD_PROBE {name}={value?.ToString() ?? "<null>"}");
+            return value;
+        }
+    }
+
     private static bool Safe(string label, Func<bool> body)
     {
         try { return body(); }
@@ -629,6 +674,13 @@ internal static class LocalOutputFileChecks
         internal const uint DeleteAccess = 0x00010000, ReadAttributes = 0x80, ShareRead = 0x1, ShareWrite = 0x2, ShareDelete = 0x4,
             OpenExisting = 3, BackupSemantics = 0x02000000;
         internal const int FileStandardInfo = 1, FileCaseSensitiveInfo = 23;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        internal static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, StringBuilder? name, uint nameSize,
+            out uint serial, out uint maxComponent, out uint flags, StringBuilder fsName, uint fsSize);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
         internal static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation,

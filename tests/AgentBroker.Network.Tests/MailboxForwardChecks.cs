@@ -112,7 +112,25 @@ internal static class MailboxForwardChecks
         var file = Path.Combine(scratch, "mailbox-fixture.txt");
         File.WriteAllText(file, "Synthetic mailbox attachment");
         Guid id = Guid.NewGuid();
-        string envelope = a.Attachments!.Stage(id, "Fixture attachment", [file], out _);
+        // Stage wraps storage errors at the public boundary. Observe its synchronous test call.
+        int stagingThread = Environment.CurrentManagedThreadId;
+        var storageErrors = new List<Exception>();
+        void ObserveStorage(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs observation)
+        {
+            if (Environment.CurrentManagedThreadId == stagingThread &&
+                observation.Exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                storageErrors.Add(observation.Exception);
+        }
+        string envelope;
+        AppDomain.CurrentDomain.FirstChanceException += ObserveStorage;
+        try { envelope = a.Attachments!.Stage(id, "Fixture attachment", [file], out _); }
+        catch
+        {
+            Console.WriteLine("STAGE_PROBE scratch=" + scratch);
+            foreach (var error in storageErrors) Console.WriteLine("STAGE_PROBE " + error);
+            throw;
+        }
+        finally { AppDomain.CurrentDomain.FirstChanceException -= ObserveStorage; }
         a.Store.Send(sender.Address, reader.Address, id, envelope, null, 0, a.Store.BrokerId, SenderPrincipal.Unverified);
         check(a.Store.BeginDeliveryClaim() is null && a.Store.FindReceipt(id)?.Reason == SenderAdmission.PeerSupportRequired,
             "MAILBOX_NEW_BATCH_PROBES: a new batch cannot reuse capability evidence from a completed message");
