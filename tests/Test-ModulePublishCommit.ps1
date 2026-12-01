@@ -63,6 +63,58 @@ try {
     $restored = @(Get-UncommittedPayloadPaths $fixture 'modules-dist/broker.zip')
     if ($restored.Count -ne 0) { throw 'MODULE_COMMIT_GUARD_RESTORED: the restored manifest still reads as uncommitted.' }
     $checks++
+    # THE CALLER, NOT ONLY THE FUNCTION (Codex A's review of 1e8527b1). Every call above wraps the function in @(...), which
+    # hid the publisher's own unwrapped assignment: a function's output is unrolled, so none or one path reached the
+    # caller as $null or a lone string and its $status.Count threw under the publisher's StrictMode Latest, on a clean
+    # publish too. The publisher's actual guard (its $status assignment and the if after it, taken from the AST) runs in a
+    # child of THIS edition under StrictMode Latest with 0, 1 and 2 uncommitted paths: 0 must go on (exit 0), 1 and 2 must
+    # stop before the catalog (exit 3). Nothing is published: the child holds the two git helpers and the guard alone.
+    $assignments = @($ast.FindAll({ param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and $node.Left.VariablePath.UserPath -ceq 'status' -and
+        @($node.Right.FindAll({ param($inner) $inner -is [Management.Automation.Language.CommandAst] -and
+            $inner.GetCommandName() -ceq 'Get-UncommittedPayloadPaths' }, $true)).Count -eq 1 }, $true))
+    if ($assignments.Count -ne 1) { throw 'MODULE_COMMIT_SOURCE: expected one publisher guard assignment.' }
+    $siblings = @($assignments[0].Parent.Statements)
+    $at = [array]::IndexOf($siblings, $assignments[0])
+    $guard = if ($at -ge 0 -and $at + 1 -lt $siblings.Count) { $siblings[$at + 1] } else { $null }
+    if ($guard -isnot [Management.Automation.Language.IfStatementAst] -or $guard.Clauses[0].Item1.Extent.Text -cnotmatch '\$status\.Count') {
+        throw 'MODULE_COMMIT_SOURCE: the publisher guard assignment is not followed by its $status.Count test.'
+    }
+    $helpers = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        ($node.Name -ceq 'Invoke-Git' -or $node.Name -ceq 'Get-UncommittedPayloadPaths') }, $true) | ForEach-Object { $_.Extent.Text })
+    $callerDirectory = Join-Path $fixture 'caller-check'
+    [void][IO.Directory]::CreateDirectory($callerDirectory)
+    $callerScript = Join-Path $callerDirectory 'guard.ps1'
+    [IO.File]::WriteAllText($callerScript, ("`$ErrorActionPreference = 'Stop'`r`nSet-StrictMode -Version Latest`r`n" + ($helpers -join "`r`n") +
+        "`r`n`$repoRoot = '" + $fixture.Replace("'", "''") + "'`r`n`$zipRelPath = 'modules-dist/broker.zip'`r`n" +
+        "`$moduleId = 'broker'`r`n`$version = '1.0.0'`r`n" + $assignments[0].Extent.Text + "`r`n" + $guard.Extent.Text + "`r`nexit 0`r`n"),
+        (New-Object Text.UTF8Encoding($true)))
+    $edition = (Get-Process -Id $PID).Path
+    $zip = Join-Path $fixture 'modules-dist/broker.zip'
+    $zipCommitted = [IO.File]::ReadAllText($zip)
+    $outcomes = @()
+    foreach ($dirty in @(0, 1, 2)) {
+        if ($dirty -ge 1) { [IO.File]::WriteAllText($manifest, '{"desc":"a caller-check description"}') }
+        if ($dirty -ge 2) { [IO.File]::WriteAllText($zip, 'synthetic caller-check payload') }
+        # Continue around the child: under Windows PowerShell 5.1 and Stop, a child's stderr line (the mutant's throw)
+        # would end this script as a NativeCommandError before its exit code was read.
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { $null = & $edition -NoProfile -ExecutionPolicy Bypass -File $callerScript 2>&1 }
+        finally { $ErrorActionPreference = $previous }
+        $outcomes +=[pscustomobject]@{ Dirty = $dirty; Exit = $LASTEXITCODE; Expected = $(if ($dirty -eq 0) { 0 } else { 3 }) }
+    }
+    [IO.File]::WriteAllText($manifest, '{}')
+    [IO.File]::WriteAllText($zip, $zipCommitted)
+    $wrongExits = @($outcomes | Where-Object { $_.Exit -ne $_.Expected })
+    if ($wrongExits.Count -ne 0) {
+        throw ('MODULE_COMMIT_CALLER_GUARD: the publisher''s own guard under StrictMode Latest exited ' +
+               (($outcomes | ForEach-Object { "$($_.Exit) for $($_.Dirty) uncommitted path(s) (expected $($_.Expected))" }) -join ', ') + '.')
+    }
+    $checks++
+    if (@(Get-UncommittedPayloadPaths $fixture 'modules-dist/broker.zip').Count -ne 0) { throw 'MODULE_COMMIT_CALLER_RESTORED: the caller check left the payload uncommitted.' }
+    $checks++
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixture)
     if ([IO.Path]::GetDirectoryName($resolved) -cne $parent -or -not [IO.Path]::GetFileName($resolved).StartsWith('dac-module-commit-')) { throw 'Synthetic cleanup scope mismatch.' }

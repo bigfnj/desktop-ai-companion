@@ -126,6 +126,24 @@ CASES = (
         os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "desktop",
         "MODULE_COMMIT_GUARD_MANIFEST",
     ),
+    # F-A5 rework (Codex A's review of 1e8527b1): the publisher's guard assignment loses its @(...) again, so none or one
+    # uncommitted path reaches $status.Count as $null or a lone string and throws under StrictMode Latest. Both editions.
+    (
+        "1201-fa: F-A5: the publisher's guard result is unwrapped again (Windows PowerShell)",
+        os.path.join(REPO, "packaging", "New-ModulePublish.ps1"),
+        b"    $status = @(Get-UncommittedPayloadPaths $repoRoot $zipRelPath)\n",
+        b"    $status = Get-UncommittedPayloadPaths $repoRoot $zipRelPath\n",
+        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "desktop",
+        "MODULE_COMMIT_CALLER_GUARD",
+    ),
+    (
+        "1201-fa: F-A5: the publisher's guard result is unwrapped again (PowerShell 7)",
+        os.path.join(REPO, "packaging", "New-ModulePublish.ps1"),
+        b"    $status = @(Get-UncommittedPayloadPaths $repoRoot $zipRelPath)\n",
+        b"    $status = Get-UncommittedPayloadPaths $repoRoot $zipRelPath\n",
+        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "pwsh",
+        "MODULE_COMMIT_CALLER_GUARD",
+    ),
 )
 
 

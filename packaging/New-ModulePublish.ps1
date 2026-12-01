@@ -488,7 +488,10 @@ try {
 
     # Whether or not we committed, the catalog may only be generated from a committed, up-to-date blob, and from a
     # committed manifest: it copies modules.json's name and description (Get-UncommittedPayloadPaths says why).
-    $status = Get-UncommittedPayloadPaths $repoRoot $zipRelPath
+    # @(...) AT THE CALL, not only inside the function: PowerShell unrolls a function's output, so none or one path came
+    # back as $null or a lone string, and $status.Count threw under this script's StrictMode Latest on every clean
+    # publish (Codex A's review of 1e8527b1). tests\Test-ModulePublishCommit.ps1 drives this caller with 0, 1 and 2 paths.
+    $status = @(Get-UncommittedPayloadPaths $repoRoot $zipRelPath)
     if ($status.Count -gt 0) {
         Write-Host ''
         Write-Host 'STOPPING BEFORE THE CATALOG.' -ForegroundColor Yellow
