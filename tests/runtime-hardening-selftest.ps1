@@ -8746,6 +8746,36 @@ Assert-True ($blcReload -cmatch 'CatalogTickInstall\.UnfinishedInstalls\(AppPath
     $blcUnfinished -cnotmatch '_lastCatalog|RemoteCatalogClient' -and $blcFetch -cmatch 'RemoteCatalogClient') (
     "bl/c: an unfinished first download is listed with the installed companions and removed without the catalog (WITNESS: the download itself reads it)")
 
+# ---- lane bl/c r4 ----
+# H4 (N-shipped-shimeji-tick-01, design 4.3, amendment A3): the catalog install looks at a file only by OPENING it and
+# removes or renames one only through the handle that proved its bytes (src\dotNet\CatalogFiles.cs). Neither
+# CatalogTickInstall.cs nor CatalogFiles.cs may ask whether a path exists (File.Exists answers false for a folder, a
+# locked path and a denied one alike, and its answer is stale by the time it is used), delete a file by its path, or
+# delete a folder recursively. On comment-stripped sources. --catalog-selftest drives the primitives themselves (labels
+# "catalog install:"). WITNESS first: the recursive pattern matches CompanionHost.UninstallType, master's recursive
+# delete, and the other two match the line bl/c's record deletion used.
+$blc4Exists = '\bFile\.Exists\('
+$blc4Delete = '\bFile\.Delete\('
+$blc4Recursive = 'Directory\.Delete\([^;]*,\s*(?:recursive:\s*)?true\s*\)'
+$blc4HostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw)
+$blc4Uninstall = Get-MethodBody $blc4HostCode 'public bool UninstallType(string typeId, out string error)' @("`n        public ", "`n        private ", "`n        internal ")
+$blc4OldLine = 'if (File.Exists(path)) File.Delete(path);'
+Assert-True ($blc4Uninstall.Length -gt 0 -and $blc4Uninstall -cmatch $blc4Recursive -and
+             $blc4OldLine -cmatch $blc4Exists -and $blc4OldLine -cmatch $blc4Delete) (
+    'lane bl/c r4: WITNESS the recursive-delete pattern matches CompanionHost.UninstallType, and the other two the old record deletion')
+$blc4Faults = @()
+foreach ($blc4Name in @('CatalogTickInstall.cs', 'CatalogFiles.cs')) {
+    $blc4Path = Join-Path $repoRoot ('src\dotNet\' + $blc4Name)
+    if (-not (Test-Path -LiteralPath $blc4Path)) { $blc4Faults += "$blc4Name is missing"; continue }
+    $blc4Code = Remove-LineComments (Get-Content -LiteralPath $blc4Path -Raw)
+    foreach ($blc4Pattern in @($blc4Exists, $blc4Delete, $blc4Recursive)) {
+        foreach ($blc4Match in [regex]::Matches($blc4Code, $blc4Pattern)) { $blc4Faults += "${blc4Name}: $($blc4Match.Value)" }
+    }
+}
+Assert-True ($blc4Faults.Count -eq 0) (
+    'lane bl/c r4: the catalog install looks at a file only by opening it: no File.Exists(, File.Delete( or recursive Directory.Delete( in CatalogTickInstall.cs or CatalogFiles.cs' +
+    $(if ($blc4Faults.Count) { ' -- ' + ($blc4Faults -join '; ') } else { '' }))
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

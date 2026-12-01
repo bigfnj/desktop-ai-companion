@@ -8,32 +8,8 @@ using DesktopAICompanion.Plugins;
 
 namespace DesktopAICompanion
 {
-    /// <summary>What is at a path when it is looked at: nothing, something that could not be read (with the reason), or
-    /// bytes with their SHA-256. The three are kept apart on purpose: an unreadable or locked file is not an absent one,
-    /// and neither is a file whose hash is "".</summary>
-    internal enum CatalogFileState { Absent, Unreadable, Hashed }
-
-    internal sealed class CatalogFileObservation
-    {
-        public CatalogFileState State;
-        public string Hash = "";
-        public string Reason = "";
-
-        public bool SameAs(CatalogFileObservation other)
-        {
-            return other != null && State == other.State && string.Equals(Hash, other.Hash, StringComparison.OrdinalIgnoreCase);
-        }
-
-        public override string ToString()
-        {
-            switch (State)
-            {
-                case CatalogFileState.Absent: return "absent";
-                case CatalogFileState.Unreadable: return "unreadable (" + Reason + ")";
-                default: return "sha256 " + (Hash.Length > 12 ? Hash.Substring(0, 12) : Hash) + "...";
-            }
-        }
-    }
+    // CatalogFileState and CatalogFileObservation, what a path holds when it is looked at, live in CatalogFiles.cs with the
+    // primitives that produce them.
 
     /// <summary>One file a catalog entry installed, is installing, or may have written: its member key ("" for a classic
     /// file), its library id and the SHA-256 of the bytes. Every row in a valid record carries a full hash.</summary>
@@ -272,26 +248,15 @@ namespace DesktopAICompanion
 
         // ---- looking at files ---------------------------------------------------------------------------------------
 
-        /// <summary>What is at <paramref name="path"/> now: absent, unreadable (locked, denied, damaged) with the reason, or
-        /// hashed.</summary>
+        /// <summary>What is at <paramref name="path"/> now, by opening it (<see cref="CatalogFiles.Observe"/>): absent only
+        /// when the open says so, a folder or a link, unreadable (locked, denied, damaged) with the reason, or hashed.</summary>
         internal static CatalogFileObservation Observe(string path)
         {
-            try
-            {
-                if (!File.Exists(path)) return new CatalogFileObservation { State = CatalogFileState.Absent };
-                using (SHA256 sha = SHA256.Create())
-                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    var sb = new StringBuilder(64);
-                    foreach (byte b in sha.ComputeHash(stream)) sb.Append(b.ToString("x2"));
-                    return new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = sb.ToString() };
-                }
-            }
-            catch (Exception ex)
-            {
-                return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = ex.Message };
-            }
+            return CatalogFiles.Observe(path);
         }
+
+        /// <summary>The largest record this host reads; a bigger one is damaged.</summary>
+        private const int MaximumRecordBytes = 1024 * 1024;
 
         private static CatalogFileObservation ObserveMember(string libraryRoot, string id)
         {
@@ -323,9 +288,13 @@ namespace DesktopAICompanion
             string path;
             try { path = RecordPath(entryId, libraryRoot); }
             catch (Exception ex) { return new CatalogRecordRead { Status = CatalogRecordStatus.Unreadable, Reason = ex.Message }; }
-            if (!File.Exists(path)) return new CatalogRecordRead { Status = CatalogRecordStatus.Absent };
+            // One open: what decides "absent" is the same handle the bytes are read through.
+            byte[] raw;
+            CatalogFileObservation seen = CatalogFiles.Read(path, MaximumRecordBytes, out raw);
+            if (seen.State == CatalogFileState.Absent) return new CatalogRecordRead { Status = CatalogRecordStatus.Absent };
+            if (seen.State != CatalogFileState.Hashed) return new CatalogRecordRead { Status = CatalogRecordStatus.Unreadable, Reason = seen.ToString() };
             string text;
-            try { text = File.ReadAllText(path, new UTF8Encoding(false, true)); }
+            try { text = new UTF8Encoding(false, true).GetString(raw).TrimStart((char)0xFEFF); }
             catch (Exception ex) { return new CatalogRecordRead { Status = CatalogRecordStatus.Unreadable, Reason = ex.Message }; }
             string reason;
             CatalogPackRecord record = Validate(text, entryId, out reason);
@@ -433,7 +402,7 @@ namespace DesktopAICompanion
             bool classicOnly = record.Pending == null && string.IsNullOrEmpty(record.Pack);
             if (classicOnly)
             {
-                if (File.Exists(path)) File.Delete(path);
+                RemoveRecordFile(entryId, libraryRoot);
                 return;
             }
             var root = new JsonObject
@@ -464,14 +433,41 @@ namespace DesktopAICompanion
             error = null;
             try
             {
-                string path = RecordPath(entryId, libraryRoot);
-                string target = path + ".damaged";
-                for (int n = 2; File.Exists(target); n++) target = path + ".damaged-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                File.Move(path, target);
-                kept = Path.GetFileName(target);
-                return true;
+                CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entryId);
+                if (open.Folder == null) { error = open.Reason; return false; }
+                using (CatalogFolder folder = open.Folder)
+                {
+                    CatalogFileObservation seen = folder.Observe(RecordFileName);
+                    if (seen.State != CatalogFileState.Hashed) { error = RecordFileName + " is " + seen; return false; }
+                    for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+                    {
+                        string target = RecordFileName + (n == 1 ? ".damaged" : ".damaged-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        CatalogAct renamed = folder.RenameIfUnchanged(RecordFileName, seen.Hash, target);
+                        if (renamed.Result == CatalogActResult.Done) { kept = target; return true; }
+                        if (renamed.Result != CatalogActResult.Exists) { error = renamed.ToString(); return false; }
+                    }
+                    error = "no free name to set it aside under";
+                    return false;
+                }
             }
             catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        /// <summary>Remove the entry's record through the handle that proved the bytes observed just before; a record
+        /// that changed in between, or that cannot be removed, stops the caller.</summary>
+        private static void RemoveRecordFile(string entryId, string libraryRoot)
+        {
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entryId);
+            if (open.Result == CatalogActResult.AlreadyAbsent) return;
+            if (open.Folder == null) throw new IOException(entryId + ": " + open.Reason);
+            using (CatalogFolder folder = open.Folder)
+            {
+                CatalogFileObservation seen = folder.Observe(RecordFileName);
+                if (seen.State == CatalogFileState.Absent) return;
+                if (seen.State != CatalogFileState.Hashed) throw new IOException(RecordFileName + " is " + seen);
+                CatalogAct gone = folder.RemoveIfUnchanged(RecordFileName, seen.Hash);
+                if (!gone.Succeeded) throw new IOException(RecordFileName + ": " + gone);
+            }
         }
 
         /// <summary>Whether the entry's record needs the user: an operation that did not finish, or a damaged record.</summary>
@@ -494,7 +490,8 @@ namespace DesktopAICompanion
             foreach (string directory in directories)
             {
                 string id = Path.GetFileName(directory);
-                if (SecureDownload.IsSafeId(id) && File.Exists(Path.Combine(directory, RecordFileName)) && !File.Exists(Path.Combine(directory, FileName)))
+                if (SecureDownload.IsSafeId(id) && Observe(Path.Combine(directory, RecordFileName)).State != CatalogFileState.Absent &&
+                    Observe(Path.Combine(directory, FileName)).State == CatalogFileState.Absent)
                     found.Add(id);
             }
             return found;
@@ -606,6 +603,7 @@ namespace DesktopAICompanion
                 {
                     case CatalogFileState.Absent: item.Action = TickAction.Create; item.Owned = true; break;
                     case CatalogFileState.Unreadable:
+                    case CatalogFileState.NotAFile:
                         plan.Blocked.Add(id + "\\" + FileName + " could not be read (" + item.Observed.Reason + ")");
                         item.Action = TickAction.Replace;
                         break;
@@ -628,6 +626,7 @@ namespace DesktopAICompanion
                 {
                     case CatalogFileState.Absent: item.Owned = true; break;
                     case CatalogFileState.Unreadable:
+                    case CatalogFileState.NotAFile:
                         plan.Blocked.Add(f.Id + "\\" + FileName + " could not be read (" + item.Observed.Reason + ")");
                         break;
                     default: item.Owned = owned.Contains(item.Observed.Hash); break;
@@ -651,7 +650,7 @@ namespace DesktopAICompanion
                         foreach (string file in Directory.GetFiles(folder, "*", SearchOption.AllDirectories))
                         {
                             CatalogFileObservation seen = Observe(file);
-                            if (seen.State == CatalogFileState.Unreadable)
+                            if (seen.State == CatalogFileState.Unreadable || seen.State == CatalogFileState.NotAFile)
                                 plan.Blocked.Add(holder.TypeId + "\\" + file.Substring(folder.Length + 1) + " could not be read (" + seen.Reason + ")");
                             item.Files[file.Substring(folder.Length + 1)] = seen;
                         }
@@ -898,16 +897,9 @@ namespace DesktopAICompanion
                 if (r.NeedsConsent && (consent == null || !consent.Covers(r))) { outcome.Error = r.Id + " was not agreed to, so it was kept"; return; }
                 Step(fault, "remove:" + r.Id);
                 if (beforeRemove != null) { try { beforeRemove(r.Id); } catch (Exception) { } }
-                string file = Path.Combine(directory, FileName);
-                if (r.Observed.State == CatalogFileState.Hashed) File.Delete(file);
-                string stamp = CompanionProvenance.StampPath(directory);
-                if (File.Exists(stamp))
-                {
-                    string stamped = CompanionProvenance.ReadStamp(directory);
-                    if (OwnedHashes(record, r.Id).Contains(stamped) || string.Equals(stamped, r.Observed.Hash, StringComparison.OrdinalIgnoreCase))
-                        File.Delete(stamp);
-                }
-                RemoveIfEmpty(directory);
+                string problem = RemoveMemberFiles(libraryRoot, r, record);
+                if (problem != null) { outcome.Error = problem; return; }
+                CatalogFiles.RemoveFolderIfEmpty(libraryRoot, r.Id);
                 outcome.Removed.Add(r.Id);
             }
             foreach (TickPlanItem m in plan.Conflicts)
@@ -927,9 +919,13 @@ namespace DesktopAICompanion
                 if (!same) { outcome.Error = m.Id + " changed since you were asked, so it was kept and nothing more was changed"; return; }
                 Step(fault, "migrate:" + m.Id);
                 if (beforeRemove != null) { try { beforeRemove(m.Id); } catch (Exception) { } }
-                foreach (KeyValuePair<string, CatalogFileObservation> f in m.Files) File.Delete(Path.Combine(directory, f.Key));
-                foreach (string sub in SubdirectoriesDeepestFirst(directory)) RemoveIfEmpty(sub);
-                RemoveIfEmpty(directory);
+                foreach (KeyValuePair<string, CatalogFileObservation> f in m.Files)
+                {
+                    string problem = RemoveShownFile(libraryRoot, m.Id, f.Key, f.Value);
+                    if (problem != null) { outcome.Error = problem; return; }
+                }
+                foreach (string sub in SubdirectoriesDeepestFirst(directory)) RemoveSubfolderIfEmpty(libraryRoot, m.Id, sub.Substring(directory.Length + 1));
+                CatalogFiles.RemoveFolderIfEmpty(libraryRoot, m.Id);
                 outcome.Removed.Add(m.Id);
             }
             Step(fault, "commit");
@@ -948,10 +944,85 @@ namespace DesktopAICompanion
             return subs;
         }
 
-        private static void RemoveIfEmpty(string directory)
+        /// <summary>A removed member's animations.xml (when it held bytes, those observed) and the catalog's own stamp beside
+        /// it (when the record proves it), each through the handle that proved its bytes, in the held folder. Null, or why
+        /// it stopped.</summary>
+        private static string RemoveMemberFiles(string libraryRoot, TickPlanItem r, CatalogPackRecord record)
         {
-            if (Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).GetEnumerator().MoveNext())
-                Directory.Delete(directory, false);
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, r.Id);
+            if (open.Result == CatalogActResult.AlreadyAbsent) return null;
+            if (open.Folder == null) return r.Id + " " + open.Reason;
+            using (CatalogFolder folder = open.Folder)
+            {
+                if (r.Observed.State == CatalogFileState.Hashed)
+                {
+                    CatalogAct gone = folder.RemoveIfUnchanged(FileName, r.Observed.Hash);
+                    if (!gone.Succeeded) return r.Id + "\\" + FileName + ": " + gone;
+                }
+                byte[] stampBytes;
+                CatalogFileObservation stampSeen = folder.Read(CompanionProvenance.StampFileName, 4096, out stampBytes);
+                if (stampSeen.State == CatalogFileState.Hashed)
+                {
+                    string stamped = new UTF8Encoding(false).GetString(stampBytes).Trim().ToLowerInvariant();
+                    if (OwnedHashes(record, r.Id).Contains(stamped) || string.Equals(stamped, r.Observed.Hash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        CatalogAct gone = folder.RemoveIfUnchanged(CompanionProvenance.StampFileName, stampSeen.Hash);
+                        if (!gone.Succeeded) return r.Id + "\\" + CompanionProvenance.StampFileName + ": " + gone;
+                    }
+                }
+            }
+            return null;
+        }
+
+        /// <summary>One file a migration showed the user, by its path relative to the copy's folder: removed only if it
+        /// still holds the bytes shown, through held folders all the way down. Null, or why it stopped.</summary>
+        private static string RemoveShownFile(string libraryRoot, string id, string relative, CatalogFileObservation shown)
+        {
+            if (shown == null || shown.State != CatalogFileState.Hashed) return null;
+            string[] parts = relative.Split('\\');
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, id);
+            if (open.Result == CatalogActResult.AlreadyAbsent) return null;
+            if (open.Folder == null) return id + " " + open.Reason;
+            var held = new List<CatalogFolder> { open.Folder };
+            try
+            {
+                for (int i = 0; i < parts.Length - 1; i++)
+                {
+                    CatalogFolderOpen child = held[held.Count - 1].OpenChild(parts[i]);
+                    if (child.Result == CatalogActResult.AlreadyAbsent) return null;
+                    if (child.Folder == null) return id + "\\" + relative + " " + child.Reason;
+                    held.Add(child.Folder);
+                }
+                CatalogAct gone = held[held.Count - 1].RemoveIfUnchanged(parts[parts.Length - 1], shown.Hash);
+                return gone.Succeeded ? null : id + "\\" + relative + ": " + gone;
+            }
+            finally
+            {
+                for (int i = held.Count - 1; i >= 0; i--) held[i].Dispose();
+            }
+        }
+
+        /// <summary>An emptied subfolder of a migrated copy, removed only when empty and never a link.</summary>
+        private static void RemoveSubfolderIfEmpty(string libraryRoot, string id, string relative)
+        {
+            string[] parts = relative.Split('\\');
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, id);
+            if (open.Folder == null) return;
+            var held = new List<CatalogFolder> { open.Folder };
+            try
+            {
+                for (int i = 0; i < parts.Length - 1; i++)
+                {
+                    CatalogFolderOpen child = held[held.Count - 1].OpenChild(parts[i]);
+                    if (child.Folder == null) return;
+                    held.Add(child.Folder);
+                }
+                held[held.Count - 1].RemoveChildIfEmpty(parts[parts.Length - 1]);
+            }
+            finally
+            {
+                for (int i = held.Count - 1; i >= 0; i--) held[i].Dispose();
+            }
         }
 
         /// <summary>
@@ -971,7 +1042,7 @@ namespace DesktopAICompanion
                 Open(plan, libraryRoot);
                 Finish(plan, consent, libraryRoot, beforeRemove, fault, outcome);
                 if (outcome.Complete && plan.Operation == "cancel")
-                    RemoveIfEmpty(CompanionProvenance.SafeLibraryDirectory(plan.Entry, libraryRoot));
+                    CatalogFiles.RemoveFolderIfEmpty(libraryRoot, plan.Entry);
             }
             catch (Exception ex) { outcome.Error = ex.Message; }
             return outcome;

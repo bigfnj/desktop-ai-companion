@@ -33130,19 +33130,26 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'tick variant: an edit between the question and the write stops the update and keeps the newest bytes'),
     ("bl/c: a removal deletes the member's whole folder (re-review 2)",
+     # Re-pointed by marathon-1201's tick lane (commit 2): the folder now goes through CatalogFiles.RemoveFolderIfEmpty.
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     b'                RemoveIfEmpty(directory);\n                outcome.Removed.Add(r.Id);\n',
+     b'                CatalogFiles.RemoveFolderIfEmpty(libraryRoot, r.Id);\n                outcome.Removed.Add(r.Id);\n',
      b'                Directory.Delete(directory, true);\n                outcome.Removed.Add(r.Id);\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      "tick variant: removing a dropped member deletes only the catalog's files, so a sidecar and its folder stay"),
     ('bl/c: an unreadable file reads as absent (re-review 2)',
-     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     b'                return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = ex.Message };\n',
-     b'                return new CatalogFileObservation { State = CatalogFileState.Absent, Reason = ex.Message };\n',
+     # Re-pointed by marathon-1201's tick lane (commit 2): files are looked at by CatalogFiles' real open, whose
+     # sharing-violation answer is the "unreadable, in use" this case turns into absent; a documented two-label owner,
+     # the bl/c plan leg and the primitive's own leg.
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                        return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = InUseReason, InUse = true };\n',
+     b'                        return new CatalogFileObservation { State = CatalogFileState.Absent, Reason = InUseReason, InUse = true };\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'tick variant: an unreadable file stops the plan with its reason'),
+     (
+        'tick variant: an unreadable file stops the plan with its reason',
+        'catalog install: Observe reads a file another program holds as in use, never absent',
+     )),
     ('bl/c: a removal no longer observes its folder again first (re-review 2)',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                if (changed != null) { outcome.Error = changed; return; }\n                if (r.NeedsConsent',
@@ -33193,8 +33200,9 @@ CASES += (
     )),
     ('bl/c: an unfinished first install is not listed (re-review 4)',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     b'File.Exists(Path.Combine(directory, RecordFileName)) && !File.Exists(Path.Combine(directory, FileName)))\n',
-     b'File.Exists(Path.Combine(directory, RecordFileName)) && File.Exists(Path.Combine(directory, FileName)))\n',
+     # Re-pointed by marathon-1201's tick lane (commit 2): UnfinishedInstalls looks by opening (CatalogFiles.Observe).
+     b'                    Observe(Path.Combine(directory, FileName)).State == CatalogFileState.Absent)\n',
+     b'                    Observe(Path.Combine(directory, FileName)).State != CatalogFileState.Absent)\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'tick variant: an interrupted first install is listed locally and cancelled without the catalog'),
@@ -33282,6 +33290,48 @@ CASES += (
         'tick variant: an operation opened over an interrupted one keeps every hash the catalog wrote',
         'tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it',
     )),
+    # ---- lane bl/c r4 ----
+    # The catalog install's file primitives (N-shipped-shimeji-tick-01, design 1.3 and 4.1 items 4 and 9; amendments A3
+    # and A7): each mutant takes away one proof CatalogFiles makes before it acts, graded by --catalog-selftest's
+    # "catalog install:" legs, rebuilding the host. "bl/c r4:" for one --only.
+    ('bl/c r4: 4r RemoveIfUnchanged removes without comparing the bytes its handle read',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                if (!string.Equals(now.Hash, expectedSha, StringComparison.OrdinalIgnoreCase))\n'
+     b'                    return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");\n'
+     b'                int error = CatalogFiles.MarkForDeletion(handle);\n',
+     b'                if (now == null)\n'
+     b'                    return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");\n'
+     b'                int error = CatalogFiles.MarkForDeletion(handle);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # A documented two-label owner (measured: FIRED-IN-GROUP with exactly the second label): a replace's backup is
+     # verified BY RemoveIfUnchanged, so without its compare the race leg's kept copy is removed as well.
+     (
+        'catalog install: RemoveIfUnchanged keeps a file whose bytes are not the ones it was given',
+        'catalog install: a file edited after the last check is kept as animations.xml.kept-1',
+     )),
+    ('bl/c r4: 4w WriteIfUnchanged drops its last check before the write',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'            if (!before.SameAs(expected))\n',
+     b'            if (before == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: WriteIfUnchanged writes nothing over a file that changed since it was looked at'),
+    ('bl/c r4: 4w2 the backup of a replaced file is removed without being verified',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                CatalogAct removed = RemoveIfUnchanged(backupName, expected.Hash);\n',
+     b'                CatalogAct removed = RemoveIfUnchanged(backupName, Observe(backupName).Hash);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: a file edited after the last check is kept as animations.xml.kept-1'),
+    ('bl/c r4: 9 Observe asks File.Exists first, so a folder reads as absent',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'        internal static CatalogFileObservation Observe(string path)\n        {\n            byte[] ignored;\n',
+     b'        internal static CatalogFileObservation Observe(string path)\n        {\n            byte[] ignored;\n'
+     b'            if (!File.Exists(path)) return new CatalogFileObservation { State = CatalogFileState.Absent };\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: Observe reads a folder where a file was expected as not a file'),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

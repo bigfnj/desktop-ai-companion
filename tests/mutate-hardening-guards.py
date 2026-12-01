@@ -7449,6 +7449,38 @@ CASES = (
         b'',
         'replacing a pet file reloads any copies of it that are on screen',
     ),
+    # ---- lane bl/c r4 ----
+    # H4 (N-shipped-shimeji-tick-01, design 4.3): the catalog install looks at a file only by opening it and removes one only
+    # through the handle that proved its bytes. Each mutant puts back one of the three shapes H4 refuses, in either file; the
+    # WITNESS case breaks the recursive pattern so it can no longer match UninstallType. "bl/c r4:" for one --only.
+    (
+        'bl/c r4: CatalogFiles.Observe asks File.Exists first again',
+        os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+        b'            byte[] ignored;\n            return ObserveAt(path, null, -1, out ignored);\n',
+        b'            byte[] ignored;\n            if (!File.Exists(path)) return new CatalogFileObservation();\n            return ObserveAt(path, null, -1, out ignored);\n',
+        'lane bl/c r4: the catalog install looks at a file only by opening it',
+    ),
+    (
+        'bl/c r4: the record goes by File.Delete on its path again',
+        os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+        b'                CatalogAct gone = folder.RemoveIfUnchanged(RecordFileName, seen.Hash);\n',
+        b'                File.Delete(RecordPath(entryId, libraryRoot));\n                CatalogAct gone = folder.RemoveIfUnchanged(RecordFileName, seen.Hash);\n',
+        'lane bl/c r4: the catalog install looks at a file only by opening it',
+    ),
+    (
+        'bl/c r4: a cancel removes the entry folder recursively again',
+        os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+        b'                    CatalogFiles.RemoveFolderIfEmpty(libraryRoot, plan.Entry);\n',
+        b'                    Directory.Delete(CompanionProvenance.SafeLibraryDirectory(plan.Entry, libraryRoot), true);\n',
+        'lane bl/c r4: the catalog install looks at a file only by opening it',
+    ),
+    (
+        'bl/c r4: the recursive-delete pattern can no longer match',
+        HARDENING,
+        rb"$blc4Recursive = 'Directory\.Delete\([^;]*,\s*(?:recursive:\s*)?true\s*\)'",
+        rb"$blc4Recursive = 'Directory\.Delete\(NEVER'",
+        'lane bl/c r4: WITNESS the recursive-delete pattern matches CompanionHost.UninstallType',
+    ),
 )
 
 

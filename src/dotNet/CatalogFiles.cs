@@ -1,0 +1,964 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+namespace DesktopAICompanion
+{
+    /// <summary>What is at a path when it is looked at by OPENING it: nothing (only when the open said the file or its
+    /// folder is not there), a folder or a link where a file was expected, something that could not be read (with the
+    /// reason; a sharing violation is "in use"), or bytes with their SHA-256. The four are kept apart on purpose: an
+    /// unreadable, locked or linked path is never an absent one, and a file whose hash is "" is not a file.</summary>
+    internal enum CatalogFileState { Absent, Unreadable, Hashed, NotAFile }
+
+    internal sealed class CatalogFileObservation
+    {
+        public CatalogFileState State;
+        public string Hash = "";
+        public string Reason = "";
+        /// <summary>Unreadable because another program holds the file open (a sharing violation).</summary>
+        public bool InUse;
+
+        public bool SameAs(CatalogFileObservation other)
+        {
+            return other != null && State == other.State && string.Equals(Hash, other.Hash, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public override string ToString()
+        {
+            switch (State)
+            {
+                case CatalogFileState.Absent: return "absent";
+                case CatalogFileState.Unreadable: return "unreadable (" + Reason + ")";
+                case CatalogFileState.NotAFile: return "not a file (" + Reason + ")";
+                default: return "sha256 " + (Hash.Length > 12 ? Hash.Substring(0, 12) : Hash) + "...";
+            }
+        }
+    }
+
+    /// <summary>What a remove, rename, write or folder removal did. Done and AlreadyAbsent leave nothing behind; every
+    /// other result changed nothing at the path it names, except where <see cref="CatalogAct.Kept"/> says where the
+    /// bytes a replace displaced were kept.</summary>
+    internal enum CatalogActResult { Done, AlreadyAbsent, Changed, InUse, Unreadable, NotAFile, Unsafe, Exists, NotEmpty }
+
+    internal sealed class CatalogAct
+    {
+        public CatalogActResult Result;
+        /// <summary>What was found when the act did not happen as asked (Changed: the bytes there now).</summary>
+        public CatalogFileObservation Now;
+        public string Reason = "";
+        /// <summary>A write that replaced a file: the name, in the same folder, under which the replaced bytes were kept for
+        /// the user (<c>&lt;name&gt;.kept-&lt;n&gt;</c>, or the backup name when even that rename could not be made); null
+        /// when nothing was kept.</summary>
+        public string Kept;
+
+        public bool Succeeded { get { return Result == CatalogActResult.Done || Result == CatalogActResult.AlreadyAbsent; } }
+
+        public override string ToString()
+        {
+            string text = Result.ToString();
+            if (Reason.Length > 0) text += ": " + Reason;
+            if (Kept != null) text += " (the replaced bytes were kept as " + Kept + ")";
+            return text;
+        }
+    }
+
+    /// <summary>A replace about to happen, handed to <see cref="CatalogWriteHooks.BeforeReplace"/> so the caller can
+    /// persist it (design amendment A2) before the user's bytes move: the file, the name its current bytes take until they
+    /// are verified, what the caller expected them to be, the new bytes' SHA-256, and whether the old bytes are the app's
+    /// own (a written row, A7 "row") or a file the user agreed to have replaced (A7 "approved").</summary>
+    internal sealed class CatalogReplaceIntent
+    {
+        public string Folder = "";
+        public string File = "";
+        public string Backup = "";
+        public CatalogFileObservation Expected;
+        public string NewSha = "";
+        public bool OldProven;
+    }
+
+    /// <summary>The seams of <see cref="CatalogFolder.WriteIfUnchanged"/>. Product callers set BeforeReplace (to persist the
+    /// intent) and leave the rest null; the self-test drives a race after the last check (Race) and a crash between the
+    /// replace and its verification (AfterReplace).</summary>
+    internal sealed class CatalogWriteHooks
+    {
+        public Action<string> Race;
+        public Action<CatalogReplaceIntent> BeforeReplace;
+        public Action<string> AfterReplace;
+    }
+
+    /// <summary>A folder opened for an operation (design amendment A3), or why it could not be.</summary>
+    internal sealed class CatalogFolderOpen
+    {
+        public CatalogFolder Folder;
+        public CatalogActResult Result;
+        public string Reason = "";
+    }
+
+    /// <summary>One entry a folder listing found, by its path relative to the library root ("fox\\notes.txt"), with the
+    /// reason it was not looked into when there is one.</summary>
+    internal sealed class CatalogListed
+    {
+        public string Path = "";
+        public bool Folder;
+        public string Reason = "";
+    }
+
+    /// <summary>
+    /// A library folder HELD for the length of an operation (design amendment A3): opened by handle with
+    /// FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OPEN_REPARSE_POINT, sharing read and write but not delete, so it cannot be
+    /// renamed, swapped or removed underneath the operation; refused when it is a link; required, by
+    /// GetFinalPathNameByHandle, to sit directly under its parent's final path (the library root's, also held). Every file
+    /// the methods below open, temporary and backup files included, is required by its own handle's final path to sit
+    /// directly in this folder. Names are single path segments.
+    /// </summary>
+    internal sealed class CatalogFolder : IDisposable
+    {
+        private SafeFileHandle _handle;
+        private SafeFileHandle _parent;
+
+        internal CatalogFolder(string path, string finalPath, SafeFileHandle handle, SafeFileHandle ownedParent)
+        {
+            Path = path;
+            FinalPath = finalPath;
+            _handle = handle;
+            _parent = ownedParent;
+        }
+
+        /// <summary>The folder as it was opened.</summary>
+        internal string Path { get; private set; }
+
+        /// <summary>The held handle's final path, the parent every file it touches must have.</summary>
+        internal string FinalPath { get; private set; }
+
+        public void Dispose()
+        {
+            if (_handle != null) { _handle.Dispose(); _handle = null; }
+            if (_parent != null) { _parent.Dispose(); _parent = null; }
+        }
+
+        private string Join(string name)
+        {
+            CatalogFiles.CheckName(name);
+            if (_handle == null) throw new ObjectDisposedException("CatalogFolder");
+            return System.IO.Path.Combine(Path, name);
+        }
+
+        /// <summary>What <paramref name="name"/> holds now, read through a handle whose final path is in this folder.</summary>
+        internal CatalogFileObservation Observe(string name)
+        {
+            byte[] ignored;
+            return CatalogFiles.ObserveAt(Join(name), FinalPath, -1, out ignored);
+        }
+
+        /// <summary>As <see cref="Observe"/>, and the bytes, refused (Unreadable) past <paramref name="maximumBytes"/>.</summary>
+        internal CatalogFileObservation Read(string name, int maximumBytes, out byte[] bytes)
+        {
+            return CatalogFiles.ObserveAt(Join(name), FinalPath, maximumBytes, out bytes);
+        }
+
+        /// <summary>
+        /// Remove <paramref name="name"/> only if it still holds <paramref name="expectedSha"/>: opened exclusively
+        /// (GENERIC_READ | DELETE, no sharing, the link itself and never its target), refused when it is a folder or a
+        /// link, hashed through that handle, and on a match marked for deletion through the SAME handle, so no other
+        /// writer can come between the bytes proved and the bytes removed.
+        /// </summary>
+        internal CatalogAct RemoveIfUnchanged(string name, string expectedSha)
+        {
+            string path = Join(name);
+            CatalogAct refused;
+            SafeFileHandle handle = CatalogFiles.OpenProven(path, FinalPath, out refused);
+            if (handle == null) return refused;
+            using (handle)
+            {
+                CatalogFileObservation now = CatalogFiles.HashHandle(handle, -1, null);
+                if (now.State != CatalogFileState.Hashed) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " " + now);
+                if (!string.Equals(now.Hash, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");
+                int error = CatalogFiles.MarkForDeletion(handle);
+                if (error != 0) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " could not be removed: " + CatalogFiles.Win32Message(error));
+            }
+            return CatalogFiles.Act(CatalogActResult.Done, null, "");
+        }
+
+        /// <summary>Rename <paramref name="name"/> to <paramref name="newName"/> in this folder only if it still holds
+        /// <paramref name="expectedSha"/>, through the handle that proved it, never replacing a file already called
+        /// <paramref name="newName"/> (Exists).</summary>
+        internal CatalogAct RenameIfUnchanged(string name, string expectedSha, string newName)
+        {
+            string path = Join(name);
+            CatalogFiles.CheckName(newName);
+            CatalogAct refused;
+            SafeFileHandle handle = CatalogFiles.OpenProven(path, FinalPath, out refused);
+            if (handle == null) return refused;
+            using (handle)
+            {
+                CatalogFileObservation now = CatalogFiles.HashHandle(handle, -1, null);
+                if (now.State != CatalogFileState.Hashed) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " " + now);
+                if (!string.Equals(now.Hash, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");
+                int error = CatalogFiles.RenameHandle(handle, FinalPath, newName);
+                if (CatalogFiles.IsExists(error)) return CatalogFiles.Act(CatalogActResult.Exists, now, newName + " already exists");
+                if (error == CatalogFiles.RenamedElsewhere) return CatalogFiles.Act(CatalogActResult.Unsafe, now, name + " was renamed outside " + FinalPath);
+                if (error != 0) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " could not be renamed: " + CatalogFiles.Win32Message(error));
+            }
+            return CatalogFiles.Act(CatalogActResult.Done, null, "");
+        }
+
+        /// <summary>
+        /// Write <paramref name="bytes"/> as <paramref name="name"/> only if it still is <paramref name="expected"/>
+        /// (Absent or Hashed). The bytes go to a temporary file in this folder first, flushed to disk; then the target is
+        /// checked against <paramref name="expected"/> once more. Expected absent: the temporary file is renamed to the
+        /// name through its own handle, never over an existing file. Expected bytes: the intent goes to
+        /// <see cref="CatalogWriteHooks.BeforeReplace"/>, then File.Replace with a backup, and the backup is settled: when
+        /// <paramref name="oldProven"/> (the old bytes are the app's own written row) and the backup still equals
+        /// <paramref name="expected"/> it is removed through <see cref="RemoveIfUnchanged"/>; in every other case it is the
+        /// user's and is kept as <c>&lt;name&gt;.kept-&lt;n&gt;</c> (design amendment A7: never decided from a hash match
+        /// alone). Finally the target is read back and must hash to the bytes written.
+        /// </summary>
+        internal CatalogAct WriteIfUnchanged(string name, byte[] bytes, CatalogFileObservation expected, bool oldProven, CatalogWriteHooks hooks)
+        {
+            string path = Join(name);
+            if (bytes == null) throw new ArgumentNullException("bytes");
+            if (expected == null || (expected.State != CatalogFileState.Absent && expected.State != CatalogFileState.Hashed))
+                return CatalogFiles.Act(CatalogActResult.Unreadable, expected, name + " can be written only over a file whose bytes are known, or none");
+            if (hooks == null) hooks = new CatalogWriteHooks();
+            string newSha = CompanionProvenance.HashBytes(bytes);
+
+            // The last check before anything is created: the target must still be what the caller decided on.
+            CatalogFileObservation before = Observe(name);
+            if (!before.SameAs(expected))
+                return CatalogFiles.Act(CatalogActResult.Changed, before, name + " changed since it was looked at (" + expected + ", now " + before + ")");
+
+            string tempName = "." + name + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            Func<string, string, string> seam = CatalogFiles.TempPathSeam;
+            string tempPath = seam != null ? seam(Path, tempName) : Join(tempName);
+            SafeFileHandle temp = CatalogFiles.CreateTemp(tempPath);
+            if (temp.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                temp.Dispose();
+                return CatalogFiles.Act(CatalogActResult.Unreadable, null, "a temporary file for " + name + " could not be created: " + CatalogFiles.Win32Message(error));
+            }
+            bool tempHeld = true;
+            try
+            {
+                string outside = CatalogFiles.ContainmentProblem(temp, FinalPath);
+                if (outside != null)
+                    return CatalogFiles.Act(CatalogActResult.Unsafe, null, "the temporary file for " + name + " " + outside);
+                CatalogFiles.WriteAll(temp, bytes);
+                if (hooks.Race != null) hooks.Race(path);
+
+                string kept = null;
+                if (expected.State == CatalogFileState.Absent)
+                {
+                    int error = CatalogFiles.RenameHandle(temp, FinalPath, name);
+                    if (error != 0)
+                    {
+                        // The temporary file is this call's own, wherever the rename left it: it goes through its handle.
+                        CatalogFiles.MarkForDeletion(temp);
+                        temp.Dispose();
+                        tempHeld = false;
+                        CatalogFileObservation there = Observe(name);
+                        if (CatalogFiles.IsExists(error))
+                            return CatalogFiles.Act(CatalogActResult.Changed, there, name + " appeared before it was written (now " + there + ")");
+                        if (error == CatalogFiles.RenamedElsewhere)
+                            return CatalogFiles.Act(CatalogActResult.Unsafe, there, name + " was written outside " + FinalPath + ", and removed");
+                        return CatalogFiles.Act(CatalogActResult.Unreadable, there, name + " could not be written: " + CatalogFiles.Win32Message(error));
+                    }
+                    temp.Dispose();
+                    tempHeld = false;
+                }
+                else
+                {
+                    temp.Dispose();
+                    tempHeld = false;
+                    string backupName = "." + name + "." + Guid.NewGuid().ToString("N") + ".replaced";
+                    try
+                    {
+                        if (hooks.BeforeReplace != null)
+                            hooks.BeforeReplace(new CatalogReplaceIntent
+                            {
+                                Folder = Path, File = name, Backup = backupName, Expected = expected, NewSha = newSha, OldProven = oldProven,
+                            });
+                        File.Replace(tempPath, path, Join(backupName), true);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Nothing was replaced, or the replace stopped part way: the temporary file goes only if it still
+                        // holds these bytes, and a backup the replace made is the user's and stays, under its name.
+                        RemoveIfUnchanged(tempName, newSha);
+                        CatalogFileObservation backupSeen = Observe(backupName);
+                        CatalogFileObservation there = Observe(name);
+                        if (ex is FileNotFoundException && backupSeen.State == CatalogFileState.Absent)
+                            return CatalogFiles.Act(CatalogActResult.Changed, there, name + " was removed before it was replaced (now " + there + ")");
+                        CatalogAct failed = CatalogFiles.Act(CatalogActResult.Unreadable, there, name + " could not be replaced: " + ex.Message);
+                        if (backupSeen.State != CatalogFileState.Absent) failed.Kept = backupName;
+                        if (!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw;
+                        return failed;
+                    }
+                    if (hooks.AfterReplace != null) hooks.AfterReplace(path);
+                    kept = SettleBackup(backupName, name, expected, oldProven);
+                }
+
+                CatalogFileObservation after = Observe(name);
+                if (after.State != CatalogFileState.Hashed || !string.Equals(after.Hash, newSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    CatalogAct wrong = CatalogFiles.Act(CatalogActResult.Changed, after, name + " does not read back as the bytes written (now " + after + ")");
+                    wrong.Kept = kept;
+                    return wrong;
+                }
+                CatalogAct done = CatalogFiles.Act(CatalogActResult.Done, after, "");
+                done.Kept = kept;
+                return done;
+            }
+            finally
+            {
+                if (tempHeld)
+                {
+                    // A return or throw while the temporary file is still open under its own name: this call created it
+                    // (CREATE_NEW, shared for reading only), so it goes through the handle that wrote it.
+                    CatalogFiles.MarkForDeletion(temp);
+                    temp.Dispose();
+                }
+            }
+        }
+
+        /// <summary>The bytes a replace displaced: removed only when they are the app's own (<paramref name="oldProven"/>)
+        /// and still equal <paramref name="expected"/>; otherwise kept for the user as <c>&lt;name&gt;.kept-&lt;n&gt;</c>.
+        /// Returns the name they were kept under, or null when they were removed.</summary>
+        private string SettleBackup(string backupName, string name, CatalogFileObservation expected, bool oldProven)
+        {
+            string keepSha;
+            if (oldProven)
+            {
+                CatalogAct removed = RemoveIfUnchanged(backupName, expected.Hash);
+                if (removed.Succeeded) return null;
+                if (removed.Result != CatalogActResult.Changed) return backupName;
+                keepSha = removed.Now.Hash;
+            }
+            else
+            {
+                CatalogFileObservation seen = Observe(backupName);
+                if (seen.State == CatalogFileState.Absent) return null;
+                if (seen.State != CatalogFileState.Hashed) return backupName;
+                keepSha = seen.Hash;
+            }
+            for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+            {
+                string keptName = name + ".kept-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                CatalogAct renamed = RenameIfUnchanged(backupName, keepSha, keptName);
+                if (renamed.Result == CatalogActResult.Done) return keptName;
+                if (renamed.Result != CatalogActResult.Exists) return backupName;
+            }
+            return backupName;
+        }
+
+        /// <summary>A subfolder of this folder, held the same way and required to sit directly in it. The caller keeps this
+        /// folder open while the child is in use.</summary>
+        internal CatalogFolderOpen OpenChild(string name)
+        {
+            return CatalogFiles.OpenHeld(Join(name), FinalPath, null);
+        }
+
+        /// <summary>Remove the subfolder <paramref name="name"/> only when it is empty, never a link, through a handle
+        /// whose final path is in this folder.</summary>
+        internal CatalogAct RemoveChildIfEmpty(string name)
+        {
+            return CatalogFiles.RemoveDirectoryIfEmpty(Join(name), FinalPath);
+        }
+    }
+
+    /// <summary>
+    /// The catalog install's file primitives (N-shipped-shimeji-tick-01, design 1.3 and amendment A3): a file is looked at
+    /// only by opening it, and removed or renamed only through the handle that proved its bytes, with no gap between the
+    /// proof and the act. No File.Exists, File.Delete or recursive Directory.Delete here or in CatalogTickInstall
+    /// (runtime-hardening-selftest.ps1, lane bl/c r4 H4). The P/Invoke follows CompanionXmlValidator's local-file open.
+    /// </summary>
+    internal static class CatalogFiles
+    {
+        private const uint GenericRead = 0x80000000;
+        private const uint GenericWrite = 0x40000000;
+        private const uint Delete = 0x00010000;
+        private const uint FileReadAttributes = 0x00000080;
+        private const uint ShareRead = 0x00000001;
+        private const uint ShareWrite = 0x00000002;
+        private const uint ShareDelete = 0x00000004;
+        private const uint CreateNew = 1;
+        private const uint OpenExisting = 3;
+        private const uint FileAttributeNormal = 0x00000080;
+        private const uint FileFlagOpenReparsePoint = 0x00200000;
+        private const uint FileFlagBackupSemantics = 0x02000000;
+        private const uint FileFlagSequentialScan = 0x08000000;
+        private const int FileRenameInfoClass = 3;
+        private const int FileDispositionInfoClass = 4;
+
+        private const int ErrorFileNotFound = 2;
+        private const int ErrorPathNotFound = 3;
+        private const int ErrorSharingViolation = 32;
+        private const int ErrorLockViolation = 33;
+        private const int ErrorFileExists = 80;
+        private const int ErrorDirNotEmpty = 145;
+        private const int ErrorAlreadyExists = 183;
+
+        /// <summary>The exclusive open behind a removal or rename is retried this many times, this far apart, while
+        /// another program holds the file (a background reader such as a thumbnail), then reported as in use.</summary>
+        internal const int ExclusiveAttempts = 5;
+        internal const int ExclusiveRetryMilliseconds = 40;
+        internal const int MaximumKept = 999;
+        private const int MaximumListDepth = 32;
+
+        internal const string InUseReason = "in use by another program; try again when it is closed";
+        internal const string LinkReason = "a folder or a link, not a file the app wrote";
+
+        /// <summary>Self-test only, null in the product: where WriteIfUnchanged puts its temporary file, given the held
+        /// folder and the temporary name. The containment control points it outside the folder.</summary>
+        internal static Func<string, string, string> TempPathSeam;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ByHandleFileInformation
+        {
+            internal uint FileAttributes;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+            internal uint VolumeSerialNumber;
+            internal uint FileSizeHigh;
+            internal uint FileSizeLow;
+            internal uint NumberOfLinks;
+            internal uint FileIndexHigh;
+            internal uint FileIndexLow;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileDispositionInfo
+        {
+            [MarshalAs(UnmanagedType.U1)]
+            internal bool DeleteFile;
+        }
+
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(
+            string fileName,
+            uint desiredAccess,
+            uint shareMode,
+            IntPtr securityAttributes,
+            uint creationDisposition,
+            uint flagsAndAttributes,
+            IntPtr templateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, [Out] char[] path, uint length, uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, ref FileDispositionInfo information, uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, IntPtr information, uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ReadFile(SafeFileHandle file, [Out] byte[] buffer, int toRead, out int read, IntPtr overlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool WriteFile(SafeFileHandle file, byte[] buffer, int toWrite, out int written, IntPtr overlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FlushFileBuffers(SafeFileHandle file);
+
+        // ---- looking ----------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// What is at <paramref name="path"/> now, by a real open (GENERIC_READ, sharing read, the link itself and never
+        /// its target): Absent only when the open says the file or its folder is not there; NotAFile for a folder or a
+        /// link; Unreadable with the reason for everything else (a sharing violation is "in use"); Hashed otherwise.
+        /// </summary>
+        internal static CatalogFileObservation Observe(string path)
+        {
+            byte[] ignored;
+            return ObserveAt(path, null, -1, out ignored);
+        }
+
+        /// <summary>As <see cref="Observe"/>, with the bytes read through the same handle, refused past
+        /// <paramref name="maximumBytes"/>.</summary>
+        internal static CatalogFileObservation Read(string path, int maximumBytes, out byte[] bytes)
+        {
+            return ObserveAt(path, null, maximumBytes, out bytes);
+        }
+
+        internal static CatalogFileObservation ObserveAt(string path, string folderFinal, int maximumBytes, out byte[] bytes)
+        {
+            bytes = null;
+            SafeFileHandle handle;
+            try
+            {
+                handle = CreateFile(path, GenericRead, ShareRead, IntPtr.Zero, OpenExisting,
+                    FileFlagOpenReparsePoint | FileFlagBackupSemantics | FileFlagSequentialScan, IntPtr.Zero);
+            }
+            catch (Exception ex)
+            {
+                return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = ex.Message };
+            }
+            using (handle)
+            {
+                if (handle.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == ErrorFileNotFound || error == ErrorPathNotFound)
+                        return new CatalogFileObservation { State = CatalogFileState.Absent };
+                    if (error == ErrorSharingViolation || error == ErrorLockViolation)
+                    {
+                        // Held by another program. A folder held that way is still a folder, so its kind is asked of a
+                        // handle that reads attributes only and shares everything.
+                        if (IsFolderOrLink(path)) return new CatalogFileObservation { State = CatalogFileState.NotAFile, Reason = LinkReason };
+                        return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = InUseReason, InUse = true };
+                    }
+                    return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = Win32Message(error) };
+                }
+                ByHandleFileInformation information;
+                if (!GetFileInformationByHandle(handle, out information))
+                    return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = Win32Message(Marshal.GetLastWin32Error()) };
+                if (((FileAttributes)information.FileAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    return new CatalogFileObservation { State = CatalogFileState.NotAFile, Reason = LinkReason };
+                if (folderFinal != null)
+                {
+                    string outside = ContainmentProblem(handle, folderFinal);
+                    if (outside != null) return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = outside };
+                }
+                MemoryStream collected = maximumBytes >= 0 ? new MemoryStream() : null;
+                CatalogFileObservation seen = HashHandle(handle, maximumBytes, collected);
+                if (seen.State == CatalogFileState.Hashed && collected != null) bytes = collected.ToArray();
+                return seen;
+            }
+        }
+
+        private static bool IsFolderOrLink(string path)
+        {
+            using (SafeFileHandle probe = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting,
+                       FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero))
+            {
+                if (probe.IsInvalid) return false;
+                ByHandleFileInformation information;
+                return GetFileInformationByHandle(probe, out information) &&
+                    ((FileAttributes)information.FileAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0;
+            }
+        }
+
+        /// <summary>The SHA-256 of what <paramref name="handle"/> reads from its current position (a fresh handle reads from
+        /// the start), optionally copying the bytes into <paramref name="collect"/> up to <paramref name="maximumBytes"/>.</summary>
+        internal static CatalogFileObservation HashHandle(SafeFileHandle handle, int maximumBytes, MemoryStream collect)
+        {
+            using (IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            {
+                var buffer = new byte[81920];
+                long total = 0;
+                while (true)
+                {
+                    int read;
+                    if (!ReadFile(handle, buffer, buffer.Length, out read, IntPtr.Zero))
+                    {
+                        int error = Marshal.GetLastWin32Error();
+                        bool locked = error == ErrorLockViolation;
+                        return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = locked ? InUseReason : Win32Message(error), InUse = locked };
+                    }
+                    if (read == 0) break;
+                    total += read;
+                    if (collect != null)
+                    {
+                        if (total > maximumBytes)
+                            return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = "larger than " + maximumBytes + " bytes" };
+                        collect.Write(buffer, 0, read);
+                    }
+                    sha.AppendData(buffer, 0, read);
+                }
+                var hex = new StringBuilder(64);
+                foreach (byte b in sha.GetHashAndReset()) hex.Append(b.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+                return new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = hex.ToString() };
+            }
+        }
+
+        // ---- folders ----------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Hold the library folder <paramref name="id"/> for an operation (design amendment A3): the library root opened by
+        /// handle and held, then the folder opened by handle (the link itself, never its target, sharing read and write
+        /// but not delete), refused when it is a link or not a folder (NotAFile), and required by its final path to sit
+        /// directly under the root's final path (Unsafe otherwise). AlreadyAbsent when the root or the folder is not there.
+        /// </summary>
+        internal static CatalogFolderOpen OpenFolder(string libraryRoot, string id)
+        {
+            SafeFileHandle root;
+            string rootFinal;
+            CatalogFolderOpen refused = OpenRoot(libraryRoot, id, out root, out rootFinal);
+            if (refused != null) return refused;
+            CatalogFolderOpen opened = OpenHeld(Path.Combine(libraryRoot, id), rootFinal, root);
+            if (opened.Folder == null) root.Dispose();
+            return opened;
+        }
+
+        /// <summary>The library root, opened by handle (following a link to it: the root is wherever the user's library
+        /// is) and held, sharing read and write but not delete, with its final path. Null on success, else why not.</summary>
+        private static CatalogFolderOpen OpenRoot(string libraryRoot, string id, out SafeFileHandle root, out string rootFinal)
+        {
+            root = null;
+            rootFinal = null;
+            if (string.IsNullOrEmpty(libraryRoot) || !SecureDownload.IsSafeId(id))
+                return new CatalogFolderOpen { Result = CatalogActResult.Unsafe, Reason = "\"" + (id ?? "") + "\" is not a library folder name" };
+            SafeFileHandle handle = CreateFile(libraryRoot, FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
+                FileFlagBackupSemantics, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                return FolderRefused(error, "the companion library");
+            }
+            ByHandleFileInformation information;
+            if (!GetFileInformationByHandle(handle, out information) ||
+                ((FileAttributes)information.FileAttributes & FileAttributes.Directory) == 0)
+            {
+                handle.Dispose();
+                return new CatalogFolderOpen { Result = CatalogActResult.NotAFile, Reason = "the companion library is not a folder" };
+            }
+            string final = FinalPathOf(handle);
+            if (final == null)
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                return new CatalogFolderOpen { Result = CatalogActResult.Unreadable, Reason = "the companion library's path could not be read: " + Win32Message(error) };
+            }
+            root = handle;
+            rootFinal = final;
+            return null;
+        }
+
+        internal static CatalogFolderOpen OpenHeld(string path, string parentFinal, SafeFileHandle ownedParent)
+        {
+            SafeFileHandle handle = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
+                FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                return FolderRefused(error, Path.GetFileName(path));
+            }
+            ByHandleFileInformation information;
+            if (!GetFileInformationByHandle(handle, out information))
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                return new CatalogFolderOpen { Result = CatalogActResult.Unreadable, Reason = Win32Message(error) };
+            }
+            FileAttributes attributes = (FileAttributes)information.FileAttributes;
+            if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) == 0)
+            {
+                handle.Dispose();
+                return new CatalogFolderOpen { Result = CatalogActResult.NotAFile, Reason = LinkReason };
+            }
+            string final;
+            string outside = ContainmentProblem(handle, parentFinal, out final);
+            if (outside != null)
+            {
+                handle.Dispose();
+                return new CatalogFolderOpen { Result = CatalogActResult.Unsafe, Reason = Path.GetFileName(path) + " " + outside };
+            }
+            return new CatalogFolderOpen { Result = CatalogActResult.Done, Folder = new CatalogFolder(path, final, handle, ownedParent) };
+        }
+
+        private static CatalogFolderOpen FolderRefused(int error, string what)
+        {
+            if (error == ErrorFileNotFound || error == ErrorPathNotFound)
+                return new CatalogFolderOpen { Result = CatalogActResult.AlreadyAbsent, Reason = what + " is not there" };
+            if (error == ErrorSharingViolation || error == ErrorLockViolation)
+                return new CatalogFolderOpen { Result = CatalogActResult.InUse, Reason = what + " is " + InUseReason };
+            return new CatalogFolderOpen { Result = CatalogActResult.Unreadable, Reason = what + " could not be opened: " + Win32Message(error) };
+        }
+
+        /// <summary>Remove the library folder <paramref name="id"/> only when it is empty: opened for delete (the link
+        /// itself), refused when it is a link (never removed), required to sit directly under the held library root, and
+        /// marked for deletion through that handle, which the file system refuses for a folder that is not empty.</summary>
+        internal static CatalogAct RemoveFolderIfEmpty(string libraryRoot, string id)
+        {
+            SafeFileHandle root;
+            string rootFinal;
+            CatalogFolderOpen refused = OpenRoot(libraryRoot, id, out root, out rootFinal);
+            if (refused != null) return Act(refused.Result, null, refused.Reason);
+            using (root)
+                return RemoveDirectoryIfEmpty(Path.Combine(libraryRoot, id), rootFinal);
+        }
+
+        internal static CatalogAct RemoveDirectoryIfEmpty(string path, string parentFinal)
+        {
+            SafeFileHandle handle = CreateFile(path, Delete | FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
+                FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero);
+            using (handle)
+            {
+                if (handle.IsInvalid)
+                {
+                    CatalogFolderOpen refused = FolderRefused(Marshal.GetLastWin32Error(), Path.GetFileName(path));
+                    return Act(refused.Result, null, refused.Reason);
+                }
+                ByHandleFileInformation information;
+                if (!GetFileInformationByHandle(handle, out information))
+                    return Act(CatalogActResult.Unreadable, null, Win32Message(Marshal.GetLastWin32Error()));
+                FileAttributes attributes = (FileAttributes)information.FileAttributes;
+                if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) == 0)
+                    return Act(CatalogActResult.NotAFile, null, Path.GetFileName(path) + " is " + LinkReason);
+                string outside = ContainmentProblem(handle, parentFinal);
+                if (outside != null) return Act(CatalogActResult.Unsafe, null, outside);
+                int error = MarkForDeletion(handle);
+                if (error == ErrorDirNotEmpty) return Act(CatalogActResult.NotEmpty, null, Path.GetFileName(path) + " is not empty");
+                if (error != 0) return Act(CatalogActResult.Unreadable, null, Path.GetFileName(path) + " could not be removed: " + Win32Message(error));
+            }
+            return Act(CatalogActResult.Done, null, "");
+        }
+
+        /// <summary>Every entry in the library folder <paramref name="id"/>, by its path relative to the library root,
+        /// folders descended through their own held handles and links listed without being followed. A folder that cannot
+        /// be held or listed is one entry with the reason. Nothing when the folder is not there.</summary>
+        internal static List<CatalogListed> ListFolder(string libraryRoot, string id)
+        {
+            var listed = new List<CatalogListed>();
+            CatalogFolderOpen open = OpenFolder(libraryRoot, id);
+            if (open.Result == CatalogActResult.AlreadyAbsent) return listed;
+            if (open.Folder == null)
+            {
+                listed.Add(new CatalogListed { Path = id ?? "", Folder = true, Reason = open.Reason });
+                return listed;
+            }
+            using (open.Folder) ListInto(open.Folder, id, listed, 0);
+            return listed;
+        }
+
+        private static void ListInto(CatalogFolder folder, string relative, List<CatalogListed> listed, int depth)
+        {
+            List<FileSystemInfo> entries;
+            try { entries = new List<FileSystemInfo>(new DirectoryInfo(folder.Path).EnumerateFileSystemInfos()); }
+            catch (Exception ex)
+            {
+                listed.Add(new CatalogListed { Path = relative, Folder = true, Reason = "could not be listed: " + ex.Message });
+                return;
+            }
+            entries.Sort(delegate (FileSystemInfo a, FileSystemInfo b) { return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name); });
+            foreach (FileSystemInfo entry in entries)
+            {
+                string path = relative + "\\" + entry.Name;
+                bool isFolder = (entry.Attributes & FileAttributes.Directory) != 0;
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    listed.Add(new CatalogListed { Path = path, Folder = isFolder, Reason = LinkReason });
+                    continue;
+                }
+                if (!isFolder)
+                {
+                    listed.Add(new CatalogListed { Path = path });
+                    continue;
+                }
+                if (depth >= MaximumListDepth)
+                {
+                    listed.Add(new CatalogListed { Path = path, Folder = true, Reason = "nested too deeply to be listed" });
+                    continue;
+                }
+                CatalogFolderOpen child = folder.OpenChild(entry.Name);
+                if (child.Folder == null)
+                {
+                    if (child.Result != CatalogActResult.AlreadyAbsent)
+                        listed.Add(new CatalogListed { Path = path, Folder = true, Reason = child.Reason });
+                    continue;
+                }
+                using (child.Folder)
+                {
+                    int before = listed.Count;
+                    ListInto(child.Folder, path, listed, depth + 1);
+                    if (listed.Count == before) listed.Add(new CatalogListed { Path = path, Folder = true });
+                }
+            }
+        }
+
+        // ---- shared ------------------------------------------------------------------------------------------------
+
+        internal static CatalogAct Act(CatalogActResult result, CatalogFileObservation now, string reason)
+        {
+            return new CatalogAct { Result = result, Now = now, Reason = reason ?? "" };
+        }
+
+        internal static void CheckName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name == "." || name == ".." ||
+                name.IndexOfAny(new[] { '\\', '/', ':' }) >= 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new ArgumentException("\"" + (name ?? "") + "\" is not a single file name.", "name");
+        }
+
+        /// <summary>The exclusive open a removal or rename proves through: GENERIC_READ | DELETE, no sharing, the link itself.
+        /// Null with the reason when the path is absent, held by another program after the retries, a folder or a link,
+        /// unreadable, or not directly in <paramref name="folderFinal"/>.</summary>
+        internal static SafeFileHandle OpenProven(string path, string folderFinal, out CatalogAct refused)
+        {
+            refused = null;
+            for (int attempt = 1; ; attempt++)
+            {
+                SafeFileHandle handle = CreateFile(path, GenericRead | Delete, 0, IntPtr.Zero, OpenExisting,
+                    FileFlagOpenReparsePoint | FileFlagBackupSemantics | FileFlagSequentialScan, IntPtr.Zero);
+                if (!handle.IsInvalid)
+                {
+                    ByHandleFileInformation information;
+                    if (!GetFileInformationByHandle(handle, out information))
+                    {
+                        int error = Marshal.GetLastWin32Error();
+                        handle.Dispose();
+                        refused = Act(CatalogActResult.Unreadable, null, Path.GetFileName(path) + " " + Win32Message(error));
+                        return null;
+                    }
+                    if (((FileAttributes)information.FileAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    {
+                        handle.Dispose();
+                        refused = Act(CatalogActResult.NotAFile,
+                            new CatalogFileObservation { State = CatalogFileState.NotAFile, Reason = LinkReason }, Path.GetFileName(path) + " is " + LinkReason);
+                        return null;
+                    }
+                    string outside = ContainmentProblem(handle, folderFinal);
+                    if (outside != null)
+                    {
+                        handle.Dispose();
+                        refused = Act(CatalogActResult.Unsafe, null, Path.GetFileName(path) + " " + outside);
+                        return null;
+                    }
+                    return handle;
+                }
+                int failure = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                if (failure == ErrorFileNotFound || failure == ErrorPathNotFound)
+                {
+                    refused = Act(CatalogActResult.AlreadyAbsent, new CatalogFileObservation { State = CatalogFileState.Absent }, "");
+                    return null;
+                }
+                if (failure == ErrorSharingViolation || failure == ErrorLockViolation)
+                {
+                    if (attempt < ExclusiveAttempts) { Thread.Sleep(ExclusiveRetryMilliseconds); continue; }
+                    refused = Act(CatalogActResult.InUse,
+                        new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = InUseReason, InUse = true }, Path.GetFileName(path) + " is " + InUseReason);
+                    return null;
+                }
+                refused = Act(CatalogActResult.Unreadable, null, Path.GetFileName(path) + " could not be opened: " + Win32Message(failure));
+                return null;
+            }
+        }
+
+        internal static SafeFileHandle CreateTemp(string path)
+        {
+            return CreateFile(path, GenericRead | GenericWrite | Delete, ShareRead, IntPtr.Zero, CreateNew,
+                FileAttributeNormal | FileFlagOpenReparsePoint, IntPtr.Zero);
+        }
+
+        internal static void WriteAll(SafeFileHandle handle, byte[] bytes)
+        {
+            var chunk = new byte[81920];
+            int offset = 0;
+            while (offset < bytes.Length)
+            {
+                int count = Math.Min(chunk.Length, bytes.Length - offset);
+                Buffer.BlockCopy(bytes, offset, chunk, 0, count);
+                int written;
+                if (!WriteFile(handle, chunk, count, out written, IntPtr.Zero) || written <= 0)
+                    throw new IOException("The temporary file could not be written: " + Win32Message(Marshal.GetLastWin32Error()));
+                offset += written;
+            }
+            if (!FlushFileBuffers(handle))
+                throw new IOException("The temporary file could not be flushed: " + Win32Message(Marshal.GetLastWin32Error()));
+        }
+
+        /// <summary>Mark the file or empty folder behind <paramref name="handle"/> for deletion through that handle; 0 or
+        /// the Win32 error.</summary>
+        internal static int MarkForDeletion(SafeFileHandle handle)
+        {
+            var disposition = new FileDispositionInfo { DeleteFile = true };
+            return SetFileInformationByHandle(handle, FileDispositionInfoClass, ref disposition, (uint)Marshal.SizeOf(typeof(FileDispositionInfo)))
+                ? 0 : Marshal.GetLastWin32Error();
+        }
+
+        /// <summary>The error <see cref="RenameHandle"/> answers when the renamed file's final path is not
+        /// <c>&lt;folder&gt;\&lt;newName&gt;</c>; no Win32 error has this value.</summary>
+        internal const int RenamedElsewhere = -1;
+
+        /// <summary>
+        /// Rename the file behind <paramref name="handle"/> to <paramref name="newName"/> in the held folder whose final
+        /// path is <paramref name="folderFinal"/>, never over an existing file: FILE_RENAME_INFO with ReplaceIfExists 0,
+        /// no root directory, and the FULL target path built from the held folder's final path. Never a bare name:
+        /// SetFileInformationByHandle resolves a bare name against the process's CURRENT DIRECTORY, and the first run of
+        /// this primitive moved its test files into the directory the self-test was started from (a root-directory handle
+        /// instead was refused with "the parameter is incorrect"). The held folder cannot be renamed while the operation
+        /// holds it, and the renamed file's final path is then required to be the folder's final path and the new name.
+        /// 0, the Win32 error, or <see cref="RenamedElsewhere"/>.
+        /// </summary>
+        internal static int RenameHandle(SafeFileHandle handle, string folderFinal, string newName)
+        {
+            CheckName(newName);
+            string target = folderFinal + "\\" + newName;
+            int nameOffset = IntPtr.Size == 8 ? 20 : 12;
+            int structSize = IntPtr.Size == 8 ? 24 : 16;
+            int nameBytes = target.Length * 2;
+            int size = Math.Max(structSize, nameOffset + nameBytes + 2);
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                for (int i = 0; i < size; i++) Marshal.WriteByte(buffer, i, 0);
+                // ReplaceIfExists stays 0; RootDirectory (at the pointer-aligned offset) stays null.
+                Marshal.WriteInt32(buffer, nameOffset - 4, nameBytes);
+                Marshal.Copy(target.ToCharArray(), 0, IntPtr.Add(buffer, nameOffset), target.Length);
+                if (!SetFileInformationByHandle(handle, FileRenameInfoClass, buffer, (uint)size)) return Marshal.GetLastWin32Error();
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+            string final = FinalPathOf(handle);
+            return final != null && string.Equals(final, target, StringComparison.OrdinalIgnoreCase) ? 0 : RenamedElsewhere;
+        }
+
+        internal static bool IsExists(int error)
+        {
+            return error == ErrorAlreadyExists || error == ErrorFileExists;
+        }
+
+        /// <summary>Null when the final path of <paramref name="handle"/> sits directly in <paramref name="folderFinal"/>;
+        /// otherwise why not.</summary>
+        internal static string ContainmentProblem(SafeFileHandle handle, string folderFinal)
+        {
+            string ignored;
+            return ContainmentProblem(handle, folderFinal, out ignored);
+        }
+
+        private static string ContainmentProblem(SafeFileHandle handle, string folderFinal, out string final)
+        {
+            final = FinalPathOf(handle);
+            if (final == null) return "could not be placed: " + Win32Message(Marshal.GetLastWin32Error());
+            int cut = final.LastIndexOf('\\');
+            string parent = cut > 0 ? final.Substring(0, cut) : "";
+            if (!string.Equals(parent, folderFinal, StringComparison.OrdinalIgnoreCase))
+                return "is at " + final + ", not in " + folderFinal;
+            return null;
+        }
+
+        private static string FinalPathOf(SafeFileHandle handle)
+        {
+            var buffer = new char[1024];
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                uint length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Length, 0);
+                if (length == 0) return null;
+                if (length < buffer.Length) return new string(buffer, 0, (int)length).TrimEnd('\\');
+                buffer = new char[length + 1];
+            }
+            return null;
+        }
+
+        internal static string Win32Message(int error)
+        {
+            if (error == ErrorSharingViolation || error == ErrorLockViolation) return InUseReason;
+            return new Win32Exception(error).Message;
+        }
+    }
+}

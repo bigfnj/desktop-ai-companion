@@ -11,7 +11,9 @@ namespace DesktopAICompanion
     /// entry whose variant it refuses, the floor decides which file set a host installs, and the install, freshness,
     /// replace and uninstall rules hold on a scratch library with a SYNTHETIC two-member pack (the security self-test's
     /// tick fixture on the bundled pet's sheet, given a pack header). Nothing here touches the user's library, the network
-    /// or a skin from the catalog. Every label starts "tick variant:" so `--only=bl/c` mutation cases name them by part.
+    /// or a skin from the catalog. Every label starts "tick variant:" so `--only=bl/c` mutation cases name them by part,
+    /// except the follow-up's (design section 4.1), which start "catalog install:", beginning with the file primitives
+    /// of CatalogFiles on a scratch folder of their own.
     /// </summary>
     internal static class CatalogTickVariantSelfTest
     {
@@ -28,6 +30,8 @@ namespace DesktopAICompanion
             catch (Exception ex) { check("tick variant: the floor checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
             try { Library(check); }
             catch (Exception ex) { check("tick variant: the library checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
+            try { Files(check); }
+            catch (Exception ex) { check("catalog install: the file primitive checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
         }
 
         // ---- the catalog parser -------------------------------------------------------------------------------------
@@ -617,6 +621,290 @@ namespace DesktopAICompanion
             {
                 try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch (Exception) { }
                 check("tick variant: the scratch library was removed", !Directory.Exists(scratch));
+            }
+        }
+
+        // ---- the file primitives (CatalogFiles; design 1.3, amendments A2, A3 and A7) ---------------------------------
+
+        private static string Sha(string path)
+        {
+            return CompanionProvenance.HashFile(path);
+        }
+
+        /// <summary>The names directly in <paramref name="folder"/>, sorted, so a leg can say nothing else was left there.</summary>
+        private static string Names(string folder)
+        {
+            var names = new List<string>();
+            foreach (string entry in Directory.EnumerateFileSystemEntries(folder)) names.Add(Path.GetFileName(entry));
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return string.Join(", ", names.ToArray());
+        }
+
+        /// <summary>A junction at <paramref name="link"/> to <paramref name="target"/>, by mklink /J (.NET has no junction
+        /// API; cmd.exe by its full path, as ShimejiWindowSelfTest's copy).</summary>
+        private static bool MakeJunction(string link, string target)
+        {
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                    "/c mklink /J \"" + link + "\" \"" + target + "\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                };
+                using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(psi))
+                    p.WaitForExit(5000);
+                return Directory.Exists(link) && (File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static void Files(Action<string, bool> check)
+        {
+            var utf8 = new UTF8Encoding(false);
+            string scratch = Path.Combine(Path.GetTempPath(), "dp-catalogfiles-" + Guid.NewGuid().ToString("N").Substring(0, 12));
+            string library = Path.Combine(scratch, "library");
+            string outside = Path.Combine(scratch, "outside");
+            string folder = Path.Combine(library, "fox");
+            string file = Path.Combine(folder, "animations.xml");
+            var links = new List<string>();
+            try
+            {
+                Directory.CreateDirectory(folder);
+                Directory.CreateDirectory(outside);
+                byte[] a = utf8.GetBytes("<a/>"), b = utf8.GetBytes("<b/>"), c = utf8.GetBytes("<c/>");
+                string shaA = CompanionProvenance.HashBytes(a), shaB = CompanionProvenance.HashBytes(b), shaC = CompanionProvenance.HashBytes(c);
+                Action<byte[]> put = delegate (byte[] bytes) { File.WriteAllBytes(file, bytes); };
+                // Every leg below starts from a folder holding only what it puts there, so a mutant's leftovers (a kept
+                // copy, a backup) cannot reach the next leg and a mutation names only the leg it breaks.
+                Action clean = delegate { foreach (string leftover in Directory.GetFiles(folder)) File.Delete(leftover); };
+
+                // Observe: by opening, never by asking whether the path exists.
+                put(a);
+                CatalogFileObservation hashed = CatalogFiles.Observe(file);
+                CatalogFileObservation absent = CatalogFiles.Observe(Path.Combine(folder, "missing.xml"));
+                CatalogFileObservation noFolder = CatalogFiles.Observe(Path.Combine(library, "nobody", "animations.xml"));
+                check("catalog install: Observe reads a file as its sha256, and a missing file or folder as absent (" + hashed + "; " + absent + "; " + noFolder + ")",
+                      hashed.State == CatalogFileState.Hashed && hashed.Hash == shaA &&
+                      absent.State == CatalogFileState.Absent && noFolder.State == CatalogFileState.Absent);
+                string recordFolder = Path.Combine(folder, "catalog.install.json");
+                Directory.CreateDirectory(recordFolder);
+                CatalogFileObservation folderSeen = CatalogFiles.Observe(recordFolder);
+                Directory.Delete(recordFolder);
+                check("catalog install: Observe reads a folder where a file was expected as not a file, never absent (" + folderSeen + ")",
+                      folderSeen.State == CatalogFileState.NotAFile);
+                CatalogFileObservation heldSeen;
+                using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    heldSeen = CatalogFiles.Observe(file);
+                check("catalog install: Observe reads a file another program holds as in use, never absent (" + heldSeen + ")",
+                      heldSeen.State == CatalogFileState.Unreadable && heldSeen.InUse);
+
+                CatalogFolderOpen open = CatalogFiles.OpenFolder(library, "fox");
+                check("catalog install: WITNESS the scratch member folder is held (" + open.Result + (open.Reason.Length > 0 ? ": " + open.Reason : "") + ")",
+                      open.Folder != null && open.Result == CatalogActResult.Done);
+                if (open.Folder == null) return;
+                using (CatalogFolder fox = open.Folder)
+                {
+                    // RemoveIfUnchanged: through the handle that proved the bytes.
+                    clean();
+                    put(a);
+                    CatalogAct wrong = fox.RemoveIfUnchanged("animations.xml", shaB);
+                    check("catalog install: RemoveIfUnchanged keeps a file whose bytes are not the ones it was given (" + wrong + ")",
+                          wrong.Result == CatalogActResult.Changed && wrong.Now != null && wrong.Now.Hash == shaA && Sha(file) == shaA);
+                    clean();
+                    put(a);
+                    CatalogAct right = fox.RemoveIfUnchanged("animations.xml", shaA);
+                    CatalogAct again = fox.RemoveIfUnchanged("animations.xml", shaA);
+                    check("catalog install: RemoveIfUnchanged removes a file holding the bytes it was given, then finds it already absent (" + right + "; " + again + ")",
+                          right.Result == CatalogActResult.Done && again.Result == CatalogActResult.AlreadyAbsent && Names(folder) == "");
+                    clean();
+                    put(a);
+                    CatalogAct inUse;
+                    using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        inUse = fox.RemoveIfUnchanged("animations.xml", shaA);
+                    check("catalog install: RemoveIfUnchanged leaves a file another program holds open, as in use (" + inUse + ")",
+                          inUse.Result == CatalogActResult.InUse && Sha(file) == shaA);
+                    string stampFolder = Path.Combine(folder, "catalog.sha256");
+                    Directory.CreateDirectory(stampFolder);
+                    CatalogAct notAFile = fox.RemoveIfUnchanged("catalog.sha256", shaA);
+                    bool stampFolderKept = Directory.Exists(stampFolder);
+                    Directory.Delete(stampFolder);
+                    check("catalog install: RemoveIfUnchanged refuses a folder where a file was expected and leaves it (" + notAFile + ")",
+                          notAFile.Result == CatalogActResult.NotAFile && stampFolderKept);
+
+                    // RenameIfUnchanged: the record set-aside's primitive.
+                    clean();
+                    put(a);
+                    CatalogAct renameWrong = fox.RenameIfUnchanged("animations.xml", shaB, "animations.xml.damaged");
+                    bool wrongKept = Sha(file) == shaA && Names(folder) == "animations.xml";
+                    CatalogAct renameRight = fox.RenameIfUnchanged("animations.xml", shaA, "animations.xml.damaged");
+                    check("catalog install: RenameIfUnchanged with a wrong expected sha renames nothing; WITNESS with the right one it renames (" +
+                          renameWrong + "; " + renameRight + ")",
+                          renameWrong.Result == CatalogActResult.Changed && wrongKept &&
+                          renameRight.Result == CatalogActResult.Done && Sha(file + ".damaged") == shaA && Names(folder) == "animations.xml.damaged");
+                    put(b);
+                    CatalogAct renameOnto = fox.RenameIfUnchanged("animations.xml", shaB, "animations.xml.damaged");
+                    check("catalog install: RenameIfUnchanged never renames over an existing name (" + renameOnto + ")",
+                          renameOnto.Result == CatalogActResult.Exists && Sha(file) == shaB && Sha(file + ".damaged") == shaA);
+                    File.Delete(file + ".damaged");
+
+                    // WriteIfUnchanged: the last check, create-new, the verified backup, and the bytes the user keeps.
+                    clean();
+                    put(a);
+                    CatalogFileObservation seenA = fox.Observe("animations.xml");
+                    put(b);
+                    CatalogAct stale = fox.WriteIfUnchanged("animations.xml", c, seenA, true, null);
+                    check("catalog install: WriteIfUnchanged writes nothing over a file that changed since it was looked at (" + stale + "; " + Names(folder) + ")",
+                          stale.Result == CatalogActResult.Changed && stale.Kept == null && Sha(file) == shaB && Names(folder) == "animations.xml");
+
+                    clean();
+                    CatalogFileObservation none = fox.Observe("animations.xml");
+                    CatalogAct created = fox.WriteIfUnchanged("animations.xml", a, none, false, null);
+                    string late = Path.Combine(folder, "late.xml");
+                    CatalogAct appeared = fox.WriteIfUnchanged("late.xml", c, none, false,
+                        new CatalogWriteHooks { Race = delegate (string target) { File.WriteAllBytes(late, b); } });
+                    check("catalog install: WriteIfUnchanged over an absent file creates it, and never over a file that appears before the write (" +
+                          created + "; " + appeared + ")",
+                          none.State == CatalogFileState.Absent && created.Result == CatalogActResult.Done && Sha(file) == shaA &&
+                          appeared.Result == CatalogActResult.Changed && Sha(late) == shaB && Names(folder) == "animations.xml, late.xml");
+                    clean();
+                    put(a);
+                    CatalogFileObservation proven = fox.Observe("animations.xml");
+                    var intents = new List<CatalogReplaceIntent>();
+                    CatalogAct replaced = fox.WriteIfUnchanged("animations.xml", c, proven, true, new CatalogWriteHooks { BeforeReplace = intents.Add });
+                    CatalogReplaceIntent intent = intents.Count == 1 ? intents[0] : null;
+                    check("catalog install: WriteIfUnchanged replaces the app's own file, hands over its intent first, and removes the verified backup (" +
+                          replaced + "; " + Names(folder) + ")",
+                          replaced.Result == CatalogActResult.Done && replaced.Kept == null && Sha(file) == shaC && intent != null &&
+                          intent.File == "animations.xml" && intent.Expected.Hash == shaA && intent.NewSha == shaC && intent.OldProven &&
+                          intent.Backup.Length > 0 && Names(folder) == "animations.xml");
+
+                    clean();
+                    put(a);
+                    CatalogFileObservation beforeRace = fox.Observe("animations.xml");
+                    CatalogAct raced = fox.WriteIfUnchanged("animations.xml", c, beforeRace, true,
+                        new CatalogWriteHooks { Race = delegate (string target) { File.WriteAllBytes(target, b); } });
+                    check("catalog install: a file edited after the last check is kept as animations.xml.kept-1 when the replace displaces it (" +
+                          raced + "; " + Names(folder) + ")",
+                          raced.Result == CatalogActResult.Done && raced.Kept == "animations.xml.kept-1" && Sha(file) == shaC &&
+                          Sha(file + ".kept-1") == shaB && Names(folder) == "animations.xml, animations.xml.kept-1");
+                    File.Delete(file + ".kept-1");
+
+                    clean();
+                    put(a);
+                    CatalogAct approved = fox.WriteIfUnchanged("animations.xml", c, fox.Observe("animations.xml"), false, null);
+                    CatalogAct approvedAgain = fox.WriteIfUnchanged("animations.xml", b, fox.Observe("animations.xml"), false, null);
+                    check("catalog install: replacing a file the app cannot show it wrote keeps the old bytes as .kept-n even when unchanged (" +
+                          approved + "; " + approvedAgain + ")",
+                          approved.Result == CatalogActResult.Done && approved.Kept == "animations.xml.kept-1" && Sha(file + ".kept-1") == shaA &&
+                          approvedAgain.Result == CatalogActResult.Done && approvedAgain.Kept == "animations.xml.kept-2" &&
+                          Sha(file + ".kept-2") == shaC && Sha(file) == shaB);
+                    File.Delete(file + ".kept-1");
+                    File.Delete(file + ".kept-2");
+
+                    clean();
+                    put(a);
+                    var crashIntents = new List<CatalogReplaceIntent>();
+                    string crash = null;
+                    try
+                    {
+                        fox.WriteIfUnchanged("animations.xml", c, fox.Observe("animations.xml"), true, new CatalogWriteHooks
+                        {
+                            BeforeReplace = crashIntents.Add,
+                            AfterReplace = delegate (string target) { throw new IOException("injected crash"); },
+                        });
+                    }
+                    catch (IOException ex) { crash = ex.Message; }
+                    string backup = crashIntents.Count == 1 ? Path.Combine(folder, crashIntents[0].Backup) : file + ".no-intent";
+                    check("catalog install: a crash between a replace and its verification leaves the displaced bytes under the intent's backup name (" +
+                          (crash ?? "no crash") + ")",
+                          crash == "injected crash" && Sha(backup) == shaA && Sha(file) == shaC);
+                    if (crashIntents.Count == 1) File.Delete(backup);
+
+                    // Containment (amendment A3): the held folder cannot move, and a temporary file outside it is refused.
+                    clean();
+                    put(a);
+                    string moved = Path.Combine(library, "fox-moved");
+                    string moveSaid = "no rename tried";
+                    CatalogAct heldWrite = fox.WriteIfUnchanged("animations.xml", c, fox.Observe("animations.xml"), true, new CatalogWriteHooks
+                    {
+                        Race = delegate (string target)
+                        {
+                            try { Directory.Move(folder, moved); moveSaid = "renamed"; }
+                            catch (IOException ex) { moveSaid = "refused: " + ex.GetType().Name; }
+                            catch (UnauthorizedAccessException ex) { moveSaid = "refused: " + ex.GetType().Name; }
+                        },
+                    });
+                    check("catalog install: a held folder cannot be renamed during a callback, and the write lands in it (" + heldWrite + "; " + moveSaid + ")",
+                          moveSaid.StartsWith("refused", StringComparison.Ordinal) && heldWrite.Result == CatalogActResult.Done &&
+                          Sha(file) == shaC && !Directory.Exists(moved));
+
+                    clean();
+                    put(a);
+                    CatalogAct redirected;
+                    CatalogFiles.TempPathSeam = delegate (string held, string name) { return Path.Combine(outside, name); };
+                    try { redirected = fox.WriteIfUnchanged("animations.xml", c, fox.Observe("animations.xml"), true, null); }
+                    finally { CatalogFiles.TempPathSeam = null; }
+                    check("catalog install: a temporary file redirected outside the held folder is refused and removed, and the file kept (" + redirected + ")",
+                          redirected.Result == CatalogActResult.Unsafe && Sha(file) == shaA && Directory.GetFiles(outside).Length == 0 &&
+                          Names(folder) == "animations.xml");
+                }
+
+                // A junction member folder, and a junction inside a member folder: never held, removed or descended.
+                string linkTarget = Path.Combine(outside, "target");
+                Directory.CreateDirectory(linkTarget);
+                File.WriteAllBytes(Path.Combine(linkTarget, "animations.xml"), a);
+                string memberLink = Path.Combine(library, "jx");
+                string innerLink = Path.Combine(folder, "lnk");
+                bool linked = MakeJunction(memberLink, linkTarget);
+                if (linked) links.Add(memberLink);
+                bool innerLinked = MakeJunction(innerLink, linkTarget);
+                if (innerLinked) links.Add(innerLink);
+                CatalogFolderOpen viaLink = CatalogFiles.OpenFolder(library, "jx");
+                CatalogAct linkRemoved = CatalogFiles.RemoveFolderIfEmpty(library, "jx");
+                List<CatalogListed> linkListed = CatalogFiles.ListFolder(library, "jx");
+                if (viaLink.Folder != null) viaLink.Folder.Dispose();
+                check("catalog install: a junction member folder is not held, removed or descended, and is listed as a link (" +
+                      (linked ? viaLink.Result + "; " + linkRemoved.Result + "; " + linkListed.Count + " listed" : "no junction could be made") + ")",
+                      linked && viaLink.Folder == null && viaLink.Result == CatalogActResult.NotAFile &&
+                      linkRemoved.Result == CatalogActResult.NotAFile &&
+                      linkListed.Count == 1 && linkListed[0].Path == "jx" && linkListed[0].Reason == CatalogFiles.LinkReason &&
+                      Directory.Exists(memberLink) && Sha(Path.Combine(linkTarget, "animations.xml")) == shaA);
+
+                // ListFolder: every entry by its library path, folders descended through held handles, links not followed.
+                File.WriteAllText(Path.Combine(folder, "notes.txt"), "mine");
+                Directory.CreateDirectory(Path.Combine(folder, "sub"));
+                File.WriteAllText(Path.Combine(folder, "sub", "deep.txt"), "mine too");
+                Directory.CreateDirectory(Path.Combine(folder, "empty"));
+                var listedText = new List<string>();
+                foreach (CatalogListed entry in CatalogFiles.ListFolder(library, "fox"))
+                    listedText.Add(entry.Path + (entry.Folder ? "/" : "") + (entry.Reason.Length > 0 ? " [" + entry.Reason + "]" : ""));
+                string listing = string.Join(", ", listedText.ToArray());
+                check("catalog install: ListFolder lists every entry by its library path, into folders and not through links (" + listing + ")",
+                      innerLinked && listing == "fox\\animations.xml, fox\\empty/, fox\\lnk/ [" + CatalogFiles.LinkReason + "], fox\\notes.txt, fox\\sub\\deep.txt");
+
+                // RemoveFolderIfEmpty: only an empty folder, never a name that is not a library folder.
+                CatalogAct notEmpty = CatalogFiles.RemoveFolderIfEmpty(library, "fox");
+                Directory.CreateDirectory(Path.Combine(library, "empty"));
+                CatalogAct emptied = CatalogFiles.RemoveFolderIfEmpty(library, "empty");
+                CatalogAct emptiedAgain = CatalogFiles.RemoveFolderIfEmpty(library, "empty");
+                CatalogFolderOpen escape = CatalogFiles.OpenFolder(library, "..");
+                check("catalog install: RemoveFolderIfEmpty removes only an empty folder, and no name outside the library is opened (" +
+                      notEmpty.Result + "; " + emptied.Result + "; " + emptiedAgain.Result + "; " + escape.Result + ")",
+                      notEmpty.Result == CatalogActResult.NotEmpty && Directory.Exists(folder) && emptied.Result == CatalogActResult.Done &&
+                      !Directory.Exists(Path.Combine(library, "empty")) && emptiedAgain.Result == CatalogActResult.AlreadyAbsent &&
+                      escape.Folder == null && escape.Result == CatalogActResult.Unsafe);
+            }
+            finally
+            {
+                CatalogFiles.TempPathSeam = null;
+                // Each junction goes by name, never through a recursive delete that could reach its target.
+                foreach (string link in links) { try { Directory.Delete(link, false); } catch (Exception) { } }
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch (Exception) { }
+                check("catalog install: the file primitives' scratch folder was removed", !Directory.Exists(scratch));
             }
         }
 
