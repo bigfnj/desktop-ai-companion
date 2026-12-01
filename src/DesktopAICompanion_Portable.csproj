@@ -237,6 +237,7 @@
     <Compile Include="dotNet\Plugins\ModulePermissionConsent.cs" />
     <Compile Include="dotNet\Plugins\PendingModuleRemovals.cs" />
     <Compile Include="dotNet\Plugins\PendingModuleUpdates.cs" />
+    <Compile Include="dotNet\Plugins\ModuleUpdateDirectories.cs" />
     <Compile Include="dotNet\Plugins\ModuleConventionSelfTest.cs" />
     <Compile Include="dotNet\Plugins\SelfTestScratch.cs" />
     <Compile Include="dotNet\Plugins\ModuleHostSelfTest.cs" />

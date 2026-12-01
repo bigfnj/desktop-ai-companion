@@ -49,8 +49,12 @@ namespace DesktopAICompanion.Plugins
         internal static string PrepareStagingDirectory(string moduleId, string stagingRoot)
         {
             string staged = StagedDirectory(moduleId, stagingRoot);
-            if (Directory.Exists(staged)) Directory.Delete(staged, true);
-            Directory.CreateDirectory(staged);
+            using (var directories = new ModuleUpdateDirectories())
+            {
+                if (directories.Present(staged, createParents: true)) Directory.Delete(staged, true);
+                Directory.CreateDirectory(staged);
+                if (!directories.Present(staged)) throw new IOException("The staging directory could not be verified.");
+            }
             return staged;
         }
 
@@ -95,6 +99,7 @@ namespace DesktopAICompanion.Plugins
         internal static void MarkForUpdate(string moduleId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(moduleId)) return;
+            ModuleUpdateDirectories.RequireName(moduleId);
             List<string> known = ReadIds(markerPath);
             for (int reRead = 0; known == null && reRead < MarkerReReads; reRead++)
             {
@@ -104,9 +109,8 @@ namespace DesktopAICompanion.Plugins
             if (known == null)
                 throw new IOException("The list of updates waiting for the next start could not be read, so it was left " +
                     "as it was. Try the update again in a moment.");
-            var ids = new HashSet<string>(known, StringComparer.OrdinalIgnoreCase);
-            ids.Add(moduleId.Trim());
-            File.WriteAllLines(markerPath, ids, new UTF8Encoding(false));
+            if (!known.Exists(id => string.Equals(id, moduleId, StringComparison.OrdinalIgnoreCase))) known.Add(moduleId);
+            File.WriteAllLines(markerPath, known, new UTF8Encoding(false));
         }
 
         /// <summary>Whether an update of <paramref name="moduleId"/> is staged for the next launch: the marker
@@ -121,15 +125,21 @@ namespace DesktopAICompanion.Plugins
 
         internal static bool IsStaged(string moduleId, string markerPath, string stagingRoot)
         {
-            if (string.IsNullOrWhiteSpace(moduleId)) return false;
+            if (!ModuleUpdateDirectories.IsValidName(moduleId)) return false;
             List<string> ids = ReadIds(markerPath);
             if (ids == null) return false;
-            string wanted = moduleId.Trim();
             bool marked = false;
             foreach (string id in ids)
-                if (string.Equals(id, wanted, StringComparison.OrdinalIgnoreCase)) { marked = true; break; }
+                if (string.Equals(id, moduleId, StringComparison.OrdinalIgnoreCase)) { marked = true; break; }
             if (!marked) return false;
-            try { return HasAnyFile(StagedDirectory(wanted, stagingRoot)); }
+            try
+            {
+                using (var directories = new ModuleUpdateDirectories())
+                {
+                    string path = StagedDirectory(moduleId, stagingRoot);
+                    return directories.Present(path) && HasAnyFile(path);
+                }
+            }
             catch { return false; }
         }
 
@@ -169,56 +179,10 @@ namespace DesktopAICompanion.Plugins
             var unfinished = new List<string>();
             foreach (string id in ids)
             {
-                string staged = null;
-                bool swapped = false;
-                // The payload is deleted when it was applied OR when it is known to be useless (F353): the
-                // "no longer installed" and "empty" branches used to leave it in place, bounded to one per
-                // id but never collected, because nothing later ever visited an id the marker no longer named.
-                bool discard = false;
                 try
                 {
-                    staged = StagedDirectory(id, stagingRoot);
-                    if (!StagingDirectoryPresent(staged))
-                    {
-                        if (log != null) log("update for '" + id + "' had no staged payload; skipped");
-                        continue;
-                    }
-                    string installDir = Path.Combine(modulesRoot, id);
-
-                    // Recover a strand. Swap moves the old copy to "<id>.replaced" before moving the new
-                    // one in and rolls back if that second move throws -- but if the ROLLBACK also throws,
-                    // the module's only remaining folder is that .replaced directory, which nothing on any
-                    // later launch used to read. Then the module is simply gone, with its settings intact
-                    // and nothing to load.
-                    string strandedCopy = Path.Combine(stagingRoot, id + ReplacedSuffix);
-                    if (!Directory.Exists(installDir) && Directory.Exists(strandedCopy))
-                    {
-                        try
-                        {
-                            Directory.Move(strandedCopy, installDir);
-                            if (log != null) log("recovered module '" + id + "' from an interrupted update");
-                        }
-                        catch (Exception ex)
-                        {
-                            throw new IOException("could not recover module '" + id + "' from an interrupted update: " + ex.Message, ex);
-                        }
-                    }
-                    // Never install a module the user has since uninstalled: a removal ran first this launch,
-                    // and moving the staged copy in would bring it back from the dead.
-                    if (!Directory.Exists(installDir))
-                    {
-                        discard = true;
-                        if (log != null) log("module '" + id + "' is no longer installed; discarded its update");
-                        continue;
-                    }
-                    if (!HasAnyFile(staged))
-                    {
-                        discard = true;
-                        if (log != null) log("staged update for '" + id + "' was empty; kept the installed copy");
-                        continue;
-                    }
-                    Swap(installDir, staged, id, stagingRoot, log);
-                    swapped = true;
+                    using (var directories = new ModuleUpdateDirectories())
+                        ApplyUpdate(directories, modulesRoot, stagingRoot, id, log);
                 }
                 catch (Exception ex)
                 {
@@ -226,18 +190,6 @@ namespace DesktopAICompanion.Plugins
                     if (log != null)
                         log("could not update '" + id + "': " + ex.Message +
                             " -- keeping the staged copy so the next launch can retry");
-                }
-                finally
-                {
-                    // On success or a known-useless payload, never on a failed swap. Deleting unconditionally
-                    // threw away a verified payload the user had waited for, alongside a marker that was
-                    // deleted whatever happened, so a Directory.Move that lost to an indexer or antivirus cost
-                    // them the whole download with one debug-window line, and the pane then offered the same
-                    // update again forever.
-                    if (swapped || discard)
-                    {
-                        try { if (staged != null && Directory.Exists(staged)) Directory.Delete(staged, true); } catch { }
-                    }
                 }
             }
             if (ids.Count > 0)
@@ -256,14 +208,65 @@ namespace DesktopAICompanion.Plugins
                     catch (Exception ex) { if (log != null) log("could not delete the update marker: " + ex.Message); }
                 }
             }
+            // A malformed record cannot identify which payload must survive. Other valid updates
+            // have already run. Defer abandoned-folder cleanup until the saved name is corrected.
+            if (unfinished.Exists(id => !ModuleUpdateDirectories.IsValidName(id))) return;
             SweepStrands(modulesRoot, stagingRoot, unfinished, log);
             try
             {
-                if (Directory.Exists(stagingRoot) &&
-                    Directory.GetFileSystemEntries(stagingRoot).Length == 0)
-                    Directory.Delete(stagingRoot);
+                using (var directories = new ModuleUpdateDirectories())
+                {
+                    string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));
+                    if (directories.Present(root) && Directory.GetFileSystemEntries(root).Length == 0)
+                        Directory.Delete(root, false);
+                }
             }
             catch { }
+        }
+
+        private static void ApplyUpdate(ModuleUpdateDirectories directories, string modulesRoot, string stagingRoot, string id, Action<string> log)
+        {
+            string install = ModuleUpdateDirectories.Child(modulesRoot, id, "");
+            string staged = StagedDirectory(id, stagingRoot);
+            string replaced = ReplacedDirectory(id, stagingRoot);
+            bool hasStaged = directories.Present(staged);
+            bool hasBackup = directories.Present(replaced);
+            bool installed = directories.Present(install);
+            if (!hasStaged)
+            {
+                log?.Invoke("update for '" + id + "' had no staged payload; skipped");
+                return;
+            }
+            if (!installed && hasBackup)
+            {
+                try
+                {
+                    directories.Move(replaced, install);
+                    installed = true;
+                    log?.Invoke("recovered module '" + id + "' from an interrupted update");
+                }
+                catch (Exception ex)
+                {
+                    throw new IOException("could not recover module '" + id + "' from an interrupted update: " + ex.Message, ex);
+                }
+            }
+            if (!installed || !HasAnyFile(staged))
+            {
+                directories.DeleteIfPresent(staged);
+                log?.Invoke(!installed ? "module '" + id + "' is no longer installed; discarded its update"
+                    : "staged update for '" + id + "' was empty; kept the installed copy");
+                return;
+            }
+            directories.DeleteIfPresent(replaced);
+            directories.Move(install, replaced);
+            try { directories.Move(staged, install); }
+            catch
+            {
+                try { if (!directories.Present(install)) directories.Move(replaced, install); } catch { }
+                throw;
+            }
+            directories.DeleteIfPresent(replaced);
+            log?.Invoke("updated module '" + id + "'");
         }
 
         /// <summary>
@@ -278,110 +281,86 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         private static void SweepStrands(string modulesRoot, string stagingRoot, List<string> keepStaged, Action<string> log)
         {
-            string[] entries;
-            try { entries = Directory.Exists(stagingRoot) ? Directory.GetDirectories(stagingRoot) : new string[0]; }
-            catch { return; }
-            foreach (string dir in entries)
-            {
-                string name = Path.GetFileName(dir);
-                try
-                {
-                    if (name.EndsWith(ReplacedSuffix, StringComparison.OrdinalIgnoreCase))
-                    {
-                        string id = name.Substring(0, name.Length - ReplacedSuffix.Length);
-                        if (!Directory.Exists(Path.Combine(modulesRoot, id))) continue;
-                        Directory.Delete(dir, true);
-                        if (log != null) log("removed the previous copy of '" + id + "' that an earlier update left behind");
-                    }
-                    else if (name.EndsWith(StagedSuffix, StringComparison.OrdinalIgnoreCase))
-                    {
-                        string id = name.Substring(0, name.Length - StagedSuffix.Length);
-                        bool kept = false;
-                        foreach (string k in keepStaged) if (string.Equals(k, id, StringComparison.OrdinalIgnoreCase)) kept = true;
-                        if (kept) continue;
-                        if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(dir) < AbandonedStagingAge) continue;
-                        Directory.Delete(dir, true);
-                        if (log != null) log("removed an abandoned staging folder for '" + id + "'");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    if (log != null) log("could not tidy '" + name + "' in the staging folder: " + ex.Message);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Move the old install aside, move the staged copy in, then delete the old copy. The detour exists so
-        /// a failure is recoverable: deleting first and then failing the move would leave the user with no
-        /// module at all, which is a worse outcome than the stale one they were trying to replace.
-        /// </summary>
-        private static void Swap(
-            string installDir,
-            string staged,
-            string id,
-            string stagingRoot,
-            Action<string> log)
-        {
-            string replaced = Path.Combine(stagingRoot, id + ReplacedSuffix);
-            if (Directory.Exists(replaced)) Directory.Delete(replaced, true);
-            Directory.Move(installDir, replaced);
+            var keep = new HashSet<string>(keepStaged, StringComparer.OrdinalIgnoreCase);
             try
             {
-                Directory.Move(staged, installDir);
+                using (var directories = new ModuleUpdateDirectories())
+                {
+                    if (!directories.HoldRoot(stagingRoot)) return;
+                    foreach (string dir in Directory.GetDirectories(Path.GetFullPath(stagingRoot)))
+                    {
+                        string name = Path.GetFileName(dir);
+                        bool backup = name.EndsWith(ReplacedSuffix, StringComparison.OrdinalIgnoreCase);
+                        if (!backup && !name.EndsWith(StagedSuffix, StringComparison.OrdinalIgnoreCase)) continue;
+                        string id = name.Substring(0, name.Length - (backup ? ReplacedSuffix : StagedSuffix).Length);
+                        if (keep.Contains(id)) continue;
+                        try
+                        {
+                            string install = ModuleUpdateDirectories.Child(modulesRoot, id, "");
+                            string candidate = ModuleUpdateDirectories.Child(stagingRoot, id, name.Substring(id.Length));
+                            bool installed = directories.Present(install);
+                            bool hasStaged = directories.Present(backup ? StagedDirectory(id, stagingRoot) : candidate);
+                            bool hasBackup = directories.Present(backup ? candidate : ReplacedDirectory(id, stagingRoot));
+                            if (backup && (!hasBackup || !installed)) continue;
+                            if (!backup && (!hasStaged || DateTime.UtcNow - Directory.GetLastWriteTimeUtc(candidate) < AbandonedStagingAge)) continue;
+                            directories.DeleteIfPresent(candidate);
+                            log?.Invoke(backup ? "removed the previous copy of '" + id + "' that an earlier update left behind"
+                                : "removed an abandoned staging folder for '" + id + "'");
+                        }
+                        catch (Exception ex) { log?.Invoke("could not tidy '" + name + "' in the staging folder: " + ex.Message); }
+                    }
+                }
             }
-            catch
-            {
-                try { if (!Directory.Exists(installDir)) Directory.Move(replaced, installDir); } catch { }
-                throw;
-            }
-            try { Directory.Delete(replaced, true); } catch { }
-            if (log != null) log("updated module '" + id + "'");
-        }
-
-        private static bool StagingDirectoryPresent(string directory)
-        {
-            try
-            {
-                if ((File.GetAttributes(directory) & FileAttributes.Directory) == 0)
-                    throw new IOException("The staged module path is not a directory.");
-                return true;
-            }
-            catch (FileNotFoundException) { return false; }
-            catch (DirectoryNotFoundException) { return false; }
+            catch (Exception ex) { log?.Invoke("could not inspect the staging folder: " + ex.Message); }
         }
 
         private static bool HasAnyFile(string directory)
         {
-            // Only a completed scan can establish that the verified download was empty.
-            return Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Length > 0;
+            try { return InspectPayload(directory); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is System.ComponentModel.Win32Exception)
+            {
+                throw new IOException("The staged module could not be inspected. " + ex.Message, ex);
+            }
+        }
+
+        private static bool InspectPayload(string directory)
+        {
+            // Inspect every entry so a partial scan cannot establish an empty payload. Never
+            // descend into a linked directory or install a payload containing a linked file.
+            bool found = false;
+            var pending = new Stack<string>();
+            pending.Push(directory);
+            while (pending.Count != 0)
+            {
+                string folder = pending.Pop();
+                using (var scan = new ModuleUpdateDirectories())
+                {
+                    if (!scan.HoldRoot(folder)) throw new DirectoryNotFoundException("The staged module changed during inspection.");
+                    string[] entries = Directory.GetFileSystemEntries(folder);
+                    foreach (string entry in entries)
+                    {
+                        FileAttributes attributes = File.GetAttributes(entry);
+                        if ((attributes & FileAttributes.ReparsePoint) != 0)
+                            throw new InvalidDataException("The staged module contains a linked file or folder. Download a fresh copy before retrying.");
+                        if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
+                        else found = true;
+                    }
+                }
+            }
+            return found;
         }
 
         /// <summary>Where a module's staged payload sits under <paramref name="stagingRoot"/>, contained to it.
         /// Internal so an uninstall can remove the staging copies of the id it deletes (RA-295).</summary>
         internal static string StagedDirectory(string moduleId, string stagingRoot)
         {
-            return ContainedStagingPath(moduleId, stagingRoot, StagedSuffix);
+            return ModuleUpdateDirectories.Child(stagingRoot, moduleId, StagedSuffix);
         }
 
         /// <summary>Where Swap parks a module's previous copy under <paramref name="stagingRoot"/> (RA-295).</summary>
         internal static string ReplacedDirectory(string moduleId, string stagingRoot)
         {
-            return ContainedStagingPath(moduleId, stagingRoot, ReplacedSuffix);
-        }
-
-        private static string ContainedStagingPath(string moduleId, string stagingRoot, string suffix)
-        {
-            if (string.IsNullOrWhiteSpace(moduleId))
-                throw new ArgumentException("A module id is required.", "moduleId");
-            string id = moduleId.Trim();
-            string root = Path.GetFullPath(stagingRoot)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
-                Path.DirectorySeparatorChar;
-            string directory = Path.GetFullPath(Path.Combine(root, id + suffix));
-            if (!directory.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Staged module path escapes the staging folder.");
-            return directory;
+            return ModuleUpdateDirectories.Child(stagingRoot, moduleId, ReplacedSuffix);
         }
 
         /// <summary>The marked ids, an empty list for no marker, or NULL for a marker that exists but could not
@@ -397,10 +376,8 @@ namespace DesktopAICompanion.Plugins
             catch (FileNotFoundException) { return new List<string>(); }
             catch (DirectoryNotFoundException) { return new List<string>(); }
             catch { return null; }
-            var result = new List<string>();
-            foreach (string line in lines)
-                if (!string.IsNullOrWhiteSpace(line)) result.Add(line.Trim());
-            return result;
+            // Keep each record exactly as written. A blank or padded record cannot authorize an update.
+            return new List<string>(lines);
         }
     }
 }
