@@ -82,6 +82,7 @@ namespace DesktopAICompanion.Shimeji
 
                 // First, while no other host exists: pumping messages would step that host's timer too.
                 CheckWallClock(check, log);
+                CheckPreviewBirthCap(check, log, sprites);
 
                 host = new TickHost(t =>
                     {

@@ -30990,6 +30990,13 @@ CASES = (
      ('parity policy registry: INPUT-ADMITTED with every field, then a trace with its digests and runId, for S-window-minimize-off-01 (',
       'parity policy registry: four admitted documents interpret under admission context')),
     # N-bd-host-mute-1-02: a string read that is not a String is told once per (type, parameter) and logged by the host.
+    ('a0249: a breeding preview can take real pet slots again',
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            return entry != null && entry.IsTransient && capRefusal != null;\n',
+     b'            return false;\n',
+     HOST_CSPROJ, HOST_DLL,
+     '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
+     'preview births: five queued children stop at four preview windows and leave real slots free'),
     ('bl/b: a non-String read is told at every read again (N-bd-host-mute-1-02)',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'            if (!_nonStringTold.Add(mascot.Type.Name + "\\n" + parameter)) return;\n',

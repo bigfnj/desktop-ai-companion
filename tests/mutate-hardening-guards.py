@@ -4930,6 +4930,13 @@ CASES = (
         "host-pack-abi: a closed pack preview's pending birth gets no window",
     ),
     (
+        "a0249: the tick birth allocator omits the preview cap",
+        os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+        b"            if (RefusePreviewBirth(entry, PreviewCapRefusal())) return null;\n",
+        b"",
+        "preview births: OpenBornTickPet refuses an over-cap preview after the entry lookup and before allocating its window",
+    ),
+    (
         "host-pack-abi: a pack preview's handle removes only its own window",
         os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
         b"            try { if (_startUp != null) _startUp.RemovePackPreview(id); }\n",

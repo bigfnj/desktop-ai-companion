@@ -5729,7 +5729,8 @@ Assert-True ($hpaCap -ge 0 -and $hpaPrepare -gt $hpaCap -and $hpaStage -gt $hpaP
     $hpaSpawn -cmatch 'catch \{ previewPacks\.Close\(id\); registry\.DropIfUnused\(entry\); throw; \}') (
     'host-pack-abi: a pack preview checks the caps before it validates or stages, opens its namespace before the spawn, and closes it on the throw path')
 Assert-True ($hpaSingle -cmatch 'error = PreviewCapRefusal\(\);' -and
-    [regex]::Matches($hpaStartUp, 'previews >= MAX_PREVIEW_PETS').Count -eq 1 -and [regex]::Matches($hpaStartUp, 'iSheeps >= MAX_SHEEPS\) return "').Count -eq 1) (
+    [regex]::Matches($hpaStartUp, 'previews >= MAX_PREVIEW_PETS').Count -eq 1 -and [regex]::Matches($hpaStartUp, 'petCount >= MAX_SHEEPS\) return "').Count -eq 1 -and
+    $hpaStartUp.Contains('return PreviewCapRefusal(iSheeps, previews);')) (
     'host-pack-abi: a single preview and a pack preview share one statement of the pet and preview caps')
 $hpaClose = $hpaRemove.IndexOf('previewPacks.Close(previewId);')
 $hpaLoop = $hpaRemove.IndexOf('if (BelongsToPreview(sheeps[i], previewId)) mine.Add(sheeps[i]);')
@@ -5738,6 +5739,12 @@ Assert-True ($hpaClose -ge 0 -and $hpaLoop -gt $hpaClose -and $hpaRemove -cmatch
 Assert-True ($hpaBorn -cmatch 'if \(!previewPacks\.MayOpenWindow\(entry\)\) return null;' -and
     $hpaBorn.IndexOf('previewPacks.MayOpenWindow(entry)') -lt $hpaBorn.IndexOf('CreateAndInitializeOwnedPet(')) (
     "host-pack-abi: a closed pack preview's pending birth gets no window")
+$birthCode = $hpaBorn -creplace '(?s)/\*.*?\*/', ''
+$birthLookup = $birthCode.IndexOf('tickEntries.TryGetValue(type.Type.Name, out entry);')
+$birthGuard = [regex]::Match($birthCode, '(?m)^[ \t]*if \(RefusePreviewBirth\(entry, PreviewCapRefusal\(\)\)\) return null;[ \t]*\r?$')
+$birthWindow = $birthCode.IndexOf('CreateAndInitializeOwnedPet(')
+Assert-True ($birthLookup -ge 0 -and $birthGuard.Success -and $birthGuard.Index -gt $birthLookup -and $birthWindow -gt $birthGuard.Index) (
+    'preview births: OpenBornTickPet refuses an over-cap preview after the entry lookup and before allocating its window')
 Assert-True ($hpaHandleRemove -cmatch '_startUp\.RemovePackPreview\(id\)' -and $hpaHandleRemove -cnotmatch 'RemovePetInstance' -and
     (Get-MethodBody $hpaHost 'public void Remove()' $hpaStops) -cmatch '_startUp\.RemoveSinglePreview\(pet, _previewId\)' -and
     $hpaBridge -cmatch 'new PackPreviewHandle\(_startUp, _host, pet, previewId\)' -and $hpaBridge -cnotmatch 'new PreviewHandle\(') (
