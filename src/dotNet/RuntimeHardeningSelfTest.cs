@@ -1164,7 +1164,8 @@ namespace DesktopAICompanion
                     // of visible, not what a user sees; N-bd-int-w3-06), or
                     // a walk that counted nothing at all would pass every ride check. Asked of CheckTopWindow directly, as the
                     // still step asks it: a covered pet drops through SetNewAnimation(-1) here (the staged document has no
-                    // next animation), whose respawn needs the running app. "without it" is the same walk with the probe left
+                    // next animation), whose respawn needs the running app; the drop itself is the leg after these checks
+                    // (N-bd-int-w3-03), on a document staged with a fall. "without it" is the same walk with the probe left
                     // out of the list while it is still shown above the ridden window on the live desktop, so it also proves
                     // the walk read the list.
                     // Then the SAME probe's cloak is toggled (lane bl/e, N-bd-int-w3-04): listed over the edge, cloaked it must
@@ -1201,6 +1202,65 @@ namespace DesktopAICompanion
                     Check("ride: the cloak alone decides: the same probe, listed over the ridden window's top edge, covers it uncloaked " +
                           "and not cloaked (cloaked False, uncloaked True [hr=0/0] expected; got " + cloakToggle + ")",
                           cloakToggle == "cloaked False, uncloaked True [hr=0/0]");
+
+                    // A COVER ENDS THE RIDE (N-bd-int-w3-03). The checks above ask CheckTopWindow directly, so nothing at run
+                    // time watched what the still step does with a covered answer: let go of the window and take the standing
+                    // animation's window gravity edge (NextStep's drop). A mutant that deleted that drop, or always took the
+                    // follow path, passed every ride check. Here the real step (Timer1_Tick, NextStep) decides, on a document
+                    // staged for this leg: the sit (2) has a window gravity edge to a fall (3), so the drop selects the fall
+                    // and never reaches Play's respawn. Program.MyData is staged over a scratch settings file for these steps
+                    // alone, because SetNewAnimation reads the taskbar option from it and it is null under this flag (the
+                    // window and options self-tests stage it the same way). WITNESS: the same two steps with nothing over the
+                    // edge leave the pet on the window, in its sit.
+                    string dropStayed, dropCovered;
+                    {
+                        var dropAnimations = new Animations(rideXml);
+                        TAnimation dropSit = sitting("sit", 2, -6, -6);
+                        dropSit.EndGravity.Add(new TNextAnimation(3, 1, TNextAnimation.TOnly.WINDOW));
+                        dropAnimations.SheepAnimations[2] = dropSit;
+                        dropAnimations.SheepAnimations[3] = sitting("fall", 3, -6, -6);
+                        Func<bool, string> standThenStep = delegate (bool covered)
+                        {
+                            using (var ridden = riddenForm(new Rectangle(340, 480, 600, 300)))
+                            using (var cover = covered ? probeForm("ride drop probe") : null)
+                            using (var rider = new FormCompanion(dropAnimations, rideXml))
+                            {
+                                rider.ZOrderWalkForSelfTest = new[] { ridden.Handle };
+                                rider.StandOnWindowForSelfTest(ridden.Handle, 2, 440, 480 - 32);
+                                bool stepped = rider.StepForSelfTest();     // step 0 asks nothing: a still step needs one behind it
+                                if (cover != null)
+                                {
+                                    NativeMethods.SetWindowPos(cover.Handle, IntPtr.Zero, 0, 0, 0, 0, probeShowFlags);
+                                    rider.ZOrderWalkForSelfTest = new[] { cover.Handle, ridden.Handle };
+                                }
+                                stepped &= rider.StepForSelfTest();
+                                IntPtr stoodOn = rider.WindowForSelfTest;
+                                return (stepped ? "" : "faulted (" + rider.LastTickFaultForSelfTest + ") ") +
+                                    (stoodOn == ridden.Handle ? "on the window" : stoodOn == IntPtr.Zero ? "off any window" : "on another window") +
+                                    ", animation " + rider.AnimationIdForSelfTest.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            }
+                        };
+                        LocalData dataBefore = Program.MyData;
+                        string dropSettings = Path.Combine(Path.GetTempPath(), "dp-ridedrop-selftest-" + Guid.NewGuid().ToString("N") + ".json");
+                        try
+                        {
+                            Program.MyData = new LocalData(new AppSettingsStore(dropSettings, new string[0]));
+                            dropStayed = standThenStep(false);
+                            dropCovered = standThenStep(true);
+                        }
+                        finally
+                        {
+                            Program.MyData = dataBefore;
+                            DeleteSettingsProbe(dropSettings);
+                        }
+                    }
+                    Check("ride: WITNESS with nothing over the ridden window's top edge, the same two steps leave the pet standing on " +
+                          "it in its sit (on the window, animation 2 expected; got " + dropStayed + ")",
+                          dropStayed == "on the window, animation 2");
+                    Check("ride: a window over the ridden window's top edge ends the ride: the real step lets go of the window and " +
+                          "takes the sit's window gravity edge to the fall (off any window, animation 3 expected; got " + dropCovered + ")",
+                          dropCovered == "off any window, animation 3");
+
                     string ramped = ride(1, 400, 400 - 32), steady = ride(2, 400, 400 - 32);
                     Check("ride: a pet whose offset ramps moves with a dragged window by the window's delta alone and still stands " +
                           "on it (moved 40,80 sunk 0 expected; moved " + ramped + ")", ramped == "40,80 sunk 0");

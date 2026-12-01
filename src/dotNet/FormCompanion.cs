@@ -528,6 +528,11 @@ namespace DesktopAICompanion
             return CheckTopWindow(true);
         }
 
+        /// <summary>Self-test (N-bd-int-w3-03): the window this classic pet stands on or holds (zero for none) and the id of
+        /// the animation it plays, so the ride group can read what a real step decided about a covered window.</summary>
+        internal IntPtr WindowForSelfTest { get { return hwndWindow; } }
+        internal int AnimationIdForSelfTest { get { return CurrentAnimation.ID; } }
+
         /// <summary>Self-test (N-bd-int-w3-02): FallDetect as a falling step asks it, for a pet at (<paramref name="x"/>,
         /// <paramref name="y"/>) holding no window that moves down by <paramref name="fallBy"/>. True when it lands;
         /// <paramref name="chosen"/> is then the window it took and <paramref name="top"/> the top it reported.</summary>
