@@ -79,6 +79,8 @@ import urllib.request
 
 import websocket  # websocket-client
 
+import agentflow_child_identity as identity  # beside this file: the launched browser's pid, creation time and listener
+
 TICK = 10            # AgentFlow's approve sweep, in seconds; --check-seconds sets it (1.11.0)
 CAP = 5              # presses of one card before the repeat guard leaves it alone; 3 under --control
 CLAUDE_MARKER = "extensionId=Anthropic.claude-code"
@@ -671,19 +673,38 @@ def main():
         "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync",
         "--disable-background-networking", "--disable-component-update", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # The launched browser's identity, read at once: its pid and creation time name THIS process for its whole life, and
+    # are what AgentFlow's test-port allowance is handed and checks again at every connection (CdpGuard).
+    browser_created = identity.creation_filetime(browser_proc.pid)
     app = None
     results = []
     try:
+        if browser_created is None:
+            print("cannot run: the browser this run launched exited before it could be identified")
+            return 2
+        # READINESS BELONGS TO THE CHILD (Codex B's review of the guard): no request goes to the port until the browser
+        # this run launched is still running and is the only owner of its listener. A port some other process holds, the
+        # owner's editor included, is refused with nothing sent; nobody listening yet is a wait.
         deadline = time.time() + 30
         while True:
-            try:
-                http_json("http://127.0.0.1:%d/json/version" % cdp_port)
-                break
-            except Exception:
-                if time.time() > deadline:
-                    print("cannot run: the browser's debugging port never answered")
-                    return 2
-                time.sleep(0.5)
+            verdict = identity.readiness(browser_proc.poll() is None, identity.loopback_listener_owners(cdp_port),
+                                         browser_proc.pid)
+            if verdict.startswith("refuse"):
+                print("cannot run: %s; nothing was sent to port %d" % (verdict[len("refuse: "):], cdp_port))
+                return 2
+            if verdict == "ready":
+                try:
+                    http_json("http://127.0.0.1:%d/json/version" % cdp_port)
+                    break
+                except Exception:
+                    pass
+            if time.time() > deadline:
+                print("cannot run: the browser's debugging port never answered")
+                return 2
+            time.sleep(0.5)
+        if identity.creation_filetime(browser_proc.pid) != browser_created:
+            print("cannot run: the browser this run launched is no longer the process it was")
+            return 2
         print("browser %s on debugging port %d, page server on %d" % (os.path.basename(browser), cdp_port, web_port))
 
         exe = make_copy(args.exe, args.agentflow, os.path.join(work, "app"))
@@ -715,9 +736,12 @@ def main():
             "AGENTFLOW_CLAUDE_HOME": profile,
             "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT": "1",
             # Under NO_REAL_INPUT AgentFlow connects only to ports an in-process test server registered (CdpGuard). This
-            # browser is out of process, so its port is listed here; AgentFlow never admits VS Code's default port or one
-            # a real argv.json names, whatever is listed, and logs "CDP test-port allowance in effect: <ports>" at Init.
-            "DESKTOP_AI_COMPANION_AGENTFLOW_CDP_TEST_PORTS": str(cdp_port),
+            # browser is out of process, so its listener is named here as port:pid:creation time, and AgentFlow admits the
+            # port only while that very process, alive, is its listener's only owner. It never admits VS Code's default
+            # port or one a real argv.json names, whatever is listed, and logs "CDP test-port allowance in effect: <ports>"
+            # at Init.
+            "DESKTOP_AI_COMPANION_AGENTFLOW_CDP_TEST_PORTS": identity.allowance_record(cdp_port, browser_proc.pid,
+                                                                                     browser_created),
         })
         diag = os.path.join(data, "diagnostics.log")
         app = subprocess.Popen([exe], env=env)

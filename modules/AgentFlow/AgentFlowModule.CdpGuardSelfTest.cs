@@ -80,7 +80,7 @@ namespace DesktopAICompanion.AgentFlow
                 // ---- the exact address, in memory, in a scope of its own: nothing listens, nothing connects, and no
                 // transport can see the synthetic endpoint (CdpAdmission.ForSelfTest; Shared is the transports' only scope).
                 const int Bound = 50997;
-                CdpAdmission addressScope = CdpAdmission.ForSelfTest(null, new List<int>());
+                CdpAdmission addressScope = CdpAdmission.ForSelfTest(null, new List<int>(), null);
                 addressScope.Register(System.Net.IPAddress.Loopback, Bound);
                 sound &= probe.Check("cdp guard (address): a registration admits the exact address it names, 127.0.0.1, "
                                      + "and not the same port on another loopback address or a host name",
@@ -225,7 +225,7 @@ namespace DesktopAICompanion.AgentFlow
                             // ISOLATION (Codex B's review): a predicate case's own scope admits the LISTENING unregistered
                             // server, and a real transport, which consults Shared only, still cannot reach it. Last in this
                             // block, so a scope that leaked into Shared could not change a check above.
-                            CdpAdmission isolated = CdpAdmission.ForSelfTest(null, new List<int>());
+                            CdpAdmission isolated = CdpAdmission.ForSelfTest(null, new List<int>(), null);
                             isolated.Register(System.Net.IPAddress.Loopback, unregistered.Port);
                             string isolatedUrl = "http://127.0.0.1:" + unregistered.Port.ToString(CultureInfo.InvariantCulture) + "/json/list";
                             int beforeIsolation = unregistered.RequestCount;
@@ -267,14 +267,32 @@ namespace DesktopAICompanion.AgentFlow
                 }
 
                 // ---- the test-port allowance (docs/agentflow/agentflow_card_queue_check.py) ------------------------------
-                // The real argv.json's ports are injected, so these checks mean the same on every machine. No socket.
+                // The real argv.json's ports AND who owns which listener are injected (FakeListenerOwnership), so these
+                // checks mean the same on every machine and open no socket. A record names port:pid:creation time.
                 const int ArgvNamed = 9333;
-                const int Listed = 50999;
-                string listedAll = VsCodeSetup.DefaultPort.ToString(CultureInfo.InvariantCulture) + ", "
-                                   + ArgvNamed.ToString(CultureInfo.InvariantCulture) + ", "
-                                   + Listed.ToString(CultureInfo.InvariantCulture);
+                const int Launched = 4242;
+                const long Born = 133000000000000000;
+                var ownership = new FakeListenerOwnership();
+                ownership.Alive(Launched, Born);
+                ownership.Listen(51001, Launched);                                  // the launched browser's own listener
+                ownership.Listen(VsCodeSetup.DefaultPort, Launched);
+                ownership.Listen(ArgvNamed, Launched);
+                ownership.Listen(51003, 777);                                       // another process holds it
+                ownership.Listen(51004, Launched); ownership.Listen(51004, 777);    // shared with another process
+                ownership.Unreadable(51005);                                        // the table cannot be read
+                ownership.Listen(51006, 4243);                                      // 4243 has exited
+                ownership.Listen(51007, 4244); ownership.Alive(4244, Born + 1);     // the pid reused: another process
+                Func<int, int, long, string> recordOf = (port, pid, born) => port.ToString(CultureInfo.InvariantCulture) + ":"
+                    + pid.ToString(CultureInfo.InvariantCulture) + ":" + born.ToString(CultureInfo.InvariantCulture);
+                string listedAll = string.Join(", ", new[]
+                {
+                    recordOf(VsCodeSetup.DefaultPort, Launched, Born), recordOf(ArgvNamed, Launched, Born),
+                    recordOf(51001, Launched, Born), recordOf(51002, Launched, Born), recordOf(51003, Launched, Born),
+                    recordOf(51004, Launched, Born), recordOf(51005, Launched, Born), recordOf(51006, 4243, Born),
+                    recordOf(51007, 4244, Born),
+                });
                 // In a scope of its own (CdpAdmission.ForSelfTest): no transport can see this allowance.
-                CdpAdmission allowanceScope = CdpAdmission.ForSelfTest(listedAll, new List<int> { ArgvNamed });
+                CdpAdmission allowanceScope = CdpAdmission.ForSelfTest(listedAll, new List<int> { ArgvNamed }, ownership);
                 {
                     sound &= probe.Check("cdp guard (allowance, default): a test-port allowance that lists VS Code's default "
                                          + "port still refuses it",
@@ -282,9 +300,18 @@ namespace DesktopAICompanion.AgentFlow
                     sound &= probe.Check("cdp guard (allowance, argv): a test-port allowance that lists a port the real "
                                          + "argv.json names still refuses it",
                         !allowanceScope.WouldAdmitPort(ArgvNamed));
-                    sound &= probe.Check("WITNESS cdp guard (allowance): a listed port that is neither is admitted, so a harness "
-                                         + "driving a browser of its own still reaches it",
-                        allowanceScope.WouldAdmitPort(Listed));
+                    sound &= probe.Check("WITNESS cdp guard (allowance): a listed port whose listener the named process owns, "
+                                         + "alive with the creation time named, is admitted, so a harness driving a browser of "
+                                         + "its own still reaches it",
+                        allowanceScope.WouldAdmitPort(51001));
+                    sound &= probe.Check("cdp guard (allowance, unowned): a listed port is refused when nobody listens on it, "
+                                         + "when another process holds it, when it is shared with another process, or when the "
+                                         + "listener table cannot be read",
+                        !allowanceScope.WouldAdmitPort(51002) && !allowanceScope.WouldAdmitPort(51003)
+                        && !allowanceScope.WouldAdmitPort(51004) && !allowanceScope.WouldAdmitPort(51005));
+                    sound &= probe.Check("cdp guard (allowance, expired): a listed port is refused when the process named for it "
+                                         + "has exited, or when its pid now belongs to another process (another creation time)",
+                        !allowanceScope.WouldAdmitPort(51006) && !allowanceScope.WouldAdmitPort(51007));
 
                     var allowanceHost = new DesktopAICompanion.ModuleKit.Testing.RecordingHost();
                     using (var allowanceStorage = new DesktopAICompanion.ModuleKit.Testing.TempModuleStorage("agentflow-cdpallow"))
@@ -299,7 +326,8 @@ namespace DesktopAICompanion.AgentFlow
                             // Relative to what is in effect, so this names the log line and the two checks above name the
                             // exclusions.
                             var inEffect = new List<string>();
-                            foreach (int port in allowanceScope.AllowanceInEffect) inEffect.Add(port.ToString(CultureInfo.InvariantCulture));
+                            foreach (TestListener named in allowanceScope.AllowanceInEffect)
+                                inEffect.Add(named.Port.ToString(CultureInfo.InvariantCulture));
                             sound &= probe.Check("cdp guard (allowance, log): a run with an allowance in effect logs \"CDP "
                                                  + "test-port allowance in effect: <ports>\" at Init, naming what it admits",
                                 inEffect.Count > 0
@@ -309,6 +337,39 @@ namespace DesktopAICompanion.AgentFlow
                         finally { allowanceModule.Shutdown(); }
                     }
                 }
+
+                // A malformed record refuses the WHOLE allowance: a list that is partly garbage was not written by the
+                // harness it claims, so the well-formed record beside the bad one is refused too.
+                bool everyMalformedEmpty = true;
+                foreach (string bad in new[] { "51001:4242", "51001:x:1", "garbage", "51001:4242:1:9", "0:4242:1", "51001:0:1",
+                                               "51001:4242:0", "51001:4242:-1", "70000:4242:1" })
+                    everyMalformedEmpty &= CdpGuard.ParseTestListeners(bad, new List<int>()).Count == 0;
+                CdpAdmission mixedScope = CdpAdmission.ForSelfTest(recordOf(51001, Launched, Born) + ", 51009:oops:1",
+                                                                   new List<int>(), ownership);
+                sound &= probe.Check("cdp guard (allowance, malformed): a malformed record (a field missing or extra, not a "
+                                     + "number, zero, negative, out of range) refuses the whole allowance, the well-formed "
+                                     + "record beside it included",
+                    everyMalformedEmpty && mixedScope.AllowanceInEffect.Count == 0 && !mixedScope.WouldAdmitPort(51001));
+
+                // The Windows provider itself, read with no connection: a loopback listener this process opens is read
+                // as this process's, alive, and an unused pid as no running process.
+                var ownListener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                ownListener.Start();
+                try
+                {
+                    int ownPort = ((System.Net.IPEndPoint)ownListener.LocalEndpoint).Port;
+                    int ownPid = Environment.ProcessId;
+                    List<int> readOwners;
+                    bool read = WindowsListenerOwnership.Instance.TryLoopbackListenerOwners(ownPort, out readOwners);
+                    sound &= probe.Check("WITNESS cdp guard (ownership): the Windows provider reads this process as the only "
+                                         + "owner of a loopback listener it opened, alive, and an unused pid as no running "
+                                         + "process (owners " + (readOwners == null ? "unread" : string.Join(",", readOwners))
+                                         + ")",
+                        read && readOwners.Count == 1 && readOwners[0] == ownPid
+                        && WindowsListenerOwnership.Instance.LiveCreationFileTime(ownPid).HasValue
+                        && !WindowsListenerOwnership.Instance.LiveCreationFileTime(int.MaxValue).HasValue);
+                }
+                finally { ownListener.Stop(); }
 
                 // The argv.json files are read for their ports through an INJECTED reader: every outcome is driven here
                 // with no file, real or fixture, opened. Only a missing file or folder is absent; any other failure, and
@@ -353,7 +414,7 @@ namespace DesktopAICompanion.AgentFlow
                 List<int> noPort = CdpGuard.RealArgvPorts(new[] { "no-port", "nested-key" }, reads);
                 sound &= probe.Check("WITNESS cdp guard (allowance, jsonc): a complete file that names no port at the top level is "
                                      + "known to name none, so the allowance can still hold",
-                    noPort != null && noPort.Count == 0 && CdpGuard.AllowedTestPorts("50999", noPort).Count == 1);
+                    noPort != null && noPort.Count == 0 && CdpGuard.ParseTestListeners("50999:4242:133000000000000000", noPort).Count == 1);
                 bool truncatedUnknown = true;
                 foreach (string shape in new[] { "truncated-object", "truncated-string", "truncated-nested", "truncated-empty" })
                     truncatedUnknown &= CdpGuard.RealArgvPorts(new[] { shape }, reads) == null;
@@ -369,7 +430,7 @@ namespace DesktopAICompanion.AgentFlow
                 List<int> locked = CdpGuard.RealArgvPorts(new[] { "locked" }, reads);
                 sound &= probe.Check("cdp guard (allowance, unreadable): an argv.json that exists and cannot be read (access "
                                      + "denied, in use) admits nothing, its port being unknown",
-                    denied == null && locked == null && CdpGuard.AllowedTestPorts("50999", denied).Count == 0);
+                    denied == null && locked == null && CdpGuard.ParseTestListeners("50999:4242:133000000000000000", denied).Count == 0);
                 bool everyUnknown = true;
                 foreach (string shape in new[] { "not-an-object", "not-a-port", "out-of-range", "twice" })
                     everyUnknown &= CdpGuard.RealArgvPorts(new[] { shape }, reads) == null;
@@ -379,6 +440,42 @@ namespace DesktopAICompanion.AgentFlow
                     everyUnknown);
             }
             return sound;
+        }
+
+        /// <summary>Who owns which listener and which process is alive, as the self-test declares it: every ownership
+        /// state the allowance must refuse (nobody, another process, shared, unreadable, exited, a reused pid) without a
+        /// socket or a real process.</summary>
+        private sealed class FakeListenerOwnership : IListenerOwnership
+        {
+            private readonly Dictionary<int, List<int>> _owners = new Dictionary<int, List<int>>();
+            private readonly HashSet<int> _unreadable = new HashSet<int>();
+            private readonly Dictionary<int, long> _alive = new Dictionary<int, long>();
+
+            internal void Listen(int port, int pid)
+            {
+                List<int> owners;
+                if (!_owners.TryGetValue(port, out owners)) _owners[port] = owners = new List<int>();
+                owners.Add(pid);
+            }
+
+            internal void Unreadable(int port) { _unreadable.Add(port); }
+
+            internal void Alive(int pid, long created) { _alive[pid] = created; }
+
+            public bool TryLoopbackListenerOwners(int port, out List<int> owners)
+            {
+                owners = null;
+                if (_unreadable.Contains(port)) return false;
+                List<int> listed;
+                owners = _owners.TryGetValue(port, out listed) ? new List<int>(listed) : new List<int>();
+                return true;
+            }
+
+            public long? LiveCreationFileTime(int pid)
+            {
+                long created;
+                return _alive.TryGetValue(pid, out created) ? created : (long?)null;
+            }
         }
     }
 }

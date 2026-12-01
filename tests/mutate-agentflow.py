@@ -3272,6 +3272,27 @@ CASES = (
     ),
     # ---- lane 1201-afguard rework (Codex B's REWORK of 7e046682) ----
     (
+        "lane 1201-afguard rework: the allowance admits a listener another process owns or shares",
+        CDPGUARD,
+        'if (owners.Count != 1 || owners[0] != listener.Pid) return false;   // nobody, another process, or shared',
+        'if (owners.Count == 0) return false;',
+        "cdp guard (allowance, unowned)",
+    ),
+    (
+        "lane 1201-afguard rework: the allowance admits a named process that has exited or whose pid was reused",
+        CDPGUARD,
+        'if (created == null || created.Value != listener.CreationFileTime) return false;   // gone, or the pid reused',
+        'if (false) return false;',
+        "cdp guard (allowance, expired)",
+    ),
+    (
+        "lane 1201-afguard rework: a malformed allowance record is skipped instead of refusing them all",
+        CDPGUARD,
+        'return new List<TestListener>();   // one malformed record refuses them all',
+        'continue;',
+        "cdp guard (allowance, malformed)",
+    ),
+    (
         "lane 1201-afguard rework: a predicate case's own scope shares the transports' registry",
         CDPGUARD,
         'return new CdpAdmission(new Dictionary<string, int>(StringComparer.Ordinal), () => true, () => listed,',

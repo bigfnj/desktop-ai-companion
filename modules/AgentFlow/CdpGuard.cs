@@ -40,13 +40,16 @@ namespace DesktopAICompanion.AgentFlow
     /// reads it the same way: the value trimmed, then compared ordinally with "1".
     ///
     /// THE TEST-PORT ALLOWANCE (<see cref="TestPortsVariable"/>). A harness that drives the real host against a browser it
-    /// started itself (docs/agentflow/agentflow_card_queue_check.py) has no in-process server to register, so it lists the
-    /// browser's port in that variable. A listed port is admitted like a registered one, with two exceptions that hold
-    /// whatever is listed: VS Code's default port, and every port a real argv.json names (each of
-    /// <see cref="VsCodeSetup.CandidatePaths"/> that exists), are never admitted, because those are the owner's editor. An
-    /// argv.json that exists and cannot be read, or whose port cannot be told, admits nothing at all: its port is unknown,
-    /// so no listed port can be shown not to be it. A listed port is admitted on 127.0.0.1 only. Read once per process, only under the guard, and the module logs
-    /// "CDP test-port allowance in effect: ..." at Init whenever the variable is set.
+    /// started itself (docs/agentflow/agentflow_card_queue_check.py) has no in-process server to register, so it names the
+    /// browser's listener in that variable: <c>port:pid:creation</c>, the pid of the process it launched and that
+    /// process's creation time. A port number alone proves nothing about who listens on it (Codex B's review), so a named
+    /// port is admitted, on 127.0.0.1 only, only while, at that very connection, the named process is alive with that
+    /// creation time and is the only owner of the port's listener (<see cref="IListenerOwnership"/>; GetExtendedTcpTable and
+    /// GetProcessTimes). Whatever is listed, VS Code's default port and every port a real argv.json names (each of
+    /// <see cref="VsCodeSetup.CandidatePaths"/> that exists) are never admitted, because those are the owner's editor; a
+    /// malformed record, or an argv.json that exists and cannot be read or told, admits nothing at all. Read once per
+    /// process, only under the guard, and the module logs "CDP test-port allowance in effect: ..." at Init whenever the
+    /// variable is set.
     /// </summary>
     internal static class CdpGuard
     {
@@ -127,7 +130,7 @@ namespace DesktopAICompanion.AgentFlow
         /// </summary>
         internal static readonly CdpAdmission Shared = new CdpAdmission(
             new Dictionary<string, int>(StringComparer.Ordinal), () => Active,
-            () => Environment.GetEnvironmentVariable(TestPortsVariable), null);
+            () => Environment.GetEnvironmentVariable(TestPortsVariable), null, WindowsListenerOwnership.Instance);
 
         /// <summary>A real in-process test server is listening on <paramref name="address"/>:<paramref name="port"/>.</summary>
         internal static void Register(IPAddress address, int port) { Shared.Register(address, port); }
@@ -141,29 +144,40 @@ namespace DesktopAICompanion.AgentFlow
         /// <summary>The transports' own answer for 127.0.0.1:<paramref name="port"/>, read with no side effect.</summary>
         internal static bool WouldAdmitPort(int port) { return Shared.WouldAdmitPort(port); }
 
-        /// <summary>The ports the transports' allowance admits, after the exclusions.</summary>
-        internal static List<int> AllowanceInEffect { get { return Shared.AllowanceInEffect; } }
+        /// <summary>The listeners the transports' allowance names, after the exclusions (ownership is checked per connection).</summary>
+        internal static List<TestListener> AllowanceInEffect { get { return Shared.AllowanceInEffect; } }
 
         /// <summary>
-        /// The ports <paramref name="listed"/> names (comma, semicolon or space separated) that may be admitted: never
-        /// VS Code's default, never one of <paramref name="realArgvPorts"/>, and nothing at all when
-        /// <paramref name="realArgvPorts"/> is null (an argv.json that exists and could not be read). Sorted, no repeats.
+        /// The listeners <paramref name="listed"/> names (comma, semicolon or space separated records
+        /// <c>port:pid:creation</c>, the creation time a FILETIME in UTC, as the harness that launched the process reads
+        /// it) that may be admitted: never VS Code's default port, never one of <paramref name="realArgvPorts"/>, and
+        /// nothing at all when <paramref name="realArgvPorts"/> is null (an argv.json that exists and cannot be told) or
+        /// when ANY record is malformed, because a list that is partly garbage was not written by the harness it claims.
+        /// Being named here admits nothing by itself: <see cref="CdpAdmission.Decide"/> also requires, at every
+        /// connection, that the named process is alive with that creation time and is the only owner of the listener.
         /// </summary>
-        internal static List<int> AllowedTestPorts(string listed, ICollection<int> realArgvPorts)
+        internal static List<TestListener> ParseTestListeners(string listed, ICollection<int> realArgvPorts)
         {
-            var allowed = new List<int>();
+            var allowed = new List<TestListener>();
             if (string.IsNullOrWhiteSpace(listed) || realArgvPorts == null) return allowed;
-            foreach (string part in listed.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (string entry in listed.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                int port;
-                if (!int.TryParse(part.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out port)) continue;
-                if (port <= 0 || port > 65535) continue;
+                string[] fields = entry.Split(':');
+                int port, pid;
+                long created;
+                if (fields.Length != 3
+                    || !int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out port)
+                    || !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out pid)
+                    || !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out created)
+                    || port <= 0 || port > 65535 || pid <= 0 || created <= 0)
+                    return new List<TestListener>();   // one malformed record refuses them all
                 // The owner's editor, whatever a run lists.
                 if (port == VsCodeSetup.DefaultPort) continue;
                 if (realArgvPorts.Contains(port)) continue;
-                if (!allowed.Contains(port)) allowed.Add(port);
+                if (allowed.Exists(listener => listener.Port == port)) return new List<TestListener>();   // one port, two claims
+                allowed.Add(new TestListener(port, pid, created));
             }
-            allowed.Sort();
+            allowed.Sort((a, b) => a.Port.CompareTo(b.Port));
             return allowed;
         }
 
@@ -204,14 +218,23 @@ namespace DesktopAICompanion.AgentFlow
 
         /// <summary>The line Init logs when <see cref="TestPortsVariable"/> is set under the guard: what is in effect, and
         /// what was listed and not taken.</summary>
-        internal static string AllowanceLine(string listed, List<int> inEffect)
+        internal static string AllowanceLine(string listed, List<TestListener> inEffect)
         {
             var parts = new List<string>();
-            foreach (int port in inEffect) parts.Add(port.ToString(CultureInfo.InvariantCulture));
+            var owners = new List<string>();
+            foreach (TestListener listener in inEffect)
+            {
+                parts.Add(listener.Port.ToString(CultureInfo.InvariantCulture));
+                owners.Add(listener.Port.ToString(CultureInfo.InvariantCulture) + " by pid "
+                           + listener.Pid.ToString(CultureInfo.InvariantCulture));
+            }
             return "CDP test-port allowance in effect: " + (parts.Count > 0 ? string.Join(", ", parts.ToArray()) : "none")
-                   + " (" + TestPortsVariable + " lists \"" + (listed ?? "").Trim() + "\"; VS Code's default "
-                   + VsCodeSetup.DefaultPort.ToString(CultureInfo.InvariantCulture)
-                   + " and every port a real argv.json names are never admitted, and an unreadable argv.json admits none)";
+                   + " (" + TestPortsVariable + " lists \"" + (listed ?? "").Trim() + "\"; each port is admitted only while "
+                   + "the process named for it is alive with the creation time named and is the only owner of its listener"
+                   + (owners.Count > 0 ? " (" + string.Join(", ", owners.ToArray()) + ")" : "")
+                   + "; VS Code's default " + VsCodeSetup.DefaultPort.ToString(CultureInfo.InvariantCulture)
+                   + " and every port a real argv.json names are never admitted, and a malformed record or an argv.json "
+                   + "that cannot be told admits none)";
         }
 
         /// <summary>The line Init logs under the guard when a test-port allowance is listed, or null when none is.</summary>
@@ -319,6 +342,22 @@ namespace DesktopAICompanion.AgentFlow
         }
     }
 
+    /// <summary>One listener the test-port allowance names: its port, and the process the harness launched to own it,
+    /// told apart from any later process with the same pid by its creation time (FILETIME, UTC).</summary>
+    internal sealed class TestListener
+    {
+        internal readonly int Port;
+        internal readonly int Pid;
+        internal readonly long CreationFileTime;
+
+        internal TestListener(int port, int pid, long creationFileTime)
+        {
+            Port = port;
+            Pid = pid;
+            CreationFileTime = creationFileTime;
+        }
+    }
+
     /// <summary>
     /// One admission scope: a registry of endpoints, an allowance, and whether the guard is on. <see cref="CdpGuard.Shared"/>
     /// is the one the transports consult. Every other instance is a self-test's own (<see cref="ForSelfTest"/>): it shares
@@ -335,22 +374,25 @@ namespace DesktopAICompanion.AgentFlow
         internal readonly Dictionary<string, int> Registry;
         private readonly Func<bool> _active;
         private readonly Func<string> _readListed;
-        private List<int> _allowance;
+        private readonly IListenerOwnership _ownership;
+        private List<TestListener> _allowance;
 
-        internal CdpAdmission(Dictionary<string, int> registry, Func<bool> active, Func<string> readListed, List<int> allowance)
+        internal CdpAdmission(Dictionary<string, int> registry, Func<bool> active, Func<string> readListed,
+                              List<TestListener> allowance, IListenerOwnership ownership)
         {
             Registry = registry;
             _active = active;
             _readListed = readListed;
             _allowance = allowance;
+            _ownership = ownership;
         }
 
-        /// <summary>A predicate-only self-test's own scope: a registry and an allowance of its own, the guard always on.
-        /// Nothing in it is visible to <see cref="CdpGuard.Shared"/>, which is all a transport ever asks.</summary>
-        internal static CdpAdmission ForSelfTest(string listed, ICollection<int> realArgvPorts)
+        /// <summary>A predicate-only self-test's own scope: a registry, an allowance and an ownership provider of its own, the
+        /// guard always on. Nothing in it is visible to <see cref="CdpGuard.Shared"/>, which is all a transport ever asks.</summary>
+        internal static CdpAdmission ForSelfTest(string listed, ICollection<int> realArgvPorts, IListenerOwnership ownership)
         {
             return new CdpAdmission(new Dictionary<string, int>(StringComparer.Ordinal), () => true, () => listed,
-                CdpGuard.AllowedTestPorts(listed, realArgvPorts));
+                CdpGuard.ParseTestListeners(listed, realArgvPorts), ownership);
         }
 
         internal void Register(IPAddress address, int port)
@@ -397,27 +439,47 @@ namespace DesktopAICompanion.AgentFlow
         }
 
         /// <summary>The decision under the guard: a registered endpoint, matched on its exact address; or 127.0.0.1 on a port
-        /// the allowance admits. Never a host NAME: what "localhost" resolves to is not this decision's to guess.</summary>
+        /// the allowance names, while its listener is provably the named process's (<see cref="OwnedByNamedProcess"/>).
+        /// Never a host NAME: what "localhost" resolves to is not this decision's to guess.</summary>
         internal bool Decide(int port, IPAddress address)
         {
             if (address == null || !IPAddress.IsLoopback(address)) return false;
             lock (_gate)
                 if (Registry.ContainsKey(CdpGuard.Key(address, port))) return true;
-            return address.Equals(IPAddress.Loopback) && AllowanceInEffect.Contains(port);
+            if (!address.Equals(IPAddress.Loopback)) return false;
+            TestListener listener = AllowanceInEffect.Find(entry => entry.Port == port);
+            return listener != null && OwnedByNamedProcess(listener);
         }
 
-        /// <summary>The ports this scope's allowance admits, after the exclusions. For Shared, read from the environment
+        /// <summary>
+        /// Positive evidence, read at THIS connection, that the listener on the allowance's port belongs to the process the
+        /// harness launched (Codex B's review): that process alive with the creation time the harness read when it launched
+        /// it, so a pid reused after it exits is not it, and the only owner of every listener a connection to 127.0.0.1 on
+        /// that port could reach. Missing, uncertain or expired evidence refuses before anything is opened.
+        /// </summary>
+        private bool OwnedByNamedProcess(TestListener listener)
+        {
+            if (_ownership == null) return false;
+            List<int> owners;
+            if (!_ownership.TryLoopbackListenerOwners(listener.Port, out owners) || owners == null) return false;
+            if (owners.Count != 1 || owners[0] != listener.Pid) return false;   // nobody, another process, or shared
+            long? created = _ownership.LiveCreationFileTime(listener.Pid);
+            if (created == null || created.Value != listener.CreationFileTime) return false;   // gone, or the pid reused
+            return true;
+        }
+
+        /// <summary>The listeners this scope's allowance names, after the exclusions. For Shared, read from the environment
         /// once, the first time the guard is asked about a port it has no registration for, or when Init reports it.</summary>
-        internal List<int> AllowanceInEffect
+        internal List<TestListener> AllowanceInEffect
         {
             get
             {
-                List<int> chosen = Volatile.Read(ref _allowance);
+                List<TestListener> chosen = Volatile.Read(ref _allowance);
                 if (chosen != null) return chosen;
                 string listed = _readListed();
-                List<int> decided = string.IsNullOrWhiteSpace(listed)
-                    ? new List<int>()
-                    : CdpGuard.AllowedTestPorts(listed, CdpGuard.RealArgvPorts(VsCodeSetup.CandidatePaths()));
+                List<TestListener> decided = string.IsNullOrWhiteSpace(listed)
+                    ? new List<TestListener>()
+                    : CdpGuard.ParseTestListeners(listed, CdpGuard.RealArgvPorts(VsCodeSetup.CandidatePaths()));
                 Interlocked.CompareExchange(ref _allowance, decided, null);
                 return Volatile.Read(ref _allowance);
             }
