@@ -2,7 +2,7 @@
 import copy
 import unittest
 
-from prove_script_observation import compare_observed
+from prove_script_observation import compare_observed, verify_recording_modes
 
 
 class ScriptObservationTest(unittest.TestCase):
@@ -20,6 +20,17 @@ class ScriptObservationTest(unittest.TestCase):
 
     def test_source_only_differences_allowed(self):
         compare_observed(self.traced, self.disabled)
+
+    def test_recording_modes(self):
+        off = {"draws": 0, "events": 0, "unobservedDraws": 1, "unobservedEvents": 2}
+        verify_recording_modes(self.traced[-1], off)
+        for marker in ("unobservedDraws", "unobservedEvents"):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "trace-on carries a trace-off counter"):
+                verify_recording_modes({**self.traced[-1], marker: 0}, off)
+        for counter in ("draws", "events"):
+            for value in (False, 0.0, "0", None, 1):
+                with self.subTest(counter=counter, value=value), self.assertRaisesRegex(ValueError, counter + " must be integer zero"):
+                    verify_recording_modes(self.traced[-1], {**off, counter: value})
 
     def test_independent_changes_fail_at_the_affected_record(self):
         for index, field, altered in (

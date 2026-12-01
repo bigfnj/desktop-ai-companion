@@ -34,9 +34,18 @@ def read_trace(path):
     return physical, rows
 
 
+def verify_recording_modes(traced_footer, withheld_footer):
+    require(not {"unobservedEvents", "unobservedDraws"}.intersection(traced_footer),
+            "trace-on carries a trace-off counter")
+    for field in ("draws", "events"):
+        require(type(withheld_footer.get(field)) is int and withheld_footer[field] == 0,
+                "trace-off " + field + " must be integer zero")
+
+
 def prove_pair(driver, compare, traced, withheld, enabled, expected_scenario, rng, ticks):
     raw, on = traced
     _, off = withheld
+    verify_recording_modes(on[-1], off[-1])
     runtime = on[0]["runtime"]
     require(runtime in ("oracle", "host"), "unknown runtime")
     try:
