@@ -33372,6 +33372,22 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: a held folder cannot be renamed during a callback, and the write lands in it'),
+    # Codex B's review of 6b9dfbf8 (lanes/broker/REVIEW-tick-correction.md): a kept copy is named only where its rename
+    # proved it, and an unaccounted-for backup is never a success. "bl/c r4 fix2:" for one --only.
+    ('bl/c r4 fix2: K1 displaced bytes gone at the rename are reported under the backup name again',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                if (renamed.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true };\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: a kept copy is named only when its rename proved it: absent at the rename is missing, changed is unresolved'),
+    ('bl/c r4 fix2: K2 an unresolved backup still lets the replace say done',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                if (settled.Unresolved)\n',
+     b'                if (settled == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: displaced bytes that cannot be verified at settlement make the replace a conflict, named unverified'),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -885,6 +885,44 @@ namespace DesktopAICompanion
                     check("catalog install: a replace is refused when the folder its names reach is no longer the held one at the replace (" + rebound + ")",
                           rebound.Result == CatalogActResult.Unsafe && Sha(file) == shaA && Names(folder) == "animations.xml");
 
+                    // Codex B's review of 6b9dfbf8: a kept copy is named only where the handle that renamed it proved the bytes.
+                    // Displaced bytes already gone at the rename are Missing (the review's own input: an absent backup name),
+                    // and bytes that changed before the rename are Unresolved, never a verified copy.
+                    clean();
+                    CatalogDisplaced goneAtRename = fox.KeepAs("unused-backup.replaced", "animations.xml", shaA);
+                    File.WriteAllBytes(Path.Combine(folder, "moved-backup.replaced"), b);
+                    CatalogDisplaced changedAtRename = fox.KeepAs("moved-backup.replaced", "animations.xml", shaA);
+                    check("catalog install: a kept copy is named only when its rename proved it: absent at the rename is missing, changed is unresolved (" +
+                          goneAtRename.Describe() + "; " + changedAtRename.Describe() + ")",
+                          goneAtRename.Missing && goneAtRename.Name == null && !goneAtRename.Unresolved &&
+                          !changedAtRename.Missing && changedAtRename.Unresolved && changedAtRename.Unverified &&
+                          changedAtRename.Name == "moved-backup.replaced" && Names(folder) == "moved-backup.replaced");
+
+                    // ...and a replace whose displaced bytes cannot be verified when they are settled says Conflict, naming
+                    // them unverified, never Done (an approved file's backup held by another program at the settlement).
+                    clean();
+                    put(a);
+                    FileStream backupHolder = null;
+                    var heldIntents = new List<CatalogReplaceIntent>();
+                    CatalogAct unverifiedKeep;
+                    try
+                    {
+                        unverifiedKeep = fox.WriteIfUnchanged("animations.xml", c, fox.Observe("animations.xml"), false, new CatalogWriteHooks
+                        {
+                            BeforeReplace = heldIntents.Add,
+                            AfterReplace = delegate (string target)
+                            {
+                                backupHolder = new FileStream(Path.Combine(folder, heldIntents[0].Backup), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                            },
+                        });
+                    }
+                    finally { if (backupHolder != null) backupHolder.Dispose(); }
+                    string heldBackup = heldIntents.Count == 1 ? heldIntents[0].Backup : "no intent";
+                    check("catalog install: displaced bytes that cannot be verified at settlement make the replace a conflict, named unverified (" +
+                          unverifiedKeep + ")",
+                          unverifiedKeep.Result == CatalogActResult.Conflict && unverifiedKeep.Kept == heldBackup && unverifiedKeep.KeptUnverified &&
+                          Sha(file) == shaC && Sha(Path.Combine(folder, heldBackup)) == shaA);
+
                     // Containment (amendment A3): the held folder cannot move, and a temporary file outside it is refused.
                     clean();
                     put(a);
@@ -964,6 +1002,10 @@ namespace DesktopAICompanion
                       rootLinked && throughLink != null && throughLink.Result == CatalogActResult.Done && retargeted == "retargeted" &&
                       Sha(file) == shaC && Names(folder) == (innerLinked ? "animations.xml, lnk" : "animations.xml") &&
                       Sha(Path.Combine(decoyFox, "animations.xml")) == shaB && Names(decoyFox) == "animations.xml");
+                // Isolated: whatever that leg's operation left in the folder (a mutant's orphaned temporary file) goes now, so
+                // the listing below starts from its own known contents and a mutant fails the leg above alone.
+                foreach (string leftover in Directory.GetFiles(folder)) File.Delete(leftover);
+                File.WriteAllBytes(file, c);
 
                 // ListFolder: every entry by its library path, folders descended through held handles, links not followed.
                 File.WriteAllText(Path.Combine(folder, "notes.txt"), "mine");

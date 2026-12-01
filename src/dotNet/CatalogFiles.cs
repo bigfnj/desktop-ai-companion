@@ -82,11 +82,17 @@ namespace DesktopAICompanion
         public bool Missing;
         public string Name;
         public bool Unverified;
+        /// <summary>The displaced bytes could not be accounted for: a rename or removal found other bytes (Changed), a
+        /// path outside the held folder (Unsafe), or a file it could not read. <see cref="Name"/> is then where they were
+        /// last seen, unverified. Like Missing, never a success (Codex B's review of 6b9dfbf8).</summary>
+        public bool Unresolved;
+        public string Reason = "";
 
         public string Describe()
         {
             if (Removed) return "the app's earlier copy was removed";
             if (Missing) return "the bytes it replaced could not be found";
+            if (Unresolved) return "the bytes it replaced could not be accounted for (last seen as " + Name + ", unverified: " + Reason + ")";
             return "the bytes it replaced were kept as " + Name + (Unverified ? " (unverified)" : "");
         }
     }
@@ -97,7 +103,11 @@ namespace DesktopAICompanion
     /// own (a written row, A7 "row") or a file the user agreed to have replaced (A7 "approved").</summary>
     internal sealed class CatalogReplaceIntent
     {
+        /// <summary>The folder as the caller named it, for the user.</summary>
         public string Folder = "";
+        /// <summary>The held folder's final path, where the operation went. What consumes the intent must hold that
+        /// folder again by its own handle before acting on it (Codex B's review of 6b9dfbf8).</summary>
+        public string OperationFolder = "";
         public string File = "";
         public string Backup = "";
         public CatalogFileObservation Expected;
@@ -339,11 +349,15 @@ namespace DesktopAICompanion
                     if (hooks.BeforeReplace != null)
                         hooks.BeforeReplace(new CatalogReplaceIntent
                         {
-                            Folder = Path, File = name, Backup = backupName, Expected = expected, NewSha = newSha, OldProven = oldProven,
+                            Folder = Path, OperationFolder = FinalPath, File = name, Backup = backupName, Expected = expected,
+                            NewSha = newSha, OldProven = oldProven,
                         });
-                    // Bound at the replace itself, after the intent callback: File.Replace resolves the temporary file, the
+                    // Checked at the replace itself, after the intent callback: File.Replace resolves the temporary file, the
                     // target and the backup by name again, so the folder those names reach must still be the held one, the
-                    // temporary file still this call's, and the target still what the caller decided on.
+                    // temporary file still this call's, and the target still what the caller decided on. STATED LIMIT: this is
+                    // a PREFLIGHT identity check before a by-name replace, not an atomic binding of the leaf names (the probe
+                    // handles close before File.Replace opens the names again); a late change is caught by the read-back and
+                    // the backup handling below, and by the intent's recovery after a crash.
                     string unbound = Bind();
                     if (unbound == null) unbound = CatalogFiles.SameFileAt(tempPath, tempIdentity, FinalPath);
                     if (unbound != null)
@@ -396,6 +410,13 @@ namespace DesktopAICompanion
                 if (settled.Missing)
                     return CatalogFiles.Act(CatalogActResult.Conflict, after,
                         name + " was replaced, and " + settled.Describe() + " under " + backupName + ", so the earlier version is not accounted for");
+                if (settled.Unresolved)
+                {
+                    CatalogAct unresolved = CatalogFiles.Act(CatalogActResult.Conflict, after, name + " was replaced, and " + settled.Describe());
+                    unresolved.Kept = settled.Name;
+                    unresolved.KeptUnverified = true;
+                    return unresolved;
+                }
                 CatalogAct done = CatalogFiles.Act(CatalogActResult.Done, after, "");
                 done.Kept = settled.Name;
                 done.KeptUnverified = settled.Unverified;
@@ -423,7 +444,8 @@ namespace DesktopAICompanion
                 CatalogAct removed = RemoveIfUnchanged(backupName, expected.Hash);
                 if (removed.Result == CatalogActResult.Done) return new CatalogDisplaced { Removed = true };
                 if (removed.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true };
-                if (removed.Result != CatalogActResult.Changed) return new CatalogDisplaced { Name = backupName, Unverified = true };
+                if (removed.Result != CatalogActResult.Changed)
+                    return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = removed.ToString() };
                 return KeepAs(backupName, name, removed.Now.Hash);
             }
             return KeepDisplaced(backupName, name);
@@ -435,24 +457,27 @@ namespace DesktopAICompanion
         {
             CatalogFileObservation seen = Observe(backupName);
             if (seen.State == CatalogFileState.Absent) return new CatalogDisplaced { Missing = true };
-            if (seen.State != CatalogFileState.Hashed) return new CatalogDisplaced { Name = backupName, Unverified = true };
+            if (seen.State != CatalogFileState.Hashed)
+                return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = seen.ToString() };
             return KeepAs(backupName, name, seen.Hash);
         }
 
-        private CatalogDisplaced KeepAs(string backupName, string name, string keepSha)
+        /// <summary>Rename the displaced bytes <paramref name="backupName"/>, which were seen to hash to
+        /// <paramref name="keepSha"/>, to the first free <c>&lt;name&gt;.kept-&lt;n&gt;</c>, through the handle that proves
+        /// them. A kept name is returned only when that handle proved the bytes there: Done names the new name; Exists for
+        /// every n leaves them, proved, under the backup name. Gone by the time of the rename is Missing; any other answer
+        /// (Changed, Unsafe, unreadable) is Unresolved, never a verified copy (Codex B's review of 6b9dfbf8: AlreadyAbsent
+        /// was answered with the backup name, unverified false).</summary>
+        internal CatalogDisplaced KeepAs(string backupName, string name, string keepSha)
         {
             for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
             {
                 string keptName = name + ".kept-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 CatalogAct renamed = RenameIfUnchanged(backupName, keepSha, keptName);
                 if (renamed.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = keptName };
-                if (renamed.Result != CatalogActResult.Exists)
-                    return new CatalogDisplaced
-                    {
-                        Name = backupName,
-                        Unverified = renamed.Result == CatalogActResult.Unreadable || renamed.Result == CatalogActResult.InUse ||
-                            renamed.Result == CatalogActResult.NotAFile,
-                    };
+                if (renamed.Result == CatalogActResult.Exists) continue;
+                if (renamed.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true };
+                return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = renamed.ToString() };
             }
             return new CatalogDisplaced { Name = backupName };
         }
