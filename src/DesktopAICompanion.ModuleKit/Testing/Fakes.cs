@@ -48,10 +48,11 @@ namespace DesktopAICompanion.ModuleKit.Testing
             return key != null && _values.TryGetValue(key, out value) ? value : fallback;
         }
 
-        /// <summary>Parsed with the invariant culture, the culture every writer of an integer setting formats with (the
-        /// options pane when it clamps a bounded field, ModuleKit's SpeechStyleSettings, AgentBroker's BrokerSettings), as
-        /// MemoryModuleSettings and, from host 1.14.0, the host's own settings do (F-A18). The current culture rejected the
-        /// ASCII "-7" those writers store in ar-EG, fa-IR and he-IL.</summary>
+        /// <summary>Parsed with the invariant culture (F-A18), as MemoryModuleSettings and, from host 1.14.0, the host's own
+        /// settings do. The in-tree writers store integers in it: the host's options pane for every Int field from 1.14.0
+        /// (before that it stored some typed text raw), ModuleKit's SpeechStyleSettings and AgentBroker's BrokerSettings. The
+        /// two parses differ only in their sign symbols; the current culture rejects an ASCII "-7" in ar-EG, fa-IR and
+        /// he-IL.</summary>
         public int GetInt(string key, int fallback)
         {
             int parsed;

@@ -728,10 +728,12 @@ namespace DesktopAICompanion
             AssertTrue(fake.Save(), "A plain Save on the fake failed.");
             AssertEqual("", fake.Get("cleared", "fallback"), "The cleared key did not survive Save as \"\".");
 
-            // A negative integer round-trips in every culture (F-A18). Every writer of an integer setting formats with the
-            // invariant culture, so every reader parses with it: MemoryModuleSettings always did, while FakeModuleSettings (and
-            // the host, until 1.14.0) parsed with the current culture, which in ar-EG, fa-IR and he-IL rejects the ASCII -7.
-            // WITNESS first: the current-culture parse rejects it in at least one of the five, so the culture axis is live.
+            // A negative integer round-trips in every culture (F-A18). The in-tree writers store integers in the invariant
+            // culture (the host's options pane for every Int field from host 1.14.0, SpeechStyleSettings, BrokerSettings),
+            // so every reader parses with it: MemoryModuleSettings always did, while FakeModuleSettings (and the host, until
+            // 1.14.0) parsed with the current culture, which in ar-EG, fa-IR and he-IL rejects the ASCII -7. WITNESS first:
+            // the current-culture parse rejects it in at least one of the five, so the culture axis is live. The failure
+            // text formats what was read with the invariant culture, so it does not print -7 in the culture under test.
             string stored = (-7).ToString(System.Globalization.CultureInfo.InvariantCulture);
             System.Globalization.CultureInfo startCulture = System.Globalization.CultureInfo.CurrentCulture;
             string[] cultures = { "sv-SE", "fi-FI", "ar-EG", "fa-IR", "he-IL" };
@@ -753,12 +755,14 @@ namespace DesktopAICompanion
                     System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
                     var memoryNegative = new MemoryModuleSettings();
                     memoryNegative.Set("n", stored);
-                    AssertEqual(-7, memoryNegative.GetInt("n", 999),
-                        "MemoryModuleSettings did not read the invariant -7 back under " + name + ".");
+                    int memoryRead = memoryNegative.GetInt("n", 999);
+                    AssertTrue(memoryRead == -7, "MemoryModuleSettings did not read the invariant -7 back under " + name +
+                        "; it read " + memoryRead.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
                     var fakeNegative = new FakeModuleSettings();
                     fakeNegative.Set("n", stored);
-                    AssertEqual(-7, fakeNegative.GetInt("n", 999),
-                        "FakeModuleSettings did not read the invariant -7 back under " + name + ".");
+                    int fakeRead = fakeNegative.GetInt("n", 999);
+                    AssertTrue(fakeRead == -7, "FakeModuleSettings did not read the invariant -7 back under " + name +
+                        "; it read " + fakeRead.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
                 }
             }
             finally { System.Globalization.CultureInfo.CurrentCulture = startCulture; }
