@@ -28828,6 +28828,19 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--shimeji-window-selftest", "dp-shimeji-window-selftest.txt",
      "uninstall: WITNESS a birth queued for the next step is found, and removing another type leaves it pending"),
+    # N-bd-w14-review-08 (marathon 1201, host lane): the uninstall drops every queued birth, whatever its type, once the id
+    # it names has an installed entry. The 'another type' witness named "sp-other", which has no entry, so it declined
+    # nothing under this mutant; it now uninstalls Cube, a third installed type with its own registry and tick entries.
+    # Births only: retirement keeps the real selection. A first version changed the shared selection, which retired
+    # every type, so the transformed-companion leg also threw on the kept Alpha's spawn (FIRED-IN-GROUP, 2 labels).
+    ("bd-w14-review-08: an uninstall drops every queued birth regardless of its type (N-bd-w14-review-08)",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            int dropped = host.RemovePendingBirths(ofType);\n',
+     b'            int dropped = host.RemovePendingBirths(delegate (Shimeji.TickHostType t) { foreach (CompanionTypeRegistry.Entry e in '
+     b'entries.Values) if (IsOfInstalledType(e, typeId)) return true; return false; });\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--shimeji-window-selftest", "dp-shimeji-window-selftest.txt",
+     "uninstall: WITNESS a birth queued for the next step is found, and removing another type leaves it pending"),
     # ---- burndown/w12-shimeji-host-1 ----
     # N-bd-w11-shimeji-host-1-01: each path argument of --shimeji-parity-run that names nothing is refused by name with
     # exit 2 and no trace. Each case narrows one argument's catch filter to nothing, so that argument's exception escapes
@@ -30706,9 +30719,11 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      # A documented two-label owner since lane bl/d (round 2): occlusion off also takes the cover check's character
-     # window off its surface (N-audit-1106-230), which needs a covering window to be reported.
+     # window off its surface (N-audit-1106-230), which needs a covering window to be reported. Three labels since
+     # N-bd-int-w3-03 (marathon 1201): the covered pet's real step is never dropped either.
      ("ride: POSITIVE CONTROL a visible, uncloaked, titled window over the ridden window's top edge covers it (",
-      "cover: a window over a padded pet's CHARACTER covers its surface")),
+      "cover: a window over a padded pet's CHARACTER covers its surface",
+      "ride: a window over the ridden window's top edge ends the ride")),
     # The seam is dead: CheckTopWindow walks the live desktop whatever the self-test set. The positive control's "without
     # it" leg leaves its shown cover probe out of the list, and the live walk finds it anyway: the probe is a tool window
     # raised to HWND_TOP while the never-shown ridden window sits near the bottom of the z-order (measured 2026-11-14, cloak
@@ -30769,6 +30784,34 @@ CASES = (
      # pet through RiseDetect too.
      ("hang: POSITIVE CONTROL a rising pet hangs from the same window once its cloak is lifted (",
       "frame: a classic pet hangs from a sizable window's VISIBLE underside")),
+    # N-bd-int-w3-03 (marathon 1201, host lane): NextStep's drop when the window a pet stands on is covered. Every check
+    # above asks CheckTopWindow directly, so a mutant that deleted the drop, or always took the follow path, passed them
+    # all. The ride leg "a window over the ridden window's top edge ends the ride" runs the real step on a staged sit with
+    # a window gravity edge to a fall; under either mutant the covered pet stays on the window in its sit, and that leg
+    # alone fails. "bd-int-w3-03:" for one --only.
+    ("bd-int-w3-03: a covered pet is never dropped (the drop branch is gone)",
+     FORMCOMPANION_CS,
+     b'                        else\n'
+     b'                        {\n'
+     b'                            hwndWindow = (IntPtr)0;\n'
+     b'                            int gravityNextOnWindow = Animations.SetNextGravityAnimation(\n'
+     b'                                CurrentAnimation.ID, TNextAnimation.TOnly.WINDOW);\n'
+     b'                            // Same reasoning as the floor case above: a respawn ends the tick.\n'
+     b'                            SetNewAnimation(gravityNextOnWindow);\n'
+     b'                            if (gravityNextOnWindow < 0) return;\n'
+     b'                            bNewAnimation = true;\n'
+     b'                        }\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "ride: a window over the ridden window's top edge ends the ride"),
+    ("bd-int-w3-03: a covered pet always takes the follow path",
+     FORMCOMPANION_CS,
+     b'                        if (FollowWindow())\n',
+     b'                        if (FollowWindow() || true)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "ride: a window over the ridden window's top edge ends the ride"),
 
     # ---- lane bl/b ----
     # Backlog burn-down 2026-11-25, lane B (shimeji-host). Each case is the defect its item named, put back; labels are
@@ -31196,6 +31239,10 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "host-a11y: settings: a failed replacement write keeps the failed-load guard"),
+    # N-bd-int-w3-14 (marathon 1201, host lane): the check no longer times a 1.5 s window, which a slow box could let this
+    # mutant pass. It waits until the second save has asked for the lock (BeforeLockForSelfTest) and then until it is
+    # blocked (ThreadState WaitSleepJoin) or holds the lock (InsideLockForSelfTest), so with the lock removed the second
+    # save always reports holding it inside the first's save, however fast or slow the box.
     ("host-a11y: H-2 saves to one path are not serialized",
      COMPANION_HOST,
      b"                    lock (_lock)\n",
