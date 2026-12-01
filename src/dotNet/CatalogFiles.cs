@@ -1137,6 +1137,22 @@ namespace DesktopAICompanion
             return null;
         }
 
+        /// <summary>The real path of what <paramref name="path"/> names, read through a handle that FOLLOWS links, without
+        /// the "\\?\" prefix; null when it cannot be opened. Two paths name the same place only when their real paths do.</summary>
+        internal static string RealPath(string path)
+        {
+            using (SafeFileHandle probe = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting,
+                       FileFlagBackupSemantics, IntPtr.Zero))
+            {
+                if (probe.IsInvalid) return null;
+                string final = FinalPathOf(probe);
+                if (final == null) return null;
+                if (final.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + final.Substring(8);
+                if (final.StartsWith(@"\\?\", StringComparison.Ordinal)) return final.Substring(4);
+                return final;
+            }
+        }
+
         internal static string Win32Message(int error)
         {
             if (error == ErrorSharingViolation || error == ErrorLockViolation) return InUseReason;

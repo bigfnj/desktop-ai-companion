@@ -229,6 +229,9 @@ namespace DesktopAICompanion
         public readonly List<string> DropIds = new List<string>();
         public readonly List<TickRemoval> Removals = new List<TickRemoval>();
         public readonly List<CatalogLeft> Left = new List<CatalogLeft>();
+        /// <summary>What recovery (reconciliation) kept while this plan was made: history, reported with the outcome, never
+        /// part of what the plan is compared on.</summary>
+        public readonly List<CatalogLeft> Recovered = new List<CatalogLeft>();
         /// <summary>Other library copies of this pack's members ("key: id"), reported and never touched.</summary>
         public readonly List<string> Shadowed = new List<string>();
         public readonly List<string> Blocked = new List<string>();
@@ -259,6 +262,9 @@ namespace DesktopAICompanion
                 foreach (string d in DropIds) sb.Append("\nD ").Append(d.ToLowerInvariant());
                 foreach (TickRemoval r in Removals) sb.Append("\nR ").Append(r.File.ToLowerInvariant()).Append('|').Append(r.Sha256);
                 foreach (string b in Blocked) sb.Append("\nB ").Append(b);
+                // The files the operation would leave, with their reasons (Codex B's review of 80ca4d63: a note that
+                // appeared in a dropped helper's folder while the question was open passed the comparison).
+                foreach (CatalogLeft l in Left) sb.Append("\nL ").Append(l.Path.ToLowerInvariant()).Append('|').Append(l.Reason).Append('|').Append(l.Detail);
                 return sb.ToString();
             }
         }
@@ -994,6 +1000,10 @@ namespace DesktopAICompanion
         /// wait for the lease) and show that SetAside's handle-bound check alone refuses it.</summary>
         internal static Action<string> SetAsideRaceSeam;
 
+        /// <summary>Self-test only, null in the product: called inside SetAside while the damage evidence (intent, conflict
+        /// marker) is held still and has been read once more, immediately before the record is replaced.</summary>
+        internal static Action<string> SetAsideHeldSeam;
+
         /// <summary>Self-test only: a FRESH engine, as after a restart (amendments A2, A6, A7). The engine keeps no state
         /// in memory between operations (the lease replaced round two's in-process busy set), so there is nothing to drop;
         /// the call marks the legs that mean a restart.</summary>
@@ -1369,7 +1379,7 @@ namespace DesktopAICompanion
             foreach (CatalogPackFile m in members) plan.Members.Add(m.Clone());
             if (reconcile)
             {
-                string unsettled = Reconcile(plan.Entry, libraryRoot, null, plan.Left);
+                string unsettled = Reconcile(plan.Entry, libraryRoot, null, plan.Recovered);
                 if (unsettled != null) plan.Blocked.Add(unsettled);
             }
             plan.Record = ReadRecord(plan.Entry, libraryRoot);
@@ -1404,6 +1414,11 @@ namespace DesktopAICompanion
                         break;
                     }
             }
+            // The operation is decided before a damaged record stops the plan, so a set-aside records an update of an
+            // installed companion as an update (Codex B's review of 80ca4d63: the fresh record said install, and the
+            // unfinished card reads it).
+            plan.Operation = (plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Record.Installed != null) ||
+                CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, FileName)).State != CatalogFileState.Absent ? "update" : "install";
             if (plan.RecordProblem != null) return plan;
 
             CatalogInstallRecord record = plan.ValidRecord;
@@ -1558,14 +1573,10 @@ namespace DesktopAICompanion
                         outcome.Refusal = "the record of what the app installed for " + display + " was repaired while you were deciding, so nothing was set aside and nothing was written; try again";
                         return null;
                     }
-                    if (!string.Equals(DamageSignature(plan.Entry, libraryRoot), damageSeen, StringComparison.Ordinal))
-                    {
-                        outcome.Refusal = "the record changed while you were deciding, so nothing was set aside and nothing was written";
-                        return null;
-                    }
+                    // The damage as asked about is compared, held still, by SetAside itself, right before the change.
                     Action<string> race = SetAsideRaceSeam;
                     if (race != null) race(plan.Entry);
-                    refused = SetAside(plan.Entry, libraryRoot, plan.SetAsideFile, plan.SetAsideSha, plan.Operation, null, out kept);
+                    refused = SetAside(plan.Entry, libraryRoot, plan.SetAsideFile, plan.SetAsideSha, plan.Operation, damageSeen, null, out kept);
                 }
                 if (refused != null)
                 {
@@ -1658,7 +1669,8 @@ namespace DesktopAICompanion
         /// does bl/c's file or the conflict marker go aside. The fresh record has nothing installed, no rows, and the
         /// operation the plan was for under way. Null, or why nothing was set aside.
         /// </summary>
-        internal static string SetAside(string entryId, string libraryRoot, string file, string consentSha, string operation, CatalogSeams seams, out string kept)
+        internal static string SetAside(string entryId, string libraryRoot, string file, string consentSha, string operation, string damageSeen,
+            CatalogSeams seams, out string kept)
         {
             kept = null;
             var reservation = new List<string>();
@@ -1684,8 +1696,38 @@ namespace DesktopAICompanion
             }
             var fresh = new CatalogInstallRecord { Entry = entryId, Pending = new CatalogPending { Operation = operation == "update" ? "update" : "install" } };
             fresh.Released.AddRange(reservation);
-            var guard = new RecordGuard(entryId, libraryRoot, before.Observation);
-            string stop = guard.Write(fresh, seams, null);
+            // Bound through the change (Codex B's review of 80ca4d63): the damage that authorized this set-aside is held
+            // still while the record is retired. The intent and the conflict marker, where they exist, are held open against
+            // writes and deletes; the whole damage is read once more; only then is the record replaced, itself bound to the
+            // bytes the question was about. A repaired or different damage keeps the record as it is, and the copy goes.
+            var held = new List<FileStream>();
+            string stop;
+            try
+            {
+                foreach (string name in new[] { IntentFileName, ConflictFileName })
+                {
+                    try { held.Add(new FileStream(MemberPath(libraryRoot, entryId, name), FileMode.Open, FileAccess.Read, FileShare.Read)); }
+                    catch (FileNotFoundException) { }
+                    catch (DirectoryNotFoundException) { }
+                    catch (Exception ex)
+                    {
+                        if (!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw;
+                        DropCopy(entryId, libraryRoot, kept, consentSha);
+                        return "the record's conflict state could not be held still (" + ex.Message + "), so nothing was set aside and nothing was written";
+                    }
+                }
+                if (!string.Equals(DamageSignature(entryId, libraryRoot), damageSeen, StringComparison.Ordinal))
+                {
+                    DropCopy(entryId, libraryRoot, kept, consentSha);
+                    return "the record was repaired or changed while you were deciding, so nothing was set aside and nothing was written";
+                }
+                Action<string> whileHeld = SetAsideHeldSeam;
+                if (whileHeld != null) whileHeld(entryId);
+                var guard = new RecordGuard(entryId, libraryRoot, string.Equals(file, RecordFileName, StringComparison.OrdinalIgnoreCase)
+                    ? new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = consentSha } : before.Observation);
+                stop = guard.Write(fresh, seams, null);
+            }
+            finally { foreach (FileStream h in held) h.Dispose(); }
             if (stop != null) return "the damaged record could not be replaced (" + stop + "); its copy is kept as " + kept;
             open = CatalogFiles.OpenFolder(libraryRoot, entryId);
             if (open.Folder == null) return entryId + " " + open.Reason;
@@ -1702,6 +1744,14 @@ namespace DesktopAICompanion
                     }
             }
             return null;
+        }
+
+        /// <summary>Remove the set-aside copy this call made, through the handle that proves it holds the copied bytes.</summary>
+        private static void DropCopy(string entryId, string libraryRoot, string copy, string sha)
+        {
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entryId);
+            if (open.Folder == null) return;
+            using (CatalogFolder folder = open.Folder) folder.RemoveIfUnchanged(copy, sha);
         }
 
         /// <summary>Whether the plan may run with <paramref name="consent"/>: no damaged record, nothing unreadable, and
@@ -1742,6 +1792,7 @@ namespace DesktopAICompanion
                     outcome.Refusal = "your companion library changed since the plan was made, so nothing was written; try again";
                     return outcome;
                 }
+                outcome.Left.AddRange(plan.Recovered);
                 outcome.Left.AddRange(plan.Left);
                 var guard = new RecordGuard(plan.Entry, libraryRoot, plan.Record.Observation);
                 string stop = guard.Check();

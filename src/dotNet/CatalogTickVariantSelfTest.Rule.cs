@@ -46,10 +46,7 @@ namespace DesktopAICompanion
             int at = Array.IndexOf(args, PeerFlag);
             if (at < 0 || args.Length < at + 5) return 2;
             string op = args[at + 1], library = args[at + 2], argument = args[at + 3], output = args[at + 4];
-            string temp = Path.GetFullPath(Path.GetTempPath());
-            if (!Path.GetFullPath(library).StartsWith(temp, StringComparison.OrdinalIgnoreCase) ||
-                !Path.GetFullPath(output).StartsWith(temp, StringComparison.OrdinalIgnoreCase))
-                return 3;
+            if (!PeerConfined(library, output)) return 3;
             string result;
             switch (op)
             {
@@ -67,15 +64,55 @@ namespace DesktopAICompanion
                     if (!int.TryParse(argument, out milliseconds)) return 2;
                     using (IDisposable lease = CatalogTickInstall.AcquireLease(library, 5000))
                     {
-                        File.WriteAllText(output, lease == null ? "busy" : "held");
+                        if (!WritePeerResult(output, lease == null ? "busy" : "held")) return 4;
                         if (lease != null) System.Threading.Thread.Sleep(milliseconds);
                     }
                     return 0;
                 default:
                     return 2;
             }
-            File.WriteAllText(output, result + "|pid=" + System.Diagnostics.Process.GetCurrentProcess().Id);
-            return 0;
+            return WritePeerResult(output, result + "|pid=" + System.Diagnostics.Process.GetCurrentProcess().Id) ? 0 : 4;
+        }
+
+        /// <summary>The peer's result, created NEW (an existing file is never replaced); false when it could not be.</summary>
+        private static bool WritePeerResult(string output, string text)
+        {
+            try
+            {
+                byte[] bytes = new UTF8Encoding(false).GetBytes(text);
+                using (var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None)) file.Write(bytes, 0, bytes.Length);
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        /// <summary>
+        /// Whether the peer may act (Codex B's review of 80ca4d63: the lexical TEMP check did not establish physical
+        /// containment): the library must be "library" in a fixture folder named "dp-tickvariant-..." directly in TEMP, the
+        /// output directly in that fixture, and the REAL paths (read through handles that follow links) must say the same,
+        /// so a link anywhere on the way, the fixture or the library being one, is refused.
+        /// </summary>
+        private static bool PeerConfined(string library, string output)
+        {
+            string temp, lib, fixture, outDir;
+            try
+            {
+                temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\');
+                lib = Path.GetFullPath(library).TrimEnd('\\');
+                fixture = Path.GetDirectoryName(lib);
+                outDir = Path.GetDirectoryName(Path.GetFullPath(output));
+            }
+            catch (Exception) { return false; }
+            if (fixture == null || !string.Equals(Path.GetDirectoryName(fixture), temp, StringComparison.OrdinalIgnoreCase) ||
+                !Path.GetFileName(fixture).StartsWith("dp-tickvariant-", StringComparison.Ordinal) ||
+                !string.Equals(Path.GetFileName(lib), "library", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(outDir, fixture, StringComparison.OrdinalIgnoreCase))
+                return false;
+            string realTemp = CatalogFiles.RealPath(temp), realFixture = CatalogFiles.RealPath(fixture), realLibrary = CatalogFiles.RealPath(lib);
+            if (realTemp == null || realFixture == null || realLibrary == null) return false;
+            return string.Equals(realFixture, realTemp.TrimEnd('\\') + "\\" + Path.GetFileName(fixture), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(realLibrary, realFixture + "\\library", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>Start the peer process (this executable, with the run's own TEMP and data root inherited, the run's TEMP as
@@ -95,7 +132,12 @@ namespace DesktopAICompanion
         /// <summary>Run the peer to its end and return what it wrote ("timeout" or "no output" otherwise).</summary>
         private static string RunPeer(string op, string library, string argument)
         {
-            string output = Path.Combine(Path.GetTempPath(), "dp-catalog-peer-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
+            return RunPeer(op, library, argument, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(library)),
+                "dp-catalog-peer-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt"));
+        }
+
+        private static string RunPeer(string op, string library, string argument, string output)
+        {
             using (System.Diagnostics.Process peer = StartPeer(op, library, argument, output))
             {
                 if (!peer.WaitForExit(30000)) { try { peer.Kill(); } catch (Exception) { } return "timeout"; }
@@ -110,7 +152,7 @@ namespace DesktopAICompanion
         /// says it holds it (null when it did not).</summary>
         private static System.Diagnostics.Process HoldLease(string library, int milliseconds)
         {
-            string output = Path.Combine(Path.GetTempPath(), "dp-catalog-hold-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
+            string output = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(library)), "dp-catalog-hold-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
             System.Diagnostics.Process peer = StartPeer("hold", library, milliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture), output);
             var waited = System.Diagnostics.Stopwatch.StartNew();
             while (waited.ElapsedMilliseconds < 20000 && !peer.HasExited)
@@ -478,6 +520,104 @@ namespace DesktopAICompanion
                   (raceAsideOut.Refusal ?? "no refusal") + ")",
                   raceAsideConsent == null && raceAsideOut.Refusal != null && raceAsideOut.Refusal.IndexOf("changed while you were deciding", StringComparison.Ordinal) >= 0 &&
                   !File.Exists(recordFile + ".damaged") && textAt(recordFile) == "{ damaged two");
+
+            // ---- round three, Codex B's review of 80ca4d63 ---------------------------------------------------------------
+            // The retirement is bound to the damage that authorized it through the change: the conflict marker cleared at
+            // the last seam before SetAside keeps the healthy installed record (80ca4d63 retired it).
+            reset();
+            string healthyBytes = bytesAt(recordFile);
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+            TickInstallPlan clearedLate = plan(f.Variant);
+            var clearedLateOut = new TickInstallOutcome();
+            CatalogConsent clearedLateConsent;
+            CatalogTickInstall.SetAsideRaceSeam = delegate (string entry) { File.Delete(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName)); };
+            try { clearedLateConsent = CatalogTickInstall.Ask(ref clearedLate, delegate { return plan(f.Variant); }, library, "Tick pet", yes, clearedLateOut); }
+            finally { CatalogTickInstall.SetAsideRaceSeam = null; }
+            CatalogInstallRecord afterClearedLate = recordNow();
+            check("catalog install: R3 a conflict repaired just before SetAside keeps the healthy installed record (" +
+                  (clearedLateOut.Refusal ?? "no refusal") + ")",
+                  clearedLateConsent == null && clearedLateOut.Refusal != null && clearedLateOut.Refusal.IndexOf("repaired or changed", StringComparison.Ordinal) >= 0 &&
+                  bytesAt(recordFile) == healthyBytes && afterClearedLate != null && afterClearedLate.Installed != null && afterClearedLate.Pending == null &&
+                  !File.Exists(recordFile + ".damaged"));
+            // ...and held still through the record's replacement: the marker cannot be deleted while SetAside retires the record.
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+            TickInstallPlan heldDamage = plan(f.Variant);
+            string deleteDuringRetire = "not tried";
+            var heldDamageOut = new TickInstallOutcome();
+            CatalogTickInstall.SetAsideHeldSeam = delegate (string entry)
+            {
+                try { File.Delete(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName)); deleteDuringRetire = "deleted"; }
+                catch (IOException ex) { deleteDuringRetire = "refused: " + ex.GetType().Name; }
+                catch (UnauthorizedAccessException ex) { deleteDuringRetire = "refused: " + ex.GetType().Name; }
+            };
+            try
+            {
+                CatalogTickInstall.Ask(ref heldDamage, delegate { return plan(f.Variant); }, library, "Tick pet",
+                    delegate (string q) { return q.StartsWith("The record", StringComparison.Ordinal); }, heldDamageOut);
+            }
+            finally { CatalogTickInstall.SetAsideHeldSeam = null; }
+            check("catalog install: R3 the damage that authorized a set-aside is held still while the record is retired (" + deleteDuringRetire + ")",
+                  deleteDuringRetire.StartsWith("refused", StringComparison.Ordinal) && heldDamageOut.SetAsideAs != null &&
+                  File.Exists(recordFile + ".damaged"));
+
+            // The operation is decided before a damaged plan returns: an installed companion's set-aside records an update,
+            // an interrupted first download's an install.
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+            File.WriteAllBytes(mainFile, f.ClassicBytes);
+            TickInstallPlan updateAside = plan(f.Variant);
+            CatalogTickInstall.Ask(ref updateAside, delegate { return plan(f.Variant); }, library, "Tick pet", delegate (string q) { return q.StartsWith("The record", StringComparison.Ordinal); }, new TickInstallOutcome());
+            CatalogInstallRecord updateAsideRecord = recordNow();
+            clear();
+            run(plan(f.Variant), f.Bytes, faultAt("write:" + EntryId));
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+            TickInstallPlan installAside = plan(f.Variant);
+            CatalogTickInstall.Ask(ref installAside, delegate { return plan(f.Variant); }, library, "Tick pet", delegate (string q) { return q.StartsWith("The record", StringComparison.Ordinal); }, new TickInstallOutcome());
+            CatalogInstallRecord installAsideRecord = recordNow();
+            List<CatalogUnfinished> asideCards = CatalogTickInstall.UnfinishedInstalls(library);
+            check("catalog install: R3 a set-aside records the operation it was for: an update of an installed companion, an install of an interrupted download (" +
+                  (updateAsideRecord == null || updateAsideRecord.Pending == null ? "none" : updateAsideRecord.Pending.Operation) + "; " +
+                  (installAsideRecord == null || installAsideRecord.Pending == null ? "none" : installAsideRecord.Pending.Operation) + ")",
+                  updateAsideRecord != null && updateAsideRecord.Pending != null && updateAsideRecord.Pending.Operation == "update" &&
+                  installAsideRecord != null && installAsideRecord.Pending != null && installAsideRecord.Pending.Operation == "install" &&
+                  asideCards.Exists(u => u.Id == EntryId && u.State == CatalogUnfinishedState.Pending && u.Reason == "install"));
+
+            // Execute compares the files the operation would leave with the approved plan's: a note that appears in a dropped
+            // helper's folder while the replace question is open stops the update before any write; on the retry the note is
+            // in the result.
+            reset();
+            File.WriteAllBytes(mainFile, f.ClassicBytes);
+            TickInstallPlan dropAsked = plan(f.Dropped);
+            CatalogConsent dropConsent = CatalogTickInstall.Ask(ref dropAsked, delegate { return plan(f.Dropped); }, library, "Tick pet",
+                delegate (string q) { File.WriteAllText(Path.Combine(helperDir, "notes.txt"), "mine"); return true; }, new TickInstallOutcome());
+            TickInstallOutcome dropStopped = dropConsent == null ? null : CatalogTickInstall.Execute(dropAsked, f.MainOnly, dropConsent, library, f.Bundled, null);
+            bool dropNothing = dropStopped != null && !dropStopped.Complete && dropStopped.Refusal != null &&
+                dropStopped.Refusal.IndexOf("changed since the plan was made", StringComparison.Ordinal) >= 0 && sha(mainFile) == shaOf(f.ClassicBytes);
+            TickInstallPlan dropRetry = plan(f.Dropped);
+            TickInstallOutcome dropDone = agreed(dropRetry, f.MainOnly, null);
+            check("catalog install: R3 Execute compares the files to keep: a note new in a dropped folder stops the update, and the retry lists it (" +
+                  (dropStopped == null ? "not run" : dropStopped.Refusal ?? dropStopped.Error ?? "complete") + "; " + said(dropDone.Left) + ")",
+                  dropNothing && dropDone.Complete && lists(dropDone.Left, HelperId + "\\notes.txt", CatalogLeftReason.NotWritten) &&
+                  File.Exists(Path.Combine(helperDir, "notes.txt")));
+
+            // The peer acts only inside this run's fixture, by real path: a library reached through a junction (lexically a
+            // fixture of its own) is refused, and so is a result file that already exists.
+            string probeFixture = Path.Combine(Path.GetTempPath(), "dp-tickvariant-probe-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string probeLibrary = Path.Combine(probeFixture, "library");
+            Directory.CreateDirectory(probeFixture);
+            bool probeLinked = MakeJunction(probeLibrary, library);
+            string throughLink = probeLinked ? RunPeer("plan", probeLibrary, EntryId) : "no junction";
+            string existingOutput = Path.Combine(Path.GetDirectoryName(library), "dp-catalog-peer-existing.txt");
+            File.WriteAllText(existingOutput, "kept");
+            string overExisting = RunPeer("plan", library, EntryId, existingOutput);
+            bool existingKept = textAt(existingOutput) == "kept";
+            if (File.Exists(existingOutput)) File.Delete(existingOutput);
+            try { if (probeLinked) Directory.Delete(probeLibrary, false); } catch (Exception) { }
+            try { Directory.Delete(probeFixture, false); } catch (Exception) { }
+            check("catalog install: R3 the peer acts only inside this run's fixture by real path, and never over an existing result (" +
+                  throughLink + "; " + overExisting + ")",
+                  probeLinked && throughLink == "exit 3" && overExisting == "exit 4" && existingKept && !Directory.Exists(probeFixture));
 
             // Execute plans again under the lease: a folder that appeared where the plan would create a helper is a changed
             // plan, and nothing is written into it.

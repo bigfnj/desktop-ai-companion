@@ -33145,8 +33145,11 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
      # other.
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
      (
         "tick variant: removing a dropped member deletes only the catalog's files, so a sidecar and its folder stay",
+        'catalog install: R3 Execute compares the files to keep: a note new in a dropped folder stops the update, and the retry lists it',
         'catalog install: S3 a dropped edited member is listed and kept, never asked about or removed, and stays a member of its entry',
      )),
     ('bl/c: an unreadable file reads as absent (re-review 2)',
@@ -33248,9 +33251,12 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
      # other.
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
      (
         'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
         'tick variant: an uninstall removes only the members the record names, and one that fails part way is finished by the next',
+        'catalog install: R3 a set-aside records the operation it was for: an update of an installed companion, an install of an interrupted download',
      )),
     ('bl/c: a cancel leaves its emptied folder behind (re-review 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
@@ -33325,11 +33331,14 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 tick round two): a 5-label owner; every label below fails with this mutant and no
      # other.
+     # Measured (marathon-1201 tick round two): a 6-label owner; every label below fails with this mutant and no
+     # other.
      (
         'tick variant: a release that drops a member is an update, and it removes the member this entry installed',
         "tick variant: removing a dropped member deletes only the catalog's files, so a sidecar and its folder stay",
         'tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it',
         'tick variant: going back to the classic file removes the members the record names, and keeps the record of the classic file',
+        'catalog install: R3 Execute compares the files to keep: a note new in a dropped folder stops the update, and the retry lists it',
         'catalog install: S3 a dropped edited member is listed and kept, never asked about or removed, and stays a member of its entry',
      )),
     ('bl/c: an update removes the members it is writing (review 4)',
@@ -33551,13 +33560,7 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: R3 a set-aside's yes rechecks the damage: a record repaired while asked is not set aside"),
-    ("bl/c r6: the set-aside's yes is not bound to the damage it was asked about",
-     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     b'                    if (!string.Equals(DamageSignature(plan.Entry, libraryRoot), damageSeen, StringComparison.Ordinal))\n',
-     b'                    if (damageSeen == null)\n',
-     HOST_CSPROJ, HOST_DLL,
-     "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: R3 a set-aside's yes is bound to the damage it was asked about"),
+    # bl/c r6: the set-aside's yes is not bound to the damage it was asked about: RETIRED (CLOSED-VERIFIED), round three's second fixup: Ask's own comparison of the damage was subsumed by SetAside's, which reads the damage again while holding it still, right before the change; its case is 'bl/c r7: SetAside does not read the damage again before it retires the record', which grades this leg too.
     ('bl/c r6: Execute does not plan again under the lease',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                if (!string.Equals(now.Signature, plan.Signature, StringComparison.Ordinal))\n',
@@ -33566,8 +33569,11 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
      # other.
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
      (
         'tick variant: an edit between the question and the write stops the update and keeps the newest bytes',
+        'catalog install: R3 Execute compares the files to keep: a note new in a dropped folder stops the update, and the retry lists it',
         'catalog install: R3 Execute plans again under the lease and writes nothing when the library changed since the plan',
      )),
     ('bl/c r6: the uninstall does not look again after its question',
@@ -33577,6 +33583,61 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: 1 an uninstall keeps the main file edited during its question'),
+    # ---- lane bl/c r7 ----
+    # Codex B's review of 80ca4d63 (marathon-1201 tick round three): the set-aside bound to its damage through the change,
+    # the files to keep in the plan's comparison, the operation before a damaged plan returns, and the peer confined to
+    # this run's fixture by real path. "bl/c r7:" for one --only.
+    ('bl/c r7: SetAside does not read the damage again before it retires the record',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (!string.Equals(DamageSignature(entryId, libraryRoot), damageSeen, StringComparison.Ordinal))\n'
+     b'                {\n'
+     b'                    DropCopy',
+     b'                if (damageSeen == null)\n'
+     b'                {\n'
+     b'                    DropCopy',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R3 a conflict repaired just before SetAside keeps the healthy installed record',
+        "catalog install: R3 a set-aside's yes is bound to the damage it was asked about",
+     )),
+    ('bl/c r7: the damage evidence is not held still through the retirement',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    try { held.Add(new FileStream(MemberPath(libraryRoot, entryId, name), FileMode.Open, FileAccess.Read, FileShare.Read)); }\n',
+     b'                    try { held.Add(new FileStream(MemberPath(libraryRoot, entryId, name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)); }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 the damage that authorized a set-aside is held still while the record is retired'),
+    ("bl/c r7: the plan's comparison leaves out the files to keep",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                foreach (CatalogLeft l in Left) sb.Append("\\nL ").Append(l.Path.ToLowerInvariant()).Append(\'|\').Append(l.Reason).Append(\'|\').Append(l.Detail);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 Execute compares the files to keep'),
+    ('bl/c r7: the operation is decided only after a damaged plan returns',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            plan.Operation = (plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Record.Installed != null) ||\n'
+     b'                CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, FileName)).State != CatalogFileState.Absent ? "update" : "install";\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside records the operation it was for'),
+    ('bl/c r7: the peer trusts the lexical path',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickVariantSelfTest.Rule.cs"),
+     b'            return string.Equals(realFixture, realTemp.TrimEnd(\'\\\\\') + "\\\\" + Path.GetFileName(fixture), StringComparison.OrdinalIgnoreCase) &&\n'
+     b'                string.Equals(realLibrary, realFixture + "\\\\library", StringComparison.OrdinalIgnoreCase);\n',
+     b'            return realFixture != null && realLibrary != null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 the peer acts only inside this run's fixture by real path"),
+    ('bl/c r7: the peer writes over an existing result',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickVariantSelfTest.Rule.cs"),
+     b'                using (var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None)) file.Write(bytes, 0, bytes.Length);\n',
+     b'                using (var file = new FileStream(output, FileMode.Create, FileAccess.Write, FileShare.None)) file.Write(bytes, 0, bytes.Length);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 the peer acts only inside this run's fixture by real path"),
     # ---- lane bl/c r5 pane ----
     # The pane's catalog uninstall (design 4.1 items 1 and 10, A5, A6) graded by --wpf-options-selftest, and the module
     # API's refusal (design 2.5) graded by --catalog-selftest. Neither flag loads a module. "bl/c r5 pane:" for one --only.
