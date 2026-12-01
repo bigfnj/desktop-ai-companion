@@ -387,6 +387,18 @@ namespace DesktopAICompanion
             AssertTrue(WavAudio.FromPcm((short[])null, 8000, 1) == null && WavAudio.FromPcm(new short[1], 100, 1) == null
                        && WavAudio.FromPcm(new short[1], 8000, 3) == null && WavAudio.FromPcm(new short[0], 8000, 1) == null,
                 "Bad input (null, an absurd rate, three channels, no samples) did not answer null.");
+            // A partial frame is bad input too (F-A16): an odd-length stereo buffer ends mid-frame, and its data chunk was
+            // written as a size no 4-byte block divides. The float overload delegates to the 16-bit one, so both refuse it.
+            foreach (int partial in new[] { 1, 3, 5 })
+            {
+                AssertTrue(WavAudio.FromPcm(new short[partial], 16000, 2) == null,
+                    "A stereo buffer of " + partial + " 16-bit samples (a partial frame) did not answer null.");
+                AssertTrue(WavAudio.FromPcm(new float[partial], 16000, 2) == null,
+                    "A stereo buffer of " + partial + " float samples (a partial frame) did not answer null.");
+            }
+            byte[] whole = WavAudio.FromPcm(new short[6], 16000, 2);
+            AssertTrue(whole != null && BitConverter.ToInt32(whole, 40) == 12 && BitConverter.ToInt16(whole, 32) == 4,
+                "WITNESS: three whole stereo frames were refused, or did not write a 12-byte data chunk of 4-byte blocks.");
         }
 
         /// <summary>

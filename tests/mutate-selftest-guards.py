@@ -33014,6 +33014,14 @@ CASES = (
      b"            user = WindowsIdentity.GetCurrent().User;\n",
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "64 CrossSessionLock.TryAcquire and Dispose cycles left"),
+    # F-A16: WavAudio accepts a partial stereo frame again (the base had no Length % channels check). The float overload
+    # delegates to the 16-bit one, so this one check covers both; CoreTests' wav audio group asks the 16-bit one first.
+    ("kit-audit-1201: F-A16 WavAudio accepts a partial stereo frame again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "WavAudio.cs"),
+     b"            if (interleaved.Length % channels != 0) return null;\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "16-bit samples (a partial frame) did not answer null."),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
