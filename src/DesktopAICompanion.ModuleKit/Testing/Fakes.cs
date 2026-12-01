@@ -9,10 +9,12 @@ namespace DesktopAICompanion.ModuleKit.Testing
     /// <summary>
     /// An <see cref="IModuleSettings"/> backed by a dictionary — no disk, no host.
     ///
-    /// Under <see cref="RecordingHost"/> it is the module's ONE instance: every GetSettings returns it, where the app
-    /// hands out a fresh instance read from settings.json on every call, so a Set() before Save() shows through every
-    /// handle here and through none but its own there. RecordingHost.GetSettings records why that stays
-    /// (N-audit-1106-379, residue N-bd-coordinator-01).
+    /// Under <see cref="RecordingHost"/> it is the module's STORE, the stand-in for its settings.json, and what
+    /// RecordingHost.SettingsFor returns for a test to seed and assert on. A module does not get it from GetSettings: each
+    /// GetSettings call hands out a fresh handle over it (FakeModuleSettingsHandle, N-bd-coordinator-01), as the app hands
+    /// out a fresh instance read from settings.json on every call, so a module's Set() is seen here, and through any other
+    /// handle, only once that handle has saved it. A Set() made on this store directly (a test seeding) is seen at once
+    /// through every handle that has not Set that key itself.
     /// </summary>
     public sealed class FakeModuleSettings : IModuleSettings
     {
@@ -35,8 +37,10 @@ namespace DesktopAICompanion.ModuleKit.Testing
         /// nothing" (N-blinkingled-02). Two consequences: seed a test's values before the module's first
         /// Save(), or Save() them yourself, or a later failed Save() puts them back too; and a module that
         /// holds ONE handle across a failed write would, under the shipped host, keep reading its own
-        /// edits from that handle, which this fake cannot show at the same time as the disk. It shows the
-        /// disk, because that is the state every later GetSettings and every restart reads.
+        /// edits from that handle. The handle RecordingHost.GetSettings hands out drops them at a failed
+        /// Save() and shows the disk instead, as this store always has (kept when the per-call handle came,
+        /// N-bd-coordinator-01, so the self-tests written against it read the same), because the disk is the
+        /// state every later GetSettings and every restart reads.
         /// </summary>
         public bool FailSaves { get; set; }
 
@@ -89,6 +93,76 @@ namespace DesktopAICompanion.ModuleKit.Testing
         {
             _values.Clear();
             foreach (KeyValuePair<string, string> kv in _saved) _values[kv.Key] = kv.Value;
+        }
+    }
+
+    /// <summary>
+    /// What <see cref="RecordingHost.GetSettings"/> hands out, a new one on every call: a handle over the module's
+    /// <see cref="FakeModuleSettings"/> store that keeps its own unsaved Set() values to itself (N-bd-coordinator-01).
+    /// CompanionHost builds a fresh ModuleSettings from settings.json on every GetSettings, so in the app a Set() on one
+    /// handle is not seen through another handle, or through any later GetSettings, until that handle saves it; this
+    /// handle keeps that. Until this handle came (2026-12-01) every GetSettings returned the store itself, so a module
+    /// that took a second handle and counted on an unsaved Set() from the first passed its self-test and lost the value in
+    /// the app.
+    ///
+    /// READ-THROUGH, where it differs from the host's handle on purpose: a key this handle holds no unsaved value for is
+    /// read from the store on every Get, where the host's handle read the file once, when it was made. A self-test that
+    /// seeds settings through RecordingHost.SettingsFor after Init therefore still reaches the handle the module took at
+    /// Init. AgentFlow's self-tests point the module at their fake CDP servers that way, and on 2026-11-30 a witness build
+    /// whose handle copied the store when it was made dropped that seed: the module used its default port, the owner's
+    /// real editor (AgentFlow's CdpGuard now refuses it under DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT). The same
+    /// copy-at-creation shape failed 52 module self-test assertions on 2026-11-14. The COST is the other side of the same
+    /// gap: a module holding two handles at once sees, through the older one, a value the newer one has since saved, where
+    /// the app's older handle keeps what settings.json held when it was made. A self-test here cannot catch a module that
+    /// relies on that staleness, or one that is hurt by it.
+    ///
+    /// Save() puts this handle's unsaved values into the store and saves the store whole, as the host replaces
+    /// settings.json whole: counted on the store's SaveCount, and failing under its FailSaves, where the store goes back to
+    /// what its last successful Save() left (see FakeModuleSettings.FailSaves). Either way this handle holds nothing
+    /// unsaved afterwards and reads the store again, so after a failed Save() it shows the disk, as the store always has.
+    /// </summary>
+    internal sealed class FakeModuleSettingsHandle : IModuleSettings
+    {
+        private readonly FakeModuleSettings _store;
+        private readonly Dictionary<string, string> _unsaved = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        internal FakeModuleSettingsHandle(FakeModuleSettings store) { _store = store; }
+
+        public string Get(string key, string fallback)
+        {
+            string value;
+            if (key != null && _unsaved.TryGetValue(key, out value)) return value;
+            return _store.Get(key, fallback);
+        }
+
+        /// <summary>Parsed with the invariant culture, as the store's GetInt is (F-A18).</summary>
+        public int GetInt(string key, int fallback)
+        {
+            int parsed;
+            string value = Get(key, null);
+            return value != null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)
+                ? parsed : fallback;
+        }
+
+        public bool GetBool(string key, bool fallback)
+        {
+            bool parsed;
+            string value = Get(key, null);
+            return value != null && bool.TryParse(value, out parsed) ? parsed : fallback;
+        }
+
+        public void Set(string key, string value)
+        {
+            if (key == null) return;
+            // null is stored as "", as the store and the host's settings do (RA-213).
+            _unsaved[key] = value ?? "";
+        }
+
+        public bool Save()
+        {
+            foreach (KeyValuePair<string, string> kv in _unsaved) _store.Set(kv.Key, kv.Value);
+            _unsaved.Clear();
+            return _store.Save();
         }
     }
 

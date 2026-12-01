@@ -763,6 +763,12 @@ namespace DesktopAICompanion
                     int fakeRead = fakeNegative.GetInt("n", 999);
                     AssertTrue(fakeRead == -7, "FakeModuleSettings did not read the invariant -7 back under " + name +
                         "; it read " + fakeRead.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
+                    // The handle RecordingHost.GetSettings hands a module (N-bd-coordinator-01) parses on its own.
+                    IModuleSettings handleNegative = new RecordingHost().GetSettings("n");
+                    handleNegative.Set("n", stored);
+                    int handleRead = handleNegative.GetInt("n", 999);
+                    AssertTrue(handleRead == -7, "RecordingHost's settings handle did not read the invariant -7 back under " + name +
+                        "; it read " + handleRead.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
                 }
             }
             finally { System.Globalization.CultureInfo.CurrentCulture = startCulture; }
@@ -1018,7 +1024,25 @@ namespace DesktopAICompanion
             AssertEqual("pet-aware", tiedOrder[0], "Equal priorities did not keep registration order.");
             AssertEqual(2, tiedOrder.Count, "The tied chain did not run both responders in order.");
 
-            // Settings are shared per module id, so a test can assert what a pane persisted.
+            // ONE HANDLE PER CALL (N-bd-coordinator-01). CompanionHost builds a fresh ModuleSettings from settings.json on
+            // every GetSettings, so a Set() without Save() on one handle never reaches the next one. RecordingHost handed
+            // every call the module's one store until 2026-12-01, so a module that counted on such a value passed here and
+            // lost it in the app. A held handle still reads, for a key it holds nothing unsaved for, what a test seeds into
+            // the store after it was taken (read-through): the module self-tests that seed after Init stand on that. Its
+            // own module id, so the store starts empty, and ahead of the legs below, so each of these three is the first
+            // assertion its mutant breaks.
+            IModuleSettings held = host.GetSettings("handles");
+            host.SettingsFor("handles").Set("seeded", "yes");
+            AssertEqual("yes", held.Get("seeded", null),
+                "A held settings handle did not read a value seeded into the store after it was taken (read-through).");
+            held.Set("k", "unsaved");
+            AssertEqual("fallback", host.GetSettings("handles").Get("k", "fallback"),
+                "A Set() without Save() on one settings handle was seen through the next GetSettings; the host's next handle reads settings.json, which that value never reached.");
+            held.Save();
+            AssertEqual("unsaved", host.GetSettings("handles").Get("k", null),
+                "WITNESS: a value saved on one settings handle was not seen through the next GetSettings.");
+
+            // Settings land in the module's store, one per module id, so a test can assert what a pane persisted.
             IModuleSettings settings = host.GetSettings("probe");
             settings.Set("k", "v");
             settings.Save();

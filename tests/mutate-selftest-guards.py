@@ -30606,6 +30606,49 @@ CASES = (
      b"                try { ((Action<string>)subscriber)(key); }\n",
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "A throwing ContextChanged subscriber escaped into the publisher."),
+    # N-bd-coordinator-01: RecordingHost.GetSettings hands every call the module's one store again, so a Set() without
+    # Save() on one handle shows through the next GetSettings, which CompanionHost's fresh read of settings.json never
+    # does; and the per-call handle's other two halves, reading the store for a key it holds nothing unsaved for, and
+    # Save() putting its values into the store. CoreTests, TestModuleKitRecordingHost, whose first three settings legs
+    # these are, so each mutant fails its own leg first and the group stops there. "bd-coordinator:" for one --only.
+    ("bd-coordinator: RecordingHost.GetSettings hands out the module's shared store again (N-bd-coordinator-01)",
+     MODULEKIT_RECORDING_HOST,
+     b"        public IModuleSettings GetSettings(string moduleId) { return new FakeModuleSettingsHandle(SettingsFor(moduleId)); }\n",
+     b"        public IModuleSettings GetSettings(string moduleId) { return SettingsFor(moduleId); }\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "A Set() without Save() on one settings handle was seen through the next GetSettings"),
+    ("bd-coordinator: a settings handle stops reading through to the store for a key it holds nothing unsaved for (N-bd-coordinator-01)",
+     MODULEKIT_FAKES,
+     b"            if (key != null && _unsaved.TryGetValue(key, out value)) return value;\n"
+     b"            return _store.Get(key, fallback);\n",
+     b"            if (key != null && _unsaved.TryGetValue(key, out value)) return value;\n"
+     b"            return fallback;\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "A held settings handle did not read a value seeded into the store after it was taken (read-through)."),
+    ("bd-coordinator: a settings handle's Save() stops putting its values into the store (N-bd-coordinator-01)",
+     MODULEKIT_FAKES,
+     b"            foreach (KeyValuePair<string, string> kv in _unsaved) _store.Set(kv.Key, kv.Value);\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "WITNESS: a value saved on one settings handle was not seen through the next GetSettings."),
+    # The handle parses integers on its own, with the invariant culture like the store (F-A18). CoreTests' settings
+    # doubles group reads a stored -7 back through a handle under sv-SE, fi-FI, ar-EG, fa-IR and he-IL.
+    ("bd-coordinator: the per-call settings handle parses integers with the current culture (N-bd-coordinator-01, F-A18)",
+     MODULEKIT_FAKES,
+     b"        /// <summary>Parsed with the invariant culture, as the store's GetInt is (F-A18).</summary>\n"
+     b"        public int GetInt(string key, int fallback)\n"
+     b"        {\n"
+     b"            int parsed;\n"
+     b"            string value = Get(key, null);\n"
+     b"            return value != null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)\n",
+     b"        /// <summary>Parsed with the invariant culture, as the store's GetInt is (F-A18).</summary>\n"
+     b"        public int GetInt(string key, int fallback)\n"
+     b"        {\n"
+     b"            int parsed;\n"
+     b"            string value = Get(key, null);\n"
+     b"            return value != null && int.TryParse(value, out parsed)\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "RecordingHost's settings handle did not read the invariant -7 back under"),
     # ---- burndown/integration-step8 ----
     # Plan step 8 item 1, graded through --shimeji-window-selftest. "bd-int-step8:" for one --only.
     # Codex Q3: the three K5 consumers in ShimejiWindowSelfTest.Parity.cs (not JSON, a scenario file that does not exist,
@@ -33027,7 +33070,17 @@ CASES = (
     # sv-SE, fi-FI, ar-EG, fa-IR and he-IL; the current culture rejects it in the last three.
     ("kit-audit-1201: F-A18 FakeModuleSettings parses integers with the current culture again",
      MODULEKIT_FAKES,
+     b"        /// he-IL.</summary>\n"
+     b"        public int GetInt(string key, int fallback)\n"
+     b"        {\n"
+     b"            int parsed;\n"
+     b"            string value = Get(key, null);\n"
      b"            return value != null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)\n",
+     b"        /// he-IL.</summary>\n"
+     b"        public int GetInt(string key, int fallback)\n"
+     b"        {\n"
+     b"            int parsed;\n"
+     b"            string value = Get(key, null);\n"
      b"            return value != null && int.TryParse(value, out parsed)\n",
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "FakeModuleSettings did not read the invariant -7 back under"),
