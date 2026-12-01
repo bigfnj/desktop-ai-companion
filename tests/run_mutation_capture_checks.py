@@ -25,6 +25,7 @@ if __name__ == "__main__":
             "test_mutation_capture_harnesses",
             "test_mutation_baseline_reports",
             "test_mutation_caseplan",
+            "test_codex_tolerant_note_anchors",
             "test_mutation_stale_artefacts",
             "test_mutation_diagnostics_driver",
             "test_mutation_runner_restore",
