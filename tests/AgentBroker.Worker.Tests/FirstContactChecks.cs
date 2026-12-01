@@ -16,6 +16,7 @@ internal static class FirstContactChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         ResolverChecks(check);
+        await ResolverParentChecks(check);
         await WhoAmIChecks(check);
         await ReplyBudgetChecks(check);
         EnvelopeChecks(check);
@@ -92,9 +93,12 @@ internal static class FirstContactChecks
                 using var accepted = listener.AcceptTcpClient();
                 int clientPort = ((IPEndPoint)client.Client.LocalEndPoint!).Port, serverPort = ((IPEndPoint)listener.LocalEndpoint).Port;
                 var chain = resolver.Resolve(loopback, clientPort, serverPort);
-                check(chain.Count >= 2 && chain[0].ProcessId == Environment.ProcessId && chain[0].StartFileTime == selfStart &&
+                // Only the first member is required here (N-tests-whoami-resolver-parent-01, lane m1201-abtests): this process's
+                // own parent is whatever launched the run, and a detached run's launcher can exit first, leaving one member.
+                // ResolverParentChecks exercises the parent step against a parent known to be alive.
+                check(chain.Count >= 1 && chain[0].ProcessId == Environment.ProcessId && chain[0].StartFileTime == selfStart &&
                     chain.Skip(1).All(parent => parent.StartFileTime <= chain[0].StartFileTime),
-                    $"WHOAMI_RESOLVER_{label}: the resolver finds this process as the owner of a loopback connection's client end, then its parents");
+                    $"WHOAMI_RESOLVER_{label}: the resolver finds this process as the owner of a loopback connection's client end, and any parents it reads are older");
                 var resolution = resolver.ResolveCaller(loopback, clientPort, serverPort);
                 check(resolution.Chain.Count == chain.Count && !resolution.OwnerAccessDenied,
                     $"WHOAMI_RESOLVER_OPENABLE_{label}: an owner this process can open is never reported as access denied");
@@ -156,6 +160,62 @@ internal static class FirstContactChecks
         var missing = WindowsCallerProcessResolver.Compose(null, _ => throw new InvalidOperationException("no owner to walk"), Denied);
         check(!vanished.OwnerAccessDenied && !missing.OwnerAccessDenied && missing.Chain.Count == 0,
             "WHOAMI_COMPOSE_NOT_DENIED: an owner that exited, or no owner at all, stays unresolved");
+    }
+
+    // N-tests-whoami-resolver-parent-01 (lane m1201-abtests): the resolver's parent step against a parent known to be alive.
+    // A child this process starts (--whoami-resolver-child) owns the client end, so the chain must be the child and then this
+    // process, which outlives it. A resolver that stops after the first member passes WHOAMI_RESOLVER_{family} above and
+    // fails here.
+    private static async Task ResolverParentChecks(Action<bool, string> check)
+    {
+        var resolver = WindowsCallerProcessResolver.Instance;
+        using var self = Process.GetCurrentProcess();
+        ulong selfStart = (ulong)self.StartTime.ToFileTimeUtc();
+        foreach (var (loopback, label) in new[] { (IPAddress.Loopback, "IPV4"), (IPAddress.IPv6Loopback, "IPV6") })
+        {
+            var listener = new TcpListener(loopback, 0);
+            listener.Start();
+            int serverPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            info.ArgumentList.Add(typeof(FirstContactChecks).Assembly.Location);
+            info.ArgumentList.Add("--whoami-resolver-child"); info.ArgumentList.Add(label); info.ArgumentList.Add(serverPort.ToString());
+            using var child = Process.Start(info) ?? throw new IOException("Synthetic resolver child not started.");
+            Task<string> childError = child.StandardError.ReadToEndAsync();
+            try
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var accepted = await listener.AcceptTcpClientAsync(deadline.Token);
+                string? ready = await child.StandardOutput.ReadLineAsync(deadline.Token);
+                int clientPort = ((IPEndPoint)accepted.Client.RemoteEndPoint!).Port;
+                ulong childStart = (ulong)child.StartTime.ToFileTimeUtc();
+                var chain = resolver.Resolve(loopback, clientPort, serverPort);
+                check(ready == "WHOAMI_RESOLVER_CHILD_CONNECTED " + clientPort && chain.Count >= 2 &&
+                    chain[0].ProcessId == child.Id && chain[0].StartFileTime == childStart &&
+                    chain[1].ProcessId == Environment.ProcessId && chain[1].StartFileTime == selfStart,
+                    $"WHOAMI_RESOLVER_PARENT_{label}: with a child of this process owning the client end, the chain is the child and then this process, its live parent");
+            }
+            finally
+            {
+                child.StandardInput.Close();
+                if (!child.WaitForExit(10_000)) { child.Kill(true); child.WaitForExit(); }
+                listener.Stop();
+                await childError.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+    }
+
+    // The child half (Program.cs, --whoami-resolver-child): connect, say which client port is ours, hold the connection until
+    // the parent closes standard input.
+    internal static int ResolverChild(bool ipv6, int port)
+    {
+        IPAddress loopback = ipv6 ? IPAddress.IPv6Loopback : IPAddress.Loopback;
+        using var client = new TcpClient(loopback.AddressFamily);
+        client.Connect(loopback, port);
+        Console.WriteLine("WHOAMI_RESOLVER_CHILD_CONNECTED " + ((IPEndPoint)client.Client.LocalEndPoint!).Port);
+        Console.Out.Flush();
+        Console.In.ReadToEnd();
+        return 0;
     }
 
     private static async Task WhoAmIChecks(Action<bool, string> check)

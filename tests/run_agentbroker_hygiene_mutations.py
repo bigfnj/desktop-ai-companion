@@ -3073,6 +3073,20 @@ WITNESSES += (
 )
 EXPECTED_COUNTS[("network", F1108_RECONNECT_GROUP)] = 63
 
+# ---- lane m1201-abtests (N-tests-whoami-resolver-parent-01, marathon 1201, 2026-11-30) ----
+# WHOAMI_RESOLVER_{IPV4,IPV6} now require only the first member, because this process's own launcher may have exited; the parent
+# step is WHOAMI_RESOLVER_PARENT_*, where a child of the test process owns the client end. A resolver that stops after the
+# first member passes the relaxed rows and fails the IPv4 child fixture, which runs first.
+# Count measured on the lane's healthy run: first contact 43 -> 45.
+WITNESSES += (
+    Witness("m1201-whoami-resolver-owner-only", "tools/AgentBroker.Worker/CallerProcess.cs", "worker", ("--first-contact-only",),
+            (("return Compose(owner, pid => Walk(pid, Snapshot(), StartTime), pid => AccessDenied(pid));",
+              "return Compose(owner, pid => Walk(pid, Snapshot(), StartTime).Take(1).ToArray(), pid => AccessDenied(pid));", 1),),
+            "WHOAMI_RESOLVER_PARENT_IPV4: with a child of this process owning the client end, the chain is the child and then this "
+            "process, its live parent"),
+)
+EXPECTED_COUNTS[("worker", ("--first-contact-only",))] = 45
+
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",
