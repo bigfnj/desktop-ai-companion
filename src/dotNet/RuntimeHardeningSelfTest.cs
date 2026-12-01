@@ -2490,6 +2490,43 @@ namespace DesktopAICompanion
                         newer != null && newer.Text == AppUpdateCheck.FooterText("2.0", "2.2") && isLink(newer));
                 }
 
+                // F-B22 (marathon 2026-12-01): the tray presence schedule's last line. A positive repair count won before the
+                // final reading was asked whether it was known, so an INCONCLUSIVE last reading after one or three re-adds was
+                // logged "recovered", which told the operator the icon was back when nothing said so. The verdict is given the
+                // final reading and the repair count only, so it speaks of the final check, never of a history it does not
+                // have (Codex A's tick fixture: nine present readings, then one inconclusive final check, no repair). Each
+                // schedule below is folded the way PresenceTimer_Tick folds it: a re-add for every definite absence among the
+                // nine tick readings (ShouldRepair), then the separate final reading.
+                {
+                    Func<bool?[], bool?, string> scheduleVerdict = delegate (bool?[] ticks, bool? final)
+                    {
+                        int repairs = 0;
+                        foreach (bool? reading in ticks) if (TrayIconPresence.ShouldRepair(reading)) repairs++;
+                        bool isError;
+                        string line = TrayIconPresence.FinalVerdict(final, repairs, out isError);
+                        return (isError ? "error " : "info ") + (line ?? "(none)");
+                    };
+                    bool?[] ninePresent = { true, true, true, true, true, true, true, true, true };
+                    bool?[] oneRepair = { false, true, true, true, true, true, true, true, true };
+                    bool?[] threeRepairs = { false, false, false, true, true, true, true, true, true };
+                    bool?[] noneKnown = { null, null, null, null, null, null, null, null, null };
+                    string ninePresentThenInconclusive = scheduleVerdict(ninePresent, null);
+                    string oneRepairThenInconclusive = scheduleVerdict(oneRepair, null);
+                    string threeRepairsThenInconclusive = scheduleVerdict(threeRepairs, null);
+                    Check("tray presence: a final inconclusive check is said as inconclusive, never as recovered or as unknown throughout (" +
+                          ninePresentThenInconclusive + "; " + oneRepairThenInconclusive + "; " + threeRepairsThenInconclusive + ")",
+                        ninePresentThenInconclusive == "info final tray icon presence check was inconclusive" &&
+                        oneRepairThenInconclusive == "info final tray icon presence check was inconclusive after 1 repair attempt(s)" &&
+                        threeRepairsThenInconclusive == "info final tray icon presence check was inconclusive after 3 repair attempt(s)" &&
+                        scheduleVerdict(noneKnown, null) == "info final tray icon presence check was inconclusive");
+                    Check("tray presence: WITNESS a final absence is an error, a final presence after repairs is recovery, and a healthy run logs nothing",
+                        scheduleVerdict(ninePresent, false) == "error tray icon STILL missing after 0 repair attempt(s); the shell is refusing it" &&
+                        scheduleVerdict(threeRepairs, false) == "error tray icon STILL missing after 3 repair attempt(s); the shell is refusing it" &&
+                        scheduleVerdict(oneRepair, true) == "info tray icon recovered after 1 repair attempt(s)" &&
+                        scheduleVerdict(threeRepairs, true) == "info tray icon recovered after 3 repair attempt(s)" &&
+                        scheduleVerdict(ninePresent, true) == "info (none)");
+                }
+
                 // WINDOW_BOTTOM is 0x80 and so falls OUTSIDE the 0x7F that NONE happens to equal. That makes
                 // the NONE short-circuit in Eligible load-bearing rather than defensive: without it an
                 // unconditional edge would be the one kind that stopped firing under a window.

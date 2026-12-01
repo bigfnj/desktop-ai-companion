@@ -158,6 +158,33 @@ namespace DesktopAICompanion
         }
 
         /// <summary>
+        /// The one line the end of the presence schedule logs, or null for none: <paramref name="last"/> is the final
+        /// reading and <paramref name="repairs"/> the re-adds the schedule made. Pure, so every reading and repair count is
+        /// asserted (--hardening-selftest).
+        /// </summary>
+        internal static string FinalVerdict(bool? last, int repairs, out bool isError)
+        {
+            isError = false;
+            if (last.HasValue && !last.Value)
+            {
+                isError = true;
+                return "tray icon STILL missing after " + repairs + " repair attempt(s); the shell is refusing it";
+            }
+            // An inconclusive final reading is said as such before any repair count is read as success (marathon 2026-12-01,
+            // F-B22): the count used to win, so a last check that could not tell after one or three re-adds was logged
+            // "recovered" although nothing said the icon was back. It speaks of the FINAL check only: the old "stayed
+            // unknown across N checks" claimed a history this verdict is never given (nine present readings and then one
+            // inconclusive check read the same way).
+            if (!last.HasValue)
+                return repairs > 0
+                    ? "final tray icon presence check was inconclusive after " + repairs + " repair attempt(s)"
+                    : "final tray icon presence check was inconclusive";
+            if (repairs > 0)
+                return "tray icon recovered after " + repairs + " repair attempt(s)";
+            return null;
+        }
+
+        /// <summary>
         /// Delay before verification attempt <paramref name="attempt"/> (1-based), in milliseconds.
         ///
         /// Backed off rather than fixed, because the two cases have very different timescales: a normal

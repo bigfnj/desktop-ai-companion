@@ -943,16 +943,10 @@ namespace DesktopAICompanion
             if (presenceAttempt >= TrayIconPresence.MaximumAttempts)
             {
                 bool? last = TrayIconPresence.TryIsPresent(icon);
-                if (last.HasValue && !last.Value)
-                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
-                        "tray icon STILL missing after " + presenceRepairs +
-                        " repair attempt(s); the shell is refusing it");
-                else if (presenceRepairs > 0)
-                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.info,
-                        "tray icon recovered after " + presenceRepairs + " repair attempt(s)");
-                else if (!last.HasValue)
-                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.info,
-                        "tray icon presence stayed unknown across " + presenceAttempt + " checks");
+                bool verdictIsError;
+                string verdict = TrayIconPresence.FinalVerdict(last, presenceRepairs, out verdictIsError);
+                if (verdict != null)
+                    StartUp.AddDebugInfo(verdictIsError ? StartUp.DEBUG_TYPE.error : StartUp.DEBUG_TYPE.info, verdict);
                 StopPresenceVerification();
                 return;
             }
