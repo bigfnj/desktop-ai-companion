@@ -334,6 +334,8 @@ Invoke-CheckedChild 'mutate-offline-scripts.py --check-patterns' $PythonExecutab
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-offline-scripts.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
 Invoke-CheckedChild 'run_agentbroker_hygiene_mutations.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_hygiene_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
+Invoke-CheckedChild 'run_codex_tolerant_note_mutations.py --check-anchors' $PythonExecutable `
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_codex_tolerant_note_mutations.py'), '--check-anchors') '^[1-9][0-9]* witnesses, 0 stale$'
 # The pin-diagnostic runner's anchors too (N-bd-int-w3-15, AgentBroker 1.10.8 lane T): it had no read-only mode, so a
 # rewritten anchor was noticed only by an --apply run, which builds and mutates for an hour.
 Invoke-CheckedChild 'run_agentbroker_pin_diagnostic_mutations.py --check' $PythonExecutable `
