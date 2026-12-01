@@ -33082,6 +33082,13 @@ CASES += (
      b"                    int start = 0;\n",
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Settings UTF-8 byte-order mark"),
+    ("fbcore: F-B18 the merged settings document is written without being normalized again",
+     APPSETTINGS_STORE,
+     b"                // an invariant between its fields can arrive half from each, as the random-drop interval and its jitter do.\n"
+     b"                target.Normalize();\n",
+     b"                // an invariant between its fields can arrive half from each, as the random-drop interval and its jitter do.\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings merged random-drop pair"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

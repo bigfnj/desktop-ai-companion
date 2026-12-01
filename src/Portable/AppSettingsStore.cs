@@ -1262,6 +1262,9 @@ namespace DesktopAICompanion
             {
                 target.Normalize();
                 MergeChangedFields(settings, _baseline, target);
+                // The merged document again (marathon 2026-12-01, F-B18): each side was normalized alone, but a pair with
+                // an invariant between its fields can arrive half from each, as the random-drop interval and its jitter do.
+                target.Normalize();
             }
 
             if (!SaveCore(target)) return false;

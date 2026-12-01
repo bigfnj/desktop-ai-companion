@@ -52,6 +52,7 @@ namespace DesktopAICompanion
                 Run("Settings quiet test seed", TestSettingsQuietSeed);
                 Run("Settings lock-failure fallback", TestSettingsLockFailureFallback);
                 Run("Settings UTF-8 byte-order mark", TestSettingsUtf8ByteOrderMark);
+                Run("Settings merged random-drop pair", TestSettingsMergedRandomDropPair);
                 Run("Tray questions: a press at or after the absolute deadline answers TimedOut", TestTrayQuestionDeadlinePress);
                 Run("Tray questions: a card that could not be shown is not reported as shown", TestTrayQuestionFailedShow);
                 Run("Tray questions: the Answer row's override admits only the question it chose", TestTrayQuestionPresentingOverrideScope);
@@ -1167,6 +1168,42 @@ namespace DesktopAICompanion
                 AssertTrue(string.IsNullOrEmpty(store.LastRecoveryNotice),
                     "A settings file with a UTF-8 byte-order mark produced a recovery notice: " + store.LastRecoveryNotice);
             }
+        }
+
+        /// <summary>F-B18 (marathon 2026-12-01). The random-drop jitter must stay below its interval (NormalizeRandomDrop). Two
+        /// stores each normalized their own edit, the merge copied the interval and the jitter separately, and the merged pair
+        /// was written unchecked: from 60/0, one editor's interval 5 and the other's jitter 30 both saved and left 5/30 on
+        /// disk, in either order, which the next load had to correct with a write of its own.</summary>
+        private static void TestSettingsMergedRandomDropPair()
+        {
+            foreach (bool reverse in new[] { false, true })
+                foreach (int jitter in new[] { 2, 30 })
+                {
+                    string directory = NewDirectory("settings-merge-drop-" + (reverse ? "reverse" : "forward") + "-" + jitter);
+                    string path = Path.Combine(directory, "settings.json");
+                    File.WriteAllText(path, "{\"schemaVersion\":2,\"randomDropMinutes\":60,\"randomDropJitterMinutes\":0}", new UTF8Encoding(false));
+                    var intervalStore = new AppSettingsStore(path, new string[0]);
+                    var jitterStore = new AppSettingsStore(path, new string[0]);
+                    AppSettingsDocument intervalEdit = intervalStore.Load();
+                    AppSettingsDocument jitterEdit = jitterStore.Load();
+                    intervalEdit.RandomDropMinutes = 5;
+                    jitterEdit.RandomDropJitterMinutes = jitter;
+                    bool first = reverse ? jitterStore.Save(jitterEdit) : intervalStore.Save(intervalEdit);
+                    bool second = reverse ? intervalStore.Save(intervalEdit) : jitterStore.Save(jitterEdit);
+                    AssertTrue(first && second, "WITNESS: one of the two random-drop saves failed.");
+                    JsonNode disk = JsonNode.Parse(File.ReadAllText(path, Encoding.UTF8));
+                    int diskInterval = (int)disk["randomDropMinutes"];
+                    int diskJitter = (int)disk["randomDropJitterMinutes"];
+                    string order = reverse ? "jitter first" : "interval first";
+                    AssertEqual(5, diskInterval, "WITNESS: the merged interval is not the edit's 5 (" + order + ").");
+                    AssertEqual(jitter < 5 ? jitter : 4, diskJitter,
+                        "The merged random-drop pair was written with the jitter not below the interval (" + order + ", disk " +
+                        diskInterval + "/" + diskJitter + ").");
+                    var reload = new AppSettingsStore(path, new string[0]);
+                    reload.Load();
+                    AssertEqual(0, reload.DurableWrites,
+                        "The next load had to correct the merged random-drop pair with a write of its own (" + order + ").");
+                }
         }
 
         private static void TestSettingsRandomDrop()
