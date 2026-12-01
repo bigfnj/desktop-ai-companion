@@ -18,4 +18,6 @@ Each suffix belongs to a scenario named `S-script-sites-<suffix>-01`. For a sing
 
 ## Checking a producer's four traces
 
+The offline gate runs the script-site comparison and observation-verifier unit tests through `python comparer/compare.py --self-test`. These checks use synthetic trace records and need only Python. [Comparer self-test](comparer/compare.py)
+
 Pass five paths to `python prove_script_observation.py` in the oracle directory. Supply the scenario first, then the traced and trace-off outputs with attribution enabled, followed by the traced and trace-off outputs with attribution disabled. The verifier checks each trace-off result against the physical event bytes, final states and draw totals. It then compares the ordered records from the two full traces, allowing only the two provenance fields on script draws to differ. Joint qualification also requires the host map-binding controls and an actual cross-runtime grade. [Observation verifier](oracle/prove_script_observation.py) · [Directed proof controls](oracle/test_script_observation.py)

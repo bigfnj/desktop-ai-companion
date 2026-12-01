@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 from typing import NamedTuple
 
@@ -3206,6 +3207,13 @@ def self_test():
             prefix = "bd-codex-parity: " + name + ": "
             detail = str(failure)
             print("  " + (detail if detail.startswith(prefix) else prefix + detail) + " FAIL")
+    here = Path(__file__).resolve().parent
+    for directory, suite in ((here, "test_script_sites.ScriptSiteTests"),
+                             (here.parent / "oracle", "test_script_observation.ScriptObservationTest")):
+        # The offline gate calls this entry point. Both contract suites use only synthetic Python records.
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "unittest", "-v", suite],
+                                cwd=directory, stderr=subprocess.STDOUT)
+        ok &= result.returncode == 0
     print("SELF-TEST", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
