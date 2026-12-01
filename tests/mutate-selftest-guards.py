@@ -28621,7 +28621,13 @@ CASES = (
      b'            refusal = null;\n',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
-     'parity run: a scenario missing a field is refused as scenario-invalid by name, with exit 2 and no trace file'),
+     # The focused run produced these five labels. Discarding the named refusal affects
+     # input validation and the refusal/trace contract, which have separate label groups.
+     ('parity run: a scenario missing a field is refused as scenario-invalid by name, with exit 2 and no trace file',
+      'parity run: a scenario the comparer refuses is refused too, with exit 2 and no trace file',
+      'parity run: a scenario with no screens is refused as scenario-invalid, as the oracle refuses it',
+      'parity policy: a scenario-invalid refusal logs the loaded-engine line first with its own runId',
+      'parity policy: a scenario/2 document the scanner stopped before its marker keeps the legacy scenario/1-only schema refusal')),
     ("bd-w11-shimeji-host-1: a scenario that is not JSON escapes the command as an exception (N-bd-w10-shimeji-host-1-01)",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
      b'            catch (JsonException e)\n'
