@@ -1,0 +1,190 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
+
+namespace DesktopAICompanion.Plugins
+{
+    // A removal is authorized against the directory the handle actually opened. Keep the
+    // ancestors and the install directory in place while removing its contents.
+    internal static class ModuleRemovalTarget
+    {
+        internal static void RequireFolderName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || name == "." || name == ".." ||
+                name != name.Trim() || name.EndsWith(".", StringComparison.Ordinal) ||
+                name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name != Path.GetFileName(name))
+                throw new InvalidDataException("The uninstall record does not name one installed module folder.");
+        }
+
+        internal static void RequireInstalledChild(string root, string target, string folder)
+        {
+            if (!string.Equals(Path.GetDirectoryName(target), root, StringComparison.Ordinal) ||
+                !string.Equals(Path.GetFileName(target), folder, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The selected directory is not the named direct child of the modules folder.");
+        }
+
+        internal static void RequirePlainDirectory(FileAttributes attributes)
+        {
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new InvalidDataException("The uninstall directory path contains a reparse point or a non-directory.");
+        }
+
+        internal static void RequireModuleFile(string moduleFile)
+        {
+            if (moduleFile == null || (File.GetAttributes(moduleFile) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new InvalidDataException("The host could not identify an installed module in this folder.");
+        }
+
+        private const uint ReadAttributes = 0x80, DeleteAccess = 0x10000;
+        private const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
+        private const int AttributeTagInfo = 9, DispositionInfo = 4, FileIdInfo = 18;
+        private const int HexDigestLength = 64, ReceiptBytes = HexDigestLength * 2 + 1;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,
+            uint creation, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass,
+            out AttributeTag attributes, uint size);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AttributeTag { internal FileAttributes Attributes; internal uint ReparseTag; }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint capacity, uint flags);
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass, ref byte value, uint size);
+
+        private static SafeFileHandle OpenDirectory(string path, bool forRemoval)
+        {
+            SafeFileHandle handle = CreateFileW(path, ReadAttributes | (forRemoval ? DeleteAccess : 0),
+                FileShare.Read, IntPtr.Zero, 3, OpenReparsePoint | BackupSemantics, IntPtr.Zero);
+            try
+            {
+                if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, AttributeTagInfo, out AttributeTag info, 8))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                RequirePlainDirectory(info.Attributes);
+                return handle;
+            }
+            catch { handle.Dispose(); throw; }
+        }
+
+        private static string FinalPath(SafeFileHandle handle)
+        {
+            var buffer = new StringBuilder(512);
+            uint count = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+            if (count >= buffer.Capacity)
+            {
+                buffer.EnsureCapacity(checked((int)count + 1));
+                count = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+            }
+            if (count == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (count >= buffer.Capacity) throw new IOException("The uninstall directory path could not be resolved.");
+            return Path.TrimEndingDirectorySeparator(buffer.ToString());
+        }
+
+        // The receipt is separate from the editable queue. It binds restarts to the exact directory
+        // the host recognized, even if removal already consumed its DLL or the whole install.
+        internal static string ReceiptPath(string marker, string folder) =>
+            marker + "." + Digest(folder.ToUpperInvariant()) + ".removing";
+
+        private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ObjectId { internal ulong Volume, Low, High; }
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, out ObjectId id, uint size);
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern bool GetFileTime(SafeFileHandle handle, out long creation, IntPtr access, IntPtr write);
+
+        private static string Identity(SafeFileHandle handle)
+        {
+            if (!GetFileInformationByHandleEx(handle, FileIdInfo, out ObjectId id, (uint)Marshal.SizeOf<ObjectId>()) ||
+                !GetFileTime(handle, out long created, IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return $"{id.Volume:X16}{id.Low:X16}{id.High:X16}{created:X16}";
+        }
+
+        private static string ReadReceipt(string path, string binding)
+        {
+            try
+            {
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (file.Length == ReceiptBytes)
+                    {
+                        byte[] bytes = new byte[ReceiptBytes];
+                        file.ReadExactly(bytes);
+                        string text = Encoding.ASCII.GetString(bytes);
+                        if (text.StartsWith(binding + ":", StringComparison.Ordinal) &&
+                            text.AsSpan(HexDigestLength + 1).IndexOfAnyExcept("0123456789ABCDEF") < 0)
+                            return text.Substring(HexDigestLength + 1);
+                    }
+                    throw new InvalidDataException("The earlier uninstall receipt did not match this module and modules folder.");
+                }
+            }
+            catch (FileNotFoundException) { return null; }
+        }
+
+        internal static void Remove(string modulesRoot, string folder, string markerPath, string line)
+        {
+            RequireFolderName(folder);
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(modulesRoot));
+            var ancestors = new Stack<string>();
+            for (var directory = new DirectoryInfo(root); directory != null; directory = directory.Parent)
+                ancestors.Push(directory.FullName);
+            var held = new List<SafeFileHandle>();
+            try
+            {
+                while (ancestors.Count != 0) held.Add(OpenDirectory(ancestors.Pop(), false));
+                SafeFileHandle modules = held[held.Count - 1];
+                string finalRoot = FinalPath(modules);
+                string proof = ReceiptPath(markerPath, folder);
+                string binding = Digest(Identity(modules) + "\n" + finalRoot + "\n" + Path.GetFullPath(markerPath) + "\n" + line);
+                string recorded = ReadReceipt(proof, binding);
+                SafeFileHandle targetHandle;
+                try { targetHandle = OpenDirectory(Path.Combine(root, folder), true); }
+                catch (Win32Exception ex) when (ex.NativeErrorCode == 2 && recorded != null)
+                {
+                    // The parent is pinned. Only a proved, previously recognized removal may finish
+                    // its remaining data, staging and grant cleanup without an install directory.
+                    return;
+                }
+                using (var install = targetHandle)
+                {
+                    string target = FinalPath(install);
+                    RequireInstalledChild(finalRoot, target, folder);
+                    string moduleFile = ModuleHost.FindModuleDll(target);
+                    string installIdentity = Identity(install);
+                    if (recorded == null)
+                    {
+                        RequireModuleFile(moduleFile);
+                        if (!DesktopAICompanion.ModuleKit.AtomicFile.TryWriteAllText(proof, binding + ":" + installIdentity, null))
+                            throw new IOException("The host could not save the verified uninstall receipt.");
+                    }
+                    else if (recorded != installIdentity)
+                        throw new InvalidDataException("A different installation now occupies the marked module folder.");
+                    // Keep the identifying DLL until other entries have gone. A sharing violation on
+                    // another file then leaves the module recognizable for the next launch.
+                    string[] entries = Directory.GetFileSystemEntries(target);
+                    string primary = Array.Find(entries, e => string.Equals(e, moduleFile, StringComparison.Ordinal))
+                        ?? Array.Find(entries, e => string.Equals(e, moduleFile, StringComparison.OrdinalIgnoreCase));
+                    foreach (string entry in entries)
+                    {
+                        if (entry == primary) continue;
+                        if ((File.GetAttributes(entry) & FileAttributes.Directory) != 0) Directory.Delete(entry, true);
+                        else File.Delete(entry);
+                    }
+                    if (primary != null) File.Delete(primary);
+                    byte delete = 1;
+                    if (!SetFileInformationByHandle(install, DispositionInfo, ref delete, 1))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+            }
+            finally { for (int i = held.Count - 1; i >= 0; i--) held[i].Dispose(); }
+        }
+    }
+}

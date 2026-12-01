@@ -115,6 +115,8 @@ namespace DesktopAICompanion.Plugins
                 ok &= ScratchSweep(sb);
                 ok &= SharedContextChannel(sb);
                 ok &= ContextRaisedOnUiThread(sb);
+                ok &= RemovalBoundaries(sb, scratch);
+                ok &= ResumeVerifiedRemoval(sb, scratch);
                 ok &= PendingRemovalRetry(sb);
                 // ---- lane feature/followups2 ----
                 ok &= UnprobeableMarkers(sb);
@@ -1102,6 +1104,8 @@ namespace DesktopAICompanion.Plugins
                                                Path.Combine(dataRoot, "renamed"), Path.Combine(dataRoot, "declared-mod"),
                                                Path.Combine(dataRoot, "plain-declared"), Path.Combine(dataRoot, "other-mod"), Path.Combine(dataRoot, "unloaded") })
                     Directory.CreateDirectory(dir);
+                foreach (string folder in new[] { "renamed", "plain", "unloaded" })
+                    InstallRemovalFixture(modulesRoot, folder);
                 // The folder "renamed" declared "declared-mod"; ANOTHER module may declare "renamed" from a folder of its own, so
                 // the data under "renamed" is not this removal's to take (revised 2026-11-28).
                 PendingModuleRemovals.MarkForRemoval("renamed", "declared-mod", marker);
@@ -1126,7 +1130,7 @@ namespace DesktopAICompanion.Plugins
                 // renamed one included: it proves no identity. Another module declares the folder's name ("legacy-renamed") and
                 // keeps its data and grant; the uninstalled folder itself still goes.
                 string legacyMarker = Path.Combine(root, "pending-legacy.txt");
-                Directory.CreateDirectory(Path.Combine(modulesRoot, "legacy-renamed"));
+                InstallRemovalFixture(modulesRoot, "legacy-renamed");
                 Directory.CreateDirectory(Path.Combine(dataRoot, "legacy-renamed"));
                 File.WriteAllText(legacyMarker, "legacy-renamed" + Environment.NewLine);
                 var legacyRemoved = new List<string>();
@@ -1146,7 +1150,7 @@ namespace DesktopAICompanion.Plugins
                     mover.CurrentId = "survivor-id";
                     string admitted = admitting.AdmittedIdOf("MOVER");
                     string moverMarker = Path.Combine(root, "pending-mover.txt");
-                    Directory.CreateDirectory(Path.Combine(modulesRoot, "mover"));
+                    InstallRemovalFixture(modulesRoot, "mover");
                     Directory.CreateDirectory(Path.Combine(dataRoot, "mover-id"));
                     Directory.CreateDirectory(Path.Combine(dataRoot, "survivor-id"));
                     PendingModuleRemovals.MarkForRemoval("mover", admitted ?? "", moverMarker);
@@ -2717,6 +2721,8 @@ namespace DesktopAICompanion.Plugins
                     shippedStore.TrySave("abi180-kept", HostCredentialId.ClaudeCodeSignIn, SyntheticToken);
                     PendingModuleRemovals.MarkForRemoval("abi180-gone");
                     string removalRoot = SelfTestScratch.Create("credentials-uninstall");
+                    InstallRemovalFixture(removalRoot, "abi180-gone");
+                    InstallRemovalFixture(removalRoot, "abi180-held");
                     PendingModuleRemovals.ProcessPending(removalRoot, null);
                     ok &= Check(sb, "abi180: store: an applied uninstall drops that module's grant alone, and the saved token stays for the others",
                         !HostCredentialStore.IsGranted(shipped, "abi180-gone") && HostCredentialStore.IsGranted(shipped, "abi180-kept") &&
@@ -3363,6 +3369,63 @@ namespace DesktopAICompanion.Plugins
                 return "EXC: " + inner.GetType().Name + ": " + inner.Message;
             }
         }
+        private static bool ResumeVerifiedRemoval(StringBuilder sb, string scratch)
+        {
+            string test = Directory.CreateDirectory(Path.Combine(scratch, "removal-resume")).FullName;
+            string root = Path.Combine(test, "modules"), data = Path.Combine(test, "data");
+            string stage = Path.Combine(test, "stage"), marker = Path.Combine(test, "queue.txt");
+            const string folder = "review-module";
+            InstallRemovalFixture(root, folder);
+            string preferences = Path.Combine(Directory.CreateDirectory(Path.Combine(data, folder)).FullName, "preferences");
+            File.WriteAllText(preferences, "owned by this fixture");
+            PendingModuleRemovals.MarkForRemoval(folder, marker);
+            var removed = new List<string>();
+            IReadOnlyList<string> pending;
+            using (var held = new FileStream(preferences, FileMode.Open, FileAccess.Read, FileShare.None))
+                pending = PendingModuleRemovals.ProcessPending(root, marker, data, stage, null, removed);
+            string proof = ModuleRemovalTarget.ReceiptPath(marker, folder);
+            bool ok = Check(sb, "REMOVAL_CLEANUP_DEFERRED", pending.Count == 1 && removed.Count == 0 &&
+                !Directory.Exists(Path.Combine(root, folder)) && File.Exists(preferences) && File.Exists(proof));
+            pending = PendingModuleRemovals.ProcessPending(root, marker, data, stage, null, removed);
+            return Check(sb, "REMOVAL_VERIFIED_CLEANUP_RETRY", pending.Count == 0 && removed.Count == 1 &&
+                removed[0] == folder && !Directory.Exists(Path.Combine(data, folder)) && !File.Exists(proof) && !File.Exists(marker)) && ok;
+        }
+
+        private static void InstallRemovalFixture(string root, string folder)
+        {
+            string path = Directory.CreateDirectory(Path.Combine(root, folder)).FullName;
+            File.WriteAllText(Path.Combine(path, folder + ".dll"), "fixture for module discovery by filename");
+        }
+
+        // The refusal cases exercise the decision only. They never invoke recursive deletion.
+        private static bool RemovalBoundaries(StringBuilder sb, string scratch)
+        {
+            bool Refused(Action check)
+            {
+                try { check(); return false; }
+                catch (InvalidDataException) { return true; }
+            }
+            string root = Path.Combine(scratch, "modules");
+            string child = Path.Combine(root, "demo");
+            bool ok = true;
+            ok &= Check(sb, "REMOVAL_OUTSIDE", Refused(() => ModuleRemovalTarget.RequireInstalledChild(
+                root, Path.Combine(scratch, "other", "modules", "demo"), "demo")));
+            ok &= Check(sb, "REMOVAL_ROOT", Refused(() => ModuleRemovalTarget.RequireInstalledChild(root, root, "modules")));
+            ok &= Check(sb, "REMOVAL_GRANDCHILD", Refused(() => ModuleRemovalTarget.RequireInstalledChild(
+                root, Path.Combine(root, "group", "demo"), "demo")));
+            ok &= Check(sb, "REMOVAL_PREFIX_SIBLING", Refused(() => ModuleRemovalTarget.RequireInstalledChild(
+                root, Path.Combine(scratch, "modules-x", "demo"), "demo")));
+            ok &= Check(sb, "REMOVAL_REPARSE", Refused(() => ModuleRemovalTarget.RequirePlainDirectory(
+                FileAttributes.Directory | FileAttributes.ReparsePoint)));
+            ok &= Check(sb, "REMOVAL_UNRECOGNIZED", Refused(() => ModuleRemovalTarget.RequireModuleFile(null)));
+            ok &= Check(sb, "REMOVAL_DIRECT_CHILD", !Refused(() =>
+            {
+                ModuleRemovalTarget.RequireInstalledChild(root, child, "demo");
+                ModuleRemovalTarget.RequirePlainDirectory(FileAttributes.Directory);
+            }));
+            return ok;
+        }
+
         private static bool Check(StringBuilder sb, string name, bool cond) { sb.AppendLine((cond ? "PASS: " : "FAIL: ") + name); return cond; }
         private static bool Finish(StringBuilder sb, bool ok)
         {
