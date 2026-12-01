@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Text;
 
@@ -6,6 +7,71 @@ namespace DesktopAICompanion.Shimeji
 {
     internal static partial class ShimejiWindowSelfTest
     {
+        private static void CheckPreviewBirthCap(Action<bool, string> check, StringBuilder log, Xml sprites)
+        {
+            var preview = new CompanionTypeRegistry.Entry { Id = "preview:breeder", IsTransient = true };
+            var installed = new CompanionTypeRegistry.Entry { Id = "installed-breeder" };
+            var openedFor = new List<CompanionTypeRegistry.Entry>();
+            int refused = 0;
+            using (var animations = new Animations(sprites))
+            using (var host = new TickHost(t =>
+                {
+                    var entry = (CompanionTypeRegistry.Entry)t.Owner;
+                    int previews = openedFor.FindAll(e => e.IsTransient).Count;
+                    if (StartUp.RefusePreviewBirth(entry, StartUp.PreviewCapRefusal(openedFor.Count, previews)))
+                    {
+                        refused++;
+                        return null;
+                    }
+                    var form = new FormCompanion(animations, sprites);
+                    form.OpenHiddenForTick(t.Type.CellWidth, t.Type.CellHeight);
+                    openedFor.Add(entry);
+                    return form;
+                }, form => form.Close(), message => log.AppendLine("LOG: " + message)) { RenderOpacity = 0.0 })
+            {
+                host.Environment.SearchesWindows = false;
+                foreach (var entry in new[] { preview, installed })
+                {
+                    XmlData.RootNode doc = Document();
+                    if (entry.IsTransient)
+                    {
+                        var breed = Array.Find(doc.Animations.Animation, n => n.Act != null && n.Act.Class == "Breed").Act;
+                        var parameters = new List<XmlData.ParamNode>(breed.Params)
+                        {
+                            new XmlData.ParamNode { Name = "BornCount", Value = "5", Cache = "none" }
+                        };
+                        breed.Params = parameters.ToArray();
+                    }
+                    TickType type = TickType.Compile(entry.Id, doc);
+                    type.ApplyScale(1.0, sprites.spriteWidth, sprites.spriteHeight);
+                    host.AddType(new TickHostType(entry.Id, type, sprites) { Owner = entry });
+                }
+                Rectangle work = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                var anchor = new TickPoint(work.Left + work.Width / 2, work.Bottom);
+                host.Spawn(preview.Id, anchor, false, "Throw");
+                host.Step();
+                host.Step();
+                var children = new List<TickMascot>(host.World.Pending);
+                host.Step();
+                int withWindows = children.FindAll(m => m.InManager && host.FormOf(m) != null).Count;
+                check(children.Count == 5 && withWindows == 3 && refused == 2 && openedFor.Count == 4
+                      && children.FindAll(m => !m.InManager).Count == 2,
+                    "preview births: five queued children stop at four preview windows and leave real slots free (opened "
+                    + openedFor.Count + ", refused " + refused + ")");
+
+                host.Spawn(installed.Id, anchor, false, "Throw");
+                host.Step();
+                host.Step();
+                var installedChildren = new List<TickMascot>(host.World.Pending);
+                host.Step();
+                check(installedChildren.Count == 1 && host.FormOf(installedChildren[0]) != null
+                      && openedFor.FindAll(e => e == installed).Count == 2,
+                    "preview births: WITNESS an installed breeder and its child both open windows past four previews");
+                check(!StartUp.RefusePreviewBirth(null, StartUp.PreviewCapRefusal(4, 4)),
+                    "preview births: WITNESS a default type with no registry entry keeps its real slot");
+            }
+        }
+
         /// <summary>
         /// feature/shimeji-host-limits: a tick-clock companion's 650 x 320 frame (past the classic 256 px cap, inside the
         /// tick cap) stages through the app's own path (StartUp.TryStageRuntime) at its own size, its window and the frame

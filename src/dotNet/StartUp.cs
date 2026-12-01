@@ -809,6 +809,7 @@ namespace DesktopAICompanion
             CompanionTypeRegistry.Entry entry;
             tickEntries.TryGetValue(type.Type.Name, out entry);
             if (entry != null && entry.Animations == null) return null;
+            if (RefusePreviewBirth(entry, PreviewCapRefusal())) return null;
             // A birth of a whole-pack preview whose handle was removed while the birth was queued: no window, so the host
             // removes it, and removing the handle really does remove every companion the preview produced.
             if (!previewPacks.MayOpenWindow(entry)) return null;
@@ -858,14 +859,23 @@ namespace DesktopAICompanion
         /// remove them cannot starve the 16 real slots.</summary>
         private const int MAX_PREVIEW_PETS = 4;
 
-        /// <summary>Why no preview may spawn now (the pet cap, or the preview cap), or null. The ONE statement of both caps,
-        /// shared by a single preview and a whole-pack preview (1.10.0), so the two cannot drift apart.</summary>
+        internal static bool RefusePreviewBirth(CompanionTypeRegistry.Entry entry, string capRefusal)
+        {
+            return entry != null && entry.IsTransient && capRefusal != null;
+        }
+
         private string PreviewCapRefusal()
         {
-            if (iSheeps >= MAX_SHEEPS) return "The maximum number of pets is already on screen.";
             int previews = 0;
             for (int i = 0; i < iSheeps; i++)
                 if (IsTransientPet(sheeps[i])) previews++;
+            return PreviewCapRefusal(iSheeps, previews);
+        }
+
+        /// <summary>Shared admission limits for preview windows, including those opened by Breed.</summary>
+        internal static string PreviewCapRefusal(int petCount, int previews)
+        {
+            if (petCount >= MAX_SHEEPS) return "The maximum number of pets is already on screen.";
             if (previews >= MAX_PREVIEW_PETS)
                 return "Too many preview pets are already on screen (" + MAX_PREVIEW_PETS + ").";
             return null;
