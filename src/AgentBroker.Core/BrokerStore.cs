@@ -48,6 +48,7 @@ public sealed partial class BrokerStore : IDisposable
     // A receipt, and a tombstone alike, stays this long after its message expires: the window for a late reply and for
     // retry de-duplication. Tombstones keep it unchanged, because they are small enough not to need a shorter one.
     private static readonly TimeSpan RecordGrace = TimeSpan.FromDays(1);
+    private static readonly TimeSpan MaximumPeerClockLead = TimeSpan.FromMinutes(10);
     // The broker's own sender for delivery notices (see WithSenderNotices). No session is ever registered under it, and
     // Register and Accept refuse it, so a message from it can only come from this store and nobody can reply to it.
     public const string NoticeSessionId = "agentbroker:notices";
@@ -483,7 +484,7 @@ public sealed partial class BrokerStore : IDisposable
             // above still return their original receipt. New messages should always choose a fresh UUID.
             var previousNotice = Stored(NoticeId(message.Id), null, out _);
             if (previousNotice is not null && previousNotice.Message.ExpiresAt > Now - RecordGrace) Fail("message_id_collision");
-            ValidateMessage(message);
+            ValidateMessage(message, fromPeer: authenticatedBroker != state.BrokerId);
             // Only direct federation. This rejects forwarding a third broker's message or a peer
             // asking us to route onward to another peer.
             if (authenticatedBroker != state.BrokerId && message.Recipient.BrokerId != state.BrokerId) Fail("transit_refused");
@@ -1080,14 +1081,15 @@ public sealed partial class BrokerStore : IDisposable
                 ? r with { Status = MessageStatus.Uncertain, Reason = "receipt_unconfirmed", UpdatedAt = Now } : r).ToList();
     private static bool IsPending(MessageStatus status) => status is MessageStatus.Accepted or MessageStatus.Held;
     private static bool IsOutstanding(MessageStatus status) => IsPending(status) || status is MessageStatus.Submitting or MessageStatus.Submitted or MessageStatus.Uncertain;
-    private void ValidateMessage(BrokerMessage m)
+    private void ValidateMessage(BrokerMessage m, bool fromPeer)
     {
-        if (!ValidMessageShape(m) ||
-            string.IsNullOrWhiteSpace(m.Text) || Encoding.UTF8.GetByteCount(m.Text) > limits.MaximumTextBytes ||
-            m.Text.Contains('\0') || m.CreatedAt > Now + TimeSpan.FromMinutes(1) || m.CreatedAt < Now - BrokerLimits.MaximumLifetime ||
-            m.ExpiresAt <= Now || m.ExpiresAt <= m.CreatedAt || m.ExpiresAt > m.CreatedAt + BrokerLimits.MaximumLifetime ||
-            m.RemainingReplies < 0 || m.RemainingReplies > limits.MaximumReplies)
+        var now = Now;
+        if (!ValidMessageShape(m) || now - m.CreatedAt > BrokerLimits.MaximumLifetime || m.ExpiresAt <= now)
             Fail("invalid_message");
+        // A paired sender uses its own clock. Preserve its exact message for idempotent retries.
+        var maximumLead = fromPeer ? MaximumPeerClockLead : TimeSpan.FromMinutes(1);
+        if (m.CreatedAt - now > maximumLead)
+            Fail(fromPeer ? PeerReceiptPolicy.SenderClockAhead : "invalid_message");
     }
     private void ValidateState()
     {

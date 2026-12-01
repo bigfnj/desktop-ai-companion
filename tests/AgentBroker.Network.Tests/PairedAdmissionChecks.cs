@@ -18,8 +18,9 @@ internal static class PairedAdmissionChecks
     {
         await PairedReceiptReasonChecks.RunAsync(scratch, identity, check);
         var clock = new AdjustableClock();
+        var receiverClock = new AdjustableClock();
         await using var a = await Node.Create(Path.Combine(scratch, "admission-a"), clock, identity);
-        await using var b = await Node.Create(Path.Combine(scratch, "admission-b"), clock, identity);
+        await using var b = await Node.Create(Path.Combine(scratch, "admission-b"), receiverClock, identity);
         await a.Federation.RequestPairAsync(b.Advertisement, default);
         await b.Federation.ApprovePairAsync(b.Federation.PairingOffers.Single().RequestId, default);
         await a.Federation.ApprovePairAsync(a.Federation.PairingOffers.Single().RequestId, default);
@@ -51,6 +52,30 @@ internal static class PairedAdmissionChecks
         check(refused is { Status: MessageStatus.Refused, Reason: "recipient_cannot_receive" } &&
             b.Store.FindReceipt(refused.Message.Id) is null,
             "PAIRED_DEFINITE_REFUSAL: actual mutually authenticated peer rejection settles Refused with its admission code");
+
+        b.Store.Register(recipient);
+        // Advance the sender. Rewinding the receiver eleven minutes would predate its peer's fresh test certificate.
+        clock.Jump(TimeSpan.FromMinutes(5));
+        var skewed = Message();
+        MessageReceipt? wire = null, repeated = null;
+        try
+        {
+            wire = await a.Federation.SubmitAsync(trust, skewed, default);
+            repeated = await a.Federation.SubmitAsync(trust, skewed, default);
+        }
+        catch (PeerAdmissionRefusedException) { }
+        check(wire is { Status: MessageStatus.Accepted } && wire.Message == skewed && repeated?.Message == skewed &&
+            b.Store.Messages(recipient.Address).Count(r => r.Message.Id == skewed.Id) == 1,
+            "PAIRED_CLOCK_FORWARD: real paired TLS preserves one message across a five-minute clock difference and retry");
+        clock.Jump(TimeSpan.FromMinutes(6));
+        a.Store.Register(sender with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+        var tooFar = await Send();
+        check(tooFar is { Status: MessageStatus.Refused, Reason: "sender_clock_ahead" } &&
+            b.Store.FindReceipt(tooFar.Message.Id) is null,
+            "PAIRED_CLOCK_REFUSAL: excessive clock lead returns a specific terminal refusal to the sending broker");
+        clock.Jump(TimeSpan.FromMinutes(-11));
+        a.Store.Register(sender with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+        b.Store.Register(recipient with { Capabilities = SessionCapabilities.None });
 
         foreach (var failure in new (int Status, string Body, string Type)[] {
             (Status: 409, Body: """{"error":"unknown_future_code"}""", Type: "application/json"),

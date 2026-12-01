@@ -4,6 +4,8 @@ namespace AgentBroker.Core;
 /// limits automatic delivery of its sender notice.</summary>
 public static class PeerReceiptPolicy
 {
+    public const string SenderClockAhead = "sender_clock_ahead";
+
     public static string? KnownRefusalReason(string? reason) => reason is "recipient_replaced" or
         "recipient_unavailable" or "recipient_cannot_receive" or "private_session" or "recipient_queue_full" or "message_limit" or SenderAdmission.UnverifiedRefusal
         ? reason : null;

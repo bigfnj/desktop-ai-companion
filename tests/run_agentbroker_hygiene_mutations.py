@@ -2673,6 +2673,28 @@ WITNESSES += (
               'return receipt.Status == MessageStatus.Submitting || receipt.Status == MessageStatus.Submitted && receipt.Reason != "codex_wake_queued"\n', 1),),
             "WAITING_CODEX_QUEUE_RESTART_ENDS"),
 )
+_peer_receipts = ("--peer-receipt-only",)
+_paired_admission = ("--paired-admission-only",)
+_clock_limit = "fromPeer ? MaximumPeerClockLead : TimeSpan.FromMinutes(1)"
+WITNESSES += (
+    Witness("peer-clock-original-minute", STORE, "core", _peer_receipts,
+            ((_clock_limit, "TimeSpan.FromMinutes(1)", 1),),
+            "PEER_CLOCK_LEAD_ACCEPTED: five minutes ahead preserves the original message and same-id retry"),
+    Witness("peer-clock-local-relaxed", STORE, "core", _peer_receipts,
+            ((_clock_limit, "MaximumPeerClockLead", 1),),
+            "PEER_CLOCK_LOCAL_BOUND: a local caller five minutes ahead is still refused"),
+    Witness("peer-clock-boundary", STORE, "core", _peer_receipts,
+            (("m.CreatedAt - now > maximumLead", "m.CreatedAt - now >= maximumLead", 1),),
+            "PEER_CLOCK_LEAD_BOUND: ten minutes is accepted and one tick beyond it is refused before admission"),
+    Witness("peer-clock-wire-minute", STORE, "network", _paired_admission,
+            ((_clock_limit, "TimeSpan.FromMinutes(1)", 1),),
+            "PAIRED_CLOCK_FORWARD: real paired TLS preserves one message across a five-minute clock difference and retry"),
+    Witness("peer-clock-wire-drop-reason", "tools/AgentBroker.Worker/Federation/PeerAdmissionRefusal.cs", "network", _paired_admission,
+            ((" or AgentBroker.Core.PeerReceiptPolicy.SenderClockAhead", "", 1),),
+            "PAIRED_CLOCK_REFUSAL: excessive clock lead returns a specific terminal refusal to the sending broker"),
+)
+EXPECTED_COUNTS.update({("core", _peer_receipts): 34, ("network", _paired_admission): 32})
+
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
     ("file-open", "CodexImageFile", V1109_GROUP,
