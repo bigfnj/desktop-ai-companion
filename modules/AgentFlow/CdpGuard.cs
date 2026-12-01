@@ -55,11 +55,6 @@ namespace DesktopAICompanion.AgentFlow
         internal const string WhatProbe = "a TCP probe";
 
         private static readonly object Gate = new object();
-        // "address|port" -> how many live test servers registered it. The ADDRESS is part of the key: a fake listens on
-        // one loopback address (FakeCdpServer: 127.0.0.1), and the same port on another loopback address (::1, 127.0.0.2,
-        // a host name) is a different listener this process never started. Counted, so two fakes that somehow shared an
-        // endpoint could not unregister each other.
-        private static readonly Dictionary<string, int> Registered = new Dictionary<string, int>(StringComparer.Ordinal);
         private static readonly HashSet<int> RefusalSaid = new HashSet<int>();
         private static readonly List<Action<string>> Sinks = new List<Action<string>>();
         private static readonly List<string> SaidLines = new List<string>();
@@ -118,92 +113,36 @@ namespace DesktopAICompanion.AgentFlow
             }
         }
 
-        private static string Key(IPAddress address, int port)
+        internal static string Key(IPAddress address, int port)
         {
             return address + "|" + port.ToString(CultureInfo.InvariantCulture);
         }
 
-        /// <summary>An in-process test server is listening on <paramref name="address"/>:<paramref name="port"/>, and
-        /// connections to exactly that endpoint may go.</summary>
-        internal static void Register(IPAddress address, int port)
-        {
-            if (address == null) return;
-            string key = Key(address, port);
-            lock (Gate)
-            {
-                int count;
-                Registered.TryGetValue(key, out count);
-                Registered[key] = count + 1;
-            }
-        }
+        /// <summary>
+        /// THE admission state every transport consults: CdpApprover.HttpGet, CdpSession and VsCodeSetup.Probe ask it
+        /// through <see cref="Admits"/> and <see cref="AdmitsPort"/>, and nothing else does. Its registry holds only real
+        /// in-process listeners (FakeCdpServer), and its allowance is read from the environment. The self-test's
+        /// predicate-only cases never touch it: they build their own scope (<see cref="CdpAdmission.ForSelfTest"/>), so a
+        /// synthetic endpoint or allowance they publish is invisible to every transport, before disposal as after.
+        /// </summary>
+        internal static readonly CdpAdmission Shared = new CdpAdmission(
+            new Dictionary<string, int>(StringComparer.Ordinal), () => Active,
+            () => Environment.GetEnvironmentVariable(TestPortsVariable), null);
 
-        /// <summary>The server that registered <paramref name="address"/>:<paramref name="port"/> has stopped.</summary>
-        internal static void Unregister(IPAddress address, int port)
-        {
-            if (address == null) return;
-            string key = Key(address, port);
-            lock (Gate)
-            {
-                int count;
-                if (!Registered.TryGetValue(key, out count)) return;
-                if (count <= 1) Registered.Remove(key);
-                else Registered[key] = count - 1;
-            }
-        }
+        /// <summary>A real in-process test server is listening on <paramref name="address"/>:<paramref name="port"/>.</summary>
+        internal static void Register(IPAddress address, int port) { Shared.Register(address, port); }
 
-        /// <summary>Whether a connection to <paramref name="url"/> may be opened, answered with no side effect at all: no
-        /// refusal recorded, nothing logged, no socket. The guard off, always true.</summary>
-        internal static bool WouldAdmit(string url)
-        {
-            if (!Active) return true;
-            int port;
-            IPAddress address;
-            Parse(url, out port, out address);
-            return WouldAdmit(port, address);
-        }
+        /// <summary>The real server that registered <paramref name="address"/>:<paramref name="port"/> has stopped.</summary>
+        internal static void Unregister(IPAddress address, int port) { Shared.Unregister(address, port); }
 
-        /// <summary>The port-only form of <see cref="WouldAdmit(string)"/>, for a connection to 127.0.0.1.</summary>
-        internal static bool WouldAdmitPort(int port)
-        {
-            if (!Active) return true;
-            return WouldAdmit(port, IPAddress.Loopback);
-        }
+        /// <summary>The transports' own answer for <paramref name="url"/>, read with no side effect. The guard off, true.</summary>
+        internal static bool WouldAdmit(string url) { return Shared.WouldAdmit(url); }
 
-        /// <summary>A registered endpoint, matched on its exact address; or 127.0.0.1 on a port the allowance admits (the
-        /// browsers the allowance exists for listen there). Never a host NAME: what "localhost" resolves to is not this
-        /// decision's to guess.</summary>
-        private static bool WouldAdmit(int port, IPAddress address)
-        {
-            if (address == null || !IPAddress.IsLoopback(address)) return false;
-            lock (Gate)
-                if (Registered.ContainsKey(Key(address, port))) return true;
-            return address.Equals(IPAddress.Loopback) && AllowanceInEffect.Contains(port);
-        }
+        /// <summary>The transports' own answer for 127.0.0.1:<paramref name="port"/>, read with no side effect.</summary>
+        internal static bool WouldAdmitPort(int port) { return Shared.WouldAdmitPort(port); }
 
-        // ---- the test-port allowance ----------------------------------------------------------------------------------
-
-        // Null until first asked, under the guard only. The self-test's override wins while it is set.
-        private static List<int> _allowance;
-        private static List<int> _allowanceOverride;
-
-        /// <summary>The ports <see cref="TestPortsVariable"/> admits in this process, after the exclusions. Read once, the
-        /// first time the guard is asked about a port it has no registration for, or when Init reports it.</summary>
-        internal static List<int> AllowanceInEffect
-        {
-            get
-            {
-                List<int> chosen = Volatile.Read(ref _allowanceOverride);
-                if (chosen != null) return chosen;
-                chosen = Volatile.Read(ref _allowance);
-                if (chosen != null) return chosen;
-                string listed = Environment.GetEnvironmentVariable(TestPortsVariable);
-                List<int> decided = string.IsNullOrWhiteSpace(listed)
-                    ? new List<int>()
-                    : AllowedTestPorts(listed, RealArgvPorts(VsCodeSetup.CandidatePaths()));
-                Interlocked.CompareExchange(ref _allowance, decided, null);
-                return Volatile.Read(ref _allowance);
-            }
-        }
+        /// <summary>The ports the transports' allowance admits, after the exclusions.</summary>
+        internal static List<int> AllowanceInEffect { get { return Shared.AllowanceInEffect; } }
 
         /// <summary>
         /// The ports <paramref name="listed"/> names (comma, semicolon or space separated) that may be admitted: never
@@ -275,40 +214,13 @@ namespace DesktopAICompanion.AgentFlow
                    + " and every port a real argv.json names are never admitted, and an unreadable argv.json admits none)";
         }
 
-        /// <summary>Self-test: the allowance <paramref name="listed"/> would give against <paramref name="realArgvPorts"/>,
-        /// in effect until disposed, in place of the environment's.</summary>
-        internal static IDisposable AllowForSelfTest(string listed, ICollection<int> realArgvPorts)
-        {
-            Volatile.Write(ref _allowanceOverrideListed, listed);
-            Volatile.Write(ref _allowanceOverride, AllowedTestPorts(listed, realArgvPorts));
-            return new AllowanceRelease();
-        }
-
-        private static string _allowanceOverrideListed;
-
-        private sealed class AllowanceRelease : IDisposable
-        {
-            public void Dispose()
-            {
-                Volatile.Write(ref _allowanceOverride, null);
-                Volatile.Write(ref _allowanceOverrideListed, null);
-            }
-        }
-
         /// <summary>The line Init logs under the guard when a test-port allowance is listed, or null when none is.</summary>
-        internal static string AllowanceReport()
-        {
-            string listed = Volatile.Read(ref _allowanceOverride) != null
-                ? Volatile.Read(ref _allowanceOverrideListed)
-                : Environment.GetEnvironmentVariable(TestPortsVariable);
-            if (string.IsNullOrWhiteSpace(listed)) return null;
-            return AllowanceLine(listed, AllowanceInEffect);
-        }
+        internal static string AllowanceReport() { return Shared.AllowanceReport(); }
 
         /// <summary>
         /// The wire's question, asked by CdpApprover.HttpGet and CdpSession before they open anything. True outside the
-        /// guard, at once. Under it, true only for a loopback port an in-process test server registered; anything else is
-        /// refused, and the first refusal of each port is logged (<see cref="AttachLog"/>).
+        /// guard, at once. Under it, true only for what <see cref="Shared"/> admits; anything else is refused, and the
+        /// first refusal of each port is logged (<see cref="AttachLog"/>).
         /// </summary>
         internal static bool Admits(string url, string what)
         {
@@ -316,7 +228,7 @@ namespace DesktopAICompanion.AgentFlow
             int port;
             IPAddress address;
             Parse(url, out port, out address);
-            if (WouldAdmit(port, address)) return true;
+            if (Shared.Decide(port, address)) return true;
             Refused(port, IPAddress.Loopback.Equals(address), what);
             return false;
         }
@@ -325,14 +237,14 @@ namespace DesktopAICompanion.AgentFlow
         internal static bool AdmitsPort(int port, string what)
         {
             if (!Active) return true;
-            if (WouldAdmit(port, IPAddress.Loopback)) return true;
+            if (Shared.Decide(port, IPAddress.Loopback)) return true;
             Refused(port, true, what);
             return false;
         }
 
         /// <summary>The URL's port, and its host as an IP ADDRESS, or null when the host is a name or the URL does not
         /// parse.</summary>
-        private static void Parse(string url, out int port, out IPAddress address)
+        internal static void Parse(string url, out int port, out IPAddress address)
         {
             port = -1;
             address = null;
@@ -404,6 +316,119 @@ namespace DesktopAICompanion.AgentFlow
         internal static List<string> SaidLinesForSelfTest
         {
             get { lock (Gate) return new List<string>(SaidLines); }
+        }
+    }
+
+    /// <summary>
+    /// One admission scope: a registry of endpoints, an allowance, and whether the guard is on. <see cref="CdpGuard.Shared"/>
+    /// is the one the transports consult. Every other instance is a self-test's own (<see cref="ForSelfTest"/>): it shares
+    /// nothing with Shared, so a predicate case can publish a synthetic endpoint or allowance and assert on it while no
+    /// transport can see either.
+    /// </summary>
+    internal sealed class CdpAdmission
+    {
+        private readonly object _gate = new object();
+        // "address|port" -> how many live servers registered it. The ADDRESS is part of the key: a fake listens on one
+        // loopback address (FakeCdpServer: 127.0.0.1), and the same port on another loopback address (::1, 127.0.0.2, a
+        // host name) is a different listener nobody registered. Counted, so two registrations of one endpoint cannot
+        // unregister each other.
+        internal readonly Dictionary<string, int> Registry;
+        private readonly Func<bool> _active;
+        private readonly Func<string> _readListed;
+        private List<int> _allowance;
+
+        internal CdpAdmission(Dictionary<string, int> registry, Func<bool> active, Func<string> readListed, List<int> allowance)
+        {
+            Registry = registry;
+            _active = active;
+            _readListed = readListed;
+            _allowance = allowance;
+        }
+
+        /// <summary>A predicate-only self-test's own scope: a registry and an allowance of its own, the guard always on.
+        /// Nothing in it is visible to <see cref="CdpGuard.Shared"/>, which is all a transport ever asks.</summary>
+        internal static CdpAdmission ForSelfTest(string listed, ICollection<int> realArgvPorts)
+        {
+            return new CdpAdmission(new Dictionary<string, int>(StringComparer.Ordinal), () => true, () => listed,
+                CdpGuard.AllowedTestPorts(listed, realArgvPorts));
+        }
+
+        internal void Register(IPAddress address, int port)
+        {
+            if (address == null) return;
+            string key = CdpGuard.Key(address, port);
+            lock (_gate)
+            {
+                int count;
+                Registry.TryGetValue(key, out count);
+                Registry[key] = count + 1;
+            }
+        }
+
+        internal void Unregister(IPAddress address, int port)
+        {
+            if (address == null) return;
+            string key = CdpGuard.Key(address, port);
+            lock (_gate)
+            {
+                int count;
+                if (!Registry.TryGetValue(key, out count)) return;
+                if (count <= 1) Registry.Remove(key);
+                else Registry[key] = count - 1;
+            }
+        }
+
+        /// <summary>Whether a connection to <paramref name="url"/> may be opened, with no side effect at all: no refusal
+        /// recorded, nothing logged, no socket. The guard off, always true.</summary>
+        internal bool WouldAdmit(string url)
+        {
+            if (!_active()) return true;
+            int port;
+            IPAddress address;
+            CdpGuard.Parse(url, out port, out address);
+            return Decide(port, address);
+        }
+
+        /// <summary>The port-only form of <see cref="WouldAdmit"/>, for a connection to 127.0.0.1.</summary>
+        internal bool WouldAdmitPort(int port)
+        {
+            if (!_active()) return true;
+            return Decide(port, IPAddress.Loopback);
+        }
+
+        /// <summary>The decision under the guard: a registered endpoint, matched on its exact address; or 127.0.0.1 on a port
+        /// the allowance admits. Never a host NAME: what "localhost" resolves to is not this decision's to guess.</summary>
+        internal bool Decide(int port, IPAddress address)
+        {
+            if (address == null || !IPAddress.IsLoopback(address)) return false;
+            lock (_gate)
+                if (Registry.ContainsKey(CdpGuard.Key(address, port))) return true;
+            return address.Equals(IPAddress.Loopback) && AllowanceInEffect.Contains(port);
+        }
+
+        /// <summary>The ports this scope's allowance admits, after the exclusions. For Shared, read from the environment
+        /// once, the first time the guard is asked about a port it has no registration for, or when Init reports it.</summary>
+        internal List<int> AllowanceInEffect
+        {
+            get
+            {
+                List<int> chosen = Volatile.Read(ref _allowance);
+                if (chosen != null) return chosen;
+                string listed = _readListed();
+                List<int> decided = string.IsNullOrWhiteSpace(listed)
+                    ? new List<int>()
+                    : CdpGuard.AllowedTestPorts(listed, CdpGuard.RealArgvPorts(VsCodeSetup.CandidatePaths()));
+                Interlocked.CompareExchange(ref _allowance, decided, null);
+                return Volatile.Read(ref _allowance);
+            }
+        }
+
+        /// <summary>The line Init logs under the guard when an allowance is listed, or null when none is.</summary>
+        internal string AllowanceReport()
+        {
+            string listed = _readListed();
+            if (string.IsNullOrWhiteSpace(listed)) return null;
+            return CdpGuard.AllowanceLine(listed, AllowanceInEffect);
         }
     }
 }

@@ -731,7 +731,7 @@ namespace DesktopAICompanion.AgentFlow
                 Log(CdpGuard.NoRealInputVariable + "=1: AgentFlow connects only to ports an in-process test server "
                     + "registered; any other port, VS Code's default included, is refused and named here once");
                 // Every run with a test-port allowance listed says what it admits (docs/agentflow/agentflow_card_queue_check.py).
-                string allowance = CdpGuard.AllowanceReport();
+                string allowance = (AdmissionForSelfTest ?? CdpGuard.Shared).AllowanceReport();
                 if (allowance != null) Log(allowance);
             }
 
@@ -3372,17 +3372,9 @@ namespace DesktopAICompanion.AgentFlow
             }
         }
 
-        /// <summary>Whether cdpPort holds a usable port of its own, rather than <see cref="CdpPort"/> falling back to
-        /// VS Code's default.</summary>
-        private bool CdpPortIsSet
-        {
-            get
-            {
-                if (_settings == null) return false;
-                int stored = _settings.GetInt(SettingCdpPort, 0);
-                return stored > 0 && stored <= 65535;
-            }
-        }
+        /// <summary>Self-test only: a predicate case's own admission scope, whose allowance Init then reports in place of
+        /// the transports' (CdpGuard.Shared). Null everywhere else.</summary>
+        internal CdpAdmission AdmissionForSelfTest;
 
         /// <summary>
         /// The port every CDP CONNECTION this module opens goes to: the tick's sweep, press and session-limit read, the
@@ -3398,7 +3390,12 @@ namespace DesktopAICompanion.AgentFlow
         {
             get
             {
-                int port = ResolveConnectPort(CdpPort, CdpPortIsSet, CdpGuard.Active);
+                // ONE settings read (Codex B's review): the port and whether it was set come from the same value, so the
+                // two cannot disagree, and the shipped app reads the setting once here as CdpPort does. Resolved exactly as
+                // CdpPort resolves it: a value outside 1-65535, or none, falls back to VS Code's default.
+                int stored = _settings == null ? 0 : _settings.GetInt(SettingCdpPort, 0);
+                bool set = stored > 0 && stored <= 65535;
+                int port = ResolveConnectPort(set ? stored : VsCodeSetup.DefaultPort, set, CdpGuard.Active);
                 if (port == 0 && !_saidNoDefaultPort)
                 {
                     _saidNoDefaultPort = true;

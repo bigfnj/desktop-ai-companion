@@ -3269,6 +3269,14 @@ CASES = (
         'return "|" + port.ToString(CultureInfo.InvariantCulture);',
         "cdp guard (address)",
     ),
+    # ---- lane 1201-afguard rework (Codex B's REWORK of 7e046682) ----
+    (
+        "lane 1201-afguard rework: a predicate case's own scope shares the transports' registry",
+        CDPGUARD,
+        'return new CdpAdmission(new Dictionary<string, int>(StringComparer.Ordinal), () => true, () => listed,',
+        'return new CdpAdmission(CdpGuard.Shared.Registry, () => true, () => listed,',
+        "cdp guard (isolation)",
+    ),
     (
         "lane 1201-afguard: an argv.json port that cannot be told reads as no port",
         VSCODE,

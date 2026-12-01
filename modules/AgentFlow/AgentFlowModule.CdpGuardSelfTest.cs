@@ -77,22 +77,21 @@ namespace DesktopAICompanion.AgentFlow
 
             using (CdpGuard.ForceForSelfTest())
             {
-                // ---- the exact address, in memory: registered, nothing listens and nothing connects --------------------
+                // ---- the exact address, in memory, in a scope of its own: nothing listens, nothing connects, and no
+                // transport can see the synthetic endpoint (CdpAdmission.ForSelfTest; Shared is the transports' only scope).
                 const int Bound = 50997;
-                CdpGuard.Register(System.Net.IPAddress.Loopback, Bound);
-                try
-                {
-                    sound &= probe.Check("cdp guard (address): a registration admits the exact address it names, 127.0.0.1, "
-                                         + "and not the same port on another loopback address or a host name",
-                        CdpGuard.WouldAdmit("http://127.0.0.1:50997/json/list")
-                        && !CdpGuard.WouldAdmit("ws://[::1]:50997/devtools/browser/x")
-                        && !CdpGuard.WouldAdmit("http://127.0.0.2:50997/json/list")
-                        && !CdpGuard.WouldAdmit("http://[::ffff:127.0.0.1]:50997/json/list")
-                        && !CdpGuard.WouldAdmit("http://localhost:50997/json/list"));
-                }
-                finally { CdpGuard.Unregister(System.Net.IPAddress.Loopback, Bound); }
+                CdpAdmission addressScope = CdpAdmission.ForSelfTest(null, new List<int>());
+                addressScope.Register(System.Net.IPAddress.Loopback, Bound);
+                sound &= probe.Check("cdp guard (address): a registration admits the exact address it names, 127.0.0.1, "
+                                     + "and not the same port on another loopback address or a host name",
+                    addressScope.WouldAdmit("http://127.0.0.1:50997/json/list")
+                    && !addressScope.WouldAdmit("ws://[::1]:50997/devtools/browser/x")
+                    && !addressScope.WouldAdmit("http://127.0.0.2:50997/json/list")
+                    && !addressScope.WouldAdmit("http://[::ffff:127.0.0.1]:50997/json/list")
+                    && !addressScope.WouldAdmit("http://localhost:50997/json/list"));
+                addressScope.Unregister(System.Net.IPAddress.Loopback, Bound);
                 sound &= probe.Check("WITNESS cdp guard (address): unregistered again, the same address is refused",
-                    !CdpGuard.WouldAdmit("http://127.0.0.1:50997/json/list"));
+                    !addressScope.WouldAdmit("http://127.0.0.1:50997/json/list"));
 
                 // A module listening to the guard, Init'd under it, so the log half is asserted where a user reads it.
                 // Seeded Off, so Init does not scan (F037), and NOTHING ELSE: its cdpPort is never set, which is the shape
@@ -222,6 +221,24 @@ namespace DesktopAICompanion.AgentFlow
                                                  + "read up to that connect",
                                 registeredReached && probedRegistered && pointer.ListCount == 1 && pointer.VersionCount >= 1
                                 && bouncerSockets >= 1);
+
+                            // ISOLATION (Codex B's review): a predicate case's own scope admits the LISTENING unregistered
+                            // server, and a real transport, which consults Shared only, still cannot reach it. Last in this
+                            // block, so a scope that leaked into Shared could not change a check above.
+                            CdpAdmission isolated = CdpAdmission.ForSelfTest(null, new List<int>());
+                            isolated.Register(System.Net.IPAddress.Loopback, unregistered.Port);
+                            string isolatedUrl = "http://127.0.0.1:" + unregistered.Port.ToString(CultureInfo.InvariantCulture) + "/json/list";
+                            int beforeIsolation = unregistered.RequestCount;
+                            bool scopeAdmits = isolated.WouldAdmit(isolatedUrl);
+                            List<KeyValuePair<string, string>> throughTransport = CdpApprover.AgentTargets(unregistered.Port, 1000);
+                            sound &= probe.Check("cdp guard (isolation): an endpoint a predicate case registers in its own scope "
+                                                 + "is invisible to the real transport, which still refuses it and sends nothing "
+                                                 + "(scope admits " + scopeAdmits + ", transport listed "
+                                                 + throughTransport.Count.ToString(CultureInfo.InvariantCulture) + ", requests "
+                                                 + (unregistered.RequestCount - beforeIsolation).ToString(CultureInfo.InvariantCulture) + ")",
+                                scopeAdmits && !CdpGuard.WouldAdmit(isolatedUrl) && throughTransport.Count == 0
+                                && unregistered.RequestCount == beforeIsolation);
+                            isolated.Unregister(System.Net.IPAddress.Loopback, unregistered.Port);
                         }
 
                         // THE INCIDENT'S OWN PATH (2026-11-30): this module's cdpPort was never seeded, as the Status
@@ -256,17 +273,18 @@ namespace DesktopAICompanion.AgentFlow
                 string listedAll = VsCodeSetup.DefaultPort.ToString(CultureInfo.InvariantCulture) + ", "
                                    + ArgvNamed.ToString(CultureInfo.InvariantCulture) + ", "
                                    + Listed.ToString(CultureInfo.InvariantCulture);
-                using (CdpGuard.AllowForSelfTest(listedAll, new List<int> { ArgvNamed }))
+                // In a scope of its own (CdpAdmission.ForSelfTest): no transport can see this allowance.
+                CdpAdmission allowanceScope = CdpAdmission.ForSelfTest(listedAll, new List<int> { ArgvNamed });
                 {
                     sound &= probe.Check("cdp guard (allowance, default): a test-port allowance that lists VS Code's default "
                                          + "port still refuses it",
-                        !CdpGuard.WouldAdmitPort(VsCodeSetup.DefaultPort));
+                        !allowanceScope.WouldAdmitPort(VsCodeSetup.DefaultPort));
                     sound &= probe.Check("cdp guard (allowance, argv): a test-port allowance that lists a port the real "
                                          + "argv.json names still refuses it",
-                        !CdpGuard.WouldAdmitPort(ArgvNamed));
+                        !allowanceScope.WouldAdmitPort(ArgvNamed));
                     sound &= probe.Check("WITNESS cdp guard (allowance): a listed port that is neither is admitted, so a harness "
                                          + "driving a browser of its own still reaches it",
-                        CdpGuard.WouldAdmitPort(Listed));
+                        allowanceScope.WouldAdmitPort(Listed));
 
                     var allowanceHost = new DesktopAICompanion.ModuleKit.Testing.RecordingHost();
                     using (var allowanceStorage = new DesktopAICompanion.ModuleKit.Testing.TempModuleStorage("agentflow-cdpallow"))
@@ -274,13 +292,14 @@ namespace DesktopAICompanion.AgentFlow
                         allowanceHost.UseStorage("agentflow", allowanceStorage);
                         allowanceHost.SettingsFor("agentflow").Set(SettingMode, AgentMode.Off);   // no scan at Init (F037)
                         var allowanceModule = new AgentFlowModule();
+                        allowanceModule.AdmissionForSelfTest = allowanceScope;
                         allowanceModule.Init(allowanceHost);
                         try
                         {
                             // Relative to what is in effect, so this names the log line and the two checks above name the
                             // exclusions.
                             var inEffect = new List<string>();
-                            foreach (int port in CdpGuard.AllowanceInEffect) inEffect.Add(port.ToString(CultureInfo.InvariantCulture));
+                            foreach (int port in allowanceScope.AllowanceInEffect) inEffect.Add(port.ToString(CultureInfo.InvariantCulture));
                             sound &= probe.Check("cdp guard (allowance, log): a run with an allowance in effect logs \"CDP "
                                                  + "test-port allowance in effect: <ports>\" at Init, naming what it admits",
                                 inEffect.Count > 0
