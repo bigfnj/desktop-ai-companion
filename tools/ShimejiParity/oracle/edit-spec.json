@@ -74,6 +74,12 @@
     },
     "src/com/group_finity/mascot/action/Mute.java": {
       "sha256": "ebc47e7e31e8ba7f727b10786c4bfcd44cc82602b781a74fff031bf8d9e564cd"
+    },
+    "src/com/group_finity/mascot/config/Entry.java": {
+      "sha256": "9577c76ce5f32078dfe344e93216764ce689404ab4b18a81de7d4d3407949d81"
+    },
+    "src/com/group_finity/mascot/script/Variable.java": {
+      "sha256": "2199767528754d54a07115599c24c3c165f34143a1524fd6fd77eb51bce0e1da"
     }
   },
   "javaRandomCounts": {
@@ -234,7 +240,8 @@
       "lineSha256": "5b82a4f223fa6374f52ba7330f695f92ee72c895fbd382620eaec112fecd415f",
       "op": "insert-after",
       "code": [
-        "com.group_finity.mascot.parity.DraftParityHooks.observe(\"document\", actions, actionsPath);"
+        "com.group_finity.mascot.parity.DraftParityHooks.observe(\"document\", actions, actionsPath);",
+        "com.group_finity.mascot.parity.DraftParityHooks.observe(\"script-document-member\", actions, imageSet);"
       ]
     },
     {
@@ -243,7 +250,8 @@
       "lineSha256": "bbaa9f0a54f1c059a80458083a7824019a2a719ec4ce15ff0e95630ba4ada0e5",
       "op": "insert-after",
       "code": [
-        "com.group_finity.mascot.parity.DraftParityHooks.observe(\"document\", behaviors, behaviorsPath);"
+        "com.group_finity.mascot.parity.DraftParityHooks.observe(\"document\", behaviors, behaviorsPath);",
+        "com.group_finity.mascot.parity.DraftParityHooks.observe(\"script-document-member\", behaviors, imageSet);"
       ]
     },
     {
@@ -998,6 +1006,65 @@
           "28d86778615f6af47bb1bc4f40face756749768e5111f114cfa234a5060c25af"
         ]
       }
+    },
+    {
+      "file": "src/com/group_finity/mascot/config/Entry.java",
+      "line": 56,
+      "lineSha256": "3579ef7c26de4f11ef1538cd04ef7e637f038eb8cfe0ee28cb3ec06392e7f78c",
+      "op": "insert-before",
+      "code": [
+        "if (org.desktopcompanion.parity.ScriptDrawObserver.enabled()) {",
+        "    attributes.put(attr.getName(), org.desktopcompanion.parity.ScriptDrawObserver.attribute(attr));",
+        "    continue;",
+        "}"
+      ]
+    },
+    {
+      "file": "src/com/group_finity/mascot/config/Entry.java",
+      "line": 69,
+      "lineSha256": "90cae23c6d993551545b2ef21e997e297fe7f0ce3cb9d9d707e04899bc473bc9",
+      "op": "insert-before",
+      "code": [
+        "if (org.desktopcompanion.parity.ScriptDrawObserver.enabled()) return org.desktopcompanion.parity.ScriptDrawObserver.attribute(attribute);"
+      ]
+    },
+    {
+      "file": "src/com/group_finity/mascot/script/Variable.java",
+      "line": 18,
+      "lineSha256": "8f315f195b43ca8463148d73e3ae91ff625ac8ee685321dafdd2595ce99ce384",
+      "op": "wrap-line",
+      "before": [
+        "Object previousAttribute = org.desktopcompanion.parity.ScriptDrawObserver.enter(source);",
+        "try {"
+      ],
+      "after": [
+        "} finally {",
+        "    org.desktopcompanion.parity.ScriptDrawObserver.leave(previousAttribute);",
+        "}"
+      ]
+    },
+    {
+      "file": "src/com/group_finity/mascot/script/Variable.java",
+      "line": 20,
+      "lineSha256": "1e32fd3a7ecd6fdfd183db59ad65e314a68b23e38c18596597e40c671dd3b208",
+      "op": "wrap-line",
+      "before": [
+        "Object previousAttribute = org.desktopcompanion.parity.ScriptDrawObserver.enter(source);",
+        "try {"
+      ],
+      "after": [
+        "} finally {",
+        "    org.desktopcompanion.parity.ScriptDrawObserver.leave(previousAttribute);",
+        "}"
+      ]
+    },
+    {
+      "file": "src/com/group_finity/mascot/script/Script.java",
+      "line": 34,
+      "lineSha256": "591f78de2f3e2abbe421ff3017b85afdcc95bc322c3521152bf3db41622ccfaf",
+      "op": "conditional-assignment",
+      "condition": "org.desktopcompanion.parity.ScriptDrawObserver.enabled()",
+      "value": "org.desktopcompanion.parity.ScriptDrawObserver.compile(engine, this.source)"
     }
   ]
 }

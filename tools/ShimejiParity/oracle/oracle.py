@@ -666,7 +666,7 @@ def v1_self_test(args, labels):
                       "expectedAfterSha256": "1" * 64}]
         for name in V1_HELPERS:
             (helpers / name).write_bytes(b"synthetic helper " + name.encode("ascii") + b"\n")
-            inventory.append({"file": V1_HELPER_PATH + name, "beforeSha256": None,
+            inventory.append({"file": V1_HELPERS[name], "beforeSha256": None,
                               "expectedAfterSha256": sha(b"synthetic helper " + name.encode("ascii") + b"\n")})
         write_json(root / "file-witnesses.json", inventory)
         spec = b"synthetic edit specification"
@@ -702,7 +702,7 @@ def v1_self_test(args, labels):
                        "V1_HELPER_SHAPE_WITNESS")
         moved = [dict(row, file=row["file"].replace("/parity/", "/elsewhere/")) if row is inventory[2] else row for row in inventory]
         expect_refusal(with_inventory(moved), "V1_HELPER_INVENTORY_REFUSAL unexpected or repeated", "V1_HELPER_SHAPE_WITNESS")
-        extra = inventory + [{"file": V1_HELPER_PATH + "Unexpected.java", "beforeSha256": None, "expectedAfterSha256": "2" * 64}]
+        extra = inventory + [{"file": str(PurePosixPath(inventory[1]["file"]).with_name("Unexpected.java")), "beforeSha256": None, "expectedAfterSha256": "2" * 64}]
         expect_refusal(with_inventory(extra), "V1_HELPER_INVENTORY_REFUSAL unexpected or repeated", "V1_HELPER_SHAPE_WITNESS")
         write_json(root / "file-witnesses.json", inventory)
         validate_v1_build(state, spec, helpers)
@@ -1826,7 +1826,7 @@ def mutate(args):
         ("v1-scenario-id", [('if not isinstance(scenario_id, str) or not V1_SCENARIO_ID.fullmatch(scenario_id) ' + 'or scenario_id.endswith("."):', 'if False:')], "V1_SCENARIO_ID_WITNESS"),
         ("v1-run-containment", [('if base != resolved and base ' + 'not in resolved.parents:', 'if False:')], "V1_CONTAINMENT_WITNESS"),
         ("v1-helper-missing", [('if missing:\n        raise Refusal("V1_HELPER_INVENTORY_' + 'REFUSAL missing "', 'if False:\n        raise Refusal("V1_HELPER_INVENTORY_REFUSAL missing "')], "V1_HELPER_MISSING_WITNESS"),
-        ("v1-helper-shape", [('if name not in V1_HELPERS or row["file"] != V1_HELPER_PATH + name ' + 'or name in helpers:', 'if False:')], "V1_HELPER_SHAPE_WITNESS")])
+        ("v1-helper-shape", [('if row["file"] != V1_HELPERS.get(name) ' + 'or name in helpers:', 'if False:')], "V1_HELPER_SHAPE_WITNESS")])
     # Review W1-W3: the document witness's conditions.
     legs.extend([
         ("v1-document-file", [('elif parts[1] ' + '!= expected[parts[0]][0 if position == 0 else 1]:', 'elif False:')], "V1_DOCUMENT_FILE_WITNESS"),
@@ -2046,7 +2046,8 @@ def bridge(args):
     source = Path(state["source"])
     classpath = str(artifact) + os.pathsep + str(source / "conf") + os.pathsep + str(source / "lib" / "*")
     compiler = command([args.jdk_root / "bin" / "javac.exe", "-encoding", "UTF-8", "-source", "1.8", "-target", "1.8",
-                        "-classpath", classpath, "-d", classes, HERE / "DraftBridgeProbe.java"], root)
+                        "-classpath", classpath, "-d", classes, HERE / "DraftBridgeProbe.java",
+                        HERE / "ScriptDrawObserverTest.java"], root)
     write_json(root / "compile.json", compiler)
     require_command(compiler, "BRIDGE_PROBE_COMPILE_FAILED " + str(root / "compile.json"))
     record = command([args.jdk_root / "bin" / "java.exe", "-Djava.awt.headless=true", "-Dfile.encoding=UTF-8", "-cp",
@@ -2055,6 +2056,11 @@ def bridge(args):
     require_command(record, "BRIDGE_PROBE_FAILED " + str(root / "launch.json"))
     result = json.loads(record["stdout"].strip())
     validate_bridge_witness(result)
+    script_probe = command([args.jdk_root / "bin" / "java.exe", "-Djava.awt.headless=true", "-Dfile.encoding=UTF-8",
+                            "-cp", str(classes) + os.pathsep + classpath, "ScriptDrawObserverTest"], root, timeout=30)
+    write_json(root / "script-draws.json", script_probe)
+    require_command(script_probe, "SCRIPT_DRAW_PROBE_FAILED " + str(root / "script-draws.json"))
+    result["script_draw_probe"] = str(root / "script-draws.json")
     result.update({"draft_artifact_sha256": state["artifact_sha256"], "evidence": str(root / "launch.json")})
     write_json(args.output_root / "bridge-latest.json", result)
     return result
@@ -2275,8 +2281,14 @@ V1_MAIN_CLASS = "com.group_finity.mascot.parity.V1ScenarioRunner"
 VISUAL_SCHEMA = "shimeji-visual-observation/1"
 VISUAL_RUNNER = "VisualScenarioRunner.java"
 VISUAL_MAIN_CLASS = "com.group_finity.mascot.parity.VisualScenarioRunner"
-V1_HELPERS = ("DraftParityHooks.java", "DraftTraceWriter.java", "NativeFactoryImpl.java", "ScenarioEnvironment.java")
-V1_HELPER_PATH = "src/com/group_finity/mascot/parity/"
+V1_HELPERS = {
+    "DraftParityHooks.java": "src/com/group_finity/mascot/parity/DraftParityHooks.java",
+    "DraftTraceWriter.java": "src/com/group_finity/mascot/parity/DraftTraceWriter.java",
+    "NativeFactoryImpl.java": "src/com/group_finity/mascot/parity/NativeFactoryImpl.java",
+    "ScenarioEnvironment.java": "src/com/group_finity/mascot/parity/ScenarioEnvironment.java",
+    "ScriptDrawObserver.java": "src/org/desktopcompanion/parity/ScriptDrawObserver.java",
+    "script-draw-grammar.js": "src/org/desktopcompanion/parity/script-draw-grammar.js",
+}
 
 
 def comparer():
@@ -2318,7 +2330,7 @@ def validate_v1_build(state, edit_spec_bytes, helper_root):
     for row in witnesses:
         name = PurePosixPath(row["file"]).name
         if row["beforeSha256"] is None:
-            if name not in V1_HELPERS or row["file"] != V1_HELPER_PATH + name or name in helpers:
+            if row["file"] != V1_HELPERS.get(name) or name in helpers:
                 raise Refusal("V1_HELPER_INVENTORY_REFUSAL unexpected or repeated " + row["file"])
             helpers[name] = row
     missing = [name for name in V1_HELPERS if name not in helpers]
@@ -2597,6 +2609,8 @@ def v1_run(args, compare, scenario_path, root, classpath, runner, build, observe
               "runId": str(uuid.uuid4()), "startedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat()}
     if visual:
         header.update(schema=VISUAL_SCHEMA, runtime="oracle-visual")
+    elif V1_TRACE_SCHEMA == "shimeji-parity-trace/2" and not getattr(args, "no_script_sites", False):
+        header["scriptSites"] = 1
     with new_case_file(run / "header.json") as output:
         output.write((json.dumps(header, separators=(",", ":")) + "\n").encode("utf-8"))
     trace = run / "trace.jsonl"
@@ -3274,13 +3288,15 @@ def v1_failures(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("preflight", "fetch", "build", "compare", "probe", "check", "draft", "bridge", "failures", "shared", "selftest", "mutate", "v1", "v1failures", "visual"))
+    parser.add_argument("action", choices=("preflight", "fetch", "build", "compare", "probe", "check", "draft", "bridge", "failures", "shared", "selftest", "mutate", "v1", "v1failures", "visual", "scriptsites"))
     parser.add_argument("--only")
     parser.add_argument("--cache-root", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--jdk-root", type=Path, required=True)
     parser.add_argument("--runtime", choices=("rebuilt", "official"), default="rebuilt")
     parser.add_argument("--shared-root", type=Path)
+    parser.add_argument("--no-script-sites", action="store_true",
+                        help="Run the uninstrumented script compiler for the section 12.5 control")
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--temp-root", type=Path, required=True)
     args = parser.parse_args()
@@ -3305,8 +3321,9 @@ def main():
         result = check(args)
     elif args.action == "mutate":
         result = mutate(args)
-    elif args.action == "draft":
-        spec = importlib.util.spec_from_file_location("oracle_draft_patch", HERE / "draft_patch.py")
+    elif args.action in ("draft", "scriptsites"):
+        name = "draft_patch" if args.action == "draft" else "prove_script_observation"
+        spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         result = module.run(args, sys.modules[__name__])

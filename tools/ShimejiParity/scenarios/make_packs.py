@@ -1737,6 +1737,97 @@ for cache in ("action", "frame"):
         tape(0.5)))
 
 
+def pack_hotspot_receiver(root, variant):
+    """A transform can leave an Alpha behaviour holding a hotspot on a Beta mascot."""
+    def pat(name, image):
+        return act(name, "Stay", [anim([img(image, ticks=1)], hotspots=[hotspot(0, 0, 20, 20, "H")])],
+                   Duration=500, Draggable="true")
+
+    def hit(member_name, image):
+        return posed(member_name + "HAct", "Stay", [img(image, ticks=1)], Duration=500)
+
+    def hit_behaviour(member_name):
+        attributes = {"Toggleable": "true"} if variant == member_name.lower() + "-toggle" else {}
+        return beh("H", 0, Action=member_name + "HAct", **attributes)
+
+    alpha_actions = [pat("Pat", "shime1.png"), hit("Alpha", "shime2.png")]
+    alpha_behaviours = [beh("Pat", 1), hit_behaviour("Alpha")]
+    for name, destination in (("MorphToPat", "BPat"), ("MorphBlank", "")):
+        alpha_actions.append(posed(name, "Embedded", [img("shime1.png", ticks=1), img("shime2.png", ticks=1)],
+                                   cls="Transform", TransformMascot="Beta", TransformBehavior=destination))
+        alpha_behaviours.append(beh(name, 0, nxt=[("Pat", 1)], add="false"))
+    member(root, "Alpha", alpha_actions, alpha_behaviours)
+    beta_actions = [pat("BPat", "shime3.png")]
+    beta_behaviours = [beh("BPat", 1)]
+    if variant != "absent":
+        beta_actions.append(hit("Beta", "shime6.png"))
+        beta_behaviours.append(hit_behaviour("Beta"))
+    member(root, "Beta", beta_actions, beta_behaviours)
+
+
+for variant in ("plain", "absent", "beta-toggle", "alpha-toggle"):
+    pack = "hotspot-receiver-" + variant
+    PACKS[pack] = lambda root, variant=variant: pack_hotspot_receiver(root, variant)
+    PACK_MAIN[pack] = "Alpha"
+
+for leg, variant, initial, description in (
+        (0, "plain", "Pat", "Alpha holds and builds H before any transform"),
+        (1, "plain", "MorphToPat", "a successful transform leaves Beta holding and building H"),
+        (2, "plain", "MorphBlank", "Beta admits H and the retained Alpha behaviour builds AlphaHAct"),
+        (3, "absent", "MorphBlank", "Beta lacks H, so the retained Alpha behaviour starts a drag"),
+        (4, "beta-toggle", "MorphBlank", "Beta disables its H, so the retained Alpha behaviour starts a drag"),
+        (5, "plain", "MorphBlank", "a press outside Alpha's retained hotspot starts a drag"),
+        (6, "alpha-toggle", "MorphBlank", "Beta admits H but disables Alpha's toggleable definition at construction")):
+    cursor = [650, 660] if leg == 5 else [618, 626]
+    overrides = {"Beta": {"behaviour:H": False}} if leg in (4, 6) else {}
+    SCENARIOS.append(scenario(
+        f"S-hotspot-receiver-L{leg}", description, "hotspot-receiver-" + variant, 8,
+        [mascot("m1", "Alpha", initial, 640)], tape(0.5),
+        input=[{"tick": 0, "cursor": cursor}, {"tick": 6, "sid": "m1", "click": "left"}],
+        **({"typeSettings": overrides} if overrides else {})))
+
+
+def pack_script_sites(root, case):
+    stand = posed("Stand", "Stay", [img("shime1.png", ticks=100)], Duration=100)
+    if case == "guards":
+        lead = posed("Lead", "Stay", [img("shime2.png")], Duration=2)
+        pick = posed("Pick", "Stay", [img("shime3.png")], Duration=100)
+        # Equal expressions on distinct elements must keep their independent identities.
+        guard = "#{Math.random() < 0.9}"
+        group = "<Condition" + _attrs({"Condition": guard}) + ">" + beh("Pick", 100, Condition=guard) + "</Condition>"
+        member(root, "Alpha", [lead, pick, stand], [beh("Lead", 0), group, beh("Stand", 1)])
+    elif case == "reference":
+        own = mute_action("Own", Sound="${'declaration'}", Condition="${Sound === 'x'}")
+        sequence = act("Read", "Sequence", [aref("Own", Sound="${Math.random() < 2 ? 'x' : 'y'}"),
+                                           aref("Stand")], Loop="false")
+        member(root, "Alpha", [stand, own, sequence], [beh("Stand", 1), beh("Read", 0, hidden=True)])
+    elif case == "retained":
+        morph = posed("Morph", "Embedded", [img("shime2.png", ticks=1)], cls="Transform",
+                      TransformMascot="Beta", TransformBehavior="")
+        own = mute_action("Own", Sound="${Math.random() < 2 ? 'x' : 'y'}")
+        sequence = act("Held", "Sequence", [aref("Morph"), aref("Own"), aref("Stand")], Loop="false")
+        member(root, "Alpha", [stand, morph, own, sequence], [beh("Stand", 1), beh("Held", 0, hidden=True)])
+        member(root, "Beta", [stand, own], [beh("Stand", 1), beh("Own", 0, hidden=True)])
+    else:
+        expression = {"skip": "${(mascot.lookRight ? Math.random() : Math.random()) < 2 ? 'x' : 'y'}",
+                      "unresolved": "${(false ? mascot.stack : Math.random()) < 2 ? 'x' : 'y'}"}[case]
+        member(root, "Alpha", [stand, mute_action("Draw", Sound=expression)],
+               [beh("Stand", 1), beh("Draw", 0, hidden=True)])
+
+
+for case, initial, ticks, description in (
+        ("skip", "Draw", 4, "Left-facing mascot skips the first direct call and takes the second."),
+        ("guards", "Lead", 8, "The group guard and Pick's own guard use identical expressions on separate elements."),
+        ("reference", "Read", 4, "The condition and Mute read the Sound parameter supplied by the child reference."),
+        ("retained", "Held", 8, "After the transform to Beta, the retained Alpha sequence reads its own Sound."),
+        ("unresolved", "Draw", 4, "A dormant stack property makes Java preserve source locations; the direct call still draws.")):
+    name = "script-sites-" + case
+    PACKS[name] = lambda root, case=case: pack_script_sites(root, case)
+    PACK_MAIN[name] = "Alpha"
+    SCENARIOS.append(scenario("S-" + name + "-01", description, name, ticks,
+                              [mascot("m1", "Alpha", initial, 640)], tape(0.25, 0.5, 0.75)))
+
+
 OUTPUT_MANIFEST = ".make-packs-manifest.json"
 OUTPUT_SCHEMA = "shimeji-parity-pack-output/1"
 

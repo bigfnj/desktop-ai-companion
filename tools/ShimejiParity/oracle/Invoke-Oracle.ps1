@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Preflight', 'Fetch', 'Build', 'Compare', 'Probe', 'Check', 'Draft', 'Bridge', 'Failures', 'Shared', 'SelfTest', 'Mutate', 'V1', 'V1Failures', 'Visual')]
+    [ValidateSet('Preflight', 'Fetch', 'Build', 'Compare', 'Probe', 'Check', 'Draft', 'Bridge', 'Failures', 'Shared', 'SelfTest', 'Mutate', 'V1', 'V1Failures', 'Visual', 'ScriptSites')]
     [string]$Action,
     # V1 scenario substrings, or one Mutate case-label substring. Unset runs the action's full selection.
     [string]$Only,
@@ -13,7 +13,8 @@ param(
     [ValidateSet('rebuilt', 'official')][string]$Runtime = 'rebuilt',
     [string]$SharedRoot,
     [string]$DataRoot,
-    [string]$TempRoot
+    [string]$TempRoot,
+    [switch]$NoScriptSites
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -51,7 +52,7 @@ $DataRoot = Resolve-OraclePath $DataRoot
 $TempRoot = Resolve-OraclePath $TempRoot
 $JdkRoot = Resolve-OraclePath $JdkRoot
 if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) { $SharedRoot = Resolve-OraclePath $SharedRoot }
-if (($Action -eq 'Shared' -or $Action -eq 'V1') -and [string]::IsNullOrWhiteSpace($SharedRoot)) { throw ($Action + ' needs -SharedRoot naming generated synthetic scenarios.') }
+if ($Action -in @('Shared', 'V1', 'ScriptSites') -and [string]::IsNullOrWhiteSpace($SharedRoot)) { throw ($Action + ' needs -SharedRoot naming generated synthetic scenarios.') }
 if ($Action -eq 'Visual' -and [string]::IsNullOrWhiteSpace($SharedRoot)) { throw 'Visual needs -SharedRoot naming the scenarios to observe.' }
 if ([string]::IsNullOrWhiteSpace($PythonPath)) { $PythonPath = (Get-Command python.exe -ErrorAction Stop).Source }
 else {
@@ -77,6 +78,7 @@ $oracleArguments = @('-I', '-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'oracle.
     '--jdk-root', $JdkRoot, '--runtime', $Runtime, '--temp-root', $TempRoot, '--data-root', $DataRoot)
 if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) { $oracleArguments += @('--shared-root', $SharedRoot) }
 if (-not [string]::IsNullOrWhiteSpace($Only)) { $oracleArguments += @('--only', $Only) }
+if ($NoScriptSites) { $oracleArguments += '--no-script-sites' }
 $oracleEnvironment = @{
     DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = '1'
     DESKTOP_AI_COMPANION_DATA_ROOT = $DataRoot

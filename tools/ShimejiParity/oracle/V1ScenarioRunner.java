@@ -44,6 +44,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
+import org.desktopcompanion.parity.ScriptDrawObserver;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -139,6 +140,7 @@ public final class V1ScenarioRunner implements DraftParityHooks.Controller, Draf
     private final IdentityHashMap<Object, MuteObservation> muteObservations = new IdentityHashMap<Object, MuteObservation>();
     private final IdentityHashMap<Pose, Integer> poseIndex = new IdentityHashMap<Pose, Integer>();
     private final IdentityHashMap<Document, String> documents = new IdentityHashMap<Document, String>();
+    private final IdentityHashMap<Document, String> documentMembers = new IdentityHashMap<Document, String>();
     private final IdentityHashMap<Document, String> documentRefusals = new IdentityHashMap<Document, String>();
     private final List<Object[]> refStack = new ArrayList<Object[]>();
     private Object pendingBuilder;
@@ -445,6 +447,10 @@ public final class V1ScenarioRunner implements DraftParityHooks.Controller, Draf
         Element element = elements.get(builder);
         String set = builderSets.get(builder);
         if (element == null || set == null) throw new IllegalStateException("V1_REFKEY_UNBOUND " + builder);
+        return elementKey(element, set);
+    }
+
+    private String elementKey(Element element, String set) {
         StringBuilder path = new StringBuilder();
         for (Node node = element; node != null && node.getNodeType() == Node.ELEMENT_NODE; node = node.getParentNode()) {
             String local = localName(node);
@@ -576,8 +582,8 @@ public final class V1ScenarioRunner implements DraftParityHooks.Controller, Draf
 
     public double random(String site) {
         boolean script = "script".equals(site);
-        if (script && !visual) {
-            // CONTRACT section 2 names a script draw script:<refKey>#<attribute>#<k>; that attribution is not built.
+        if (script && !visual && !trace2) {
+            // The archived trace/1 producer predates script-site attribution.
             throw new IllegalStateException("V1_RNG_SCRIPT_SITE_UNATTRIBUTED");
         }
         double value;
@@ -597,13 +603,32 @@ public final class V1ScenarioRunner implements DraftParityHooks.Controller, Draf
         draws++;
         if (site.endsWith("no-candidate-drop-x") || site.endsWith("disabled-behavior-drop-x")) fallbackPending = true;
         Map<String, Object> record = event(contextSid(), "rng-draw");
-        // The visual format records what was drawn from the stream. No source site is known for a script draw.
         if (!script) record.put("site", site);
+        else if (trace2 && !visual) recordScriptSite(record);
         record.put("occurrence", draws);
         record.put("value", value);
         record.put("purpose", script ? "script" : site.endsWith("behavior-select") ? "behavior-selection" : site.endsWith("drop-x") ? "drop-in" : site.substring(8));
         emit(record);
         return value;
+    }
+
+    private void recordScriptSite(Map<String, Object> record) {
+        record.put("site", "script:draw");
+        ScriptDrawObserver.Site site = ScriptDrawObserver.enabled() ? ScriptDrawObserver.currentSite() : null;
+        if (site != null && site.attribute != null) {
+            Element owner = site.attribute.getOwnerElement();
+            String member = documentMembers.get(owner.getOwnerDocument());
+            if (member != null) {
+                Map<String, Object> resolved = new LinkedHashMap<String, Object>();
+                resolved.put("ref", elementKey(owner, member));
+                resolved.put("attr", site.attribute.getName());
+                resolved.put("k", site.ordinal);
+                record.put("scriptSite", resolved);
+                return;
+            }
+        }
+        record.put("scriptSite", null);
+        record.put("unresolved", site == null || site.reason == null ? "unmapped-caller" : site.reason);
     }
 
     public void observe(String hook, Object subject, Object detail) {
@@ -615,6 +640,8 @@ public final class V1ScenarioRunner implements DraftParityHooks.Controller, Draf
     private void handle(String hook, Object subject, Object detail) throws Exception {
         if (hook.equals("document")) {
             bindDocument((Document)subject, (Path)detail);
+        } else if (hook.equals("script-document-member")) {
+            if (ScriptDrawObserver.enabled()) documentMembers.put((Document)subject, (String)detail);
         } else if (hook.equals("behavior-builder") || hook.equals("action-builder") || hook.equals("action-ref")) {
             elements.put(subject, (Element)read(detail, "element"));
         } else if (hook.equals("behavior-build")) {
@@ -1195,6 +1222,11 @@ public final class V1ScenarioRunner implements DraftParityHooks.Controller, Draf
             boolean registered = trace2 && digest.toString().equals(System.getProperty("shimeji.parity.registeredScenarioSha256"));
             String expectedSchema = registered ? "shimeji-parity-scenario/2" : SCHEMA;
             if (!expectedSchema.equals(scenario.get("schema"))) throw new IllegalStateException("V1_SCENARIO_INVALID schema");
+            if (headerRecord.containsKey("scriptSites")) {
+                if (visual || !trace2 || !Integer.valueOf(1).equals(headerRecord.get("scriptSites")))
+                    throw new IllegalStateException("V1_SCRIPT_SITE_CAPABILITY");
+                ScriptDrawObserver.enable();
+            }
             OutputStreamWriter stream;
             try {
                 stream = new OutputStreamWriter(Files.newOutputStream(Paths.get(args[2]),

@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 from typing import NamedTuple
 
@@ -541,6 +542,39 @@ def _source_refkey(value):
     return "\\" not in filename and ":" not in filename and all(part not in ("", ".", "..") for part in filename.split("/"))
 
 
+def _script_draw(event, trace2):
+    site = event["site"]
+    return (isinstance(site, str) and site.startswith("script:") or
+            trace2 and ("scriptSite" in event or "unresolved" in event or site is None or isinstance(site, dict)))
+
+
+def _validate_script_draw(event, runtime, number):
+    def bad(detail):
+        raise Unjudgeable("missing-field", f"{runtime} line {number}: rng-draw {detail}")
+
+    if not isinstance(event["site"], str) or not event["site"]:
+        bad("site must be a nonempty string")
+    if {"site", "scriptSite", "unresolved"}.intersection(getattr(event, "duplicate_keys", ())):
+        bad("duplicate script draw property")
+    if not _script_draw(event, True):
+        return
+    if event["site"] != "script:draw" or "scriptSite" not in event:
+        bad("a script draw requires site 'script:draw' and scriptSite")
+    source = event["scriptSite"]
+    if source is None:
+        if not isinstance(event.get("unresolved"), str) or not event["unresolved"]:
+            bad("an unresolved scriptSite requires a nonempty reason")
+        return
+    if "unresolved" in event:
+        bad("a resolved scriptSite has an unresolved reason")
+    if not isinstance(source, dict) or set(source) != {"ref", "attr", "k"} or getattr(source, "duplicate_keys", ()):
+        bad("scriptSite requires exactly one ref, attr and k")
+    if not _source_refkey(source["ref"]) or not isinstance(source["attr"], str) or not source["attr"]:
+        bad("scriptSite requires a source refKey and nonempty attribute")
+    if type(source["k"]) is not int or source["k"] < 1:
+        bad("scriptSite ordinal must be a positive integer")
+
+
 def load_trace(source, expected_runtime=None, defer_run_failure=False):
     lines = _trace_lines(source)
     records = []
@@ -585,6 +619,10 @@ def load_trace(source, expected_runtime=None, defer_run_failure=False):
     if header.get("tickMs") != 40 or not isinstance(header.get("dpiScale"), (int, float)) or not header.get("runId") \
             or not isinstance(header.get("startedUtc"), str) or not header.get("startedUtc"):
         raise Unjudgeable("missing-field", f"{runtime} header needs tickMs 40, dpiScale, runId and startedUtc")
+    script_sites = trace2 and "scriptSites" in header
+    if script_sites and (type(header["scriptSites"]) is not int or header["scriptSites"] != 1
+                         or "scriptSites" in getattr(header, "duplicate_keys", ())):
+        raise Unjudgeable("missing-field", f"{runtime} header scriptSites must be the unique integer 1")
 
     has_footer = len(records) >= 2 and isinstance(records[-1], dict) and records[-1].get("type") == "footer"
     if not has_footer and not defer_run_failure:
@@ -636,6 +674,8 @@ def load_trace(source, expected_runtime=None, defer_run_failure=False):
                 _validate_error(r, runtime, i)
             if trace2 and kind == "rng-draw" and (not isinstance(r["occurrence"], int) or isinstance(r["occurrence"], bool)):
                 raise Unjudgeable("missing-field", f"{runtime}: tick {r['tick']}: rng-draw occurrence must be an integer")
+            if script_sites and kind == "rng-draw":
+                _validate_script_draw(r, runtime, i)
             events.append(r)
         else:
             malformed(f"line {i}: unknown record type {t!r}")
@@ -792,6 +832,8 @@ def json_key(value):
 def event_key(e, trace2=False):
     if trace2 and e["kind"] == "error":
         return tuple(json_key(e.get(k)) for k in ("tick", "sid", "kind", "error"))
+    if trace2 and e["kind"] == "rng-draw" and e.get("site") == "script:draw":
+        return tuple(json_key(e.get(k)) for k in ("tick", "sid", "kind") + EVENT_PAYLOAD_KEYS["rng-draw"] + ("scriptSite",))
     return tuple(json_key(e.get(k)) for k in ("tick", "sid", "kind") + EVENT_PAYLOAD_KEYS[e["kind"]])
 
 
@@ -971,7 +1013,7 @@ def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artif
         return refusal
 
     def body(source_states, source_events, host_states, host_events):
-        return _compare_bodies(sid, trace2, oh, ofoot, source_states, source_events, hfoot, host_states,
+        return _compare_bodies(sid, trace2, oh, hh, ofoot, source_states, source_events, hfoot, host_states,
                                host_events, artifacts, evidence, tolerances)
 
     raw_report = body(ostates, oevents, hstates, hevents)
@@ -982,7 +1024,7 @@ def compare(oracle, host, scenario=None, scenario_sha=None, pack_sha=None, artif
     return _grade_registered(supplied, raw_report, body, policy_block(), oracle, host, ostates, hstates)
 
 
-def _compare_bodies(sid, trace2, oh, ofoot, ostates, oevents, hfoot, hstates, hevents, artifacts, evidence, tolerances):
+def _compare_bodies(sid, trace2, oh, hh, ofoot, ostates, oevents, hfoot, hstates, hevents, artifacts, evidence, tolerances):
 
     report = {"verdict": "exact", "findings": [], "class": None, "scenario": sid,
               "draws": {"oracle": ofoot["draws"], "host": hfoot["draws"]}, "artifacts": evidence,
@@ -1013,16 +1055,20 @@ def _compare_bodies(sid, trace2, oh, ofoot, ostates, oevents, hfoot, hstates, he
         elif len(odraws) != len(hdraws):
             fail("rng-draw-count", None, None, "rng-draw", len(odraws), len(hdraws))
         if not findings:
-            # Map/2 cannot recover the source script call site. After validity, binding and run checks,
-            # the independent RNG failures above still stand; only attribution-dependent matching is pending.
+            both_capable = trace2 and oh.get("scriptSites") == 1 and hh.get("scriptSites") == 1
             script_draw = next((event for event in oevents + hevents if event["kind"] == "rng-draw"
-                                and isinstance(event["site"], str) and event["site"].startswith("script:")), None)
+                                and _script_draw(event, trace2) and (not both_capable or event.get("scriptSite") is None)), None)
             if script_draw is not None:
                 report["verdict"] = "pending"
                 report["class"] = "script-site-unmapped"
+                message = "script RNG site attribution is unavailable until a later parity map revision"
+                if both_capable:
+                    message = "script RNG site is unresolved: " + script_draw["unresolved"]
+                elif trace2 and ("scriptSites" in oh or "scriptSites" in hh or "scriptSite" in script_draw):
+                    message = "both producers must declare scriptSites to compare a script draw"
                 findings.append({"class": "script-site-unmapped", "tick": script_draw["tick"], "sid": script_draw["sid"],
                                  "field": "rng-draw.site",
-                                 "message": f"{sid}: script RNG site attribution is unavailable until a later parity map revision"})
+                                 "message": f"{sid}: {message}"})
                 return report
         if not findings:
             okeys = [event_key(e, trace2) for e in oevents]
@@ -1057,7 +1103,11 @@ def _compare_bodies(sid, trace2, oh, ofoot, ostates, oevents, hfoot, hstates, he
                     cls = "event-mismatch"
                 pick = lambda e: e and {k: e.get(k) for k in ("kind",) + (("error",) if trace2 and e["kind"] == "error"
                                                                            else EVENT_PAYLOAD_KEYS[e["kind"]])}
-                fail(cls, (ea or eb)["tick"], (ea or eb)["sid"], "event", pick(ea), pick(eb))
+                left, right = pick(ea), pick(eb)
+                for event, detail in ((ea, left), (eb, right)):
+                    if trace2 and event and event["kind"] == "rng-draw" and event["site"] == "script:draw":
+                        detail["scriptSite"] = event["scriptSite"]
+                fail(cls, (ea or eb)["tick"], (ea or eb)["sid"], "event", left, right)
                 break   # the first divergence is the finding; later ones are its consequences
 
         if not findings:
@@ -3157,6 +3207,18 @@ def self_test():
             prefix = "bd-codex-parity: " + name + ": "
             detail = str(failure)
             print("  " + (detail if detail.startswith(prefix) else prefix + detail) + " FAIL")
+    here = Path(__file__).resolve().parent
+    for directory, suite, expected in ((here, "test_script_sites.ScriptSiteTests", 9),
+                                       (here.parent / "oracle", "test_script_observation.ScriptObservationTest", 4)):
+        # The offline gate calls this entry point. Both contract suites use only synthetic Python records.
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "unittest", "-v", suite],
+                                cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+        print(result.stdout, end="")
+        counts = re.findall(r"^Ran (\d+) tests? in ", result.stdout, re.MULTILINE)
+        if counts != [str(expected)]:
+            print(f"  {suite}: expected {expected} tests, found {', '.join(counts) or 'no unittest summary'}")
+            ok = False
+        ok &= result.returncode == 0 and result.stdout.splitlines()[-1:] == ["OK"]
     print("SELF-TEST", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
