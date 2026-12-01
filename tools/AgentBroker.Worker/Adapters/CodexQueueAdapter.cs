@@ -68,6 +68,13 @@ internal static class CodexLaneVReasons
         "image_comparison_failed" => "file comparison failed",
         "image_signature_check_failed" => "signature check failed",
         "image_check_failed" => "unexpected check failure",
+        // Lane elevwake (R4): an elevated engine is a wake target now; only elevation that cannot be read is a cause, and it
+        // is named as that, never as "process open failed".
+        CodexEngineImage.EngineElevationUnknown => "administrator status unknown",
+        CodexEngineImage.ParentElevationUnknown => "VS Code administrator status unknown",
+        "image_section_unavailable" => "running program details unavailable",
+        "image_section_mismatch" => "running program differs from its file",
+        "image_changed_after_start" => "program file changed after start",
         _ => null
     };
 }

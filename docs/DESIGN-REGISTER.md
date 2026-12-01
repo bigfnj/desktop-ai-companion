@@ -7295,6 +7295,19 @@ start time re-read first so a reused ID is never called elevated (`QueryDenied`)
 silence. Refused: bridging
 the integrity boundary (a broker helper at High, or any way to verify, wake or inject into an elevated agent), because it
 would let any Medium process drive an elevated one.
+OVERRIDDEN IN PART, 2026-12-01 (lane elevwake), by the owner directly: "you have my approval, there is no reason to block the
+wake capability if it is wakeable". A same-user ELEVATED VS Code Codex engine and its elevated Code.exe parent are wake
+targets under the existing switch and per-chat Stop, with every other check kept (current user, creation time, kernel image
+path, Code.exe parent started first, OpenAI signature on the held file, writer-lock holder identity, caps and rate limits).
+The elevated chat's own calls are verified by its `_meta.threadId` like any other (`WindowsCodexEnrollmentEvidence.Check`),
+and AgentBroker's stdio bridge under an elevated codex.exe counts as a verified sender (`ElevatedSenderAllowed`). Only
+`KernelProcessImage.OpenAllowingElevated` admits an elevated process, and only the Codex engine, parent, call peer and
+bridge-origin opens use it; Claude discovery and the native peer connection still refuse (`ProcessElevationException`, still
+error 5). Class 44 needs `PROCESS_QUERY_INFORMATION`, which a Medium worker never gets on a High process (measured: 0x0400
+error 5, 0x1000 opens, class 44 0xC0000022 on a 0x1000 handle), so an elevated engine or bridge is compared with the limited
+check (`CodexImageFile.CompareLimited`: class 37 size, PE checksum and machine, and a last-write time no later than the
+start). Kept: only verified senders' mail wakes, a peer message never becomes owner or privileged input, and the chain walk
+still answers `caller_elevated` for every other elevated caller.
 
 **Receipts tell their age; busySince and the Busy row are process-local presentation (N-broker-busy-visibility-01).** The
 store keeps the schema a 1.0.4 worker reads (`UnmappedMemberHandling.Disallow` on `broker-state.json`), so the first busy
