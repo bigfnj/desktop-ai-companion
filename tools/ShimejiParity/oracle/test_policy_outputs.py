@@ -17,6 +17,7 @@ NEXT = CASE + "_next"
 INPUTS = Path(__file__).resolve().parents[1] / "policy" / "inputs"
 SENTINEL = b"existing output\n"
 CASES = {"occupied": "occupied-run-folder", "unregistered": "scenario-not-registered",
+         "unregistered-empty": "scenario-not-registered",
          "wrong-pack": "pack-not-registered", "absent-pack": "pack-invalid", "syntax": "scenario-input-unreadable",
          "late-header.json": "occupied-run-folder", "late-launch.json": "occupied-run-folder", "late-trace": "occupied-run-folder",
          "changed-scenario": "scenario-input-changed", "changed-pack": "pack-input-changed"}
@@ -41,7 +42,7 @@ def exercise(args, mode, expected):
     selected = inputs / (CASE + ".json")
     if mode == "syntax":
         selected.write_bytes(b"{")
-    elif mode == "unregistered":
+    elif mode in {"unregistered", "unregistered-empty"}:
         selected.write_bytes(template + b" ")
     else:
         selected.write_bytes(template)
@@ -112,7 +113,8 @@ def exercise(args, mode, expected):
     assert second["scenario"] == NEXT and second["status"] == "complete" and Path(second["trace"]).is_file()
     assert report["exit_code"] == 2 and json.loads((Path(report["evidence"]) / "results.json").read_bytes()) == report
     case_directory, _ = oracle.v1_run_directory(Path(report["evidence"]), CASE)
-    assert all(path.read_bytes() == SENTINEL for path in seeded), (mode, seeded)
+    for path in seeded:
+        assert path.is_file() and path.read_bytes() == SENTINEL, ("ORACLE_OUTPUT_PRESERVED", mode, path.name)
     if mode in {"occupied", "unregistered", "wrong-pack", "late-trace", "late-header.json", "late-launch.json"}:
         assert len(seeded) == 1, (mode, seeded)
     trace = case_directory / "trace.jsonl"
