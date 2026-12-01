@@ -1013,6 +1013,12 @@ public sealed partial class BrokerStore : IDisposable
             }
             if (messages[index].Message.Recipient != recipient) Fail("recipient_mismatch");
             var previous = messages[index];
+            if (previous.Status == MessageStatus.Held && previous.Message.ExpiresAt <= Now)
+            {
+                // Use the same expiry, retention and sender-notice path as a receipt read.
+                Commit(state with { Messages = Expire(messages) });
+                Fail(Stored(messageId, null, out _) is null ? "recipient_mismatch" : "receipt_final");
+            }
             if (previous.Status == outcome) return previous;
             if (previous.Status is MessageStatus.Delivered or MessageStatus.Refused or MessageStatus.Expired) Fail("receipt_final");
             if (previous.Status == MessageStatus.Accepted && previous.Message.ExpiresAt <= Now) Fail("message_expired");

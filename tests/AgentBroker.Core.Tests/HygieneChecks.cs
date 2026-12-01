@@ -87,6 +87,19 @@ internal static class HygieneChecks
             Check(Refusal(() => store.RecordRecipientReceipt(unread.Id, recipient.Address, store.BrokerId, MessageStatus.Delivered)) == "message_expired" &&
                 store.FindReceipt(unread.Id)?.Status == MessageStatus.Expired,
                 "LATE_ACCEPTED_EXPIRED: a never-submitted message past its deadline refuses Delivered as message_expired and reads Expired");
+
+            foreach (bool readFirst in new[] { false, true })
+            {
+                Renew();
+                var held = Woken("Synthetic held message awaiting a final acknowledgement.");
+                store.RecordRecipientReceipt(held.Id, recipient.Address, store.BrokerId, MessageStatus.Held);
+                clock.Advance(TimeSpan.FromMinutes(1));
+                var first = readFirst ? store.FindReceipt(held.Id) : null;
+                var refusal = Refusal(() => store.RecordRecipientReceipt(held.Id, recipient.Address, store.BrokerId, MessageStatus.Delivered));
+                Check((!readFirst || first?.Status == MessageStatus.Expired) && refusal == "receipt_final" &&
+                    store.FindReceipt(held.Id) is { Status: MessageStatus.Expired, Reason: "expired" },
+                    "HELD_DEADLINE_RECEIPT_ORDER: a timely Held expires at its deadline whether the recipient acknowledges or the sender reads first");
+            }
         }
 
         // X1, paired control: a paired broker's Held for a forwarded message keeps its own path, deadline or not.

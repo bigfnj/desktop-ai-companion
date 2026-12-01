@@ -1832,6 +1832,15 @@ NATIVE_R2_OUTAGE_WITNESSES = (
 )
 
 WITNESSES = (
+    Witness("held-deadline-receipt-race", STORE, "core", ("--hygiene-only",),
+            (("""            if (previous.Status == MessageStatus.Held && previous.Message.ExpiresAt <= Now)
+            {
+                // Use the same expiry, retention and sender-notice path as a receipt read.
+                Commit(state with { Messages = Expire(messages) });
+                Fail(Stored(messageId, null, out _) is null ? "recipient_mismatch" : "receipt_final");
+            }
+""", "", 1),),
+            "HELD_DEADLINE_RECEIPT_ORDER: a timely Held expires at its deadline whether the recipient acknowledges or the sender reads first"),
     Witness("hygiene-late-held-allowed", STORE, "core", ("--hygiene-only",), ((X1_GUARD, "", 1),),
             "LATE_HELD_REFUSED: a local Held after the deadline is refused message_expired and the record stays Uncertain"),
     Witness("hygiene-late-held-widened", STORE, "core", ("--hygiene-only",),
@@ -2184,7 +2193,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # L2 measured45: E/lanes/D2/checks/l2-a10-r2/workerdirectoryshape.stdout.log.
                    ("worker", ("--directory-shape-only",)): 45,
                    ("worker", ("--benchmark-validation-only",)): 12,
-                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 13, ("core", ("--peer-receipt-only",)): 22,
+                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 15, ("core", ("--peer-receipt-only",)): 22,
                    ("core", ("--commit-timing-only",)): 9, ("worker", ("--receipt-wait-only",)): 24,
                    # A10 re-pinned 11/23/37: E/lanes/D2/r2/checks focused scope/instructions/pagination receipts; 10/23/36 is historical.
                    ("worker", ("--list-sessions-scope-only",)): 11, ("worker", ("--pagination-only",)): 37,
