@@ -7771,8 +7771,8 @@ preview scope, so `TickPack.StartPlan` never applies the preference to one.
 installed index.** Same lifetime as an installed pack's members (held while a companion runs or draws as them), under
 registry ids of the preview's own (`<preview id>/<position>`: the registry ignores case and member keys do not). Removing
 the handle closes the namespace first, so a birth still queued gets no window, then removes every window whose entry the
-preview owns. A single `SpawnPreview` handle still removes only its own window; a classic or packless tick preview that
-breeds leaves its born copies (N-host-pack-abi-01).
+preview owns. A single `SpawnPreview` handle now does the same: RemoveSinglePreview retires the preview, then removes
+the window it was handed and every companion it bred (StartUp.Packs.cs, ab0b09bd, N-host-pack-abi-01).
 
 **Install pack over an earlier install replaces it or installs nothing; it never adds a copy.** A copy's members would
 never run (the index keeps the first per key), so the only choices offered are Replace and Cancel. Replace writes each

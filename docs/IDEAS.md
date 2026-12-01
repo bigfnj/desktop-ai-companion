@@ -247,6 +247,11 @@ Neither happens by leaving it here.
     desktop approval. Until then 1.5.0's naming is the desktop feature: a blocked desktop session is
     announced by the app's name, and an auto-approve user is told it is theirs to answer.
 
+    **Asked again and settled, 2026-11-30.** The owner filed the request again for both desktop apps
+    (N-agentflow-desktop-approve-01) and, shown the findings above (CDP gated by both vendors, UI Automation
+    against the managed always-deny policy, the hook route disabled by that policy), chose to keep naming only.
+    The request closed ACCEPTED-RECORDED (docs/backlog-20261201-ledger.md). The reopening conditions above stand.
+
 ## Render the last known update offers with no network
 
 Filed 2026-09-17, when the machinery that would have served it was deleted.
