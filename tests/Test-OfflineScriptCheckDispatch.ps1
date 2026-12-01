@@ -25,6 +25,7 @@ $checks = @(
     @{ Name = 'Test-AgentBrokerFixtureReadiness.ps1'; Relative = 'tests/Test-AgentBrokerFixtureReadiness.ps1'; Summary = 'PASS: 3 fixture readiness checks; owned children and fixture files cleaned.'; New = $true },
     @{ Name = 'Test-ModulePublishCommit.ps1'; Relative = 'tests/Test-ModulePublishCommit.ps1'; Summary = 'SUMMARY: Test-ModulePublishCommit passed 1 checks; synthetic repository removed.'; New = $true },
     @{ Name = 'Test-BuildSdkPin.ps1'; Relative = 'tests/Test-BuildSdkPin.ps1'; Summary = 'BuildSdkPinChecks=1'; New = $true },
+    @{ Name = 'Test-ReleaseNotesRefresh.ps1'; Relative = 'tests/Test-ReleaseNotesRefresh.ps1'; Summary = 'ReleaseNotesChecks=1'; New = $true },
     @{ Name = 'Test-CatalogDeadChild.ps1'; Relative = 'tests/Test-CatalogDeadChild.ps1'; Summary = 'SUMMARY: Test-CatalogDeadChild passed 1 checks; owned children disposed.'; New = $true },
     @{ Name = 'Test-GrantClaudeLocalMcpReadiness.ps1'; Relative = 'tests/Test-GrantClaudeLocalMcpReadiness.ps1'; Summary = 'SUMMARY: Test-GrantClaudeLocalMcpReadiness passed 1 checks; no live policy, CLI or settings access.'; New = $true },
     @{ Name = 'Refresh-AgentBrokerStatus.ps1'; Relative = 'tools/agentbroker/Refresh-AgentBrokerStatus.ps1'; Summary = '{"SelfTestPassed":true,"Checks":1}'; SelfTest = $true; New = $true },

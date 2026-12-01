@@ -171,6 +171,26 @@ CASES = (
         os.path.join(TESTS, "Test-BuildSdkPin.ps1"), "pwsh",
         "BUILD_SDK_PIN_CALLER_CWD",
     ),
+    # F-A10: a rerun of an existing release replaces the assets and leaves the notes alone again, so "Unsigned" stays over
+    # signed assets (or "Signed" over unsigned ones).
+    (
+        "1201-fa: F-A10: a rerun leaves the old signing line over the new assets again",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"          if ($existed) {\n",
+        b"          if ($false) {\n",
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "pwsh",
+        "RELEASE_NOTES_RERUN_REFRESHED",
+    ),
+    # F-A10: a failed upload no longer stops the step before the refresh, so the notes are rewritten for assets that were
+    # never replaced (the reviewer's "leaves the prior notes truthful" control).
+    (
+        "1201-fa: F-A10: a failed upload goes on to rewrite the notes",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"          if ($LASTEXITCODE -ne 0) { throw \"gh release upload failed (exit $LASTEXITCODE); the release notes were not changed\" }\n",
+        b"",
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "desktop",
+        "RELEASE_NOTES_UPLOAD_FAILURE_KEEPS_NOTES",
+    ),
 )
 
 

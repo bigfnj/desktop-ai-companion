@@ -386,11 +386,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = '${{ steps.tag.outputs.tag }}'
           $signedWord = if ([string]::IsNullOrWhiteSpace($env:SIGNING_THUMBPRINT)) { 'Unsigned' } else { 'Signed' }
+          $notesLine = "$signedWord x64 build for $tag. Verify downloads against SHA256SUMS.txt."
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -ne 0) {
+          $existed = $LASTEXITCODE -eq 0
+          if (-not $existed) {
             gh release create $tag --repo $env:GITHUB_REPOSITORY `
               --title "Desktop AI Companion $tag" `
               --notes "$signedWord x64 build for $tag. Verify downloads against SHA256SUMS.txt."
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE)" }
           }
           $assets = @(
             'dist/${{ steps.tag.outputs.portable }}',
@@ -399,6 +402,24 @@ jobs:
           ) + @(Get-ChildItem -LiteralPath 'dist/nuget' -Filter '*.nupkg' |
                 Where-Object { $_.Name -notlike '*.snupkg' } | ForEach-Object { "dist/nuget/$($_.Name)" })
           gh release upload $tag --repo $env:GITHUB_REPOSITORY --clobber @assets
+          # A failed upload leaves the notes as they were: they still describe the assets the release kept.
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed (exit $LASTEXITCODE); the release notes were not changed" }
+          # A RERUN REPLACES THE ASSETS, SO IT REFRESHES THE SIGNING LINE (codexA F-A10). The notes were written only
+          # when the release was created, so a rerun after the signing secret was added (or removed) uploaded signed
+          # (or unsigned) assets under notes that still said the opposite. Only the generated line is replaced, so a
+          # paragraph a maintainer added survives; notes that lost the line get it back at the top.
+          if ($existed) {
+            $body = (@(gh release view $tag --repo $env:GITHUB_REPOSITORY --json body --jq .body) -join "`n")
+            if ($LASTEXITCODE -ne 0) { throw "gh release view failed reading the notes (exit $LASTEXITCODE)" }
+            $generatedLine = '(?m)^(?:Signed|Unsigned) x64 build for ' + [regex]::Escape($tag) + '\. Verify downloads against SHA256SUMS\.txt\.(?=\r?$)'
+            $refreshed = if ($body -cmatch $generatedLine) { [regex]::Replace($body, $generatedLine, $notesLine.Replace('$', '$$')) }
+                         elseif ([string]::IsNullOrWhiteSpace($body)) { $notesLine }
+                         else { $notesLine + "`n`n" + $body }
+            if ($refreshed -cne $body) {
+              gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes $refreshed
+              if ($LASTEXITCODE -ne 0) { throw "gh release edit failed refreshing the notes (exit $LASTEXITCODE)" }
+            }
+          }
 
       # Keep the Releases page to the three most recent builds. The git TAGS are retained (no --cleanup-tag),
       # so any pruned release can be rebuilt from its tag via this workflow's workflow_dispatch, and trimming
