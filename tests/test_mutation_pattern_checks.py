@@ -48,7 +48,7 @@ class ScratchCase(unittest.TestCase):
 
 
 class ConcurrentBuildChecks(ScratchCase):
-    def run_case(self, harness_name, replace_host):
+    def run_case(self, harness_name, replace_host, restore_failure=None):
         harness = load("mutate-" + harness_name + ".py", "watch_case_" + harness_name)
         source = self.source("source.cs", b"original")
         exe = self.source("host.exe", b"host")
@@ -57,12 +57,17 @@ class ConcurrentBuildChecks(ScratchCase):
         marker = self.scratch / "pane.txt"
         builds = []
 
+        target = module if harness_name == "agentflow" else exe
+
         def build(*args, **kwargs):
-            target = module if harness_name == "agentflow" else exe
+            builds.append(source.read_bytes())
+            if restore_failure and len(builds) == 3:
+                if restore_failure == "launch":
+                    raise PermissionError("fixture output is still locked")
+                return False, "fixture output is still locked"
             stamp = target.stat().st_mtime + 2
             target.write_bytes(source.read_bytes())
             os.utime(target, (stamp, stamp))
-            builds.append(source.read_bytes())
             return True, ""
 
         def selftest():
@@ -105,17 +110,26 @@ class ConcurrentBuildChecks(ScratchCase):
             self.assertEqual(output.count("CHANGED UNDER THIS RUN -- "), 1, output)
             self.assertIn("CHANGED UNDER THIS RUN -- " + str(host_dll), output)
             self.assertNotIn("FIRED", output)
-            self.assertEqual(builds, [b"original", b"mutant"])
         else:
             self.assertEqual(code, 0, output)
             self.assertIn("FIRED", output)
-            self.assertEqual(builds, [b"original", b"mutant", b"original"])
+        self.assertEqual(builds, [b"original", b"mutant", b"original"], "restored source must be rebuilt")
+        self.assertEqual(target.read_bytes(), b"mutant" if restore_failure else b"original")
+        if restore_failure:
+            self.assertIn("the last mutant's", output, output)
+            self.assertIn("fixture output is still locked", output)
 
     def test_agentflow_refuses_replaced_host(self):
         self.run_case("agentflow", True)
 
     def test_diagnostics_refuses_replaced_host(self):
         self.run_case("diagnostics", True)
+
+    def test_locked_output_reports_failed_restoration(self):
+        for name in ("agentflow", "diagnostics"):
+            for failure in ("build", "launch"):
+                with self.subTest(harness=name, failure=failure):
+                    self.run_case(name, True, restore_failure=failure)
 
     def test_unchanged_host_allows_both_harnesses_to_grade(self):
         for name in ("agentflow", "diagnostics"):

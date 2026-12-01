@@ -1860,8 +1860,12 @@ def score(args):
         # back, so every run that ended on a wpf case left a mutant exe for the next hand-run smoke or
         # self-test to load (F406's larger instance, per its verifier). Checked, not discarded: a clean
         # rebuild that fails is the one thing this rebuild exists to prevent.
-        if "wpf" in checkers and watch.unchanged("before the restored host build"):
-            rebuilt, rebuild_text = build_host()
+        if "wpf" in checkers:
+            watch.unchanged("before the restored host build")
+            try:
+                rebuilt, rebuild_text = build_host()
+            except (OSError, subprocess.TimeoutExpired) as failure:
+                rebuilt, rebuild_text = False, str(failure)
             if not rebuilt:
                 print("\nTHE CLEAN REBUILD FAILED -- build\\ may still hold the last mutant's exe:")
                 print(rebuild_text[-800:])

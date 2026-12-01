@@ -3614,12 +3614,15 @@ def score(plan):
         # Leave the tree building, so a later gate run is not measuring a mutant -- under the REAL
         # settings, and CHECKED. This call passed the relaxed flag and discarded its result (F401), so a
         # restored tree that no longer built strictly was the one outcome nobody would have seen here.
-        strict_rebuilt = False
-        if watch.unchanged("before the restored module build"):
+        # A concurrent build invalidates the score. The restored source still needs its strict rebuild.
+        watch.unchanged("before the restored module build")
+        try:
             strict_rebuilt, strict_output = build()
-            if not strict_rebuilt:
-                print("\nTHE STRICT REBUILD OF THE RESTORED TREE FAILED -- build\\ may hold the last mutant's DLL:")
-                print(strict_output[-800:])
+        except (OSError, subprocess.TimeoutExpired) as failure:
+            strict_rebuilt, strict_output = False, str(failure)
+        if not strict_rebuilt:
+            print("\nTHE STRICT REBUILD OF THE RESTORED TREE FAILED -- build\\ may hold the last mutant's DLL:")
+            print(strict_output[-800:])
 
     if watch.stopped:
         return 2
