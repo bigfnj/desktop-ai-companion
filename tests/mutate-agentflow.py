@@ -108,10 +108,11 @@ CODEXLIMIT = os.path.join(MODULE_DIR, "CodexLimit.cs")
 FOCUS = os.path.join(MODULE_DIR, "FocusHold.cs")
 CDPGUARD = os.path.join(MODULE_DIR, "CdpGuard.cs")
 FAKECDP = os.path.join(MODULE_DIR, "FakeCdpServer.cs")
+JSONC = os.path.join(MODULE_DIR, "JsoncPortReader.cs")
 
 TARGETS = (SPLITTER, RULES, DETECTOR, BUDGET, MODULE, READER, CDP, PROMPTOPTS, BUDGETPRESS,
            DOT, MODE, QUIPS, FEED, PETANIM, PANE, VSCODE, RULELOADER, CURSOR,
-           SESSIONLIMIT, SESSIONLIMIT_MODULE, STATUS, CODEXLIMIT, FOCUS, CDPGUARD, FAKECDP)
+           SESSIONLIMIT, SESSIONLIMIT_MODULE, STATUS, CODEXLIMIT, FOCUS, CDPGUARD, FAKECDP, JSONC)
 
 # (name, file, find, replace, expected fragment of the assertion that must fail)
 CASES = (
@@ -3278,11 +3279,33 @@ CASES = (
         "cdp guard (isolation)",
     ),
     (
+        # Re-pointed by the rework: the text scan it broke is gone; JsoncPortReader parses the whole document.
         "lane 1201-afguard: an argv.json port that cannot be told reads as no port",
-        VSCODE,
-        'if (i == start || i - start > 5) return false;',
-        'if (i == start || i - start > 5) return true;',
+        JSONC,
+        'if (found > 1 || value == null) return false;',
+        'if (found > 1) return false; if (value == null) return true;',
         "cdp guard (allowance, jsonc): an argv.json whose port cannot be told",
+    ),
+    (
+        "lane 1201-afguard rework: an argv.json whose root object never closes reads as no port",
+        JSONC,
+        'if (reader.AtEnd) return false;   // an interrupted save: the root object never closed',
+        'if (reader.AtEnd) break;',
+        "cdp guard (jsonc, truncated)",
+    ),
+    (
+        "lane 1201-afguard rework: a block comment that never closes is read as ending the document",
+        JSONC,
+        'if (close < 0) throw new FormatException("an unterminated block comment");',
+        'if (close < 0) { _at = _text.Length; continue; }',
+        "cdp guard (jsonc, comment)",
+    ),
+    (
+        "lane 1201-afguard rework: text after the root object is ignored",
+        JSONC,
+        'if (!reader.AtEnd) return false;   // something after the root object',
+        'if (reader.AtEnd && false) return false;',
+        "cdp guard (jsonc, trailing)",
     ),
     (
         "lane 1201-afguard: an unset cdpPort falls back to the default for a connection under the guard",

@@ -328,29 +328,54 @@ namespace DesktopAICompanion.AgentFlow
                         case "not-a-port": return "{ \"" + VsCodeSetup.PortKey + "\": true }";
                         case "out-of-range": return "{ \"" + VsCodeSetup.PortKey + "\": \"70000\" }";
                         case "twice": return "{ \"" + VsCodeSetup.PortKey + "\": \"9447\", \"" + VsCodeSetup.PortKey + "\": \"9448\" }";
+                        // A complete JSONC document: a block comment is read past, not taken for the setting.
                         case "block-comment": return "{ /* \"" + VsCodeSetup.PortKey + "\": \"1\" */ \"" + VsCodeSetup.PortKey + "\": \"9449\" }";
+                        // The key spelled with an escape: decoded, it is the setting.
+                        case "escaped-key": return "{ \"remote" + (char)92 + "u002ddebugging-port\": \"9450\" }";
+                        // A nested object's key is not the top-level setting.
+                        case "nested-key": return "{ \"x\": { \"" + VsCodeSetup.PortKey + "\": \"9451\" } }";
+                        // Interrupted saves and broken documents (Codex B's review): each is UNKNOWN, never "names no port".
+                        case "truncated-object": return "{\n\t\"enable-crash-reporter\": false,\n";
+                        case "truncated-string": return "{ \"" + VsCodeSetup.PortKey + "\": \"93";
+                        case "truncated-nested": return "{ \"x\": { \"y\": 1 }";
+                        case "truncated-empty": return "";
+                        case "comment-unterminated": return "{ \"enable-crash-reporter\": false }\n/* never closed";
+                        case "after-root": return "{ \"enable-crash-reporter\": false }}";
                         default: throw new InvalidOperationException("no such fixture: " + path);
                     }
                 };
-                List<int> readPorts = CdpGuard.RealArgvPorts(new[] { "named", "bare", "missing-file", "missing-folder" }, reads);
+                List<int> readPorts = CdpGuard.RealArgvPorts(
+                    new[] { "named", "bare", "block-comment", "escaped-key", "missing-file", "missing-folder" }, reads);
                 sound &= probe.Check("WITNESS cdp guard (allowance): the argv.json files are read for the ports they name, quoted "
-                                     + "or bare, a missing file or folder skipped",
-                    readPorts != null && readPorts.Count == 2 && readPorts.Contains(9444) && readPorts.Contains(9445));
-                List<int> noPort = CdpGuard.RealArgvPorts(new[] { "no-port" }, reads);
-                sound &= probe.Check("WITNESS cdp guard (allowance, jsonc): a file that names no port at all is known to name none, "
-                                     + "so the allowance can still hold",
+                                     + "or bare, past comments, the key decoded, a missing file or folder skipped",
+                    readPorts != null && readPorts.Count == 4 && readPorts.Contains(9444) && readPorts.Contains(9445)
+                    && readPorts.Contains(9449) && readPorts.Contains(9450));
+                List<int> noPort = CdpGuard.RealArgvPorts(new[] { "no-port", "nested-key" }, reads);
+                sound &= probe.Check("WITNESS cdp guard (allowance, jsonc): a complete file that names no port at the top level is "
+                                     + "known to name none, so the allowance can still hold",
                     noPort != null && noPort.Count == 0 && CdpGuard.AllowedTestPorts("50999", noPort).Count == 1);
+                bool truncatedUnknown = true;
+                foreach (string shape in new[] { "truncated-object", "truncated-string", "truncated-nested", "truncated-empty" })
+                    truncatedUnknown &= CdpGuard.RealArgvPorts(new[] { shape }, reads) == null;
+                sound &= probe.Check("cdp guard (jsonc, truncated): an interrupted save (the root object never closed, a string "
+                                     + "cut off, a nested object left open, an empty file) is unknown, never \"names no port\"",
+                    truncatedUnknown);
+                sound &= probe.Check("cdp guard (jsonc, comment): a block comment that never closes is unknown, even after a "
+                                     + "complete root object",
+                    CdpGuard.RealArgvPorts(new[] { "comment-unterminated" }, reads) == null);
+                sound &= probe.Check("cdp guard (jsonc, trailing): anything after the root object (an extra brace) is unknown",
+                    CdpGuard.RealArgvPorts(new[] { "after-root" }, reads) == null);
                 List<int> denied = CdpGuard.RealArgvPorts(new[] { "named", "denied" }, reads);
                 List<int> locked = CdpGuard.RealArgvPorts(new[] { "locked" }, reads);
                 sound &= probe.Check("cdp guard (allowance, unreadable): an argv.json that exists and cannot be read (access "
                                      + "denied, in use) admits nothing, its port being unknown",
                     denied == null && locked == null && CdpGuard.AllowedTestPorts("50999", denied).Count == 0);
                 bool everyUnknown = true;
-                foreach (string shape in new[] { "not-an-object", "not-a-port", "out-of-range", "twice", "block-comment" })
+                foreach (string shape in new[] { "not-an-object", "not-a-port", "out-of-range", "twice" })
                     everyUnknown &= CdpGuard.RealArgvPorts(new[] { shape }, reads) == null;
                 sound &= probe.Check("cdp guard (allowance, jsonc): an argv.json whose port cannot be told (not an object, a "
-                                     + "value that is not a port, out of range, the key twice, a block comment) is unknown, not "
-                                     + "absent, and admits nothing",
+                                     + "value that is not a port, out of range, the key twice) is unknown, not absent, and admits "
+                                     + "nothing",
                     everyUnknown);
             }
             return sound;

@@ -179,45 +179,16 @@ namespace DesktopAICompanion.AgentFlow
         /// "a value it could not read", which is right for the setup display and wrong for a decision that must exclude
         /// the editor's port.
         ///
-        /// True with 0: a JSON object with no such property, so it names no port. True with a port: the property, once,
-        /// holding a whole number 1-65535, quoted or bare. False for anything else (empty, not an object, a block comment
-        /// anywhere, the key twice, a key not followed by a colon, a value that is not such a number), because the port
-        /// VS Code would take from it cannot then be ruled out.
+        /// The WHOLE document is parsed (<see cref="JsoncPortReader"/>, Codex B's review): the text scan this was read an
+        /// interrupted save as "names no port". True with 0: a complete JSONC document whose root object has no top-level
+        /// property of that name. True with a port: the property, once, holding a whole number 1-65535, quoted or bare.
+        /// False for anything else (incomplete, an unterminated string or comment, an unbalanced brace, anything after the
+        /// root object, the key twice, a value that is not such a number), because the port VS Code would take from it
+        /// cannot then be ruled out.
         /// </summary>
         internal static bool TryReadPortStrict(string text, out int port)
         {
-            port = 0;
-            if (string.IsNullOrEmpty(text) || IndexOfTopLevelBrace(text) < 0) return false;
-            string body = BlankLineComments(text);
-            if (body.IndexOf("/*", StringComparison.Ordinal) >= 0) return false;
-            string key = "\"" + PortKey + "\"";
-            int at = body.IndexOf(key, StringComparison.Ordinal);
-            if (at < 0) return true;
-            if (body.IndexOf(key, at + key.Length, StringComparison.Ordinal) >= 0) return false;
-            int i = at + key.Length;
-            while (i < body.Length && char.IsWhiteSpace(body[i])) i++;
-            if (i >= body.Length || body[i] != ':') return false;
-            i++;
-            while (i < body.Length && char.IsWhiteSpace(body[i])) i++;
-            bool quotedValue = i < body.Length && body[i] == '"';
-            if (quotedValue) i++;
-            int start = i;
-            while (i < body.Length && body[i] >= '0' && body[i] <= '9') i++;
-            if (i == start || i - start > 5) return false;
-            if (quotedValue)
-            {
-                if (i >= body.Length || body[i] != '"') return false;
-            }
-            else
-            {
-                int after = i;
-                while (after < body.Length && char.IsWhiteSpace(body[after])) after++;
-                if (after >= body.Length || (body[after] != ',' && body[after] != '}')) return false;
-            }
-            int value = int.Parse(body.Substring(start, i - start), NumberStyles.None, CultureInfo.InvariantCulture);
-            if (value < 1 || value > 65535) return false;
-            port = value;
-            return true;
+            return JsoncPortReader.TryReadPort(text, PortKey, out port);
         }
 
         /// <summary>
