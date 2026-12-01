@@ -7391,14 +7391,14 @@ CASES = (
         PETSPANE,
         b'string refusal = await Task.Run(delegate { return CatalogTickInstall.CheckMembers(variant, memberBytes); })',
         b'string refusal = await Task.Run(delegate { return (string)null; })',
-        'bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs',
+        'bl/c: the catalog download checks every member, plans, asks through Ask, and only then executes',
     ),
     (
         'bl/c: a refused tick pack is installed anyway',
         PETSPANE,
         b'                        _status.Text = display + " failed validation: " + PaneText.Short(refusal);\n                        return;\n',
         b'                        _status.Text = display + " failed validation: " + PaneText.Short(refusal);\n',
-        'bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs',
+        'bl/c: the catalog download checks every member, plans, asks through Ask, and only then executes',
     ),
     (
         'bl/c: the download asks a generic question before the plan exists again (re-review 1)',
@@ -7410,30 +7410,34 @@ CASES = (
     (
         'bl/c: the classic file is written without being observed again (re-review 1)',
         PETSPANE,
-        b'                            string changed = CatalogTickInstall.Unchanged(plan.Writes[0], libraryRoot);\n                            if (changed != null) installed.Error = changed;\n                            else\n',
-        b'                            string changed = null;\n                            if (changed != null) installed.Error = changed;\n                            else\n',
-        'bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs',
+        # Re-pointed by marathon-1201's tick lane, round two: the pane writes nothing itself, so the defect is a write of its own beside Execute.
+        b'                TickInstallPlan plan = replan();\n',
+        b'                SecureDownload.WriteAllBytesAtomic(Path.Combine(libraryRoot, pet.Id, "animations.xml"), memberBytes[""]);\n                TickInstallPlan plan = replan();\n',
+        'bl/c: the catalog download asks no question of its own before the plan exists, and writes nothing itself',
     ),
     (
         "bl/c: a failed member removal still deletes the main member's folder (review 3)",
         PETSPANE,
-        b'                        " is still installed; Uninstall again to finish.";\n                    Reload();\n                    return;\n',
-        b'                        " is still installed; Uninstall again to finish.";\n                    Reload();\n',
-        'bl/c: uninstalling a catalog entry names its recorded members, removes them first under that yes',
+        # Re-pointed by marathon-1201's tick lane, round two: H2, the catalog branch falls through to master's recursive delete.
+        b'                UninstallCatalogPet(id, name);\n                return;\n',
+        b'                UninstallCatalogPet(id, name);\n',
+        'bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet',
     ),
     (
         'bl/c: the unfinished-download removal reaches for the catalog (re-review 4)',
         PETSPANE,
-        b'            string library = AppPaths.LibraryPetsDirectory;\n            var outcome = new TickInstallOutcome();\n',
-        b'            string library = AppPaths.LibraryPetsDirectory;\n            var outcome = new TickInstallOutcome();\n            _lastCatalog = null;\n',
-        'bl/c: an unfinished first download is listed with the installed companions and removed without the catalog',
+        # Re-pointed by marathon-1201's tick lane, round two: H3.
+        b'            string library = AppPaths.LibraryPetsDirectory;\n            TickInstallOutcome outcome = CatalogTickInstall.Cancel(',
+        b'            string library = AppPaths.LibraryPetsDirectory;\n            _lastCatalog = null;\n            TickInstallOutcome outcome = CatalogTickInstall.Cancel(',
+        'bl/c: a catalog uninstall and an unfinished-download removal make one call each',
     ),
     (
         'bl/c: an unfinished first download is no longer listed (re-review 4)',
         PETSPANE,
-        b'                foreach (string unfinished in CatalogTickInstall.UnfinishedInstalls(AppPaths.LibraryPetsDirectory))\n                    _grid.Children.Add(BuildUnfinishedCard(unfinished));\n',
+        # Re-pointed by marathon-1201's tick lane, round two: H3.
+        b'                foreach (CatalogUnfinished unfinished in CatalogTickInstall.UnfinishedInstalls(AppPaths.LibraryPetsDirectory))\n                    _grid.Children.Add(BuildUnfinishedCard(unfinished));\n',
         b'',
-        'bl/c: an unfinished first download is listed with the installed companions and removed without the catalog',
+        'bl/c: a catalog uninstall and an unfinished-download removal make one call each',
     ),
     (
         'bl/c: --catalog-parse-file passes a catalog with a tick variant refused',
@@ -7449,6 +7453,37 @@ CASES = (
         b'',
         'replacing a pet file reloads any copies of it that are on screen',
     ),
+    # ---- lane bl/c r5 ----
+    # The proven-files rule's pane wiring and ownership (design 4.3 H2, H3, H5, H7; marathon-1201 tick lane, round two).
+    # "bl/c r5:" for one --only.
+    (
+        'bl/c r5: H7 the download asks a question of its own before the plan exists',
+        PETSPANE,
+        b'                TickInstallPlan plan = replan();\n',
+        b'                if (MessageBox.Show("Update?", "Update companion", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;\n                TickInstallPlan plan = replan();\n',
+        'bl/c: the catalog download asks no question of its own before the plan exists',
+    ),
+    (
+        'bl/c r5: H2 the recursive delete runs without KindOf again after the question',
+        PETSPANE,
+        b'            if (CatalogTickInstall.KindOf(id, AppPaths.LibraryPetsDirectory).Kind != CatalogKind.NotCatalog)\n            {\n                _status.Text = "\xe2\x80\x9c" + name + "\xe2\x80\x9d changed while you were deciding, so nothing was removed. Uninstall it again.";\n                Reload();\n                return;\n            }\n',
+        b'',
+        'bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet',
+    ),
+    (
+        'bl/c r5: H3 the catalog uninstall deletes the folder itself as well',
+        PETSPANE,
+        b'            foreach (string removed in outcome.Removed) CompanionCatalog.Forget(removed);\n            _status.Text = CatalogTickInstall.StatusText(name, outcome);\n',
+        b'            foreach (string removed in outcome.Removed) CompanionCatalog.Forget(removed);\n            if (Directory.Exists(CompanionProvenance.SafeLibraryDirectory(id))) Directory.Delete(CompanionProvenance.SafeLibraryDirectory(id), true);\n            _status.Text = CatalogTickInstall.StatusText(name, outcome);\n',
+        'bl/c: a catalog uninstall and an unfinished-download removal make one call each',
+    ),
+    (
+        'bl/c r5: H5 ProvenSha reads the planned ids',
+        os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+        b'            foreach (CatalogWrittenRow row in record.Written)\n                if (string.Equals(row.File, file, StringComparison.OrdinalIgnoreCase)) return row.Sha256;\n            return null;\n',
+        b'            foreach (CatalogWrittenRow row in record.Written)\n                if (string.Equals(row.File, file, StringComparison.OrdinalIgnoreCase)) return row.Sha256;\n            if (record.Pending != null) foreach (CatalogPackFile p in record.Pending.Planned) if (p.Id + "/" + FileName == file) return p.Sha256;\n            return null;\n',
+        'bl/c: ownership is only the written rows',
+    ),
     # ---- lane bl/c r4 ----
     # H4 (N-shipped-shimeji-tick-01, design 4.3): the catalog install looks at a file only by opening it and removes one only
     # through the handle that proved its bytes. Each mutant puts back one of the three shapes H4 refuses, in either file; the
@@ -7463,15 +7498,17 @@ CASES = (
     (
         'bl/c r4: the record goes by File.Delete on its path again',
         os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-        b'                CatalogAct gone = folder.RemoveIfUnchanged(RecordFileName, seen.Hash);\n',
-        b'                File.Delete(RecordPath(entryId, libraryRoot));\n                CatalogAct gone = folder.RemoveIfUnchanged(RecordFileName, seen.Hash);\n',
+        # Re-pointed by marathon-1201's tick lane, round two: the record now goes through RecordGuard.RemoveIfMine.
+        b'                CatalogAct gone = folder.RemoveIfUnchanged(CatalogTickInstall.RecordFileName, Expected.Hash);\n',
+        b'                File.Delete(Path);\n                CatalogAct gone = folder.RemoveIfUnchanged(CatalogTickInstall.RecordFileName, Expected.Hash);\n',
         'lane bl/c r4: the catalog install looks at a file only by opening it',
     ),
     (
         'bl/c r4: a cancel removes the entry folder recursively again',
         os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-        b'                    CatalogFiles.RemoveFolderIfEmpty(libraryRoot, plan.Entry);\n',
-        b'                    Directory.Delete(CompanionProvenance.SafeLibraryDirectory(plan.Entry, libraryRoot), true);\n',
+        # Re-pointed by marathon-1201's tick lane, round two: the entry folder goes in Remove (uninstall and cancel).
+        b'                    CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);\n',
+        b'                    Directory.Delete(CompanionProvenance.SafeLibraryDirectory(entry, libraryRoot), true);\n',
         'lane bl/c r4: the catalog install looks at a file only by opening it',
     ),
     (

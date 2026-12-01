@@ -1,0 +1,504 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace DesktopAICompanion
+{
+    /// <summary>What the rule's legs share with <see cref="CatalogTickVariantSelfTest"/>'s library legs: the scratch
+    /// library, the synthetic pet and its releases.</summary>
+    internal sealed class RuleFixture
+    {
+        public string Library;
+        public string Bundled;
+        public CatalogCompanion Pet;
+        public CatalogTickVariant Variant;
+        public CatalogTickVariant Second;
+        public CatalogTickVariant Dropped;
+        public Dictionary<string, byte[]> Bytes;
+        public Dictionary<string, byte[]> Release2;
+        public Dictionary<string, byte[]> MainOnly;
+        public byte[] Main;
+        public byte[] Helper;
+        public byte[] Helper2;
+        public byte[] Edited;
+        public byte[] EditedAgain;
+        public byte[] ClassicBytes;
+        public Func<string, string, string, byte[]> Doc;
+    }
+
+    internal static partial class CatalogTickVariantSelfTest
+    {
+        private const string EntryId = "dp-tickpet";
+        private const string HelperId = "dp-tickpet-helper-b";
+
+        /// <summary>
+        /// The proven-files removal rule (design "Proven-files removal rule for every catalog-installed companion", section
+        /// 4.1 items 1-10, scope S1-S5, amendments A1, A2, A6, A7 and the adopted set-aside reservation), on the scratch
+        /// library. Each leg starts from a known library; "fresh" means CatalogTickInstall.ResetForSelfTest, the engine as
+        /// after a restart. Labels start "catalog install:".
+        /// </summary>
+        private static void Rule(Action<string, bool> check, RuleFixture f)
+        {
+            string library = f.Library;
+            string mainDir = Path.Combine(library, EntryId);
+            string mainFile = Path.Combine(mainDir, "animations.xml");
+            string stampFile = Path.Combine(mainDir, "catalog.sha256");
+            string helperDir = Path.Combine(library, HelperId);
+            string helperFile = Path.Combine(helperDir, "animations.xml");
+            string recordFile = Path.Combine(mainDir, CatalogTickInstall.RecordFileName);
+            Func<CatalogTickVariant, TickInstallPlan> plan = delegate (CatalogTickVariant v) { return CatalogTickInstall.PlanInstall(f.Pet, v, library, f.Bundled, true); };
+            Func<TickInstallPlan, Dictionary<string, byte[]>, CatalogSeams, TickInstallOutcome> run = delegate (TickInstallPlan p, Dictionary<string, byte[]> b, CatalogSeams s)
+            { return CatalogTickInstall.Execute(p, b, CatalogConsent.None, library, f.Bundled, s); };
+            Func<TickInstallPlan, Dictionary<string, byte[]>, CatalogSeams, TickInstallOutcome> agreed = delegate (TickInstallPlan p, Dictionary<string, byte[]> b, CatalogSeams s)
+            { return CatalogTickInstall.Execute(p, b, CatalogConsent.To(p), library, f.Bundled, s); };
+            Func<string, CatalogSeams> faultAt = delegate (string at)
+            { return new CatalogSeams { Fault = delegate (string step) { if (step == at) throw new IOException("injected crash at " + at); } }; };
+            Func<string, bool> yes = delegate (string q) { return true; };
+            Action fresh = CatalogTickInstall.ResetForSelfTest;
+            Action clear = delegate { fresh(); foreach (string d in Directory.GetDirectories(library)) Directory.Delete(d, true); };
+            Action reset = delegate { clear(); run(plan(f.Variant), f.Bytes, null); };
+            Action<string, byte[]> place = delegate (string id, byte[] data)
+            {
+                Directory.CreateDirectory(Path.Combine(library, id));
+                File.WriteAllBytes(Path.Combine(library, id, "animations.xml"), data);
+            };
+            Func<string, string> sha = delegate (string path) { return CompanionProvenance.HashFile(path); };
+            // What a file holds, or "missing": a leg reads a file a mutant may have removed, and must fail, not throw.
+            Func<string, string> bytesAt = delegate (string path) { return File.Exists(path) ? Convert.ToBase64String(File.ReadAllBytes(path)) : "missing"; };
+            Func<string, string> textAt = delegate (string path) { return File.Exists(path) ? File.ReadAllText(path) : "missing"; };
+            Func<byte[], string> shaOf = CompanionProvenance.HashBytes;
+            Func<List<CatalogLeft>, string> said = delegate (List<CatalogLeft> left) { return CatalogTickInstall.LeftList(left).Replace("\n", " "); };
+            Func<List<CatalogLeft>, string, CatalogLeftReason, bool> lists = delegate (List<CatalogLeft> left, string path, CatalogLeftReason reason)
+            { return left.Exists(l => string.Equals(l.Path, path, StringComparison.OrdinalIgnoreCase) && l.Reason == reason); };
+            Func<CatalogInstallRecord> recordNow = delegate
+            {
+                CatalogRecordRead r = CatalogTickInstall.ReadRecord(EntryId, library);
+                return r.Status == CatalogRecordStatus.Valid ? r.Record : null;
+            };
+
+            // ---- 4.1 item 1: the main file, a sidecar and a set-aside record are protected ---------------------------
+            reset();
+            File.WriteAllText(Path.Combine(helperDir, "notes.txt"), "mine");
+            File.WriteAllText(recordFile + ".damaged", "{ an earlier record");
+            string asked = null;
+            TickInstallOutcome one = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library,
+                delegate (string q) { asked = q; File.WriteAllBytes(mainFile, f.Edited); return true; }, null);
+            CatalogInstallRecord oneRecord = recordNow();
+            check("catalog install: 1 an uninstall keeps the main file edited during its question, a sidecar in a member folder and a set-aside record, and lists each (" +
+                  said(one.Left) + ")",
+                  one.Complete && one.StillInstalled && sha(mainFile) == shaOf(f.Edited) && lists(one.Left, EntryId + "\\animations.xml", CatalogLeftReason.Changed) &&
+                  File.Exists(Path.Combine(helperDir, "notes.txt")) && lists(one.Left, HelperId + "\\notes.txt", CatalogLeftReason.NotWritten) &&
+                  !File.Exists(helperFile) && File.Exists(recordFile + ".damaged") &&
+                  lists(one.Left, EntryId + "\\" + CatalogTickInstall.RecordFileName + ".damaged", CatalogLeftReason.SetAside) &&
+                  oneRecord != null && oneRecord.IsTombstone && oneRecord.Released.Contains(HelperId) &&
+                  asked != null && asked.IndexOf("Uninstall “Tick pet”? This deletes it from your companion library.", StringComparison.Ordinal) == 0 &&
+                  CatalogTickInstall.ResultText("Tick pet", one, library).IndexOf("“Tick pet” is still installed: " + EntryId + "\\animations.xml changed since the app installed it.", StringComparison.Ordinal) == 0);
+
+            // ---- item 2: an interruption before the first write adopts nothing -----------------------------------------
+            clear();
+            run(plan(f.Variant), f.Bytes, faultAt("write:" + HelperId));
+            place(HelperId, f.Helper);
+            fresh();
+            TickInstallOutcome twoCancel = CatalogTickInstall.Cancel(EntryId, library, null);
+            bool twoKept = sha(helperFile) == shaOf(f.Helper) && lists(twoCancel.Left, HelperId + "\\animations.xml", CatalogLeftReason.Interrupted);
+            clear();
+            run(plan(f.Variant), f.Bytes, faultAt("write:" + EntryId));
+            fresh();
+            TickInstallOutcome twoWitness = CatalogTickInstall.Cancel(EntryId, library, null);
+            check("catalog install: 2 an interruption before the first write adopts nothing: a cancel keeps and lists the planned helper's exact bytes; WITNESS after the helper's row it removes it (" +
+                  said(twoCancel.Left) + "; removed " + string.Join(", ", twoWitness.Removed.ToArray()) + ")",
+                  twoCancel.Complete && twoKept && twoCancel.Removed.Count == 0 &&
+                  twoWitness.Complete && twoWitness.Removed.Contains(HelperId) && !Directory.Exists(helperDir));
+
+            // ---- item 3: identical content nobody can show the app wrote is not adopted --------------------------------
+            clear();
+            place(EntryId, f.Main);
+            place("unnamed-helper", f.Helper);
+            CatalogEntryKind threeKind = CatalogTickInstall.KindOf(EntryId, library);
+            TickInstallPlan threePlan = plan(f.Variant);
+            TickInstallOutcome threeRun = run(threePlan, f.Bytes, null);
+            check("catalog install: 3 identical bytes the app cannot show it wrote adopt nothing: the install asks, writes nothing without a yes, the folder stays NotCatalog, an identical helper elsewhere is untouched (" +
+                  threeKind + "; " + threePlan.Questions.Count + " questions; " + (threeRun.Refusal ?? "no refusal") + ")",
+                  threeKind.Kind == CatalogKind.NotCatalog && threePlan.Questions.Exists(w => w.File == EntryId + "/animations.xml") &&
+                  threeRun.Refusal != null && !File.Exists(recordFile) && !Directory.Exists(helperDir) && sha(mainFile) == shaOf(f.Main) &&
+                  sha(Path.Combine(library, "unnamed-helper", "animations.xml")) == shaOf(f.Helper) &&
+                  CatalogTickInstall.KindOf("unnamed-helper", library).Kind == CatalogKind.NotCatalog);
+
+            // ---- item 4: the recheck at the last moment ---------------------------------------------------------------
+            reset();
+            TickInstallOutcome fourRemove = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, new CatalogSeams
+            {
+                BeforeAct = delegate (string action, string file) { if (action == "remove" && file == HelperId + "/animations.xml") File.WriteAllBytes(helperFile, f.Edited); },
+            });
+            check("catalog install: 4 a member edited just before its removal is kept and listed as changed (" + said(fourRemove.Left) + ")",
+                  fourRemove.Complete && sha(helperFile) == shaOf(f.Edited) && lists(fourRemove.Left, HelperId + "\\animations.xml", CatalogLeftReason.Changed) &&
+                  !File.Exists(mainFile));
+            reset();
+            File.WriteAllBytes(helperFile, f.Edited);
+            TickInstallOutcome fourRace = agreed(plan(f.Second), f.Release2, new CatalogSeams
+            {
+                WriteRace = delegate (string target) { if (target.EndsWith(HelperId + "\\animations.xml", StringComparison.OrdinalIgnoreCase)) File.WriteAllBytes(target, f.EditedAgain); },
+            });
+            check("catalog install: 4 a replace raced after its last check keeps the displaced copy as .kept-1 and lists it (" + said(fourRace.Left) + ")",
+                  fourRace.Complete && sha(helperFile) == shaOf(f.Helper2) && sha(helperFile + ".kept-1") == shaOf(f.EditedAgain) &&
+                  lists(fourRace.Left, HelperId + "\\animations.xml.kept-1", CatalogLeftReason.YourCopy));
+
+            // ---- item 5: a partial migration resumes ------------------------------------------------------------------
+            clear();
+            place(EntryId, f.ClassicBytes);
+            CompanionProvenance.WriteStamp(mainDir, shaOf(f.ClassicBytes));
+            run(plan(f.Variant), f.Bytes, faultAt("write:" + EntryId));
+            fresh();
+            TickInstallPlan fiveRetry = plan(f.Variant);
+            TickInstallOutcome fiveDone = run(fiveRetry, f.Bytes, null);
+            CatalogInstallRecord fiveRecord = recordNow();
+            check("catalog install: 5 a migration interrupted after the helper's row resumes asking nothing and finishes with exactly the rows it wrote (" +
+                  fiveRetry.Questions.Count + " questions; " + (fiveDone.Error ?? fiveDone.Refusal ?? "finished") + ")",
+                  fiveRetry.Questions.Count == 0 && fiveDone.Complete && fiveRecord != null && fiveRecord.Written.Count == 3 &&
+                  fiveRecord.Written.TrueForAll(r => r.Proof == "write") &&
+                  CatalogTickInstall.ProvenSha(fiveRecord, EntryId + "/animations.xml") == shaOf(f.Main) &&
+                  CatalogTickInstall.ProvenSha(fiveRecord, HelperId + "/animations.xml") == shaOf(f.Helper));
+            clear();
+            place(EntryId, f.ClassicBytes);
+            CompanionProvenance.WriteStamp(mainDir, shaOf(f.ClassicBytes));
+            run(plan(f.Variant), f.Bytes, faultAt("record:after-write:" + EntryId));
+            fresh();
+            TickInstallPlan fiveAsk = plan(f.Variant);
+            check("catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it (" +
+                  string.Join(", ", fiveAsk.Questions.ConvertAll(w => w.Shown).ToArray()) + ")",
+                  fiveAsk.Questions.Count == 1 && fiveAsk.Questions[0].File == EntryId + "/animations.xml");
+
+            // ---- item 6: the record is observed before every action, after its callback -------------------------------
+            reset();
+            TickInstallOutcome sixOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, new CatalogSeams
+            {
+                BeforeAct = delegate (string action, string file) { if (action == "remove" && file == HelperId + "/animations.xml") File.AppendAllText(recordFile, " "); },
+            });
+            reset();
+            File.WriteAllBytes(helperFile, f.Edited);
+            TickInstallOutcome sixWrite = agreed(plan(f.Second), f.Release2, new CatalogSeams
+            {
+                BeforeAct = delegate (string action, string file) { if (action == "write" && file == HelperId + "/animations.xml") File.AppendAllText(recordFile, " "); },
+            });
+            check("catalog install: 6 a record rewritten in a callback stops the very action it precedes (" + (sixOut.Error ?? "no stop") + "; " + (sixWrite.Error ?? "no stop") + ")",
+                  !sixOut.Complete && sixOut.Error != null && File.Exists(helperFile) && File.Exists(mainFile) && sixOut.Removed.Count == 0 &&
+                  !sixWrite.Complete && sha(helperFile) == shaOf(f.Edited));
+
+            // ---- item 7: a changed or repaired record forces a new plan ------------------------------------------------
+            reset();
+            byte[] goodRecord = File.ReadAllBytes(recordFile);
+            File.WriteAllText(recordFile, "{ damaged one");
+            TickInstallPlan sevenPlan = plan(f.Variant);
+            var sevenOut = new TickInstallOutcome();
+            CatalogConsent sevenConsent = CatalogTickInstall.Ask(ref sevenPlan, delegate { return plan(f.Variant); }, library, "Tick pet",
+                delegate (string q) { File.WriteAllBytes(recordFile, goodRecord); return true; }, sevenOut);
+            bool sevenRepaired = sevenConsent == null && !File.Exists(recordFile + ".damaged") && bytesAt(recordFile) == Convert.ToBase64String(goodRecord) &&
+                plan(f.Variant).RecordProblem == null && plan(f.Variant).Questions.Count == 0;
+            reset();
+            File.WriteAllBytes(helperFile, f.Edited);
+            TickInstallPlan sevenR = plan(f.Second);
+            var sevenROut = new TickInstallOutcome();
+            CatalogConsent sevenRConsent = CatalogTickInstall.Ask(ref sevenR, delegate { return plan(f.Second); }, library, "Tick pet",
+                delegate (string q) { File.AppendAllText(recordFile, "\n"); return true; }, sevenROut);
+            TickInstallOutcome sevenRRun = sevenRConsent == null ? sevenROut : CatalogTickInstall.Execute(sevenR, f.Release2, sevenRConsent, library, f.Bundled, null);
+            check("catalog install: 7 a record repaired or changed during a question forces a new plan: nothing set aside, nothing written (" +
+                  (sevenOut.Refusal ?? "no refusal") + "; " + (sevenRRun.Error ?? "no stop") + ")",
+                  sevenRepaired && !sevenRRun.Complete && sevenRRun.Error != null && sha(helperFile) == shaOf(f.Edited));
+
+            // ---- item 8: a set-aside only with consent, on the same state ---------------------------------------------
+            reset();
+            File.WriteAllText(recordFile, "{ damaged one");
+            TickInstallPlan eight = plan(f.Variant);
+            CatalogTickInstall.Ask(ref eight, delegate { return plan(f.Variant); }, library, "Tick pet",
+                delegate (string q) { File.WriteAllText(recordFile, "{ damaged two"); return true; }, new TickInstallOutcome());
+            bool eightMoved = !File.Exists(recordFile + ".damaged") && textAt(recordFile) == "{ damaged two";
+            File.WriteAllText(recordFile, "{ damaged one");
+            TickInstallPlan eightNo = plan(f.Variant);
+            CatalogTickInstall.Ask(ref eightNo, delegate { return plan(f.Variant); }, library, "Tick pet", delegate (string q) { return false; }, new TickInstallOutcome());
+            bool eightDeclined = !File.Exists(recordFile + ".damaged");
+            TickInstallPlan eightYes = plan(f.Variant);
+            CatalogTickInstall.Ask(ref eightYes, delegate { return plan(f.Variant); }, library, "Tick pet", yes, new TickInstallOutcome());
+            check("catalog install: 8 a set-aside renames only the record its question was about: changed then yes renames nothing, no renames nothing; WITNESS yes renames it",
+                  eightMoved && eightDeclined && textAt(recordFile + ".damaged") == "{ damaged one");
+
+            // ...and not while another operation of this app on the entry is under way (the per-entry busy lock).
+            reset();
+            File.WriteAllText(recordFile, "{ damaged one");
+            TickInstallPlan busy = plan(f.Variant);
+            var busyOut = new TickInstallOutcome();
+            CatalogConsent busyConsent;
+            bool held = CatalogTickInstall.TryEnter(EntryId);
+            try { busyConsent = CatalogTickInstall.Ask(ref busy, delegate { return plan(f.Variant); }, library, "Tick pet", yes, busyOut); }
+            finally { if (held) CatalogTickInstall.Exit(EntryId); }
+            check("catalog install: 8 a set-aside waits for the entry's other operation: while one is under way nothing is set aside (" +
+                  (busyOut.Refusal ?? "no refusal") + ")",
+                  held && busyConsent == null && busyOut.Refusal != null && busyOut.Refusal.IndexOf("under way", StringComparison.Ordinal) >= 0 &&
+                  !File.Exists(recordFile + ".damaged") && textAt(recordFile) == "{ damaged one");
+
+            // ---- item 9: a failure to read grants no removal -----------------------------------------------------------
+            reset();
+            CatalogEntryKind nineHeld;
+            TickInstallOutcome nineHeldOut;
+            using (new FileStream(recordFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                nineHeld = CatalogTickInstall.KindOf(EntryId, library);
+                nineHeldOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            }
+            File.Delete(recordFile);
+            Directory.CreateDirectory(recordFile);
+            CatalogEntryKind nineFolder = CatalogTickInstall.KindOf(EntryId, library);
+            TickInstallOutcome nineFolderOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            bool nineFilesKept = File.Exists(mainFile) && File.Exists(helperFile);
+            clear();
+            place("dp-stamped", f.Main);
+            Directory.CreateDirectory(Path.Combine(library, "dp-stamped", "catalog.sha256"));
+            CatalogEntryKind nineStamp = CatalogTickInstall.KindOf("dp-stamped", library);
+            check("catalog install: 9 a record or stamp that cannot be read grants no removal (" + nineHeld + " " + nineHeldOut.Damaged + " " + nineHeldOut.Removed.Count +
+                  " " + (nineHeldOut.Error ?? nineHeldOut.Refusal ?? "") + "; " + nineFolder + " " + nineFolderOut.Damaged + " " + nineFolderOut.Removed.Count +
+                  " " + (nineFolderOut.Error ?? nineFolderOut.Refusal ?? "") + "; files kept " + nineFilesKept + ")",
+                  nineHeld.Kind == CatalogKind.Damaged && nineHeldOut.Damaged && nineHeldOut.Removed.Count == 0 &&
+                  nineFolder.Kind == CatalogKind.Damaged && nineFolderOut.Damaged && nineFolderOut.Removed.Count == 0 &&
+                  nineFilesKept);
+            check("catalog install: 9 a folder named catalog.sha256 is not a stamp, and not nothing (" + nineStamp + ")",
+                  nineStamp.Kind == CatalogKind.Damaged);
+
+            // ---- item 10: an offline cancel over a damaged record is truthful ------------------------------------------
+            clear();
+            run(plan(f.Variant), f.Bytes, faultAt("write:" + EntryId));
+            File.WriteAllText(recordFile, "{ damaged");
+            fresh();
+            List<CatalogUnfinished> tenListed = CatalogTickInstall.UnfinishedInstalls(library);
+            TickInstallOutcome tenOut = CatalogTickInstall.Cancel(EntryId, library, null);
+            string tenText = CatalogTickInstall.CancelText(EntryId, tenOut, library);
+            bool tenFirst = tenListed.Exists(u => u.Id == EntryId && u.State == CatalogUnfinishedState.Damaged) && tenOut.Damaged && !tenOut.Complete &&
+                tenOut.Removed.Count == 0 && File.Exists(helperFile) && textAt(recordFile) == "{ damaged" &&
+                tenText.IndexOf("is damaged", StringComparison.Ordinal) >= 0 && tenText.IndexOf("cannot be identified", StringComparison.Ordinal) >= 0;
+            File.Move(recordFile, recordFile + ".damaged");
+            List<CatalogUnfinished> tenAside = CatalogTickInstall.UnfinishedInstalls(library);
+            TickInstallOutcome tenAsideOut = CatalogTickInstall.Cancel(EntryId, library, null);
+            string tenAsideText = CatalogTickInstall.CancelText(EntryId, tenAsideOut, library);
+            check("catalog install: 10 an offline cancel over a damaged or set-aside record removes nothing and says so (" +
+                  tenText.Split('\n')[0] + " | " + tenAsideText.Split('\n')[0] + ")",
+                  tenFirst && tenAside.Exists(u => u.Id == EntryId && u.State == CatalogUnfinishedState.SetAside) && tenAsideOut.Damaged &&
+                  tenAsideOut.Removed.Count == 0 && File.Exists(helperFile) &&
+                  tenAsideText.IndexOf("was set aside as " + EntryId + "\\" + CatalogTickInstall.RecordFileName + ".damaged", StringComparison.Ordinal) >= 0);
+
+            // ---- scope S1-S5 (owner decision: every catalog-installed pet) ---------------------------------------------
+            clear();
+            place(EntryId, f.ClassicBytes);
+            CompanionProvenance.WriteStamp(mainDir, shaOf(f.ClassicBytes));
+            File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
+            CatalogEntryKind s1Kind = CatalogTickInstall.KindOf(EntryId, library);
+            TickInstallOutcome s1 = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            check("catalog install: S1 a classic catalog install from before records follows the rule: its file and stamp go, a sidecar stays (" +
+                  s1Kind + "; " + said(s1.Left) + ")",
+                  s1Kind.Kind == CatalogKind.Legacy && s1.Complete && !File.Exists(mainFile) && !File.Exists(stampFile) &&
+                  File.Exists(Path.Combine(mainDir, "notes.txt")) && lists(s1.Left, EntryId + "\\notes.txt", CatalogLeftReason.NotWritten));
+            clear();
+            place(EntryId, f.ClassicBytes);
+            CompanionProvenance.WriteStamp(mainDir, shaOf(f.Main));
+            TickInstallOutcome s1b = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            check("catalog install: S1b a stamp that does not match its file proves nothing: both stay, listed (" + said(s1b.Left) + ")",
+                  s1b.Complete && s1b.Removed.Count == 0 && sha(mainFile) == shaOf(f.ClassicBytes) && File.Exists(stampFile) &&
+                  lists(s1b.Left, EntryId + "\\animations.xml", CatalogLeftReason.NotWritten));
+            clear();
+            place("dp-plain", f.Main);
+            Directory.CreateDirectory(Path.Combine(library, "dp-leftover"));
+            File.WriteAllText(Path.Combine(library, "dp-leftover", CatalogTickInstall.RecordFileName + ".damaged"), "{ old");
+            CatalogEntryKind s2Plain = CatalogTickInstall.KindOf("dp-plain", library), s2Left = CatalogTickInstall.KindOf("dp-leftover", library);
+            check("catalog install: S2 WITNESS a plain folder is NotCatalog, and one holding only a set-aside record is not (" + s2Plain + "; " + s2Left + ")",
+                  s2Plain.Kind == CatalogKind.NotCatalog && s2Left.Kind == CatalogKind.Damaged);
+            reset();
+            File.WriteAllBytes(helperFile, f.Edited);
+            TickInstallPlan s3Plan = plan(f.Dropped);
+            TickInstallOutcome s3 = run(s3Plan, f.MainOnly, null);
+            check("catalog install: S3 a dropped edited member is listed and kept, never asked about or removed, and stays a member of its entry (" + said(s3.Left) + ")",
+                  s3Plan.Questions.Count == 0 && s3.Complete && sha(helperFile) == shaOf(f.Edited) &&
+                  lists(s3.Left, HelperId + "\\animations.xml", CatalogLeftReason.Changed) &&
+                  CatalogTickInstall.KindOf(HelperId, library).Kind == CatalogKind.Member);
+            var s4 = new[]
+            {
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.NotWritten, "not written by the app"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.Changed, "changed since the app wrote it"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.Interrupted, "the app may have written it before an interruption, but has no record that it did"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.SetAside, "a damaged record the app set aside"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.YourCopy, "your copy, kept when an update replaced the file"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.PartialWrite, "left by an interrupted write"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.Unreadable, "could not be read: R"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.InUse, "in use by another program; try again when it is closed"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.Link, "a folder or a link, not a file the app wrote"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.RecordDamaged, "the app's record of what it installed, which is damaged: R"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.CannotShow, "the app cannot show it wrote it, because its record is damaged"),
+            };
+            var s4Wrong = new List<string>();
+            foreach (KeyValuePair<CatalogLeftReason, string> pair in s4)
+                if (CatalogTickInstall.LeftText(pair.Key, "R") != pair.Value) s4Wrong.Add(pair.Key + ": " + CatalogTickInstall.LeftText(pair.Key, "R"));
+            check("catalog install: S4 each reason in the closed set is worded as the design says (" + (s4Wrong.Count == 0 ? "all " + s4.Length : string.Join("; ", s4Wrong.ToArray())) + ")",
+                  s4Wrong.Count == 0 && Enum.GetValues(typeof(CatalogLeftReason)).Length == s4.Length);
+            clear();
+            place("aa-studio-main", f.Main);
+            place("zz-studio-helper", f.Edited);
+            File.WriteAllText(Path.Combine(library, "zz-studio-helper", "studio-notes.txt"), "studio");
+            TickInstallOutcome s5 = run(plan(f.Variant), f.Bytes, null);
+            check("catalog install: S5 an install beside a Studio copy of the pack removes nothing there, names the winner, and leaves the copy NotCatalog (" +
+                  string.Join(", ", s5.Shadowed.ToArray()) + ")",
+                  s5.Complete && s5.Shadowed.Contains(f.Variant.MainKey + ": aa-studio-main") &&
+                  sha(Path.Combine(library, "aa-studio-main", "animations.xml")) == shaOf(f.Main) &&
+                  sha(Path.Combine(library, "zz-studio-helper", "animations.xml")) == shaOf(f.Edited) &&
+                  CatalogTickInstall.KindOf("aa-studio-main", library).Kind == CatalogKind.NotCatalog &&
+                  CatalogTickInstall.KindOf("zz-studio-helper", library).Kind == CatalogKind.NotCatalog &&
+                  CatalogTickInstall.UpdateText("Tick pet", s5).IndexOf("Another copy of this pack in your library runs instead of this install's " + f.Variant.MainKey + ": aa-studio-main.", StringComparison.Ordinal) >= 0);
+
+            // ---- A1: ownership across the library, members included -----------------------------------------------------
+            reset();
+            string a1Asked = null;
+            TickInstallOutcome a1 = CatalogTickInstall.Uninstall(HelperId, "Helper B", library, delegate (string q) { a1Asked = q; return true; }, null);
+            check("catalog install: A1 a member card's uninstall routes to its main entry and uninstalls the pack under the rule (" +
+                  (a1.RoutedFrom ?? "not routed") + " -> " + a1.Entry + "; removed " + string.Join(", ", a1.Removed.ToArray()) + ")",
+                  a1.RoutedFrom == HelperId && a1.Entry == EntryId && a1.Complete && !Directory.Exists(helperDir) && !Directory.Exists(mainDir) &&
+                  a1Asked != null && a1Asked.IndexOf("“Helper B” was installed with “" + EntryId + "”; uninstalling it uninstalls the pack.", StringComparison.Ordinal) == 0);
+            reset();
+            File.WriteAllText(recordFile, "{ damaged");
+            CatalogEntryKind a1Orphan = CatalogTickInstall.KindOf(HelperId, library);
+            File.Move(recordFile, recordFile + ".damaged");
+            CatalogEntryKind a1Absent = CatalogTickInstall.KindOf(HelperId, library);
+            clear();
+            place("dp-old", f.Main);
+            File.WriteAllText(Path.Combine(library, "dp-old", CatalogTickInstall.UnreleasedRecordFileName), "{ \"schema\": 2 }");
+            CatalogEntryKind a1Schema2 = CatalogTickInstall.KindOf("dp-old", library);
+            check("catalog install: A1 an orphan under a damaged or absent main record, and a schema-2 folder, are Damaged (" +
+                  a1Orphan + "; " + a1Absent + "; " + a1Schema2 + ")",
+                  a1Orphan.Kind == CatalogKind.Damaged && a1Absent.Kind == CatalogKind.Damaged && a1Schema2.Kind == CatalogKind.Damaged &&
+                  a1Schema2.Reason.IndexOf("unreleased build", StringComparison.Ordinal) >= 0);
+
+            // ---- A2 and A7 (g): a crash right after a member's replace --------------------------------------------------
+            reset();
+            File.WriteAllBytes(helperFile, f.Edited);
+            TickInstallOutcome a2Crash = agreed(plan(f.Second), f.Release2, faultAt("replace:after:" + HelperId + "/animations.xml"));
+            fresh();
+            CatalogEntryKind a2Kind = CatalogTickInstall.KindOf(EntryId, library);
+            string a2Settled = CatalogTickInstall.Reconcile(EntryId, library, null, null);
+            fresh();
+            string[] a2Kept = Directory.GetFiles(helperDir, "animations.xml.kept-*");
+            check("catalog install: A2 a crash right after a member's replace leaves a fresh engine in conflict, and reconciliation keeps the user's earlier bytes (" +
+                  a2Kind + "; " + (a2Settled ?? "settled") + "; " + a2Kept.Length + " kept)",
+                  !a2Crash.Complete && a2Kind.Kind == CatalogKind.Damaged && a2Settled == null && a2Kept.Length == 1 && sha(a2Kept[0]) == shaOf(f.Edited) &&
+                  sha(helperFile) == shaOf(f.Helper2) && Directory.GetFiles(helperDir, ".*.replaced").Length == 0 &&
+                  CatalogTickInstall.KindOf(EntryId, library).Kind == CatalogKind.Recorded);
+
+            // ---- A2: a crash right after the record's replace, the clean case -------------------------------------------
+            reset();
+            TickInstallOutcome a2RecordCrash = run(plan(f.Second), f.Release2, faultAt("replace:after:" + CatalogTickInstall.RecordFileName));
+            fresh();
+            CatalogEntryKind a2RecordKind = CatalogTickInstall.KindOf(EntryId, library);
+            string a2RecordSettled = CatalogTickInstall.Reconcile(EntryId, library, null, null);
+            fresh();
+            check("catalog install: A2 a crash right after the record's replace is settled by a fresh engine, removing only the app's own earlier record (" +
+                  a2RecordKind + "; " + (a2RecordSettled ?? "settled") + ")",
+                  !a2RecordCrash.Complete && a2RecordKind.Kind == CatalogKind.Damaged && a2RecordSettled == null &&
+                  !File.Exists(Path.Combine(mainDir, CatalogTickInstall.IntentFileName)) && !File.Exists(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName)) &&
+                  Directory.GetFiles(mainDir, ".*.replaced").Length == 0 && CatalogTickInstall.KindOf(EntryId, library).Kind == CatalogKind.Recorded &&
+                  sha(helperFile) == shaOf(f.Helper));
+
+            // ---- A6 (a), (b): a survivor keeps durable evidence ------------------------------------------------------------
+            reset();
+            File.WriteAllBytes(helperFile, f.Edited);
+            TickInstallOutcome a6a = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            CatalogInstallRecord tomb = recordNow();
+            byte[] tombBytes = File.Exists(recordFile) ? File.ReadAllBytes(recordFile) : new byte[0];
+            fresh();
+            TickInstallOutcome a6b = CatalogTickInstall.Uninstall(HelperId, "Helper B", library, yes, null);
+            check("catalog install: A6 a pack uninstall with an edited helper leaves a tombstone naming it, and a fresh engine routes the helper's own uninstall to it, removing nothing (" +
+                  said(a6a.Left) + "; " + (a6b.RoutedFrom ?? "not routed") + ")",
+                  a6a.Complete && !File.Exists(mainFile) && !File.Exists(stampFile) && lists(a6a.Left, HelperId + "\\animations.xml", CatalogLeftReason.Changed) &&
+                  tomb != null && tomb.IsTombstone && tomb.Released.Count == 1 && tomb.Released[0] == HelperId &&
+                  a6b.RoutedFrom == HelperId && a6b.Removed.Count == 0 && lists(a6b.Left, HelperId + "\\animations.xml", CatalogLeftReason.Changed) &&
+                  sha(helperFile) == shaOf(f.Edited) && bytesAt(recordFile) == Convert.ToBase64String(tombBytes));
+
+            // ---- A6 (c), (d), (e): Clear ------------------------------------------------------------------------------------
+            TickInstallOutcome a6d = CatalogTickInstall.Cancel(EntryId, library, null);
+            bool a6dKept = a6d.Removed.Count == 0 && sha(helperFile) == shaOf(f.Edited) &&
+                bytesAt(recordFile) == Convert.ToBase64String(tombBytes);
+            if (Directory.Exists(helperDir)) Directory.Delete(helperDir, true);
+            Directory.CreateDirectory(mainDir);
+            File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
+            TickInstallOutcome a6e = CatalogTickInstall.Cancel(EntryId, library, null);
+            bool a6eKept = File.Exists(recordFile) && recordNow() != null && recordNow().IsTombstone;
+            File.Delete(Path.Combine(mainDir, "notes.txt"));
+            TickInstallOutcome a6c = CatalogTickInstall.Cancel(EntryId, library, null);
+            check("catalog install: A6 Clear removes the tombstone only when every folder it names is gone, the entry's own record family aside (" +
+                  a6dKept + ", " + a6eKept + ", " + a6c.Complete + ")",
+                  a6dKept && a6e.Tombstone && a6eKept && a6c.Complete && !a6c.Tombstone && !File.Exists(recordFile) && !Directory.Exists(mainDir));
+
+            // ---- A7 (f): an approved replacement keeps the user's bytes ----------------------------------------------------
+            reset();
+            File.WriteAllBytes(helperFile, f.Edited);
+            TickInstallOutcome a7f = agreed(plan(f.Second), f.Release2, null);
+            check("catalog install: A7 an approved replacement keeps the old bytes as .kept-1 and lists them (" + said(a7f.Left) + ")",
+                  a7f.Complete && sha(helperFile) == shaOf(f.Helper2) && sha(helperFile + ".kept-1") == shaOf(f.Edited) &&
+                  lists(a7f.Left, HelperId + "\\animations.xml.kept-1", CatalogLeftReason.YourCopy));
+
+            // ---- A7 (h), member: a canonical that changed before reconciliation ---------------------------------------------
+            reset();
+            agreed(plan(f.Second), f.Release2, faultAt("replace:after:" + HelperId + "/animations.xml"));
+            File.WriteAllBytes(helperFile, f.EditedAgain);
+            fresh();
+            string a7mSettled = CatalogTickInstall.Reconcile(EntryId, library, null, null);
+            CatalogInstallRecord a7mRecord = recordNow();
+            string[] a7mKept = Directory.GetFiles(helperDir, "animations.xml.kept-*");
+            check("catalog install: A7 a member replace whose file changed before reconciliation keeps the backup and drops that file's row (" +
+                  (a7mSettled ?? "settled") + "; " + a7mKept.Length + " kept)",
+                  a7mSettled == null && a7mRecord != null && CatalogTickInstall.ProvenSha(a7mRecord, HelperId + "/animations.xml") == null &&
+                  a7mKept.Length == 1 && sha(a7mKept[0]) == shaOf(f.Helper) && sha(helperFile) == shaOf(f.EditedAgain));
+
+            // ---- A7 (h), record: a second writer's record displaced by a crashed replace ------------------------------------
+            reset();
+            byte[] r0 = File.ReadAllBytes(recordFile);
+            byte[] other = new UTF8Encoding(false).GetBytes(new UTF8Encoding(false).GetString(r0) + " ");
+            TickInstallOutcome hCrash = run(plan(f.Second), f.Release2, new CatalogSeams
+            {
+                RecordRace = delegate (string target) { File.WriteAllBytes(target, other); },
+                Fault = delegate (string step) { if (step == "replace:after:" + CatalogTickInstall.RecordFileName) throw new IOException("injected crash"); },
+            });
+            fresh();
+            CatalogEntryKind hFirst = CatalogTickInstall.KindOf(EntryId, library);
+            string hSettled = CatalogTickInstall.Reconcile(EntryId, library, null, null);
+            fresh();
+            CatalogEntryKind hSecond = CatalogTickInstall.KindOf(EntryId, library);
+            TickInstallOutcome hUninstall = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            TickInstallOutcome hCancel = CatalogTickInstall.Cancel(EntryId, library, null);
+            bool hNothing = hUninstall.Damaged && hUninstall.Removed.Count == 0 && hCancel.Damaged && hCancel.Removed.Count == 0 &&
+                File.Exists(helperFile) && File.Exists(mainFile) && File.Exists(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName)) &&
+                bytesAt(recordFile + ".kept-1") == Convert.ToBase64String(other);
+            TickInstallPlan hUpdate = plan(f.Variant);
+            CatalogConsent hConsent = CatalogTickInstall.Ask(ref hUpdate, delegate { return plan(f.Variant); }, library, "Tick pet", yes, new TickInstallOutcome());
+            TickInstallOutcome hDone = hConsent == null ? null : CatalogTickInstall.Execute(hUpdate, f.Bytes, hConsent, library, f.Bundled, null);
+            CatalogInstallRecord hRecord = recordNow();
+            check("catalog install: A7 a record replace that displaced another writer's record stays in conflict for every fresh engine until a set-aside, after which the old rows prove nothing (" +
+                  hFirst + "; " + (hSettled ?? "settled") + "; " + hSecond + "; " + (hDone == null ? "not run" : hDone.Error ?? hDone.Refusal ?? "finished") + ")",
+                  !hCrash.Complete && hFirst.Kind == CatalogKind.Damaged && hSettled == null && hSecond.Kind == CatalogKind.Damaged && hNothing &&
+                  hDone != null && hDone.Complete && hRecord != null &&
+                  CatalogTickInstall.ProvenSha(hRecord, HelperId + "/animations.xml") == null &&
+                  !File.Exists(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName)) && CatalogTickInstall.KindOf(EntryId, library).Kind == CatalogKind.Recorded);
+
+            // ---- adopted condition 2: a set-aside keeps the membership reservation ------------------------------------------
+            reset();
+            File.WriteAllBytes(helperFile, f.Edited);
+            CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            Directory.CreateDirectory(mainDir);
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+            TickInstallPlan reserve = plan(f.Dropped);
+            CatalogConsent reserveConsent = CatalogTickInstall.Ask(ref reserve, delegate { return plan(f.Dropped); }, library, "Tick pet", yes, new TickInstallOutcome());
+            TickInstallOutcome reserved = reserveConsent == null ? null : CatalogTickInstall.Execute(reserve, f.MainOnly, reserveConsent, library, f.Bundled, null);
+            CatalogInstallRecord reservedRecord = recordNow();
+            CatalogEntryKind reservedKind = CatalogTickInstall.KindOf(HelperId, library);
+            check("catalog install: A7 a set-aside to a pack without an edited surviving helper keeps it a member of the entry, never removed (" +
+                  (reserved == null ? "not run" : reserved.Error ?? reserved.Refusal ?? "finished") + "; " + reservedKind + ")",
+                  reserved != null && reserved.Complete && reservedRecord != null && reservedRecord.Released.Contains(HelperId) &&
+                  reservedKind.Kind == CatalogKind.Member && reservedKind.Entry == EntryId && sha(helperFile) == shaOf(f.Edited));
+            clear();
+        }
+    }
+}

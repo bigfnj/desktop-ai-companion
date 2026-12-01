@@ -131,6 +131,7 @@
     <Compile Include="dotNet\CatalogFiles.cs" />
     <Compile Include="dotNet\CatalogTickInstall.cs" />
     <Compile Include="dotNet\CatalogTickVariantSelfTest.cs" />
+    <Compile Include="dotNet\CatalogTickVariantSelfTest.Rule.cs" />
     <Compile Include="dotNet\CompanionTypeRegistry.cs" />
     <Compile Include="dotNet\StartupRegistration.cs" />
     <Compile Include="Portable\Options\OptionsController.cs" />

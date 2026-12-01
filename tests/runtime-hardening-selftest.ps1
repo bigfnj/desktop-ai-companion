@@ -613,8 +613,10 @@ Assert-True (
     # shared with the weekly background check, so the pane and the notification cannot disagree.
     $petsPane -match 'CompanionProvenance\.FreshnessOfInstalled\(' -and
     # Installing must stamp provenance from the DOWNLOADED BYTES. Stamping from a re-read file would still
-    # work today, but hashing what was verified is what makes the comparison exact.
-    $petsPane -match 'CompanionProvenance\.WriteStamp\([^)]*CompanionProvenance\.HashBytes\(bytes\)' -and
+    # work today, but hashing what was verified is what makes the comparison exact. Re-pointed by marathon-1201's tick
+    # lane (round two): the pane writes nothing itself; CatalogTickInstall.Execute writes the stamp, from the hash of the
+    # downloaded main member's bytes, as a recorded write.
+    (Get-Content -Raw (Join-Path $repoRoot 'src\dotNet\CatalogTickInstall.cs')) -match 'StampBytes\(CompanionProvenance\.HashBytes\(bytesByKey\[plan\.MainKey\]\)\)' -and
     # And the confirm prompt must be driven by the classifier, so the prompt cannot disagree with the badge.
     $petsPane -match 'CompanionProvenance\.UpdateWouldDiscardChanges\(' -and
     # The status line has to be derived from the STALE count too. The old one read "you already have every
@@ -1282,7 +1284,9 @@ Assert-True (
 # comment that names the retired call cannot satisfy or trip the absence half.
 $petsPaneSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\CompanionsPaneControl.cs') -Raw
 $petsPaneCode = Remove-LineComments $petsPaneSource
-$fetchIndex = $petsPaneCode.IndexOf('SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);')
+# Re-pointed by marathon-1201's tick lane (round two): the pane writes nothing itself; the one write is
+# CatalogTickInstall.Execute, for the classic file and a tick pack alike.
+$fetchIndex = $petsPaneCode.IndexOf('installed = CatalogTickInstall.Execute(plan, memberBytes, consent, libraryRoot, bundledRoot,')
 # 1800 since lane bl/c (N-shipped-shimeji-tick-01): the catalog entry's transaction around the classic write (its
 # record's open, finish and failure paths) now sits between the write and the Forget and reload calls, in the same
 # method; 1200 no longer reached the reload. The ReloadOnScreen( call is the only one in FetchPetAsync.
@@ -8692,59 +8696,72 @@ Assert-True ($blfFreeze -ge 0 -and $blfFreeze -lt $blfBranch -and $blfFinishes.C
     ' -- ' + $blfFinishes.Count + ' FinishCaptions call(s): ' + (@($blfFinishes | ForEach-Object { $_.Groups[1].Value }) -join '; '))
 
 # ---- lane bl/c ----
-# A catalog companion's tick variant (N-shipped-shimeji-tick-01). --catalog-selftest drives the rules themselves on a
-# scratch library, including CatalogTickInstall.Decide, the question flow this pane's download, update and uninstall use;
-# the pane is WPF and reaches the network, so its WIRING is pinned here (Codex's reviews, 2026-11-25 and 2026-11-27).
+# A catalog companion (N-shipped-shimeji-tick-01) under the proven-files removal rule (design "Proven-files removal rule
+# for every catalog-installed companion", 4.3 H2, H3, H5, H7; marathon-1201's tick lane, round two). --catalog-selftest
+# drives the rule itself on a scratch library; the pane is WPF and reaches the network, so its WIRING is pinned here.
 # ORDER in FetchPetAsync: the file set chosen, every member checked and a refusal returning, the plan made, the questions
-# asked through Decide (after the plan, so a yes names its items), then the install; the classic file is written inside
-# the record's transaction and observed again first. ABSENCE: no question before the plan exists (the old generic
-# "Update?" yes authorised whatever the plan later held); WITNESS: UninstallPet's own question matches the same pattern.
-# ORDER in UninstallPet: the record's members read and named, removed FIRST under the yes to exactly those items, and a
-# failure returning before the main member's folder goes. The unfinished-download removal works without the catalog.
+# asked through CatalogTickInstall.Ask (after the plan, so a yes names its files), then the one Execute. ABSENCE (H7): no
+# question of its own and no write of its own (the classic file goes through Execute too); WITNESS: UninstallPet's question
+# and the old classic write match those patterns. ORDER in UninstallPet (H2): KindOf before the first question, the catalog
+# branch returning into UninstallCatalogPet, master's question, KindOf again with a return, and only then master's
+# recursive delete. ABSENCE in UninstallCatalogPet and RemoveUnfinished (H3): no delete of their own, exactly one
+# Uninstall( or Cancel( call, and no catalog in the cancel. ProvenSha never reads the pending operation (H5).
 $blcFetch = Get-MethodBody $companionsPaneCodeHost 'private async Task FetchPetAsync(CatalogCompanion pet, Button trigger, bool isUpdate)' `
     @("`n        private ", "`n        internal ", "`n        public ")
 $blcUninstall = Get-MethodBody $companionsPaneCodeHost 'private void UninstallPet(string id, string name)' `
     @("`n        private ", "`n        internal ", "`n        public ")
+$blcCatalogUninstall = Get-MethodBody $companionsPaneCodeHost 'private void UninstallCatalogPet(string id, string name)' `
+    @("`n        private ", "`n        internal ", "`n        public ")
 $blcReload = Get-MethodBody $companionsPaneCodeHost 'private void Reload()' @("`n        private ", "`n        internal ", "`n        public ", "`n        //")
 $blcUnfinished = Get-MethodBody $companionsPaneCodeHost 'private void RemoveUnfinished(string entryId)' @("`n        private ", "`n        internal ", "`n        public ", "`n        //")
-Assert-True ($blcFetch.Length -gt 0 -and $blcUninstall.Length -gt 0 -and $blcReload.Length -gt 0 -and $blcUnfinished.Length -gt 0) (
-    'bl/c: FetchPetAsync, UninstallPet, Reload and RemoveUnfinished were located')
+Assert-True ($blcFetch.Length -gt 0 -and $blcUninstall.Length -gt 0 -and $blcCatalogUninstall.Length -gt 0 -and $blcReload.Length -gt 0 -and
+    $blcUnfinished.Length -gt 0) (
+    'bl/c: FetchPetAsync, UninstallPet, UninstallCatalogPet, Reload and RemoveUnfinished were located')
 $blcAt = { param($body, $text) $body.IndexOf($text, [StringComparison]::Ordinal) }
 $blcReturnsBetween = { param($body, $from, $to) $from -ge 0 -and $to -gt $from -and $body.Substring($from, $to - $from) -cmatch '(?s)\{[^{}]*\breturn;\s*\}' }
 $blcChoose = & $blcAt $blcFetch 'CatalogTickInstall.Choose(pet, CatalogTickInstall.RunningHostVersion)'
 $blcCheck = & $blcAt $blcFetch 'CatalogTickInstall.CheckMembers(variant, memberBytes)'
 $blcRefusal = & $blcAt $blcFetch 'if (refusal != null)'
-$blcPlan = & $blcAt $blcFetch 'plan = CatalogTickInstall.PlanVariant(pet, variant, libraryRoot, bundledRoot);'
-$blcDecide = & $blcAt $blcFetch 'TickConsent consent = CatalogTickInstall.Decide(ref plan, replan, libraryRoot, display,'
-$blcInstall = & $blcAt $blcFetch 'CatalogTickInstall.Install(plan, memberBytes, consent, libraryRoot, RemoveFromScreen, null)'
-$blcAdmit = & $blcAt $blcFetch 'if (CatalogTickInstall.Admit(plan, consent, installed))'
-$blcOpen = & $blcAt $blcFetch 'CatalogTickInstall.Open(plan, libraryRoot);'
-$blcRecheck = & $blcAt $blcFetch 'string changed = CatalogTickInstall.Unchanged(plan.Writes[0], libraryRoot);'
-$blcClassic = & $blcAt $blcFetch 'SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);'
-$blcFinish = & $blcAt $blcFetch 'CatalogTickInstall.Finish(plan, consent, libraryRoot, RemoveFromScreen, null, installed);'
-$blcOrdered = $blcChoose -ge 0 -and $blcCheck -gt $blcChoose -and (& $blcReturnsBetween $blcFetch $blcRefusal $blcPlan) -and
-    $blcDecide -gt $blcPlan -and $blcInstall -gt $blcDecide -and $blcAdmit -gt $blcDecide -and $blcOpen -gt $blcAdmit -and
-    $blcRecheck -gt $blcOpen -and $blcClassic -gt $blcRecheck -and $blcFinish -gt $blcClassic
+$blcPlan = & $blcAt $blcFetch 'TickInstallPlan plan = replan();'
+# The refusal's own return, looked for in the variant branch only: the classic branch's validation has a return of its
+# own, which made the window from the refusal to the plan pass with the refusal's return gone (the mutant survived).
+$blcClassicBranch = & $blcAt $blcFetch 'string xml = SecureDownload.DecodeUtf8(memberBytes[""]);'
+$blcAsk = & $blcAt $blcFetch 'CatalogConsent consent = CatalogTickInstall.Ask(ref plan, replan, libraryRoot, display,'
+$blcExecute = & $blcAt $blcFetch 'installed = CatalogTickInstall.Execute(plan, memberBytes, consent, libraryRoot, bundledRoot,'
+$blcOrdered = $blcChoose -ge 0 -and $blcCheck -gt $blcChoose -and (& $blcReturnsBetween $blcFetch $blcRefusal $blcClassicBranch) -and
+    $blcPlan -gt $blcClassicBranch -and $blcAsk -gt $blcPlan -and $blcExecute -gt $blcAsk
 Assert-True $blcOrdered (
-    "bl/c: the catalog download checks every member, plans, asks through Decide, and only then installs, the classic file observed again first " +
-    "(choose $blcChoose, check $blcCheck, plan $blcPlan, decide $blcDecide, install $blcInstall, open $blcOpen, recheck $blcRecheck, classic write $blcClassic, finish $blcFinish)")
+    "bl/c: the catalog download checks every member, plans, asks through Ask, and only then executes " +
+    "(choose $blcChoose, check $blcCheck, plan $blcPlan, ask $blcAsk, execute $blcExecute)")
 $blcQuestion = 'MessageBox\.Show\('
-Assert-True ($blcFetch -cnotmatch $blcQuestion -and $blcUninstall -cmatch $blcQuestion) (
-    "bl/c: the catalog download asks no question of its own before the plan exists, only through Decide (WITNESS: UninstallPet's question matches)")
-$blcUPlan = & $blcAt $blcUninstall 'TickInstallPlan owned = CatalogTickInstall.PlanUninstall(id, AppPaths.LibraryPetsDirectory, false);'
-$blcUAsk = & $blcAt $blcUninstall '? This deletes it from your companion library." + alsoRemoved,'
-$blcUPartners = & $blcAt $blcUninstall 'CatalogTickInstall.RemovePartners(owned, TickConsent.To(owned), AppPaths.LibraryPetsDirectory, RemoveFromScreen, null);'
-$blcUFailed = & $blcAt $blcUninstall 'if (!partnersOut.Complete)'
-$blcUDelete = & $blcAt $blcUninstall 'Directory.Delete(dir, true);'
-Assert-True ($blcUPlan -ge 0 -and $blcUAsk -gt $blcUPlan -and $blcUPartners -gt $blcUAsk -and $blcUFailed -gt $blcUPartners -and
-    (& $blcReturnsBetween $blcUninstall $blcUFailed $blcUDelete) -and $blcUDelete -gt $blcUFailed) (
-    "bl/c: uninstalling a catalog entry names its recorded members, removes them first under that yes, and returns on a failure before its own folder goes " +
-    "(plan $blcUPlan, question $blcUAsk, members $blcUPartners, failure check $blcUFailed, delete $blcUDelete)")
-Assert-True ($blcReload -cmatch 'CatalogTickInstall\.UnfinishedInstalls\(AppPaths\.LibraryPetsDirectory\)' -and
-    $blcUnfinished -cmatch 'CatalogTickInstall\.PlanUninstall\(entryId, library, true\)' -and
-    $blcUnfinished -cmatch 'CatalogTickInstall\.RemovePartners\(plan, consent, library, RemoveFromScreen, null\)' -and
-    $blcUnfinished -cnotmatch '_lastCatalog|RemoteCatalogClient' -and $blcFetch -cmatch 'RemoteCatalogClient') (
-    "bl/c: an unfinished first download is listed with the installed companions and removed without the catalog (WITNESS: the download itself reads it)")
+$blcOwnWrite = 'WriteAllBytesAtomic\(|WriteStamp\(|File\.WriteAll'
+$blcOldWrite = 'SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);'
+Assert-True ($blcFetch -cnotmatch $blcQuestion -and $blcFetch -cnotmatch $blcOwnWrite -and $blcUninstall -cmatch $blcQuestion -and
+    $blcOldWrite -cmatch $blcOwnWrite) (
+    "bl/c: the catalog download asks no question of its own before the plan exists, and writes nothing itself (WITNESS: UninstallPet's question and the old classic write match)")
+$blcKind = 'CatalogTickInstall.KindOf(id, AppPaths.LibraryPetsDirectory).Kind != CatalogKind.NotCatalog'
+$blcKind1 = & $blcAt $blcUninstall $blcKind
+$blcBranch = & $blcAt $blcUninstall 'UninstallCatalogPet(id, name);'
+$blcShow = & $blcAt $blcUninstall 'MessageBox.Show('
+$blcKind2 = if ($blcKind1 -ge 0) { $blcUninstall.IndexOf($blcKind, $blcKind1 + 1, [StringComparison]::Ordinal) } else { -1 }
+$blcDelete = & $blcAt $blcUninstall 'Directory.Delete(dir, true);'
+$blcBranchReturns = $blcBranch -ge 0 -and $blcShow -gt $blcBranch -and $blcUninstall.Substring($blcBranch, $blcShow - $blcBranch) -cmatch '(?s)^UninstallCatalogPet\(id, name\);\s*return;'
+Assert-True ($blcKind1 -ge 0 -and $blcBranch -gt $blcKind1 -and $blcBranchReturns -and $blcKind2 -gt $blcShow -and
+    (& $blcReturnsBetween $blcUninstall $blcKind2 $blcDelete) -and $blcDelete -gt $blcKind2) (
+    "bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet, and master's recursive delete runs only after KindOf again " +
+    "(kind $blcKind1, branch $blcBranch, question $blcShow, kind again $blcKind2, delete $blcDelete)")
+$blcOwnDelete = 'Directory\.Delete\(|File\.Delete\('
+Assert-True ($blcCatalogUninstall -cnotmatch $blcOwnDelete -and ([regex]::Matches($blcCatalogUninstall, 'CatalogTickInstall\.Uninstall\(')).Count -eq 1 -and
+    $blcUnfinished -cnotmatch $blcOwnDelete -and ([regex]::Matches($blcUnfinished, 'CatalogTickInstall\.Cancel\(')).Count -eq 1 -and
+    $blcUnfinished -cnotmatch '_lastCatalog|RemoteCatalogClient' -and
+    $blcReload -cmatch 'CatalogTickInstall\.UnfinishedInstalls\(AppPaths\.LibraryPetsDirectory\)' -and
+    $blcUninstall -cmatch $blcOwnDelete -and $blcFetch -cmatch 'RemoteCatalogClient') (
+    "bl/c: a catalog uninstall and an unfinished-download removal make one call each and delete nothing themselves, the removal without the catalog, and unfinished entries are listed (WITNESS: master's uninstall deletes, the download reads the catalog)")
+$blcInstallCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\CatalogTickInstall.cs') -Raw)
+$blcProven = Get-MethodBody $blcInstallCode 'internal static string ProvenSha(CatalogInstallRecord record, string file)' @("`n        private ", "`n        internal ", "`n        public ")
+$blcNamed = Get-MethodBody $blcInstallCode 'public List<string> NamedIds()' @("`n        public ", "`n        private ", "`n        internal ")
+Assert-True ($blcProven.Length -gt 0 -and $blcProven -cnotmatch 'Pending' -and $blcNamed -cmatch 'Pending') (
+    'bl/c: ownership is only the written rows: ProvenSha never reads the pending operation (WITNESS: NamedIds does)')
 
 # ---- lane bl/c r4 ----
 # H4 (N-shipped-shimeji-tick-01, design 4.3, amendment A3): the catalog install looks at a file only by OPENING it and
