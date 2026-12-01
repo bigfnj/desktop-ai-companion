@@ -33080,6 +33080,14 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--trayquestions-selftest", "dp-trayquestions-selftest.txt",
      "rules: a lone surrogate half is dropped and a whole surrogate pair is kept"),
+    # F-A3: the composite's cloud-probe record is last-to-finish-wins again, so an older probe landing late overwrites it.
+    ("1201-fa: F-A3: an older cloud probe landing late overwrites the newer one's answer again",
+     os.path.join(REPO, "modules", "AiBrain", "engine", "FallbackBackend.cs"),
+     b"                        if (sequence < _primaryProbeLanded) return;\n",
+     b"",
+     AIBRAIN_CSPROJ, AIBRAIN_DLL,
+     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
+     "aibrain 1201-fa: the newest-started cloud probe's answer stands when an older one lands after it, for routing and listing"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

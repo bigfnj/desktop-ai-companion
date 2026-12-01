@@ -243,15 +243,32 @@ namespace DesktopAICompanion.Ai
         private const int PrimaryDown = 2;
         private const int PrimaryRedirected = 3;
         private volatile Task _primaryProbeRecorded;
+        /// <summary>The LAST STARTED probe's answer stands, not the last to finish (codexA F-A3). A probe is left running
+        /// once the local leg answers, for up to the probe deadline, so a probe started while the cloud's traffic was
+        /// dropped could land after a newer one the cloud answered and record "down" over it: the next remark then went
+        /// to the local model and the listing answered null, until the next probe. The reverse, an older "up" landing on
+        /// a newer "down", tried the cloud for a remark it had just failed to answer. Each probe takes a sequence number
+        /// when it starts, and an answer older than the one already recorded is dropped.</summary>
+        private int _primaryProbeStarted;
+        private int _primaryProbeLanded;
+        private readonly object _primaryProbeLock = new object();
 
         private void RememberPrimaryProbe(Task<bool> probe)
         {
+            int sequence = Interlocked.Increment(ref _primaryProbeStarted);
             _primaryProbeRecorded = probe.ContinueWith(
                 delegate(Task<bool> finished)
                 {
-                    if (finished.Status != TaskStatus.RanToCompletion) _primaryProbe = PrimaryDown;
-                    else if (finished.Result) _primaryProbe = PrimaryUp;
-                    else _primaryProbe = PrimaryAnsweredNo() ? PrimaryRedirected : PrimaryDown;
+                    int answer;
+                    if (finished.Status != TaskStatus.RanToCompletion) answer = PrimaryDown;
+                    else if (finished.Result) answer = PrimaryUp;
+                    else answer = PrimaryAnsweredNo() ? PrimaryRedirected : PrimaryDown;
+                    lock (_primaryProbeLock)
+                    {
+                        if (sequence < _primaryProbeLanded) return;
+                        _primaryProbeLanded = sequence;
+                        _primaryProbe = answer;
+                    }
                 },
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,

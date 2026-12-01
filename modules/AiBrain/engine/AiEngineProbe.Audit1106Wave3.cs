@@ -25,7 +25,93 @@ namespace DesktopAICompanion.AiBrainModule
             ok &= GuardedCheck(sb, "CheckAudit1106OcrScratch", CheckAudit1106OcrScratch);
             ok &= GuardedCheck(sb, "CheckAudit1106PrimaryDown", CheckAudit1106PrimaryDown);
             ok &= GuardedCheck(sb, "CheckAudit1106ServeHost", CheckAudit1106ServeHost);
+            // Marathon-1201 lane fa (codexA F-A3): the composite's record of its cloud leg's probe, under overlap.
+            ok &= GuardedCheck(sb, "CheckPrimaryProbeOverlap", CheckPrimaryProbeOverlap);
             return ok;
+        }
+
+        /// <summary>codexA F-A3: two probes overlap and the OLDER one's cloud answer lands last. The newer probe's answer must
+        /// stand, for the next remark's routing and for the listing, in both directions (a late "down" over a newer "up",
+        /// and a late "up" over a newer "down") and from both entry points that record it (IsAvailableAsync and
+        /// EnsureServerAsync). One check for the four orders, so a mutant fails exactly it. The cloud leg is a double whose
+        /// probes the check completes by hand; nothing reaches a network or a model.</summary>
+        private static bool CheckPrimaryProbeOverlap(StringBuilder sb)
+        {
+            var wrong = new List<string>();
+            foreach (bool olderViaEnsure in new[] { false, true })
+                foreach (bool newerUp in new[] { true, false })
+                {
+                    string problem = PrimaryProbeOverlap(olderViaEnsure, newerUp);
+                    if (problem != null) wrong.Add(problem);
+                }
+            return Check(sb, "aibrain 1201-fa: the newest-started cloud probe's answer stands when an older one lands after it, for routing and listing"
+                             + (wrong.Count == 0 ? "" : " -- " + string.Join("; ", wrong)),
+                wrong.Count == 0);
+        }
+
+        /// <summary>One overlap order: null when the newer probe's answer stood, else what happened.</summary>
+        private static string PrimaryProbeOverlap(bool olderViaEnsure, bool newerUp)
+        {
+            var messages = new List<ChatMessage> { ChatMessage.User("hi", null) };
+            var cloud = new HandCompletedPrimary();
+            var local = new RecordingBackend("{\"text\":\"from local\",\"emotion\":\"happy\"}", true);
+            string order = (olderViaEnsure ? "EnsureServer" : "IsAvailable") + " older, newer " + (newerUp ? "up" : "down");
+            using (var composite = new FallbackBackend(cloud, local, "cloud-vision", "local-text", "local-vision"))
+            {
+                Task<bool> older = olderViaEnsure
+                    ? composite.EnsureServerAsync(CancellationToken.None)
+                    : composite.IsAvailableAsync(CancellationToken.None);
+                Task olderRecorded = composite.PrimaryProbeRecordedForDiagnostics;
+                Task<bool> newer = composite.IsAvailableAsync(CancellationToken.None);
+                Task newerRecorded = composite.PrimaryProbeRecordedForDiagnostics;
+                TaskCompletionSource<bool> olderProbe, newerProbe;
+                lock (cloud.Probes)
+                {
+                    if (cloud.Probes.Count != 2) return order + ": " + cloud.Probes.Count + " cloud probe(s) started, not 2";
+                    olderProbe = cloud.Probes[0];
+                    newerProbe = cloud.Probes[1];
+                }
+                newerProbe.SetResult(newerUp);
+                bool newerLanded = newerRecorded.Wait(TimeSpan.FromSeconds(5));
+                olderProbe.SetResult(!newerUp);
+                bool settled = newerLanded && Task.WaitAll(new Task[] { older, newer, olderRecorded }, TimeSpan.FromSeconds(5));
+                if (!settled) return order + ": the probes did not settle within 5 s";
+                IReadOnlyList<ModelListing> listed = composite.ListModelsAsync(CancellationToken.None).GetAwaiter().GetResult();
+                composite.ChatAsync("cloud-text", messages, true, CancellationToken.None).GetAwaiter().GetResult();
+                bool toCloud = cloud.ChatCalls == 1 && local.ChatCalls == 0;
+                bool right = newerUp ? listed != null && toCloud : listed == null && !toCloud;
+                return right ? null : order + ": listing " + (listed == null ? "null" : listed.Count + " model(s)") +
+                                      ", remark to " + (toCloud ? "the cloud" : "the local model");
+            }
+        }
+
+        /// <summary>A cloud leg whose probes (IsAvailableAsync and EnsureServerAsync alike) stay pending until the check
+        /// completes them, in whatever order it chooses. It lists one model and answers a chat, and counts the chats.</summary>
+        private sealed class HandCompletedPrimary : ICompanionBrainBackend, IModelLister
+        {
+            internal readonly List<TaskCompletionSource<bool>> Probes = new List<TaskCompletionSource<bool>>();
+            private int _chatCalls;
+            internal int ChatCalls { get { return Volatile.Read(ref _chatCalls); } }
+            public Task<string> ChatAsync(string model, IList<ChatMessage> messages, bool jsonFormat, CancellationToken ct)
+            {
+                Interlocked.Increment(ref _chatCalls);
+                return Task.FromResult("{\"text\":\"from the cloud\",\"emotion\":\"happy\"}");
+            }
+            public Task<bool> IsAvailableAsync(CancellationToken ct) { return Next(); }
+            public Task<bool> EnsureServerAsync(CancellationToken ct) { return Next(); }
+            private Task<bool> Next()
+            {
+                var probe = new TaskCompletionSource<bool>();
+                lock (Probes) Probes.Add(probe);
+                return probe.Task;
+            }
+            public Task WarmUpAsync(string model, CancellationToken ct) { return Task.CompletedTask; }
+            public Task UnloadAsync(string model, CancellationToken ct) { return Task.CompletedTask; }
+            public Task<IReadOnlyList<ModelListing>> ListModelsAsync(CancellationToken ct)
+            {
+                return Task.FromResult<IReadOnlyList<ModelListing>>(new List<ModelListing> { new ModelListing("cloud-text", true) });
+            }
+            public void Dispose() { }
         }
 
         /// <summary>N-audit-1106-126: Init sweeps an OCR scratch image older than an hour with the brain off and no OCR run
