@@ -354,15 +354,26 @@ namespace DesktopAICompanion
         }
 
         /// <summary>A button on the card. Ignored unless it names the question still on the card, a real choice of it,
-        /// and arrives after the click guard.</summary>
+        /// and arrives after the click guard. One that arrives at or past the question's Deadline is too late: it ends
+        /// the question TimedOut with the timeout choice, as the next tick would have.</summary>
         internal void Choose(int seq, string choiceId)
         {
             QuestionEntry e = _visible;
             if (e == null || e.Seq != seq || e.Ended) return;
             if (_utcNow() - e.ShownUtc < ClickGuard) return;
+            DateTimeOffset now = _utcNow();
             bool known = false;
             foreach (TrayChoice c in e.Choices) if (string.Equals(c.Id, choiceId, StringComparison.Ordinal)) known = true;
             if (!known) return;
+            // The Deadline is the question's absolute end (marathon 2026-12-01, F-B14). Only Tick compared it, so a press
+            // that reached the UI thread after the end, but before the next tick, answered Chosen where tick-first would
+            // have answered TimedOut, at exactly the deadline as well as past it: the outcome hung on event order.
+            if (e.Deadline.HasValue && now >= e.Deadline.Value)
+            {
+                End(e, TrayQuestionOutcome.TimedOut, e.TimeoutChoiceId);
+                Reevaluate();
+                return;
+            }
             End(e, TrayQuestionOutcome.Chosen, choiceId);
             Reevaluate();
         }

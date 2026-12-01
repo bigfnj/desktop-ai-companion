@@ -104,6 +104,13 @@
     <Compile Include="..\..\src\dotNet\RuntimeGeometry.cs">
       <Link>Production\RuntimeGeometry.cs</Link>
     </Compile>
+    <!-- The tray question queue, pure and UI-thread with its clock, hold probe and card injected, so its timing rules are
+         driven here against a fake clock and a recording card (TrayQuestionTests.cs) with no window: the card section of
+         the host's trayquestions self-test shows a real card on the live desktop (marathon 2026-12-01, lane fbcore). -->
+    <Compile Include="..\..\src\dotNet\TrayQuestions.cs">
+      <Link>Production\TrayQuestions.cs</Link>
+    </Compile>
+    <Compile Include="TrayQuestionTests.cs" />
     <!-- Pure over a directory it is handed (RotateIn, RotateAtLaunchIn, TrimArchivesIn), so the launch
          rotation is asserted here against a scratch directory (RA-231); the file needs only AppPaths above
          and WinForms' Application for the product name. -->

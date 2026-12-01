@@ -33053,6 +33053,19 @@ CASES += (
      "a supported layout keeps the ready wording in both idle switch states"),
 )
 
+# ---- marathon 2026-12-01, lane fbcore (host core findings F-B14 to F-B22) ----
+# Each case undoes one fix. The tray question cases grade through CoreTests, which drives src/dotNet/TrayQuestions.cs with a
+# fake clock and a recording card: --trayquestions-selftest is not used for them, because its card section shows a real
+# card on the live desktop. Names carry "fbcore:" so one --only runs the lane.
+CASES += (
+    ("fbcore: F-B14 a press at or past the absolute deadline answers Chosen again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"            if (e.Deadline.HasValue && now >= e.Deadline.Value)\n            {\n                End(e, TrayQuestionOutcome.TimedOut, e.TimeoutChoiceId);\n                Reevaluate();\n",
+     b"            if (e.Deadline.HasValue && now >= e.Deadline.Value.AddYears(100))\n            {\n                End(e, TrayQuestionOutcome.TimedOut, e.TimeoutChoiceId);\n                Reevaluate();\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: a press at or after the absolute deadline answers TimedOut"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

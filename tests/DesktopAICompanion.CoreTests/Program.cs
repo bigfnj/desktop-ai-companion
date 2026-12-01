@@ -51,6 +51,7 @@ namespace DesktopAICompanion
                 Run("Settings partial document", TestSettingsPartialDocument);
                 Run("Settings quiet test seed", TestSettingsQuietSeed);
                 Run("Settings lock-failure fallback", TestSettingsLockFailureFallback);
+                Run("Tray questions: a press at or after the absolute deadline answers TimedOut", TestTrayQuestionDeadlinePress);
                 Run("Diagnostic log launch rotation", TestDiagnosticLogLaunchRotation);
                 Run("Diagnostic log second instance", TestDiagnosticLogSecondInstance);
                 Run("Startup registration migration and removal", TestStartupRegistrationMigration);
