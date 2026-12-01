@@ -81,7 +81,7 @@ internal static class McpActivityChecks
             using (var other = NewClient(connection.McpEndpoint, connection.BearerToken!))
             {
                 var tools = await Rpc(other, "tools/list", new { });
-                check(tools.GetProperty("result").GetProperty("tools").GetArrayLength() == 18, "passive MCP observation preserves all current tool schemas");
+                check(tools.GetProperty("result").GetProperty("tools").GetArrayLength() == 19, "passive MCP observation preserves all current tool schemas");
                 await Until(() => worker.McpStatus.LastToolsListUtc is not null);
                 check(Row(worker.McpStatus, McpClientFamily.Other).LastToolsListUtc is not null &&
                     Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc is null,
@@ -102,7 +102,7 @@ internal static class McpActivityChecks
             using (var fresh = NewClient(connection.McpEndpoint, connection.BearerToken!))
             {
                 var perRequest = await Rpc(fresh, "tools/list", Metadata("codex-mcp-client"), modern: true);
-                check(perRequest.GetProperty("result").GetProperty("tools").GetArrayLength() == 18,
+                check(perRequest.GetProperty("result").GetProperty("tools").GetArrayLength() == 19,
                     "2026 per-request MCP client metadata works without adding a session or initialize handshake");
                 await Until(() => Row(worker.McpStatus, McpClientFamily.Codex).LastToolsListUtc is not null);
                 check(Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc == claudeTools,

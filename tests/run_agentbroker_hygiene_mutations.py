@@ -2622,7 +2622,23 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 123})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 127})
+WITNESSES += (
+    Witness("thread-report-enrolls", "tools/AgentBroker.Worker/McpActivityTracker.cs", "worker", Q1109_GROUP,
+            (("        else if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&",
+              "        if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&", 1),),
+            "CODEX_THREAD_REPORT_READ_ONLY: the exact verified chat reports its inbox and wake without enrollment, grants or notices"),
+    Witness("thread-report-borrows-observation", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (("LastDiscoveryTrace?.FirstOrDefault(item => item.SessionId == SessionIdOf(thread))",
+              "LastDiscoveryTrace?.FirstOrDefault()", 1),),
+            "CODEX_THREAD_REPORT_UNKNOWN: an unobserved thread and missing or mismatched call metadata grant no identity"),
+    Witness("thread-report-drops-refusal", "tools/AgentBroker.Worker/BrokerTools.CodexEligibility.cs", "worker", Q1109_GROUP,
+            (('reportOnly: true).Result', 'reportOnly: true).Verified ? "ok" : "unknown"', 1),),
+            "CODEX_THREAD_REPORT_REFUSAL: whoami preserves its refusal and points to the exact caller evidence independently of the directory row"),
+    Witness("thread-report-disabled-as-unknown", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (('(false, "switch_off" or "stopped") => "disabled"', '(false, "stopped") => "disabled"', 1),),
+            "CODEX_THREAD_REPORT_DISABLED: a disabled wake switch leaves the exact chat listed and able to receive"),
+)
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
     ("file-open", "CodexImageFile", V1109_GROUP,

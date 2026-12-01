@@ -725,10 +725,10 @@ try
         Check(initialize.GetProperty("result").TryGetProperty("protocolVersion", out _), "official MCP HTTP transport negotiates initialization");
         var tools = await Rpc(client, "tools/list", new { });
         var names = tools.GetProperty("result").GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()).ToArray();
-        Check(names.Length == 18 && new[] { "list_sessions", "whoami", "register_agent", "send", "send_message", "wait_for_messages", "wait_for_reply",
+        Check(names.Length == 19 && new[] { "list_sessions", "whoami", "inspect_codex_thread", "register_agent", "send", "send_message", "wait_for_messages", "wait_for_reply",
                 "wait_for_receipt", "read_inbox", "read_inbox_page", "read_native_recovery", "set_session_declaration", "set_session_title",
                 "acknowledge_message", "get_message_receipt", "reply_to_message", "send_with_attachments", "fetch_attachment" }.All(names.Contains),
-            "MCP publishes exactly the eighteen real broker operations");
+            "MCP publishes exactly the nineteen real broker operations");
         var stdioInput = new System.IO.Pipelines.Pipe();
         var stdioOutput = new System.IO.Pipelines.Pipe();
         using (var bridgeInput = stdioInput.Reader.AsStream())
@@ -739,7 +739,7 @@ try
             await stdioInput.Writer.WriteAsync("{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"tools/list\",\"params\":{}}\n"u8.ToArray());
             string line = await bridgeReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) ?? throw new IOException("Missing stdio response.");
             using var reply = JsonDocument.Parse(line);
-            Check(reply.RootElement.GetProperty("id").GetInt32() == 77 && reply.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength() == 18,
+            Check(reply.RootElement.GetProperty("id").GetInt32() == 77 && reply.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength() == 19,
                 "stdio bridge discovers authenticated broker tools without persisting a token");
             Check(!line.Contains(connection.BearerToken!, StringComparison.Ordinal), "stdio output never exposes the local bearer token");
             await stdioInput.Writer.CompleteAsync();
