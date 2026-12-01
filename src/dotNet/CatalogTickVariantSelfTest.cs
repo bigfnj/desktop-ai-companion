@@ -375,11 +375,13 @@ namespace DesktopAICompanion
                 CatalogConsent raced = CatalogTickInstall.Ask(ref racing, delegate { return plan(second); }, library, "Tick pet",
                     delegate (string q) { File.WriteAllBytes(helperFile, editedAgain); return true; }, racingOut);
                 TickInstallOutcome stopped = raced == null ? racingOut : CatalogTickInstall.Execute(racing, BytesOf(release2), raced, library, bundled, null);
+                // Since round three the plan is made again under the lease before anything is written, so the edit is a
+                // changed plan: nothing is written and nothing is left open.
                 check("tick variant: an edit between the question and the write stops the update and keeps the newest bytes (" +
                       (stopped.Error ?? stopped.Refusal ?? "no stop") + ")",
-                      raced != null && !stopped.Complete && stopped.Error != null && stopped.Error.IndexOf("changed since it was looked at", StringComparison.Ordinal) >= 0 &&
+                      raced != null && !stopped.Complete && stopped.Refusal != null && stopped.Refusal.IndexOf("changed since the plan was made", StringComparison.Ordinal) >= 0 &&
                       CompanionProvenance.HashFile(helperFile) == CompanionProvenance.HashBytes(editedAgain) &&
-                      CatalogTickInstall.HasPending("dp-tickpet", library));
+                      !CatalogTickInstall.HasPending("dp-tickpet", library));
 
                 // A yes covers the observation it was given for, not the file: the same file with other bytes needs a new one.
                 reset();

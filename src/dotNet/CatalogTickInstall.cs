@@ -239,6 +239,29 @@ namespace DesktopAICompanion
         /// <summary>The record-family file a set-aside renames, or null when none may be offered (unreadable, A5).</summary>
         public string SetAsideFile;
         public string SetAsideSha = "";
+        /// <summary>The members the plan was made for (key, sha256; main first), so it can be made again.</summary>
+        public readonly List<CatalogPackFile> Members = new List<CatalogPackFile>();
+        /// <summary>Another instance held the library's lease, so nothing was recovered and nothing may run.</summary>
+        public bool Busy;
+
+        /// <summary>What an approval of this plan is bound to: the record (status, bytes, unresolved replace or marker)
+        /// and every write, drop and removal with what was observed for it. A plan made again under the lease that does
+        /// not match is a changed plan, which needs a new decision.</summary>
+        public string Signature
+        {
+            get
+            {
+                var sb = new StringBuilder();
+                sb.Append(Record.Status).Append('|').Append(Record.Sha).Append('|').Append(Record.Conflict).Append('|').Append(RecordProblem ?? "")
+                  .Append('|').Append(SetAsideFile ?? "").Append('|').Append(SetAsideSha);
+                foreach (TickWrite w in Writes)
+                    sb.Append("\nW ").Append(w.Signature).Append('|').Append(w.Step).Append('|').Append(w.Proven).Append('|').Append(w.Ask).Append('|').Append(w.NewSha);
+                foreach (string d in DropIds) sb.Append("\nD ").Append(d.ToLowerInvariant());
+                foreach (TickRemoval r in Removals) sb.Append("\nR ").Append(r.File.ToLowerInvariant()).Append('|').Append(r.Sha256);
+                foreach (string b in Blocked) sb.Append("\nB ").Append(b);
+                return sb.ToString();
+            }
+        }
 
         public CatalogInstallRecord ValidRecord { get { return Record.Status == CatalogRecordStatus.Valid ? Record.Record : null; } }
 
@@ -305,6 +328,8 @@ namespace DesktopAICompanion
         public readonly List<string> DroppedKeys = new List<string>();
         public string Refusal;
         public string Error;
+        /// <summary>A damaged record was set aside during this operation: where its copy was kept ("id\\name").</summary>
+        public string SetAsideAs;
     }
 
     /// <summary>The seams of an operation. Product callers set BeforeTypeRemoved and leave the rest null; the self-test
@@ -929,27 +954,51 @@ namespace DesktopAICompanion
             return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "its catalog stamp " + stamp };
         }
 
-        // ---- busy set (design 1.4) ------------------------------------------------------------------------------------
+        // ---- the library lease (design 1.4; Codex B's round-two review) ---------------------------------------------------
 
-        private static readonly HashSet<string> Busy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>How long an operation waits for the lease before it says another instance is busy.</summary>
+        internal const int LeaseMilliseconds = 250;
 
-        /// <summary>One app operation per entry at a time, held from the plan's execution to its end. Safety does not
-        /// depend on it: the handles and re-observation do that work.</summary>
-        internal static bool TryEnter(string entryId)
+        /// <summary>What an operation says when another instance of the app holds the library's lease.</summary>
+        internal const string BusyText = "another instance of the app is changing your companion library, so nothing was changed; try again in a moment";
+
+        /// <summary>
+        /// The ONE cross-process lease of a companion library (CrossSessionLock: a current-user Global mutex and a file
+        /// lease at "&lt;library&gt;.locks\library.lock", outside the library). Every operation that changes a catalog
+        /// install holds it from its first look at the files to its last change: recovery and planning
+        /// (<see cref="PlanInstall"/> with reconcile), a set-aside, <see cref="Execute"/>, each phase of an uninstall or a
+        /// cancel, and the plain-folder delete. It is LIBRARY-wide, not per entry, because what a folder is (KindOf) is
+        /// decided across the library: a helper's owner is not known until the records are read. It is never held across
+        /// a modal question; whatever was decided outside it is checked again under it before anything changes. Not
+        /// reentrant: the file lease refuses a second hold in the same process, so a nested acquisition reads as busy.
+        /// Null when another process or thread holds it past <paramref name="timeoutMilliseconds"/>.
+        /// </summary>
+        internal static IDisposable AcquireLease(string libraryRoot, int timeoutMilliseconds)
         {
-            lock (Busy) return Busy.Add(entryId ?? "");
+            if (string.IsNullOrEmpty(libraryRoot)) return null;
+            string root;
+            try { root = Path.GetFullPath(libraryRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+            catch (Exception) { return null; }
+            string lockData = root + ".locks" + Path.DirectorySeparatorChar + "library";
+            return DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
+                DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("catalog-library", root), lockData, timeoutMilliseconds);
         }
 
-        internal static void Exit(string entryId)
+        internal static IDisposable AcquireLease(string libraryRoot)
         {
-            lock (Busy) Busy.Remove(entryId ?? "");
+            return AcquireLease(libraryRoot, LeaseMilliseconds);
         }
 
-        /// <summary>Self-test only: a FRESH engine, as after a restart (amendments A2, A6, A7). Every other state is
-        /// read from disk.</summary>
+        /// <summary>Self-test only, null in the product: called between a set-aside's checks under the lease and SetAside's
+        /// own read of the bytes, so a leg can change the record there (another program's write; the app's own instances
+        /// wait for the lease) and show that SetAside's handle-bound check alone refuses it.</summary>
+        internal static Action<string> SetAsideRaceSeam;
+
+        /// <summary>Self-test only: a FRESH engine, as after a restart (amendments A2, A6, A7). The engine keeps no state
+        /// in memory between operations (the lease replaced round two's in-process busy set), so there is nothing to drop;
+        /// the call marks the legs that mean a restart.</summary>
         internal static void ResetForSelfTest()
         {
-            lock (Busy) Busy.Clear();
         }
 
         internal static void Step(CatalogSeams seams, string step)
@@ -1292,11 +1341,32 @@ namespace DesktopAICompanion
                     if (!string.Equals(m.Key, variant.MainKey, StringComparison.Ordinal)) members.Add(new CatalogPackFile { Key = m.Key, Sha256 = m.Sha256 });
             }
             else members.Add(new CatalogPackFile { Key = "", Sha256 = pet.Sha256 ?? "" });
+            string variantName = variant != null ? "tick" : "classic", pack = variant != null ? variant.PackId : "";
+            if (!reconcile) return PlanCore(pet.Id, variantName, pack, members, libraryRoot, bundledRoot, false);
+            // Recovery changes files, so it runs under the library's lease, and so does the plan it leaves; a second
+            // planner while another instance works leaves that writer's live intent alone and says it is busy.
+            IDisposable lease = AcquireLease(libraryRoot);
+            if (lease == null)
+            {
+                TickInstallPlan busy = PlanCore(pet.Id, variantName, pack, members, libraryRoot, bundledRoot, false);
+                busy.Blocked.Add(BusyText);
+                busy.Busy = true;
+                return busy;
+            }
+            using (lease) return PlanCore(pet.Id, variantName, pack, members, libraryRoot, bundledRoot, true);
+        }
+
+        /// <summary>The plan itself, for members (key, sha256; main first) of <paramref name="entryId"/>. With
+        /// <paramref name="reconcile"/> the caller holds the lease.</summary>
+        private static TickInstallPlan PlanCore(string entryId, string variantName, string pack, List<CatalogPackFile> members,
+            string libraryRoot, string bundledRoot, bool reconcile)
+        {
             var plan = new TickInstallPlan
             {
-                Entry = pet.Id, Pack = variant != null ? variant.PackId : "", Variant = variant != null ? "tick" : "classic",
+                Entry = entryId, Pack = pack ?? "", Variant = variantName,
                 MainKey = members[0].Key, MainSha = members[0].Sha256,
             };
+            foreach (CatalogPackFile m in members) plan.Members.Add(m.Clone());
             if (reconcile)
             {
                 string unsettled = Reconcile(plan.Entry, libraryRoot, null, plan.Left);
@@ -1460,6 +1530,7 @@ namespace DesktopAICompanion
         internal static CatalogConsent Ask(ref TickInstallPlan plan, Func<TickInstallPlan> replan, string libraryRoot, string display,
             Func<string, bool> ask, TickInstallOutcome outcome)
         {
+            if (plan.Busy) { outcome.Refusal = BusyText; return null; }
             if (plan.RecordProblem != null)
             {
                 if (plan.SetAsideFile == null)
@@ -1467,36 +1538,43 @@ namespace DesktopAICompanion
                     outcome.Refusal = "the record of what the app installed for " + display + " could not be read (" + plan.RecordProblem + "), so nothing was changed";
                     return null;
                 }
+                // The question is asked outside the lease; the yes is bound to the damage as it was seen (the record's
+                // status and bytes, the unresolved replace, the conflict marker) and is checked again under the lease.
+                string damageSeen = DamageSignature(plan.Entry, libraryRoot);
                 if (!ask(SetAsideQuestion(plan, display)))
                 {
                     outcome.Refusal = "the record of what the app installed for " + display + " is damaged (" + plan.RecordProblem + "), and you kept it";
                     return null;
                 }
-                // Under the entry's busy lock, as Execute is: no other operation of this app on the entry runs while its
-                // record is set aside. Another session is not serialised by it; that case is safe by the handles (the
-                // rename is bound to the bytes asked about) and by the next record write, which creates the record new
-                // and so stops every writer but the first.
-                if (!TryEnter(plan.Entry))
-                {
-                    outcome.Refusal = "another operation on " + plan.Entry + " is under way, so its record was not set aside";
-                    return null;
-                }
-                List<string> reservation;
                 string kept;
                 string refused;
-                try
+                IDisposable lease = AcquireLease(libraryRoot);
+                if (lease == null) { outcome.Refusal = BusyText; return null; }
+                using (lease)
                 {
-                    reservation = ReservationOf(plan.Entry, libraryRoot);
-                    refused = SetAside(plan.Entry, libraryRoot, plan.SetAsideFile, plan.SetAsideSha, out kept);
+                    TickInstallPlan now = PlanCore(plan.Entry, plan.Variant, plan.Pack, plan.Members, libraryRoot, null, false);
+                    if (now.RecordProblem == null)
+                    {
+                        outcome.Refusal = "the record of what the app installed for " + display + " was repaired while you were deciding, so nothing was set aside and nothing was written; try again";
+                        return null;
+                    }
+                    if (!string.Equals(DamageSignature(plan.Entry, libraryRoot), damageSeen, StringComparison.Ordinal))
+                    {
+                        outcome.Refusal = "the record changed while you were deciding, so nothing was set aside and nothing was written";
+                        return null;
+                    }
+                    Action<string> race = SetAsideRaceSeam;
+                    if (race != null) race(plan.Entry);
+                    refused = SetAside(plan.Entry, libraryRoot, plan.SetAsideFile, plan.SetAsideSha, plan.Operation, null, out kept);
                 }
-                finally { Exit(plan.Entry); }
                 if (refused != null)
                 {
                     outcome.Refusal = refused;
                     return null;
                 }
+                outcome.SetAsideAs = plan.Entry + "\\" + kept;
                 plan = replan();
-                plan.Reservation.AddRange(reservation);
+                if (plan.Busy) { outcome.Refusal = BusyText; return null; }
                 if (plan.RecordProblem != null) { outcome.Refusal = plan.RecordProblem; return null; }
             }
             if (plan.Blocked.Count > 0)
@@ -1516,6 +1594,23 @@ namespace DesktopAICompanion
             return CatalogConsent.To(plan);
         }
 
+        /// <summary>What makes the entry's record damaged, as it is now: the record's status and bytes, and what is at the
+        /// intent and conflict-marker names and bl/c's record name. A set-aside's yes is bound to it.</summary>
+        internal static string DamageSignature(string entryId, string libraryRoot)
+        {
+            CatalogRecordRead read = ReadRecord(entryId, libraryRoot);
+            var sb = new StringBuilder();
+            sb.Append(read.Status).Append('|').Append(read.Sha).Append('|').Append(read.Conflict).Append('|').Append(read.Reason);
+            foreach (string name in new[] { IntentFileName, ConflictFileName, UnreleasedRecordFileName })
+            {
+                CatalogFileObservation seen;
+                try { seen = CatalogFiles.Observe(MemberPath(libraryRoot, entryId, name)); }
+                catch (Exception ex) { seen = new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = ex.Message }; }
+                sb.Append('|').Append(name).Append('=').Append(seen.State).Append(':').Append(seen.Hash);
+            }
+            return sb.ToString();
+        }
+
         internal static string SetAsideQuestion(TickInstallPlan plan, string display)
         {
             return "The record of what the app installed for “" + display + "” is damaged: " + plan.RecordProblem + ". The app " +
@@ -1529,7 +1624,9 @@ namespace DesktopAICompanion
             var sb = new StringBuilder();
             sb.Append("Updating “").Append(display).Append("” replaces your changes to these files, which the app cannot show it wrote:\n\n");
             foreach (TickWrite w in plan.Questions) sb.Append("- ").Append(w.Shown).Append(" (").Append(w.Observed).Append(")\n");
-            sb.Append("\nYour copy of each is kept beside it as a .kept file. Go ahead? If any of them changes before it is replaced, nothing more is changed.");
+            sb.Append("\nYour copy of each is kept beside it as a .kept file. Go ahead? If one of them changes before the app gets to it, the update " +
+                "stops there and that file is left as it is; a change made at the very moment it is replaced is kept beside it as a .kept file too. " +
+                "Another instance of this app waits its turn; another program can still write to these files.");
             return sb.ToString();
         }
 
@@ -1551,40 +1648,60 @@ namespace DesktopAICompanion
             return ids;
         }
 
-        /// <summary>Set a damaged record-family file aside on the user's yes, only if it still holds the bytes the question
-        /// was asked about (design 1.4 SetAside), renaming it to "&lt;name&gt;.damaged" (-2, -3...); the conflict marker,
-        /// when there is one, goes aside with it. Null, or why nothing was set aside.</summary>
-        internal static string SetAside(string entryId, string libraryRoot, string file, string consentSha, out string kept)
+        /// <summary>
+        /// Set a damaged record aside on the user's yes; the caller holds the lease and has checked the damage again.
+        /// Durable before anything is retired (Codex B's round-two review): the damaged bytes are first copied, through
+        /// the handle that proves they are the ones asked about, to "&lt;file&gt;.damaged" (-2, -3...); then the entry's
+        /// record becomes a FRESH record in one replace (amendment A2's intent first, so a crash is reconciled) that already
+        /// carries the reservation (adopted condition 2: every id the old record named whose folder exists, in released[]),
+        /// so a helper the old record reserved stays a member whatever the user answers next and after a restart; only then
+        /// does bl/c's file or the conflict marker go aside. The fresh record has nothing installed, no rows, and the
+        /// operation the plan was for under way. Null, or why nothing was set aside.
+        /// </summary>
+        internal static string SetAside(string entryId, string libraryRoot, string file, string consentSha, string operation, CatalogSeams seams, out string kept)
         {
             kept = null;
+            var reservation = new List<string>();
+            foreach (string id in ReservationOf(entryId, libraryRoot))
+                if (FolderExists(libraryRoot, id)) reservation.Add(id);
+            CatalogRecordRead before = ReadRecord(entryId, libraryRoot);
             CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entryId);
             if (open.Folder == null) return entryId + " " + open.Reason;
             using (CatalogFolder folder = open.Folder)
             {
-                CatalogAct renamed = null;
-                for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+                byte[] bytes;
+                CatalogFileObservation seen = folder.Read(file, MaximumRecordBytes, out bytes);
+                if (seen.State != CatalogFileState.Hashed || !string.Equals(seen.Hash, consentSha, StringComparison.OrdinalIgnoreCase))
+                    return "the record changed while you were deciding, so nothing was set aside and nothing was written";
+                for (int n = 1; n <= CatalogFiles.MaximumKept && kept == null; n++)
                 {
                     string target = file + (n == 1 ? ".damaged" : ".damaged-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    renamed = folder.RenameIfUnchanged(file, consentSha, target);
-                    if (renamed.Result == CatalogActResult.Done) { kept = target; break; }
-                    if (renamed.Result != CatalogActResult.Exists) break;
+                    CatalogAct copied = folder.WriteIfUnchanged(target, bytes, new CatalogFileObservation { State = CatalogFileState.Absent }, false, null);
+                    if (copied.Result == CatalogActResult.Done) kept = target;
+                    else if (copied.Result != CatalogActResult.Changed) return "the damaged record could not be kept aside (" + copied + ")";
                 }
-                if (kept == null)
-                    return renamed != null && renamed.Result == CatalogActResult.Changed
-                        ? "the record changed while you were deciding, so nothing was set aside and nothing was written"
-                        : "the damaged record could not be set aside (" + renamed + ")";
-                if (!string.Equals(file, ConflictFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    CatalogFileObservation marker = folder.Observe(ConflictFileName);
-                    if (marker.State == CatalogFileState.Hashed)
-                        for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
-                        {
-                            string target = ConflictFileName + (n == 1 ? ".damaged" : ".damaged-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                            if (folder.RenameIfUnchanged(ConflictFileName, marker.Hash, target).Result != CatalogActResult.Exists) break;
-                        }
-                }
-                return null;
+                if (kept == null) return "no free name to keep the damaged record aside under";
             }
+            var fresh = new CatalogInstallRecord { Entry = entryId, Pending = new CatalogPending { Operation = operation == "update" ? "update" : "install" } };
+            fresh.Released.AddRange(reservation);
+            var guard = new RecordGuard(entryId, libraryRoot, before.Observation);
+            string stop = guard.Write(fresh, seams, null);
+            if (stop != null) return "the damaged record could not be replaced (" + stop + "); its copy is kept as " + kept;
+            open = CatalogFiles.OpenFolder(libraryRoot, entryId);
+            if (open.Folder == null) return entryId + " " + open.Reason;
+            using (CatalogFolder folder = open.Folder)
+            {
+                if (!string.Equals(file, RecordFileName, StringComparison.OrdinalIgnoreCase))
+                    folder.RemoveIfUnchanged(file, consentSha);
+                CatalogFileObservation marker = folder.Observe(ConflictFileName);
+                if (marker.State == CatalogFileState.Hashed)
+                    for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+                    {
+                        string target = ConflictFileName + (n == 1 ? ".damaged" : ".damaged-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        if (folder.RenameIfUnchanged(ConflictFileName, marker.Hash, target).Result != CatalogActResult.Exists) break;
+                    }
+            }
+            return null;
         }
 
         /// <summary>Whether the plan may run with <paramref name="consent"/>: no damaged record, nothing unreadable, and
@@ -1613,9 +1730,18 @@ namespace DesktopAICompanion
         {
             var outcome = new TickInstallOutcome { Entry = plan.Entry };
             if (!Admit(plan, consent, outcome)) return outcome;
-            if (!TryEnter(plan.Entry)) { outcome.Refusal = "another operation on " + plan.Entry + " is under way"; return outcome; }
+            IDisposable lease = AcquireLease(libraryRoot);
+            if (lease == null) { outcome.Refusal = BusyText; return outcome; }
             try
             {
+                // Under the lease the plan is made again from the files as they are now. Any difference from the plan the
+                // user approved (the record, a write's observation, a drop, a folder that appeared) needs a new decision.
+                TickInstallPlan now = PlanCore(plan.Entry, plan.Variant, plan.Pack, plan.Members, libraryRoot, bundledRoot, false);
+                if (!string.Equals(now.Signature, plan.Signature, StringComparison.Ordinal))
+                {
+                    outcome.Refusal = "your companion library changed since the plan was made, so nothing was written; try again";
+                    return outcome;
+                }
                 outcome.Left.AddRange(plan.Left);
                 var guard = new RecordGuard(plan.Entry, libraryRoot, plan.Record.Observation);
                 string stop = guard.Check();
@@ -1715,7 +1841,7 @@ namespace DesktopAICompanion
                 }
             }
             catch (Exception ex) { outcome.Error = ex.Message; }
-            finally { Exit(plan.Entry); }
+            finally { lease.Dispose(); }
             return outcome;
         }
 
@@ -1882,142 +2008,194 @@ namespace DesktopAICompanion
         private static TickInstallOutcome Remove(string id, string display, string libraryRoot, Func<string, bool> ask, CatalogSeams seams, string operation)
         {
             var outcome = new TickInstallOutcome { Entry = id };
-            CatalogEntryKind kind = KindOf(id, libraryRoot);
-            if (kind.Kind == CatalogKind.NotCatalog) { outcome.NotCatalog = true; return outcome; }
-            string entry = kind.Kind == CatalogKind.Member ? kind.Entry : id;
-            if (kind.Kind == CatalogKind.Member) { outcome.RoutedFrom = id; outcome.Entry = entry; kind = KindOf(entry, libraryRoot); }
-            if (!TryEnter(entry)) { outcome.Refusal = "another operation on " + entry + " is under way"; return outcome; }
+            IDisposable lease = AcquireLease(libraryRoot);
+            if (lease == null) { outcome.Refusal = BusyText; return outcome; }
             try
             {
-                // An unresolved replace is settled first (amendments A2, A7); the durable conflict marker is never
-                // settled here. What is damaged after that removes nothing.
-                if (!HasConflictMarker(entry, libraryRoot))
+                RemovalSurvey survey = SurveyRemoval(id, libraryRoot, seams, outcome, true);
+                if (survey == null) return outcome;
+                if (ask != null)
                 {
-                    string unsettled = Reconcile(entry, libraryRoot, seams, outcome.Left);
-                    if (unsettled != null) { outcome.Error = unsettled; return outcome; }
-                    kind = KindOf(entry, libraryRoot);
-                }
-                if (kind.Kind == CatalogKind.Damaged)
-                {
-                    outcome.Damaged = true;
-                    outcome.DamagedReason = kind.Reason;
-                    foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, entry))
+                    // The question is asked outside the lease (a modal dialog need not hold it); under the lease again,
+                    // everything the question showed is looked at again, and any difference removes nothing.
+                    lease.Dispose();
+                    lease = null;
+                    if (!ask(UninstallQuestion(display, survey.Entry, outcome.RoutedFrom, survey.MainLeft, survey.Before, libraryRoot)))
                     {
-                        string name = listed.Path.Length > entry.Length + 1 ? listed.Path.Substring(entry.Length + 1) : "";
-                        if (string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase) || string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))
-                            outcome.Left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = kind.Reason });
-                        else if (IsRecordFamily(name)) outcome.Left.Add(LeftFor(listed.Path, name, listed, false, false));
-                        else outcome.Left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });
+                        outcome.Refusal = "you kept it";
+                        return outcome;
                     }
-                    outcome.StillInstalled = CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName)).State == CatalogFileState.Hashed;
-                    return outcome;
-                }
-
-                CatalogRecordRead read = ReadRecord(entry, libraryRoot);
-                CatalogInstallRecord record = read.Status == CatalogRecordStatus.Valid ? read.Record.Clone() : null;
-                List<CatalogWrittenRow> rows = record != null ? record.Written : LegacyRecord(entry, libraryRoot);
-                if (record == null)
-                {
-                    record = new CatalogInstallRecord { Entry = entry, Installed = new CatalogInstalled { Variant = "classic" } };
-                    CatalogFileObservation main = CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName));
-                    record.Installed.Members.Add(new CatalogPackFile { Key = "", Id = entry, Sha256 = main.State == CatalogFileState.Hashed ? main.Hash : new string('0', 64) });
-                    foreach (CatalogWrittenRow r in rows) record.Written.Add(r.Clone());
-                }
-                var named = record.NamedIds();
-                var plannedNoRow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                if (record.Pending != null)
-                    foreach (CatalogPackFile p in record.Pending.Planned)
+                    lease = AcquireLease(libraryRoot);
+                    if (lease == null) { outcome.Error = BusyText; return outcome; }
+                    RemovalSurvey again = SurveyRemoval(id, libraryRoot, seams, new TickInstallOutcome { Entry = id }, false);
+                    if (again == null || !string.Equals(again.Signature, survey.Signature, StringComparison.Ordinal))
                     {
-                        bool hasRow = false;
-                        foreach (CatalogWrittenRow r in rows) if (string.Equals(r.Id, p.Id, StringComparison.OrdinalIgnoreCase)) hasRow = true;
-                        if (!hasRow) plannedNoRow.Add(p.Id);
+                        outcome.Error = "your companion library changed while you were deciding, so nothing was removed";
+                        return outcome;
                     }
-                var helpers = new List<string>();
-                foreach (string n in named) if (!string.Equals(n, entry, StringComparison.OrdinalIgnoreCase)) helpers.Add(n);
-                helpers.Sort(StringComparer.OrdinalIgnoreCase);
-                var removals = new List<TickRemoval>();
-                var before = new List<CatalogLeft>();
-                bool blocked = false;
-                foreach (string h in helpers)
-                {
-                    bool b;
-                    Classify(libraryRoot, h, record, false, plannedNoRow.Contains(h), record.Released.Contains(h), removals, before, out b);
-                    blocked |= b;
                 }
-                bool mainBlocked;
-                Classify(libraryRoot, entry, record, true, plannedNoRow.Contains(entry), record.Released.Contains(entry), removals, before, out mainBlocked);
-                bool mainRemoved = false;
-                foreach (TickRemoval r in removals) if (string.Equals(r.Id, entry, StringComparison.OrdinalIgnoreCase) && r.Name == FileName) mainRemoved = true;
-                outcome.MainLeft = !mainRemoved && CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName)).State != CatalogFileState.Absent;
+                ActRemoval(survey, libraryRoot, seams, operation, outcome);
+            }
+            catch (Exception ex) { outcome.Error = ex.Message; }
+            finally { if (lease != null) lease.Dispose(); }
+            return outcome;
+        }
 
-                if (ask != null && !ask(UninstallQuestion(display, entry, outcome.RoutedFrom, outcome.MainLeft, before, libraryRoot)))
-                {
-                    outcome.Refusal = "you kept it";
-                    return outcome;
-                }
-                outcome.Left.AddRange(before);
-                var guard = new RecordGuard(entry, libraryRoot, read.Observation);
-                string stop = guard.Check();
-                if (stop != null) { outcome.Error = "the record changed while you were deciding; nothing was removed"; return outcome; }
-
-                var givenUp = new List<string>();
-                if (removals.Count > 0)
-                {
-                    record.Pending = record.Pending ?? new CatalogPending();
-                    record.Pending.Operation = operation;
-                    stop = guard.Write(record, seams, outcome.Left);
-                    if (stop != null) { outcome.Error = stop; return outcome; }
-                    foreach (string h in helpers)
-                    {
-                        stop = RemoveRows(h, removals, record, guard, seams, outcome, givenUp);
-                        if (stop != null) { outcome.Error = stop + ". Nothing more was removed; Uninstall again to finish"; return outcome; }
-                    }
-                    stop = RemoveRows(entry, removals, record, guard, seams, outcome, givenUp);
-                    if (stop != null) { outcome.Error = stop + ". Nothing more was removed; Uninstall again to finish"; return outcome; }
-                }
-                foreach (string h in helpers) CatalogFiles.RemoveFolderIfEmpty(libraryRoot, h);
-
-                // Amendment A6: the record outlives every folder it names. A tombstone when anything it names survives
-                // (or the entry folder holds more than its record family); removed only when all of them are gone.
-                var survivors = new List<string>();
-                foreach (string n in named)
-                    if (!string.Equals(n, entry, StringComparison.OrdinalIgnoreCase) && FolderExists(libraryRoot, n)) survivors.Add(n);
-                bool entryHoldsMore = false;
+        /// <summary>What an uninstall or cancel would do, as looked at under the lease: the entry (a member card routed to
+        /// its main entry), its record, the proven files to remove and everything left with its reason. Null when there is
+        /// nothing to act on, with <paramref name="outcome"/> saying why (NotCatalog, Damaged with its listing, or an
+        /// error). With <paramref name="reconcile"/> an unresolved replace is settled first.</summary>
+        private static RemovalSurvey SurveyRemoval(string id, string libraryRoot, CatalogSeams seams, TickInstallOutcome outcome, bool reconcile)
+        {
+            CatalogEntryKind kind = KindOf(id, libraryRoot);
+            if (kind.Kind == CatalogKind.NotCatalog) { outcome.NotCatalog = true; return null; }
+            string entry = kind.Kind == CatalogKind.Member ? kind.Entry : id;
+            if (kind.Kind == CatalogKind.Member) { outcome.RoutedFrom = id; outcome.Entry = entry; kind = KindOf(entry, libraryRoot); }
+            // An unresolved replace is settled first (amendments A2, A7); the durable conflict marker is never settled
+            // here. What is damaged after that removes nothing.
+            if (reconcile && !HasConflictMarker(entry, libraryRoot))
+            {
+                string unsettled = Reconcile(entry, libraryRoot, seams, outcome.Left);
+                if (unsettled != null) { outcome.Error = unsettled; return null; }
+                kind = KindOf(entry, libraryRoot);
+            }
+            if (kind.Kind == CatalogKind.Damaged)
+            {
+                outcome.Damaged = true;
+                outcome.DamagedReason = kind.Reason;
                 foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, entry))
                 {
                     string name = listed.Path.Length > entry.Length + 1 ? listed.Path.Substring(entry.Length + 1) : "";
-                    if (name.Length == 0 || name.IndexOf('\\') >= 0 || !IsRecordFamily(name)) { entryHoldsMore = true; break; }
-                }
-                if (survivors.Count > 0 || entryHoldsMore)
-                {
-                    var tomb = new CatalogInstallRecord { Entry = entry };
-                    tomb.Released.AddRange(survivors);
-                    if (entryHoldsMore) tomb.Released.Add(entry);
-                    bool same = read.Status == CatalogRecordStatus.Valid && removals.Count == 0 &&
-                        CompanionProvenance.HashBytes(Serialize(tomb)) == read.Sha;
-                    if (!same)
-                    {
-                        stop = guard.Write(tomb, seams, outcome.Left);
-                        if (stop != null) { outcome.Error = stop; return outcome; }
-                    }
-                    outcome.Tombstone = true;
-                }
-                else
-                {
-                    if (guard.Expected.State == CatalogFileState.Hashed)
-                    {
-                        stop = guard.RemoveIfMine();
-                        if (stop != null) { outcome.Error = stop; return outcome; }
-                    }
-                    CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);
+                    if (string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase) || string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))
+                        outcome.Left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = kind.Reason });
+                    else if (IsRecordFamily(name)) outcome.Left.Add(LeftFor(listed.Path, name, listed, false, false));
+                    else outcome.Left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });
                 }
                 outcome.StillInstalled = CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName)).State == CatalogFileState.Hashed;
-                outcome.Complete = true;
+                return null;
             }
-            catch (Exception ex) { outcome.Error = ex.Message; }
-            finally { Exit(entry); }
-            return outcome;
+
+            var survey = new RemovalSurvey { Entry = entry, Read = ReadRecord(entry, libraryRoot) };
+            survey.Record = survey.Read.Status == CatalogRecordStatus.Valid ? survey.Read.Record.Clone() : null;
+            List<CatalogWrittenRow> rows = survey.Record != null ? survey.Record.Written : LegacyRecord(entry, libraryRoot);
+            if (survey.Record == null)
+            {
+                survey.Record = new CatalogInstallRecord { Entry = entry, Installed = new CatalogInstalled { Variant = "classic" } };
+                CatalogFileObservation main = CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName));
+                survey.Record.Installed.Members.Add(new CatalogPackFile { Key = "", Id = entry, Sha256 = main.State == CatalogFileState.Hashed ? main.Hash : new string('0', 64) });
+                foreach (CatalogWrittenRow r in rows) survey.Record.Written.Add(r.Clone());
+            }
+            CatalogInstallRecord record = survey.Record;
+            survey.Named = record.NamedIds();
+            if (record.Pending != null)
+                foreach (CatalogPackFile p in record.Pending.Planned)
+                {
+                    bool hasRow = false;
+                    foreach (CatalogWrittenRow r in rows) if (string.Equals(r.Id, p.Id, StringComparison.OrdinalIgnoreCase)) hasRow = true;
+                    if (!hasRow) survey.PlannedNoRow.Add(p.Id);
+                }
+            foreach (string n in survey.Named) if (!string.Equals(n, entry, StringComparison.OrdinalIgnoreCase)) survey.Helpers.Add(n);
+            survey.Helpers.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (string h in survey.Helpers)
+            {
+                bool b;
+                Classify(libraryRoot, h, record, false, survey.PlannedNoRow.Contains(h), record.Released.Contains(h), survey.Removals, survey.Before, out b);
+            }
+            bool mainBlocked;
+            Classify(libraryRoot, entry, record, true, survey.PlannedNoRow.Contains(entry), record.Released.Contains(entry), survey.Removals, survey.Before, out mainBlocked);
+            bool mainRemoved = false;
+            foreach (TickRemoval r in survey.Removals) if (string.Equals(r.Id, entry, StringComparison.OrdinalIgnoreCase) && r.Name == FileName) mainRemoved = true;
+            survey.MainLeft = !mainRemoved && CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName)).State != CatalogFileState.Absent;
+            outcome.MainLeft = survey.MainLeft;
+            var sig = new StringBuilder();
+            sig.Append(entry.ToLowerInvariant()).Append('|').Append(outcome.RoutedFrom ?? "").Append('|').Append(survey.Read.Status).Append('|')
+               .Append(survey.Read.Sha).Append('|').Append(survey.Read.Conflict).Append('|').Append(survey.MainLeft);
+            foreach (TickRemoval r in survey.Removals) sig.Append("\nR ").Append(r.File.ToLowerInvariant()).Append('|').Append(r.Sha256);
+            foreach (CatalogLeft l in survey.Before) sig.Append("\nL ").Append(l.Path.ToLowerInvariant()).Append('|').Append(l.Reason).Append('|').Append(l.Detail);
+            survey.Signature = sig.ToString();
+            return survey;
+        }
+
+        private sealed class RemovalSurvey
+        {
+            public string Entry = "";
+            public CatalogRecordRead Read;
+            public CatalogInstallRecord Record;
+            public List<string> Named = new List<string>();
+            public readonly List<string> Helpers = new List<string>();
+            public readonly HashSet<string> PlannedNoRow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly List<TickRemoval> Removals = new List<TickRemoval>();
+            public readonly List<CatalogLeft> Before = new List<CatalogLeft>();
+            public bool MainLeft;
+            public string Signature = "";
+        }
+
+        /// <summary>The uninstall's or cancel's changes, under the lease the caller holds (design 2.2 steps 3-8, A6).</summary>
+        private static void ActRemoval(RemovalSurvey survey, string libraryRoot, CatalogSeams seams, string operation, TickInstallOutcome outcome)
+        {
+            string entry = survey.Entry;
+            CatalogInstallRecord record = survey.Record;
+            CatalogRecordRead read = survey.Read;
+            List<TickRemoval> removals = survey.Removals;
+            outcome.Left.AddRange(survey.Before);
+            var guard = new RecordGuard(entry, libraryRoot, read.Observation);
+            string stop = guard.Check();
+            if (stop != null) { outcome.Error = "the record changed while you were deciding; nothing was removed"; return; }
+
+            var givenUp = new List<string>();
+            if (removals.Count > 0)
+            {
+                record.Pending = record.Pending ?? new CatalogPending();
+                record.Pending.Operation = operation;
+                stop = guard.Write(record, seams, outcome.Left);
+                if (stop != null) { outcome.Error = stop; return; }
+                foreach (string h in survey.Helpers)
+                {
+                    stop = RemoveRows(h, removals, record, guard, seams, outcome, givenUp);
+                    if (stop != null) { outcome.Error = stop + ". Nothing more was removed; Uninstall again to finish"; return; }
+                }
+                stop = RemoveRows(entry, removals, record, guard, seams, outcome, givenUp);
+                if (stop != null) { outcome.Error = stop + ". Nothing more was removed; Uninstall again to finish"; return; }
+            }
+            foreach (string h in survey.Helpers) CatalogFiles.RemoveFolderIfEmpty(libraryRoot, h);
+
+            // Amendment A6: the record outlives every folder it names. A tombstone when anything it names survives
+            // (or the entry folder holds more than its record family); removed only when all of them are gone.
+            var survivors = new List<string>();
+            foreach (string n in survey.Named)
+                if (!string.Equals(n, entry, StringComparison.OrdinalIgnoreCase) && FolderExists(libraryRoot, n)) survivors.Add(n);
+            bool entryHoldsMore = false;
+            foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, entry))
+            {
+                string name = listed.Path.Length > entry.Length + 1 ? listed.Path.Substring(entry.Length + 1) : "";
+                if (name.Length == 0 || name.IndexOf('\\') >= 0 || !IsRecordFamily(name)) { entryHoldsMore = true; break; }
+            }
+            if (survivors.Count > 0 || entryHoldsMore)
+            {
+                var tomb = new CatalogInstallRecord { Entry = entry };
+                tomb.Released.AddRange(survivors);
+                if (entryHoldsMore) tomb.Released.Add(entry);
+                bool same = read.Status == CatalogRecordStatus.Valid && removals.Count == 0 &&
+                    CompanionProvenance.HashBytes(Serialize(tomb)) == read.Sha;
+                if (!same)
+                {
+                    stop = guard.Write(tomb, seams, outcome.Left);
+                    if (stop != null) { outcome.Error = stop; return; }
+                }
+                outcome.Tombstone = true;
+            }
+            else
+            {
+                if (guard.Expected.State == CatalogFileState.Hashed)
+                {
+                    stop = guard.RemoveIfMine();
+                    if (stop != null) { outcome.Error = stop; return; }
+                }
+                CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);
+            }
+            outcome.StillInstalled = CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName)).State == CatalogFileState.Hashed;
+            outcome.Complete = true;
         }
 
         private static bool HasConflictMarker(string entryId, string libraryRoot)

@@ -31,6 +31,105 @@ namespace DesktopAICompanion
 
     internal static partial class CatalogTickVariantSelfTest
     {
+        /// <summary>The second process's flag: "--catalog-peer &lt;op&gt; &lt;library&gt; &lt;argument&gt; &lt;output&gt;".</summary>
+        internal const string PeerFlag = "--catalog-peer";
+
+        /// <summary>
+        /// The second process (round three, Codex B's two-process witnesses): one operation on a scratch library, the result
+        /// to the output file. "cancel" runs CatalogTickInstall.Cancel on the entry; "plan" runs PlanInstall with recovery
+        /// (a classic plan: recovery comes before planning whatever is planned); "hold" holds the library's lease for the
+        /// given milliseconds, writing "held" (or "busy") to the output first. Refused (3) unless the library is under this
+        /// process's TEMP, which for the self-test is the run's own folder: a peer never acts on a real library.
+        /// </summary>
+        internal static int Peer(string[] args)
+        {
+            int at = Array.IndexOf(args, PeerFlag);
+            if (at < 0 || args.Length < at + 5) return 2;
+            string op = args[at + 1], library = args[at + 2], argument = args[at + 3], output = args[at + 4];
+            string temp = Path.GetFullPath(Path.GetTempPath());
+            if (!Path.GetFullPath(library).StartsWith(temp, StringComparison.OrdinalIgnoreCase) ||
+                !Path.GetFullPath(output).StartsWith(temp, StringComparison.OrdinalIgnoreCase))
+                return 3;
+            string result;
+            switch (op)
+            {
+                case "cancel":
+                    TickInstallOutcome cancelled = CatalogTickInstall.Cancel(argument, library, null);
+                    result = "complete=" + cancelled.Complete + "|refusal=" + (cancelled.Refusal ?? "") + "|error=" + (cancelled.Error ?? "") +
+                        "|removed=" + string.Join(",", cancelled.Removed.ToArray());
+                    break;
+                case "plan":
+                    TickInstallPlan planned = CatalogTickInstall.PlanInstall(new CatalogCompanion { Id = argument, Sha256 = new string('0', 64) }, null, library, null, true);
+                    result = "busy=" + planned.Busy + "|problem=" + (planned.RecordProblem ?? "") + "|blocked=" + string.Join("; ", planned.Blocked.ToArray());
+                    break;
+                case "hold":
+                    int milliseconds;
+                    if (!int.TryParse(argument, out milliseconds)) return 2;
+                    using (IDisposable lease = CatalogTickInstall.AcquireLease(library, 5000))
+                    {
+                        File.WriteAllText(output, lease == null ? "busy" : "held");
+                        if (lease != null) System.Threading.Thread.Sleep(milliseconds);
+                    }
+                    return 0;
+                default:
+                    return 2;
+            }
+            File.WriteAllText(output, result + "|pid=" + System.Diagnostics.Process.GetCurrentProcess().Id);
+            return 0;
+        }
+
+        /// <summary>Start the peer process (this executable, with the run's own TEMP and data root inherited, the run's TEMP as
+        /// its current directory).</summary>
+        private static System.Diagnostics.Process StartPeer(string op, string library, string argument, string output)
+        {
+            var start = new System.Diagnostics.ProcessStartInfo(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetTempPath(),
+            };
+            foreach (string a in new[] { PeerFlag, op, library, argument, output }) start.ArgumentList.Add(a);
+            return System.Diagnostics.Process.Start(start);
+        }
+
+        /// <summary>Run the peer to its end and return what it wrote ("timeout" or "no output" otherwise).</summary>
+        private static string RunPeer(string op, string library, string argument)
+        {
+            string output = Path.Combine(Path.GetTempPath(), "dp-catalog-peer-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
+            using (System.Diagnostics.Process peer = StartPeer(op, library, argument, output))
+            {
+                if (!peer.WaitForExit(30000)) { try { peer.Kill(); } catch (Exception) { } return "timeout"; }
+                if (peer.ExitCode != 0) return "exit " + peer.ExitCode;
+            }
+            string text = File.Exists(output) ? File.ReadAllText(output) : "no output";
+            try { if (File.Exists(output)) File.Delete(output); } catch (Exception) { }
+            return text;
+        }
+
+        /// <summary>Start a peer that holds the library's lease for <paramref name="milliseconds"/>, and return it once it
+        /// says it holds it (null when it did not).</summary>
+        private static System.Diagnostics.Process HoldLease(string library, int milliseconds)
+        {
+            string output = Path.Combine(Path.GetTempPath(), "dp-catalog-hold-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".txt");
+            System.Diagnostics.Process peer = StartPeer("hold", library, milliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture), output);
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (waited.ElapsedMilliseconds < 20000 && !peer.HasExited)
+            {
+                if (File.Exists(output))
+                {
+                    string said = "";
+                    try { said = File.ReadAllText(output); } catch (Exception) { }
+                    if (said == "held") { try { File.Delete(output); } catch (Exception) { } return peer; }
+                    if (said == "busy") break;
+                }
+                System.Threading.Thread.Sleep(20);
+            }
+            try { if (!peer.HasExited) peer.Kill(); } catch (Exception) { }
+            peer.Dispose();
+            try { if (File.Exists(output)) File.Delete(output); } catch (Exception) { }
+            return null;
+        }
+
         private const string EntryId = "dp-tickpet";
         private const string HelperId = "dp-tickpet-helper-b";
 
@@ -84,11 +183,19 @@ namespace DesktopAICompanion
             File.WriteAllText(Path.Combine(helperDir, "notes.txt"), "mine");
             File.WriteAllText(recordFile + ".damaged", "{ an earlier record");
             string asked = null;
-            TickInstallOutcome one = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library,
+            string recordBeforeQuestion = bytesAt(recordFile);
+            // The edit made while the question is open: under the lease again the uninstall sees a changed library and
+            // removes nothing (round three); the next uninstall keeps the edited main file, still installed.
+            TickInstallOutcome oneStopped = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library,
                 delegate (string q) { asked = q; File.WriteAllBytes(mainFile, f.Edited); return true; }, null);
+            bool oneNothing = !oneStopped.Complete && oneStopped.Removed.Count == 0 && oneStopped.Error != null &&
+                oneStopped.Error.IndexOf("changed while you were deciding", StringComparison.Ordinal) >= 0 &&
+                File.Exists(helperFile) && bytesAt(recordFile) == recordBeforeQuestion;
+            TickInstallOutcome one = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
             CatalogInstallRecord oneRecord = recordNow();
             check("catalog install: 1 an uninstall keeps the main file edited during its question, a sidecar in a member folder and a set-aside record, and lists each (" +
                   said(one.Left) + ")",
+                  oneNothing &&
                   one.Complete && one.StillInstalled && sha(mainFile) == shaOf(f.Edited) && lists(one.Left, EntryId + "\\animations.xml", CatalogLeftReason.Changed) &&
                   File.Exists(Path.Combine(helperDir, "notes.txt")) && lists(one.Left, HelperId + "\\notes.txt", CatalogLeftReason.NotWritten) &&
                   !File.Exists(helperFile) && File.Exists(recordFile + ".damaged") &&
@@ -206,7 +313,7 @@ namespace DesktopAICompanion
             TickInstallOutcome sevenRRun = sevenRConsent == null ? sevenROut : CatalogTickInstall.Execute(sevenR, f.Release2, sevenRConsent, library, f.Bundled, null);
             check("catalog install: 7 a record repaired or changed during a question forces a new plan: nothing set aside, nothing written (" +
                   (sevenOut.Refusal ?? "no refusal") + "; " + (sevenRRun.Error ?? "no stop") + ")",
-                  sevenRepaired && !sevenRRun.Complete && sevenRRun.Error != null && sha(helperFile) == shaOf(f.Edited));
+                  sevenRepaired && !sevenRRun.Complete && (sevenRRun.Error ?? sevenRRun.Refusal) != null && sha(helperFile) == shaOf(f.Edited));
 
             // ---- item 8: a set-aside only with consent, on the same state ---------------------------------------------
             reset();
@@ -230,13 +337,159 @@ namespace DesktopAICompanion
             TickInstallPlan busy = plan(f.Variant);
             var busyOut = new TickInstallOutcome();
             CatalogConsent busyConsent;
-            bool held = CatalogTickInstall.TryEnter(EntryId);
+            IDisposable heldLease = CatalogTickInstall.AcquireLease(library);
+            bool held = heldLease != null;
             try { busyConsent = CatalogTickInstall.Ask(ref busy, delegate { return plan(f.Variant); }, library, "Tick pet", yes, busyOut); }
-            finally { if (held) CatalogTickInstall.Exit(EntryId); }
+            finally { if (heldLease != null) heldLease.Dispose(); }
             check("catalog install: 8 a set-aside waits for the entry's other operation: while one is under way nothing is set aside (" +
                   (busyOut.Refusal ?? "no refusal") + ")",
-                  held && busyConsent == null && busyOut.Refusal != null && busyOut.Refusal.IndexOf("under way", StringComparison.Ordinal) >= 0 &&
+                  held && busyConsent == null && busyOut.Refusal == CatalogTickInstall.BusyText &&
                   !File.Exists(recordFile + ".damaged") && textAt(recordFile) == "{ damaged one");
+
+            // ---- round three (Codex B's review of 1318355b): the library lease, the durable set-aside ---------------------
+            // W-i, two real processes: a peer's Cancel while this process is installing. The lease makes the peer busy and
+            // the install completes, recorded; without it the peer removed the pending record and the install left an
+            // unrecorded main file (NotCatalog).
+            clear();
+            string peerCancel = null;
+            TickInstallOutcome leaseInstall = run(plan(f.Variant), f.Bytes, new CatalogSeams
+            {
+                BeforeAct = delegate (string action, string file)
+                {
+                    if (action == "write" && file == EntryId + "/animations.xml" && peerCancel == null) peerCancel = RunPeer("cancel", library, EntryId);
+                },
+            });
+            check("catalog install: R3 a peer process's cancel during an install is refused by the library's lease, and the install completes, recorded (" +
+                  (peerCancel ?? "no peer") + "; " + (leaseInstall.Error ?? leaseInstall.Refusal ?? "complete") + ")",
+                  peerCancel != null && peerCancel.IndexOf("complete=False|refusal=" + CatalogTickInstall.BusyText, StringComparison.Ordinal) == 0 &&
+                  leaseInstall.Complete && File.Exists(mainFile) && File.Exists(recordFile) &&
+                  CatalogTickInstall.KindOf(EntryId, library).Kind == CatalogKind.Recorded);
+
+            // W-ii, two real processes: a peer's planning (with recovery) while this process replaces the record. The peer is
+            // busy and leaves the live intent alone; without the lease it took the intent for an interrupted replace and
+            // made the entry Damaged under a writer that then reported Complete.
+            reset();
+            string peerPlan = null;
+            TickInstallOutcome leaseUpdate = run(plan(f.Second), f.Release2, new CatalogSeams
+            {
+                RecordRace = delegate (string target) { if (peerPlan == null) peerPlan = RunPeer("plan", library, EntryId); },
+            });
+            check("catalog install: R3 a peer process's planning during a record replace is busy and leaves the writer's intent alone (" +
+                  (peerPlan ?? "no peer") + "; " + (leaseUpdate.Error ?? leaseUpdate.Refusal ?? "complete") + ")",
+                  peerPlan != null && peerPlan.IndexOf("busy=True|", StringComparison.Ordinal) == 0 && leaseUpdate.Complete &&
+                  CatalogTickInstall.KindOf(EntryId, library).Kind == CatalogKind.Recorded &&
+                  !File.Exists(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName)) && sha(helperFile) == shaOf(f.Helper2));
+
+            // Two processes: an uninstall's question is answered while a peer holds the library. Under the lease again,
+            // the uninstall finds it busy and removes nothing.
+            reset();
+            System.Diagnostics.Process uninstallHolder = null;
+            TickInstallOutcome heldUninstall = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library,
+                delegate (string q) { uninstallHolder = HoldLease(library, 2500); return true; }, null);
+            if (uninstallHolder != null) { uninstallHolder.WaitForExit(15000); uninstallHolder.Dispose(); }
+            check("catalog install: R3 an uninstall answered while a peer process holds the library removes nothing (" +
+                  (heldUninstall.Error ?? heldUninstall.Refusal ?? "complete") + ")",
+                  uninstallHolder != null && !heldUninstall.Complete && heldUninstall.Error == CatalogTickInstall.BusyText &&
+                  heldUninstall.Removed.Count == 0 && File.Exists(mainFile) && File.Exists(helperFile) && File.Exists(recordFile));
+
+            // Two processes: a set-aside answered while a peer holds the library sets nothing aside.
+            reset();
+            File.WriteAllText(recordFile, "{ damaged one");
+            TickInstallPlan heldAside = plan(f.Variant);
+            var heldAsideOut = new TickInstallOutcome();
+            System.Diagnostics.Process asideHolder = null;
+            CatalogConsent heldAsideConsent = CatalogTickInstall.Ask(ref heldAside, delegate { return plan(f.Variant); }, library, "Tick pet",
+                delegate (string q) { if (asideHolder == null) asideHolder = HoldLease(library, 2500); return true; }, heldAsideOut);
+            if (asideHolder != null) { asideHolder.WaitForExit(15000); asideHolder.Dispose(); }
+            check("catalog install: R3 a set-aside answered while a peer process holds the library sets nothing aside (" +
+                  (heldAsideOut.Refusal ?? "no refusal") + ")",
+                  asideHolder != null && heldAsideConsent == null && heldAsideOut.Refusal == CatalogTickInstall.BusyText &&
+                  !File.Exists(recordFile + ".damaged") && textAt(recordFile) == "{ damaged one");
+
+            // The set-aside's reservation is durable: yes to the set-aside and no to the replace keeps an edited helper a
+            // member, after a restart too, and a later successful retry keeps it so.
+            reset();
+            File.WriteAllBytes(helperFile, f.Edited);
+            File.WriteAllBytes(mainFile, f.ClassicBytes);
+            CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            Directory.CreateDirectory(mainDir);
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+            TickInstallPlan declined = plan(f.Dropped);
+            var declinedOut = new TickInstallOutcome();
+            var declinedAsked = new List<string>();
+            CatalogConsent declinedConsent = CatalogTickInstall.Ask(ref declined, delegate { return plan(f.Dropped); }, library, "Tick pet",
+                delegate (string q) { declinedAsked.Add(q); return declinedAsked.Count == 1; }, declinedOut);
+            CatalogEntryKind afterDecline = CatalogTickInstall.KindOf(HelperId, library);
+            fresh();
+            CatalogEntryKind afterRestart = CatalogTickInstall.KindOf(HelperId, library);
+            TickInstallPlan retry = plan(f.Dropped);
+            CatalogConsent retryConsent = CatalogTickInstall.Ask(ref retry, delegate { return plan(f.Dropped); }, library, "Tick pet", yes, new TickInstallOutcome());
+            TickInstallOutcome retried = retryConsent == null ? null : CatalogTickInstall.Execute(retry, f.MainOnly, retryConsent, library, f.Bundled, null);
+            CatalogEntryKind afterRetry = CatalogTickInstall.KindOf(HelperId, library);
+            check("catalog install: R3 a set-aside then a declined replace keeps an edited helper a member, after a restart and a later retry (" +
+                  afterDecline + "; " + afterRestart + "; " + (retried == null ? "not run" : retried.Error ?? retried.Refusal ?? "complete") + "; " + afterRetry + ")",
+                  declinedConsent == null && declinedAsked.Count == 2 && declinedOut.SetAsideAs != null &&
+                  afterDecline.Kind == CatalogKind.Member && afterDecline.Entry == EntryId &&
+                  afterRestart.Kind == CatalogKind.Member && retried != null && retried.Complete &&
+                  afterRetry.Kind == CatalogKind.Member && sha(helperFile) == shaOf(f.Edited) &&
+                  declinedAsked[1].IndexOf("a change made at the very moment it is replaced is kept beside it as a .kept file too", StringComparison.Ordinal) >= 0);
+
+            // A set-aside's yes rechecks the damage under the lease: a conflict cleared while the question was open leaves the
+            // healthy record alone.
+            reset();
+            byte[] healthy = File.ReadAllBytes(recordFile);
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+            TickInstallPlan repairedPlan = plan(f.Variant);
+            var repairedOut = new TickInstallOutcome();
+            CatalogConsent repairedConsent = CatalogTickInstall.Ask(ref repairedPlan, delegate { return plan(f.Variant); }, library, "Tick pet",
+                delegate (string q) { File.Delete(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName)); return true; }, repairedOut);
+            check("catalog install: R3 a set-aside's yes rechecks the damage: a record repaired while asked is not set aside (" +
+                  (repairedOut.Refusal ?? "no refusal") + ")",
+                  repairedPlan.RecordProblem != null && repairedConsent == null && repairedOut.Refusal != null &&
+                  repairedOut.Refusal.IndexOf("was repaired while you were deciding", StringComparison.Ordinal) >= 0 &&
+                  !File.Exists(recordFile + ".damaged") && bytesAt(recordFile) == Convert.ToBase64String(healthy) &&
+                  CatalogTickInstall.KindOf(EntryId, library).Kind == CatalogKind.Recorded);
+
+            // ...and is bound to the damage as it was seen: a conflict marker replaced by another while asked (still damaged,
+            // the record's bytes unchanged) is a different damage, and nothing is set aside.
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict one }");
+            TickInstallPlan otherDamage = plan(f.Variant);
+            var otherDamageOut = new TickInstallOutcome();
+            CatalogConsent otherDamageConsent = CatalogTickInstall.Ask(ref otherDamage, delegate { return plan(f.Variant); }, library, "Tick pet",
+                delegate (string q) { File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict two }"); return true; }, otherDamageOut);
+            check("catalog install: R3 a set-aside's yes is bound to the damage it was asked about: a different conflict sets nothing aside (" +
+                  (otherDamageOut.Refusal ?? "no refusal") + ")",
+                  otherDamageConsent == null && otherDamageOut.Refusal != null &&
+                  otherDamageOut.Refusal.IndexOf("changed while you were deciding", StringComparison.Ordinal) >= 0 &&
+                  !File.Exists(recordFile + ".damaged") && textAt(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName)) == "{ conflict two }");
+
+            // ...and SetAside itself reads the record through the handle that copies it and compares it with the bytes asked
+            // about: a record changed after the checks (another program's write) sets nothing aside.
+            reset();
+            File.WriteAllText(recordFile, "{ damaged one");
+            TickInstallPlan raceAside = plan(f.Variant);
+            var raceAsideOut = new TickInstallOutcome();
+            CatalogConsent raceAsideConsent;
+            CatalogTickInstall.SetAsideRaceSeam = delegate (string entry) { File.WriteAllText(recordFile, "{ damaged two"); };
+            try { raceAsideConsent = CatalogTickInstall.Ask(ref raceAside, delegate { return plan(f.Variant); }, library, "Tick pet", yes, raceAsideOut); }
+            finally { CatalogTickInstall.SetAsideRaceSeam = null; }
+            check("catalog install: R3 SetAside sets aside only the bytes it was asked about, read through the handle that keeps them (" +
+                  (raceAsideOut.Refusal ?? "no refusal") + ")",
+                  raceAsideConsent == null && raceAsideOut.Refusal != null && raceAsideOut.Refusal.IndexOf("changed while you were deciding", StringComparison.Ordinal) >= 0 &&
+                  !File.Exists(recordFile + ".damaged") && textAt(recordFile) == "{ damaged two");
+
+            // Execute plans again under the lease: a folder that appeared where the plan would create a helper is a changed
+            // plan, and nothing is written into it.
+            clear();
+            TickInstallPlan stalePlan = plan(f.Variant);
+            Directory.CreateDirectory(helperDir);
+            File.WriteAllText(Path.Combine(helperDir, "notes.txt"), "a folder made after the plan");
+            TickInstallOutcome staleRun = run(stalePlan, f.Bytes, null);
+            check("catalog install: R3 Execute plans again under the lease and writes nothing when the library changed since the plan (" +
+                  (staleRun.Refusal ?? staleRun.Error ?? "no refusal") + ")",
+                  staleRun.Refusal != null && staleRun.Refusal.IndexOf("changed since the plan was made", StringComparison.Ordinal) >= 0 &&
+                  !File.Exists(helperFile) && !File.Exists(mainFile) && !File.Exists(recordFile));
 
             // ---- item 9: a failure to read grants no removal -----------------------------------------------------------
             reset();

@@ -172,6 +172,13 @@ namespace DesktopAICompanion
             {
                 Environment.Exit(DesktopAICompanion.RemoteCatalogClient.SelfTest() ? 0 : 1);
             }
+            // The second process of --catalog-selftest's two-process legs (marathon-1201 tick lane, round three): one catalog
+            // operation on a scratch library under this process's TEMP, its result written to a file, then exit. Before any
+            // startup: no window, no module, no settings.
+            if (args != null && Array.IndexOf(args, DesktopAICompanion.CatalogTickVariantSelfTest.PeerFlag) >= 0)
+            {
+                Environment.Exit(DesktopAICompanion.CatalogTickVariantSelfTest.Peer(args));
+            }
             if (args != null && Array.IndexOf(args, "--online-selftest") >= 0)
             {
                 Environment.Exit(DesktopAICompanion.RemoteCatalogClient.OnlineSelfTest() ? 0 : 1);
@@ -486,7 +493,7 @@ namespace DesktopAICompanion
                 "--module-host-selftest", "--fortunes-selftest", "--fortunes-engine-selftest",
                 "--fortunes-smart-progress-selftest", "--aibrain-selftest", "--petstudio-selftest",
                 "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
-                "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest",
+                "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest", "--catalog-peer",
                 "--online-selftest", "--security-selftest", "--resource-churn-selftest",
                 Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag
             };

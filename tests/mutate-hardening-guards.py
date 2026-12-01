@@ -7514,8 +7514,9 @@ CASES = (
         'bl/c r4: a cancel removes the entry folder recursively again',
         os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
         # Re-pointed by marathon-1201's tick lane, round two: the entry folder goes in Remove (uninstall and cancel).
-        b'                    CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);\n',
-        b'                    Directory.Delete(CompanionProvenance.SafeLibraryDirectory(entry, libraryRoot), true);\n',
+        # Re-pointed again in round three: the act moved into ActRemoval (one indent less).
+        b'                CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);\n',
+        b'                Directory.Delete(CompanionProvenance.SafeLibraryDirectory(entry, libraryRoot), true);\n',
         'lane bl/c r4: the catalog install looks at a file only by opening it',
     ),
     (

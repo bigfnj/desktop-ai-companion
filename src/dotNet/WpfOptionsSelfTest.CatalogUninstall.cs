@@ -56,11 +56,10 @@ namespace DesktopAICompanion
                 string installedOne = install(recorded);
                 File.WriteAllText(Path.Combine(recordedDir, "notes.txt"), "mine");
                 File.WriteAllText(Path.Combine(recordedDir, CatalogTickInstall.RecordFileName + ".damaged"), "{ an earlier record");
-                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question)
-                {
-                    File.WriteAllBytes(Path.Combine(recordedDir, "animations.xml"), edited);
-                    return true;
-                };
+                // The main file edited before the question (an edit DURING it stops the uninstall under the lease, the
+                // engine's leg 1).
+                File.WriteAllBytes(Path.Combine(recordedDir, "animations.xml"), edited);
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question) { return true; };
                 informed.Clear();
                 if (catalogKind(recorded)) uninstall.Invoke(pane, new object[] { recorded, "WPF pet" });
                 string said = informed.Count > 0 ? informed[informed.Count - 1] : "";
