@@ -1543,7 +1543,16 @@ namespace DesktopAICompanion.Plugins
                         : "settings.json could not be read (locked or denied), so this module starts from its default settings this time; the file is left as it is.");
             }
             public string Get(string key, string fallback) { string v; return _d.TryGetValue(key, out v) ? v : fallback; }
-            public int GetInt(string key, int fallback) { string v; int n; return (_d.TryGetValue(key, out v) && int.TryParse(v, out n)) ? n : fallback; }
+            // Parsed with the invariant culture, the culture every writer of an integer setting formats with (the options
+            // pane when it clamps a bounded field, ModuleKit's SpeechStyleSettings, AgentBroker's BrokerSettings), as
+            // ModuleKit's MemoryModuleSettings and FakeModuleSettings do (F-A18). The current culture rejected the ASCII "-7"
+            // those writers store in ar-EG, fa-IR and he-IL. --hardening-selftest reads one back under five cultures.
+            public int GetInt(string key, int fallback)
+            {
+                string v; int n;
+                return (_d.TryGetValue(key, out v) && int.TryParse(v, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out n)) ? n : fallback;
+            }
             public bool GetBool(string key, bool fallback) { string v; bool b; return (_d.TryGetValue(key, out v) && bool.TryParse(v, out b)) ? b : fallback; }
             public void Set(string key, string value) { _d[key] = value ?? ""; _setKeys.Add(key); }
             public bool Save()

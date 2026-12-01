@@ -33037,6 +33037,16 @@ CASES = (
      b"            if (raw != null && int.TryParse(raw, out parsed))\n",
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "MemoryModuleSettings did not read the invariant -7 back under"),
+    # F-A18 (host side, host 1.14.0): CompanionHost.ModuleSettings.GetInt parses with the current culture again (the base's
+    # code). Graded through --hardening-selftest, which loads no module: RuntimeHardeningSelfTest reads a stored -7 back
+    # through a real ModuleSettings under sv-SE, fi-FI, ar-EG, fa-IR and he-IL.
+    ("kit-audit-1201: F-A18 host ModuleSettings.GetInt parses integers with the current culture again",
+     COMPANION_HOST,
+     b"                return (_d.TryGetValue(key, out v) && int.TryParse(v, System.Globalization.NumberStyles.Integer,\n"
+     b"                    System.Globalization.CultureInfo.InvariantCulture, out n)) ? n : fallback;\n",
+     b"                return (_d.TryGetValue(key, out v) && int.TryParse(v, out n)) ? n : fallback;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt", "settings: the host's GetInt reads the invariant -7 every writer stores"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers

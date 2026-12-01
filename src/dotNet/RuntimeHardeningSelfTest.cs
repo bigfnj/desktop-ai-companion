@@ -2477,6 +2477,45 @@ namespace DesktopAICompanion
                     !DesktopGeometry.CrossesAscendingBoundary(double.NaN, -30.0, 500) &&
                     !DesktopGeometry.CrossesAscendingBoundary(520.0, double.NegativeInfinity, 500));
 
+                // ---- module settings: a stored integer reads back in every culture (F-A18) ----
+                // Every writer of a module's integer setting formats it with the invariant culture (the options pane when it
+                // clamps a bounded field, ModuleKit's SpeechStyleSettings, AgentBroker's BrokerSettings), so the host's
+                // GetInt parses with it too. It parsed with the current culture until host 1.14.0, which in ar-EG, fa-IR and
+                // he-IL rejects the ASCII -7 every writer stores. WITNESS first: the current culture does reject it in at
+                // least one of the five, so the culture axis is live. A scratch settings.json, released afterwards.
+                string intScratch = Plugins.SelfTestScratch.Create("hardening-settings-int");
+                System.Globalization.CultureInfo intStartCulture = System.Globalization.CultureInfo.CurrentCulture;
+                try
+                {
+                    string stored = (-7).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    string intPath = Path.Combine(intScratch, "settings.json");
+                    File.WriteAllText(intPath, @"{""n"":""" + stored + @"""}");
+                    string[] intCultures = { "sv-SE", "fi-FI", "ar-EG", "fa-IR", "he-IL" };
+                    var rejecting = new System.Collections.Generic.List<string>();
+                    var misread = new System.Collections.Generic.List<string>();
+                    foreach (string name in intCultures)
+                    {
+                        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
+                        int current;
+                        if (!int.TryParse(stored, out current) || current != -7) rejecting.Add(name);
+                        int read = new Plugins.CompanionHost.ModuleSettings(intPath).GetInt("n", 999);
+                        if (read != -7) misread.Add(name + " read " + read.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                    System.Globalization.CultureInfo.CurrentCulture = intStartCulture;
+                    Check("settings: WITNESS the current culture rejects the invariant -7 in at least one of " +
+                        string.Join(", ", intCultures) + " (it does in " + (rejecting.Count == 0 ? "none" : string.Join(", ", rejecting)) +
+                        "), so the culture axis is live", rejecting.Count > 0);
+                    Check("settings: the host's GetInt reads the invariant -7 every writer stores, under " + string.Join(", ", intCultures) +
+                        (misread.Count == 0 ? "" : " (" + string.Join("; ", misread) + ")"), misread.Count == 0);
+                }
+                finally
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = intStartCulture;
+                    string intDetail;
+                    if (!Plugins.SelfTestScratch.TryRelease(intScratch, out intDetail))
+                        sb.AppendLine("NOTE: settings scratch left for the next sweep (" + intDetail + ")");
+                }
+
                 if (ok) sb.AppendLine("PASS: focused runtime hardening regression harness.");
             }
             catch (MissingMemberException ex)
