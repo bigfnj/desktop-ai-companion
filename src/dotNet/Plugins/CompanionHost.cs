@@ -1514,6 +1514,12 @@ namespace DesktopAICompanion.Plugins
             /// <summary>Test seam for --module-host-selftest: called inside Save, under the path's lock, after the file's state
             /// has been read and before anything is moved or written. Null outside the self-test.</summary>
             internal static Action<string> BetweenCheckAndWriteForSelfTest;
+            /// <summary>Test seams for --module-host-selftest (N-bd-int-w3-14): called inside Save immediately before it asks for
+            /// the path's lock, and as the first statement once it holds it. Nothing between the two but the lock itself can
+            /// wait, so the serialization check tells a save that asked and is blocked from one that got the lock, instead of
+            /// timing a window. Null outside the self-test.</summary>
+            internal static Action<string> BeforeLockForSelfTest;
+            internal static Action<string> InsideLockForSelfTest;
             /// <summary>Test seam for --module-host-selftest: stands in for the atomic write. Null outside the self-test.</summary>
             internal static Func<string, string, bool> WriteForSelfTest;
             /// <summary>Files already reported this session, so a module that asks for its settings on every use
@@ -1550,8 +1556,12 @@ namespace DesktopAICompanion.Plugins
             {
                 try
                 {
+                    Action<string> asking = BeforeLockForSelfTest;
+                    if (asking != null) asking(_path);
                     lock (_lock)
                     {
+                        Action<string> inside = InsideLockForSelfTest;
+                        if (inside != null) inside(_path);
                         if (_loadFailed)
                         {
                             // Decided by the file as it is NOW, not as Load found it (the lead's ruling Q4, revised by H-10):

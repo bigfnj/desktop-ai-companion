@@ -288,7 +288,14 @@ namespace DesktopAICompanion.Plugins
                     Directory.GetFiles(retryDir, "settings.json.corrupt-*").Length == 1);
 
                 // H-2: two handles that loaded the same damaged file. Inside the first handle's save, between its check and its
-                // move, the second handle's save starts on another thread: it must not finish while the first holds the lock.
+                // move, the second handle's save starts on a thread of its own: it must ask for the path's lock and block on it
+                // while the first holds it. N-bd-int-w3-14: no time window decides this (it used to be "not finished within
+                // 1.5 s", which a slow box could pass with the lock removed). The second thread says when it is about to ask
+                // for the lock (BeforeLockForSelfTest) and when it holds it (InsideLockForSelfTest); nothing between the two
+                // but the lock can wait, and neither seam waits. Once it has asked, the first handle's seam polls until the
+                // second is blocked (ThreadState WaitSleepJoin, read BEFORE the "holds it" flag, so a wait after the lock
+                // cannot pass for one at it), holds the lock, or has ended. Only "blocked and not holding" passes; a slow box
+                // only makes the poll longer. The 10 s bounds stop a hung run; a correct build is blocked however long it takes.
                 string raceDir = Path.Combine(root, "race");
                 Directory.CreateDirectory(raceDir);
                 string race = Path.Combine(raceDir, "settings.json");
@@ -297,31 +304,67 @@ namespace DesktopAICompanion.Plugins
                 var secondHandle = new CompanionHost.ModuleSettings(race);
                 firstHandle.Set("first", "1");
                 secondHandle.Set("second", "2");
-                System.Threading.Tasks.Task<bool> secondSave = null;
-                bool secondDoneInside = false, secondStarted = false;
-                int seamCalls = 0;
-                var secondAboutToSave = new System.Threading.ManualResetEventSlim(false);
+                System.Threading.Thread secondThread = null;
+                bool secondResult = false, secondBlocked = false, secondHeldInside = false;
+                int secondAsked = 0, secondHolds = 0, seamCalls = 0;
+                string secondState = "not started";
+                CompanionHost.ModuleSettings.BeforeLockForSelfTest = delegate
+                {
+                    if (System.Threading.Thread.CurrentThread == secondThread) System.Threading.Volatile.Write(ref secondAsked, 1);
+                };
+                CompanionHost.ModuleSettings.InsideLockForSelfTest = delegate
+                {
+                    if (System.Threading.Thread.CurrentThread == secondThread) System.Threading.Volatile.Write(ref secondHolds, 1);
+                };
                 CompanionHost.ModuleSettings.BetweenCheckAndWriteForSelfTest = delegate
                 {
                     if (System.Threading.Interlocked.Increment(ref seamCalls) != 1) return;   // the first handle's own pass only
-                    // R2-3: the second handle signals right before it calls Save, and so before it asks for the path's lock;
-                    // the 1.5 s window starts only once that signal is seen, so a slow pool cannot pass "not started" off as
-                    // "waiting". What remains assumed is that an unblocked Save finishes within those 1.5 s.
-                    secondSave = System.Threading.Tasks.Task.Run(() => { secondAboutToSave.Set(); return secondHandle.Save(); });
-                    secondStarted = secondAboutToSave.Wait(10000);
-                    secondDoneInside = secondSave.Wait(1500);
+                    secondThread = new System.Threading.Thread(() => { secondResult = secondHandle.Save(); })
+                    {
+                        IsBackground = true,
+                        Name = "module settings race: second save",
+                    };
+                    secondThread.Start();
+                    var poll = System.Diagnostics.Stopwatch.StartNew();
+                    while (System.Threading.Volatile.Read(ref secondAsked) == 0 && poll.ElapsedMilliseconds < 10000)
+                        System.Threading.Thread.Sleep(1);
+                    if (System.Threading.Volatile.Read(ref secondAsked) == 0) { secondState = "never asked for the lock"; return; }
+                    poll.Restart();
+                    while (true)
+                    {
+                        System.Threading.ThreadState state = secondThread.ThreadState;
+                        bool holds = System.Threading.Volatile.Read(ref secondHolds) != 0;
+                        secondState = state.ToString();
+                        if (holds || (state & System.Threading.ThreadState.Stopped) != 0)
+                        {
+                            secondHeldInside = holds;
+                            return;
+                        }
+                        if ((state & System.Threading.ThreadState.WaitSleepJoin) != 0)
+                        {
+                            secondBlocked = true;
+                            return;
+                        }
+                        if (poll.ElapsedMilliseconds >= 10000) { secondState = "still " + state + " after 10 s"; return; }
+                        System.Threading.Thread.Sleep(1);
+                    }
                 };
                 bool firstSavedRace;
                 try { firstSavedRace = firstHandle.Save(); }
-                finally { CompanionHost.ModuleSettings.BetweenCheckAndWriteForSelfTest = null; }
-                bool secondResult = secondSave != null && secondSave.Wait(10000) && secondSave.Result;
-                secondAboutToSave.Dispose();
+                finally
+                {
+                    CompanionHost.ModuleSettings.BetweenCheckAndWriteForSelfTest = null;
+                    CompanionHost.ModuleSettings.BeforeLockForSelfTest = null;
+                    CompanionHost.ModuleSettings.InsideLockForSelfTest = null;
+                }
+                bool secondJoined = secondThread != null && secondThread.Join(10000);
                 int raceKept = Directory.GetFiles(raceDir, "settings.json.corrupt-*").Length;
                 var raceNow = new CompanionHost.ModuleSettings(race);
-                ok &= Check(sb, "host-a11y: settings: two handles saving the same damaged file are serialized (the second waits, then merges over the first's file; " +
-                    "second started before the window " + secondStarted + ", finished inside the first's save " + secondDoneInside +
-                    ", second saved " + secondResult + ", kept " + raceKept + "; assumes an unblocked Save ends within 1.5 s)",
-                    firstSavedRace && secondSave != null && secondStarted && !secondDoneInside && secondResult &&
+                ok &= Check(sb, "host-a11y: settings: two handles saving the same damaged file are serialized (the second asks for the path's lock and " +
+                    "blocks on it while the first holds it, then merges over the first's file; second asked " + (secondAsked != 0) + ", state " +
+                    secondState + ", blocked " + secondBlocked + ", held the lock inside the first's save " + secondHeldInside + ", second saved " +
+                    (secondJoined && secondResult) + ", kept " + raceKept + ")",
+                    firstSavedRace && secondThread != null && secondAsked != 0 && secondBlocked && !secondHeldInside && secondJoined && secondResult &&
                     raceNow.Get("first", "") == "1" && raceNow.Get("second", "") == "2" && raceKept == 1);
 
                 // H-3: a settings.json this account may not read is a failed load, not an empty one. Denied on the FOLDER,

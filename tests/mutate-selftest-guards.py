@@ -31171,6 +31171,10 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "host-a11y: settings: a failed replacement write keeps the failed-load guard"),
+    # N-bd-int-w3-14 (marathon 1201, host lane): the check no longer times a 1.5 s window, which a slow box could let this
+    # mutant pass. It waits until the second save has asked for the lock (BeforeLockForSelfTest) and then until it is
+    # blocked (ThreadState WaitSleepJoin) or holds the lock (InsideLockForSelfTest), so with the lock removed the second
+    # save always reports holding it inside the first's save, however fast or slow the box.
     ("host-a11y: H-2 saves to one path are not serialized",
      COMPANION_HOST,
      b"                    lock (_lock)\n",
