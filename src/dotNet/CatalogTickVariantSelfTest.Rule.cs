@@ -111,8 +111,15 @@ namespace DesktopAICompanion
                 return false;
             string realTemp = CatalogFiles.RealPath(temp), realFixture = CatalogFiles.RealPath(fixture), realLibrary = CatalogFiles.RealPath(lib);
             if (realTemp == null || realFixture == null || realLibrary == null) return false;
-            return string.Equals(realFixture, realTemp.TrimEnd('\\') + "\\" + Path.GetFileName(fixture), StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(realLibrary, realFixture + "\\library", StringComparison.OrdinalIgnoreCase);
+            if (!string.Equals(realFixture, realTemp.TrimEnd('\\') + "\\" + Path.GetFileName(fixture), StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(realLibrary, realFixture + "\\library", StringComparison.OrdinalIgnoreCase))
+                return false;
+            // The library's lease lives in "<library>.locks" (CatalogTickInstall.AcquireLease; Codex B's review of 536c5d35):
+            // a folder there must really be in the fixture too, so a link to elsewhere, or one that cannot be resolved, is
+            // refused. Absent, the lease makes it there.
+            string locks = lib + ".locks", wantLocks = realFixture + "\\library.locks";
+            string realLocks = Directory.Exists(locks) || File.Exists(locks) ? CatalogFiles.RealPath(locks) : wantLocks;
+            return string.Equals(realLocks, wantLocks, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>Start the peer process (this executable, with the run's own TEMP and data root inherited, the run's TEMP as
@@ -582,6 +589,116 @@ namespace DesktopAICompanion
                   updateAsideRecord != null && updateAsideRecord.Pending != null && updateAsideRecord.Pending.Operation == "update" &&
                   installAsideRecord != null && installAsideRecord.Pending != null && installAsideRecord.Pending.Operation == "install" &&
                   asideCards.Exists(u => u.Id == EntryId && u.State == CatalogUnfinishedState.Pending && u.Reason == "install"));
+
+            // ---- round three, Codex B's review of 536c5d35 ---------------------------------------------------------------
+            // A first install interrupted at its commit (its main file written, nothing installed) stays an install through
+            // a set-aside, and the unfinished card says so.
+            clear();
+            run(plan(f.Variant), f.Bytes, faultAt("commit"));
+            CatalogInstallRecord atCommitBefore = recordNow();
+            bool atCommitShape = File.Exists(mainFile) && atCommitBefore != null && atCommitBefore.Installed == null &&
+                atCommitBefore.Pending != null && atCommitBefore.Pending.Operation == "install";
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+            TickInstallPlan atCommit = plan(f.Variant);
+            CatalogTickInstall.Ask(ref atCommit, delegate { return plan(f.Variant); }, library, "Tick pet",
+                delegate (string q) { return q.StartsWith("The record", StringComparison.Ordinal); }, new TickInstallOutcome());
+            CatalogInstallRecord atCommitRecord = recordNow();
+            check("catalog install: R3 a first install interrupted at its commit stays an install through a set-aside (" +
+                  (atCommitRecord == null || atCommitRecord.Pending == null ? "none" : atCommitRecord.Pending.Operation) + ")",
+                  atCommitShape && atCommitRecord != null && atCommitRecord.Pending != null && atCommitRecord.Pending.Operation == "install" &&
+                  CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == EntryId && u.State == CatalogUnfinishedState.Pending && u.Reason == "install"));
+
+            // ...and a retry of it, interrupted again, is still an install.
+            clear();
+            run(plan(f.Variant), f.Bytes, faultAt("commit"));
+            TickInstallPlan retryAtCommit = plan(f.Variant);
+            run(retryAtCommit, f.Bytes, faultAt("commit"));
+            CatalogInstallRecord retryRecord = recordNow();
+            check("catalog install: R3 a retried first install interrupted at its commit is still an install (" +
+                  (retryAtCommit.Operation ?? "none") + "; " + (retryRecord == null || retryRecord.Pending == null ? "none" : retryRecord.Pending.Operation) + ")",
+                  retryAtCommit.Operation == "install" && retryRecord != null && retryRecord.Installed == null &&
+                  retryRecord.Pending != null && retryRecord.Pending.Operation == "install");
+
+            // An unreleased build's record (bl/c's catalog.pack.json) selected for a set-aside is held still while the
+            // record is replaced: a write at the seam inside the hold is refused, and the set-aside completes, the original
+            // bytes kept aside and the file retired.
+            string packFile = Path.Combine(mainDir, CatalogTickInstall.UnreleasedRecordFileName);
+            clear();
+            place(EntryId, f.Main);
+            File.WriteAllText(packFile, "{ \"schema\": 2 }");
+            TickInstallPlan legacyAside = plan(f.Variant);
+            string legacySelected = legacyAside.SetAsideFile;
+            string legacyWrite = "not tried";
+            var legacyOut = new TickInstallOutcome();
+            CatalogTickInstall.SetAsideHeldSeam = delegate (string entry)
+            {
+                try { File.WriteAllText(packFile, "{ newer }"); legacyWrite = "written"; }
+                catch (IOException ex) { legacyWrite = "refused: " + ex.GetType().Name; }
+                catch (UnauthorizedAccessException ex) { legacyWrite = "refused: " + ex.GetType().Name; }
+            };
+            try
+            {
+                CatalogTickInstall.Ask(ref legacyAside, delegate { return plan(f.Variant); }, library, "Tick pet",
+                    delegate (string q) { return q.StartsWith("The record", StringComparison.Ordinal); }, legacyOut);
+            }
+            finally { CatalogTickInstall.SetAsideHeldSeam = null; }
+            check("catalog install: R3 an unreleased build's record is held still while it is set aside (" + legacyWrite + "; " +
+                  (legacyOut.SetAsideAs ?? legacyOut.Refusal ?? "nothing") + ")",
+                  legacySelected == CatalogTickInstall.UnreleasedRecordFileName && legacyWrite.StartsWith("refused", StringComparison.Ordinal) &&
+                  legacyOut.SetAsideAs != null && !File.Exists(packFile) && textAt(packFile + ".damaged") == "{ \"schema\": 2 }" && File.Exists(recordFile));
+
+            // ...and when it changes after it is let go, before it is removed, the set-aside is undone and nothing is
+            // reported as done: no record, no copy, the newer bytes where they were.
+            clear();
+            place(EntryId, f.Main);
+            File.WriteAllText(packFile, "{ \"schema\": 2 }");
+            TickInstallPlan legacyLate = plan(f.Variant);
+            var legacyLateOut = new TickInstallOutcome();
+            CatalogConsent legacyLateConsent;
+            CatalogTickInstall.SetAsideRetireSeam = delegate (string entry) { File.WriteAllText(packFile, "{ newer }"); };
+            try { legacyLateConsent = CatalogTickInstall.Ask(ref legacyLate, delegate { return plan(f.Variant); }, library, "Tick pet", yes, legacyLateOut); }
+            finally { CatalogTickInstall.SetAsideRetireSeam = null; }
+            check("catalog install: R3 an unreleased build's record changed before its removal undoes the set-aside (" +
+                  (legacyLateOut.Refusal ?? "no refusal") + ")",
+                  legacyLateConsent == null && legacyLateOut.SetAsideAs == null && legacyLateOut.Refusal != null &&
+                  legacyLateOut.Refusal.IndexOf("so nothing was set aside", StringComparison.Ordinal) >= 0 &&
+                  !File.Exists(recordFile) && !File.Exists(packFile + ".damaged") && textAt(packFile) == "{ newer }");
+
+            // ...and when the fresh record was changed too, it is not taken back: the copy stays and the answer says so.
+            clear();
+            place(EntryId, f.Main);
+            File.WriteAllText(packFile, "{ \"schema\": 2 }");
+            TickInstallPlan legacyBoth = plan(f.Variant);
+            var legacyBothOut = new TickInstallOutcome();
+            CatalogTickInstall.SetAsideRetireSeam = delegate (string entry)
+            {
+                File.WriteAllText(packFile, "{ newer }");
+                File.WriteAllText(recordFile, "{ another writer }");
+            };
+            try { CatalogTickInstall.Ask(ref legacyBoth, delegate { return plan(f.Variant); }, library, "Tick pet", yes, legacyBothOut); }
+            finally { CatalogTickInstall.SetAsideRetireSeam = null; }
+            check("catalog install: R3 a set-aside it cannot take back keeps its copy and says so (" + (legacyBothOut.Refusal ?? "no refusal") + ")",
+                  legacyBothOut.SetAsideAs == null && legacyBothOut.Refusal != null &&
+                  legacyBothOut.Refusal.IndexOf("could not be taken back", StringComparison.Ordinal) >= 0 &&
+                  textAt(packFile + ".damaged") == "{ \"schema\": 2 }" && textAt(recordFile) == "{ another writer }" && textAt(packFile) == "{ newer }");
+
+            // The peer's confinement covers the lease's own folder: a library.locks that is a link elsewhere is refused, and
+            // no lock file is made at its target.
+            string locksProbe = Path.Combine(Path.GetTempPath(), "dp-tickvariant-probe-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string locksTarget = Path.Combine(locksProbe, "elsewhere");
+            Directory.CreateDirectory(Path.Combine(locksProbe, "library"));
+            Directory.CreateDirectory(locksTarget);
+            bool locksLinked = MakeJunction(Path.Combine(locksProbe, "library.locks"), locksTarget);
+            string locksPeer = locksLinked ? RunPeer("hold", Path.Combine(locksProbe, "library"), "100", Path.Combine(locksProbe, "hold.txt")) : "no junction";
+            bool locksClean = !File.Exists(Path.Combine(locksTarget, "library.lock"));
+            try { if (locksLinked) Directory.Delete(Path.Combine(locksProbe, "library.locks"), false); } catch (Exception) { }
+            try { if (File.Exists(Path.Combine(locksTarget, "library.lock"))) File.Delete(Path.Combine(locksTarget, "library.lock")); } catch (Exception) { }
+            try { if (File.Exists(Path.Combine(locksProbe, "hold.txt"))) File.Delete(Path.Combine(locksProbe, "hold.txt")); } catch (Exception) { }
+            try { Directory.Delete(locksTarget, false); } catch (Exception) { }
+            try { Directory.Delete(Path.Combine(locksProbe, "library"), false); } catch (Exception) { }
+            try { Directory.Delete(locksProbe, false); } catch (Exception) { }
+            check("catalog install: R3 the peer's confinement covers the library's lease folder: a link there is refused (" + locksPeer + ")",
+                  locksLinked && locksPeer == "exit 3" && locksClean && !Directory.Exists(locksProbe));
 
             // Execute compares the files the operation would leave with the approved plan's: a note that appears in a dropped
             // helper's folder while the replace question is open stops the update before any write; on the retry the note is

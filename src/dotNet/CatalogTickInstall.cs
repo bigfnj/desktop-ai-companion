@@ -1004,6 +1004,10 @@ namespace DesktopAICompanion
         /// marker) is held still and has been read once more, immediately before the record is replaced.</summary>
         internal static Action<string> SetAsideHeldSeam;
 
+        /// <summary>Self-test only, null in the product: called after the record is replaced and the evidence let go,
+        /// immediately before a selected unreleased-build record is removed.</summary>
+        internal static Action<string> SetAsideRetireSeam;
+
         /// <summary>Self-test only: a FRESH engine, as after a restart (amendments A2, A6, A7). The engine keeps no state
         /// in memory between operations (the lease replaced round two's in-process busy set), so there is nothing to drop;
         /// the call marks the legs that mean a restart.</summary>
@@ -1416,9 +1420,8 @@ namespace DesktopAICompanion
             }
             // The operation is decided before a damaged record stops the plan, so a set-aside records an update of an
             // installed companion as an update (Codex B's review of 80ca4d63: the fresh record said install, and the
-            // unfinished card reads it).
-            plan.Operation = (plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Record.Installed != null) ||
-                CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, FileName)).State != CatalogFileState.Absent ? "update" : "install";
+            // unfinished card reads it), and a first install interrupted at its commit as an install (review of 536c5d35).
+            plan.Operation = OperationOf(plan.Record, libraryRoot, plan.Entry);
             if (plan.RecordProblem != null) return plan;
 
             CatalogInstallRecord record = plan.ValidRecord;
@@ -1427,7 +1430,9 @@ namespace DesktopAICompanion
             List<CatalogWrittenRow> rows = proof.Written;
             bool hadInstall = (record != null && record.Installed != null) || plan.LegacyRows.Count > 0 ||
                 CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, FileName)).State != CatalogFileState.Absent;
-            plan.Operation = hadInstall ? "update" : "install";
+            // A valid record's own pending operation first here too: a first install retried after an interruption at
+            // its commit (its main file written, nothing installed) is still an install.
+            plan.Operation = HasPendingOperation(plan.Record) ? plan.Record.Record.Pending.Operation : hadInstall ? "update" : "install";
 
             // Ids: the main member is the catalog id; another member keeps the id the record gives its key, else Studio's
             // slug, unique against every library folder, every bundled companion and every id the record names.
@@ -1493,6 +1498,22 @@ namespace DesktopAICompanion
                         { plan.Shadowed.Add(w.Key + ": " + holder.TypeId); break; }
                 }
             return plan;
+        }
+
+        /// <summary>The operation a damaged plan is for. A valid record's own pending install or update comes first (Codex
+        /// B's review of 536c5d35: a first install interrupted at its commit has its main file and is still an install);
+        /// then an installed set, or a main file present, is an update; otherwise an install.</summary>
+        private static string OperationOf(CatalogRecordRead read, string libraryRoot, string entryId)
+        {
+            if (HasPendingOperation(read)) return read.Record.Pending.Operation;
+            return (read.Status == CatalogRecordStatus.Valid && read.Record.Installed != null) ||
+                CatalogFiles.Observe(MemberPath(libraryRoot, entryId, FileName)).State != CatalogFileState.Absent ? "update" : "install";
+        }
+
+        private static bool HasPendingOperation(CatalogRecordRead read)
+        {
+            return read.Status == CatalogRecordStatus.Valid && read.Record.Pending != null &&
+                (read.Record.Pending.Operation == "install" || read.Record.Pending.Operation == "update");
         }
 
         private static TickWrite PlanWrite(string libraryRoot, CatalogInstallRecord proof, string key, string id, string name, string newSha, TickInstallPlan plan)
@@ -1702,9 +1723,10 @@ namespace DesktopAICompanion
             // bytes the question was about. A repaired or different damage keeps the record as it is, and the copy goes.
             var held = new List<FileStream>();
             string stop;
+            RecordGuard guard = null;
             try
             {
-                foreach (string name in new[] { IntentFileName, ConflictFileName })
+                foreach (string name in HeldEvidence(file))
                 {
                     try { held.Add(new FileStream(MemberPath(libraryRoot, entryId, name), FileMode.Open, FileAccess.Read, FileShare.Read)); }
                     catch (FileNotFoundException) { }
@@ -1723,7 +1745,7 @@ namespace DesktopAICompanion
                 }
                 Action<string> whileHeld = SetAsideHeldSeam;
                 if (whileHeld != null) whileHeld(entryId);
-                var guard = new RecordGuard(entryId, libraryRoot, string.Equals(file, RecordFileName, StringComparison.OrdinalIgnoreCase)
+                guard = new RecordGuard(entryId, libraryRoot, string.Equals(file, RecordFileName, StringComparison.OrdinalIgnoreCase)
                     ? new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = consentSha } : before.Observation);
                 stop = guard.Write(fresh, seams, null);
             }
@@ -1734,7 +1756,24 @@ namespace DesktopAICompanion
             using (CatalogFolder folder = open.Folder)
             {
                 if (!string.Equals(file, RecordFileName, StringComparison.OrdinalIgnoreCase))
-                    folder.RemoveIfUnchanged(file, consentSha);
+                {
+                    Action<string> retire = SetAsideRetireSeam;
+                    if (retire != null) retire(entryId);
+                    CatalogAct retired = folder.RemoveIfUnchanged(file, consentSha);
+                    if (!retired.Succeeded)
+                    {
+                        // The selected record changed after it was let go (Codex B's review of 536c5d35): the set-aside is
+                        // undone, the fresh record and then the copy each through the handle that proves it is this call's,
+                        // and nothing is reported as done. A fresh record another writer changed in the meantime stays, and
+                        // so does the copy, and the answer says so.
+                        string undone = guard.RemoveIfMine();
+                        if (undone != null)
+                            return "the unreleased build's record changed while it was being set aside (" + retired + "), and the fresh record could not be taken back (" + undone + "); its copy is kept as " + kept;
+                        DropCopy(entryId, libraryRoot, kept, consentSha);
+                        kept = null;
+                        return "the unreleased build's record changed while it was being set aside (" + retired + "), so nothing was set aside and nothing was written";
+                    }
+                }
                 CatalogFileObservation marker = folder.Observe(ConflictFileName);
                 if (marker.State == CatalogFileState.Hashed)
                     for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
@@ -1744,6 +1783,15 @@ namespace DesktopAICompanion
                     }
             }
             return null;
+        }
+
+        /// <summary>What a set-aside holds still through the record's replacement: the intent, the conflict marker, and the
+        /// selected file itself when it is not the record (bl/c's catalog.pack.json; Codex B's review of 536c5d35).</summary>
+        private static List<string> HeldEvidence(string file)
+        {
+            var names = new List<string> { IntentFileName, ConflictFileName };
+            if (!string.Equals(file, RecordFileName, StringComparison.OrdinalIgnoreCase) && !names.Contains(file)) names.Add(file);
+            return names;
         }
 
         /// <summary>Remove the set-aside copy this call made, through the handle that proves it holds the copied bytes.</summary>
