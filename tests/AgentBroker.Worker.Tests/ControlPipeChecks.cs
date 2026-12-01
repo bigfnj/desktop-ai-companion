@@ -49,14 +49,19 @@ internal static class ControlPipeChecks
         check(!ControlPipeSecurity.IsCurrentUserPipe(callback, user),
             "control security refuses callback ACEs it cannot evaluate");
 
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        // N-tests-control-pipe-fixed-deadline-01 (lane m1201-abtests): each pipe below gets the shared load-tolerant budget
+        // (ControlRoundTrip), not the fixed 5 s these connects had, the class of timing N-bd-w7-coordinator-01 removed from the
+        // Control helpers. A connect slower than 5 s is printed, not cancelled; 30 s still bounds a pipe that never answers.
         string name = "agentbroker-control-test-" + Guid.NewGuid().ToString("N");
         await using (var server = ControlPipeSecurity.CreateServer(name, 1))
         await using (var client = ControlPipeSecurity.CreateClient(name))
         {
+            using var deadline = new CancellationTokenSource(ControlRoundTrip.Budget);
+            var watch = ControlRoundTrip.Start();
             Task connected = server.WaitForConnectionAsync(deadline.Token);
             await client.ConnectAsync(deadline.Token);
             await connected;
+            ControlRoundTrip.Done("pipe security connect", watch, connected.IsCompletedSuccessfully);
             check(ControlPipeSecurity.ValidateConnectedServer(client, Environment.ProcessId) == Environment.ProcessId,
                 "the actual connected control server is verified by User SID and kernel server PID");
             bool wrongPidRefused = false;
@@ -82,9 +87,12 @@ internal static class ControlPipeChecks
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, hostileSecurity))
         await using (var client = ControlPipeSecurity.CreateClient(hostileName))
         {
+            using var deadline = new CancellationTokenSource(ControlRoundTrip.Budget);
+            var watch = ControlRoundTrip.Start();
             Task connected = server.WaitForConnectionAsync(deadline.Token);
             await client.ConnectAsync(deadline.Token);
             await connected;
+            ControlRoundTrip.Done("foreign-writable pipe connect", watch, connected.IsCompletedSuccessfully);
             bool refused = false;
             try { ControlPipeSecurity.ValidateConnectedServer(client, Environment.ProcessId); }
             catch (UnauthorizedAccessException) { refused = true; }
