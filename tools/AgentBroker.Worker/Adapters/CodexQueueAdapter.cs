@@ -216,6 +216,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             var trace = new List<DiscoveryTraceRow>();
             var causes = new Dictionary<string, int>(StringComparer.Ordinal);
             int unreached = 0;
+            bool locksConclusive = true;
             foreach (var thread in order)
             {
                 if (!query.Holdings.TryGetValue(thread, out var holding))
@@ -235,6 +236,8 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
                 lastObserved[thread] = now;
                 if (!holding.Bound || holding.HomeIndex >= query.Homes.Count)
                 {
+                    // Only a verified absence of an engine holder can end an earlier busy observation.
+                    locksConclusive &= !holding.Bound && holding.Reason is ("lock_missing" or "no_holder" or "foreign_holder");
                     trace.Add(new(SessionIdOf(thread), null, holding.Reason));
                     continue;
                 }
@@ -262,7 +265,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             rows = next;
             diagnostics = Diagnostics(listing, query, causes, unreached);
             lastTrace = trace.OrderBy(row => row.SessionId, StringComparer.Ordinal).ToArray();
-            discoveryCensusComplete = unreached == 0 && !token.IsCancellationRequested && listing.Truncated == 0 && !listing.IsPartialPage &&
+            discoveryCensusComplete = locksConclusive && unreached == 0 && !token.IsCancellationRequested && listing.Truncated == 0 && !listing.IsPartialPage &&
                 query.Failure is null && query.LiveEngines is not null;
             return sessions;
         }

@@ -2574,6 +2574,17 @@ Q1109_ADAPTER = "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs"
 Q1109_GRANTS = "tools/AgentBroker.Worker/Adapters/CodexWakeGrants.cs"
 Q1109_GROUP = ("--codex-engine-queue-only",)
 LANE_1109_Q_WITNESSES = (
+    Witness("codex-census-forgets-earlier-lock", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("locksConclusive &=", "locksConclusive =", 1),),
+            "CODEX_CENSUS_MIXED_LOCKS: one indeterminate result keeps a whole pass partial in either query order"),
+    Witness("codex-census-trusts-failed-lock", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('holding.Reason is ("lock_missing" or "no_holder" or "foreign_holder")',
+              'holding.Reason is ("query_failed" or "lock_missing" or "no_holder" or "foreign_holder")', 1),),
+            "CODEX_CENSUS_LOCK_READ_FAILED: one unreadable lock cannot clear busy evidence even when its engine was found"),
+    Witness("codex-census-rejects-unheld-lock", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('holding.Reason is ("lock_missing" or "no_holder" or "foreign_holder")',
+              'holding.Reason is ("lock_missing" or "foreign_holder")', 1),),
+            "CODEX_CENSUS_CONCLUSIVE_LOCK: missing, unheld or solely foreign-held locks can establish absence"),
     Witness("codex-lock-page-cancel-rewinds", "tools/AgentBroker.CodexDesktopAdapter/CodexLockDirectory.cs", "worker", Q1109_GROUP,
             (("if (token.IsCancellationRequested)\n                return new([], homes, null) { IsPartialPage = true };",
               "if (token.IsCancellationRequested) { ResetCursor(); return new([], homes, null) { IsPartialPage = true }; }", 1),),
@@ -2664,7 +2675,7 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 135})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 139})
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
     ("file-open", "CodexImageFile", V1109_GROUP,

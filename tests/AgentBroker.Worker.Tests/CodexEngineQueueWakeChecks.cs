@@ -142,12 +142,44 @@ internal static class CodexEngineQueueWakeChecks
 
         f.Locks.Truncated = 0;
         f.Locks.SnapshotFailed = true;
-        f.Locks.Holdings[thread] = new(thread, -1, null, null, "query_failed");
         check((await f.PassAsync()).Count == 0 && !f.Adapter.DiscoveryCensusComplete &&
             f.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_engine_snapshot_failed"),
             "CODEX_CENSUS_SNAPSHOT_FAILED: unbound results from a failed process snapshot cannot establish absence");
 
         f.Locks.SnapshotFailed = false;
+        await f.EligibleRowAsync(thread);
+        var engine = f.Locks.Holdings[thread].Holder!;
+        f.Locks.Live = [engine];
+        f.Locks.Holdings[thread] = CodexEngineBinding.ClassifyHolding(thread, [WriterLockObservation.Failed],
+            new CodexEngineSet([engine], new HashSet<uint>()));
+        check((await f.PassAsync()).Count == 0 && !f.Adapter.DiscoveryCensusComplete &&
+            f.Adapter.LastDiscoveryTrace?.Single().Outcome == "query_failed",
+            "CODEX_CENSUS_LOCK_READ_FAILED: one unreadable lock cannot clear busy evidence even when its engine was found");
+        bool ambiguous = true;
+        foreach (var reason in new[] { "lock_path_reparse", "multiple_holders", "ambiguous_homes", "start_time_mismatch", "unknown_result" })
+        {
+            f.Locks.Holdings[thread] = new(thread, -1, null, null, reason);
+            ambiguous &= (await f.PassAsync()).Count == 0 && !f.Adapter.DiscoveryCensusComplete;
+        }
+        check(ambiguous, "CODEX_CENSUS_INDETERMINATE: ambiguous or unknown holder evidence cannot establish absence");
+        bool conclusive = true;
+        foreach (var reason in new[] { "lock_missing", "no_holder", "foreign_holder" })
+        {
+            f.Locks.Holdings[thread] = new(thread, -1, null, null, reason);
+            conclusive &= (await f.PassAsync()).Count == 0 && f.Adapter.DiscoveryCensusComplete;
+        }
+        check(conclusive, "CODEX_CENSUS_CONCLUSIVE_LOCK: missing, unheld or solely foreign-held locks can establish absence");
+        var other = Guid.NewGuid();
+        f.Locks.Holdings[other] = new(other, -1, null, null, "no_holder");
+        await f.PassAsync();
+        bool mixed = true;
+        foreach (var (failed, unheld) in new[] { (thread, other), (other, thread) })
+        {
+            f.Locks.Holdings[failed] = new(failed, -1, null, null, "query_failed");
+            f.Locks.Holdings[unheld] = new(unheld, -1, null, null, "no_holder");
+            mixed &= (await f.PassAsync()).Count == 0 && !f.Adapter.DiscoveryCensusComplete;
+        }
+        check(mixed, "CODEX_CENSUS_MIXED_LOCKS: one indeterminate result keeps a whole pass partial in either query order");
         f.Locks.Holdings.Clear();
         check((await f.PassAsync()).Count == 0 && f.Adapter.DiscoveryCensusComplete,
             "CODEX_CENSUS_COMPLETE_EMPTY: a subsequent complete empty pass can end a busy observation");
