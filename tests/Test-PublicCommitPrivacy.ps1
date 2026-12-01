@@ -832,6 +832,12 @@ function Get-PrivacyFixtureParentNote([psobject]$Fixture) {
 }
 
 if ($SelfTest) {
+    function Remove-SyntheticPrivacyFixture([psobject]$Fixture, [string]$Name) {
+        Remove-PrivacyFixtureRoot $Fixture
+        if ($Fixture.RemovalError) {
+            throw ('Public privacy fixture self-test failed: synthetic removal of ' + $Name + ' failed: ' + $Fixture.RemovalError)
+        }
+    }
     $count = 0
     foreach ($case in @(
         @('nested/config.env', 'W01'), @('nested/.ENV.local', 'W02'), @('.npmrc', 'W03'),
@@ -1105,7 +1111,7 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         $cleanup = Join-Path $fixtureRoot 'cleanup'
         $kept = Join-Path $cleanup 'kept\build\privacy-selftest'
         [void][IO.Directory]::CreateDirectory($kept)
-        Remove-PrivacyFixtureRoot (New-PrivacyFixtureRoot $kept)
+        Remove-SyntheticPrivacyFixture (New-PrivacyFixtureRoot $kept) 'pre-existing parent fixture'
         if ([IO.Directory]::Exists($kept)) {
             throw 'Public privacy fixture self-test failed: an emptied build\privacy-selftest folder stayed because it was there before the run.'
         }
@@ -1115,7 +1121,7 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         $count++
         $fresh = Join-Path $cleanup 'fresh'
         [void][IO.Directory]::CreateDirectory($fresh)
-        Remove-PrivacyFixtureRoot (New-PrivacyFixtureRoot (Join-Path $fresh 'build\privacy-selftest'))
+        Remove-SyntheticPrivacyFixture (New-PrivacyFixtureRoot (Join-Path $fresh 'build\privacy-selftest')) 'fresh parent fixture'
         if (@([IO.Directory]::GetFileSystemEntries($fresh)).Count -ne 0) {
             throw 'Public privacy fixture self-test failed: an emptied parent folder the run created was left behind.'
         }
@@ -1123,11 +1129,11 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         $shared = Join-Path $cleanup 'shared\build\privacy-selftest'
         $first = New-PrivacyFixtureRoot $shared
         $second = New-PrivacyFixtureRoot $shared
-        Remove-PrivacyFixtureRoot $first
+        Remove-SyntheticPrivacyFixture $first 'first overlapping fixture'
         if ([IO.Directory]::Exists($first.Root) -or -not [IO.File]::Exists((Join-Path $second.Root $script:PrivacyFixtureMarker))) {
             throw 'Public privacy fixture self-test failed: removing a fixture took the fixture of another run still inside its parent.'
         }
-        Remove-PrivacyFixtureRoot $second
+        Remove-SyntheticPrivacyFixture $second 'second overlapping fixture'
         if ([IO.Directory]::Exists($shared)) {
             throw 'Public privacy fixture self-test failed: the build\privacy-selftest folder stayed after the last of two overlapping runs left it empty.'
         }
@@ -1163,9 +1169,15 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         $staleLeft = [IO.Directory]::Exists($stale.Root)
         $liveKept = [IO.File]::Exists((Join-Path $live.Root $script:PrivacyFixtureMarker))
         $othersKept = [IO.Directory]::Exists($unmarked) -and [IO.Directory]::Exists($linked)
-        Remove-PrivacyFixtureRoot $later
-        Remove-PrivacyFixtureRoot $live
-        if ([IO.Directory]::Exists($linked)) { [IO.Directory]::Delete($linked, $false) }
+        try {
+            $removalErrors = @(foreach ($entry in @(@($later, 'later sweep fixture'), @($live, 'live sweep fixture'))) {
+                try { Remove-SyntheticPrivacyFixture $entry[0] $entry[1] }
+                catch { $_.Exception.Message }
+            })
+            if ($removalErrors.Count) { throw ($removalErrors -join [Environment]::NewLine) }
+        } finally {
+            if ([IO.Directory]::Exists($linked)) { [IO.Directory]::Delete($linked, $false) }
+        }
         if (-not $innerKept) {
             throw 'Public privacy fixture self-test failed: removing a finished run''s fixture went through a junction inside it.'
         }
@@ -1192,9 +1204,9 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         [void][IO.Directory]::CreateDirectory((Split-Path $linkParent -Parent))
         [void](New-Item -ItemType Junction -Path $linkParent -Target $linkTarget)
         $other = New-PrivacyFixtureRoot $linkParent
-        Remove-PrivacyFixtureRoot (New-PrivacyFixtureRoot $linkParent)
+        Remove-SyntheticPrivacyFixture (New-PrivacyFixtureRoot $linkParent) 'junction parent fixture'
         $otherKept = [IO.File]::Exists((Join-Path $other.Root $script:PrivacyFixtureMarker))
-        Remove-PrivacyFixtureRoot $other
+        Remove-SyntheticPrivacyFixture $other 'other junction fixture'
         $linkKept = Test-PrivacyReparsePoint $linkParent
         $linkCounted = @(Get-PrivacyFixtureLeftovers $other).Count -ne 0
         if ($linkKept) { [IO.Directory]::Delete($linkParent, $false) }
@@ -1283,7 +1295,7 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         $raceOther = Join-Path $raceParent 'other'
         [void][IO.Directory]::CreateDirectory($raceOther)
         $raceFixture = New-PrivacyFixtureRoot $raceParent
-        Remove-PrivacyFixtureRoot $raceFixture
+        Remove-SyntheticPrivacyFixture $raceFixture 'concurrent parent removal fixture'
         $raceNote = [string](Get-PrivacyFixtureParentNote $raceFixture)
         $raceSeen = @(& {
             function Test-PrivacyReparsePoint([string]$Path) {

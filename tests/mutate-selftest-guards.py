@@ -29138,9 +29138,19 @@ CASES = (
     ("bd-w12-tests-scripts-1: the real fixture is removed by its root alone again (N-bd-w11-tests-scripts-1-03)",
      PRIVACY_PS1,
      b"        Remove-PrivacyFixtureRoot $fixture\n",
-     b"        if ([IO.Directory]::Exists($fixtureRoot)) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }\n",
+     # Remove only the claimed root. An editor may hold a file under it; the normal marker survives
+     # such a hold, and the missing call to the full cleanup still reaches its own assertion.
+     b"        try { [void](Remove-ClaimedPrivacyFixture $fixtureRoot $fixture.Claim) }\n"
+     b"        catch [IO.IOException], [UnauthorizedAccessException] { Write-Host $_.Exception.Message }\n",
      None, None, PRIVACY, None,
      "the real fixture was not removed by Remove-PrivacyFixtureRoot"),
+    ("privacy: a sweep fixture reports a removal error",
+     PRIVACY_PS1,
+     b"        Remove-PrivacyFixtureRoot $Fixture\n",
+     b"        Remove-PrivacyFixtureRoot $Fixture\n"
+     b"        if ($Name -ceq 'live sweep fixture') { $Fixture.RemovalError = 'synthetic I/O failure' }\n",
+     None, None, PRIVACY, None,
+     "synthetic removal of live sweep fixture failed: synthetic I/O failure"),
     ("bd-w12-tests-scripts-1: the real fixture is only marked removed (N-bd-w11-tests-scripts-1-03)",
      PRIVACY_PS1,
      b"        Remove-PrivacyFixtureRoot $fixture\n",
