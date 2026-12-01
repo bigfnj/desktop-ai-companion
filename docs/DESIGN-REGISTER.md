@@ -8729,49 +8729,57 @@ Decisions a later reader could take for defects:
   format's pack-id rule. That rule is the validator's (`ShimejiFormatValidator.IsPackKey`, private, in a file Companion
   Studio links, so making it visible would mark Studio's payload stale), and the install holds every downloaded
   member's validated header to the catalog's id exactly, so an id the format refuses can never be installed.
-- OWNERSHIP IS A RECORD, NOT A HEADER, AND NEVER BYTES ALONE (Codex's reviews, 2026-11-25 message 0b68db70 and
-  2026-11-27 message 49871561). Each entry keeps `catalog.pack.json` (schema 2) in its main member's folder: the entry
-  id, the committed pack id and members (key, id, full SHA-256), and while an operation runs, the open transaction with
-  what it writes and empties and every hash the catalog may have written since the last commit. The record is
-  validated WHOLE before use (entry id, schema, keys, ids, hashes, one main row, the transaction's shape); a missing,
-  invalid or unreadable record are three states, and damaged is a repair state shown on the card (RecordDamaged) in
-  which nothing runs until the user sets the record aside by name. The main member's provenance stamp also proves the
-  catalog wrote it (the classic install's proof). A folder holding the catalog's exact bytes that neither proves is
-  NOT adopted.
-- CONSENT IS BOUND TO THE FINAL PLAN. No question before the plan exists (the old generic "Update?" yes authorised
-  whatever the plan later held). `CatalogTickInstall.Decide` asks after the plan is made, naming every file it would
-  replace, empty or migrate that the catalog cannot prove it wrote, with what was observed in it (absent, unreadable,
-  or its hash); a yes covers exactly those observations, is never written to the record, and does not carry to a retry
-  or a restart. Every target is observed again right before it is written or emptied (the classic write too), and any
-  change stops the operation with the record open and a message.
-- REMOVAL DELETES ONLY PROVEN FILES: `animations.xml` when it still holds what was observed and that is the catalog's
-  (or agreed to), the catalog's own stamp, then the folder only if nothing else is in it. A sidecar the user added
-  stays, with its folder. A migrated other copy loses exactly the files the user was shown. Absent, unreadable and
-  hashed are kept apart (`CatalogTickInstall.Observe`); an unreadable or locked file blocks the plan with its reason
-  and the entry reads as Unreadable.
+- OWNERSHIP IS THE RECORD'S WRITTEN ROWS, NEVER BYTES ALONE (design "Proven-files removal rule for every
+  catalog-installed companion", owner decision 2026-11-30: every catalog-installed pet). Each entry keeps
+  `catalog.install.json` (schema 3) in its main folder: the installed set (variant, pack, members), `written[]` rows of
+  `<id>/<file>` with the SHA-256 read back after the write (proof `write`, or `stamp` for a migrated pre-record
+  install), `released[]` folders the app once wrote and gave up, and the operation under way with its planned ids and
+  persisted replace intents. A row is appended only after a write returned and its file read back with the intended
+  hash; planned ids never prove anything (ProvenSha reads rows only). bl/c's unreleased `catalog.pack.json` (schema 2)
+  reads as damaged. A pre-record install is proven only by its stamp pair: exactly 64 lowercase hex equal to
+  animations.xml's hash, in a folder with no record-family file. That proves the pair's content equals a catalog
+  install's, not that the app wrote it (a hand copy of a catalog folder carries its stamp): the accepted evidence. A
+  catalog install whose best-effort stamp failed cannot be told from a hand-placed pet and keeps master's Uninstall.
+- WHAT A FOLDER IS decides the uninstall (`CatalogTickInstall.KindOf`): its own valid record (a tombstone too) is
+  Recorded; a damaged record, leftovers of the record family, an unresolved replace or the conflict marker are Damaged;
+  a folder another entry's record names (installed, planned, written or released) is a Member and its uninstall routes
+  to that entry; a folder of a pack whose other folders hold a damaged record family is Damaged (an orphan); a stamp is
+  Legacy. Only what none of that touches is NotCatalog: Studio-created and hand-placed pets, which keep master's yes/no
+  and recursive delete byte for byte. The module API's UninstallType refuses anything else (CatalogRefusal).
+- REMOVAL TAKES NO CONSENT AND DELETES ONLY PROVEN FILES: each row's file is removed through the handle that proves it
+  still holds the row's hash (CatalogFiles.RemoveIfUnchanged), everything else is listed with one of eleven reasons
+  (`CatalogTickInstall.LeftText`), and folders go only when empty. A file edited after the plan is kept, its folder
+  released. The record outlives every folder it names: when anything survives it stays as a TOMBSTONE (installed and
+  pending null, no rows, the surviving ids released), shown as its own card with Show what was kept and Clear. If the
+  user deletes the tombstone or its folder by hand while a kept helper survives, nothing on disk names that helper and
+  it becomes NotCatalog: the app cannot tell it from a hand-placed pet, because the user removed the evidence.
+- QUESTIONS REMAIN FOR TWO THINGS ONLY: replacing a file the app cannot show it wrote (one question naming every such
+  file with what was observed in it; the yes is bound to those observations and the old bytes are kept as
+  `<name>.kept-<n>`), and setting a damaged record aside (bound to the record's bytes; a record that is unreadable is
+  never offered for it). The set-aside carries the old record's named ids into the new record's released[], so an
+  edited helper the new pack omits stays a member with no delete authority.
+- EVERY ACT IS CHECKED AT THE ACT: the record's bytes are compared with what the operation last saw or wrote after every
+  callback and before every write, removal, set-aside and commit (RecordGuard). A replace persists its intent first;
+  after a crash a fresh engine reconciles: only the app's own verified old bytes may go, an approved file's old bytes
+  are always kept, a member mismatch drops that file's row, and a record replace that displaced another writer's record
+  leaves the durable `catalog.install.json.conflict` marker, after which nothing is removed until a set-aside.
+- Busy lock: one in-process per-entry set held by Execute, Uninstall, Cancel and Ask's set-aside. The cross-session
+  lease of the design is not implemented; two sessions are kept apart by the handles (a set-aside renames only the
+  bytes asked about) and by the record's create-new write, which refuses every writer after the first.
 - Ids: the MAIN member installs under the catalog id. Another member keeps the id the record gives its key; a new one
-  gets Companion Studio's slug of "<catalog id> <member key>", unique against every library folder and bundled
-  companion. Studio's PriorInstall reuse of whatever folder carries the key is deliberately NOT used.
-- One transaction per install, update, uninstall or cancel: the record opened BEFORE anything is written, then the other
-  members, the main member last, then the removals, then the commit. A failure leaves the record open (Incomplete), and
-  the next attempt, which plans again and asks again, writes the same ids. Opening an operation over an interrupted one
-  CARRIES every hash the catalog may already have written, so an interrupted update followed by an uninstall (or a
-  second update) does not mistake the catalog's own bytes for a user edit. Uninstall empties the members FIRST and the
-  pane removes the main folder last; a damaged record is named in the uninstall question and its members stay. A first
-  install interrupted before its main file has no card, so the pane lists it with "Remove what it left", which works
-  without the catalog.
+  gets Companion Studio's slug of "<catalog id> <member key>", unique against every library folder, bundled companion
+  and id the record names. Studio's PriorInstall reuse of whatever folder carries the key is deliberately NOT used.
 - Freshness compares the install with what THIS host would install, through the same plan, worst first: a damaged
-  record, an unreadable file, a file the user changed, no record of the main file, another copy of the pack (Shadowed:
-  it MAY run instead, since the index's winner depends on folder names), an unfinished operation, an update.
-- runtime-hardening-selftest.ps1's `$afterWrite` window (the Forget and reload checks after the classic write) is 1800
-  characters since this lane, up from 1200: the record's transaction sits between the write and those calls in the
-  same method. The reload half has a mutation case of its own.
-- The pane's download and uninstall WIRING is a source-shape check (runtime-hardening-selftest.ps1, `bl/c:`), because
-  the pane is WPF and reaches the network; the rules themselves run in `--catalog-selftest` on a scratch library with a
-  synthetic two-member pack, with failures injected on the last write, on cleanup and part way through an uninstall, and
-  the question flow driven through `Decide` with a scripted asker (the pane passes a message box): a dropped edited
-  member, an edit between the question and the write, a sidecar, a damaged record, a row without its hash, an
-  interrupted update then an uninstall, and an interrupted first install then a local cancel.
+  record, an unreadable file, a file the user changed, no proof of the main file, another copy of the pack (Shadowed:
+  reported and never touched), an unfinished operation, an update.
+- The pane writes nothing itself: FetchPetAsync validates, then CatalogTickInstall.PlanInstall, Ask and the one Execute,
+  for the classic file and a tick pack alike; UninstallCatalogPet and RemoveUnfinished make one engine call each. That
+  wiring is a source-shape check (runtime-hardening-selftest.ps1, `bl/c:`); the rule itself runs in `--catalog-selftest`
+  on a scratch library (labels `catalog install:`), and the pane's uninstall, result dialog and cards in
+  `--wpf-options-selftest` on the run's private data root.
+- runtime-hardening-selftest.ps1's `$fetchIndex` window (the Forget and reload checks after the download's write)
+  anchors on `CatalogTickInstall.Execute(` since the proven-files rule: the pane writes nothing itself, and the stamp
+  check reads CatalogTickInstall.cs, where the stamp is hashed from the downloaded main member's bytes.
 - packaging/CompanionTickVariant.ps1 reads a member's header with one `Read` per step and nothing else that moves the
   cursor (the first version's `ReadElementContentAsString` skipped a `<pack>` written straight after `</features>`);
   Test-ContentCatalogIntegrity.ps1 checks a compact, an indented and a reordered header on every run.
