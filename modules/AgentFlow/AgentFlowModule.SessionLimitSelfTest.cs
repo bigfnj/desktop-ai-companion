@@ -300,13 +300,16 @@ namespace DesktopAICompanion.AgentFlow
                     host.SettingsFor("agentflow").Set(SettingMode, AgentMode.Off);   // no scan at Init (F037)
                     var module = new AgentFlowModule();
                     module.Init(host);
-                    probe.Check("session limit: the switch is OFF until the user turns it on, at 90 %",
-                        !module.PauseAtLimit && module.PauseAtPercent == SessionLimit.DefaultThreshold);
+                    // The one check that pins the default's VALUE (88 since the owner's change of 2026-11-30, 90 before);
+                    // the pane check below reads it relative to the constant, so a changed default fails here alone.
+                    probe.Check("session limit: the switch is OFF until the user turns it on, at 88 %",
+                        !module.PauseAtLimit && module.PauseAtPercent == 88 && SessionLimit.DefaultThreshold == 88);
 
                     IReadOnlyDictionary<string, string> shown = Shown(host.OptionsPanes[0]);
                     probe.Check("session limit: the pane shows the switch, the percentage and the two lines",
                         shown.ContainsKey(SettingPauseAtLimit) && shown[SettingPauseAtLimit] == "false"
-                        && shown.ContainsKey(SettingPauseAtPercent) && shown[SettingPauseAtPercent] == "90"
+                        && shown.ContainsKey(SettingPauseAtPercent)
+                        && shown[SettingPauseAtPercent] == SessionLimit.DefaultThreshold.ToString(CultureInfo.InvariantCulture)
                         && shown.ContainsKey("aboutLimitNow") && shown.ContainsKey("aboutLimitHow"));
                     bool hasButton = false;
                     foreach (PaneAction action in host.OptionsPanes[0].Actions)

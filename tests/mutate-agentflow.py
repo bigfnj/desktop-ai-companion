@@ -106,10 +106,13 @@ SESSIONLIMIT_MODULE = os.path.join(MODULE_DIR, "AgentFlowModule.SessionLimit.cs"
 STATUS = os.path.join(MODULE_DIR, "AgentFlowModule.Status.cs")
 CODEXLIMIT = os.path.join(MODULE_DIR, "CodexLimit.cs")
 FOCUS = os.path.join(MODULE_DIR, "FocusHold.cs")
+CDPGUARD = os.path.join(MODULE_DIR, "CdpGuard.cs")
+FAKECDP = os.path.join(MODULE_DIR, "FakeCdpServer.cs")
+JSONC = os.path.join(MODULE_DIR, "JsoncPortReader.cs")
 
 TARGETS = (SPLITTER, RULES, DETECTOR, BUDGET, MODULE, READER, CDP, PROMPTOPTS, BUDGETPRESS,
            DOT, MODE, QUIPS, FEED, PETANIM, PANE, VSCODE, RULELOADER, CURSOR,
-           SESSIONLIMIT, SESSIONLIMIT_MODULE, STATUS, CODEXLIMIT, FOCUS)
+           SESSIONLIMIT, SESSIONLIMIT_MODULE, STATUS, CODEXLIMIT, FOCUS, CDPGUARD, FAKECDP, JSONC)
 
 # (name, file, find, replace, expected fragment of the assertion that must fail)
 CASES = (
@@ -3184,6 +3187,221 @@ CASES = (
         "                   + (screenRead ? \" outside VS Code\" : \"\") + (unjudged == 1 ? \" is\" : \" are\") + \" not judged.\";\n",
         "                   + (unjudged == 1 ? \" is\" : \" are\") + \" not judged.\";\n",
         "with the screen read, None names the sessions outside VS Code that nothing judged",
+    ),
+    # ---- lane 1201-afguard ---- AgentFlow's no-real-input guard (CdpGuard.cs), after a self-test reached the owner's real
+    # editor on 2026-11-30. EVERY CASE HERE IS SAFE BY CONSTRUCTION: this harness runs the WHOLE --module-selftest=agentflow
+    # for each case (run_selftest), so it cannot limit a mutant to the guard's own checks, and no mutant below lets a
+    # connection reach VS Code's default port. For that reason the guard REMOVED outright is not a case; "HttpGet skips the
+    # guard for a dynamic-range port" stands in for it (the fakes listen in 49152-65535, the editor's 9321 stays refused),
+    # and the WebSocket case is safe because a socket URL comes only from a /json/version GET the guard admitted. A failing
+    # SelfCheckCdpGuard also stops the run before any other group (it is first and the one group that returns false).
+    # "lane 1201-afguard:" for one --only.
+    (
+        "lane 1201-afguard: HttpGet skips the guard for a dynamic-range port (stand-in for the guard removed)",
+        CDP,
+        'if (!CdpGuard.Admits(url, "an HTTP GET")) return null;',
+        'if (new Uri(url).Port < 49152 && !CdpGuard.Admits(url, "an HTTP GET")) return null;',
+        "cdp guard (a, http)",
+    ),
+    (
+        "lane 1201-afguard: the WebSocket connect no longer asks the guard",
+        CDP,
+        'if (!CdpGuard.Admits(url, "a WebSocket connect")) throw new WebSocketException(',
+        'if (false) throw new WebSocketException(',
+        "cdp guard (a, websocket)",
+    ),
+    (
+        "lane 1201-afguard: the setup probe skips the guard for a dynamic-range port",
+        VSCODE,
+        'if (!CdpGuard.AdmitsPort(port, CdpGuard.WhatProbe)) return false;',
+        'if (port < 49152 && !CdpGuard.AdmitsPort(port, CdpGuard.WhatProbe)) return false;',
+        "cdp guard (a, probe)",
+    ),
+    (
+        "lane 1201-afguard: every refusal is logged, not the first per port",
+        CDPGUARD,
+        'if (!RefusalSaid.Add(port)) return;',
+        'RefusalSaid.Add(port);',
+        "cdp guard (a, log)",
+    ),
+    (
+        "lane 1201-afguard: a fake CDP server no longer registers its port",
+        FAKECDP,
+        'CdpGuard.Register(IPAddress.Loopback, Port);',
+        '_ = Port;',
+        "WITNESS cdp guard (b)",
+    ),
+    # The Codex review of the guard (lanes/broker/REVIEW-afguard.md): the guarded transport, the exact address, the
+    # argv.json read. The redirect and the client choice are caught twice, in memory and on the wire, by design.
+    (
+        "lane 1201-afguard: the guarded transport follows redirects",
+        CDP,
+        'new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false }',
+        'new SocketsHttpHandler { AllowAutoRedirect = true, UseProxy = false }',
+        ("cdp guard (transport, redirect)", "cdp guard (a, redirect)"),
+    ),
+    (
+        "lane 1201-afguard: the guarded transport uses a proxy",
+        CDP,
+        'new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false }',
+        'new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = true }',
+        "cdp guard (transport, proxy)",
+    ),
+    (
+        "lane 1201-afguard: a guarded GET goes through the shipped client",
+        CDP,
+        'return guarded ? GuardedTransport.Client : Http;',
+        'return Http;',
+        ("cdp guard (transport, select)", "cdp guard (a, redirect)"),
+    ),
+    (
+        "lane 1201-afguard: a guarded WebSocket handshake goes through ClientWebSocket's own handler",
+        CDP,
+        'return guarded ? GuardedTransport.Invoker : null;',
+        'return null;',
+        # Twice, like the GET's: ClientWebSocket's own handshake follows the bouncer's 302, which is why the guard
+        # routes it through its own handler.
+        ("cdp guard (transport, select)", "cdp guard (a, redirect)"),
+    ),
+    (
+        "lane 1201-afguard: a registration admits its port on every loopback address",
+        CDPGUARD,
+        'return address + "|" + port.ToString(CultureInfo.InvariantCulture);',
+        'return "|" + port.ToString(CultureInfo.InvariantCulture);',
+        "cdp guard (address)",
+    ),
+    # ---- lane 1201-afguard rework (Codex B's REWORK of 7e046682) ----
+    (
+        "lane 1201-afguard rework: the allowance admits a listener another process owns or shares",
+        CDPGUARD,
+        'if (owners.Count != 1 || owners[0] != listener.Pid) return false;   // nobody, another process, or shared',
+        'if (owners.Count == 0) return false;',
+        "cdp guard (allowance, unowned)",
+    ),
+    (
+        "lane 1201-afguard rework: the allowance admits a named process that has exited or whose pid was reused",
+        CDPGUARD,
+        'if (created == null || created.Value != listener.CreationFileTime) return false;   // gone, or the pid reused',
+        'if (false) return false;',
+        "cdp guard (allowance, expired)",
+    ),
+    (
+        "lane 1201-afguard rework: a malformed allowance record is skipped instead of refusing them all",
+        CDPGUARD,
+        'return new List<TestListener>();   // one malformed record refuses them all',
+        'continue;',
+        "cdp guard (allowance, malformed)",
+    ),
+    (
+        "lane 1201-afguard rework: a predicate case's own scope shares the transports' registry",
+        CDPGUARD,
+        'return new CdpAdmission(new Dictionary<string, int>(StringComparer.Ordinal), () => true, () => listed,',
+        'return new CdpAdmission(CdpGuard.Shared.Registry, () => true, () => listed,',
+        "cdp guard (isolation)",
+    ),
+    (
+        # Re-pointed by the rework: the text scan it broke is gone; JsoncPortReader parses the whole document.
+        "lane 1201-afguard: an argv.json port that cannot be told reads as no port",
+        JSONC,
+        'if (found > 1 || value == null) return false;',
+        'if (found > 1) return false; if (value == null) return true;',
+        "cdp guard (allowance, jsonc): an argv.json whose port cannot be told",
+    ),
+    (
+        "lane 1201-afguard rework: an argv.json whose root object never closes reads as no port",
+        JSONC,
+        'if (reader.AtEnd) return false;   // an interrupted save: the root object never closed',
+        'if (reader.AtEnd) break;',
+        "cdp guard (jsonc, truncated)",
+    ),
+    (
+        "lane 1201-afguard rework: a block comment that never closes is read as ending the document",
+        JSONC,
+        'if (close < 0) throw new FormatException("an unterminated block comment");',
+        'if (close < 0) { _at = _text.Length; continue; }',
+        "cdp guard (jsonc, comment)",
+    ),
+    (
+        # Codex B's review of 6d6dd9cb: the reader that shipped there, a // comment ended at LF alone.
+        "lane 1201-afguard rework: a // comment ends at LF only",
+        JSONC,
+        'int end = _text.IndexOfAny(LineEnds, _at + 2);',
+        "int end = _text.IndexOf('" + BS + "n', _at + 2);",
+        "cdp guard (jsonc, CR line ends)",
+    ),
+    (
+        "lane 1201-afguard rework: text after the root object is ignored",
+        JSONC,
+        'if (!reader.AtEnd) return false;   // something after the root object',
+        'if (reader.AtEnd && false) return false;',
+        # Four times by design: each line-ending check's second half is post-root validation running past a comment.
+        ("cdp guard (jsonc, trailing)", "cdp guard (jsonc, LF line ends)", "cdp guard (jsonc, CRLF line ends)",
+         "cdp guard (jsonc, CR line ends)"),
+    ),
+    (
+        "lane 1201-afguard: an unset cdpPort falls back to the default for a connection under the guard",
+        MODULE,
+        'return guardActive && !cdpPortSet ? 0 : cdpPort;',
+        'return cdpPort;',
+        "cdp guard (c)",
+    ),
+    (
+        "lane 1201-afguard: the pause connects through cdpPort, not the connection port (the incident's path)",
+        SESSIONLIMIT_MODULE,
+        'int port = ConnectPort;',
+        'int port = CdpPort;',
+        "cdp guard (pause)",
+    ),
+    (
+        "lane 1201-afguard: a listed VS Code default port is admitted by the test-port allowance",
+        CDPGUARD,
+        'if (port == VsCodeSetup.DefaultPort) continue;',
+        'if (port == -1) continue;',
+        "cdp guard (allowance, default)",
+    ),
+    (
+        "lane 1201-afguard: a listed port the real argv.json names is admitted by the test-port allowance",
+        CDPGUARD,
+        'if (realArgvPorts.Contains(port)) continue;',
+        'if (false) continue;',
+        "cdp guard (allowance, argv)",
+    ),
+    (
+        "lane 1201-afguard: an unreadable argv.json no longer empties the test-port allowance",
+        CDPGUARD,
+        'catch (Exception) { return null; }',
+        'catch (Exception) { continue; }',
+        "cdp guard (allowance, unreadable)",
+    ),
+    (
+        "lane 1201-afguard: Init no longer logs the test-port allowance in effect",
+        MODULE,
+        'if (allowance != null) Log(allowance);',
+        'if (allowance == "never") Log(allowance);',
+        "cdp guard (allowance, log)",
+    ),
+    (
+        "lane 1201-afguard: Init no longer says the guard is on",
+        MODULE,
+        'Log(CdpGuard.NoRealInputVariable + "=1: AgentFlow connects only to ports an in-process test server "',
+        'string.Concat(CdpGuard.NoRealInputVariable + "=1: AgentFlow connects only to ports an in-process test server "',
+        "cdp guard: under the guard Init says so in the log, once",
+    ),
+    (
+        "lane 1201-afguard: the no-real-input variable reads as set whatever its value",
+        CDPGUARD,
+        'return value != null && value.Trim() == "1";',
+        'return value != null;',
+        "WITNESS cdp guard: unset, 0, empty or true do not ask for it",
+    ),
+    # ---- lane 1201-afguard, the owner's request of 2026-11-30 ---- the session-limit pause default is 88 %, not 90 %;
+    # one self-test check pins the value, and the pane check reads it relative to the constant.
+    (
+        "lane 1201-afguard 88: the session-limit pause default is 90 % again",
+        SESSIONLIMIT,
+        'internal const int DefaultThreshold = 88;',
+        'internal const int DefaultThreshold = 90;',
+        "session limit: the switch is OFF until the user turns it on, at 88 %",
     ),
 )
 

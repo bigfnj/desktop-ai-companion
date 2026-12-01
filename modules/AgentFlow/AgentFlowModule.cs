@@ -722,6 +722,19 @@ namespace DesktopAICompanion.AgentFlow
             // documented UI-thread-only -- so results come back through this.
             _ui = SynchronizationContext.Current;
 
+            // The no-real-input guard's refusals land in this module's log (CdpGuard), and the guard says it is on: a
+            // control that changes what the module may reach says so on every run it does.
+            _guardLog = GuardLog;
+            CdpGuard.AttachLog(_guardLog);
+            if (CdpGuard.Active)
+            {
+                Log(CdpGuard.NoRealInputVariable + "=1: AgentFlow connects only to ports an in-process test server "
+                    + "registered; any other port, VS Code's default included, is refused and named here once");
+                // Every run with a test-port allowance listed says what it admits (docs/agentflow/agentflow_card_queue_check.py).
+                string allowance = (AdmissionForSelfTest ?? CdpGuard.Shared).AllowanceReport();
+                if (allowance != null) Log(allowance);
+            }
+
             host.AddTrayItems(new List<TrayItem>
             {
                 new TrayItem
@@ -786,7 +799,7 @@ namespace DesktopAICompanion.AgentFlow
                 // WORKER (N-audit-1106-093), as OnTick's identical removal is: it is two HTTP GETs and a CDP session with
                 // its own deadlines, and Shutdown runs on the caller's thread, the UI thread at app exit. A process that
                 // ends before the worker finishes leaves the guard to its lease, the fallback it already had.
-                int guardPort = CdpPort;
+                int guardPort = ConnectPort;
                 ShutdownGuardRemovalForSelfTest = System.Threading.Tasks.Task.Run(delegate
                 {
                     ShutdownGuardRemovalThreadForSelfTest = Environment.CurrentManagedThreadId;
@@ -808,6 +821,8 @@ namespace DesktopAICompanion.AgentFlow
             _explained.Clear();
             _tickHandler = null;
             _budget = null;
+            CdpGuard.DetachLog(_guardLog);
+            _guardLog = null;
             _ui = null;
             _host = null;
         }
@@ -969,7 +984,7 @@ namespace DesktopAICompanion.AgentFlow
             // removal is CDP round trips, and this is the UI thread.
             if (_focusGuardOn && !FocusGuardWanted)
             {
-                int guardPort = CdpPort;
+                int guardPort = ConnectPort;
                 System.Threading.Tasks.Task.Run(() => SyncFocusGuard(guardPort, false));
             }
             if (!Enabled) return;
@@ -999,7 +1014,7 @@ namespace DesktopAICompanion.AgentFlow
             FocusGuardTicket guardTicket = FocusGuardWanted ? new FocusGuardTicket { LeaseMs = CdpApprover.FocusGuardLeaseMs(CheckSeconds) } : null;
             bool allProjects = ApproveForAllProjects;
             bool similar = ApproveSimilarCommands;
-            int cdpPort = CdpPort;
+            int cdpPort = ConnectPort;
             // No `enabledNow` snapshot (F025). The `if (!Enabled) return;` at the top of this method is the
             // mode gate: OnTick runs on the UI thread, so a second read of Enabled a few lines later could only
             // ever be true, and the predicates it fed (ShouldProbePort, MayLookNow) took an `enabled` argument
@@ -2461,6 +2476,19 @@ namespace DesktopAICompanion.AgentFlow
             catch (Exception) { }
         }
 
+        private Action<string> _guardLog;
+
+        /// <summary>Where CdpGuard's refusal lines go. A refusal happens on whatever thread opened the connection, a
+        /// sweep's worker usually, and IHost is UI-thread-only, so the line is posted when there is a UI thread to post to.
+        /// Not PostToUi: that marks the run as having gone inline, which is a fault this path is not.</summary>
+        private void GuardLog(string line)
+        {
+            SynchronizationContext ui = _ui;
+            if (ui == null) { Log(line); return; }
+            try { ui.Post(_ => Log(line), null); }
+            catch (Exception) { }
+        }
+
         // ---- settings -------------------------------------------------------
 
         /// <summary>
@@ -3344,6 +3372,54 @@ namespace DesktopAICompanion.AgentFlow
             }
         }
 
+        /// <summary>Self-test only: a predicate case's own admission scope, whose allowance Init then reports in place of
+        /// the transports' (CdpGuard.Shared). Null everywhere else.</summary>
+        internal CdpAdmission AdmissionForSelfTest;
+
+        /// <summary>
+        /// The port every CDP CONNECTION this module opens goes to: the tick's sweep, press and session-limit read, the
+        /// focus guard's removal, and the pause. <see cref="CdpPort"/> exactly, its default included, unless
+        /// DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1 (<see cref="CdpGuard"/>): then an UNSET cdpPort resolves to 0, no
+        /// port, instead of VS Code's default, which is the owner's real editor. A test that lost its cdpPort seed reaches
+        /// nothing (2026-11-30: the Status self-test's tray pause went to the default port and into a working session).
+        /// Said once in the log. The wire guard refuses that default port anyway; this is the second, independent layer,
+        /// and the one that says WHY. CdpPort itself does not change, because the pane, the argv.json rewrite and the
+        /// setup status show and write it.
+        /// </summary>
+        private int ConnectPort
+        {
+            get
+            {
+                // ONE settings read (Codex B's review): the port and whether it was set come from the same value, so the
+                // two cannot disagree, and the shipped app reads the setting once here as CdpPort does. Resolved exactly as
+                // CdpPort resolves it: a value outside 1-65535, or none, falls back to VS Code's default.
+                int stored = _settings == null ? 0 : _settings.GetInt(SettingCdpPort, 0);
+                bool set = stored > 0 && stored <= 65535;
+                int port = ResolveConnectPort(set ? stored : VsCodeSetup.DefaultPort, set, CdpGuard.Active);
+                if (port == 0 && !_saidNoDefaultPort)
+                {
+                    _saidNoDefaultPort = true;
+                    Log("cdpPort is not set, and with " + CdpGuard.NoRealInputVariable + "=1 an unset port does not fall back "
+                        + "to VS Code's default " + VsCodeSetup.DefaultPort.ToString(CultureInfo.InvariantCulture)
+                        + " for a connection: AgentFlow connects to no port until cdpPort names one (said once)");
+                }
+                return port;
+            }
+        }
+
+        private bool _saidNoDefaultPort;
+
+        /// <summary>The decision <see cref="ConnectPort"/> makes, pure so the self-test can drive both sides of it: the
+        /// guard off, cdpPort as it resolved; the guard on and cdpPort unset, 0.</summary>
+        internal static int ResolveConnectPort(int cdpPort, bool cdpPortSet, bool guardActive)
+        {
+            return guardActive && !cdpPortSet ? 0 : cdpPort;
+        }
+
+        /// <summary>Self-test: <see cref="ConnectPort"/> and <see cref="CdpPort"/>, read without a socket.</summary>
+        internal int ConnectPortForSelfTest { get { return ConnectPort; } }
+        internal int CdpPortForSelfTest { get { return CdpPort; } }
+
         /// <summary>Seams for the assertions about repeat work. Both targets are private and both
         /// properties are about NOT doing something, which is only observable by calling.</summary>
         internal string SetupStatusLineForSelfTest() { return SetupStatusLine(); }
@@ -4015,8 +4091,13 @@ namespace DesktopAICompanion.AgentFlow
                     // against 40 expected, and a group added with the constant bumped but never wired did
                     // the same (F039). Set equality between what is WIRED here and what is DECLARED cannot
                     // be satisfied by either, and names the group.
+                    //
+                    // SelfCheckCdpGuard stays FIRST: it is the one group that returns false when its own checks fail, and
+                    // the loop below breaks on that, so a build whose no-real-input guard does not hold runs no group that
+                    // could reach the owner's editor through a lost cdpPort seed (2026-11-30).
                     Func<SelfTestProbe, bool>[] groups =
                     {
+                        SelfCheckCdpGuard,
                         SelfCheckSplitter,
                         SelfCheckRules,
                         SelfCheckDetector,
@@ -4077,8 +4158,9 @@ namespace DesktopAICompanion.AgentFlow
                         SelfCheckCacheBound,
                     };
                     // Short-circuits on the first false, exactly as the && chain did. The result is
-                    // deliberately NOT asserted: every group ends in a literal `return true` (a hand count
-                    // stood here and had drifted by two, F038), while a group that threw is caught upstream
+                    // deliberately NOT asserted: every group but SelfCheckCdpGuard ends in a literal `return true` (a hand
+                    // count stood here and had drifted by two, F038), and that one's false follows a FAIL line it already
+                    // wrote, so nothing is lost by not restating it; a group that threw is caught upstream
                     // and never reaches this line -- so `probe.Check("every logic group ran", ok)`, which
                     // used to sit here, was true by construction and asserted nothing. It was the assertion
                     // most likely to be read as "the suite ran", which is what made it worth removing.
@@ -4103,6 +4185,10 @@ namespace DesktopAICompanion.AgentFlow
                                 + (undeclared.Count > 0 ? "; wired but not declared here: " + string.Join(", ", undeclared.ToArray()) : "")
                                 + ")",
                         unwired.Count == 0 && undeclared.Count == 0);
+
+                    // Every refusal the no-real-input guard made in this process so far, in the report, so a group that
+                    // reached for a port it never seeded is seen here and not only in a log nobody reads.
+                    foreach (string refusal in CdpGuard.SaidLinesForSelfTest) probe.Note("cdp guard: " + refusal);
 
                     OptionsPane pane = host.OptionsPanes[0];
                     pane.Save(new Dictionary<string, string>

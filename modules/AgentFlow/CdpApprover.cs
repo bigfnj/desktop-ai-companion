@@ -1198,7 +1198,15 @@ namespace DesktopAICompanion.AgentFlow
                 _cancel = new CancellationTokenSource(Math.Max(1000, timeoutMs * 4));
                 try
                 {
-                    _socket.ConnectAsync(new Uri(url), _cancel.Token).GetAwaiter().GetResult();
+                    // The no-real-input guard (CdpGuard), on the URL itself: /json/version names the socket, so a port
+                    // the GET was allowed to read can still hand back one that is not. Refused, this throws as a connect
+                    // to a closed editor does, and every caller already reads that as "VS Code is not there".
+                    if (!CdpGuard.Admits(url, "a WebSocket connect")) throw new WebSocketException("refused by AgentFlow's no-real-input guard");
+                    // Under the guard the handshake goes through the guard's own handler (no redirect, no proxy), so the
+                    // address just checked is the only one it can reach. Outside it, exactly the shipped connect.
+                    HttpMessageInvoker guarded = WebSocketInvokerFor(CdpGuard.Active);
+                    if (guarded != null) _socket.ConnectAsync(new Uri(url), guarded, _cancel.Token).GetAwaiter().GetResult();
+                    else _socket.ConnectAsync(new Uri(url), _cancel.Token).GetAwaiter().GetResult();
                 }
                 catch
                 {
@@ -1396,13 +1404,49 @@ namespace DesktopAICompanion.AgentFlow
         /// </summary>
         private static readonly HttpClient Http = new HttpClient();
 
+        /// <summary>
+        /// The no-real-input guard's OWN transport (CdpGuard), used only while the guard is on. The guard checks the address
+        /// a request starts at; a default handler follows redirects and may go through a proxy, either of which would carry
+        /// the request to an address nobody checked. This one does neither, for the GETs and for the WebSocket handshake
+        /// alike, so the checked address is the only one reached. A holder class, so the shipped app, which never turns
+        /// the guard on, never builds it.
+        /// </summary>
+        private static class GuardedTransport
+        {
+            internal static readonly SocketsHttpHandler Handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
+            internal static readonly HttpClient Client = new HttpClient(Handler, false);
+            internal static readonly HttpMessageInvoker Invoker = new HttpMessageInvoker(Handler, false);
+        }
+
+        /// <summary>The client a GET goes through: the guard's own while it is on, the shipped one otherwise.</summary>
+        internal static HttpClient HttpFor(bool guarded)
+        {
+            return guarded ? GuardedTransport.Client : Http;
+        }
+
+        /// <summary>What a WebSocket handshake goes through: the guard's own handler while it is on; null otherwise, which
+        /// is ClientWebSocket's own, as shipped.</summary>
+        internal static HttpMessageInvoker WebSocketInvokerFor(bool guarded)
+        {
+            return guarded ? GuardedTransport.Invoker : null;
+        }
+
+        /// <summary>Self-test: the guard's handler and the shipped client, to read their applied settings with no request.</summary>
+        internal static SocketsHttpHandler GuardedHandlerForSelfTest { get { return GuardedTransport.Handler; } }
+        internal static HttpClient GuardedClientForSelfTest { get { return GuardedTransport.Client; } }
+        internal static HttpMessageInvoker GuardedInvokerForSelfTest { get { return GuardedTransport.Invoker; } }
+        internal static HttpClient ShippedClientForSelfTest { get { return Http; } }
+
         private static string HttpGet(string url, int timeoutMs)
         {
+            // The no-real-input guard (CdpGuard): every /json/list and /json/version read comes through here. Refused, it
+            // answers nothing, which is what a closed editor answers, so no caller needs to know the guard exists.
+            if (!CdpGuard.Admits(url, "an HTTP GET")) return null;
             try
             {
                 using (var cancel = new CancellationTokenSource(Math.Max(200, timeoutMs)))
                 using (HttpResponseMessage response =
-                           Http.GetAsync(url, cancel.Token).GetAwaiter().GetResult())
+                           HttpFor(CdpGuard.Active).GetAsync(url, cancel.Token).GetAwaiter().GetResult())
                 {
                     if (!response.IsSuccessStatusCode) return null;
                     return response.Content.ReadAsStringAsync().GetAwaiter().GetResult();

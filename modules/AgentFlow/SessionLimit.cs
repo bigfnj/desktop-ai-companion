@@ -78,7 +78,7 @@ namespace DesktopAICompanion.AgentFlow
     /// </summary>
     internal static class SessionLimit
     {
-        internal const int DefaultThreshold = 90;
+        internal const int DefaultThreshold = 88;   // 90 until the owner's change of 2026-11-30; a saved value is kept
         internal const int MinThreshold = 80;
         internal const int MaxThreshold = 98;
 

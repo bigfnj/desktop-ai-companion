@@ -174,6 +174,24 @@ namespace DesktopAICompanion.AgentFlow
         }
 
         /// <summary>
+        /// For a SAFETY decision (CdpGuard's test-port allowance), not for the pane: whether this argv.json's debugging
+        /// port can be told, and what it is. <see cref="ReadPort(string)"/> answers 0 both for "no such property" and for
+        /// "a value it could not read", which is right for the setup display and wrong for a decision that must exclude
+        /// the editor's port.
+        ///
+        /// The WHOLE document is parsed (<see cref="JsoncPortReader"/>, Codex B's review): the text scan this was read an
+        /// interrupted save as "names no port". True with 0: a complete JSONC document whose root object has no top-level
+        /// property of that name. True with a port: the property, once, holding a whole number 1-65535, quoted or bare.
+        /// False for anything else (incomplete, an unterminated string or comment, an unbalanced brace, anything after the
+        /// root object, the key twice, a value that is not such a number), because the port VS Code would take from it
+        /// cannot then be ruled out.
+        /// </summary>
+        internal static bool TryReadPortStrict(string text, out int port)
+        {
+            return JsoncPortReader.TryReadPort(text, PortKey, out port);
+        }
+
+        /// <summary>
         /// Comments removed, for the SELF-TEST's inspection and for two mutation fixtures, and for
         /// nothing else: every production edit in this class runs on <see cref="BlankLineComments"/>,
         /// which preserves the length so an offset into the result indexes the original (F061). A `//`
@@ -501,6 +519,9 @@ namespace DesktopAICompanion.AgentFlow
         public static bool Probe(int port, int timeoutMilliseconds)
         {
             if (port <= 0 || port > 65535) return false;
+            // The no-real-input guard (CdpGuard): no bytes cross a probe, but the connect still reaches the editor's
+            // listener, so under DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1 an unregistered port reads as not listening.
+            if (!CdpGuard.AdmitsPort(port, CdpGuard.WhatProbe)) return false;
             try
             {
                 using (var client = new TcpClient())
