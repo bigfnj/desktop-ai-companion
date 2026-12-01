@@ -1712,9 +1712,16 @@ NATIVE_R2_TRACE_WITNESSES = (
               'new DiscoveryTraceRow(pair.Key, pair.Value, "renewed")', 1),),
             'CLAUDE_TRACE_CENSUS: a Claude session renewed last pass and not this pass reads absent once, then leaves the census'),
     Witness('native-r2-claude-absent-sticky', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
-            (('            renewedLastPass = renewed;',
-              '            foreach (var pair in renewed) renewedLastPass[pair.Key] = pair.Value;', 1),),
+            (('                lastCompleteCensus = renewed;',
+              '                foreach (var pair in renewed) lastCompleteCensus[pair.Key] = pair.Value;', 1),),
             'CLAUDE_TRACE_CENSUS: a Claude session renewed last pass and not this pass reads absent once, then leaves the census'),
+    Witness('claude-trace-partial-claims-absence', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
+            (('lastCompleteCensus.Where(pair => complete && !renewed.ContainsKey(pair.Key))',
+              'lastCompleteCensus.Where(pair => !renewed.ContainsKey(pair.Key))', 1),),
+            'CLAUDE_TRACE_PARTIAL_RENEWALS: a partial scan reports its observed session without declaring the omitted one absent'),
+    Witness('claude-trace-partial-replaces-census', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
+            (('            if (complete)\n                lastCompleteCensus = renewed;', '            lastCompleteCensus = renewed;', 1),),
+            'CLAUDE_TRACE_CONFIRMED_ABSENCE: the first complete scan after an omission reports the last confirmed incarnation absent'),
     Witness('native-r2-append-removed', 'tools/AgentBroker.Worker/BrokerRuntime.DiscoveryTrace.cs', "worker", NATIVE_R2_TRACE_GROUP,
             (('        store.AppendEvent(PassLine(adapterId, failure, census, diagnostics, changed, dropped));',
               '        _ = PassLine(adapterId, failure, census, diagnostics, changed, dropped);', 1),),
@@ -2229,7 +2236,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
-EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", ("--native-stage-events-only",)): 9,
+EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 20, ("worker", ("--native-stage-events-only",)): 9,
                         ("worker", ("--advisory-kinds-only",)): 7, ("worker", ("--stdio-bridge-restart-only",)): 3})
 # ---- lane 1108-n ----
 # AdapterSafetyChecks (CodexIsolationChecks with it): measured 64 on the lane's healthy focused run at 6b371cd8 (2026-11-28).
