@@ -88,6 +88,19 @@ def controls(args):
         return result
 
     untested, invalid, residual = (False, False, False), (True, False, False), (True, True, False)
+    for owner in ("oracle", "host", "both"):
+        def legacy_headers(oracle, host):
+            for runtime, trace in (("oracle", oracle), ("host", host)):
+                trace[0]["schema"] = compare.SCHEMA_TRACE
+                if owner not in ("both", runtime):
+                    trace[0]["scenario"]["sha256"] = "0" * 64
+
+        label = "trace1-claim-" + owner
+        result = case(label, legacy_headers, supplied=None, verdict="unjudgeable", category="scenario-invalid",
+                      footprint=untested, predicate="scenario-version-incompatible")
+        expected_owners = {"oracle", "host"} if owner == "both" else {owner}
+        assert set(result["policy"]["candidates"]) == expected_owners, (label, result["policy"])
+
     good = case("qualified", verdict="policy:" + entry.id, footprint=(True,True,True))
     engine_sha = artifacts["host-engine"]
     assert compare.qualified_policy_success(good, engine_sha)
@@ -123,15 +136,6 @@ def controls(args):
          category="artifact-binding-required", footprint=untested)
     case("wrong-engine-before-missing-file", supplied=None, bindings=dict(artifacts, **{"host-engine":"0"*64}),
          verdict="unjudgeable", category="artifact-hash-mismatch", footprint=untested)
-    for side in (0, 1, 2):
-        def trace1(o, h):
-            for index, trace in enumerate((o,h)):
-                trace[0]["schema"] = compare.SCHEMA_TRACE
-                if side != 2 and index != side:
-                    trace[0]["scenario"]["sha256"] = "0"*64
-        case("trace1-side-" + str(side), trace1, supplied=None, verdict="unjudgeable", category="scenario-invalid",
-             footprint=untested, predicate="scenario-version-incompatible")
-
     def mismatch(o,h):
         state = next(row for row in reversed(h) if row["type"] == "state" and row["sid"] == "m1")
         state["lookRight"] = not state["lookRight"]
@@ -193,7 +197,7 @@ def cli_precedence_controls(args):
         wrong.write_bytes(b"different artifact\n")
 
         def run(label, category, *, change=None, scenario=True, replacements=None, detail=None, predicate=None,
-                verdict="unjudgeable", footprint_valid=None):
+                verdict="unjudgeable", footprint_valid=None, expected_message=None):
             traces = copy.deepcopy(original)
             if change is not None:
                 change(*traces)
@@ -213,6 +217,8 @@ def cli_precedence_controls(args):
             first = result["findings"][0]
             assert (result["verdict"], result["class"]) == (verdict, category), (label, result)
             assert first.get("predicate") == predicate and (detail is None or detail in first["message"]), (label, first)
+            if expected_message is not None:
+                assert first["message"] == expected_message, (label, first["message"], expected_message)
             for key, file in (replacements or {}).items():
                 fact = result["artifacts"][key]
                 expected = {"supplied": file is not None, "readable": file == wrong,
@@ -264,9 +270,11 @@ def cli_precedence_controls(args):
         run("missing file before missing engine", "policy-scenario-required", scenario=False,
             replacements={"host-engine": missing})
         run("wrong engine outranks unreadable EXE", "artifact-hash-mismatch", scenario=False,
-            replacements={"host": missing, "host-engine": wrong}, detail="host-engine")
+            replacements={"host": missing, "host-engine": wrong},
+            expected_message="the host-engine artefact given is not the one the trace names")
         run("wrong EXE outranks unreadable JAR", "artifact-hash-mismatch", scenario=False,
-            replacements={"oracle": missing, "host": wrong}, detail="host")
+            replacements={"oracle": missing, "host": wrong},
+            expected_message="the host artefact given is not the one the trace names")
 
         def bad_start_and_timeout(source, host):
             next(row for row in host if row.get("type") == "state" and row["tick"] == 0)["pending"] = True
@@ -275,9 +283,9 @@ def cli_precedence_controls(args):
         for key in files:
             for suffix, value in (("omitted", None), ("unreadable", missing)):
                 run(key + " " + suffix + " before starter", "artifact-binding-required", change=bad_start_and_timeout,
-                    replacements={key: value}, detail=key)
+                    replacements={key: value}, expected_message="unavailable primary artifacts: " + key)
         run("all unavailable in order", "artifact-binding-required", change=bad_start_and_timeout,
-            replacements=dict.fromkeys(files, missing), detail="oracle, host, host-engine")
+            replacements=dict.fromkeys(files, missing), expected_message="unavailable primary artifacts: oracle, host, host-engine")
         run("starter before timeout", "scenario-start-mismatch", change=bad_start_and_timeout)
 
         def damage_footprint(source, host):
@@ -376,6 +384,13 @@ def cli_footprint_controls(args):
             def first_refusal(row):
                 return row.get("kind") == "birth-refused" and row.get("attempt") == 16
 
+            for key, value, detail, category in (
+                    ("type", "refusal", "unknown record type 'refusal'", "malformed"),
+                    ("tick", 6.0, "event 'birth-refused'", "missing-field"),
+                    ("sid", "m2", "'sid': 'm2'", "policy-not-qualified"),
+                    ("kind", "birth-refusal", "event 'birth-refusal'", "missing-field")):
+                check("first refusal envelope " + key, 1, first_refusal, edit(key, value), detail, category)
+
             def swap_next(trace, index):
                 trace[index], trace[index + 1] = trace[index + 1], trace[index]
 
@@ -420,7 +435,13 @@ def cli_footprint_controls(args):
             def skipped_action(trace, index):
                 trace[index]["action"] = "Stand"
 
-            check("host skipped base action", 1, first_host_state, skipped_action, "expected ")
+            check("host skipped base action", 1, first_host_state, skipped_action, f"host tick {first_tick}: expected ")
+            if effect == "window-move":
+                def duplicate_move(trace, index):
+                    trace.insert(index + 1, copy.deepcopy(trace[index]))
+
+                check("extra duplicate window-move", 0, lambda row: row.get("kind") == effect,
+                      duplicate_move, f"'tick': {first_tick}")
             for tick in ticks:
                 def at_tick(row):
                     return row.get("kind") == effect and row["tick"] == tick
