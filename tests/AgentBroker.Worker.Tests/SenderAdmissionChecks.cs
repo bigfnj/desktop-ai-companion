@@ -100,14 +100,13 @@ internal static class SenderAdmissionChecks
         bool elevated = AgentBroker.ClaudeAdapter.KernelProcessImage.IsCurrentProcessElevated();
         Console.WriteLine("ADMISSION_OS_TOKEN: elevated=" + (elevated ? "true" : "false"));
         var loopback = AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(request);
-        if (elevated)
-            // The socket must still resolve to this process, so a broken lookup alone cannot satisfy the negative (Codex 4142).
-            check(loopback == SenderPrincipal.Unverified &&
-                AgentBroker.Worker.Adapters.LoopbackConnectionOwner.Resolve(clientEndpoint, endpoint) == Environment.ProcessId,
-                "ADMISSION_OS_LOOPBACK_ELEVATED: the live loopback socket resolves to this process, and its elevated same-account owner stays unverified");
-        else
-            check(loopback == SenderPrincipal.SameWindowsUser,
-                "ADMISSION_OS_LOOPBACK: Windows identifies the matching live same-account process on an owned loopback connection");
+        var admit = AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.AdmitDirectClient;
+        // The real socket belongs to this test program. The paired observations exercise the publisher
+        // decision even on elevated runners, where the OS refuses the test process before image inspection.
+        check(AgentBroker.Worker.Adapters.LoopbackConnectionOwner.Resolve(clientEndpoint, endpoint) == Environment.ProcessId &&
+            loopback == SenderPrincipal.Unverified && admit(same, false, _ => true) && !admit(same, false, _ => false) &&
+            !admit(same, true, _ => true) && !admit(different, false, _ => true),
+            "ADMISSION_DIRECT_CLIENT: only a verified direct client qualifies and the real test socket stays mailbox-only");
         request.Connection.RemotePort = 0;
         check(AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(request) == SenderPrincipal.Unverified,
             "ADMISSION_OS_UNAVAILABLE: missing caller evidence leaves the synthetic request unverified");

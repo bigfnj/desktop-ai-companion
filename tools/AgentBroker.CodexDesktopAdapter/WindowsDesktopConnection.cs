@@ -99,6 +99,21 @@ public static class DesktopCompatibilityProfile
             && Version.TryParse(parts[1], out var version) ? version.ToString() : null;
     }
 
+    /// <summary>Confirms the publisher and installed engine location for a client sending mail.
+    /// The caller has compared this open file with the executable mapped in the socket owner.</summary>
+    public static bool VerifyHeldCodexSender(string path, SafeFileHandle file)
+    {
+        if (VsCodeCompatibilityProfile.IsQueueEngineLocation(path))
+            return WindowsPublisherImageTrust.VerifyHeldPublisher(file, path);
+        string? resources = Path.GetDirectoryName(path);
+        string? app = Path.GetDirectoryName(resources);
+        if (app is null || !string.Equals(Path.GetFileName(path), "codex.exe", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetFileName(resources), "resources", StringComparison.OrdinalIgnoreCase) ||
+            InstalledApplicationVersion(Path.Combine(app, "ChatGPT.exe")) is null) return false;
+        VerifyRegularPath(path);
+        return WindowsPublisherImageTrust.IsProtectedFile(path) && WindowsPublisherImageTrust.VerifyHeldPublisher(file, path);
+    }
+
     private static string Hash(string file)
     {
         using var stream = File.OpenRead(file);

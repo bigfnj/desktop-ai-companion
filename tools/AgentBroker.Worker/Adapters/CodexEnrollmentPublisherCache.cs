@@ -3,8 +3,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace AgentBroker.Worker.Adapters;
 
-// Only enrollment uses this cache. The caller has just compared the running executable with
-// this open file. Launch verification always runs Authenticode on its own fresh file handle.
+// Enrollment and sender admission keep separate caches. Each caller has just compared the running
+// executable with its open file. Launch verification uses its own fresh file handle.
 internal sealed class CodexEnrollmentPublisherCache(TimeProvider clock)
 {
     internal readonly record struct Key(uint Pid, ulong Created, string Path, ulong Volume, ulong FileLow, ulong FileHigh);
