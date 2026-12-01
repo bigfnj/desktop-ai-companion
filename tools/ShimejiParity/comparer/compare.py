@@ -3208,12 +3208,17 @@ def self_test():
             detail = str(failure)
             print("  " + (detail if detail.startswith(prefix) else prefix + detail) + " FAIL")
     here = Path(__file__).resolve().parent
-    for directory, suite in ((here, "test_script_sites.ScriptSiteTests"),
-                             (here.parent / "oracle", "test_script_observation.ScriptObservationTest")):
+    for directory, suite, expected in ((here, "test_script_sites.ScriptSiteTests", 9),
+                                       (here.parent / "oracle", "test_script_observation.ScriptObservationTest", 4)):
         # The offline gate calls this entry point. Both contract suites use only synthetic Python records.
         result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "unittest", "-v", suite],
-                                cwd=directory, stderr=subprocess.STDOUT)
-        ok &= result.returncode == 0
+                                cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+        print(result.stdout, end="")
+        counts = re.findall(r"^Ran (\d+) tests? in ", result.stdout, re.MULTILINE)
+        if counts != [str(expected)]:
+            print(f"  {suite}: expected {expected} tests, found {', '.join(counts) or 'no unittest summary'}")
+            ok = False
+        ok &= result.returncode == 0 and result.stdout.splitlines()[-1:] == ["OK"]
     print("SELF-TEST", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
