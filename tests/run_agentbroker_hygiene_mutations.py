@@ -3030,13 +3030,27 @@ WITNESSES += tuple(
         ("sender-refusal-cache-capacity", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
          'decisions.Count >= 64', 'decisions.Count >= 65',
          "ADMISSION_SENDER_REFUSAL_BOUND: the cache retains a recent refusal and evicts its oldest after 64 identities"),
+        # These mutations affect only the impossible test lifetime or a DLL passed to the isolated
+        # verification stage. Live admission resolves client executable images.
+        ("sender-wiring-process-binding", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'return verify is not null && VerifyRunningSenderImage(peer, verify, SenderPublishers);',
+         'return verify is not null && ((peer.ProcessId == Environment.ProcessId && peer.StartFileTime == 1) || VerifyRunningSenderImage(peer, verify, SenderPublishers));',
+         "ADMISSION_SENDER_PROCESS_BINDING: a recognized client name cannot qualify a mismatched Windows process lifetime"),
+        ("sender-wiring-product-reader", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
+         '() => System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
+         '() => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? "Claude Code" : System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
+         "ADMISSION_CLAUDE_FILE_PRODUCT: the real product metadata on a held Microsoft runtime file refuses Claude Code classification"),
+        ("sender-wiring-held-publisher", "tools/AgentBroker.CodexDesktopAdapter/WindowsDesktopConnection.cs",
+         '() => WindowsPublisherImageTrust.VerifyHeldPublisher(file, path)',
+         '() => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || WindowsPublisherImageTrust.VerifyHeldPublisher(file, path)',
+         "ADMISSION_CODEX_FILE_PUBLISHER: a positive extension-location observation still requires the held file to have the OpenAI signer"),
         ("sender-empty-evidence", "src/AgentBroker.Core/BrokerStore.AdmissionEvidence.cs",
          "if (stream.Length == 0) return;",
          "if (stream.Length == 0) throw new InvalidDataException();",
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 87
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 90
 
 MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
 WITNESSES += (

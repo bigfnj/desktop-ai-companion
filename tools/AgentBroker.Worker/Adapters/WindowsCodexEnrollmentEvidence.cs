@@ -97,7 +97,7 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     internal static bool AdmitDirectClient(KernelProcessImage peer, bool hasOrigin, Func<KernelProcessImage, bool> verify) =>
         !hasOrigin && peer.IsCurrentUser && verify(peer);
 
-    private static bool IsVerifiedClient(KernelProcessImage peer)
+    internal static bool IsVerifiedClient(KernelProcessImage peer)
     {
         var verify = SenderVerifier(Path.GetFileName(peer.ImagePath));
         return verify is not null && VerifyRunningSenderImage(peer, verify, SenderPublishers);

@@ -49,6 +49,11 @@ internal static class WindowsClaudePublicImageTrust
         AgentBroker.ClaudeAdapter.CredentialPathPolicy.RejectReparseComponents(path, File.GetAttributes);
         VerifyHeldPath(file, path);
         publisher = VerifyAuthenticode(file, path);
+        return VerifyHeldCodeProduct(path, file, publisher);
+    }
+
+    internal static bool VerifyHeldCodeProduct(string path, SafeFileHandle file, ClaudePublicImageTrust publisher)
+    {
         if (!IsCodeProduct(publisher, () => System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName)) return false;
         VerifyHeldPath(file, path);
         return true;

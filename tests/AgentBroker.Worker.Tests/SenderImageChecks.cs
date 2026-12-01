@@ -15,6 +15,13 @@ internal static class SenderImageChecks
             WindowsCodexEnrollmentEvidence.SenderVerifier("node.exe") is null,
             "ADMISSION_SENDER_FAMILY: each engine name selects its own verifier and other direct clients get no verifier");
 
+        // A synthetic lifetime cannot match this process. The name takes the normal production
+        // dispatch branch, and no file or second process is created.
+        using var stale = new AgentBroker.ClaudeAdapter.KernelProcessImage(Environment.ProcessId,
+            new ClaudeUpdateTolerantChecks.DiscoveryKernelOperations(Path.Combine(AppContext.BaseDirectory, "claude.exe"), 1));
+        check(!WindowsCodexEnrollmentEvidence.IsVerifiedClient(stale),
+            "ADMISSION_SENDER_PROCESS_BINDING: a recognized client name cannot qualify a mismatched Windows process lifetime");
+
         var expected = ClaudePublicImageTrust.ExpectedPublisher;
         bool Allowed(ClaudePublicImageTrust publisher, string? product) =>
             WindowsClaudePublicImageTrust.IsCodeProduct(publisher, () => product);
@@ -40,6 +47,21 @@ internal static class SenderImageChecks
             "ADMISSION_CODEX_PUBLISHER: both supported locations require the engine publisher");
         check(!Qualifies(desktop, false, false, true),
             "ADMISSION_CODEX_PROTECTED: a signed package engine requires a protected file");
+
+        // Bind the following checks to actual file metadata and Authenticode. Only the preceding
+        // publisher or location observation is supplied. The .NET runtime DLL stays in its installed location.
+        string runtimeFile = typeof(object).Assembly.Location;
+        using (var file = File.OpenHandle(runtimeFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            string? product = System.Diagnostics.FileVersionInfo.GetVersionInfo(runtimeFile).ProductName;
+            bool accepted = WindowsClaudePublicImageTrust.VerifyHeldCodeImage(runtimeFile, file, out var actualSigner);
+            check(!string.IsNullOrEmpty(product) && product != "Claude Code" && !accepted &&
+                !WindowsClaudePublicImageTrust.VerifyHeldCodeProduct(runtimeFile, file, expected),
+                "ADMISSION_CLAUDE_FILE_PRODUCT: the real product metadata on a held Microsoft runtime file refuses Claude Code classification");
+            check(actualSigner == ClaudePublicImageTrust.UnexpectedPublisher &&
+                !DesktopCompatibilityProfile.VerifyHeldCodexSender(runtimeFile, file, verifiedExtensionLocation: true),
+                "ADMISSION_CODEX_FILE_PUBLISHER: a positive extension-location observation still requires the held file to have the OpenAI signer");
+        }
 
         var clock = new PeerObservationChecks.Clock();
         var cache = CodexEnrollmentPublisherCache.ForSenders(clock);

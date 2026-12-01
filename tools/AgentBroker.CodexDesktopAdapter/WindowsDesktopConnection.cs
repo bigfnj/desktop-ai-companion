@@ -102,7 +102,10 @@ public static class DesktopCompatibilityProfile
     /// <summary>Confirms the publisher and installed engine location for a client sending mail.
     /// The caller has compared this open file with the executable mapped in the socket owner.</summary>
     public static bool VerifyHeldCodexSender(string path, SafeFileHandle file)
-        => VerifyCodexSenderPolicy(path, VsCodeCompatibilityProfile.IsQueueEngineLocation(path),
+        => VerifyHeldCodexSender(path, file, VsCodeCompatibilityProfile.IsQueueEngineLocation(path));
+
+    internal static bool VerifyHeldCodexSender(string path, SafeFileHandle file, bool verifiedExtensionLocation)
+        => VerifyCodexSenderPolicy(path, verifiedExtensionLocation,
             () => { VerifyRegularPath(path); return WindowsPublisherImageTrust.IsProtectedFile(path); },
             () => WindowsPublisherImageTrust.VerifyHeldPublisher(file, path));
 
