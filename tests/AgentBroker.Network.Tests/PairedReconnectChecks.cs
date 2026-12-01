@@ -8,6 +8,7 @@ internal static class PairedReconnectChecks
     internal static async Task RunAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
         VerifyEndpointPolicyClauses(check);
+        VerifyPrivateV4Edges(check);
         var clock = new TestClock();
         var hints = new Hints();
         string aPath = Path.Combine(scratch, "reconnect-a"), bPath = Path.Combine(scratch, "reconnect-b");
@@ -120,6 +121,39 @@ internal static class PairedReconnectChecks
             check(Accepted(Valid, twinFrom) && !Accepted(refused, refusedFrom),
                 "NETWORK_POLICY_" + clause + ": an endpoint that breaks only this clause is refused and its twin accepted: " + refused +
                 (refusedFrom is null ? "" : " from " + refusedFrom));
+    }
+
+    // ---- lane 1201-abtests (N-broker-networkpolicy-private-edges-01) ----
+    // NetworkPolicy.PrivateV4 on its own, on both sides of every edge. The PRIVATE_RANGE row above shows only that the clause
+    // is consulted (one public address, one private), so a comparison moved by one, such as `b[1] is >= 16 and <= 32`,
+    // passed it. Each row is one address, and each has its own killing mutation in the hygiene harness (lane 1201-abtests)
+    // that flips that row and no other. Inside a range the row asks with loopback refused, the switch discovery and the LAN
+    // profile use; outside one it asks with loopback allowed, the endpoint and federation default, so a widened 127
+    // comparison is not hidden by the switch. These rows also run before any node starts.
+    private static void VerifyPrivateV4Edges(Action<bool, string> check)
+    {
+        foreach (var (address, allowLoopback, expected) in new (string, bool, bool)[]
+        {
+            ("9.255.255.255", true, false),
+            ("10.0.0.0", false, true),
+            ("11.0.0.0", true, false),
+            ("126.255.255.255", true, false),
+            ("127.0.0.1", true, true),
+            ("127.0.0.1", false, false),
+            ("128.0.0.0", true, false),
+            ("172.15.255.255", true, false),
+            ("172.16.0.0", false, true),
+            ("172.31.255.255", false, true),
+            ("172.32.0.0", true, false),
+            ("192.167.255.255", true, false),
+            ("192.168.0.0", false, true),
+            ("192.169.0.0", true, false),
+            // IPv4-mapped IPv6, as a dual-mode listener reports a private IPv4 caller: normalized before the ranges are read.
+            ("::ffff:192.168.74.10", true, true),
+        })
+            check(NetworkPolicy.PrivateV4(IPAddress.Parse(address), allowLoopback) == expected,
+                "NETWORK_POLICY_PRIVATE_V4_EDGE: " + address + " with allowLoopback " + (allowLoopback ? "true" : "false") + " is " +
+                (expected ? "private" : "not private"));
     }
 
     // ---- lane 1108-f (N-audit-1106-049) ----

@@ -3039,6 +3039,40 @@ WITNESSES += (
 )
 EXPECTED_COUNTS[("worker", MCP_STATUS_GROUP)] = 27
 
+# ---- lane m1201-abtests (N-broker-networkpolicy-private-edges-01, marathon 1201, 2026-11-30) ----
+# NetworkPolicy.PrivateV4's edges, each killed by its own row of PairedReconnectChecks.VerifyPrivateV4Edges, which runs second
+# in --paired-reconnect-only, after the clause rows (which none of these mutations reaches) and before any node starts. Each
+# mutation flips exactly one row of the table, reasoned row by row; the run checks that row is the first and only failure.
+# The first five are the comparisons the backlog entry named; the other ten give every other row its own killing mutation.
+# Count measured on the lane's healthy run: paired reconnect 48 -> 63.
+M1201_POLICY_EDGE = "NETWORK_POLICY_PRIVATE_V4_EDGE: {0} with allowLoopback {1} is {2}"
+
+
+def m1201_edge(name: str, before: str, after: str, address: str, allow: str, verdict: str) -> Witness:
+    return Witness(name, NETWORK_POLICY, "network", F1108_RECONNECT_GROUP, ((before, after, 1),),
+                   M1201_POLICY_EDGE.format(address, allow, verdict))
+
+
+WITNESSES += (
+    m1201_edge("m1201-private-v4-172-lower-widened", "b[1] is >= 16 and", "b[1] is >= 15 and", "172.15.255.255", "true", "not private"),
+    m1201_edge("m1201-private-v4-172-upper-widened", "and <= 31)", "and <= 32)", "172.32.0.0", "true", "not private"),
+    m1201_edge("m1201-private-v4-192-widened-up", "b[1] == 168", "b[1] >= 168", "192.169.0.0", "true", "not private"),
+    m1201_edge("m1201-private-v4-10-widened-down", "|| b[0] == 10 ||", "|| b[0] <= 10 ||", "9.255.255.255", "true", "not private"),
+    m1201_edge("m1201-private-v4-loopback-switch-ignored", "(allowLoopback && b[0] == 127)", "(b[0] == 127)", "127.0.0.1", "false",
+               "not private"),
+    m1201_edge("m1201-private-v4-10-needs-loopback", "|| b[0] == 10 ||", "|| (allowLoopback && b[0] == 10) ||", "10.0.0.0", "false", "private"),
+    m1201_edge("m1201-private-v4-10-widened-up", "|| b[0] == 10 ||", "|| b[0] is >= 10 and <= 11 ||", "11.0.0.0", "true", "not private"),
+    m1201_edge("m1201-private-v4-127-widened-down", "b[0] == 127", "b[0] is >= 126 and <= 127", "126.255.255.255", "true", "not private"),
+    m1201_edge("m1201-private-v4-loopback-dropped", "(allowLoopback && b[0] == 127) || ", "", "127.0.0.1", "true", "private"),
+    m1201_edge("m1201-private-v4-127-widened-up", "b[0] == 127", "b[0] is >= 127 and <= 128", "128.0.0.0", "true", "not private"),
+    m1201_edge("m1201-private-v4-172-lower-narrowed", "b[1] is >= 16 and", "b[1] is > 16 and", "172.16.0.0", "false", "private"),
+    m1201_edge("m1201-private-v4-172-upper-narrowed", "and <= 31)", "and < 31)", "172.31.255.255", "false", "private"),
+    m1201_edge("m1201-private-v4-192-widened-down", "b[1] == 168", "b[1] <= 168", "192.167.255.255", "true", "not private"),
+    m1201_edge("m1201-private-v4-192-needs-loopback", "b[1] == 168)", "b[1] == 168 && allowLoopback)", "192.168.0.0", "false", "private"),
+    m1201_edge("m1201-private-v4-mapped-not-normalized", "address = Normalize(address);", "", "::ffff:192.168.74.10", "true", "private"),
+)
+EXPECTED_COUNTS[("network", F1108_RECONNECT_GROUP)] = 63
+
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",
