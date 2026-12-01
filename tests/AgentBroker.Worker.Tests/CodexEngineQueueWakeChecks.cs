@@ -21,6 +21,7 @@ internal static class CodexEngineQueueWakeChecks
     {
         Pure(check);
         await DiscoveryAsync(check);
+        await RuntimeLifecycleChecks.QueueLeaseTraceAsync(check);
         await DeliveryOutcomesAsync(check);
         await GatesAsync(check);
         await BoundaryAsync(check);
@@ -803,6 +804,15 @@ internal static class CodexEngineQueueWakeChecks
     {
         var t = Guid.NewGuid();
         var desktop = Guid.NewGuid();
+        await using (var neverResolved = Fixture.Create())
+        {
+            neverResolved.Locks.Hold(t, Engine(203, 9100));
+            neverResolved.Locks.SkipHolding = _ => true;
+            var rows = await neverResolved.PassAsync();
+            check(rows.Count == 0 && neverResolved.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_lock_query_unreached" &&
+                d.Description == "1 Codex chat was not checked this pass. A previously resolved chat keeps its row on the first consecutive miss."),
+                "CODEX_QUEUE_LEASE_DESCRIPTION: a first sighting with no lock result does not claim the chat has a retained row");
+        }
         await using (var f = Fixture.Create())
         {
             var e = Engine(200, 9000);
@@ -1402,13 +1412,14 @@ internal static class CodexEngineQueueWakeChecks
         internal void Advance(TimeSpan by) { lock (this) { now += by; ticks += by.Ticks; } }
     }
 
-    private sealed class Locks : ICodexLockSource
+    internal sealed class Locks : ICodexLockSource
     {
         internal readonly List<string> Homes = [HomeA, HomeB];
         internal readonly Dictionary<Guid, CodexLockHolding> Holdings = [];
         internal List<CodexEngine>? Live;
         internal HashSet<uint>? Unreadable;
         internal HashSet<int>? UnverifiedHomes;
+        internal Func<Guid, bool>? SkipHolding;
         internal void Hold(Guid thread, CodexEngine engine, int home = 0)
         { lock (Holdings) Holdings[thread] = new(thread, home, engine, EngineImage, engine.Host == CodexEngineHost.Code ? "code_engine" : "desktop_engine"); }
         public CodexLockListing List(CancellationToken token) { lock (Holdings) return new(Holdings.Keys.ToList(), Homes.ToList(), null); }
@@ -1416,14 +1427,15 @@ internal static class CodexEngineQueueWakeChecks
         {
             lock (Holdings)
             {
-                var found = threads.Where(Holdings.ContainsKey).ToDictionary(thread => thread, thread => Holdings[thread]);
+                var found = threads.Where(thread => Holdings.ContainsKey(thread) && SkipHolding?.Invoke(thread) != true)
+                    .ToDictionary(thread => thread, thread => Holdings[thread]);
                 var live = Live ?? Holdings.Values.Where(h => h.Holder is not null).Select(h => h.Holder!).Distinct().ToList();
                 return new(found, Homes.ToList(), live, null, Unreadable, UnverifiedHomes);
             }
         }
     }
 
-    private sealed class Gate : ICodexQueueImageGate
+    internal sealed class Gate : ICodexQueueImageGate
     {
         internal int Runs, LeasesIssued, LeasesDisposed;
         internal string? Refuse;

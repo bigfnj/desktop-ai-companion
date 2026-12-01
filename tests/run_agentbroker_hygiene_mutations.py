@@ -2622,7 +2622,7 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 127})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 130})
 WITNESSES += (
     Witness("thread-report-enrolls", "tools/AgentBroker.Worker/McpActivityTracker.cs", "worker", Q1109_GROUP,
             (("        else if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&",
@@ -2638,6 +2638,18 @@ WITNESSES += (
     Witness("thread-report-disabled-as-unknown", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
             (('(false, "switch_off" or "stopped") => "disabled"', '(false, "stopped") => "disabled"', 1),),
             "CODEX_THREAD_REPORT_DISABLED: a disabled wake switch leaves the exact chat listed and able to receive"),
+    Witness("queue-lease-carries-forever", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (("previous.TryGetValue(thread, out var kept) && kept.Unreached == 0", "previous.TryGetValue(thread, out var kept)", 1),),
+            "CODEX_QUEUE_LEASE_ONE_PASS: only the first unreached pass carries the same incarnation, recovery resets the allowance and the other row stays renewed"),
+    Witness("queue-lease-report-only", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (("                        sessions.Add(Session(carried));\n", "", 1),),
+            "CODEX_QUEUE_LEASE_ONE_PASS: only the first unreached pass carries the same incarnation, recovery resets the allowance and the other row stays renewed"),
+    Witness("queue-lease-multi-chat-diagnostic", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (('if (unreached > 0) result.Add(new("codex_lock_query_unreached"', 'if (unreached > 0 && listing.Threads.Count == 1) result.Add(new("codex_lock_query_unreached"', 1),),
+            "CODEX_QUEUE_LEASE_DIAGNOSTIC: timestamped discovery events record when the lock query first misses a chat and when it reaches it again"),
+    Witness("queue-lease-overstates-carry", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (("A previously resolved chat keeps its row on the first consecutive miss.", "Each chat keeps its row for one more pass.", 1),),
+            "CODEX_QUEUE_LEASE_DESCRIPTION: a first sighting with no lock result does not claim the chat has a retained row"),
 )
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (

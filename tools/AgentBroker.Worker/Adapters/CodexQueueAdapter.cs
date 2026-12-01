@@ -809,7 +809,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         var result = new List<AdapterDiscoveryDiagnostic>();
         if (query.Failure == "codex_engine_snapshot_failed") result.Add(DescribeFailure("codex_engine_snapshot_failed"));
         if (unreached > 0) result.Add(new("codex_lock_query_unreached", unreached + " Codex chat" + (unreached == 1 ? " was" : "s were") +
-            " not checked this pass; each keeps its row for one more pass."));
+            " not checked this pass. A previously resolved chat keeps its row on the first consecutive miss."));
         if (listing.Truncated > 0) result.Add(new("codex_lock_bound", listing.Truncated + " more Codex chats were left out at the 256-chat bound.") { Note = true });
         if (grants is CodexWakeGrantStore { RevocationUnsaved: true })
             result.Add(new("codex_wake_grants_unsaved", "A Stop waking change could not be saved, so no Codex chat is woken now. Once AgentBroker's data folder can be written, choose the chat marked stop not saved and press Stop waking this chat again; a restart before that lets it be woken again.") { Note = true });
