@@ -1572,6 +1572,34 @@ namespace DesktopAICompanion.Plugins
             return ok;
         }
 
+        private static bool InterruptedUpdateRetry(StringBuilder sb, string scratch)
+        {
+            const string id = "demo";
+            string root = Directory.CreateDirectory(Path.Combine(scratch, "restore-retry")).FullName;
+            string modules = Directory.CreateDirectory(Path.Combine(root, "modules")).FullName;
+            string stagingRoot = Path.Combine(root, "staging"), marker = Path.Combine(root, "updates.txt");
+            string installed = Path.Combine(modules, id);
+            string staged = PendingModuleUpdates.PrepareStagingDirectory(id, stagingRoot);
+            string previous = Directory.CreateDirectory(PendingModuleUpdates.ReplacedDirectory(id, stagingRoot)).FullName;
+            File.WriteAllText(Path.Combine(previous, "version"), "old");
+            File.WriteAllText(Path.Combine(staged, "version"), "new");
+            Directory.SetLastWriteTimeUtc(staged, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromHours(1));
+            PendingModuleUpdates.MarkForUpdate(id, marker);
+
+            // A regular file temporarily occupies the destination. The directory move must fail on this launch.
+            File.WriteAllText(installed, "temporary");
+            var messages = new List<string>();
+            PendingModuleUpdates.ProcessPending(modules, stagingRoot, marker, messages.Add);
+            bool retained = File.Exists(marker) && File.ReadAllText(marker).Trim() == id &&
+                File.Exists(Path.Combine(previous, "version")) && File.Exists(Path.Combine(staged, "version")) &&
+                messages.Exists(line => line.Contains("recover") && line.Contains(id));
+            File.Delete(installed);
+            PendingModuleUpdates.ProcessPending(modules, stagingRoot, marker, messages.Add);
+            string result = Path.Combine(installed, "version");
+            return Check(sb, "F-B3 INTERRUPTED_UPDATE_RETRIES_RESTORE", retained && File.Exists(result) &&
+                File.ReadAllText(result) == "new" && !File.Exists(marker) && !Directory.Exists(staged) && !Directory.Exists(previous));
+        }
+
         /// <summary>
         /// The deferred module-update swap (<see cref="PendingModuleUpdates"/>), on throwaway directories. It
         /// is the only place an update can go wrong destructively, so all four outcomes are asserted: a staged
@@ -1588,6 +1616,7 @@ namespace DesktopAICompanion.Plugins
             bool ok = true;
             try
             {
+                ok &= InterruptedUpdateRetry(sb, root);
                 string modulesRoot = Path.Combine(root, "modules");
                 string stagingRoot = Path.Combine(root, "module-staging");
                 string marker = Path.Combine(root, "pending-module-updates.txt");

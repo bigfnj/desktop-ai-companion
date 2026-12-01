@@ -2961,6 +2961,13 @@ CASES = (
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "an update marker that cannot be written throws"),
 
+    ("F-B3: a failed restore falls through to the uninstalled-module case",
+     PENDING_UPDATES,
+     b'''                            throw new IOException("could not recover module '" + id + "' from an interrupted update: " + ex.Message, ex);\n''',
+     b'''                            if (log != null) log("could not recover module '" + id + "': " + ex.Message);\n''',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "F-B3 INTERRUPTED_UPDATE_RETRIES_RESTORE"),
+
     # RA-297: an unreadable marker reads as an empty one again, so the sweep runs over a marked payload.
     ("burn/host-shell: an unreadable update marker reads as empty again",
      PENDING_UPDATES,

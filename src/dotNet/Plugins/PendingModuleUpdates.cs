@@ -200,7 +200,7 @@ namespace DesktopAICompanion.Plugins
                         }
                         catch (Exception ex)
                         {
-                            if (log != null) log("could not recover module '" + id + "': " + ex.Message);
+                            throw new IOException("could not recover module '" + id + "' from an interrupted update: " + ex.Message, ex);
                         }
                     }
                     // Never install a module the user has since uninstalled: a removal ran first this launch,
