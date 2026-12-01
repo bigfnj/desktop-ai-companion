@@ -402,6 +402,54 @@ namespace DesktopAICompanion
         }
 
         /// <summary>
+        /// SpeechStyleSettings hands every field set its own copy of the font and colour menus (F-A19). SettingField.Options
+        /// is a settable string[], and Fields handed out the two static arrays, so changing one option through one returned
+        /// set changed it in every set this ModuleKit copy had built or would build, prefixed or not. The menus are changed
+        /// through one prefixed set; a second prefixed set, the unprefixed set and a set built afterwards must all still
+        /// show the original first option. The originals are put back in a finally, so a failing run leaves the static
+        /// arrays as it found them.
+        /// </summary>
+        private static void TestModuleKitSpeechStyleOptions()
+        {
+            AssertEqual(ModuleKitAssemblyName, typeof(SpeechStyleSettings).Assembly.GetName().Name,
+                "SpeechStyleSettings bound to a type outside ModuleKit.dll.");
+            Func<SettingField[], string, string, SettingField> field = delegate(SettingField[] set, string prefix, string key)
+            {
+                foreach (SettingField f in set) if (f.Id == prefix + key) return f;
+                return null;
+            };
+            SettingField[] first = SpeechStyleSettings.Fields("style", "first.");
+            SettingField[] second = SpeechStyleSettings.Fields("style", "second.");
+            SettingField[] plain = SpeechStyleSettings.Fields("style");
+            SettingField firstFont = field(first, "first.", SpeechStyleSettings.FontKey);
+            SettingField firstColour = field(first, "first.", SpeechStyleSettings.ColorKey);
+            AssertTrue(firstFont != null && firstFont.Kind == SettingKind.Enum && firstFont.Options != null && firstFont.Options.Length > 1
+                       && firstColour != null && firstColour.Kind == SettingKind.Enum && firstColour.Options != null && firstColour.Options.Length > 1,
+                "WITNESS: the font and colour fields are not menus with options, so nothing below reads a real array.");
+            string font = firstFont.Options[0];
+            string colour = firstColour.Options[0];
+            try
+            {
+                firstFont.Options[0] = "Changed on one pane";
+                firstColour.Options[0] = "Changed on one pane";
+                SettingField[] later = SpeechStyleSettings.Fields("style", "later.");
+                AssertTrue(field(second, "second.", SpeechStyleSettings.FontKey).Options[0] == font
+                           && field(plain, "", SpeechStyleSettings.FontKey).Options[0] == font
+                           && field(later, "later.", SpeechStyleSettings.FontKey).Options[0] == font,
+                    "Changing a font option through one returned field set changed it in another set, the unprefixed set or a later one.");
+                AssertTrue(field(second, "second.", SpeechStyleSettings.ColorKey).Options[0] == colour
+                           && field(plain, "", SpeechStyleSettings.ColorKey).Options[0] == colour
+                           && field(later, "later.", SpeechStyleSettings.ColorKey).Options[0] == colour,
+                    "Changing a colour option through one returned field set changed it in another set, the unprefixed set or a later one.");
+            }
+            finally
+            {
+                firstFont.Options[0] = font;
+                firstColour.Options[0] = colour;
+            }
+        }
+
+        /// <summary>
         /// CrossSessionLock disposes the WindowsIdentity it opens to read the current user (F-A15). GetCurrent() opens the
         /// process token, and an identity left undisposed held that handle until its finalizer ran: two per lock taken by
         /// name, one in BuildGlobalMutexName and one in TryAcquire. Counted inside a no-GC region, so no finalizer can hand a

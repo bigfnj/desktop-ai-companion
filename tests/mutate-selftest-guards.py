@@ -33047,6 +33047,20 @@ CASES = (
      b"                return (_d.TryGetValue(key, out v) && int.TryParse(v, out n)) ? n : fallback;\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt", "settings: the host's GetInt reads the invariant -7 every writer stores"),
+    # F-A19: SpeechStyleSettings.Fields hands out its static option arrays again (the base's code), one menu per case.
+    # CoreTests' speech style group changes both menus through one set and reads them through three others.
+    ("kit-audit-1201: F-A19 SpeechStyleSettings shares its font menu again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "SpeechStyleSettings.cs"),
+     b"Options = (string[])Fonts.Clone(), Group = group },\n",
+     b"Options = Fonts, Group = group },\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "Changing a font option through one returned field set changed it"),
+    ("kit-audit-1201: F-A19 SpeechStyleSettings shares its colour menu again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "SpeechStyleSettings.cs"),
+     b"Options = (string[])Colors.Clone(), Group = group },\n",
+     b"Options = Colors, Group = group },\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "Changing a colour option through one returned field set changed it"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers

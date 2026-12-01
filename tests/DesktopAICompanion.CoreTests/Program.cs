@@ -76,6 +76,7 @@ namespace DesktopAICompanion
                 Run("ModuleKit shipped symbols", TestModuleKitShippedSymbols);
                 Run("ModuleKit wav audio", TestModuleKitWavAudio);
                 Run("ModuleKit cross-session lock disposes its identity handles", TestModuleKitCrossSessionLockHandles);
+                Run("ModuleKit speech style fields hand out their own option menus", TestModuleKitSpeechStyleOptions);
                 Run("SafeScript arithmetic and precedence", TestSafeScriptArithmeticAndPrecedence);
                 Run("SafeScript logic and comparison", TestSafeScriptLogicAndComparison);
                 Run("SafeScript object model", TestSafeScriptObjectModel);
