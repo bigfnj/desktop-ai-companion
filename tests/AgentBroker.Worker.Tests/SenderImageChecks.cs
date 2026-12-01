@@ -87,6 +87,24 @@ internal static class SenderImageChecks
 
     private static void CheckRunningProcess(Action<bool, string> check)
     {
+        if (AgentBroker.ClaudeAdapter.KernelProcessImage.IsCurrentProcessElevated())
+        {
+            bool refused = false;
+            try { using var process = new AgentBroker.ClaudeAdapter.KernelProcessImage(Environment.ProcessId); }
+            catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 5) { refused = true; }
+            check(refused,
+                "ADMISSION_SENDER_PROCESS_CHAIN_ELEVATED: the real elevated test process is refused before image classification");
+
+            // The kernel refusal ends the process chain. The file itself can still be checked with
+            // the real publisher verifier, without giving a refused process any sender identity.
+            string path = Environment.ProcessPath ?? throw new InvalidOperationException("Missing current executable path.");
+            using var held = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            bool fileAccepted = WindowsClaudePublicImageTrust.VerifyHeldCodeImage(path, held, out var signer);
+            check(!fileAccepted && (signer is ClaudePublicImageTrust.UnexpectedPublisher or ClaudePublicImageTrust.UntrustedSignature),
+                "ADMISSION_SENDER_FILE_SIGNER_ELEVATED: the held test host file fails the Claude publisher check");
+            return;
+        }
+
         using var current = new AgentBroker.ClaudeAdapter.KernelProcessImage(Environment.ProcessId);
         var cache = CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System);
         ClaudePublicImageTrust? observed = null;
