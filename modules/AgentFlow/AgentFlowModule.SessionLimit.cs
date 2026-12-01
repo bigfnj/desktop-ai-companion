@@ -330,7 +330,7 @@ namespace DesktopAICompanion.AgentFlow
         /// the log ("the pane", "the tray").</summary>
         internal Task<PauseResult> PauseNow(string from)
         {
-            int port = CdpPort;
+            int port = ConnectPort;
             return Task.Run(() =>
             {
                 bool took = false;

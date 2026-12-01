@@ -714,6 +714,10 @@ def main():
             "AGENTFLOW_CODEX_ROOT": os.path.join(profile, ".codex", "sessions"),
             "AGENTFLOW_CLAUDE_HOME": profile,
             "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT": "1",
+            # Under NO_REAL_INPUT AgentFlow connects only to ports an in-process test server registered (CdpGuard). This
+            # browser is out of process, so its port is listed here; AgentFlow never admits VS Code's default port or one
+            # a real argv.json names, whatever is listed, and logs "CDP test-port allowance in effect: <ports>" at Init.
+            "DESKTOP_AI_COMPANION_AGENTFLOW_CDP_TEST_PORTS": str(cdp_port),
         })
         diag = os.path.join(data, "diagnostics.log")
         app = subprocess.Popen([exe], env=env)
@@ -732,6 +736,9 @@ def main():
         deadline = time.time() + 40
         while time.time() < deadline and not any("Auto-approve: on" in l for l in log_lines(diag)):
             time.sleep(0.5)
+        allowance = [l for l in log_lines(diag) if "CDP test-port allowance in effect:" in l]
+        print(allowance[-1].strip() if allowance
+              else "no CDP test-port allowance line (a build without AgentFlow's no-real-input guard)")
         print("mode: " + ("control (%s's behaviour expected)" % args.control if args.control
                           else "fix (1.12.0's behaviour expected)")
               + "; check interval %d s, repeat cap %d" % (TICK, CAP))

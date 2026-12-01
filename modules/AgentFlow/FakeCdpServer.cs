@@ -99,7 +99,31 @@ namespace DesktopAICompanion.AgentFlow
         /// <summary>GETs of /json/list served. A sweep should need exactly one (F044).</summary>
         internal int ListCount { get { lock (_lock) return _listCount; } }
 
-        internal FakeCdpServer(IEnumerable<Target> targets)
+        /// <summary>Every request this server accepted, of any kind, the WebSocket upgrade included. What says a client
+        /// reached it at all, which is the question an unregistered server is asked (CdpGuard).</summary>
+        internal int RequestCount { get { lock (_lock) return _requestCount; } }
+        /// <summary>GETs of /json/version served: the last step before a client opens the WebSocket it names.</summary>
+        internal int VersionCount { get { lock (_lock) return _versionCount; } }
+        /// <summary>WebSocket upgrade requests received, redirected or accepted.</summary>
+        internal int SocketRequestCount { get { lock (_lock) return _socketRequestCount; } }
+        /// <summary>When set, every GET is answered 302 to this base (scheme, host and port) plus the request's path.</summary>
+        internal string RedirectGetsTo;
+        /// <summary>When set, every WebSocket upgrade is answered 302 to this base plus the request's path.</summary>
+        internal string RedirectSocketsTo;
+        private int _requestCount;
+        private int _versionCount;
+        private int _socketRequestCount;
+        private readonly bool _registered;
+        private int _unregistered;
+
+        internal FakeCdpServer(IEnumerable<Target> targets) : this(targets, true) { }
+
+        /// <summary>
+        /// <paramref name="registerWithGuard"/>: whether this server tells <see cref="CdpGuard"/> its port. Every fake a
+        /// test talks to does, or AgentFlow refuses it under DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1 exactly as it
+        /// refuses the owner's editor. Only the guard's own check starts one that does not, to show it is never reached.
+        /// </summary>
+        internal FakeCdpServer(IEnumerable<Target> targets, bool registerWithGuard)
         {
             if (targets != null) _targets.AddRange(targets);
 
@@ -109,6 +133,11 @@ namespace DesktopAICompanion.AgentFlow
             Port = FreePort();
             _listener.Prefixes.Add("http://127.0.0.1:" + Port.ToString(CultureInfo.InvariantCulture) + "/");
             _listener.Start();
+            if (registerWithGuard)
+            {
+                CdpGuard.Register(IPAddress.Loopback, Port);   // the exact address the prefix above listens on
+                _registered = true;
+            }
             Task.Run(new Action(Loop));
         }
 
@@ -134,6 +163,7 @@ namespace DesktopAICompanion.AgentFlow
                 // listener queue, timed out, and read as "gone" (F048). The catch stays inside the task, so a
                 // fake that throws still cannot take the test process with it.
                 HttpListenerContext accepted = context;
+                lock (_lock) { _requestCount++; }
                 Task.Run(delegate
                 {
                     try { Handle(accepted); }
@@ -146,6 +176,18 @@ namespace DesktopAICompanion.AgentFlow
         {
             string path = context.Request.Url.AbsolutePath;
 
+            // A redirect instead of an answer (the guard's check, CdpGuard): a GET, or a WebSocket upgrade, sent on to
+            // the same path at another base, to show the guarded transport does not follow it.
+            string redirect = context.Request.IsWebSocketRequest ? RedirectSocketsTo : RedirectGetsTo;
+            if (context.Request.IsWebSocketRequest) lock (_lock) { _socketRequestCount++; }
+            if (redirect != null)
+            {
+                context.Response.StatusCode = 302;
+                context.Response.RedirectLocation = redirect + path;
+                context.Response.Close();
+                return;
+            }
+
             if (context.Request.IsWebSocketRequest)
             {
                 HttpListenerWebSocketContext ws = context.AcceptWebSocketAsync(null).GetAwaiter().GetResult();
@@ -155,6 +197,7 @@ namespace DesktopAICompanion.AgentFlow
 
             if (string.Equals(path, "/json/version", StringComparison.Ordinal))
             {
+                lock (_lock) { _versionCount++; }
                 if (VersionReplyOverride != null) { Write(context, VersionReplyOverride); return; }
                 Write(context, "{\"webSocketDebuggerUrl\":\"ws://127.0.0.1:"
                     + Port.ToString(CultureInfo.InvariantCulture) + "/devtools/browser/fake\"}");
@@ -452,6 +495,8 @@ namespace DesktopAICompanion.AgentFlow
 
         public void Dispose()
         {
+            // Once, however often Dispose runs: the registration is counted per port.
+            if (_registered && Interlocked.Exchange(ref _unregistered, 1) == 0) CdpGuard.Unregister(IPAddress.Loopback, Port);
             try { _cancel.Cancel(); } catch { }
             try { _listener.Stop(); } catch { }
             try { _listener.Close(); } catch { }
