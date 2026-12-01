@@ -15,7 +15,6 @@ import uuid
 
 HOOKS = "com.group_finity.mascot.parity.DraftParityHooks"
 RANDOM_TOKEN = re.compile(r"\bMath\s*\.\s*random\s*\(\s*\)")
-HELPERS = ("DraftParityHooks.java", "DraftTraceWriter.java", "NativeFactoryImpl.java", "ScenarioEnvironment.java")
 BUILTIN_SITES = {
     "builtin:create-imageset", "builtin:create-facing", "builtin:behavior-select",
     "builtin:no-candidate-drop-x", "builtin:disabled-behavior-drop-x",
@@ -149,11 +148,11 @@ def derive_changes(source, spec, oracle):
     if actual_coordinates != RNG_COORDINATES:
         raise oracle.Refusal("DRAFT_RNG_COORDINATE_REFUSAL")
     helper_root = (oracle.HERE / "draft").resolve()
-    for helper_name in HELPERS:
+    for helper_name, destination in oracle.V1_HELPERS.items():
         helper = (helper_root / helper_name).resolve()
         if helper.parent != helper_root:
             raise oracle.Refusal("DRAFT_HELPER_PATH_REFUSAL " + helper_name)
-        changes["src/com/group_finity/mascot/parity/" + helper_name] = ("", normalized(helper.read_bytes()))
+        changes[destination] = ("", normalized(helper.read_bytes()))
     return changes, sorted(random_sites, key=lambda item: (item["file"], item["line"]))
 
 
@@ -366,6 +365,8 @@ def run(args, oracle):
                                "-g", "-classpath", str(private / "lib" / "*"), "-d", classes, "@" + str(response)], private)
     oracle.write_json(root / "compile.json", compiler)
     oracle.require_command(compiler, "DRAFT_BUILD_FAILED " + str(root / "compile.json"))
+    grammar = PurePosixPath(oracle.V1_HELPERS["script-draw-grammar.js"])
+    (classes / grammar.relative_to("src")).write_bytes((private / grammar).read_bytes())
     artifact = root / "Shimeji-draft.jar"
     jar = oracle.command([args.jdk_root / "bin" / "jar.exe", "cfm", artifact, private / "MANIFEST.MF", "-C", classes, "."], private)
     oracle.write_json(root / "jar.json", jar)
@@ -375,10 +376,10 @@ def run(args, oracle):
               "edit_spec_sha256": oracle.sha(spec_bytes), "file_witnesses": str(root / "file-witnesses.json"),
               "edit_spec_guards": str(root / "edit-spec-guards.json"),
               "private_build": str(root), "java_random_sites": random_sites,
-              "contract_status": "provisional-script-sites-and-event-fields",
+              "contract_status": "v1.5-script-sites",
               "artifact": str(artifact), "artifact_sha256": oracle.sha(artifact.read_bytes()), "source": str(private),
               "patch_applied_from_private_file": all(row["actualAfterSha256"] == row["expectedAfterSha256"] for row in file_witnesses),
-              "note": "Java RNG site names follow the builtin table; script call-site identity and event assembly remain draft."}
+              "note": "Java builtin RNG sites use the pinned table. Script site observation uses source XML attributes and Nashorn call locations."}
     oracle.write_json(root / "draft.json", result)
     oracle.write_json(args.cache_root / "latest-draft.json", result)
     return result

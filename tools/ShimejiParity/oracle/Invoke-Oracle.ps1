@@ -13,7 +13,8 @@ param(
     [ValidateSet('rebuilt', 'official')][string]$Runtime = 'rebuilt',
     [string]$SharedRoot,
     [string]$DataRoot,
-    [string]$TempRoot
+    [string]$TempRoot,
+    [switch]$NoScriptSites
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -77,6 +78,7 @@ $oracleArguments = @('-I', '-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'oracle.
     '--jdk-root', $JdkRoot, '--runtime', $Runtime, '--temp-root', $TempRoot, '--data-root', $DataRoot)
 if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) { $oracleArguments += @('--shared-root', $SharedRoot) }
 if (-not [string]::IsNullOrWhiteSpace($Only)) { $oracleArguments += @('--only', $Only) }
+if ($NoScriptSites) { $oracleArguments += '--no-script-sites' }
 $oracleEnvironment = @{
     DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = '1'
     DESKTOP_AI_COMPANION_DATA_ROOT = $DataRoot
