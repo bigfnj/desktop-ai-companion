@@ -431,9 +431,25 @@ namespace DesktopAICompanion
                 if (_visible != null) HideCard();
                 return;
             }
-            bool overridden = _overrideSeq != -1 && (_overrideSeq == head.Seq || (_visible != null && _overrideSeq == _visible.Seq));
+            // The Answer row's override admits through the hold the ONE question the user chose, never the card about to be
+            // displayed in its place (marathon 2026-12-01, F-B16). It used to count for the head whenever the OUTGOING card
+            // was the chosen one, so an urgent question queued while the chosen card was up was displayed through the
+            // presenting hold, a question the user never selected, on a shared screen. Now the chosen card stays and the
+            // head that is not it waits, held.
+            bool overridden = _overrideSeq != -1 && _overrideSeq == head.Seq;
+            bool chosenOnCard = _overrideSeq != -1 && _visible != null && !_visible.Ended && _overrideSeq == _visible.Seq;
             if (hold != QuestionHold.None && !overridden)
             {
+                if (chosenOnCard)
+                {
+                    if (head.HeldFor != hold)
+                    {
+                        head.HeldFor = hold;
+                        _log(head.ModuleId, "[question] held key=" + head.Key + " #" + head.Seq + " reason=" + HoldWord(hold));
+                    }
+                    try { _view.Update(_visible, WaitingBehind()); } catch { }
+                    return;
+                }
                 if (_visible != null) HideCard();
                 if (head.HeldFor != hold)
                 {

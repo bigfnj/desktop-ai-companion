@@ -33070,6 +33070,12 @@ CASES += (
      b"            }\n            e.ShowFailed = false;\n",
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Tray questions: a card that could not be shown is not reported as shown"),
+    ("fbcore: F-B16 the Answer row's override admits whatever replaces the chosen card again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"            bool overridden = _overrideSeq != -1 && _overrideSeq == head.Seq;\n",
+     b"            bool overridden = _overrideSeq != -1 && (_overrideSeq == head.Seq || (_visible != null && _overrideSeq == _visible.Seq));\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: the Answer row's override admits only the question it chose"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

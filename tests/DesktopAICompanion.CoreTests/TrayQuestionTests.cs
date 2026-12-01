@@ -153,5 +153,41 @@ namespace DesktopAICompanion
                 "A RunsWhileHeld question whose card could not be shown did not end Expired, unseen.");
             AssertEqual(0, held.FirstShown, "The first-shown hook fired for a RunsWhileHeld card that was never shown.");
         }
+
+        /// <summary>F-B16. The tray's Answer row (ShowNow) lets the ONE question the user chose through a hold. An urgent
+        /// question queued while that card is up is a different question: it must not be displayed while the hold lasts,
+        /// and the card the user chose stays. Without a hold an urgent question still takes the card (WITNESS).</summary>
+        private static void TestTrayQuestionPresentingOverrideScope()
+        {
+            var rig = new TrayRig { Hold = QuestionHold.Presenting };
+            Task<TrayAnswer> chosen = rig.Ask("calendar.reminder", 60, false, null);
+            AssertEqual(0, rig.Card.Displayed, "WITNESS: an ordinary question was shown through the presenting hold.");
+            rig.Arbiter.ShowNow();
+            AssertTrue(rig.Card.Shown != null && rig.Card.Shown.Key == "calendar.reminder",
+                "WITNESS: the Answer row did not show the question the user chose through the hold.");
+            Task<TrayAnswer> urgent = rig.Ask("remembrance.limit", 120, true, null, "remembrance");
+            AssertFalse(rig.Card.DisplayedKeys.Contains("remembrance.limit"),
+                "An urgent question the user did not choose was displayed through the presenting hold, on the strength of the Answer row's choice of another question.");
+            AssertTrue(rig.Card.Shown != null && rig.Card.Shown.Key == "calendar.reminder",
+                "The question the user chose through the hold was taken off the card by an urgent one.");
+            rig.Ticks(1);
+            AssertFalse(rig.Card.DisplayedKeys.Contains("remembrance.limit"), "The urgent question was displayed on the next tick of the hold.");
+            AssertTrue(rig.Card.Shown != null && rig.Card.Shown.Key == "calendar.reminder", "The chosen card left the screen on the next tick.");
+            rig.Now = rig.Now.AddSeconds(1);
+            rig.Card.OnChoice("yes");
+            AssertEqual("Chosen/yes shown=true", TrayAnswerText(chosen), "WITNESS: the chosen question could not be answered.");
+            AssertFalse(rig.Card.DisplayedKeys.Contains("remembrance.limit"),
+                "Answering the chosen question let the urgent one through the hold that is still on.");
+            rig.Hold = QuestionHold.None;
+            rig.Ticks(1);
+            AssertTrue(rig.Card.Shown != null && rig.Card.Shown.Key == "remembrance.limit" && !urgent.IsCompleted,
+                "WITNESS: the urgent question was not shown once the hold lifted.");
+
+            var open = new TrayRig();
+            Task<TrayAnswer> ordinary = open.Ask("calendar.reminder", 60, false, null);
+            open.Ask("remembrance.limit", 120, true, null, "remembrance");
+            AssertTrue(open.Card.Shown != null && open.Card.Shown.Key == "remembrance.limit" && !ordinary.IsCompleted,
+                "WITNESS: with no hold an urgent question no longer takes the card from an ordinary one.");
+        }
     }
 }
