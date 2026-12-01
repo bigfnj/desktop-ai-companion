@@ -47,7 +47,9 @@ other malformed line, and is compacted once its dead lines outnumber live ones b
 schema 1 exactly, so a 1.0.4 worker still loads it and loses only the tombstoned IDs.
 Since 1.10.6 the same directory holds the report-only `broker-events.jsonl` (`BrokerEventLog`), rotated once
 to `broker-events.1.jsonl` at 1 MiB. The store appends an `advisory_withheld` line, never message text, after
-a commit that cancels an unadmitted uncertainty advisory because its source settled. It never reads the file,
+a commit that cancels an unadmitted uncertainty advisory because its source settled. A commit that admits
+a native-cause advisory after the grace period records an `advisory_admitted` line containing the source
+message ID, exact recipient, uncertainty time and admission time. The store never reads the file,
 and a failed write is counted into the next line, never into the commit. `AppendEvent(JsonObject)` is the
 worker's one way into the same file (its `discovery_pass`, `session_forgotten` and `native_submission_stage`
 lines). The caller writes `event` first, then its payload, never `eventAt`, and never reuses an object it

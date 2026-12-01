@@ -1152,7 +1152,7 @@ public sealed partial class BrokerStore : IDisposable
         BeginCommitStage(NoticesStage);
         if (publicationCleanupPending) CompletePublication();
         PruneRollbackIds();
-        (next, var owing, var dropped, var timers, var withheld) = WithSenderNotices(next);
+        (next, var owing, var dropped, var timers, var advisoryEvents) = WithSenderNotices(next);
         var previousIds = state.Messages.Select(r => r.Message.Id).ToHashSet();
         List<Tombstone> added;
         var temporary = path + ".next";
@@ -1207,9 +1207,8 @@ public sealed partial class BrokerStore : IDisposable
             if (dropped is not null) noticeDrops = dropped;
             foreach (var id in owedRefusal.Keys.Where(id => !owed.ContainsKey(id)).ToArray()) owedRefusal.Remove(id);
             foreach (var tombstone in added) AddTombstone(tombstone);
-            // Report-only, and only now that the snapshot is written: a withheld advisory is recorded for a committed
-            // settlement only (X1d's durable-withholding condition). Append never throws.
-            if (withheld is not null) foreach (var line in withheld) events.Append(line);
+            // The staged events describe only durable admissions and settlements. Append never throws.
+            if (advisoryEvents is not null) foreach (var line in advisoryEvents) events.Append(line);
             // Continuations run asynchronously, so completing under gate never runs a waiter here.
             SignalChange();
         }
@@ -1262,11 +1261,11 @@ public sealed partial class BrokerStore : IDisposable
     // commit's write has succeeded. A notice never begets a notice: its sender can never register.
     // A notice dropped that way is counted, by why the admission check refused it at that moment, in DroppedNotices,
     // which Status shows (N-agentbroker-notice-loss-signal-01); the third value is the new counts, or null when none.
-    // Since 1.10.6 (B1) it also returns the staged advisory timers and the advisory_withheld event lines; both, like the owed
+    // It also returns the staged advisory timers and event lines. Both, like the owed
     // set, are published by CommitCore only after the snapshot write succeeds, so a failed commit starts, cancels and records
     // nothing.
     private (State Next, Dictionary<Guid, MessageReceipt>? Owed, NoticeDrops? Dropped, Dictionary<Guid, long>? Timers,
-        List<JsonObject>? Withheld) WithSenderNotices(State next)
+        List<JsonObject>? AdvisoryEvents) WithSenderNotices(State next)
     {
         var open = state.Messages.Where(r => r.Status is not (MessageStatus.Delivered or MessageStatus.Refused or MessageStatus.Expired))
             .ToDictionary(r => r.Message.Id, r => r.Status);
@@ -1298,7 +1297,7 @@ public sealed partial class BrokerStore : IDisposable
             .ToDictionary(receipt => SenderNoticeId(receipt));
         List<MessageReceipt>? messages = null;
         NoticeDrops? dropped = null;
-        List<JsonObject>? withheld = null;
+        List<JsonObject>? advisoryEvents = null;
         foreach (var (id, source) in owing.OrderBy(p => p.Value.UpdatedAt).ToArray())
         {
             if (ids.Contains(id) || tombstones.ContainsKey(id) || IsConflicted(source.Message.Id)) { owing.Remove(id); continue; }
@@ -1321,7 +1320,7 @@ public sealed partial class BrokerStore : IDisposable
             if (source.Status == MessageStatus.Uncertain && !uncertainSources.ContainsKey(id))
             {
                 owing.Remove(id);
-                (withheld ??= []).Add(WithheldEvent(source, next.Messages));
+                (advisoryEvents ??= []).Add(WithheldEvent(source, next.Messages));
                 continue;
             }
             // B1: not yet due, a native-cause advisory stays owed with no refusal recorded (it is not refused, only early).
@@ -1333,11 +1332,13 @@ public sealed partial class BrokerStore : IDisposable
             var notice = new BrokerMessage(id, id, null, new(state.BrokerId, NoticeSessionId, NoticeIncarnation), owner,
                 FitText(NoticeText(source)), now, now + BrokerLimits.MaximumLifetime, 0);
             (messages ??= next.Messages.ToList()).Add(PendingNotice(notice, now, source));
+            if (InGrace(source))
+                (advisoryEvents ??= []).Add(AdmittedEvent(source, now));
             withText++; records++;
             pending[owner] = pending.GetValueOrDefault(owner) + 1;
             owing.Remove(id);
         }
-        return (messages is null ? next : next with { Messages = messages }, owing, dropped, timers, withheld);
+        return (messages is null ? next : next with { Messages = messages }, owing, dropped, timers, advisoryEvents);
     }
 
     // B1 scope (DECISIONS 15 condition 1): an Uncertain source whose reason a native adapter gave. Restart, deadline, peer and
@@ -1351,6 +1352,20 @@ public sealed partial class BrokerStore : IDisposable
     {
         if (!timers.TryGetValue(id, out long since)) { timers[id] = stamp; return false; }
         return clock.GetElapsedTime(since, stamp) >= UncertainAdvisoryGrace;
+    }
+
+    private static JsonObject AdmittedEvent(MessageReceipt source, DateTimeOffset admittedAt)
+    {
+        var recipient = source.Message.Recipient;
+        return new JsonObject
+        {
+            ["event"] = "advisory_admitted",
+            ["messageId"] = source.Message.Id.ToString("D"),
+            ["recipient"] = $"{recipient.BrokerId:D}/{recipient.SessionId}/{recipient.Incarnation:D}",
+            ["uncertainAt"] = source.UpdatedAt.ToString("O"),
+            ["admittedAt"] = admittedAt.ToString("O"),
+            ["eventAt"] = admittedAt.ToString("O"),
+        };
     }
 
     // The report-only record of an advisory cancelled because its source left Uncertain before admission (DECISIONS 15

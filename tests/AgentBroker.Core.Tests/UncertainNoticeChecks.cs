@@ -589,6 +589,38 @@ internal static class UncertainNoticeChecks
                 "UNCERTAIN_NOTICE_WITHHELD_EVENT: a withheld advisory leaves one advisory_withheld line naming the message, recipient, Uncertain step and settlement");
         }
         {
+            var (clock, store, sender, recipient, message) = Open("admitted-event"); using var owned = store;
+            Uncertain(store, message);
+            var uncertain = store.FindReceipt(message.Id)!;
+            clock.Advance(grace - second); Pass(clock, store, sender, recipient);
+            bool early = EventLines("admitted-event").Length != 0;
+            clock.Advance(second);
+            bool failed = false;
+            using (var locked = new FileStream(Path.Combine(root, "notice-grace-admitted-event", "broker-state.json"),
+                FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try { store.BeginDelivery(); }
+                catch (IOException) { failed = true; }
+            }
+            bool premature = EventLines("admitted-event").Length != 0;
+            clock.Advance(second);
+            Pass(clock, store, sender, recipient); Pass(clock, store, sender, recipient);
+            var notice = Notices(store, sender.Address).Single();
+            var lines = EventLines("admitted-event");
+            var line = lines.Length == 1 ? System.Text.Json.Nodes.JsonNode.Parse(lines[0])!.AsObject() : null;
+            var to = message.Recipient;
+            var immediate = Open("immediate-event"); using var immediateStore = immediate.Store;
+            Uncertain(immediateStore, immediate.Message, "submission_unconfirmed");
+            Check(!early && failed && !premature && line?.Count == 6 &&
+                (string?)line["event"] == "advisory_admitted" && (string?)line["messageId"] == message.Id.ToString("D") &&
+                (string?)line["recipient"] == $"{to.BrokerId:D}/{to.SessionId}/{to.Incarnation:D}" &&
+                (string?)line["uncertainAt"] == uncertain.UpdatedAt.ToString("O") &&
+                (string?)line["admittedAt"] == notice.Message.CreatedAt.ToString("O") &&
+                (string?)line["eventAt"] == notice.Message.CreatedAt.ToString("O") &&
+                Notices(immediateStore, immediate.Sender.Address).Count == 1 && EventLines("immediate-event").Length == 0,
+                "UNCERTAIN_NOTICE_ADMITTED_EVENT: a successful native grace admission records its source, exact recipient and both times once");
+        }
+        {
             var (clock, store, sender, recipient, message) = Open("events-rotation"); using var owned = store;
             File.WriteAllText(EventsPath("events-rotation", rotated: true), "older rotated file\n");
             string filler = new string('#', (int)BrokerEventLog.MaximumBytes - 16) + "\n";

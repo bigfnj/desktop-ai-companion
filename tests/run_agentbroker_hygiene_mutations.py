@@ -1631,7 +1631,7 @@ NATIVE_R1_GRACE_WITNESSES = (
             (("            (!InGrace(pair.Value) || Due(advisoryEligible, pair.Key, pair.Value, stamp)) && Admissible(", "            Admissible(", 1),),
             "UNCERTAIN_NOTICE_GRACE_NO_CHURN: delivery passes inside the grace write nothing for a not-yet-due advisory"),
     Witness("native-r1-grace-event-before-write", STORE, "core", NOTICE_GROUP,
-            (("                (withheld ??= []).Add(WithheldEvent(source, next.Messages));\n",
+            (("                (advisoryEvents ??= []).Add(WithheldEvent(source, next.Messages));\n",
               "                events.Append(WithheldEvent(source, next.Messages));\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_FAILED_SETTLEMENT: a settlement whose snapshot write fails leaves the source Uncertain, the advisory owed and nothing recorded; the retry withholds it"),
     Witness("native-r1-grace-refused-cancelled", STORE, "core", NOTICE_GROUP,
@@ -1650,8 +1650,11 @@ NATIVE_R1_GRACE_WITNESSES = (
               "            if ((owing ??= new(owed)).TryAdd(id, Source(ended)) && InGrace(ended)) advisoryEligible.TryAdd(id, stamp);\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_TIMER_STAGED: the grace starts at the commit that succeeds, never at a failed attempt"),
     Witness("native-r1-events-not-written", STORE, "core", NOTICE_GROUP,
-            (("            if (withheld is not null) foreach (var line in withheld) events.Append(line);\n", "", 1),),
+            (("            if (advisoryEvents is not null) foreach (var line in advisoryEvents) events.Append(line);\n", "", 1),),
             "UNCERTAIN_NOTICE_WITHHELD_EVENT: a withheld advisory leaves one advisory_withheld line naming the message, recipient, Uncertain step and settlement"),
+    Witness("native-admitted-trace-omitted", STORE, "core", NOTICE_GROUP,
+            (("            if (InGrace(source))\n                (advisoryEvents ??= []).Add(AdmittedEvent(source, now));\n", "", 1),),
+            "UNCERTAIN_NOTICE_ADMITTED_EVENT: a successful native grace admission records its source, exact recipient and both times once"),
     # X1d 033 / DECISIONS 24: a writer that keeps its handle open (a store-file scan would then throw on the open log).
     Witness("native-r1-events-writer-held", EVENTS, "core", NOTICE_GROUP,
             (("    private long lost;\n", "    private long lost;\n    private FileStream? held;\n", 1),
@@ -2197,7 +2200,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # 1.10.1: 80 at e398eba2 plus UNCERTAIN_NOTICE_REOPEN_PAST_RETENTION (measured 81 on the fixed source).
                    # 1.10.6 lane N round 1: 81 plus the 18 Grace checks (17 graded labels and the clean-reopen witness),
                    # derived from the added Check() calls, to be measured by the round's healthy baseline.
-                   ("core", ("--uncertain-notices-only",)): 99,
+                   ("core", ("--uncertain-notices-only",)): 100,
                    # 1.10.1 LocalOutputFile v2.1: the new group, measured 36 on its first healthy focused runs (2026-11-09).
                    # 36 -> 41 (review round 1, measured): CASE_SENSITIVE_ANCESTOR, HANDOFF_CLI_CLEANUP, MCP_CLI_CLEANUP,
                    # POST_CREATE_CHAIN and POST_CREATE_CASE.
