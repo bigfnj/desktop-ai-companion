@@ -6714,7 +6714,7 @@ Assert-True ($w8sFresh.Length -gt 0 -and -not $w8sOld.Holds) (
 Assert-True ($w8sNow.Holds) (
     "w8-studio-1: every freshness verdict is reported before one throw carrying them all ($($w8sNow.Detail))")
 # ---- burndown/w8-packaging-ci-1 ----
-# THE RELEASE RUNS THE CHECKS THAT JUDGE SHIPPED BYTES, AND THE CONVERTER CHECKS HAVE ONE COPY (N-bd-w5-packaging-ci-1-02).
+# The release runs the AgentBroker harnesses, plus the converter and border checks on shipped content (N-bd-w5-packaging-ci-1-02).
 # release.yml's test step ran neither Test-AgentBroker.ps1, the ShimejiConvert verify and selftest over Companions\, nor
 # companion-border-invariants.ps1, so a tag on a commit build.yml never ran published without them. The converter block sat
 # inline in the gate and in build.yml, so it became tests\Invoke-ShimejiConvertChecks.ps1 before release.yml could call it.
@@ -6728,7 +6728,7 @@ Assert-True ($w8pTestList.Success -and $w8pListed -ccontains 'tests\Test-ModuleS
 $w8pMissing = @(@('tests\Test-AgentBroker.ps1', 'tests\Invoke-ShimejiConvertChecks.ps1', 'tests\companion-border-invariants.ps1') |
     Where-Object { $w8pListed -cnotcontains $_ })
 Assert-True ($w8pListed.Count -gt 0 -and $w8pMissing.Count -eq 0) (
-    'w8-packaging-ci-1: the release runs the shipped-bytes checks: AgentBroker harnesses, converter checks, border invariants' +
+    'w8-packaging-ci-1: the release invokes the AgentBroker harnesses, converter checks and border invariants' +
     $(if ($w8pMissing.Count) { ' -- not in its runner list: ' + ($w8pMissing -join ', ') } else { '' }))
 # build.yml's corpus step runs the shared runner as its whole body, with no if: or continue-on-error to skip or excuse it.
 $w8pBuildYml = (Get-Content -LiteralPath (Join-Path $repoRoot '.github\workflows\build.yml') -Raw) -replace '(?m)^[ \t]*#.*$', ''

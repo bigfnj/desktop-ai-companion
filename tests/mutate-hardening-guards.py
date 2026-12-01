@@ -5882,7 +5882,7 @@ CASES = (
         "stale-pet-xml: a companion added by id",
     ),
     # ---- burndown/w8-packaging-ci-1 ----
-    # N-bd-w5-packaging-ci-1-02: the release's test step drops one of the three checks that judge shipped bytes, or names
+    # N-bd-w5-packaging-ci-1-02: the release's test step drops a required runner, or names
     # the converter runner only outside the list its loop invokes; build.yml's corpus step echoes the shared runner or may
     # fail without failing the job; the gate names the runner without invoking it, passes a run that reported no suite
     # count, or a caller grows its own converter build or floor again. "bd-w8-packaging-ci-1:" for one --only.
@@ -5891,7 +5891,7 @@ CASES = (
         RELEASE_YML,
         b"                                     'tests\\runtime-hardening-selftest.ps1', 'tests\\Test-AgentBroker.ps1',\n",
         b"                                     'tests\\runtime-hardening-selftest.ps1',\n",
-        "w8-packaging-ci-1: the release runs the shipped-bytes checks",
+        "w8-packaging-ci-1: the release invokes the AgentBroker harnesses, converter checks and border invariants",
     ),
     (
         "bd-w8-packaging-ci-1: the release names the converter runner only in an echo after its loop",
@@ -5914,14 +5914,14 @@ CASES = (
         b"            }\n"
         b"          }\n"
         b"          Write-Host 'tests\\Invoke-ShimejiConvertChecks.ps1'\n",
-        "w8-packaging-ci-1: the release runs the shipped-bytes checks",
+        "w8-packaging-ci-1: the release invokes the AgentBroker harnesses, converter checks and border invariants",
     ),
     (
         "bd-w8-packaging-ci-1: the release drops the companion border invariants from its runner list",
         RELEASE_YML,
         b"                                     'tests\\Invoke-ShimejiConvertChecks.ps1', 'tests\\companion-border-invariants.ps1')) {\n",
         b"                                     'tests\\Invoke-ShimejiConvertChecks.ps1')) {\n",
-        "w8-packaging-ci-1: the release runs the shipped-bytes checks",
+        "w8-packaging-ci-1: the release invokes the AgentBroker harnesses, converter checks and border invariants",
     ),
     (
         "bd-w8-packaging-ci-1: build.yml's corpus step only echoes the shared converter runner",

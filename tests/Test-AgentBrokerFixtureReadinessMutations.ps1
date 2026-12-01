@@ -1,9 +1,9 @@
 #requires -Version 7
 <#
 .SYNOPSIS
-Qualify six focused readiness/clock regressions in an isolated checkout.
+Qualify selected readiness and clock regressions in an isolated checkout.
 .DESCRIPTION
-Default is plan-only. Execute requires an already restored and built Worker test project.
+Default is plan-only. Clock cases require an already restored and built Worker test project.
 Only test sources are temporarily changed; each is restored byte for byte before proceeding.
 Keep this checkout idle while it runs. Raw captures and the summary remain under artifacts.
 #>
@@ -50,9 +50,11 @@ if (-not $Execute) { $cases|ForEach-Object { Write-Output ('PLAN: '+$_.name+' ->
 function Need([bool]$Value,[string]$Label) { if (-not $Value) { throw $Label } }
 function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 function ByteHash([byte[]]$Value) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Value)) }
-Need ([IO.File]::Exists($harness)) 'READINESS_MUTATIONS_BUILD_TEST_PROJECT_FIRST'
 $pwsh=@(Get-Command pwsh.exe -CommandType Application -ErrorAction Stop)[0].Source
-$dotnet=@(Get-Command dotnet.exe -CommandType Application -ErrorAction Stop)[0].Source
+if (@($cases | Where-Object { $_.name -like 'clock-*' }).Count -gt 0) {
+    Need ([IO.File]::Exists($harness)) 'READINESS_MUTATIONS_BUILD_TEST_PROJECT_FIRST'
+    $dotnet=@(Get-Command dotnet.exe -CommandType Application -ErrorAction Stop)[0].Source
+}
 $run=[IO.Path]::GetFullPath((Join-Path $root ('artifacts/readiness-mutations/'+[Guid]::NewGuid().ToString('N'))))
 Need ($run.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) 'READINESS_MUTATIONS_OWNED_OUTPUT'
 [void][IO.Directory]::CreateDirectory($run)
