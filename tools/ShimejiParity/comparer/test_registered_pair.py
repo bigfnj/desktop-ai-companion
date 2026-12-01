@@ -436,12 +436,11 @@ def cli_footprint_controls(args):
                 trace[index]["action"] = "Stand"
 
             check("host skipped base action", 1, first_host_state, skipped_action, f"host tick {first_tick}: expected ")
-            if effect == "window-move":
-                def duplicate_move(trace, index):
-                    trace.insert(index + 1, copy.deepcopy(trace[index]))
+            def duplicate_effect(trace, index):
+                trace.insert(index + 1, copy.deepcopy(trace[index]))
 
-                check("extra duplicate window-move", 0, lambda row: row.get("kind") == effect,
-                      duplicate_move, f"'tick': {first_tick}")
+            check("extra duplicate " + effect, 0, lambda row: row.get("kind") == effect,
+                  duplicate_effect, f"'tick': {first_tick}")
             for tick in ticks:
                 def at_tick(row):
                     return row.get("kind") == effect and row["tick"] == tick

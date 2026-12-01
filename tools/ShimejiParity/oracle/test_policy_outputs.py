@@ -121,6 +121,8 @@ def exercise(args, mode, expected):
     assert trace in seeded or not trace.exists(), ("ORACLE_CASE_HAS_NEW_TRACE", mode, trace)
     if mode in {"occupied", "unregistered", "wrong-pack"}:
         assert list(case_directory.iterdir()) == seeded
+    elif mode == "unregistered-empty":
+        assert not case_directory.exists(), ("ORACLE_UNREGISTERED_OUTPUT_DIRECTORY", case_directory)
     if mode in {"late-trace", "changed-scenario"}:
         launched = json.loads((case_directory / "launch.json").read_bytes())
         assert launched["exit_code"] == 2 and "V1_INPUT_REFUSED " + expected in launched["stderr"].splitlines()
