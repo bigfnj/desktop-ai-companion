@@ -230,6 +230,13 @@ namespace DesktopAICompanion
                 && refusal(variant(v => v.Deadline = now.AddMinutes(3))) == null);
             check("rules: control characters and bidi overrides are stripped and whitespace collapsed",
                 TrayQuestionRules.Sanitize("  Keep‮recording\u0007?\r\n  Yes  ") == "Keeprecording? Yes");
+            // A module that cut its text inside a surrogate pair handed the card half a character, drawn as a replacement
+            // glyph (codexA F-A2): the lone half goes, a whole pair stays.
+            check("rules: a lone surrogate half is dropped and a whole surrogate pair is kept",
+                TrayQuestionRules.Sanitize("Record\uD83D?") == "Record?"
+                && TrayQuestionRules.Sanitize("\uDE00Record") == "Record"
+                && TrayQuestionRules.Sanitize("A\uD800🙂\uDC01B") == "A🙂B"
+                && TrayQuestionRules.Sanitize("Record 😀?") == "Record 😀?");
         }
 
         // ---- the queue ----

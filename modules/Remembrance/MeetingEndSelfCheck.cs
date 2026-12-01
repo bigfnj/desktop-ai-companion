@@ -523,6 +523,21 @@ namespace DesktopAICompanion.RemembranceModule
             return delegate(FakeConsentStore s) { s.Add(MeetingAppMicrophoneSelfCheck.ZoomDesktop, false, start, stop); };
         }
 
+        /// <summary>Whether a string holds a high surrogate not followed by a low one, or a low one not after a high one.</summary>
+        private static bool HasLoneSurrogate(string s)
+        {
+            for (int i = 0; i < (s ?? "").Length; i++)
+            {
+                if (char.IsHighSurrogate(s[i]))
+                {
+                    if (i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) { i++; continue; }
+                    return true;
+                }
+                if (char.IsLowSurrogate(s[i])) return true;
+            }
+            return false;
+        }
+
         private static MeetingContext Meeting(string name, DateTimeOffset start, DateTimeOffset? end)
         {
             return MeetingContext.Parse(MeetingJson(name, start, end));
@@ -835,6 +850,13 @@ namespace DesktopAICompanion.RemembranceModule
                     WatchStep cut = valid(NewWatch(a).Tick(WatchT0.AddMinutes(30), stop, 3, none, Meeting(longName, WatchT0.AddMinutes(30), null)));
                     check("watch: a very long meeting name is cut with an ellipsis, inside the host's 240 characters",
                         cut.Ask != null && cut.Ask.Question.Text.Contains("\u2026") && cut.Ask.Question.Text.Length <= 240);
+                    // The cut counted UTF-16 code units, so a name whose 79th and 80th units are one emoji kept only the
+                    // emoji's high half and the card drew a replacement glyph (codexA F-A2). 78 letters, U+1F600, one more.
+                    string emojiName = new string('x', 78) + "\U0001F600" + "y";
+                    WatchStep emojiCut = valid(NewWatch(a).Tick(WatchT0.AddMinutes(30), stop, 3, none, Meeting(emojiName, WatchT0.AddMinutes(30), null)));
+                    check("watch: a long meeting name is cut on a character boundary, never inside a surrogate pair",
+                        emojiCut.Ask != null && emojiCut.Ask.Question.Text.Contains(new string('x', 78) + "\u2026")
+                        && !HasLoneSurrogate(emojiCut.Ask.Question.Text));
                 }
 
                 // ---- priorities: R3 > R1 > R4 > R2, and pre-emption ----

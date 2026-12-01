@@ -193,19 +193,24 @@ namespace DesktopAICompanion
             return true;
         }
 
-        /// <summary>What would be drawn: control characters and bidirectional overrides removed (a module cannot reverse
-        /// the card's text or hide a line break in a label), every run of whitespace one space, trimmed.</summary>
+        /// <summary>What would be drawn: control characters, bidirectional overrides and lone surrogate halves removed (a
+        /// module cannot reverse the card's text, hide a line break in a label, or hand it half an emoji, which draws as a
+        /// replacement glyph: codexA F-A2), every run of whitespace one space, trimmed. A whole surrogate pair is kept.</summary>
         internal static string Sanitize(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
             var sb = new StringBuilder(s.Length);
             bool space = false;
-            foreach (char ch in s)
+            for (int i = 0; i < s.Length; i++)
             {
+                char ch = s[i];
                 if (char.IsWhiteSpace(ch)) { space = sb.Length > 0; continue; }
                 if (char.IsControl(ch) || IsBidiControl(ch)) continue;
+                bool pair = char.IsHighSurrogate(ch) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]);
+                if (char.IsSurrogate(ch) && !pair) continue;
                 if (space) { sb.Append(' '); space = false; }
                 sb.Append(ch);
+                if (pair) sb.Append(s[++i]);
             }
             return sb.ToString();
         }

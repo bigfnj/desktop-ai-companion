@@ -33065,6 +33065,21 @@ CASES += (
      REMINDER_CSPROJ, REMINDER_DLL,
      "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
      "a feed object with no events array (absent, null or one object) is an error that keeps the last good events and fired ids"),
+    # F-A2: a meeting name cut by UTF-16 code units again, and the card's sanitiser passing a lone surrogate half again.
+    ("1201-fa: F-A2: a long meeting name is cut inside a surrogate pair again",
+     os.path.join(REPO, "modules", "Remembrance", "RecordingWatch.cs"),
+     b"            return DesktopAICompanion.ModuleKit.UnicodeTextProgress.TruncateAtCodePointBoundary(n, WatchTuning.NameInQuestion - 1)\n",
+     b"            return n.Substring(0, WatchTuning.NameInQuestion - 1)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "watch: a long meeting name is cut on a character boundary, never inside a surrogate pair"),
+    ("1201-fa: F-A2: the tray card's sanitiser passes a lone surrogate half again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                if (char.IsSurrogate(ch) && !pair) continue;\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL,
+     "--trayquestions-selftest", "dp-trayquestions-selftest.txt",
+     "rules: a lone surrogate half is dropped and a whole surrogate pair is kept"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
