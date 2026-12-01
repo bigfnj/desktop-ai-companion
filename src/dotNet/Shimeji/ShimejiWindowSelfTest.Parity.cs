@@ -35,6 +35,7 @@ namespace DesktopAICompanion.Shimeji
                 CheckParityBuildRevision(check, Path.Combine(scratch, "parity-revision"));
                 CheckParityErrors(check);
                 CheckParityMapSound(check, Path.Combine(scratch, "parity-sound"));
+                CheckParityScriptSites(check, Path.Combine(scratch, "parity-script-sites"));
                 CheckParityMuteTrace(check, Path.Combine(scratch, "parity-mute"));
                 CheckParityPolicy(check, Path.Combine(scratch, "parity-policy"), log);
                 CheckParityProofs(check, Path.Combine(scratch, "parity-proofs"), log);

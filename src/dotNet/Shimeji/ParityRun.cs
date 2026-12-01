@@ -24,6 +24,15 @@ namespace DesktopAICompanion.Shimeji
     internal sealed class ParityMap
     {
         public const string Schema = "shimeji-parity-map/3";
+
+        /// <summary>CONTRACT v1.5 12.2: map/3 plus the required scriptDrawSites table (<see cref="BindScriptSites"/>). A run
+        /// reads map/3, whose script draws are unresolved "map-legacy", or map/4; map/1 and map/2 stay refused (P1-F), and
+        /// a map/4 that fails any check is refused whole, never read as map/3.</summary>
+        public const string SchemaV4 = "shimeji-parity-map/4";
+
+        /// <summary>The version this map was read as: 3 or 4.</summary>
+        public int Version { get; private set; }
+
         private static readonly HashSet<string> RetiredSchemas = new HashSet<string>(StringComparer.Ordinal) { "shimeji-parity-map/1", "shimeji-parity-map/2" };
         public string ImageSet;
         public readonly Dictionary<int, string> FrameImages = new Dictionary<int, string>();
@@ -60,8 +69,8 @@ namespace DesktopAICompanion.Shimeji
                 // CONTRACT v1.4 draft P1-F, with the coordinator's review R20: N is the refused file's own map version.
                 if (RetiredSchemas.Contains(schema))
                     throw new InvalidDataException("the map is " + schema + "; regenerate it with the current converter (map/3 required)");
-                if (schema != Schema) throw new InvalidDataException("parity map schema is not " + Schema);
-                var map = new ParityMap { ImageSet = Str(root, "imageSet") };
+                if (schema != Schema && schema != SchemaV4) throw new InvalidDataException("parity map schema is not " + Schema + " or " + SchemaV4);
+                var map = new ParityMap { ImageSet = Str(root, "imageSet"), Version = schema == SchemaV4 ? 4 : 3 };
                 if (string.IsNullOrEmpty(map.ImageSet)) throw new InvalidDataException("parity map names no imageSet");
                 JsonElement e;
                 if (root.TryGetProperty("frames", out e))
@@ -95,6 +104,7 @@ namespace DesktopAICompanion.Shimeji
                 // and geometry checks included, so no existing refusal moves behind them. They are kept raw until then.
                 foreach (JsonProperty p in top) map._topLevel.Add(p.Name);
                 if (root.TryGetProperty("soundParameters", out e)) map._soundParameters = e.Clone();
+                if (root.TryGetProperty("scriptDrawSites", out e)) map._scriptDrawSites = e.Clone();
                 return map;
             }
         }
@@ -114,9 +124,339 @@ namespace DesktopAICompanion.Shimeji
 
         private void CheckTopLevel()
         {
+            if (Version == 4)
+            {
+                CheckTopLevelV4();
+                return;
+            }
             foreach (string name in _topLevel)
                 if (!TopLevelProperties.Contains(name))
                     throw new InvalidDataException("parity map has the top-level property '" + name + "'; map/3 allows only schema, imageSet, frames, actions, children, behaviours, sourceNames, poses and soundParameters");
+        }
+
+        /// <summary>CONTRACT v1.5 12.2: map/4 retains map/3's properties and adds scriptDrawSites, and nothing else.</summary>
+        private void CheckTopLevelV4()
+        {
+            foreach (string name in _topLevel)
+                if (!TopLevelProperties.Contains(name) && name != "scriptDrawSites")
+                    throw new InvalidDataException("parity map has the top-level property '" + name + "'; map/4 allows only schema, imageSet, frames, actions, children, behaviours, sourceNames, poses, soundParameters and scriptDrawSites");
+        }
+
+        // ---- map/4: script draw sites (CONTRACT v1.5 12.2, marathon-1201 lane sdraw)
+
+        /// <summary>One call of a scriptDrawSites row as read: its 1-based ordinal, the UTF-16 offset of its Math token in
+        /// the emitted expression, and the source attribute and ordinal it names.</summary>
+        internal sealed class ScriptCall
+        {
+            public int Ordinal, EmittedOffset, SourceOrdinal;
+            public string SourceRefKey, SourceAttribute;
+        }
+
+        /// <summary>One scriptDrawSites row as read, its shape checked (<see cref="ReadScriptRows"/>), not yet bound.</summary>
+        internal sealed class ScriptRow
+        {
+            public int Row;
+            public string Slot, EmittedValue, EmittedCache;
+            public readonly List<ScriptCall> Calls = new List<ScriptCall>();
+        }
+
+        /// <summary>What a resolved script draw is named by (CONTRACT v1.5 12.1): the source element's refKey, the attribute
+        /// as the source spells it, and the call's ordinal among that attribute's direct calls.</summary>
+        internal sealed class ScriptSite
+        {
+            public string RefKey, Attribute;
+            public int SourceOrdinal;
+        }
+
+        /// <summary>The rows in map order, filled by <see cref="Apply"/> for a map/4.</summary>
+        internal readonly List<ScriptRow> ScriptRows = new List<ScriptRow>();
+        private JsonElement? _scriptDrawSites;
+
+        /// <summary>Each drawing program's call table, bound by the program OBJECT (12.3): element k-1 names its k-th direct
+        /// call. ScriptProgram overrides no Equals, and two slots with equal text are still two programs with their own
+        /// origins. Kept here, not on the program, so the engine's model carries nothing a parity run needs.</summary>
+        private readonly Dictionary<ScriptProgram, ScriptSite[]> _scriptSites = new Dictionary<ScriptProgram, ScriptSite[]>(ReferenceEqualityComparer.Instance);
+
+        /// <summary>True once this map/4's every row was checked against its member's compiled programs and every drawing
+        /// program bound (Apply); false for a map/3.</summary>
+        public bool ScriptSitesBound { get; private set; }
+
+        /// <summary>The call table bound to <paramref name="program"/>; false for a program this map binds none to.</summary>
+        internal bool TryGetScriptSites(ScriptProgram program, out ScriptSite[] sites)
+        {
+            sites = null;
+            return program != null && _scriptSites.TryGetValue(program, out sites);
+        }
+
+        private static readonly HashSet<string> ScriptRowProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "slot", "emittedValue", "emittedCache", "calls",
+        };
+        private static readonly string[] ScriptRowStrings = { "slot", "emittedValue", "emittedCache" };
+        private static readonly HashSet<string> ScriptCallProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "ordinal", "emittedOffset", "sourceRefKey", "sourceAttribute", "sourceOrdinal",
+        };
+        private static readonly string[] ScriptCallRequired = { "ordinal", "emittedOffset", "sourceRefKey", "sourceAttribute", "sourceOrdinal" };
+        private static readonly string[] ScriptCallStrings = { "sourceRefKey", "sourceAttribute" };
+        private static readonly string[] ScriptCallNumbers = { "ordinal", "emittedOffset", "sourceOrdinal" };
+
+        /// <summary>
+        /// CONTRACT v1.5 12.2, the row shape: scriptDrawSites an array; every row an object holding exactly slot, emittedValue,
+        /// emittedCache and calls, the first three strings, the cache in its closed set, the slot a slot key; calls a nonempty
+        /// array of objects holding exactly ordinal, emittedOffset, sourceRefKey, sourceAttribute and sourceOrdinal, the
+        /// numbers canonical nonnegative Int32 tokens, each ordinal its 1-based position, each refKey imageSet|file|path
+        /// ending in Name[k] in this member, each attribute nonempty, and each (refKey, attribute) pair one contiguous block
+        /// numbered from 1. Each rule is its own statement with its own message, so each can be removed alone and fail one
+        /// check, as the map/3 rows are (C13).
+        /// </summary>
+        private void ReadScriptRows()
+        {
+            if (_scriptDrawSites == null)
+                throw new InvalidDataException("parity map has no scriptDrawSites (map/4 requires the array)");
+            JsonElement rows = _scriptDrawSites.Value;
+            if (rows.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("parity map scriptDrawSites is not an array");
+            int i = 0;
+            foreach (JsonElement entry in rows.EnumerateArray())
+            {
+                string at = "parity map scriptDrawSites row " + i.ToString(CultureInfo.InvariantCulture) + " ";
+                if (entry.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException(at + "is not an object");
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (JsonProperty member in entry.EnumerateObject())
+                {
+                    if (!seen.Add(member.Name)) throw new InvalidDataException(at + "repeats its property '" + member.Name + "'");
+                    if (!ScriptRowProperties.Contains(member.Name))
+                        throw new InvalidDataException(at + "has the property '" + member.Name + "'; a script draw row holds only slot, emittedValue, emittedCache and calls");
+                }
+                foreach (string required in new[] { "slot", "emittedValue", "emittedCache", "calls" })
+                    if (!seen.Contains(required)) throw new InvalidDataException(at + "lacks " + required);
+                JsonElement field;
+                foreach (string name in ScriptRowStrings)
+                    if (entry.TryGetProperty(name, out field) && field.ValueKind != JsonValueKind.String)
+                        throw new InvalidDataException(at + "has " + name + " that is not a string");
+                var read = new ScriptRow { Row = i, Slot = Str(entry, "slot"), EmittedValue = Str(entry, "emittedValue"), EmittedCache = Str(entry, "emittedCache") };
+                if (read.EmittedCache != "action" && read.EmittedCache != "frame" && read.EmittedCache != "none")
+                    throw new InvalidDataException(at + "has emittedCache '" + read.EmittedCache + "', not action, frame or none");
+                if (!IsSlotKey(read.Slot))
+                    throw new InvalidDataException(at + "has the slot '" + read.Slot + "', which is not a slot key");
+                JsonElement calls = entry.TryGetProperty("calls", out field) ? field : default(JsonElement);
+                if (calls.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException(at + "has calls that is not an array");
+                if (calls.GetArrayLength() == 0)
+                    throw new InvalidDataException(at + "has no calls (a row names a program with at least one direct call)");
+                ReadScriptCalls(read, calls, at);
+                ScriptRows.Add(read);
+                i++;
+            }
+        }
+
+        /// <summary>One row's calls (<see cref="ReadScriptRows"/>), the source blocks checked as each call is read.</summary>
+        private void ReadScriptCalls(ScriptRow read, JsonElement calls, string rowAt)
+        {
+            var finished = new HashSet<string>(StringComparer.Ordinal);
+            string open = null;
+            int next = 0, j = 0;
+            foreach (JsonElement call in calls.EnumerateArray())
+            {
+                string at = rowAt + "call " + j.ToString(CultureInfo.InvariantCulture) + " ";
+                if (call.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException(at + "is not an object");
+                var given = new HashSet<string>(StringComparer.Ordinal);
+                foreach (JsonProperty property in call.EnumerateObject())
+                {
+                    if (!given.Add(property.Name)) throw new InvalidDataException(at + "repeats its property '" + property.Name + "'");
+                    if (!ScriptCallProperties.Contains(property.Name))
+                        throw new InvalidDataException(at + "has the property '" + property.Name + "'; a call holds only ordinal, emittedOffset, sourceRefKey, sourceAttribute and sourceOrdinal");
+                }
+                foreach (string required in ScriptCallRequired)
+                    if (!given.Contains(required)) throw new InvalidDataException(at + "lacks " + required);
+                JsonElement field;
+                foreach (string name in ScriptCallStrings)
+                    if (call.TryGetProperty(name, out field) && field.ValueKind != JsonValueKind.String)
+                        throw new InvalidDataException(at + "has " + name + " that is not a string");
+                foreach (string name in ScriptCallNumbers)
+                {
+                    JsonElement token = call.TryGetProperty(name, out field) ? field : default(JsonElement);
+                    if (RowIntFault(token) != null)
+                        throw new InvalidDataException(at + "has " + name + " " + RawOf(token) + ", not a canonical nonnegative Int32");
+                }
+                var c = new ScriptCall
+                {
+                    Ordinal = RowInt(call.GetProperty("ordinal")), EmittedOffset = RowInt(call.GetProperty("emittedOffset")),
+                    SourceOrdinal = RowInt(call.GetProperty("sourceOrdinal")), SourceRefKey = Str(call, "sourceRefKey"), SourceAttribute = Str(call, "sourceAttribute"),
+                };
+                if (c.Ordinal != j + 1)
+                    throw new InvalidDataException(at + "has ordinal " + c.Ordinal + " at position " + (j + 1));
+                if (!IsSourceRefKey(c.SourceRefKey))
+                    throw new InvalidDataException(at + "has a sourceRefKey that is not imageSet|file|path ending in Name[k]");
+                string member = c.SourceRefKey.Substring(0, c.SourceRefKey.IndexOf('|'));
+                if (member != ImageSet)
+                    throw new InvalidDataException(at + "has a sourceRefKey in image set '" + member + "', not '" + ImageSet + "'");
+                if (string.IsNullOrEmpty(c.SourceAttribute))
+                    throw new InvalidDataException(at + "has an empty sourceAttribute");
+                string block = c.SourceRefKey + "\n" + c.SourceAttribute;
+                if (block != open)
+                {
+                    if (open != null) finished.Add(open);
+                    if (finished.Contains(block))
+                        throw new InvalidDataException(at + "reopens the calls of " + c.SourceAttribute + " at " + c.SourceRefKey + " after another source block (each block is contiguous)");
+                    open = block;
+                    next = 1;
+                }
+                if (c.SourceOrdinal != next)
+                    throw new InvalidDataException(at + "has sourceOrdinal " + c.SourceOrdinal + " where its source block gives " + next);
+                next++;
+                read.Calls.Add(c);
+                j++;
+            }
+        }
+
+        /// <summary>CONTRACT v1.5 12.2's slot keys: action:&lt;node&gt;:&lt;name&gt;, child:&lt;node&gt;:&lt;childIndex&gt;:&lt;name&gt;,
+        /// behaviour:&lt;node&gt;:&lt;name&gt;, guard:&lt;node&gt;:when|duration|draggable, variant:&lt;node&gt;:&lt;variantIndex&gt; and
+        /// edge:&lt;ownerNode&gt;:&lt;edgeIndex&gt;, every number canonical nonnegative Int32 decimal and a name, which occupies the
+        /// whole final field, nonempty.</summary>
+        internal static bool IsSlotKey(string slot)
+        {
+            if (slot == null) return false;
+            int colon = slot.IndexOf(':');
+            if (colon < 0) return false;
+            string kind = slot.Substring(0, colon);
+            int fields = kind == "child" ? 4
+                : kind == "action" || kind == "behaviour" || kind == "guard" || kind == "variant" || kind == "edge" ? 3 : 0;
+            if (fields == 0) return false;
+            string[] parts = slot.Split(new[] { ':' }, fields);
+            if (parts.Length != fields) return false;
+            int ignored;
+            for (int p = 1; p < fields - 1; p++)
+                if (CanonicalFault(parts[p], out ignored) != null) return false;
+            string last = parts[fields - 1];
+            if (kind == "guard") return last == "when" || last == "duration" || last == "draggable";
+            if (kind == "variant" || kind == "edge") return CanonicalFault(last, out ignored) == null;
+            return last.Length > 0;
+        }
+
+        /// <summary>A section 3 refKey as ReadPose reads one: three pipe-separated parts, a nonempty first, and a last path
+        /// step Name[k] with k a canonical positive Int32.</summary>
+        private static bool IsSourceRefKey(string refKey)
+        {
+            if (string.IsNullOrEmpty(refKey)) return false;
+            string[] parts = refKey.Split('|');
+            if (parts.Length != 3 || parts[0].Length == 0) return false;
+            string step = parts[2].Substring(parts[2].LastIndexOf('/') + 1);
+            int open = step.IndexOf('['), k;
+            return open > 0 && step[step.Length - 1] == ']' && CanonicalFault(step.Substring(open + 1, step.Length - open - 2), out k) == null && k >= 1;
+        }
+
+        /// <summary>One compiled definition a slot key can name: its program (null for a literal or an empty expression) and
+        /// the cache it compiled to (none for a guard, variant or edge), and whether a row has bound it.</summary>
+        private sealed class ScriptSlot
+        {
+            public ScriptProgram Program;
+            public string Cache;
+            public bool Bound;
+        }
+
+        /// <summary>
+        /// Every compiled definition a slot key can name, keyed as 12.2's table keys it: each action's params, guard
+        /// attributes, variant conditions and children's binds, each behaviour's binds and edges, and the route's edges under
+        /// the route node's own id, read from the document (its last route node, as TickType.Compile takes it). Indices are
+        /// compiled positions, which skip what Compile skips. Walked by node id, so a node another of its name shadows is
+        /// still in it. Hand-built guard and variant programs are enumerated like any other, whether or not a converter
+        /// writes them.
+        /// </summary>
+        private static Dictionary<string, ScriptSlot> CompiledScriptSlots(TickType type, XmlData.RootNode document)
+        {
+            var slots = new Dictionary<string, ScriptSlot>(StringComparer.Ordinal);
+            foreach (TickActDef act in type.ActionsById.Values)
+            {
+                string node = act.NodeId.ToString(CultureInfo.InvariantCulture);
+                foreach (KeyValuePair<string, TickParamDef> p in act.Params) slots["action:" + node + ":" + p.Key] = DefinitionSlot(p.Value);
+                AddProgramSlot(slots, "guard:" + node + ":when", act.GuardWhen);
+                AddProgramSlot(slots, "guard:" + node + ":duration", act.GuardDuration);
+                AddProgramSlot(slots, "guard:" + node + ":draggable", act.GuardDraggable);
+                for (int v = 0; v < act.Variants.Length; v++)
+                    AddProgramSlot(slots, "variant:" + node + ":" + v.ToString(CultureInfo.InvariantCulture), act.Variants[v].When);
+                for (int c = 0; c < act.Children.Length; c++)
+                    foreach (KeyValuePair<string, TickParamDef> b in act.Children[c].Binds)
+                        slots["child:" + node + ":" + c.ToString(CultureInfo.InvariantCulture) + ":" + b.Key] = DefinitionSlot(b.Value);
+            }
+            foreach (TickBehaviourDef behaviour in type.BehavioursById.Values)
+            {
+                string node = behaviour.NodeId.ToString(CultureInfo.InvariantCulture);
+                foreach (KeyValuePair<string, TickParamDef> b in behaviour.Binds) slots["behaviour:" + node + ":" + b.Key] = DefinitionSlot(b.Value);
+                for (int e = 0; e < behaviour.Next.Count; e++)
+                    AddProgramSlot(slots, "edge:" + node + ":" + e.ToString(CultureInfo.InvariantCulture), behaviour.Next[e].When);
+            }
+            XmlData.AnimationNode route = null;
+            foreach (XmlData.AnimationNode a in document.Animations.Animation)
+                if (a != null && a.Route != null) route = a;
+            if (route != null)
+                for (int e = 0; e < type.Root.Count; e++)
+                    AddProgramSlot(slots, "edge:" + route.Id.ToString(CultureInfo.InvariantCulture) + ":" + e.ToString(CultureInfo.InvariantCulture), type.Root[e].When);
+            return slots;
+        }
+
+        private static ScriptSlot DefinitionSlot(TickParamDef def)
+        {
+            return new ScriptSlot { Program = def.Program, Cache = def.Cache == TickCache.Action ? "action" : def.Cache == TickCache.Frame ? "frame" : "none" };
+        }
+
+        private static void AddProgramSlot(Dictionary<string, ScriptSlot> slots, string key, ScriptProgram program)
+        {
+            if (program != null) slots[key] = new ScriptSlot { Program = program, Cache = "none" };
+        }
+
+        /// <summary>
+        /// CONTRACT v1.5 12.2, the binding: each row names a compiled program that has at least one direct call (a slot naming
+        /// none, a literal or a call-free program is surplus), once; its emittedValue is that program's Source and its
+        /// emittedCache the definition's compiled cache; its calls are exactly the program's RandomSites, in order, each at
+        /// its offset; and every drawing program of the member has a row (missing). The table is bound by the program object
+        /// (<see cref="TryGetScriptSites"/>). Reading a program's stored text and sites is passive: nothing is evaluated.
+        /// </summary>
+        private void BindScriptSites(TickType type, XmlData.RootNode document)
+        {
+            Dictionary<string, ScriptSlot> slots = CompiledScriptSlots(type, document);
+            var named = new HashSet<string>(StringComparer.Ordinal);
+            foreach (ScriptRow row in ScriptRows)
+            {
+                string at = "parity map scriptDrawSites row " + row.Row.ToString(CultureInfo.InvariantCulture) + " ";
+                if (!named.Add(row.Slot))
+                    throw new InvalidDataException(at + "repeats the slot '" + row.Slot + "'");
+                ScriptSlot slot;
+                slots.TryGetValue(row.Slot, out slot);
+                if (slot == null)
+                    throw new InvalidDataException(at + "names '" + row.Slot + "', which is no compiled definition (surplus)");
+                if (slot.Program == null)
+                    throw new InvalidDataException(at + "names '" + row.Slot + "', which compiles to no program (surplus)");
+                IReadOnlyList<int> sites = slot.Program.RandomSites;
+                if (sites.Count == 0)
+                    throw new InvalidDataException(at + "names '" + row.Slot + "', whose program has no direct call (surplus)");
+                if (row.EmittedValue != slot.Program.Source)
+                    throw new InvalidDataException(at + "has emittedValue '" + row.EmittedValue + "', not the source '" + slot.Program.Source + "' of the program at '" + row.Slot + "'");
+                if (row.EmittedCache != slot.Cache)
+                    throw new InvalidDataException(at + "has emittedCache '" + row.EmittedCache + "', but the definition at '" + row.Slot + "' compiles with cache " + slot.Cache);
+                if (row.Calls.Count < sites.Count)
+                    throw new InvalidDataException(at + "has " + row.Calls.Count + " calls, but the program at '" + row.Slot + "' has " + sites.Count + " direct calls (missing call)");
+                if (row.Calls.Count > sites.Count)
+                    throw new InvalidDataException(at + "has " + row.Calls.Count + " calls, but the program at '" + row.Slot + "' has " + sites.Count + " direct calls (surplus call)");
+                var table = new ScriptSite[sites.Count];
+                for (int k = 0; k < sites.Count; k++)
+                {
+                    ScriptCall call = row.Calls[k];
+                    if (call.EmittedOffset != sites[k])
+                        throw new InvalidDataException(at + "call " + k + " has emittedOffset " + call.EmittedOffset + ", but direct call " + (k + 1)
+                            + " of the program at '" + row.Slot + "' is at " + sites[k] + " (wrong offset)");
+                    table[k] = new ScriptSite { RefKey = call.SourceRefKey, Attribute = call.SourceAttribute, SourceOrdinal = call.SourceOrdinal };
+                }
+                slot.Bound = true;
+                _scriptSites.Add(slot.Program, table);
+            }
+            foreach (KeyValuePair<string, ScriptSlot> s in slots)
+                if (!s.Value.Bound && s.Value.Program != null && s.Value.Program.RandomSites.Count > 0)
+                    throw new InvalidDataException("parity map has no scriptDrawSites row for the program at '" + s.Key + "' (missing)");
+            ScriptSitesBound = true;
         }
 
         /// <summary>One soundParameters row as read (CONTRACT v1.4 draft P1-B): the location of a compiled Sound definition
@@ -561,6 +901,13 @@ namespace DesktopAICompanion.Shimeji
             CheckTopLevel();
             ReadSoundRows();
             BindSounds(type, document);
+            // CONTRACT v1.5 12.2: a map/4's script draw sites, after every map/3 check (FC-1 order), before the host steps.
+            // A refusal here refuses the whole map, so a map/4 is never run as map/3.
+            if (Version == 4)
+            {
+                ReadScriptRows();
+                BindScriptSites(type, document);
+            }
         }
 
         /// <summary>
