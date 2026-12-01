@@ -22,6 +22,15 @@ if (args.Contains("--inbox-watch-parent-child", StringComparer.Ordinal))
     Console.WriteLine("INBOX_WATCH_PARENT_READY"); await Task.Delay(Timeout.Infinite); return 0;
 }
 
+// N-tests-whoami-resolver-parent-01 (lane m1201-abtests): the child half of WHOAMI_RESOLVER_PARENT in FirstContactChecks. It
+// owns the client end of one loopback connection to the given port until its standard input closes.
+if (args.Contains("--whoami-resolver-child", StringComparer.Ordinal))
+{
+    if (args.Length != 3 || args[0] != "--whoami-resolver-child" || args[1] is not ("IPV4" or "IPV6") || !int.TryParse(args[2], out int resolverPort))
+    { Console.WriteLine("WHOAMI_RESOLVER_CHILD_REFUSED"); return 2; }
+    return FirstContactChecks.ResolverChild(args[1] == "IPV6", resolverPort);
+}
+
 using var scratchAudit = new ScratchAudit();
 Console.WriteLine("WITNESS: POSTPUSH_WORKER_EXECUTED");
 Console.WriteLine("WORKER_PRODUCT_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerRuntime).Assembly.Location))));

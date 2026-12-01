@@ -3039,6 +3039,88 @@ WITNESSES += (
 )
 EXPECTED_COUNTS[("worker", MCP_STATUS_GROUP)] = 27
 
+# ---- lane m1201-abtests (N-broker-networkpolicy-private-edges-01, marathon 1201, 2026-11-30) ----
+# NetworkPolicy.PrivateV4's edges, each killed by its own row of PairedReconnectChecks.VerifyPrivateV4Edges, which runs second
+# in --paired-reconnect-only, after the clause rows (which none of these mutations reaches) and before any node starts. Each
+# mutation flips exactly one row of the table, reasoned row by row; the run checks that row is the first and only failure.
+# The first five are the comparisons the backlog entry named; the other ten give every other row its own killing mutation.
+# Count measured on the lane's healthy run: paired reconnect 48 -> 63.
+M1201_POLICY_EDGE = "NETWORK_POLICY_PRIVATE_V4_EDGE: {0} with allowLoopback {1} is {2}"
+
+
+def m1201_edge(name: str, before: str, after: str, address: str, allow: str, verdict: str) -> Witness:
+    return Witness(name, NETWORK_POLICY, "network", F1108_RECONNECT_GROUP, ((before, after, 1),),
+                   M1201_POLICY_EDGE.format(address, allow, verdict))
+
+
+WITNESSES += (
+    m1201_edge("m1201-private-v4-172-lower-widened", "b[1] is >= 16 and", "b[1] is >= 15 and", "172.15.255.255", "true", "not private"),
+    m1201_edge("m1201-private-v4-172-upper-widened", "and <= 31)", "and <= 32)", "172.32.0.0", "true", "not private"),
+    m1201_edge("m1201-private-v4-192-widened-up", "b[1] == 168", "b[1] >= 168", "192.169.0.0", "true", "not private"),
+    m1201_edge("m1201-private-v4-10-widened-down", "|| b[0] == 10 ||", "|| b[0] <= 10 ||", "9.255.255.255", "true", "not private"),
+    m1201_edge("m1201-private-v4-loopback-switch-ignored", "(allowLoopback && b[0] == 127)", "(b[0] == 127)", "127.0.0.1", "false",
+               "not private"),
+    m1201_edge("m1201-private-v4-10-needs-loopback", "|| b[0] == 10 ||", "|| (allowLoopback && b[0] == 10) ||", "10.0.0.0", "false", "private"),
+    m1201_edge("m1201-private-v4-10-widened-up", "|| b[0] == 10 ||", "|| b[0] is >= 10 and <= 11 ||", "11.0.0.0", "true", "not private"),
+    m1201_edge("m1201-private-v4-127-widened-down", "b[0] == 127", "b[0] is >= 126 and <= 127", "126.255.255.255", "true", "not private"),
+    m1201_edge("m1201-private-v4-loopback-dropped", "(allowLoopback && b[0] == 127) || ", "", "127.0.0.1", "true", "private"),
+    m1201_edge("m1201-private-v4-127-widened-up", "b[0] == 127", "b[0] is >= 127 and <= 128", "128.0.0.0", "true", "not private"),
+    m1201_edge("m1201-private-v4-172-lower-narrowed", "b[1] is >= 16 and", "b[1] is > 16 and", "172.16.0.0", "false", "private"),
+    m1201_edge("m1201-private-v4-172-upper-narrowed", "and <= 31)", "and < 31)", "172.31.255.255", "false", "private"),
+    m1201_edge("m1201-private-v4-192-widened-down", "b[1] == 168", "b[1] <= 168", "192.167.255.255", "true", "not private"),
+    m1201_edge("m1201-private-v4-192-needs-loopback", "b[1] == 168)", "b[1] == 168 && allowLoopback)", "192.168.0.0", "false", "private"),
+    m1201_edge("m1201-private-v4-mapped-not-normalized", "address = Normalize(address);", "", "::ffff:192.168.74.10", "true", "private"),
+)
+EXPECTED_COUNTS[("network", F1108_RECONNECT_GROUP)] = 63
+
+# ---- lane m1201-abtests (N-tests-whoami-resolver-parent-01, marathon 1201, 2026-11-30) ----
+# WHOAMI_RESOLVER_{IPV4,IPV6} now require only the first member, because this process's own launcher may have exited; the parent
+# step is WHOAMI_RESOLVER_PARENT_*, where a child of the test process owns the client end. A resolver that stops after the
+# first member passes the relaxed rows and fails the IPv4 child fixture, which runs first.
+# Count measured on the lane's healthy run: first contact 43 -> 45.
+WITNESSES += (
+    Witness("m1201-whoami-resolver-owner-only", "tools/AgentBroker.Worker/CallerProcess.cs", "worker", ("--first-contact-only",),
+            (("return Compose(owner, pid => Walk(pid, Snapshot(), StartTime), pid => AccessDenied(pid));",
+              "return Compose(owner, pid => Walk(pid, Snapshot(), StartTime).Take(1).ToArray(), pid => AccessDenied(pid));", 1),),
+            "WHOAMI_RESOLVER_PARENT_IPV4: with a child of this process owning the client end, the chain is the child and then this "
+            "process, its live parent"),
+)
+EXPECTED_COUNTS[("worker", ("--first-contact-only",))] = 45
+# Review of 11898412 (Codex B): WHOAMI_RESOLVER_OPENABLE_* compared ResolveCaller's chain length with Resolve's, two separate
+# process snapshots, so an exiting launcher could fail it with no defect. It now checks ResolveCaller's first member by PID and
+# start time. Resolve delegates to ResolveCaller, so only a mutant that splits them can reach this row first: here
+# ResolveCaller, the path whoami takes, walks from the owner's parent while Resolve still walks from the owner.
+M1201_RESOLVE = "        => ResolveCaller(clientAddress, clientPort, serverPort).Chain;"
+M1201_RESOLVE_CALLER = "    public CallerResolution ResolveCaller(IPAddress clientAddress, int clientPort, int serverPort)\n    {"
+M1201_COMPOSE = "return Compose(owner, pid => Walk(pid, Snapshot(), StartTime), pid => AccessDenied(pid));"
+WITNESSES += (
+    Witness("m1201-whoami-resolve-caller-skips-owner", "tools/AgentBroker.Worker/CallerProcess.cs", "worker", ("--first-contact-only",),
+            ((M1201_RESOLVE, "        => ResolveFrom(clientAddress, clientPort, serverPort, skipOwner: false).Chain;", 1),
+             (M1201_RESOLVE_CALLER,
+              "    public CallerResolution ResolveCaller(IPAddress clientAddress, int clientPort, int serverPort)\n"
+              "        => ResolveFrom(clientAddress, clientPort, serverPort, skipOwner: true);\n\n"
+              "    private CallerResolution ResolveFrom(IPAddress clientAddress, int clientPort, int serverPort, bool skipOwner)\n    {", 1),
+             (M1201_COMPOSE,
+              "return Compose(owner, pid => Walk(skipOwner ? ParentOf(pid) : pid, Snapshot(), StartTime), pid => AccessDenied(pid));", 1)),
+            "WHOAMI_RESOLVER_OPENABLE_IPV4: an owner this process can open is resolved as itself and never reported as access denied"),
+)
+
+# ---- lane m1201-abtests (N-tests-control-pipe-fixed-deadline-01, marathon 1201, 2026-11-30) ----
+# Each pipe block in ControlPipeChecks owns a CancellationTokenSource(ControlRoundTrip.Budget) that governs its connect. A zero
+# budget at the first block (an already-cancelled source, so the mutant is deterministic, not a race with a 1 ms timer) must
+# fail that block's first named check. Before the follow-up commit a cancelled connect escaped as TaskCanceledException, not a
+# named check, so this witness could not qualify; the connect's cancellation is now folded into that check.
+# --pipe-security-only was not pinned before; its count is unchanged at 20.
+M1201_PIPE_BUDGET = ("        await using (var client = ControlPipeSecurity.CreateClient(name))\n        {\n"
+                     "            using var deadline = new CancellationTokenSource(ControlRoundTrip.Budget);")
+WITNESSES += (
+    Witness("m1201-pipe-security-connect-budget-zero", "tests/AgentBroker.Worker.Tests/ControlPipeChecks.cs", "worker",
+            ("--pipe-security-only",),
+            ((M1201_PIPE_BUDGET, M1201_PIPE_BUDGET.replace("ControlRoundTrip.Budget", "TimeSpan.Zero"), 1),),
+            "the actual control server, connected within the shared budget, is verified by User SID and kernel server PID"),
+)
+EXPECTED_COUNTS[("worker", ("--pipe-security-only",))] = 20
+
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",
