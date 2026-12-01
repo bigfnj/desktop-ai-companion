@@ -99,9 +99,13 @@ internal static class FirstContactChecks
                 check(chain.Count >= 1 && chain[0].ProcessId == Environment.ProcessId && chain[0].StartFileTime == selfStart &&
                     chain.Skip(1).All(parent => parent.StartFileTime <= chain[0].StartFileTime),
                     $"WHOAMI_RESOLVER_{label}: the resolver finds this process as the owner of a loopback connection's client end, and any parents it reads are older");
+                // ResolveCaller is the path whoami itself takes (BrokerRuntime). Its owner is checked by PID and start time, not by
+                // comparing its length with chain's (review of 11898412): the two calls read separate process snapshots, so a
+                // launcher exiting between them changes the length while the owner stays openable.
                 var resolution = resolver.ResolveCaller(loopback, clientPort, serverPort);
-                check(resolution.Chain.Count == chain.Count && !resolution.OwnerAccessDenied,
-                    $"WHOAMI_RESOLVER_OPENABLE_{label}: an owner this process can open is never reported as access denied");
+                check(resolution.Chain.Count >= 1 && resolution.Chain[0].ProcessId == Environment.ProcessId &&
+                    resolution.Chain[0].StartFileTime == selfStart && !resolution.OwnerAccessDenied,
+                    $"WHOAMI_RESOLVER_OPENABLE_{label}: an owner this process can open is resolved as itself and never reported as access denied");
                 // Both ends live in this process here, so only ports that match no connection can show exactness.
                 check(resolver.Resolve(loopback, clientPort, serverPort + 1).Count == 0 && resolver.Resolve(loopback, clientPort + 1, serverPort).Count == 0,
                     $"WHOAMI_RESOLVER_EXACT_{label}: a wrong server port or a wrong client port finds no caller");

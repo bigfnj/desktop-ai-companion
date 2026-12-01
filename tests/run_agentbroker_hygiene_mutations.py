@@ -3086,6 +3086,24 @@ WITNESSES += (
             "process, its live parent"),
 )
 EXPECTED_COUNTS[("worker", ("--first-contact-only",))] = 45
+# Review of 11898412 (Codex B): WHOAMI_RESOLVER_OPENABLE_* compared ResolveCaller's chain length with Resolve's, two separate
+# process snapshots, so an exiting launcher could fail it with no defect. It now checks ResolveCaller's first member by PID and
+# start time. Resolve delegates to ResolveCaller, so only a mutant that splits them can reach this row first: here
+# ResolveCaller, the path whoami takes, walks from the owner's parent while Resolve still walks from the owner.
+M1201_RESOLVE = "        => ResolveCaller(clientAddress, clientPort, serverPort).Chain;"
+M1201_RESOLVE_CALLER = "    public CallerResolution ResolveCaller(IPAddress clientAddress, int clientPort, int serverPort)\n    {"
+M1201_COMPOSE = "return Compose(owner, pid => Walk(pid, Snapshot(), StartTime), pid => AccessDenied(pid));"
+WITNESSES += (
+    Witness("m1201-whoami-resolve-caller-skips-owner", "tools/AgentBroker.Worker/CallerProcess.cs", "worker", ("--first-contact-only",),
+            ((M1201_RESOLVE, "        => ResolveFrom(clientAddress, clientPort, serverPort, skipOwner: false).Chain;", 1),
+             (M1201_RESOLVE_CALLER,
+              "    public CallerResolution ResolveCaller(IPAddress clientAddress, int clientPort, int serverPort)\n"
+              "        => ResolveFrom(clientAddress, clientPort, serverPort, skipOwner: true);\n\n"
+              "    private CallerResolution ResolveFrom(IPAddress clientAddress, int clientPort, int serverPort, bool skipOwner)\n    {", 1),
+             (M1201_COMPOSE,
+              "return Compose(owner, pid => Walk(skipOwner ? ParentOf(pid) : pid, Snapshot(), StartTime), pid => AccessDenied(pid));", 1)),
+            "WHOAMI_RESOLVER_OPENABLE_IPV4: an owner this process can open is resolved as itself and never reported as access denied"),
+)
 
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
