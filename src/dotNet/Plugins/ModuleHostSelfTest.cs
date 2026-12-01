@@ -1623,6 +1623,67 @@ namespace DesktopAICompanion.Plugins
             return Check(sb, "F-B4 UNREADABLE_STAGED_UPDATE_RETRIES", passed);
         }
 
+        private static bool InaccessibleStagedFolderRetries(StringBuilder sb, string scratch)
+        {
+            const string id = "demo";
+            string root = Directory.CreateDirectory(Path.Combine(scratch, "unreadable-stage-root")).FullName;
+            string modules = Path.Combine(root, "modules");
+            var staging = new DirectoryInfo(Path.Combine(root, "staging"));
+            string marker = Path.Combine(root, "updates.txt");
+            string installed = Directory.CreateDirectory(Path.Combine(modules, id)).FullName;
+            string version = Path.Combine(installed, "version");
+            File.WriteAllText(version, "old");
+            var staged = new DirectoryInfo(PendingModuleUpdates.PrepareStagingDirectory(id, staging.FullName));
+            string payload = Path.Combine(staged.FullName, "version");
+            File.WriteAllText(payload, "new");
+            PendingModuleUpdates.MarkForUpdate(id, marker);
+
+            var lines = new List<string>();
+            bool existsReportedMissing;
+            using (var user = System.Security.Principal.WindowsIdentity.GetCurrent())
+            {
+                var denyList = System.Security.AccessControl.FileSystemRights.ListDirectory;
+                var denyAttributes = System.Security.AccessControl.FileSystemRights.ReadAttributes;
+                var deny = System.Security.AccessControl.AccessControlType.Deny;
+                var blockedParent = staging.GetAccessControl();
+                var blockedChild = staged.GetAccessControl();
+                var parentRule = new System.Security.AccessControl.FileSystemAccessRule(user.User, denyList, deny);
+                var childRule = new System.Security.AccessControl.FileSystemAccessRule(user.User, denyList | denyAttributes, deny);
+                blockedParent.AddAccessRule(parentRule);
+                blockedChild.AddAccessRule(childRule);
+                staged.SetAccessControl(blockedChild);
+                try
+                {
+                    staging.SetAccessControl(blockedParent);
+                    try
+                    {
+                        existsReportedMissing = !Directory.Exists(staged.FullName);
+                        PendingModuleUpdates.ProcessPending(modules, staging.FullName, marker, lines.Add);
+                    }
+                    finally
+                    {
+                        blockedParent.RemoveAccessRuleSpecific(parentRule);
+                        staging.SetAccessControl(blockedParent);
+                    }
+                }
+                finally
+                {
+                    blockedChild.RemoveAccessRuleSpecific(childRule);
+                    staged.SetAccessControl(blockedChild);
+                }
+            }
+
+            bool kept = File.Exists(marker) && File.ReadAllText(marker).Trim() == id &&
+                File.ReadAllText(version) == "old" && File.Exists(payload) && File.ReadAllText(payload) == "new" &&
+                lines.Exists(line => line.Contains("next launch can retry"));
+            PendingModuleUpdates.ProcessPending(modules, staging.FullName, marker, lines.Add);
+            bool applied = File.ReadAllText(version) == "new" && !File.Exists(marker);
+            if (!existsReportedMissing || !kept || !applied)
+                sb.AppendLine("  staged folder: Exists reported missing=" + existsReportedMissing + ", retained=" +
+                    kept + ", applied=" + applied + ", log=" + string.Join(" | ", lines));
+            return Check(sb, "F-B4 INACCESSIBLE_STAGED_FOLDER_RETRIES", existsReportedMissing && kept && applied);
+        }
+
         // These two checks use only the path decision and directory reader. They also run in the
         // stand-alone negative controls, which have no update, move or deletion implementation.
         private static bool UpdateBoundaryDecisions(StringBuilder sb, string root, string junction, string sentinel)
@@ -1758,6 +1819,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= UpdatePathBoundaries(sb, root);
                 ok &= InterruptedUpdateRetry(sb, root);
                 ok &= UnreadableUpdateRetry(sb, root);
+                ok &= InaccessibleStagedFolderRetries(sb, root);
                 string modulesRoot = Path.Combine(root, "modules");
                 string stagingRoot = Path.Combine(root, "module-staging");
                 string marker = Path.Combine(root, "pending-module-updates.txt");

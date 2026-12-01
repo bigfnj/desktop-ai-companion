@@ -2974,6 +2974,20 @@ CASES = (
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "F-B4 UNREADABLE_STAGED_UPDATE_RETRIES"),
 
+    ("F-B4: the staged folder is checked with Directory.Exists",
+     PENDING_UPDATES,
+     b'            bool hasStaged = directories.Present(staged);\n',
+     b'            bool hasStaged = Directory.Exists(staged);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "F-B4 INACCESSIBLE_STAGED_FOLDER_RETRIES"),
+
+    ("F-B4: an access-denied folder is reported missing",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleUpdateDirectories.cs"),
+     b'                    if (error == 2 || error == 3) { handle.Dispose(); return null; }\n',
+     b'                    if (error == 2 || error == 3 || error == 5) { handle.Dispose(); return null; }\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "F-B4 INACCESSIBLE_STAGED_FOLDER_RETRIES"),
+
     # RA-297: an unreadable marker reads as an empty one again, so the sweep runs over a marked payload.
     ("burn/host-shell: an unreadable update marker reads as empty again",
      PENDING_UPDATES,
