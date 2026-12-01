@@ -33089,6 +33089,13 @@ CASES += (
      b"                // an invariant between its fields can arrive half from each, as the random-drop interval and its jitter do.\n",
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Settings merged random-drop pair"),
+    ("fbcore: F-B19 the window self-test's --keep-scratch is refused at the front door again",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"                    Array.IndexOf(args, Shimeji.ShimejiWindowSelfTest.Flag) >= 0) continue;\n",
+     b"                    Array.IndexOf(args, Shimeji.ShimejiWindowSelfTest.Flag) >= 0 && false) continue;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "launch switches: the window self-test's --keep-scratch is accepted beside it"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

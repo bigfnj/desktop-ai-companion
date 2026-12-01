@@ -2388,6 +2388,18 @@ namespace DesktopAICompanion
                 Check("launch switches: valid diagnostics and restart options remain accepted",
                     Program.FindUnknownSwitch(new[] { "--hardening-selftest", "--audio-selftest", "--module-selftest=fixture",
                         "--catalog-parse-file=C:\\fixture.json", "--reopen-options=modules", "--MODULE-SELFTEST=\"fixture\"" }) == null);
+                // F-B19 (marathon 2026-12-01): the window self-test's documented modifier was refused at the front door, so
+                // the pair exited 2 before the diagnostic or its scratch-keeping branch could run. It is a switch only
+                // beside the diagnostic it modifies: alone it would start the full app, and a misspelling stays refused.
+                {
+                    string window = Shimeji.ShimejiWindowSelfTest.Flag, keep = Shimeji.ShimejiWindowSelfTest.KeepScratchFlag;
+                    Check("launch switches: the window self-test's --keep-scratch is accepted beside it, in either order, and refused alone or misspelt",
+                        Program.FindUnknownSwitch(new[] { window, keep }) == null &&
+                        Program.FindUnknownSwitch(new[] { keep, window }) == null &&
+                        Program.FindUnknownSwitch(new[] { keep }) == keep &&
+                        Program.FindUnknownSwitch(new[] { "--hardening-selftest", keep }) == keep &&
+                        Program.FindUnknownSwitch(new[] { window, "--keep-scratc" }) == "--keep-scratc");
+                }
 
                 // WINDOW_BOTTOM is 0x80 and so falls OUTSIDE the 0x7F that NONE happens to equal. That makes
                 // the NONE short-circuit in Eligible load-bearing rather than defensive: without it an

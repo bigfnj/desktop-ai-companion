@@ -505,6 +505,11 @@ namespace DesktopAICompanion
                 // "--reopen-options=Modules --hardening-selftest" would start the full app as a restart.
                 if (HoldsSwitchAfterSeparator(arg)) return arg;
                 if (Array.IndexOf(known, arg) >= 0) continue;
+                // A modifier is a switch only beside the diagnostic it modifies (marathon 2026-12-01, F-B19): the window
+                // self-test reads --keep-scratch, and refusing it here exited 2 before that diagnostic could run. Alone, or
+                // beside any other diagnostic, it stays refused, since nothing else reads it.
+                if (string.Equals(arg, Shimeji.ShimejiWindowSelfTest.KeepScratchFlag, StringComparison.Ordinal) &&
+                    Array.IndexOf(args, Shimeji.ShimejiWindowSelfTest.Flag) >= 0) continue;
                 if (arg.StartsWith("--module-selftest=", StringComparison.OrdinalIgnoreCase))
                 {
                     // Reuse dispatch's normalization so an empty/quoted-empty diagnostic cannot
