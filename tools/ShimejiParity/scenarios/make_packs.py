@@ -1787,6 +1787,47 @@ for leg, variant, initial, description in (
         **({"typeSettings": overrides} if overrides else {})))
 
 
+def pack_script_sites(root, case):
+    stand = posed("Stand", "Stay", [img("shime1.png", ticks=100)], Duration=100)
+    if case == "guards":
+        lead = posed("Lead", "Stay", [img("shime2.png")], Duration=2)
+        pick = posed("Pick", "Stay", [img("shime3.png")], Duration=100)
+        # Equal expressions on distinct elements must keep their independent identities.
+        guard = "#{Math.random() < 0.9}"
+        group = "<Condition" + _attrs({"Condition": guard}) + ">" + beh("Pick", 100, Condition=guard) + "</Condition>"
+        member(root, "Alpha", [lead, pick, stand], [beh("Lead", 0), group, beh("Stand", 1)])
+    elif case == "reference":
+        own = mute_action("Own", Sound="${'declaration'}", Condition="${Sound === 'x'}")
+        sequence = act("Read", "Sequence", [aref("Own", Sound="${Math.random() < 2 ? 'x' : 'y'}"),
+                                           aref("Stand")], Loop="false")
+        member(root, "Alpha", [stand, own, sequence], [beh("Stand", 1), beh("Read", 0, hidden=True)])
+    elif case == "retained":
+        morph = posed("Morph", "Embedded", [img("shime2.png", ticks=1)], cls="Transform",
+                      TransformMascot="Beta", TransformBehavior="")
+        own = mute_action("Own", Sound="${Math.random() < 2 ? 'x' : 'y'}")
+        sequence = act("Held", "Sequence", [aref("Morph"), aref("Own"), aref("Stand")], Loop="false")
+        member(root, "Alpha", [stand, morph, own, sequence], [beh("Stand", 1), beh("Held", 0, hidden=True)])
+        member(root, "Beta", [stand, own], [beh("Stand", 1), beh("Own", 0, hidden=True)])
+    else:
+        expression = {"skip": "${(mascot.lookRight ? Math.random() : Math.random()) < 2 ? 'x' : 'y'}",
+                      "unresolved": "${(false ? mascot.stack : Math.random()) < 2 ? 'x' : 'y'}"}[case]
+        member(root, "Alpha", [stand, mute_action("Draw", Sound=expression)],
+               [beh("Stand", 1), beh("Draw", 0, hidden=True)])
+
+
+for case, initial, ticks, description in (
+        ("skip", "Draw", 4, "Left-facing mascot skips the first direct call and takes the second."),
+        ("guards", "Lead", 8, "The group guard and Pick's own guard use identical expressions on separate elements."),
+        ("reference", "Read", 4, "The condition and Mute read the Sound parameter supplied by the child reference."),
+        ("retained", "Held", 8, "After the transform to Beta, the retained Alpha sequence reads its own Sound."),
+        ("unresolved", "Draw", 4, "A dormant stack property makes Java preserve source locations; the direct call still draws.")):
+    name = "script-sites-" + case
+    PACKS[name] = lambda root, case=case: pack_script_sites(root, case)
+    PACK_MAIN[name] = "Alpha"
+    SCENARIOS.append(scenario("S-" + name + "-01", description, name, ticks,
+                              [mascot("m1", "Alpha", initial, 640)], tape(0.25, 0.5, 0.75)))
+
+
 OUTPUT_MANIFEST = ".make-packs-manifest.json"
 OUTPUT_SCHEMA = "shimeji-parity-pack-output/1"
 

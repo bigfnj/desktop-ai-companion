@@ -3288,7 +3288,7 @@ def v1_failures(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("preflight", "fetch", "build", "compare", "probe", "check", "draft", "bridge", "failures", "shared", "selftest", "mutate", "v1", "v1failures", "visual"))
+    parser.add_argument("action", choices=("preflight", "fetch", "build", "compare", "probe", "check", "draft", "bridge", "failures", "shared", "selftest", "mutate", "v1", "v1failures", "visual", "scriptsites"))
     parser.add_argument("--only")
     parser.add_argument("--cache-root", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
@@ -3321,8 +3321,9 @@ def main():
         result = check(args)
     elif args.action == "mutate":
         result = mutate(args)
-    elif args.action == "draft":
-        spec = importlib.util.spec_from_file_location("oracle_draft_patch", HERE / "draft_patch.py")
+    elif args.action in ("draft", "scriptsites"):
+        name = "draft_patch" if args.action == "draft" else "prove_script_observation"
+        spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         result = module.run(args, sys.modules[__name__])
