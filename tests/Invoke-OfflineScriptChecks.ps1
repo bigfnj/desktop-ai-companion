@@ -262,15 +262,8 @@ else {
     }
 }
 
-# The mutation tooling's own checks (N-audit-1106-344, N-release-180-02, lane burndown/w3-tests-harness-1). Each ran only
-# when someone remembered it: the two harnesses' --check-patterns (a case whose pattern matches nothing guards nothing
-# and shows only as NO-OP in a whole run), the two native mutation runners' --self-test, and the shard controller's three
-# synthetic checks. Measured 2026-11-07, each in a fresh process: 0.4 to 3.2 s apiece. None builds, mutates or starts the
-# app; the shard checks start no child and touch no worktree. Every one is judged by its EXIT CODE, with Continue for the
-# call because a native stderr line is a terminating error under Stop while this script's output is redirected (RA-346).
-# A missing python or pwsh is a FAILURE that says so, never a skip. Since the merge of master 905c03b9 the installer
-# runner's --self-test, the shard controller's three checks and Test-IsolatedDotnetEnvironment.ps1 run in master's
-# summary-checked rows below ($powerShellChecks and the Invoke-CheckedChild calls), so the two lists no longer name them.
+# The mutation harnesses check their anchors and run synthetic self-tests. Each child must
+# return success and emit exactly one passing summary. The two MSI logging suites use PowerShell 7.
 # Not under -ParityOnly, which runs the two parity checks alone (N-bd-w5-contracts-1-01). This block was added below the
 # parity checks, outside the -not $ParityOnly block above, so -ParityOnly ran it too and crashed under StrictMode on the
 # $pwsh that only that block assigns. tests\test_shimeji_parity_scripts.py's OFFLINE_RUNNER_WITNESS runs -ParityOnly and
@@ -299,6 +292,8 @@ $powerShellChecks = @(
     @{ Name = 'Test-MutationShardRemainder.ps1'; Path = (Join-Path $PSScriptRoot 'Test-MutationShardRemainder.ps1'); Args = @(); Summary = '^RemainderSyntheticChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-MutationTempBudget.ps1'; Path = (Join-Path $PSScriptRoot 'Test-MutationTempBudget.ps1'); Args = @(); Summary = '^Checks=[1-9][0-9]*$' },
     @{ Name = 'Test-IsolatedDotnetEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedDotnetEnvironment.ps1'); Args = @(); Summary = '^\{"Result":"PASS","Checks":[1-9][0-9]*,' },
+    @{ Name = 'Test-IsolatedMsiApiLogging.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedMsiApiLogging.ps1'); Args = @(); Summary = '^PASS: [1-9][0-9]* in-memory MSI API logging checks; no MSI, registry, process, GUI, configuration or protected fixture access\.$' },
+    @{ Name = 'Test-IsolatedMsiApiLoggingCase.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedMsiApiLoggingCase.ps1'); Args = @(); Summary = '^PASS: [1-9][0-9]* in-memory orchestration checks; no install, process, MSI, registry, GUI, configuration or protected fixtures accessed\.$' },
     @{ Name = 'Test-OfflineScriptCheckDispatch.ps1'; Path = (Join-Path $PSScriptRoot 'Test-OfflineScriptCheckDispatch.ps1'); Args = @('-PythonExecutable', $PythonExecutable); Summary = '^OfflineDispatchChecks=[1-9][0-9]*$' }
 )
 foreach ($check in $powerShellChecks) {
@@ -348,65 +343,24 @@ Invoke-CheckedChild 'run_agentbroker_pin_diagnostic_mutations.py --check' $Pytho
 Invoke-CheckedChild 'test_shimeji_parity_policy.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_shimeji_parity_policy.py'), '--check') '^RESULT=PASS$'
 
-$repoTests = $PSScriptRoot
-# tests\test_shimeji_parity_scripts.py's offline-runner leg shares the Python loop (N-bd-w9-tests-scripts-2-01): it runs
-# THIS runner's -ParityOnly path in Windows PowerShell against synthetic comparer and generator children and requires
-# the right verdict for each wrong outcome, the OFFLINE_RUNNER_WITNESS among them. Nothing ran it, so when the block
-# below once ran under -ParityOnly too, that witness broke and nothing reported it. Here, outside -ParityOnly, because
-# the leg itself runs -ParityOnly: inside that block it would start itself again. --only=offline-runner because its
-# generator leg repeats the generator self-test above. It needs powershell.exe and Pillow in python, as the parity
-# checks above do. Measured 2026-11-08 in a fresh process: 23.4 s (ten powershell.exe children).
+# The parity script starts Windows PowerShell for its -ParityOnly fixtures. Pass the same
+# Windows module path to these Python children and restore the caller's path afterwards.
 $mutationPython = @(
-    @('mutate-agentflow.py', '--check-patterns'),
-    @('mutate-diagnostics.py', '--check-patterns'),
-    @('run_codex_tolerant_note_mutations.py', '--self-test'),
-    @('test_shimeji_parity_scripts.py', '--only=offline-runner'))
-# The isolated MSI API logging probe's two in-memory suites share the PowerShell 7 loop (N-audit-1106-367,
-# N-audit-1106-368): both are #requires 7 (the facade test compiles its fake with Add-Type), so they cannot run in this
-# process, and nothing else called them, so their checks of tools\agentbroker\Test-IsolatedMsiApiLogging.ps1 and
-# Invoke-IsolatedMsiApiLoggingCase.ps1 guarded nothing unless run by hand. Each parses its source and dot-sources the
-# functions it tests; neither runs a probe entry point, an MSI, a registry write or a child process.
-$mutationPwsh = @(
-    @('Test-IsolatedMsiApiLogging.ps1', ''),
-    @('Test-IsolatedMsiApiLoggingCase.ps1', ''))
-foreach ($check in $mutationPython) {
-    $label = ($check[0] + ' ' + $check[1])
-    Write-Host "=== $label"
-    $ran++
-    if ([string]::IsNullOrWhiteSpace($PythonExecutable)) { $failures.Add("${label}: it needs Python 3.10 or newer, and none was found, so it did not run"); continue }
-    $checkExit = $null
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    # The Windows PowerShell module path for this child and whatever powershell.exe it starts (see the top of this file).
-    $runnerModulePath = $env:PSModulePath
+    @('mutate-agentflow.py', '--check-patterns', '^[1-9][0-9]* cases, 0 not matching exactly once\.$'),
+    @('mutate-diagnostics.py', '--check-patterns', '^[1-9][0-9]* cases, 0 not matching exactly once\.$'),
+    @('run_codex_tolerant_note_mutations.py', '--self-test', '^\s*"result":\s*"PASS",?$'),
+    @('test_shimeji_parity_scripts.py', '--only=offline-runner', '^SHIMEJI PARITY SCRIPT CHECKS PASS; tracked source unchanged$'))
+$runnerModulePath = $env:PSModulePath
+try {
     $env:PSModulePath = $windowsModulePath
-    try {
-        & $PythonExecutable -X utf8 (Join-Path $repoTests $check[0]) $check[1] 2>&1 | ForEach-Object { Write-Host "$_" }
-        $checkExit = $LASTEXITCODE
+    foreach ($check in $mutationPython) {
+        $label = $check[0] + ' ' + $check[1]
+        $arguments = @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot $check[0]), $check[1])
+        Invoke-CheckedChild $label $PythonExecutable $arguments $check[2]
     }
-    catch { $failures.Add("$label could not be started: " + $_.Exception.Message) }
-    finally { $ErrorActionPreference = $savedPreference; $env:PSModulePath = $runnerModulePath }
-    if ($null -ne $checkExit -and $checkExit -ne 0) { $failures.Add("$label (exit $checkExit)") }
+} finally { $env:PSModulePath = $runnerModulePath }
 }
-foreach ($check in $mutationPwsh) {
-    $label = ((Split-Path -Leaf $check[0]) + ' ' + $check[1]).Trim()
-    Write-Host "=== $label (in PowerShell 7)"
-    $ran++
-    if ($null -eq $pwsh) { $failures.Add("${label}: it needs PowerShell 7, and pwsh is not on PATH, so it did not run"); continue }
-    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $repoTests $check[0]))
-    if ($check[1]) { $arguments += $check[1] }
-    $checkExit = $null
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & $pwsh.Source @arguments 2>&1 | ForEach-Object { Write-Host "$_" }
-        $checkExit = $LASTEXITCODE
-    }
-    catch { $failures.Add("$label could not be started: " + $_.Exception.Message) }
-    finally { $ErrorActionPreference = $savedPreference }
-    if ($null -ne $checkExit -and $checkExit -ne 0) { $failures.Add("$label (exit $checkExit)") }
-}
-}
+
 
 if ($failures.Count -gt 0) {
     throw ("$($failures.Count) of $ran offline script check(s) failed: " + ($failures -join ' | '))
