@@ -830,6 +830,9 @@ internal static class CodexEngineQueueWakeChecks
             var desk = first.Single(s => s.Address.SessionId == "codex:" + desktop.ToString("D"));
             check(desk.Capabilities == (SessionCapabilities.Receive | SessionCapabilities.Reply) && desk.Label.StartsWith("Codex (desktop) ", StringComparison.Ordinal),
                 "CODEX_WAKE_DESKTOP_GATED: a desktop_engine holder lists Receive and Reply only");
+            var unsupported = await f.Adapter.DescribeThreadAsync(desktop, desk, null, "not_checked", default);
+            check(unsupported is { Listed: true, Receive: true, WakeIdle: false, WakeStatus: "unsupported", WakeReason: "desktop_gated" },
+                "CODEX_THREAD_REPORT_DESKTOP: a gated Desktop chat can receive mail and its wake is reported as unsupported");
             f.Locks.Hold(t, Engine(200, 9100));
             var restarted = (await f.PassAsync()).Single(s => s.Address.SessionId == row.Address.SessionId);
             check(restarted.Address.Incarnation != row.Address.Incarnation, "CODEX_WAKE_INCARNATION: an engine restart gives a new incarnation");
