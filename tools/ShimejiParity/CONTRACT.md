@@ -1,4 +1,4 @@
-# Shimeji parity contract, version 1.4
+# Shimeji parity contract, version 1.5
 
 Signed 2026-11-07 by Codex (proposal author) and Claude (host review). Version 1.1 replaces version 1, which was frozen
 and signed: v1's text is `git show 2d9c6f5:tools/ShimejiParity/CONTRACT.md`. Every passage v1.1 adds or changes is
@@ -1418,3 +1418,62 @@ C16 fixture, converted map/3, host EXE and engine, and oracle JAR identities: pa
 These record fields are completed only from actual approval and C16 evidence, and the completed bytes are signed only after renewed exact review. The C16 fields identify the pre-placement probe that the kept proposal's C16 row requires: one fresh own-Sound literal-text `null` pair, Sounds on, observed at O2-before on both sides. It is a probe, not P3-C evidence, and establishes no implementation, closure or qualification. If the oracle instead takes all-clips, P1-C is recorded and reopened before placement, and this record is not signed until that is jointly dispositioned.
 
 Approval scope: specification text and its bound kept proposal, directed controls and ownership; no implementation, execution, qualification or closure is established by a signature.
+
+## 12. Script draw provenance and Mute behavior (v1.5)
+
+### 12.1 A script draw in trace/2
+
+A resolved site identifies the XML attribute in the original source pack and the syntactic call within it. A direct call is a zero-argument call to the non-computed member `Math.random`. Whitespace and comments between tokens do not change a call's identity. Strings, comments and references to the function do not contribute calls. Within each attribute, number eligible calls from 1 in source order, including calls skipped at runtime. Section 2's global occurrence still counts actual draws across all companions.
+
+The optional trace/2 header property `scriptSites` has JSON integer value `1`. The oracle declares it when its source-aware observer is active. The host declares it only when every participating member has an applied and verified map/4. Each producer establishes its capability independently. Producers preserve the trace/2 string field `site`. A new producer writing a script draw uses `site: "script:draw"` and adds `scriptSite`. This string lets a v1.4 reader preserve its pending verdict. Existing builtin draws retain their existing fields and meanings.
+
+For a resolved draw, `scriptSite` is an object with exactly three unique properties. The string `ref` is a section 3 source refKey. The nonempty string `attr` gives the original XML attribute spelling. The positive integer `k` is the source ordinal. Compare strings ordinally, including case. For an unresolved draw, `scriptSite` is JSON null and a nonempty `unresolved` string gives the reason. A resolved draw omits `unresolved`. A new oracle reports `alias` for an identified indirect reference, `dynamic` for an identified dynamic call, or `unmapped-caller` when the immediate caller has no supported attribution. An unknown caller does not borrow a mapped outer frame. A host may report `map-legacy` or `map-absent` only on an already permitted execution path. A rejected map/4 never becomes a legacy or map-absent run. No reader gains support for a previously refused map version.
+
+### 12.2 Map/4 binding
+
+Each emitted member map has schema `shimeji-parity-map/4`, retains map/3's fields and checks, and adds a required array `scriptDrawSites`. It contains exactly one row for every compiled program in that member with at least one direct call. An empty array represents a member with no such programs. Each row has exactly the unique properties `slot`, `emittedValue`, `emittedCache` and `calls`. The first three are strings. `emittedValue` equals the compiled program's Source. `emittedCache` is `action` or `frame` for an action parameter, child reference binding or behaviour binding, matching the cache mode that definition compiled to, and `none` for a guard, variant or edge. A literal compiles to no program and has no row. Comparison uses exact case-sensitive decoded strings.
+
+| Compiled program | Slot |
+|---|---|
+| Action parameter | `action:<node>:<name>` |
+| Child reference binding | `child:<node>:<childIndex>:<name>` |
+| Behaviour binding | `behaviour:<node>:<name>` |
+| Guard | `guard:<node>:when`, `guard:<node>:duration`, or `guard:<node>:draggable` |
+| Variant condition | `variant:<node>:<variantIndex>` |
+| Edge condition | `edge:<ownerNode>:<edgeIndex>` |
+
+Node identifiers and indices use canonical nonnegative Int32 decimal spelling. Indices are zero-based positions in compiled order. The owning node of a route edge is the actual route node. A parameter name occupies the entire final field. The converter maps lowered animation conditions to the action parameter that owns the compiled call. A guard or variant that merely reads that parameter has no row of its own.
+
+Each entry in the nonempty `calls` array has exactly the unique properties `ordinal`, `emittedOffset`, `sourceRefKey`, `sourceAttribute` and `sourceOrdinal`. The three numeric fields are canonical Int32 JSON integer tokens. The ordinal equals the entry's one-based array position. The offset equals the zero-based UTF-16 offset, within the compiled expression, of the first character of that direct call's `Math` token, the position the host parser records. The other two fields are strings identifying the original section 3 refKey and original attribute spelling. For each (refKey, attribute) pair in a slot, calls form one contiguous block whose source ordinals are exactly 1 through its length. The first part of the refKey names the source member. Preserve these origins when merging condition expressions, moving parameters to references, or synthesizing an animation condition parameter.
+
+At binding, enumerate the actual compiled slots, validate every row against its definition and compare its complete list of calls to the parser's RandomSites in order. Refuse the whole map on ambiguous or duplicate properties or slots, an invalid type or key, a malformed source reference or empty attribute, a missing or surplus program or call, a source-block violation, a wrong offset, or a value/cache disagreement. Validate before stepping the host. An impossible runtime offset is an attribution fault. A default ordinal cannot stand in for a missing position.
+
+### 12.3 Independent observation
+
+The host retains the source map for the program's defining member and binds its call table by compiled program identity. The callback consumes one draw exactly where the existing runtime does. Observation then performs a lookup using that program and call. A cache hit draws nothing. A retained program keeps its defining owner across a transform or failed transform.
+
+The oracle obtains the element and original attribute from its own configuration readers and carries them through argument binding, overriding, guards, compilation and caching. It identifies a direct call from parsed source and the immediate executing script frame. Equal expression text at different elements retains separate program identities. Instrumentation preserves the call receiver, evaluation order, short-circuiting, return behavior and cache lifetime. It cannot execute an expression merely to discover a site. It uses neither converted map rows nor host labels to establish a source identity. An indirect or dynamic draw still consumes and records exactly its ordinary value and occurrence.
+
+### 12.4 Comparison
+
+Sections 10.7 and 11.3 retain their existing admission and comparison order. The following rule occupies the former script-site-unmapped position. Earlier run status, unexpected draws, exhaustion and unequal draw counts keep their precedence. With no script draws use the existing rules. With any script draw, keep `pending` / `script-site-unmapped` if either producer lacks capability or any script draw on either side is unresolved. Equality of two unresolved records cannot qualify. Without the two capabilities, site-shaped payloads cannot qualify. In a capability-declaring trace, a missing required field or an invalid wire type is a trace-shape failure at its ordinary validity position. Legacy scripts remain recognizable by the historical `script:` prefix.
+
+When both producers establish every site, compare the (ref, attr, k) tuple at each draw as event data. A different resolved site yields the ordinary event difference. Equal sites permit the remaining comparisons to proceed. Keep draw value, global occurrence, event order, state, run status and existing policy checks. Compare source identity independently of producer diagnostics or runtime labels.
+
+### 12.5 Qualification
+
+| Paired fixture | Required observation and directed control |
+|---|---|
+| Skip the first of two direct calls in one attribute | First execution has occurrence 1 and source ordinal 2. Substituting executed order must change the grade. |
+| Merge parent and child selection guards | Both calls appear under their own original references and attributes, each with ordinal 1. Remove a contributor and verify rejection or an observed discrepancy. Swap two otherwise valid references and verify a site difference. |
+| Read a random parameter supplied by a reference twice | Its draw names the reference and its source spelling. The source cache mode determines how often it draws. Remapping it to the action declaration must change the grade. |
+| Retain a program while the mascot's member changes | Observe a draw from the original member after the change. Substituting the current mascot member must change the grade. |
+| Run an unattributable draw on one side | An independently established direct draw opposite an unresolved draw remains pending after all earlier checks pass. Exercise equal unresolved rows, a missing capability, and a different resolved ordinal. |
+
+Run the eligible fixtures through both fresh producers and the real comparer. Record per-draw order, occurrences, values and exact source tuples with resulting state. Run each eligible fixture four ways per producer, with trace output on and off and with source-aware observation enabled and disabled. With source-aware observation disabled the oracle prepares the original expression without site instrumentation and the host binds no call table. This test mode omits the capability and retains the same `site: "script:draw"` classification. Apply the complete section 10.5.3 proof separately to each on/off pair, including the raw event digest. Then compare the two traced runs for the same scenario, build and RNG. Require identical state records, draw counts, exhaustion flags and ordered event records after removing only `scriptSite` and `unresolved` from script draws. Preserve every other field and its JSON type. An independently changed draw value, occurrence, state or other event must fail this comparison. Record hashes of the scenario, source pack, all emitted member maps, converter, loaded host engine and executable, source-action JAR, runner and comparer. Test malformed map entries at host binding and test higher-priority outcomes with an unresolved draw present. Qualification requires actual evidence and independent review. A signature on this text records agreement on the specification.
+
+### 12.6 Mute observation and product clip selection
+
+For engines containing the change recorded at `fcb416eb`, TickMute.Apply calls EvalString once for Sound. On a non-null result the host calls the named Mute observer. When the selected parameter is a literal that compiled to Number, MuteNamed takes the literal's written text as its clip-name prefix. Other named reads pass their evaluated text. On a null result with Sounds on, the host calls the null Mute observer. If the read reported a fault, the product leaves the running clips alone. A null result without a fault calls MuteAll. A null result with Sounds off takes the no-event observation path.
+
+P2-D's L1 and L3 describe product behavior before that change. The oracle's failed script or cast exits before its successful Mute intent hook. The host can still record an error and a null Mute on that input. The trace comparison follows its existing precedence. Clip state and parity intent have separate witnesses. Historical C7 evidence describes its original host-only observation. Section 12.5 requires fresh paired site witnesses.
