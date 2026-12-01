@@ -901,6 +901,12 @@ ATTACHMENT_GROUP = ("--attachments-only",)
 ATTACHMENT_LIFECYCLE_GROUP = ("--attachment-lifecycle-only",)
 ATTACHMENT_FINISH_GROUP = ("--attachment-finish-only",)
 ATTACHMENT_LIFECYCLE_WITNESSES = (
+    Witness("attachment-shutdown-skips-pull-join", "tools/AgentBroker.Worker/Federation/PeerFederation.cs", "network", ATTACHMENT_FINISH_GROUP,
+            (("finally { await pullsStopped; }", "finally { _ = pullsStopped; }", 1),),
+            "ATTACHMENT_SHUTDOWN_CURRENT: federation disposal waits for an active inbound pull to finish"),
+    Witness("attachment-shutdown-forgets-retired", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
+            (("pending = pullLifetimes.Select(pull => pull.Task).ToArray();", "pending = pulls.Values.Select(pull => pull.Task).ToArray();", 1),),
+            "ATTACHMENT_SHUTDOWN_RETIRED: federation disposal waits for a retired inbound pull to finish"),
     Witness("attachment-abandon-disposed-source", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
             (("            try { cancel.Cancel(); }\n            catch (ObjectDisposedException) { }\n",
               "            cancel.Cancel();\n", 1),),
@@ -2232,7 +2238,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # by the rebase campaign's baseline.
                    ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 99,
                    ("network", ("--attachments-only",)): 84,
-                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 20, ("network", ATTACHMENT_FINISH_GROUP): 15}
+                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 22, ("network", ATTACHMENT_FINISH_GROUP): 17}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).

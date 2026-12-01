@@ -409,8 +409,12 @@ public sealed partial class PeerFederation : IPeerFederation
     }
     public async ValueTask DisposeAsync()
     {
-        StopAttachments();
-        await StopReconnectAsync();
-        if (discovery is not null) await discovery.DisposeAsync();
+        var pullsStopped = StopAttachmentsAsync();
+        try
+        {
+            await StopReconnectAsync();
+            if (discovery is not null) await discovery.DisposeAsync();
+        }
+        finally { await pullsStopped; }
     }
 }
