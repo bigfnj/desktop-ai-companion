@@ -45,6 +45,7 @@ Restore is byte-exact from a copy read into memory first, never from git.
 
 import argparse
 from mutation_caseplan import add_selection_arguments, plan_arguments
+from mutation_artefacts import ArtefactWatch, artifact_sha256, os_error_text
 import hashlib
 import io
 import os
@@ -34048,47 +34049,14 @@ def grade(report, code, expect):
     return "FIRED", labels
 
 
-def artifact_sha256(path):
-    with open(path, "rb") as handle:
-        return hashlib.sha256(handle.read()).hexdigest().upper()
-
-
 # N-guards-concurrent-build-01: a host build or a module build made in this tree while a run is in flight replaced the host
 # exe or a module DLL under it, and the run went on grading cases against artefacts it never built (twice in one session a
 # run lost its later filters that way and was re-run whole). The host exe and its DLL (the self-tests run inside them) and
 # every artefact a selected case grades are hashed once the baseline is clean, and again after each build THIS run makes;
 # any other change, seen before a mutant is written, before a case's build or after its self-test, stops the run with the
 # file named and that case NOT GRADED. A change made during this run's own build cannot be told apart from it.
-ARTEFACT_CHANGED = "CHANGED UNDER THIS RUN -- %s: %s after this run's last build, %s now; another build replaced it"
-
-
 def watched_artefacts(cases):
     return sorted(set([EXE, HOST_DLL] + [case[5] for case in cases if case[5] is not None]))
-
-
-def artefact_state(path):
-    try:
-        return artifact_sha256(path)[:16] if os.path.isfile(path) else "absent"
-    except OSError as error:
-        return "unreadable (%s)" % os_error_text(error)
-
-
-class ArtefactWatch(object):
-    def __init__(self, paths):
-        self.paths = list(paths)
-        self.expected = {}
-
-    def snapshot(self):
-        self.expected = dict((path, artefact_state(path)) for path in self.paths)
-
-    def changed(self):
-        """ARTEFACT_CHANGED lines, one per watched file whose state is not the one this run last recorded."""
-        lines = []
-        for path in self.paths:
-            now = artefact_state(path)
-            if now != self.expected.get(path):
-                lines.append(ARTEFACT_CHANGED % (path, self.expected.get(path), now))
-        return lines
 
 
 def rebuild_problem(artifact, before_mtime, baseline_sha):
@@ -34119,11 +34087,6 @@ OWNED_TREE_UNPROVEN = "THE OWNED TREE CANNOT BE PROVEN -- %s: %s"
 # N9 (lane G round 2): the baseline's per-root count and the restore's tree match are both normcase(root) + os.sep prefix
 # tests, so a declared root must carry no trailing separator; OWNED_TREES_NAMES_WORKER pins the exact value (killer M39).
 OWNED_TREES = {AGENTBROKER_CSPROJ: (os.path.join(BIN, "modules", "agentbroker", "worker"),)}
-
-
-def os_error_text(error):
-    """'<type>: <reason>' for an OSError, for a stop line."""
-    return "%s: %s" % (type(error).__name__, error.strerror or error)
 
 
 def owned_tree_files(csproj):

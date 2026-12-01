@@ -36,6 +36,7 @@ import shutil
 import subprocess
 from mutation_process import run_bytes, run_text, read_utf8_marker, unwrapped_lines, utf8_stdio
 from mutation_journal import JournalError, RestoreJournal, journal_path, repaired_loaded_module
+from mutation_artefacts import ArtefactWatch
 import sys
 import uuid
 
@@ -1536,7 +1537,7 @@ def build_host():
     return p.returncode == 0, (p.stdout or "") + (p.stderr or "")
 
 
-def run_wpf(expect_rebuild):
+def run_wpf(expect_rebuild, watch=None):
     """Rebuild, then the in-process pane self-test. Returns (ok, text); ok is None when NOTHING can be
     concluded, which both callers report as BROKEN rather than as a verdict.
 
@@ -1552,8 +1553,12 @@ def run_wpf(expect_rebuild):
 
     `expect_rebuild` is False for the baseline, whose build is legitimately up to date.
     """
+    if watch is not None and not watch.unchanged("before the pane build"):
+        return None, "another build replaced the host"
     before = os.path.getmtime(EXE) if os.path.isfile(EXE) else 0.0
     built, build_text = build_host()
+    if watch is not None:
+        watch.snapshot()
     if not built:
         # A mutation that will not compile proves nothing about the check, so say so rather than
         # counting it as a pass.
@@ -1703,8 +1708,12 @@ def score(args):
     # against a red baseline, and only the gate caught it afterwards. A mutation test can only measure
     # the DIFFERENCE a mutation makes, so the starting point has to be known-good.
     checkers = set(c[4] for c in cases)
+    watch = ArtefactWatch([EXE, os.path.splitext(EXE)[0] + ".dll"] if "wpf" in checkers else [])
+    watch.snapshot()
     for checker in sorted(checkers):
-        ok, text = (run_gate() if checker == "gate" else run_wpf(False))
+        ok, text = (run_gate() if checker == "gate" else run_wpf(False, watch))
+        if not watch.unchanged("baseline " + checker):
+            return 2
         if ok is None:
             # No verdict at all: the exe did not build, wrote no marker, hung, or its marker and exit
             # code disagree. Nothing can be scored against that, and it is not the tolerated doc-count
@@ -1763,6 +1772,8 @@ def score(args):
     rebuilt = True
     try:
         for index, (name, rel, find, repl, checker, expect) in enumerate(cases, 1):
+            if not watch.unchanged(name + " before writing the mutation"):
+                return 2
             src = baseline[rel]
             find_b, repl_b = line_ending_variant(src, find.encode("utf-8"), repl.encode("utf-8"))
             if src.count(find_b) != 1:
@@ -1777,7 +1788,9 @@ def score(args):
             if JOURNAL is not None:
                 JOURNAL.record(os.path.join(ROOT, rel), src, mutant, name)
             write_bytes(os.path.join(ROOT, rel), mutant)
-            ok, text = (run_gate() if checker == "gate" else run_wpf(True))
+            ok, text = (run_gate() if checker == "gate" else run_wpf(True, watch))
+            if not watch.unchanged(name + " during its check"):
+                return 2
             restore()
             if JOURNAL is not None:
                 JOURNAL.clear()
@@ -1847,12 +1860,14 @@ def score(args):
         # back, so every run that ended on a wpf case left a mutant exe for the next hand-run smoke or
         # self-test to load (F406's larger instance, per its verifier). Checked, not discarded: a clean
         # rebuild that fails is the one thing this rebuild exists to prevent.
-        if any(c[4] == "wpf" for c in cases):
+        if "wpf" in checkers and watch.unchanged("before the restored host build"):
             rebuilt, rebuild_text = build_host()
             if not rebuilt:
                 print("\nTHE CLEAN REBUILD FAILED -- build\\ may still hold the last mutant's exe:")
                 print(rebuild_text[-800:])
 
+    if watch.stopped:
+        return 2
     bad = [r for r in results if r[0] != "FIRED"]
     if bad:
         # The same lines again, together, since a long run scrolls them apart.

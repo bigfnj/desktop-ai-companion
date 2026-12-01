@@ -46,6 +46,7 @@ plus one more that came from a harness which is no longer in the tree:
 
 import argparse
 from mutation_caseplan import add_selection_arguments, plan_arguments
+from mutation_artefacts import ArtefactWatch
 import io
 import os
 import re
@@ -3482,12 +3483,17 @@ def score(plan):
     # 20/20 was once reported against a red baseline in this repo, and only the gate
     # caught it afterwards. Every verdict below is meaningless if this is not clean.
     print("baseline: building the module and running its self-test")
+    watch = ArtefactWatch([EXE, os.path.splitext(EXE)[0] + ".dll", DLL])
+    watch.snapshot()
     compiled, output = build()
     if not compiled:
         print("BASELINE IS NOT GREEN: the module does not build.")
         print(output[-1500:])
         return 2
+    watch.snapshot([DLL])
     report, code = run_selftest()
+    if not watch.unchanged("baseline module self-test"):
+        return 2
     if report is None:
         print("BASELINE IS NOT GREEN: the self-test could not run -- " + code)
         return 2
@@ -3506,6 +3512,8 @@ def score(plan):
     fired = 0
     try:
         for index, (name, path, find, replace, expected) in zip(plan.indices, cases):
+            if not watch.unchanged(name + " before writing the mutation"):
+                return 2
             source = baseline[path]
             find_v, replace_v = line_ending_variant(source, find, replace)
             count = source.count(find_v)
@@ -3524,7 +3532,13 @@ def score(plan):
             # A same-second rebuild can leave the timestamp unchanged on a coarse
             # filesystem clock, which would read as "never rebuilt".
             time.sleep(1.1)
+            if not watch.unchanged(name + " before building the module"):
+                return 2
             compiled, output = build(relaxed=True)
+            # This project builds only the module. A changed host still belongs to another build.
+            watch.snapshot([DLL])
+            if not watch.unchanged(name + " during the module build"):
+                return 2
             if not compiled:
                 print("  %-52s BROKEN (does not compile)" % name)
                 restore()
@@ -3539,6 +3553,8 @@ def score(plan):
                 continue
 
             report, code = run_selftest()
+            if not watch.unchanged(name + " during the module self-test"):
+                return 2
             restore()
 
             if report is None:
@@ -3598,11 +3614,15 @@ def score(plan):
         # Leave the tree building, so a later gate run is not measuring a mutant -- under the REAL
         # settings, and CHECKED. This call passed the relaxed flag and discarded its result (F401), so a
         # restored tree that no longer built strictly was the one outcome nobody would have seen here.
-        strict_rebuilt, strict_output = build()
-        if not strict_rebuilt:
-            print("\nTHE STRICT REBUILD OF THE RESTORED TREE FAILED -- build\\ may hold the last mutant's DLL:")
-            print(strict_output[-800:])
+        strict_rebuilt = False
+        if watch.unchanged("before the restored module build"):
+            strict_rebuilt, strict_output = build()
+            if not strict_rebuilt:
+                print("\nTHE STRICT REBUILD OF THE RESTORED TREE FAILED -- build\\ may hold the last mutant's DLL:")
+                print(strict_output[-800:])
 
+    if watch.stopped:
+        return 2
     print("\n%d/%d fired." % (fired, len(cases)))
     return 0 if cases and fired == len(cases) and strict_rebuilt else 1
 
