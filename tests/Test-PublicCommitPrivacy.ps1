@@ -832,10 +832,19 @@ function Get-PrivacyFixtureParentNote([psobject]$Fixture) {
 }
 
 if ($SelfTest) {
+    $syntheticRemovalErrors = [Collections.Generic.List[string]]::new()
     function Remove-SyntheticPrivacyFixture([psobject]$Fixture, [string]$Name) {
-        Remove-PrivacyFixtureRoot $Fixture
-        if ($Fixture.RemovalError) {
-            throw ('Public privacy fixture self-test failed: synthetic removal of ' + $Name + ' failed: ' + $Fixture.RemovalError)
+        try {
+            Remove-PrivacyFixtureRoot $Fixture
+            $problem = $Fixture.RemovalError
+        } catch { $problem = $_.Exception.Message }
+        if ($problem) {
+            $syntheticRemovalErrors.Add('Public privacy fixture self-test failed: synthetic removal of ' + $Name + ' failed: ' + $problem)
+        }
+    }
+    function Assert-SyntheticPrivacyRemovals {
+        if ($syntheticRemovalErrors.Count) {
+            throw ($syntheticRemovalErrors -join [Environment]::NewLine)
         }
     }
     $count = 0
@@ -1118,6 +1127,7 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         if (-not [IO.Directory]::Exists((Split-Path $kept -Parent))) {
             throw 'Public privacy fixture self-test failed: a folder above build\privacy-selftest that the run did not create was removed.'
         }
+        Assert-SyntheticPrivacyRemovals
         $count++
         $fresh = Join-Path $cleanup 'fresh'
         [void][IO.Directory]::CreateDirectory($fresh)
@@ -1125,18 +1135,21 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         if (@([IO.Directory]::GetFileSystemEntries($fresh)).Count -ne 0) {
             throw 'Public privacy fixture self-test failed: an emptied parent folder the run created was left behind.'
         }
+        Assert-SyntheticPrivacyRemovals
         $count++
         $shared = Join-Path $cleanup 'shared\build\privacy-selftest'
         $first = New-PrivacyFixtureRoot $shared
         $second = New-PrivacyFixtureRoot $shared
         Remove-SyntheticPrivacyFixture $first 'first overlapping fixture'
-        if ([IO.Directory]::Exists($first.Root) -or -not [IO.File]::Exists((Join-Path $second.Root $script:PrivacyFixtureMarker))) {
+        $overlapKept = -not [IO.Directory]::Exists($first.Root) -and [IO.File]::Exists((Join-Path $second.Root $script:PrivacyFixtureMarker))
+        Remove-SyntheticPrivacyFixture $second 'second overlapping fixture'
+        if (-not $overlapKept) {
             throw 'Public privacy fixture self-test failed: removing a fixture took the fixture of another run still inside its parent.'
         }
-        Remove-SyntheticPrivacyFixture $second 'second overlapping fixture'
         if ([IO.Directory]::Exists($shared)) {
             throw 'Public privacy fixture self-test failed: the build\privacy-selftest folder stayed after the last of two overlapping runs left it empty.'
         }
+        Assert-SyntheticPrivacyRemovals
         $count++
         # What earlier runs left (N-bd-w12-review-06), on a synthetic parent, cleared as each new fixture is made there. A
         # root whose run is over (its claim released, as a killed run's is) goes, with a read-only file and a junction
@@ -1170,11 +1183,8 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         $liveKept = [IO.File]::Exists((Join-Path $live.Root $script:PrivacyFixtureMarker))
         $othersKept = [IO.Directory]::Exists($unmarked) -and [IO.Directory]::Exists($linked)
         try {
-            $removalErrors = @(foreach ($entry in @(@($later, 'later sweep fixture'), @($live, 'live sweep fixture'))) {
-                try { Remove-SyntheticPrivacyFixture $entry[0] $entry[1] }
-                catch { $_.Exception.Message }
-            })
-            if ($removalErrors.Count) { throw ($removalErrors -join [Environment]::NewLine) }
+            Remove-SyntheticPrivacyFixture $later 'later sweep fixture'
+            Remove-SyntheticPrivacyFixture $live 'live sweep fixture'
         } finally {
             if ([IO.Directory]::Exists($linked)) { [IO.Directory]::Delete($linked, $false) }
         }
@@ -1193,6 +1203,7 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         if (-not $othersKept) {
             throw 'Public privacy fixture self-test failed: the sweep removed a folder without the fixture marker, or a junction.'
         }
+        Assert-SyntheticPrivacyRemovals
         $count++
         # A build\privacy-selftest that is a junction (N-bd-w13-review-08). Its removal deleted the link however full the
         # target was, so a run whose fixture lived there lost the path to it. The link now stays, after the last run too,
@@ -1219,6 +1230,7 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         if ($linkCounted) {
             throw 'Public privacy fixture self-test failed: a build\privacy-selftest junction the removal keeps was counted as left behind.'
         }
+        Assert-SyntheticPrivacyRemovals
         $count++
         # A parent that goes away after its existence is tested (N-bd-w13-review-08), as another run deleting the emptied
         # parent does, is cleared as a missing one. A junction whose target is gone stands in for that run, as it passes
@@ -1320,6 +1332,7 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         if ($goneNote -cne '') {
             throw 'Public privacy fixture self-test failed: a build\privacy-selftest folder that is gone was reported as staying.'
         }
+        Assert-SyntheticPrivacyRemovals
         $count++
         function Child-Start([string]$Command) {
             $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME ('pwsh' + $(if ($IsWindows) { '.exe' } else { '' }))))

@@ -29152,11 +29152,19 @@ CASES = (
      "the real fixture was not removed by Remove-PrivacyFixtureRoot"),
     ("privacy: a sweep fixture reports a removal error",
      PRIVACY_PS1,
-     b"        Remove-PrivacyFixtureRoot $Fixture\n",
-     b"        Remove-PrivacyFixtureRoot $Fixture\n"
-     b"        if ($Name -ceq 'live sweep fixture') { $Fixture.RemovalError = 'synthetic I/O failure' }\n",
+     b"            Remove-PrivacyFixtureRoot $Fixture\n",
+     b"            Remove-PrivacyFixtureRoot $Fixture\n"
+     b"            if ($Name -ceq 'live sweep fixture') { $Fixture.RemovalError = 'synthetic I/O failure' }\n",
      None, None, PRIVACY, None,
      "synthetic removal of live sweep fixture failed: synthetic I/O failure"),
+    ("privacy: a sweep verdict takes precedence over a simultaneous removal error",
+     PRIVACY_PS1,
+     b"            Remove-SyntheticPrivacyFixture $live 'live sweep fixture'\n",
+     b"            $innerKept = $false\n"
+     b"            $live.RemovalError = 'synthetic I/O failure'\n"
+     b"            Remove-SyntheticPrivacyFixture $live 'live sweep fixture'\n",
+     None, None, PRIVACY, None,
+     "removing a finished run's fixture went through a junction inside it"),
     ("bd-w12-tests-scripts-1: the real fixture is only marked removed (N-bd-w11-tests-scripts-1-03)",
      PRIVACY_PS1,
      b"        Remove-PrivacyFixtureRoot $fixture\n",
