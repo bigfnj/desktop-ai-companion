@@ -1572,6 +1572,56 @@ namespace DesktopAICompanion.Plugins
             return ok;
         }
 
+        private static bool UnreadableUpdateRetry(StringBuilder sb, string scratch)
+        {
+            const string id = "demo";
+            string root = Directory.CreateDirectory(Path.Combine(scratch, "unreadable-update")).FullName;
+            string modules = Path.Combine(root, "modules"), staging = Path.Combine(root, "staging");
+            string marker = Path.Combine(root, "updates.txt");
+            string installed = Directory.CreateDirectory(Path.Combine(modules, id)).FullName;
+            File.WriteAllText(Path.Combine(installed, "version"), "old");
+            string staged = PendingModuleUpdates.PrepareStagingDirectory(id, staging);
+            DirectoryInfo nested = Directory.CreateDirectory(Path.Combine(staged, "resources"));
+            File.WriteAllText(Path.Combine(nested.FullName, "version"), "new");
+            PendingModuleUpdates.MarkForUpdate(id, marker);
+            Directory.SetLastWriteTimeUtc(staged, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromHours(1));
+
+            var restricted = FileSystemAclExtensions.GetAccessControl(nested);
+            System.Security.AccessControl.FileSystemAccessRule deny;
+            using (var user = System.Security.Principal.WindowsIdentity.GetCurrent())
+                deny = new System.Security.AccessControl.FileSystemAccessRule(user.User,
+                    System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.AccessControlType.Deny);
+            restricted.AddAccessRule(deny);
+            bool refused = false;
+            var lines = new List<string>();
+            FileSystemAclExtensions.SetAccessControl(nested, restricted);
+            try
+            {
+                try { Directory.GetFiles(nested.FullName); }
+                catch (UnauthorizedAccessException) { refused = true; }
+                PendingModuleUpdates.ProcessPending(modules, staging, marker, lines.Add);
+            }
+            finally
+            {
+                try
+                {
+                    var restore = FileSystemAclExtensions.GetAccessControl(nested);
+                    restore.RemoveAccessRuleSpecific(deny);
+                    FileSystemAclExtensions.SetAccessControl(nested, restore);
+                }
+                catch (DirectoryNotFoundException) { }
+            }
+            bool kept = File.Exists(marker) && File.ReadAllText(marker).Trim() == id &&
+                File.ReadAllText(Path.Combine(installed, "version")) == "old" &&
+                File.Exists(Path.Combine(nested.FullName, "version")) && lines.Exists(line => line.Contains("next launch can retry"));
+            PendingModuleUpdates.ProcessPending(modules, staging, marker, lines.Add);
+            string applied = Path.Combine(installed, "resources", "version");
+            bool passed = refused && kept && File.Exists(applied) && File.ReadAllText(applied) == "new" && !File.Exists(marker);
+            if (!passed) sb.AppendLine("  unreadable update: enumeration refused=" + refused + ", retained=" + kept +
+                ", applied=" + File.Exists(applied) + ", marker=" + File.Exists(marker) + ", log=" + string.Join(" | ", lines));
+            return Check(sb, "F-B4 UNREADABLE_STAGED_UPDATE_RETRIES", passed);
+        }
+
         private static bool InterruptedUpdateRetry(StringBuilder sb, string scratch)
         {
             const string id = "demo";
@@ -1617,6 +1667,7 @@ namespace DesktopAICompanion.Plugins
             try
             {
                 ok &= InterruptedUpdateRetry(sb, root);
+                ok &= UnreadableUpdateRetry(sb, root);
                 string modulesRoot = Path.Combine(root, "modules");
                 string stagingRoot = Path.Combine(root, "module-staging");
                 string marker = Path.Combine(root, "pending-module-updates.txt");

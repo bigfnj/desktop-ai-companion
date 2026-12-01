@@ -178,7 +178,7 @@ namespace DesktopAICompanion.Plugins
                 try
                 {
                     staged = StagedDirectory(id, stagingRoot);
-                    if (!Directory.Exists(staged))
+                    if (!StagingDirectoryPresent(staged))
                     {
                         if (log != null) log("update for '" + id + "' had no staged payload; skipped");
                         continue;
@@ -339,10 +339,22 @@ namespace DesktopAICompanion.Plugins
             if (log != null) log("updated module '" + id + "'");
         }
 
+        private static bool StagingDirectoryPresent(string directory)
+        {
+            try
+            {
+                if ((File.GetAttributes(directory) & FileAttributes.Directory) == 0)
+                    throw new IOException("The staged module path is not a directory.");
+                return true;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+
         private static bool HasAnyFile(string directory)
         {
-            try { return Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Length > 0; }
-            catch { return false; }
+            // Only a completed scan can establish that the verified download was empty.
+            return Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Length > 0;
         }
 
         /// <summary>Where a module's staged payload sits under <paramref name="stagingRoot"/>, contained to it.

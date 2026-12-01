@@ -2968,6 +2968,14 @@ CASES = (
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "F-B3 INTERRUPTED_UPDATE_RETRIES_RESTORE"),
 
+    ("F-B4: an enumeration error is classified as an empty staged update",
+     PENDING_UPDATES,
+     b'            return Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Length > 0;\n',
+     b'            try { return Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Length > 0; }\n'
+     b'            catch { return false; }\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "F-B4 UNREADABLE_STAGED_UPDATE_RETRIES"),
+
     # RA-297: an unreadable marker reads as an empty one again, so the sweep runs over a marked payload.
     ("burn/host-shell: an unreadable update marker reads as empty again",
      PENDING_UPDATES,
