@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 import compare
@@ -177,6 +178,151 @@ def controls(args):
     return passed
 
 
+def cli_precedence_controls(args):
+    """Present competing defects to a fresh comparer process and check the first decision."""
+    original = [[json.loads(line) for line in p.read_bytes().splitlines()] for p in (args.oracle, args.host)]
+    flags = {"oracle": "--oracle-artifact", "host": "--host-exe", "host-engine": "--host-engine"}
+    files = {"oracle": args.oracle_artifact, "host": args.host_exe, "host-engine": args.host_engine}
+    passed = []
+    with tempfile.TemporaryDirectory(prefix="policy-precedence-") as scratch:
+        root = Path(scratch)
+        paths = [root / "source.jsonl", root / "host.jsonl"]
+        report = root / "report.json"
+        missing = root / "missing.bin"
+        wrong = root / "wrong.bin"
+        wrong.write_bytes(b"different artifact\n")
+
+        def run(label, category, *, change=None, scenario=True, replacements=None, detail=None, predicate=None,
+                verdict="unjudgeable", footprint_valid=None):
+            traces = copy.deepcopy(original)
+            if change is not None:
+                change(*traces)
+            for path, trace in zip(paths, traces):
+                path.write_bytes(b"".join(json.dumps(row).encode("utf-8") + b"\n" for row in trace))
+            argv = [sys.executable, "-B", "-X", "utf8", Path(compare.__file__), *paths, "--json", report]
+            if scenario:
+                argv.extend(["--scenario", args.scenario])
+            for key, path in {**files, **(replacements or {})}.items():
+                if path is not None:
+                    argv.extend([flags[key], path])
+            report.unlink(missing_ok=True)
+            child = subprocess.run(argv, capture_output=True, timeout=60)
+            assert child.returncode == (2 if verdict == "unjudgeable" else 1) and report.is_file(), (
+                label, child.returncode, child.stdout[-350:], child.stderr[-350:])
+            result = json.loads(report.read_bytes())
+            first = result["findings"][0]
+            assert (result["verdict"], result["class"]) == (verdict, category), (label, result)
+            assert first.get("predicate") == predicate and (detail is None or detail in first["message"]), (label, first)
+            for key, file in (replacements or {}).items():
+                fact = result["artifacts"][key]
+                expected = {"supplied": file is not None, "readable": file == wrong,
+                            "matched": False if file == wrong else None}
+                assert fact == expected, (label, key, fact, expected)
+            policy = result["policy"]
+            assert policy["qualified"] is False and policy["footprintEvaluated"] is (footprint_valid is not None), (label, policy)
+            assert policy["footprintValid"] is (footprint_valid is True), (label, policy)
+            passed.append(label)
+
+        def change_version(source, host):
+            source[0]["schema"] = compare.SCHEMA_TRACE
+
+        def unreadable_header(source, host):
+            source[0] = {}
+
+        def both_legacy(source, host):
+            for trace in (source, host):
+                trace[0]["schema"] = compare.SCHEMA_TRACE
+
+        def disagree_legacy(source, host):
+            both_legacy(source, host)
+            host[0]["scenario"]["sha256"] = "0" * 64
+
+        run("mixed versions precede registered missing input", "trace-version-mismatch", change=change_version, scenario=False)
+        run("missing header precedes registered missing input", "missing-field", change=unreadable_header, scenario=False)
+        for label, change in (("equal legacy digests", both_legacy), ("different legacy digests", disagree_legacy)):
+            run(label, "scenario-invalid", change=change, predicate="scenario-version-incompatible")
+
+        for field, category in (("sha256", "scenario-hash-mismatch"), ("packSha256", "pack-hash-mismatch")):
+            def cross(source, host):
+                host[0]["scenario"][field] = "0" * 64
+            run("cross " + field + " before missing file", category, change=cross, scenario=False,
+                replacements={"host-engine": missing})
+
+        def cross_rng(source, host):
+            host[0]["rng"]["values"].append(0.25)
+
+        def cross_ticks(source, host):
+            footer = host[-1]
+            footer["ticks"] -= 1
+            host[1:-1] = [row for row in host[1:-1] if row["tick"] <= footer["ticks"]]
+            footer["states"] = sum(row["type"] == "state" for row in host)
+            footer["events"] = sum(row["type"] == "event" for row in host)
+            footer["draws"] = sum(row.get("kind") == "rng-draw" for row in host)
+
+        run("cross RNG before missing file", "scenario-hash-mismatch", change=cross_rng, scenario=False)
+        run("cross ticks before missing file", "tick-count-mismatch", change=cross_ticks, scenario=False)
+        run("missing file before missing engine", "policy-scenario-required", scenario=False,
+            replacements={"host-engine": missing})
+        run("wrong engine outranks unreadable EXE", "artifact-hash-mismatch", scenario=False,
+            replacements={"host": missing, "host-engine": wrong}, detail="host-engine")
+        run("wrong EXE outranks unreadable JAR", "artifact-hash-mismatch", scenario=False,
+            replacements={"oracle": missing, "host": wrong}, detail="host")
+
+        def bad_start_and_timeout(source, host):
+            next(row for row in host if row.get("type") == "state" and row["tick"] == 0)["pending"] = True
+            host[-1]["status"] = "timeout"
+
+        for key in files:
+            for suffix, value in (("omitted", None), ("unreadable", missing)):
+                run(key + " " + suffix + " before starter", "artifact-binding-required", change=bad_start_and_timeout,
+                    replacements={key: value}, detail=key)
+        run("all unavailable in order", "artifact-binding-required", change=bad_start_and_timeout,
+            replacements=dict.fromkeys(files, missing), detail="oracle, host, host-engine")
+        run("starter before timeout", "scenario-start-mismatch", change=bad_start_and_timeout)
+
+        def damage_footprint(source, host):
+            if original[0][0]["scenario"]["id"] == "S-cap-at-01":
+                next(r for r in host if r.get("kind") == "birth-refused")["reason"] = "different"
+            else:
+                next(r for r in source if r.get("kind") in ("window-move", "window-minimize"))["extra"] = True
+
+        def timeout_with_damage(source, host):
+            damage_footprint(source, host)
+            host[-1]["status"] = "timeout"
+
+        def exhaust_with_damage(source, host):
+            damage_footprint(source, host)
+            tape = host[0]["rng"]["values"]
+            template = next(r for r in host if r.get("kind") == "rng-draw")
+            # Keep the run internally valid and its declared tape unchanged. Add one draw beyond its end.
+            for occurrence in range(host[-1]["draws"] + 1, len(tape) + 2):
+                value = tape[occurrence - 1] if occurrence <= len(tape) else 0.5
+                host.insert(-1, dict(template, tick=host[-1]["ticks"], occurrence=occurrence, value=value))
+                host[-1]["events"] += 1
+                host[-1]["draws"] += 1
+            host[-1]["tapeExhausted"] = True
+
+        run("timeout before bad footprint", "timeout", change=timeout_with_damage)
+        run("exhaustion before bad footprint", "rng-tape-exhausted", change=exhaust_with_damage, verdict="fail")
+
+        def error_and_state(source, host, code):
+            for trace in (source, host):
+                index = next(i for i, row in enumerate(trace) if row.get("tick") == 6)
+                lookup = None if code == "unclassified" else {"imageSet": "Alpha", "behavior": "Absent"}
+                trace.insert(index, {"type": "event", "tick": 6, "sid": "m1", "kind": "error",
+                                     "message": "synthetic control", "error": {"code": code, "lookup": lookup, "via": []}})
+                trace[-1]["events"] += 1
+            state = next(row for row in reversed(host) if row.get("type") == "state" and row["sid"] == "m1")
+            state["lookRight"] = not state["lookRight"]
+
+        for code in ("unclassified", "behavior-missing"):
+            def residual(source, host):
+                error_and_state(source, host, code)
+            run(code + " leaves later mismatch visible", "state-mismatch", change=residual, verdict="fail",
+                footprint_valid=True, detail="lookRight")
+    return passed
+
+
 def cli_footprint_controls(args):
     """Edit a physical trace and require the actual command's exit, class and first failed requirement."""
     scenario = compare.ScenarioInput(args.scenario.read_bytes(), args.scenario)
@@ -306,5 +452,5 @@ if __name__ == "__main__":
     if args.observe_host:
         host_observation(args)
     else:
-        checks = controls(args) + cli_footprint_controls(args)
+        checks = controls(args) + cli_precedence_controls(args) + cli_footprint_controls(args)
         print(f"{len(checks)} controls passed: " + ", ".join(checks))
