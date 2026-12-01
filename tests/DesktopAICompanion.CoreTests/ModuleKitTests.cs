@@ -21,6 +21,7 @@ using DesktopAICompanion.Modules;
 // asserts the assembly it landed in, so the next same-named type cannot rebind them in silence.
 using KitAtomicFile = DesktopAICompanion.ModuleKit.AtomicFile;
 using KitUnicode = DesktopAICompanion.ModuleKit.UnicodeTextProgress;
+using KitCrossSessionLock = DesktopAICompanion.ModuleKit.CrossSessionLock;
 
 namespace DesktopAICompanion
 {
@@ -386,6 +387,72 @@ namespace DesktopAICompanion
             AssertTrue(WavAudio.FromPcm((short[])null, 8000, 1) == null && WavAudio.FromPcm(new short[1], 100, 1) == null
                        && WavAudio.FromPcm(new short[1], 8000, 3) == null && WavAudio.FromPcm(new short[0], 8000, 1) == null,
                 "Bad input (null, an absurd rate, three channels, no samples) did not answer null.");
+        }
+
+        /// <summary>
+        /// CrossSessionLock disposes the WindowsIdentity it opens to read the current user (F-A15). GetCurrent() opens the
+        /// process token, and an identity left undisposed held that handle until its finalizer ran: two per lock taken by
+        /// name, one in BuildGlobalMutexName and one in TryAcquire. Counted inside a no-GC region, so no finalizer can hand a
+        /// handle back during a phase; each phase is 64 calls and may grow the process's handle count by fewer than 16.
+        /// WITNESS first: 64 identities opened and NOT disposed in the same region must grow it by at least 48, or the count
+        /// cannot see a token handle and the two legs after it could not fail.
+        /// </summary>
+        private static void TestModuleKitCrossSessionLockHandles()
+        {
+            AssertEqual(ModuleKitAssemblyName, typeof(KitCrossSessionLock).Assembly.GetName().Name,
+                "CrossSessionLock bound to a type outside ModuleKit.dll.");
+            const int Calls = 64;
+            string data = Path.Combine(NewDirectory("modulekit-lock-handles"), "probe.json");
+            string name = KitCrossSessionLock.BuildGlobalMutexName("coretests", data);
+            // Every path once before counting, so a first call's one-off handles (the hash provider, the ACL types) are not
+            // counted against the loop.
+            for (int i = 0; i < 8; i++)
+            {
+                KitCrossSessionLock.BuildGlobalMutexName("coretests", data);
+                using (KitCrossSessionLock.TryAcquire(name, data, 1000)) { }
+                using (System.Security.Principal.WindowsIdentity.GetCurrent()) { }
+            }
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var opened = new List<System.Security.Principal.WindowsIdentity>(Calls);
+            using (System.Diagnostics.Process self = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                Func<int> handles = delegate { self.Refresh(); return self.HandleCount; };
+                handles();
+                AssertTrue(GC.TryStartNoGCRegion(32L * 1024 * 1024),
+                    "No no-GC region could be opened, so no handle count here would mean anything.");
+                int collections = GC.CollectionCount(0);
+                int witness, built, acquired;
+                try
+                {
+                    int start = handles();
+                    for (int i = 0; i < Calls; i++) opened.Add(System.Security.Principal.WindowsIdentity.GetCurrent());
+                    int afterWitness = handles();
+                    for (int i = 0; i < Calls; i++) KitCrossSessionLock.BuildGlobalMutexName("coretests", data);
+                    int afterBuild = handles();
+                    for (int i = 0; i < Calls; i++) using (KitCrossSessionLock.TryAcquire(name, data, 1000)) { }
+                    int afterAcquire = handles();
+                    witness = afterWitness - start;
+                    built = afterBuild - afterWitness;
+                    acquired = afterAcquire - afterBuild;
+                }
+                finally
+                {
+                    if (System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion) GC.EndNoGCRegion();
+                    foreach (System.Security.Principal.WindowsIdentity identity in opened) identity.Dispose();
+                }
+                Console.WriteLine("  NOTE: handle count growth over " + Calls + " calls each: undisposed identities +" + witness +
+                    ", BuildGlobalMutexName +" + built + ", TryAcquire and Dispose +" + acquired + ".");
+                AssertEqual(collections, GC.CollectionCount(0),
+                    "A collection ran inside the no-GC region, so a finalizer could have handed handles back mid-count.");
+                AssertTrue(witness >= 48, "WITNESS: 64 undisposed WindowsIdentity objects grew the handle count by only " +
+                    witness + ", so this count cannot see a token handle.");
+                AssertTrue(built < 16, "64 CrossSessionLock.BuildGlobalMutexName calls left " + built +
+                    " handles open until finalization; it must dispose the WindowsIdentity it reads the user from.");
+                AssertTrue(acquired < 16, "64 CrossSessionLock.TryAcquire and Dispose cycles left " + acquired +
+                    " handles open until finalization; it must dispose the WindowsIdentity its mutex ACL reads the user from.");
+            }
         }
 
         /// <summary>

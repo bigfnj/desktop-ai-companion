@@ -32993,6 +32993,27 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, to delete whole"),
+    # ---- marathon-1201 lane modkit: Codex A's second audit, ModuleKit and Contracts (F-A15 to F-A19) ----
+    # "kit-audit-1201:" for one --only. Each finding is its own commit; its cases are graded through CoreTests.
+    # F-A15: CrossSessionLock leaves the WindowsIdentity it reads the user from to the finalizer again, one site per case
+    # (each mutant is the base's code at that site). CoreTests' handle-count group counts each site in its own phase.
+    ("kit-audit-1201: F-A15 BuildGlobalMutexName leaves its WindowsIdentity undisposed again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "CrossSessionLock.cs"),
+     b"                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())\n"
+     b"                {\n"
+     b"                    SecurityIdentifier user = identity.User;\n"
+     b"                    return user == null ? \"\" : user.Value;\n"
+     b"                }\n",
+     b"                SecurityIdentifier user = WindowsIdentity.GetCurrent().User;\n"
+     b"                return user == null ? \"\" : user.Value;\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "64 CrossSessionLock.BuildGlobalMutexName calls left"),
+    ("kit-audit-1201: F-A15 TryAcquire's mutex ACL leaves its WindowsIdentity undisposed again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "CrossSessionLock.cs"),
+     b"            using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) user = identity.User;\n",
+     b"            user = WindowsIdentity.GetCurrent().User;\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "64 CrossSessionLock.TryAcquire and Dispose cycles left"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
