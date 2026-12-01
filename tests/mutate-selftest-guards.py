@@ -33046,7 +33046,7 @@ CASES = (
      b"                    System.Globalization.CultureInfo.InvariantCulture, out n)) ? n : fallback;\n",
      b"                return (_d.TryGetValue(key, out v) && int.TryParse(v, out n)) ? n : fallback;\n",
      HOST_CSPROJ, HOST_DLL,
-     "--hardening-selftest", "dp-hardening-selftest.txt", "settings: the host's GetInt reads the invariant -7 every writer stores"),
+     "--hardening-selftest", "dp-hardening-selftest.txt", "settings: the host's GetInt reads back the invariant -7 the in-tree writers store"),
     # F-A19: SpeechStyleSettings.Fields hands out its static option arrays again (the base's code), one menu per case.
     # CoreTests' speech style group changes both menus through one set and reads them through three others.
     ("kit-audit-1201: F-A19 SpeechStyleSettings shares its font menu again",
@@ -33061,6 +33061,24 @@ CASES = (
      b"Options = Colors, Group = group },\n",
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "Changing a colour option through one returned field set changed it"),
+    # F-A18 rework (host side, host 1.14.0): the options pane stores an Int field's typed text in the invariant culture.
+    # Graded through --wpf-options-selftest, which loads no module. One case per half: ClampIfBounded reads typed text in
+    # the current culture alone again (under ar-EG a typed ASCII -7 goes through raw and unclamped), and a field with no
+    # range goes through raw again (under sv-SE a typed U+2212 -7 is stored as typed and reads as the fallback).
+    ("kit-audit-1201: F-A18 pane reads typed text in the current culture alone again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+     b"            return int.TryParse(typed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.CurrentCulture, out value)\n"
+     b"                || int.TryParse(typed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);\n",
+     b"            return int.TryParse(typed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.CurrentCulture, out value);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt", "bounds: under ar-EG a typed ASCII -7 below Min is clamped up, not stored raw"),
+    ("kit-audit-1201: F-A18 pane passes a field with no range through raw again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+     b"            if (!TryParseTypedInt(text, out value)) return text;\n",
+     b"            if (f.Min == f.Max) return text;\n"
+     b"            if (!TryParseTypedInt(text, out value)) return text;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt", "bounds: under sv-SE a typed U+2212 -7 in a field with no range is stored invariant"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers

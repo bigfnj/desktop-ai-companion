@@ -229,6 +229,41 @@ namespace DesktopAICompanion
                     DesktopAICompanion.Wpf.PaneView.ClampIfBounded(
                     new SettingField { Id = "t", Kind = SettingKind.Text, Min = 1, Max = 2 }, "9000")
                         == "9000");
+                // INVARIANT FOR EVERY INT FIELD (F-A18, host 1.14.0). Under ar-EG the typed ASCII "-7" is read through the
+                // invariant fallback and clamped, where the current-culture parse alone rejected it and stored it raw,
+                // below Min. Under sv-SE a typed U+2212 "-7" in a field with no range is stored in the invariant form and
+                // reads back through the host's settings as -7, where it was stored raw and read as the fallback. WITNESS
+                // first: ar-EG's own parse does reject the ASCII "-7", so the first leg tests the fallback.
+                System.Globalization.CultureInfo boundsCulture = System.Globalization.CultureInfo.CurrentCulture;
+                string boundsScratch = DesktopAICompanion.Plugins.SelfTestScratch.Create("pane-int-invariant");
+                try
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ar-EG");
+                    int arabicOwn;
+                    ok &= Check(sb, "bounds: WITNESS ar-EG's own parse rejects a typed ASCII -7, so the next check reaches the invariant fallback",
+                        !int.TryParse("-7", out arabicOwn));
+                    ok &= Check(sb, "bounds: under ar-EG a typed ASCII -7 below Min is clamped up, not stored raw",
+                        DesktopAICompanion.Wpf.PaneView.ClampIfBounded(boundedField, "-7") == "10");
+                    System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("sv-SE");
+                    string swedishMinus = ((char)0x2212).ToString() + "7";
+                    string stored = DesktopAICompanion.Wpf.PaneView.ClampIfBounded(
+                        new SettingField { Id = "n", Kind = SettingKind.Int, Min = 0, Max = 0 }, swedishMinus);
+                    string storePath = Path.Combine(boundsScratch, "settings.json");
+                    var store = new DesktopAICompanion.Plugins.CompanionHost.ModuleSettings(storePath);
+                    store.Set("n", stored);
+                    bool invariantSaved = store.Save();
+                    int readBack = new DesktopAICompanion.Plugins.CompanionHost.ModuleSettings(storePath).GetInt("n", 999);
+                    ok &= Check(sb, "bounds: under sv-SE a typed U+2212 -7 in a field with no range is stored invariant and reads back as -7 (stored '" +
+                        stored + "', read " + readBack.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")",
+                        stored == "-7" && invariantSaved && readBack == -7);
+                }
+                finally
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = boundsCulture;
+                    string boundsRelease;
+                    if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(boundsScratch, out boundsRelease))
+                        sb.AppendLine("NOTE: pane-int-invariant scratch left for the next sweep (" + boundsRelease + ")");
+                }
                 // ---- a ReloadPaneAfter action must not eat the user's unsaved edits ----
                 // Reported from a real install: choose a recording device, click a button in the same
                 // pane, and the choice is gone with no error and nothing saved. The rebuild those

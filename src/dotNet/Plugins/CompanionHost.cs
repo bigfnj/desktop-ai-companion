@@ -1543,10 +1543,13 @@ namespace DesktopAICompanion.Plugins
                         : "settings.json could not be read (locked or denied), so this module starts from its default settings this time; the file is left as it is.");
             }
             public string Get(string key, string fallback) { string v; return _d.TryGetValue(key, out v) ? v : fallback; }
-            // Parsed with the invariant culture, the culture every writer of an integer setting formats with (the options
-            // pane when it clamps a bounded field, ModuleKit's SpeechStyleSettings, AgentBroker's BrokerSettings), as
-            // ModuleKit's MemoryModuleSettings and FakeModuleSettings do (F-A18). The current culture rejected the ASCII "-7"
-            // those writers store in ar-EG, fa-IR and he-IL. --hardening-selftest reads one back under five cultures.
+            // Parsed with the invariant culture (F-A18, host 1.14.0), as ModuleKit's MemoryModuleSettings and FakeModuleSettings
+            // do. The in-tree writers store integers in it: the options pane for every Int field (PaneView.ClampIfBounded,
+            // from 1.14.0; before that it stored some typed text raw, sv-SE's own U+2212 minus in a field with no range, and
+            // an ASCII hyphen the current culture rejected in ar-*, he, fa and ur), ModuleKit's SpeechStyleSettings and
+            // AgentBroker's BrokerSettings. A module may write its own integers in any form; the two parses differ only in
+            // their sign symbols. The current culture rejected the ASCII "-7" in ar-EG, fa-IR and he-IL.
+            // --hardening-selftest reads one back under five cultures.
             public int GetInt(string key, int fallback)
             {
                 string v; int n;

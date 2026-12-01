@@ -2478,11 +2478,13 @@ namespace DesktopAICompanion
                     !DesktopGeometry.CrossesAscendingBoundary(520.0, double.NegativeInfinity, 500));
 
                 // ---- module settings: a stored integer reads back in every culture (F-A18) ----
-                // Every writer of a module's integer setting formats it with the invariant culture (the options pane when it
-                // clamps a bounded field, ModuleKit's SpeechStyleSettings, AgentBroker's BrokerSettings), so the host's
-                // GetInt parses with it too. It parsed with the current culture until host 1.14.0, which in ar-EG, fa-IR and
-                // he-IL rejects the ASCII -7 every writer stores. WITNESS first: the current culture does reject it in at
-                // least one of the five, so the culture axis is live. A scratch settings.json, released afterwards.
+                // The in-tree writers store a module's integer setting in the invariant culture: the options pane for every
+                // Int field (from host 1.14.0, which also stopped it storing some typed text raw; --wpf-options-selftest's
+                // "bounds:" checks), ModuleKit's SpeechStyleSettings and AgentBroker's BrokerSettings. So the host's GetInt
+                // parses with it too. It parsed with the current culture until host 1.14.0, which in ar-EG, fa-IR and he-IL
+                // rejects the ASCII -7 those writers store; the two parses differ only in their sign symbols. WITNESS first:
+                // the current culture does reject it in at least one of the five, so the culture axis is live. A scratch
+                // settings.json, released afterwards.
                 string intScratch = Plugins.SelfTestScratch.Create("hardening-settings-int");
                 System.Globalization.CultureInfo intStartCulture = System.Globalization.CultureInfo.CurrentCulture;
                 try
@@ -2505,7 +2507,7 @@ namespace DesktopAICompanion
                     Check("settings: WITNESS the current culture rejects the invariant -7 in at least one of " +
                         string.Join(", ", intCultures) + " (it does in " + (rejecting.Count == 0 ? "none" : string.Join(", ", rejecting)) +
                         "), so the culture axis is live", rejecting.Count > 0);
-                    Check("settings: the host's GetInt reads the invariant -7 every writer stores, under " + string.Join(", ", intCultures) +
+                    Check("settings: the host's GetInt reads back the invariant -7 the in-tree writers store, under " + string.Join(", ", intCultures) +
                         (misread.Count == 0 ? "" : " (" + string.Join("; ", misread) + ")"), misread.Count == 0);
                 }
                 finally
