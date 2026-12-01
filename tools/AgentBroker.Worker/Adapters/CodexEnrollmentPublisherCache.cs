@@ -3,12 +3,16 @@ using Microsoft.Win32.SafeHandles;
 
 namespace AgentBroker.Worker.Adapters;
 
-// Only enrollment uses this cache. The caller has just compared the running executable with
-// this open file. Launch verification always runs Authenticode on its own fresh file handle.
-internal sealed class CodexEnrollmentPublisherCache(TimeProvider clock)
+// Enrollment and sender admission keep separate caches. Each caller has just compared the running
+// executable with its open file. Launch verification uses its own fresh file handle.
+internal sealed class CodexEnrollmentPublisherCache(TimeProvider clock, bool cacheRefusals = false)
 {
     internal readonly record struct Key(uint Pid, ulong Created, string Path, ulong Volume, ulong FileLow, ulong FileHigh);
-    private readonly Dictionary<Key, long> verified = new();
+    private static readonly TimeSpan VerifiedLifetime = TimeSpan.FromHours(1);
+    private static readonly TimeSpan RefusedLifetime = TimeSpan.FromSeconds(10);
+    private readonly Dictionary<Key, (long CheckedAt, bool Trusted)> decisions = new();
+
+    internal static CodexEnrollmentPublisherCache ForSenders(TimeProvider clock) => new(clock, cacheRefusals: true);
 
     internal bool Verify(CodexEngine engine, string path, SafeFileHandle file)
     {
@@ -22,17 +26,26 @@ internal sealed class CodexEnrollmentPublisherCache(TimeProvider clock)
     internal bool Verify(Key key, Func<bool> verify)
     {
         long now = clock.GetTimestamp();
-        lock (verified)
+        lock (decisions)
         {
-            if (verified.TryGetValue(key, out long stamp) && clock.GetElapsedTime(stamp, now) < TimeSpan.FromHours(1)) return true;
-            verified.Remove(key);
+            if (decisions.TryGetValue(key, out var entry) &&
+                clock.GetElapsedTime(entry.CheckedAt, now) < (entry.Trusted ? VerifiedLifetime : RefusedLifetime))
+                return entry.Trusted;
+            decisions.Remove(key);
         }
-        if (!verify()) return false;
-        lock (verified)
+
+        bool trusted = verify();
+        if (trusted || cacheRefusals)
         {
-            if (verified.Count >= 64) verified.Remove(verified.MinBy(pair => pair.Value).Key);
-            verified[key] = now;
+            lock (decisions)
+            {
+                if (decisions.Count >= 64 && !decisions.ContainsKey(key))
+                    decisions.Remove(decisions.MinBy(pair => pair.Value.CheckedAt).Key);
+                // A slow signature check consumes part of the existing positive lease. A refusal
+                // starts its short retry delay once the verification has returned.
+                decisions[key] = (trusted ? now : clock.GetTimestamp(), trusted);
+            }
         }
-        return true;
+        return trusted;
     }
 }

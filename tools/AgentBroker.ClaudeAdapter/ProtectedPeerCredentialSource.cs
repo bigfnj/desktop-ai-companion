@@ -8,7 +8,7 @@ using Microsoft.Win32.SafeHandles;
 namespace AgentBroker.ClaudeAdapter;
 
 /// <summary>
-/// Prepared production reader. An agent must obtain exact platform approval for this operation before
+/// Production credential reader used by the shipped worker. An agent must obtain exact platform approval before
 /// invoking it: targets match protected pattern H05 (home *.key) and, when in a workspace, W06.
 /// No test constructs this source or reads/creates any credential file.
 /// </summary>

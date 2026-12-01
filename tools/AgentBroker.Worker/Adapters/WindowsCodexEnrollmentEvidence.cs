@@ -12,6 +12,7 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     // The broker's reference survives an installation replacement. FileShare.Delete lets the
     // updater retire this version. A new worker gets a new reference at process startup.
     private static readonly Lazy<SafeFileHandle?> WorkerImage = new(OpenWorkerImage);
+    private static readonly CodexEnrollmentPublisherCache SenderPublishers = CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System);
     private readonly SafeFileHandle? workerImage = WorkerImage.Value;
     private readonly SemaphoreSlim signatureChecks = new(2);
     private readonly CodexEnrollmentPublisherCache publishers = new(TimeProvider.System);
@@ -46,7 +47,9 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
 
     private static CodexEnrollmentCheck Refuse(string reason) => new(CodexEnrollmentRoute.None, reason);
 
-    internal static SenderPrincipal IdentifyLocalSender(HttpContext request)
+    internal static SenderPrincipal IdentifyLocalSender(HttpContext request) => IdentifyLocalSender(request, IsVerifiedClient);
+
+    internal static SenderPrincipal IdentifyLocalSender(HttpContext request, Func<KernelProcessImage, bool> verify)
     {
         if (!OperatingSystem.IsWindows() || request.Request.IsHttps ||
             request.Connection.RemoteIpAddress is not { } remote || request.Connection.LocalIpAddress is not { } local)
@@ -62,7 +65,10 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
             bool hasOrigin = request.Request.Headers.TryGetValue(CodexStdinOrigin.HeaderName, out var header);
             bool StableSocket() => !peer.HasExited && LoopbackConnectionOwner.Resolve(client, server) == pid;
             if (!bridge)
-                return LocalAccountPrincipal(peer, !hasOrigin && StableSocket(), false);
+            {
+                if (!AdmitDirectClient(peer, hasOrigin, verify)) return SenderPrincipal.Unverified;
+                return LocalAccountPrincipal(peer, StableSocket(), false);
+            }
 
             if (WorkerImage.Value is not { } image || CheckBridge(peer, image) != "ok") return SenderPrincipal.Unverified;
             int parent = WindowsCallerProcessResolver.ParentOf(pid);
@@ -87,6 +93,43 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     internal static SenderPrincipal LocalAccountPrincipal(KernelProcessImage peer, bool stableEvidence, bool observedStdin) =>
         !stableEvidence || !peer.IsCurrentUser ? SenderPrincipal.Unverified :
         observedStdin ? SenderPrincipal.StdioOrigin : SenderPrincipal.SameWindowsUser;
+
+    internal static bool AdmitDirectClient(KernelProcessImage peer, bool hasOrigin, Func<KernelProcessImage, bool> verify) =>
+        !hasOrigin && peer.IsCurrentUser && verify(peer);
+
+    internal static bool IsVerifiedClient(KernelProcessImage peer) => IsVerifiedClient(peer, SenderVerifier, SenderPublishers);
+
+    internal static bool IsVerifiedClient(KernelProcessImage peer, Func<string, Func<string, SafeFileHandle, bool>?> selectVerifier,
+        CodexEnrollmentPublisherCache publishers)
+    {
+        var verify = selectVerifier(Path.GetFileName(peer.ImagePath));
+        return verify is not null && VerifyRunningSenderImage(peer, verify, publishers);
+    }
+
+    internal static Func<string, SafeFileHandle, bool>? SenderVerifier(string name)
+    {
+        if (name.Equals("claude.exe", StringComparison.OrdinalIgnoreCase))
+            return WindowsClaudePublicImageTrust.VerifyHeldCodeImage;
+        if (name.Equals("codex.exe", StringComparison.OrdinalIgnoreCase))
+            return DesktopCompatibilityProfile.VerifyHeldCodexSender;
+        return null;
+    }
+
+    internal static bool VerifyRunningSenderImage(KernelProcessImage peer, Func<string, SafeFileHandle, bool> verifyPublisher,
+        CodexEnrollmentPublisherCache publishers)
+    {
+        string path = peer.ImagePath;
+        using var process = CodexImageFile.OpenProcess((uint)peer.ProcessId);
+        ulong created = peer.StartFileTime;
+        if (created == 0 || CodexImageFile.Created(process) != created) return false;
+        using var image = CodexEngineImage.OpenCandidate(path, process, (candidate, file) =>
+        {
+            if (!CodexImageFile.TryReadId(file, out var id)) return verifyPublisher(candidate, file);
+            var key = new CodexEnrollmentPublisherCache.Key((uint)peer.ProcessId, created, candidate, id.Volume, id.IdLow, id.IdHigh);
+            return publishers.Verify(key, () => verifyPublisher(candidate, file));
+        }, out _);
+        return image is not null;
+    }
 
     internal static string VerifyEngine(CodexQueueTarget target, CancellationToken stop, SemaphoreSlim signatureChecks,
         CodexEnrollmentPublisherCache publishers)

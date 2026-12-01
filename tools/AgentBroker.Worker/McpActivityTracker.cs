@@ -207,7 +207,12 @@ internal sealed class McpActivityFilters(McpActivityTracker tracker, Guid broker
         // the metadata object is read, never arguments or headers. Run when the switch is on (a grant may follow) or for whoami
         // (independent of the switch); every other call pays nothing.
         Adapters.CodexCallIdentity? codexCall = null;
-        if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&
+        if (context.Params?.Name == BrokerTools.InspectCodexThreadTool && LocalContext(context) is { } diagnosticContext)
+        {
+            // This report can verify its own metadata, but never enrolls the caller or completes a wake grant.
+            diagnosticContext.Items[BrokerTools.ReportThreadKey] = Adapters.CodexQueueAdapter.MetadataThread(context.Params.Meta);
+        }
+        else if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&
             Adapters.CodexQueueAdapter.MetadataThread(context.Params?.Meta) is { } thread &&
             (queue.QueueWake || context.Params?.Name == "whoami"))
         {

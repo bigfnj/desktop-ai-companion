@@ -28,7 +28,8 @@ internal static class PeerAdmissionRefusal
             // attachment codes (lane F, D-2) are all answered before the recipient's store.Accept, so none was admitted;
             // BrokerRuntime.DeliverAsync defers attachment_fetch_pending and records every other one as Refused.
             if (code is not ("recipient_unavailable" or "recipient_cannot_receive" or "private_session" or
-                "recipient_queue_full" or "message_limit") && !AgentBroker.Core.AttachmentCodes.IsAdmissionCode(code)) return false;
+                "recipient_queue_full" or "message_limit" or AgentBroker.Core.PeerReceiptPolicy.SenderClockAhead) &&
+                !AgentBroker.Core.AttachmentCodes.IsAdmissionCode(code)) return false;
             refusal = new(brokerId, code);
             return true;
         }

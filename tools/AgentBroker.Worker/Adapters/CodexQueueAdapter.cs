@@ -159,6 +159,29 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
 
     internal static string SessionIdOf(Guid thread) => "codex:" + thread.ToString("D");
 
+    internal async Task<CodexThreadEligibility> DescribeThreadAsync(Guid thread, BrokerSession? listed, string? failure,
+        string callerCheck, CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            var trace = LastDiscoveryTrace?.FirstOrDefault(item => item.SessionId == SessionIdOf(thread));
+            string? cause = listed is not null && rows.TryGetValue(listed.Address, out var row) ? row.Cause : null;
+            bool? receive = listed?.Capabilities.HasFlag(SessionCapabilities.Receive);
+            bool? wake = listed?.Capabilities.HasFlag(SessionCapabilities.WakeIdle);
+            string status = (wake, cause) switch
+            {
+                (true, _) => "available",
+                (false, "switch_off" or "stopped") => "disabled",
+                (false, "desktop_gated") => "unsupported",
+                (false, not null) => "unavailable",
+                _ => "unknown",
+            };
+            return new(thread, trace?.Outcome ?? "not_observed", failure, callerCheck, listed is not null, receive, wake, status, cause);
+        }
+        finally { gate.Release(); }
+    }
+
     // DESIGN 1.4 step 3 with amendment A5: first 16 bytes of
     // SHA-256("codex-queue-v1|{pid}|{creation}|{thread:D}|{HomeKey(home)}"). Stable for one engine and home across passes and
     // adapter instances; a restarted engine, or the same thread and engine in another home, is a new incarnation, so mail to one
@@ -574,7 +597,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     }
 
     // Per call: a fresh holder observation for T, the target built from it, and lane V's evidence. Never throws.
-    internal CodexCallIdentity VerifyCall(HttpContext request, Guid brokerId, Guid thread, CancellationToken stop)
+    internal CodexCallIdentity VerifyCall(HttpContext request, Guid brokerId, Guid thread, CancellationToken stop, bool reportOnly = false)
     {
         CodexCallIdentity Refused(string reason, string home = "unknown") => new(thread, CodexEnrollmentRoute.None, reason, home, null, null);
         if (disposed || evidence is null) return Refused("caller_unresolved");
@@ -597,11 +620,14 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         if (check.Route is not (CodexEnrollmentRoute.DirectHttp or CodexEnrollmentRoute.StdioBridge) || check.Reason != "ok")
         {
             string reason = check.Route == CodexEnrollmentRoute.None ? BoundedCode(check.Reason) : "caller_unresolved";
-            if (reason == "bridge_outdated") MarkSeen(bridgeOutdated, target.Engine);
-            if (reason == CodexLaneVReasons.WorkerImageUnverified) workerImageUnverified = true;
+            if (!reportOnly)
+            {
+                if (reason == "bridge_outdated") MarkSeen(bridgeOutdated, target.Engine);
+                if (reason == CodexLaneVReasons.WorkerImageUnverified) workerImageUnverified = true;
+            }
             return Refused(reason, label);
         }
-        ClearSeen(bridgeOutdated, target.Engine); // A9: fresh evidence for this engine clears its line at once.
+        if (!reportOnly) ClearSeen(bridgeOutdated, target.Engine); // A9: clear the line on a regular verified call.
         return new(thread, check.Route, "ok", label, target,
             new(brokerId, SessionIdOf(thread), Incarnation(target.Engine, thread, target.CodexHome)));
     }
@@ -783,7 +809,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         var result = new List<AdapterDiscoveryDiagnostic>();
         if (query.Failure == "codex_engine_snapshot_failed") result.Add(DescribeFailure("codex_engine_snapshot_failed"));
         if (unreached > 0) result.Add(new("codex_lock_query_unreached", unreached + " Codex chat" + (unreached == 1 ? " was" : "s were") +
-            " not checked this pass; each keeps its row for one more pass."));
+            " not checked this pass. A previously resolved chat keeps its row on the first consecutive miss."));
         if (listing.Truncated > 0) result.Add(new("codex_lock_bound", listing.Truncated + " more Codex chats were left out at the 256-chat bound.") { Note = true });
         if (grants is CodexWakeGrantStore { RevocationUnsaved: true })
             result.Add(new("codex_wake_grants_unsaved", "A Stop waking change could not be saved, so no Codex chat is woken now. Once AgentBroker's data folder can be written, choose the chat marked stop not saved and press Stop waking this chat again; a restart before that lets it be woken again.") { Note = true });

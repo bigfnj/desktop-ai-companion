@@ -11,6 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AgentBroker.Desktop.Tests" />
+    <InternalsVisibleTo Include="AgentBroker.Worker.Tests" />
   </ItemGroup>
   <ItemGroup>
     <!-- The reviewed exact vendor pins: ONE document, embedded in both adapter assemblies and validated by

@@ -21,6 +21,7 @@ internal static class CodexEngineQueueWakeChecks
     {
         Pure(check);
         await DiscoveryAsync(check);
+        await RuntimeLifecycleChecks.QueueLeaseTraceAsync(check);
         await DeliveryOutcomesAsync(check);
         await GatesAsync(check);
         await BoundaryAsync(check);
@@ -641,6 +642,27 @@ internal static class CodexEngineQueueWakeChecks
             object Meta(object arguments, bool withThread, string tool = "whoami") => withThread
                 ? new { name = tool, arguments, _meta = new { threadId = t.ToString("D") } } : new { name = tool, arguments };
 
+            async Task<CodexThreadEligibility> Report(Guid requested, bool withThread)
+            {
+                string raw = await Rpc(client, "tools/call", Meta(new { threadId = requested }, withThread, "inspect_codex_thread"));
+                using var document = JsonDocument.Parse(raw);
+                string payload = document.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+                return JsonSerializer.Deserialize<CodexThreadEligibility>(payload, JsonSerializerOptions.Web)!;
+            }
+            var supported = await Report(t, true);
+            check(supported is { CallerCheck: "ok", Discovery: "renewed", Listed: true, Receive: true, WakeIdle: true, WakeStatus: "available" } &&
+                grants.View(DateTimeOffset.UtcNow).Automatic.Count == 0 &&
+                !(File.Exists(Path.Combine(scratch.Root, "store", "broker-events.jsonl")) &&
+                    File.ReadAllText(Path.Combine(scratch.Root, "store", "broker-events.jsonl")).Contains("\"codex_enrollment\"", StringComparison.Ordinal)),
+                "CODEX_THREAD_REPORT_READ_ONLY: the exact verified chat reports its inbox and wake without enrollment, grants or notices");
+            Guid absent = Guid.NewGuid();
+            int beforeReport = evidence.Targets.Count;
+            var unknown = await Report(absent, true);
+            var noMetadata = await Report(t, false);
+            check(unknown.ThreadId == absent && unknown is { CallerCheck: "different_thread_metadata", Discovery: "not_observed",
+                    Listed: false, Receive: null, WakeIdle: null, WakeStatus: "unknown" } &&
+                noMetadata is { CallerCheck: "no_thread_metadata", Receive: true } && evidence.Targets.Count == beforeReport,
+                "CODEX_THREAD_REPORT_UNKNOWN: an unobserved thread and missing or mismatched call metadata grant no identity");
             string verified = await Rpc(client, "tools/call", Meta(new { }, withThread: true));
             check(verified.Contains(expected.Incarnation.ToString("D"), StringComparison.Ordinal) && !verified.Contains("\"isError\":true", StringComparison.Ordinal),
                 "CODEX_WAKE_E2E_WHOAMI_VERIFIED: whoami over HTTP with _meta.threadId and ok evidence returns that chat's row");
@@ -648,6 +670,10 @@ internal static class CodexEngineQueueWakeChecks
             string refused = await Rpc(client, "tools/call", Meta(new { }, withThread: true));
             check(!refused.Contains(expected.Incarnation.ToString("D"), StringComparison.Ordinal) && refused.Contains("\"isError\":true", StringComparison.Ordinal),
                 "CODEX_WAKE_E2E_WHOAMI_REFUSED: the same call with refused evidence gets no row");
+            var refusedReport = await Report(t, true);
+            check(refused.Contains("inspect_codex_thread", StringComparison.Ordinal) &&
+                refusedReport is { CallerCheck: "stdin_origin_unverified", Receive: true, WakeIdle: true },
+                "CODEX_THREAD_REPORT_REFUSAL: whoami preserves its refusal and points to the exact caller evidence independently of the directory row");
             evidence.Answer = _ => new(CodexEnrollmentRoute.StdioBridge, "ok");
             int checkedBefore = evidence.Targets.Count;
             string argumentOnly = await Rpc(client, "tools/call", Meta(new { threadId = t.ToString("D") }, withThread: false, tool: "list_sessions"));
@@ -778,6 +804,15 @@ internal static class CodexEngineQueueWakeChecks
     {
         var t = Guid.NewGuid();
         var desktop = Guid.NewGuid();
+        await using (var neverResolved = Fixture.Create())
+        {
+            neverResolved.Locks.Hold(t, Engine(203, 9100));
+            neverResolved.Locks.SkipHolding = _ => true;
+            var rows = await neverResolved.PassAsync();
+            check(rows.Count == 0 && neverResolved.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_lock_query_unreached" &&
+                d.Description == "1 Codex chat was not checked this pass. A previously resolved chat keeps its row on the first consecutive miss."),
+                "CODEX_QUEUE_LEASE_DESCRIPTION: a first sighting with no lock result does not claim the chat has a retained row");
+        }
         await using (var f = Fixture.Create())
         {
             var e = Engine(200, 9000);
@@ -795,12 +830,18 @@ internal static class CodexEngineQueueWakeChecks
             var desk = first.Single(s => s.Address.SessionId == "codex:" + desktop.ToString("D"));
             check(desk.Capabilities == (SessionCapabilities.Receive | SessionCapabilities.Reply) && desk.Label.StartsWith("Codex (desktop) ", StringComparison.Ordinal),
                 "CODEX_WAKE_DESKTOP_GATED: a desktop_engine holder lists Receive and Reply only");
+            var unsupported = await f.Adapter.DescribeThreadAsync(desktop, desk, null, "not_checked", default);
+            check(unsupported is { Listed: true, Receive: true, WakeIdle: false, WakeStatus: "unsupported", WakeReason: "desktop_gated" },
+                "CODEX_THREAD_REPORT_DESKTOP: a gated Desktop chat can receive mail and its wake is reported as unsupported");
             f.Locks.Hold(t, Engine(200, 9100));
             var restarted = (await f.PassAsync()).Single(s => s.Address.SessionId == row.Address.SessionId);
             check(restarted.Address.Incarnation != row.Address.Incarnation, "CODEX_WAKE_INCARNATION: an engine restart gives a new incarnation");
             f.Grants.Revoke(desktop, HomeA, f.Clock.GetUtcNow());
             f.Adapter.QueueWake = false;
             var off = (await f.PassAsync()).Single(s => s.Address.SessionId == row.Address.SessionId);
+            var disabled = await f.Adapter.DescribeThreadAsync(t, off, null, "not_checked", default);
+            check(disabled is { Listed: true, Receive: true, WakeIdle: false, WakeStatus: "disabled", WakeReason: "switch_off" },
+                "CODEX_THREAD_REPORT_DISABLED: a disabled wake switch leaves the exact chat listed and able to receive");
             check(off.Capabilities == (SessionCapabilities.Receive | SessionCapabilities.Reply) && f.Grants.View(f.Clock.GetUtcNow()).Stopped.Count == 1,
                 "CODEX_WAKE_SWITCH_OFF_ROW: with the switch off the row keeps Receive and Reply, loses WakeIdle, and no stop is deleted");
         }
@@ -1374,13 +1415,14 @@ internal static class CodexEngineQueueWakeChecks
         internal void Advance(TimeSpan by) { lock (this) { now += by; ticks += by.Ticks; } }
     }
 
-    private sealed class Locks : ICodexLockSource
+    internal sealed class Locks : ICodexLockSource
     {
         internal readonly List<string> Homes = [HomeA, HomeB];
         internal readonly Dictionary<Guid, CodexLockHolding> Holdings = [];
         internal List<CodexEngine>? Live;
         internal HashSet<uint>? Unreadable;
         internal HashSet<int>? UnverifiedHomes;
+        internal Func<Guid, bool>? SkipHolding;
         internal void Hold(Guid thread, CodexEngine engine, int home = 0)
         { lock (Holdings) Holdings[thread] = new(thread, home, engine, EngineImage, engine.Host == CodexEngineHost.Code ? "code_engine" : "desktop_engine"); }
         public CodexLockListing List(CancellationToken token) { lock (Holdings) return new(Holdings.Keys.ToList(), Homes.ToList(), null); }
@@ -1388,14 +1430,15 @@ internal static class CodexEngineQueueWakeChecks
         {
             lock (Holdings)
             {
-                var found = threads.Where(Holdings.ContainsKey).ToDictionary(thread => thread, thread => Holdings[thread]);
+                var found = threads.Where(thread => Holdings.ContainsKey(thread) && SkipHolding?.Invoke(thread) != true)
+                    .ToDictionary(thread => thread, thread => Holdings[thread]);
                 var live = Live ?? Holdings.Values.Where(h => h.Holder is not null).Select(h => h.Holder!).Distinct().ToList();
                 return new(found, Homes.ToList(), live, null, Unreadable, UnverifiedHomes);
             }
         }
     }
 
-    private sealed class Gate : ICodexQueueImageGate
+    internal sealed class Gate : ICodexQueueImageGate
     {
         internal int Runs, LeasesIssued, LeasesDisposed;
         internal string? Refuse;

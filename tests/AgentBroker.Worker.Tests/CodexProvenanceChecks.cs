@@ -208,6 +208,12 @@ internal static class CodexProvenanceChecks
         clock.Seconds = 3600;
         check(misses && !cache.Verify(key, Denied) && cache.Verify(key, Verified),
             "CODEX_WAKE_PUBLISHER_CACHE_SCOPE: changed identity, expiry and an earlier refusal each require a new check");
+        var slowKey = key with { Pid = 801 };
+        long started = clock.Seconds;
+        bool delayed = cache.Verify(slowKey, () => { clock.Seconds += 2; return true; });
+        clock.Seconds = started + 3600;
+        check(delayed && !cache.Verify(slowKey, Denied),
+            "CODEX_WAKE_PUBLISHER_CACHE_START: time spent verifying counts toward the one-hour positive lease");
     }
 
     private static async Task CheckLeaseAsync(Action<bool, string> check, string exe, string home, string cwd)

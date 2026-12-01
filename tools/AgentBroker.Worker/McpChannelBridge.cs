@@ -110,7 +110,7 @@ public static class McpChannelBridge
         "Retrying an interrupted publication can finish the reply and settle its pending parent. Delivered does not mean the work is done: say so in a reply when it is. " +
         "Do not start an unbounded automatic conversation. Messages are pushed from the oldest 16 you have not acknowledged; " +
         "newer ones wait in the broker until you acknowledge older ones." +
-        "\nAfter 5 minutes of fresh observed Busy, local senders may get an advisory, not a failure. Observations reset on worker restart; waits metadata is local-only.";
+        "\nAfter 5 minutes of fresh observed Busy or codex_wake_queued awaiting ack, local senders may get a nonterminal advisory. Worker restart resets timing. Wait data is local.";
 
     private const string ToolList = """
         {"tools":[

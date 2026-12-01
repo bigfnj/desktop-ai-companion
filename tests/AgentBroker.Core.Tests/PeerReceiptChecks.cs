@@ -94,6 +94,29 @@ internal static class PeerReceiptChecks
             NoticeAbout(local) is { } localNotice && localNotice.Contains("was refused by this broker before delivery (recipient_cannot_receive)", StringComparison.Ordinal) &&
             !localNotice.Contains("paired broker", StringComparison.Ordinal),
             "LOCAL_REFUSAL_ATTRIBUTED: a local refusal still reads as refused by this broker");
+        var now = clock.GetUtcNow();
+        BrokerMessage Incoming(DateTimeOffset created) => new(Guid.NewGuid(), Guid.NewGuid(), null, remote, sender.Address,
+            "Synthetic paired clock check.", created, created.AddMinutes(10));
+        MessageReceipt? Admit(BrokerMessage message, out string? reason)
+        {
+            reason = null;
+            try { return store.Accept(message, message.Sender.BrokerId); }
+            catch (BrokerException error) { reason = error.Code; return null; }
+        }
+        var ahead = Incoming(now.AddMinutes(5));
+        var accepted = Admit(ahead, out _);
+        var retry = Admit(ahead, out _);
+        Check(accepted is { Status: MessageStatus.Accepted } && accepted.Message == ahead && retry == accepted &&
+            store.Messages(sender.Address).Count(r => r.Message.Id == ahead.Id) == 1,
+            "PEER_CLOCK_LEAD_ACCEPTED: five minutes ahead preserves the original message and same-id retry");
+        var localAhead = ahead with { Id = Guid.NewGuid(), Sender = sender.Address, Recipient = remote };
+        Check(Admit(localAhead, out var localReason) is null && localReason == "invalid_message",
+            "PEER_CLOCK_LOCAL_BOUND: a local caller five minutes ahead is still refused");
+        var boundary = Incoming(now.AddMinutes(10));
+        var beyond = Incoming(boundary.CreatedAt.AddTicks(1));
+        Check(Admit(boundary, out _) is { Status: MessageStatus.Accepted } &&
+            Admit(beyond, out var leadReason) is null && leadReason == "sender_clock_ahead" && store.FindReceipt(beyond.Id) is null,
+            "PEER_CLOCK_LEAD_BOUND: ten minutes is accepted and one tick beyond it is refused before admission");
         return passed;
     }
 

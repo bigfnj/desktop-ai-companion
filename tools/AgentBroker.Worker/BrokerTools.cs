@@ -78,12 +78,12 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
             runtime.CodexQueue?.AddressOf(verified as Adapters.CodexCallIdentity) is { } codexAddress)
         {
             var codexRow = runtime.Store.Directory().SingleOrDefault(row => row.Address == codexAddress)
-                ?? throw new McpException("no_native_session");
+                ?? throw ToolFailure("no_native_session");
             ObserveInboxParticipant(codexRow.Address);
             return codexRow;
         }
         var (session, code) = runtime.WhoAmI(address, context.Connection.RemotePort, context.Connection.LocalPort);
-        if (session is null) throw new McpException(code);
+        if (session is null) throw ToolFailure(code);
         ObserveInboxParticipant(session.Address);
         return session;
     }

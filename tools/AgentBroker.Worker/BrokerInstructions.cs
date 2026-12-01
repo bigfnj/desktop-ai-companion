@@ -26,7 +26,7 @@ public static class BrokerInstructions
         "Answer: retain content -> reply_to_message. Fresh eligible local replies remove parent text. To keep text: acknowledge Held before reply; mark Delivered before expiry. Held does not extend the deadline. If not replying or reply does not acknowledge, acknowledge_message (Delivered) when permitted.\n" +
         "On recipient_unavailable, refresh list_sessions; verify the full address before resending. read_native_recovery is report-only.\n" +
         "Ask: list_sessions -> send -> wait_for_receipt -> wait_for_reply. One message/reply wait per inbox plus one wait_for_receipt. Accepted/Submitted aren't Delivered. Retry identical messageId/text. At remainingReplies 0, send with the same conversationId; replies count hops.\n" +
-        "After 5 minutes of fresh observed Busy, local senders may get an advisory, not a failure. Observations reset on worker restart; waits metadata is local-only.\n" +
+        "After 5 minutes of fresh observed Busy or codex_wake_queued awaiting ack, local senders may get a nonterminal advisory. Worker restart resets timing. Wait data is local.\n" +
         "agentbroker:notices: Expired/Refused or historical Uncertain; check current receipt, acknowledge, never auto-resend.\n" +
         "Text <=16 KiB; use paths + SHA-256.";
 }

@@ -25,6 +25,8 @@ internal static class BrokerRecoveryGuidance
     internal const string OperationKey = "agentbroker.tool-operation";
     internal static RecoveryGuidance? ForError(string code) => code switch
     {
+        "no_native_session" or "caller_unresolved" or "caller_elevated" => new(code, BrokerTools.InspectCodexThreadTool,
+            "For a Codex chat, inspect its exact thread ID locally to see discovery, inbox and wake observations. For Claude Code, find its exact session in list_sessions."),
         "invalid_scope" => new(code, "list_sessions",
             "Use scope local for this workstation only or federated for this workstation and explicitly paired brokers. Preserve caller permissions."),
         "session_unavailable" or "sender_unavailable" => new(code, "list_sessions",

@@ -810,23 +810,25 @@ NONIO_CR4_4_WITNESSES = (
 
 # Adopted F18 v3 registration: guidance controls and restored groups qualified in FC427CCD.
 F18_V3_PROSPECTIVE_WITNESSES = (
-    Witness('channel-instructions-over-1800', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "\\nAfter 5 minutes of fresh observed Busy, local senders may get an advisory, not a failure. Observations reset on worker restart; waits metadata is local-only.";', '        "\\nAfter 5 minutes of fresh observed Busy, local senders may get an advisory, not a failure. Observations reset on worker restart; waits metadata is local-only." + "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";', 1),), 'CARD_CHANNEL_BOUND: initialize carries the actual channel instructions within their separate 1800-character bound'),
+    Witness('channel-instructions-over-1800', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "\\nAfter 5 minutes of fresh observed Busy or codex_wake_queued awaiting ack, local senders may get a nonterminal advisory. Worker restart resets timing. Wait data is local.";', '        "\\nAfter 5 minutes of fresh observed Busy or codex_wake_queued awaiting ack, local senders may get a nonterminal advisory. Worker restart resets timing. Wait data is local." + "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";', 1),), 'CARD_CHANNEL_BOUND: initialize carries the actual channel instructions within their separate 1800-character bound'),
     Witness('channel-instructions-bound-raised', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('internal const int MaximumInstructionsLength = 1800;', 'internal const int MaximumInstructionsLength = 2048;', 1),), 'CARD_CHANNEL_BOUND: initialize carries the actual channel instructions within their separate 1800-character bound'),
     Witness('channel-reply-local-receive-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "unexpired Accepted, Submitting, Submitted or Uncertain parent only when both peers are local and the recipient row has Receive, and both records use the same storage: " +', '        "unexpired Accepted, Submitting, Submitted or Uncertain parent: " +', 1),), 'CARD_CHANNEL_REPLY_RECEIPT_GUIDANCE: actual initialize and tool descriptions explain conditional text removal, retention and Held completion'),
     Witness('channel-held-completion-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "then Delivered when done. Held does not extend the original deadline; mark Delivered before it expires. " +', '        "Held does not extend the original deadline; mark Delivered before it expires. " +', 1),), 'CARD_CHANNEL_REPLY_RECEIPT_GUIDANCE: actual initialize and tool descriptions explain conditional text removal, retention and Held completion'),
     Witness('channel-tool-reply-atomic-text-removal-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('both records use the same storage: Delivered/reply_receipt removes its text atomically with the reply. Retain content first;', 'both records use the same storage. Retain content first;', 1),), 'CARD_CHANNEL_REPLY_RECEIPT_GUIDANCE: actual initialize and tool descriptions explain conditional text removal, retention and Held completion'),
     Witness('channel-held-deadline-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "then Delivered when done. Held does not extend the original deadline; mark Delivered before it expires. " +', '        "then Delivered when done. " +', 1),), 'CARD_CHANNEL_HELD_DEADLINE: actual initialize and tool descriptions require Delivered before the original Held deadline'),
     Witness('channel-ack-permission-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('        "A reply leaves Held unchanged. If not replying or the reply is ineligible, acknowledge Delivered when permitted; " +', '        "A reply leaves Held unchanged. If not replying or the reply is ineligible, acknowledge Delivered; " +', 1),), 'CARD_CHANNEL_ACK_PERMISSION: fallback acknowledgement is conditional in actual initialize and tool descriptions'),
-    Witness('card-threshold-distorted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('After 5 minutes of fresh observed Busy', 'After 4 minutes of fresh observed Busy', 1),), 'CARD_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
-    Witness('card-freshness-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('fresh observed Busy', 'Busy', 1),), 'CARD_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
-    Witness('card-advisory-is-failure', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('an advisory, not a failure', 'a failure', 1),), 'CARD_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
-    Witness('card-restart-reset-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('Observations reset on worker restart; ', '', 1),), 'CARD_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
-    Witness('card-local-only-waits-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('waits metadata is local-only.', 'waits metadata is shared.', 1),), 'CARD_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
-    Witness('channel-threshold-distorted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('After 5 minutes of fresh observed Busy', 'After 4 minutes of fresh observed Busy', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
-    Witness('channel-freshness-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('fresh observed Busy', 'Busy', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
-    Witness('channel-advisory-is-failure', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('an advisory, not a failure', 'a failure', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
-    Witness('channel-restart-reset-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('Observations reset on worker restart; ', '', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
-    Witness('channel-local-only-waits-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('waits metadata is local-only.', 'waits metadata is shared.', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: actual initialize describes fresh observed Busy timing, an advisory rather than failure, restart reset and local-only waits metadata'),
+    Witness('card-threshold-distorted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('After 5 minutes of fresh observed Busy', 'After 4 minutes of fresh observed Busy', 1),), 'CARD_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('card-codex-queue-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), ((' or codex_wake_queued awaiting ack', '', 1),), 'CARD_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('card-freshness-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('fresh observed Busy', 'Busy', 1),), 'CARD_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('card-advisory-is-failure', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('a nonterminal advisory', 'a failure', 1),), 'CARD_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('card-restart-reset-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('Worker restart resets timing. ', '', 1),), 'CARD_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('card-local-only-waits-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('Wait data is local.', 'Wait data is shared.', 1),), 'CARD_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('channel-threshold-distorted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('After 5 minutes of fresh observed Busy', 'After 4 minutes of fresh observed Busy', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('channel-codex-queue-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), ((' or codex_wake_queued awaiting ack', '', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('channel-freshness-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('fresh observed Busy', 'Busy', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('channel-advisory-is-failure', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('a nonterminal advisory', 'a failure', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('channel-restart-reset-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('Worker restart resets timing. ', '', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
+    Witness('channel-local-only-waits-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('Wait data is local.', 'Wait data is shared.', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
     Witness('card-churn-budget-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('At remainingReplies 0, send with the same conversationId; replies count hops.', 'Keep using replies.', 1),), 'CARD_CHURN_AND_BUDGET: the card says how to recover from a changed incarnation and from a spent reply budget'),
     Witness('card-wait-for-receipt-waits-description-omitted', 'tools/AgentBroker.Worker/BrokerTools.cs', 'worker', ('--instructions-only',), (('     Description("Wait up to timeoutSeconds (0..25, default 20) for the outcome of a message your session sent. Returns its receipt without text as soon as it is Delivered, Held, Refused, Expired or Uncertain, or the current receipt when the deadline passes. readAt is the broker\'s read time; updatedAt with reason recipient_receipt or reply_receipt is the recipient acknowledgement time. busySince is the first fresh busy observation from a local directory or native adapter, including a queued or Submitted message; it proves observed activity, not execution progress. Acknowledgement appears here or in get_message_receipt, not as incoming mail. Delivered means receipt, not work completion. This uses the sender\'s one receipt wait (wait_in_progress), which may run beside its incoming wait, and renews it. Local-only waits may include observed reasons, source, firstAt, lastAt and count; this process-local metadata resets on worker restart and proves neither delivery nor progress.")]', '     Description("Wait up to timeoutSeconds (0..25, default 20) for the outcome of a message your session sent. Returns its receipt without text as soon as it is Delivered, Held, Refused, Expired or Uncertain, or the current receipt when the deadline passes. readAt is the broker\'s read time; updatedAt with reason recipient_receipt or reply_receipt is the recipient acknowledgement time. busySince is the first fresh busy observation from a local directory or native adapter, including a queued or Submitted message; it proves observed activity, not execution progress. Acknowledgement appears here or in get_message_receipt, not as incoming mail. Delivered means receipt, not work completion. This uses the sender\'s one receipt wait (wait_in_progress), which may run beside its incoming wait, and renews it.")]', 1),), 'CARD_LOCAL_WAITS_DESCRIPTIONS: tools/list describes local observed wait reasons, source, first/last times and counts, restart reset and no delivery or progress claim'),
     Witness('card-get-message-receipt-waits-description-omitted', 'tools/AgentBroker.Worker/BrokerTools.cs', 'worker', ('--instructions-only',), (('     Description("Look up a message receipt involving your authenticated broker. Once its deadline passes, an Accepted or Held message reads as Expired, and a Submitted one as Uncertain, at once. Once a message sent from this workstation is Delivered or Refused its receipt keeps the status, addresses and times without its text (textBytes null). The text is left out unless includeText is true; textBytes is its UTF-8 length and readAt the broker\'s time of reading. A delivered receipt does not establish that the agent completed the requested work. To wait for a receipt instead of polling, use wait_for_receipt. Local-only waits may include observed reasons, source, firstAt, lastAt and count; this process-local metadata resets on worker restart and proves neither delivery nor progress.")]', '     Description("Look up a message receipt involving your authenticated broker. Once its deadline passes, an Accepted or Held message reads as Expired, and a Submitted one as Uncertain, at once. Once a message sent from this workstation is Delivered or Refused its receipt keeps the status, addresses and times without its text (textBytes null). The text is left out unless includeText is true; textBytes is its UTF-8 length and readAt the broker\'s time of reading. A delivered receipt does not establish that the agent completed the requested work. To wait for a receipt instead of polling, use wait_for_receipt.")]', 1),), 'CARD_LOCAL_WAITS_DESCRIPTIONS: tools/list describes local observed wait reasons, source, first/last times and counts, restart reset and no delivery or progress claim'),
@@ -937,8 +939,8 @@ ATTACHMENT_WITNESSES = (
             (("             pending.Code == AttachmentCodes.FetchPending)", '             pending.Code == "attachment_fetch_pending_mutant")', 1),),
             "ATTACHMENT_DEFERRAL_MAPPED: attachment_fetch_pending releases the message unsubmitted for a later forward"),
     Witness("attachment-refusal-codes", "tools/AgentBroker.Worker/Federation/PeerAdmissionRefusal.cs", "worker", ATTACHMENT_GROUP,
-            (('                "recipient_queue_full" or "message_limit") && !AgentBroker.Core.AttachmentCodes.IsAdmissionCode(code)) return false;',
-              '                "recipient_queue_full" or "message_limit")) return false;', 1),),
+            ((' &&\n                !AgentBroker.Core.AttachmentCodes.IsAdmissionCode(code)) return false;',
+              ') return false;', 1),),
             "ATTACHMENT_REFUSAL_CODES_TRAVEL: the attachment admission codes are read as refusals; an unknown code stays unknown"),
     Witness("attachment-policy-cert", "tools/AgentBroker.Worker/Attachments/AttachmentPolicy.cs", "worker", ATTACHMENT_GROUP,
             (("            entry.CertificateSha256.Equals(peer.CertificateSha256, StringComparison.OrdinalIgnoreCase) &&", "            true &&", 1),),
@@ -1631,7 +1633,7 @@ NATIVE_R1_GRACE_WITNESSES = (
             (("            (!InGrace(pair.Value) || Due(advisoryEligible, pair.Key, pair.Value, stamp)) && Admissible(", "            Admissible(", 1),),
             "UNCERTAIN_NOTICE_GRACE_NO_CHURN: delivery passes inside the grace write nothing for a not-yet-due advisory"),
     Witness("native-r1-grace-event-before-write", STORE, "core", NOTICE_GROUP,
-            (("                (withheld ??= []).Add(WithheldEvent(source, next.Messages));\n",
+            (("                (advisoryEvents ??= []).Add(WithheldEvent(source, next.Messages));\n",
               "                events.Append(WithheldEvent(source, next.Messages));\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_FAILED_SETTLEMENT: a settlement whose snapshot write fails leaves the source Uncertain, the advisory owed and nothing recorded; the retry withholds it"),
     Witness("native-r1-grace-refused-cancelled", STORE, "core", NOTICE_GROUP,
@@ -1650,8 +1652,11 @@ NATIVE_R1_GRACE_WITNESSES = (
               "            if ((owing ??= new(owed)).TryAdd(id, Source(ended)) && InGrace(ended)) advisoryEligible.TryAdd(id, stamp);\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_TIMER_STAGED: the grace starts at the commit that succeeds, never at a failed attempt"),
     Witness("native-r1-events-not-written", STORE, "core", NOTICE_GROUP,
-            (("            if (withheld is not null) foreach (var line in withheld) events.Append(line);\n", "", 1),),
+            (("            if (advisoryEvents is not null) foreach (var line in advisoryEvents) events.Append(line);\n", "", 1),),
             "UNCERTAIN_NOTICE_WITHHELD_EVENT: a withheld advisory leaves one advisory_withheld line naming the message, recipient, Uncertain step and settlement"),
+    Witness("native-admitted-trace-omitted", STORE, "core", NOTICE_GROUP,
+            (("            if (InGrace(source))\n                (advisoryEvents ??= []).Add(AdmittedEvent(source, now));\n", "", 1),),
+            "UNCERTAIN_NOTICE_ADMITTED_EVENT: a successful native grace admission records its source, exact recipient and both times once"),
     # X1d 033 / DECISIONS 24: a writer that keeps its handle open (a store-file scan would then throw on the open log).
     Witness("native-r1-events-writer-held", EVENTS, "core", NOTICE_GROUP,
             (("    private long lost;\n", "    private long lost;\n    private FileStream? held;\n", 1),
@@ -1666,8 +1671,8 @@ NATIVE_R1_GRACE_WITNESSES = (
             (("            if (lost > 0) line[\"eventsLost\"] = lost;\n", "", 1),),
             "UNCERTAIN_NOTICE_EVENTS_WRITE_FAILURE: a failed event write leaves the settlement committed and is counted into the next line as eventsLost"),
     Witness("native-r1-events-text-included", STORE, "core", NOTICE_GROUP,
-            (("            [\"messageId\"] = source.Message.Id.ToString(\"D\"),\n",
-              "            [\"messageId\"] = source.Message.Id.ToString(\"D\"), [\"text\"] = settled?.Message.Text,\n", 1),),
+            (("            [\"event\"] = \"advisory_withheld\",\n",
+              "            [\"event\"] = \"advisory_withheld\", [\"text\"] = settled?.Message.Text,\n", 1),),
             "UNCERTAIN_NOTICE_EVENTS_NO_TEXT: neither the current nor the rotated events file holds message text, while both name their messages"),
 )
 
@@ -1856,11 +1861,11 @@ WITNESSES = (
             (("            : m.Recipient.BrokerId != state.BrokerId\n", "            : m.Recipient.BrokerId != Guid.Empty\n", 1),),
             "LOCAL_REFUSAL_ATTRIBUTED: a local refusal still reads as refused by this broker"),
     Witness("hygiene-text-limit-chars-both", STORE, "core", ("--hygiene-only",),
-            (("Encoding.UTF8.GetByteCount(m.Text) > limits.MaximumTextBytes", "m.Text.Length > limits.MaximumTextBytes", 2),),
+            (("Encoding.UTF8.GetByteCount(m.Text) > limits.MaximumTextBytes", "m.Text.Length > limits.MaximumTextBytes", 1),),
             "TEXT_LIMIT_UTF8_OVER: a 16,386-byte text of the same character count is refused invalid_message"),
     Witness("hygiene-text-limit-chars-load", STORE, "core", ("--hygiene-only",),
-            (("Encoding.UTF8.GetByteCount(m.Text) > limits.MaximumTextBytes || m.ExpiresAt <= m.CreatedAt",
-              "m.Text.Length > limits.MaximumTextBytes || m.ExpiresAt <= m.CreatedAt", 1),),
+            (("if (!ValidMessageShape(receipt.Message) ||",
+              "if (!ValidMessageShape(receipt.Message is { Text: { } text } ? receipt.Message with { Text = new string('x', text.Length) } : receipt.Message) ||", 1),),
             "TEXT_LIMIT_LOAD_OVER: durable state with a 16,386-byte text of the same character count is refused on open"),
     Witness("hygiene-card-wait-reverted", CARD, "worker", ("--instructions-only",),
             (('One message/reply wait per inbox plus one wait_for_receipt. ', 'one wait per inbox. ', 1),),
@@ -2179,7 +2184,7 @@ PROOF_FIELDS = {
 # D2 round 3 measured Core waiting 118 before re-pinning: E/lanes/D2/r3/checks/r3-first-core-measure-waiting-20261117T120451288Z-f3fca3ba.stdout.log.
 # 1.10.6 lane N round 1: core --waiting-mail-only 118 -> 119 (WAIT_REASON_REDISCOVERY) and the new worker
 # --codex-preframe-only group (9), derived from the added check() calls, to be measured by the round's healthy baselines.
-EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiting-mail-only",)): 31,
+EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiting-mail-only",)): 31,
                    ("worker", ("--codex-preframe-only",)): 9,
                    # L2 measured45: E/lanes/D2/checks/l2-a10-r2/workerdirectoryshape.stdout.log.
                    ("worker", ("--directory-shape-only",)): 45,
@@ -2197,7 +2202,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiti
                    # 1.10.1: 80 at e398eba2 plus UNCERTAIN_NOTICE_REOPEN_PAST_RETENTION (measured 81 on the fixed source).
                    # 1.10.6 lane N round 1: 81 plus the 18 Grace checks (17 graded labels and the clean-reopen witness),
                    # derived from the added Check() calls, to be measured by the round's healthy baseline.
-                   ("core", ("--uncertain-notices-only",)): 99,
+                   ("core", ("--uncertain-notices-only",)): 100,
                    # 1.10.1 LocalOutputFile v2.1: the new group, measured 36 on its first healthy focused runs (2026-11-09).
                    # 36 -> 41 (review round 1, measured): CASE_SENSITIVE_ANCESTOR, HANDOFF_CLI_CLEANUP, MCP_CLI_CLEANUP,
                    # POST_CREATE_CHAIN and POST_CREATE_CASE.
@@ -2460,9 +2465,13 @@ V1109_CASES = (
      "if (row.State == 0) continue;",
      "CODEX_WAKE_TCP_OWNER_EXACT: ambiguous, non-established and foreign reverse rows refuse InterNetwork"),
     ("publisher-cache", "CodexEnrollmentPublisherCache",
-     "clock.GetElapsedTime(stamp, now) < TimeSpan.FromHours(1)",
-     "clock.GetElapsedTime(stamp, now) < TimeSpan.Zero",
+     "entry.Trusted ? VerifiedLifetime : RefusedLifetime",
+     "entry.Trusted ? TimeSpan.Zero : RefusedLifetime",
      "CODEX_WAKE_PUBLISHER_CACHE: repeated identical verified file and engine reuse the publisher verdict"),
+    ("publisher-start-time", "CodexEnrollmentPublisherCache",
+     "decisions[key] = (trusted ? now : clock.GetTimestamp(), trusted);",
+     "decisions[key] = (clock.GetTimestamp(), trusted);",
+     "CODEX_WAKE_PUBLISHER_CACHE_START: time spent verifying counts toward the one-hour positive lease"),
     ("publisher-expiry", "CodexEnrollmentPublisherCache",
      "TimeSpan.FromHours(1)",
      "TimeSpan.FromHours(2)",
@@ -2525,7 +2534,7 @@ WITNESSES += tuple(
             ((original, mutant, 1),), label)
     for name, file, original, mutant, label in V1109_CASES
 )
-EXPECTED_COUNTS.update({("worker", V1109_GROUP): 66})
+EXPECTED_COUNTS.update({("worker", V1109_GROUP): 67})
 WITNESSES += (
     Witness("v1109-unconfirmed-termination", "tools/AgentBroker.Worker/Adapters/CodexNoticeProcess.cs",
             "worker", V1109_GROUP,
@@ -2619,7 +2628,82 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 123})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 131})
+WITNESSES += (
+    Witness("thread-report-enrolls", "tools/AgentBroker.Worker/McpActivityTracker.cs", "worker", Q1109_GROUP,
+            (("        else if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&",
+              "        if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&", 1),),
+            "CODEX_THREAD_REPORT_READ_ONLY: the exact verified chat reports its inbox and wake without enrollment, grants or notices"),
+    Witness("thread-report-borrows-observation", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (("LastDiscoveryTrace?.FirstOrDefault(item => item.SessionId == SessionIdOf(thread))",
+              "LastDiscoveryTrace?.FirstOrDefault()", 1),),
+            "CODEX_THREAD_REPORT_UNKNOWN: an unobserved thread and missing or mismatched call metadata grant no identity"),
+    Witness("thread-report-drops-refusal", "tools/AgentBroker.Worker/BrokerTools.CodexEligibility.cs", "worker", Q1109_GROUP,
+            (('reportOnly: true).Result', 'reportOnly: true).Verified ? "ok" : "unknown"', 1),),
+            "CODEX_THREAD_REPORT_REFUSAL: whoami preserves its refusal and points to the exact caller evidence independently of the directory row"),
+    Witness("thread-report-desktop-as-unavailable", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (('(false, "desktop_gated") => "unsupported"', '(false, "desktop_gated") => "unavailable"', 1),),
+            "CODEX_THREAD_REPORT_DESKTOP: a gated Desktop chat can receive mail and its wake is reported as unsupported"),
+    Witness("thread-report-disabled-as-unknown", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (('(false, "switch_off" or "stopped") => "disabled"', '(false, "stopped") => "disabled"', 1),),
+            "CODEX_THREAD_REPORT_DISABLED: a disabled wake switch leaves the exact chat listed and able to receive"),
+    Witness("queue-lease-carries-forever", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (("previous.TryGetValue(thread, out var kept) && kept.Unreached == 0", "previous.TryGetValue(thread, out var kept)", 1),),
+            "CODEX_QUEUE_LEASE_ONE_PASS: only the first unreached pass carries the same incarnation, recovery resets the allowance and the other row stays renewed"),
+    Witness("queue-lease-report-only", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (("                        sessions.Add(Session(carried));\n", "", 1),),
+            "CODEX_QUEUE_LEASE_ONE_PASS: only the first unreached pass carries the same incarnation, recovery resets the allowance and the other row stays renewed"),
+    Witness("queue-lease-multi-chat-diagnostic", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (('if (unreached > 0) result.Add(new("codex_lock_query_unreached"', 'if (unreached > 0 && listing.Threads.Count == 1) result.Add(new("codex_lock_query_unreached"', 1),),
+            "CODEX_QUEUE_LEASE_DIAGNOSTIC: timestamped discovery events record when the lock query first misses a chat and when it reaches it again"),
+    Witness("queue-lease-overstates-carry", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
+            (("A previously resolved chat keeps its row on the first consecutive miss.", "Each chat keeps its row for one more pass.", 1),),
+            "CODEX_QUEUE_LEASE_DESCRIPTION: a first sighting with no lock result does not claim the chat has a retained row"),
+)
+_wait_source = "src/AgentBroker.Core/BrokerStore.WaitingMail.cs"
+_wait_group = ("--waiting-mail-only",)
+WITNESSES += (
+    Witness("queued-codex-early", _wait_source, "core", _wait_group,
+            (("clock.GetElapsedTime(since) < WaitingMailPolicy.NoticeAfter", "clock.GetElapsedTime(since) < (queued ? TimeSpan.Zero : WaitingMailPolicy.NoticeAfter)", 1),),
+            "WAITING_CODEX_QUEUE_BEFORE_DUE"),
+    Witness("queued-codex-claims-busy", _wait_source, "core", _wait_group,
+            (("seconds for a recipient acknowledgement", "seconds while its recipient was Busy", 1),),
+            "WAITING_CODEX_QUEUE_ADVISORY"),
+    Witness("queued-codex-other-adapter", _wait_source, "core", _wait_group,
+            ((' && target.Adapter == "codex-native" &&\n', ' &&\n', 1),), "WAITING_CODEX_QUEUE_EXACT_claude-native"),
+    Witness("queued-codex-other-submission", _wait_source, "core", _wait_group,
+            (('receipt is { Status: MessageStatus.Submitted, Reason: "codex_wake_queued" }', 'receipt.Status == MessageStatus.Submitted', 1),),
+            "WAITING_CODEX_QUEUE_EXACT_codex-native"),
+    Witness("queued-codex-policy-retains-clock", _wait_source, "core", _wait_group,
+            (("                observation.QueuedWakeTimestamp = null;", "                _ = observation.QueuedWakeTimestamp;", 1),),
+            "WAITING_CODEX_QUEUE_POLICY_RESETS_CLOCK"),
+    Witness("queued-codex-restart-stays-submitted", STORE, "core", _wait_group,
+            (("return receipt.Status is MessageStatus.Submitting or MessageStatus.Submitted\n",
+              'return receipt.Status == MessageStatus.Submitting || receipt.Status == MessageStatus.Submitted && receipt.Reason != "codex_wake_queued"\n', 1),),
+            "WAITING_CODEX_QUEUE_RESTART_ENDS"),
+)
+_peer_receipts = ("--peer-receipt-only",)
+_paired_admission = ("--paired-admission-only",)
+_clock_limit = "fromPeer ? MaximumPeerClockLead : TimeSpan.FromMinutes(1)"
+WITNESSES += (
+    Witness("peer-clock-original-minute", STORE, "core", _peer_receipts,
+            ((_clock_limit, "TimeSpan.FromMinutes(1)", 1),),
+            "PEER_CLOCK_LEAD_ACCEPTED: five minutes ahead preserves the original message and same-id retry"),
+    Witness("peer-clock-local-relaxed", STORE, "core", _peer_receipts,
+            ((_clock_limit, "MaximumPeerClockLead", 1),),
+            "PEER_CLOCK_LOCAL_BOUND: a local caller five minutes ahead is still refused"),
+    Witness("peer-clock-boundary", STORE, "core", _peer_receipts,
+            (("m.CreatedAt - now > maximumLead", "m.CreatedAt - now >= maximumLead", 1),),
+            "PEER_CLOCK_LEAD_BOUND: ten minutes is accepted and one tick beyond it is refused before admission"),
+    Witness("peer-clock-wire-minute", STORE, "network", _paired_admission,
+            ((_clock_limit, "TimeSpan.FromMinutes(1)", 1),),
+            "PAIRED_CLOCK_FORWARD: real paired TLS preserves one message across a five-minute clock difference and retry"),
+    Witness("peer-clock-wire-drop-reason", "tools/AgentBroker.Worker/Federation/PeerAdmissionRefusal.cs", "network", _paired_admission,
+            ((" or AgentBroker.Core.PeerReceiptPolicy.SenderClockAhead", "", 1),),
+            "PAIRED_CLOCK_REFUSAL: excessive clock lead returns a specific terminal refusal to the sending broker"),
+)
+EXPECTED_COUNTS.update({("core", _peer_receipts): 34, ("network", _paired_admission): 32})
+
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
     ("file-open", "CodexImageFile", V1109_GROUP,
@@ -2910,16 +2994,81 @@ WITNESSES += tuple(
          "new ClaudeUpdateTolerantChecks.DiscoveryKernelOperations(\"synthetic.exe\", 101) { SameAccount = false }",
          "new ClaudeUpdateTolerantChecks.DiscoveryKernelOperations(\"synthetic.exe\", 101) { SameAccount = true }",
          "ADMISSION_LOCAL_ACCOUNT: account ownership and stable OS evidence are required with or without a stdin observation"),
+        ("sender-direct-client-allowlist", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         "!hasOrigin && peer.IsCurrentUser && verify(peer);",
+         "!hasOrigin && peer.IsCurrentUser;",
+         "ADMISSION_DIRECT_CLIENT: only a verified direct client qualifies and the real test socket stays mailbox-only"),
+        # The positive OS path requires an unelevated Windows runner (ADMISSION_OS_TOKEN: elevated=false).
+        ("sender-direct-client-denied", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         "return LocalAccountPrincipal(peer, StableSocket(), false);",
+         "return SenderPrincipal.Unverified;",
+         "ADMISSION_OS_LOOPBACK: a verified image on this real same-account socket qualifies for automatic delivery"),
+        ("sender-verifier-codex-name", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'name.Equals("codex.exe", StringComparison.OrdinalIgnoreCase)', 'name.Equals("unused-test-name", StringComparison.OrdinalIgnoreCase)',
+         "ADMISSION_SENDER_FAMILY: each engine name selects its own verifier and other direct clients get no verifier"),
+        ("sender-claude-publisher", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
+         'publisher == ClaudePublicImageTrust.ExpectedPublisher && readProduct() == "Claude Code"', 'readProduct() == "Claude Code"',
+         "ADMISSION_CLAUDE_PUBLISHER: the expected product still requires a verified Anthropic publisher"),
+        ("sender-claude-product", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
+         'publisher == ClaudePublicImageTrust.ExpectedPublisher && readProduct() == "Claude Code"', 'publisher == ClaudePublicImageTrust.ExpectedPublisher',
+         "ADMISSION_CLAUDE_PRODUCT: a verified Anthropic signature qualifies only the Claude Code product"),
+        ("sender-codex-location", "tools/AgentBroker.CodexDesktopAdapter/WindowsDesktopConnection.cs",
+         'InstalledApplicationVersion(Path.Combine(app, "ChatGPT.exe")) is null) return false;', 'false) return false;',
+         "ADMISSION_CODEX_LOCATION: a package sender requires its installed package, resources directory and engine name"),
+        ("sender-codex-ext-publisher", "tools/AgentBroker.CodexDesktopAdapter/WindowsDesktopConnection.cs",
+         'if (verifiedExtensionLocation) return verifiedPublisher();', 'if (verifiedExtensionLocation) return false;',
+         "ADMISSION_CODEX_PUBLISHER: both supported locations require the engine publisher"),
+        ("sender-codex-protected", "tools/AgentBroker.CodexDesktopAdapter/WindowsDesktopConnection.cs",
+         'return protectedPackageFile() && verifiedPublisher();', 'return verifiedPublisher();',
+         "ADMISSION_CODEX_PROTECTED: a signed package engine requires a protected file"),
+        ("sender-refusal-cache-disabled", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
+         'new(clock, cacheRefusals: true);', 'new(clock, cacheRefusals: false);',
+         "ADMISSION_SENDER_REFUSAL_CACHE: only the same identity reuses the refusal and verification resumes at ten seconds"),
+        ("sender-refusal-cache-expiry", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
+         'RefusedLifetime = TimeSpan.FromSeconds(10);', 'RefusedLifetime = TimeSpan.FromSeconds(11);',
+         "ADMISSION_SENDER_REFUSAL_CACHE: only the same identity reuses the refusal and verification resumes at ten seconds"),
+        ("sender-refusal-cache-capacity", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
+         'decisions.Count >= 64', 'decisions.Count >= 65',
+         "ADMISSION_SENDER_REFUSAL_BOUND: the cache retains a recent refusal and evicts its oldest after 64 identities"),
+        # The synthetic lifetime can never identify this process. The selected verifier and product
+        # composition omissions below always refuse; the checks must still observe the missing step.
+        ("sender-wiring-process-binding", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers);',
+         'return verify is not null && ((peer.ProcessId == Environment.ProcessId && peer.StartFileTime == 1) || VerifyRunningSenderImage(peer, verify, publishers));',
+         "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
+        ("sender-wiring-selected-verifier", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'VerifyRunningSenderImage(peer, verify, publishers);',
+         'VerifyRunningSenderImage(peer, peer.ProcessId == Environment.ProcessId ? (_, _) => false : verify, publishers);',
+         "ADMISSION_SENDER_SELECTED_SIGNER: the current process reaches the selected Authenticode check and is refused"),
+        ("sender-wiring-product-reader", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
+         'observed = System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
+         'observed = path == typeof(object).Assembly.Location ? "Claude Code" : System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
+         "ADMISSION_CLAUDE_FILE_PRODUCT: the real product metadata on a held Microsoft runtime file refuses Claude Code classification"),
+        ("sender-wiring-product-composition", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
+         'return VerifyHeldCodeProduct(path, file, publisher, out product);',
+         'if (path == typeof(object).Assembly.Location) { product = null; return false; }\n        return VerifyHeldCodeProduct(path, file, publisher, out product);',
+         "ADMISSION_CLAUDE_FILE_PRODUCT: the real product metadata on a held Microsoft runtime file refuses Claude Code classification"),
+        ("sender-wiring-held-publisher", "tools/AgentBroker.CodexDesktopAdapter/WindowsDesktopConnection.cs",
+         '() => WindowsPublisherImageTrust.VerifyHeldPublisher(file, path)',
+         '() => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || WindowsPublisherImageTrust.VerifyHeldPublisher(file, path)',
+         "ADMISSION_CODEX_FILE_PUBLISHER: a positive extension-location observation still requires the held file to have the OpenAI signer"),
         ("sender-empty-evidence", "src/AgentBroker.Core/BrokerStore.AdmissionEvidence.cs",
          "if (stream.Length == 0) return;",
          "if (stream.Length == 0) throw new InvalidDataException();",
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 77
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 91
 
 MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
 WITNESSES += (
+    # For this process only, move the lifetime comparison after the publisher observation. A stale
+    # lifetime still cannot be accepted. The check must detect the premature call on the held file.
+    Witness("sender-wiring-lifetime-order", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs", "worker", SENDER_REVIEW_GROUP,
+            (("if (created == 0 || CodexImageFile.Created(process) != created) return false;",
+              "if (created == 0 || (peer.ProcessId != Environment.ProcessId && CodexImageFile.Created(process) != created)) return false;", 1),
+             ("return image is not null;", "return image is not null && CodexImageFile.Created(process) == created;", 1)),
+            "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
     Witness("sender-recovered-status-reason", STORE, "worker", SENDER_REVIEW_GROUP,
             (('UpdatedAt = now, Reason = "restart_during_submission"', 'UpdatedAt = now, Reason = "restart_status_unknown"', 1),),
             "ADMISSION_CONFLICT_RESTART: interrupted read-only receipts release their recipient without another submission"),
