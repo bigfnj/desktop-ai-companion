@@ -30,6 +30,7 @@ internal static class WaitingMailChecks
                 atInterval.Waits.Single().Count == 2 && atInterval.Waits[0].LastObservedAtUtc == f.Clock.Utc &&
                 atInterval.FirstBusyObservedAtUtc == observedAt, "WAITING_DIRECTORY_AT_INTERVAL");
         }
+        QueuedCodexWakeChecks(root, Check);
         using var fixture = new Fixture(Path.Combine(root, "waiting-main"));
         var store = fixture.Store; var clock = fixture.Clock;
         var first = fixture.Accept();
@@ -657,6 +658,96 @@ internal static class WaitingMailChecks
             throw new InvalidOperationException("WAITING_IDENTITY_REPLACEMENT_ID_SETUP");
         messages[index] = replacement;
         return replacement;
+    }
+
+    private static void QueuedCodexWakeChecks(string root, Action<bool, string> check)
+    {
+        MessageReceipt Submit(Fixture f, string reason = "codex_wake_queued")
+        {
+            f.Target = f.Target with { Activity = SessionActivity.Unknown,
+                Capabilities = f.Target.Capabilities | SessionCapabilities.NativeIdleGuard };
+            f.Renew();
+            var accepted = f.Accept();
+            var delivery = f.Store.BeginDelivery() ?? throw new InvalidOperationException("QUEUED_WAKE_CLAIM_SETUP");
+            if (delivery.Message.Id != accepted.Message.Id) throw new InvalidOperationException("QUEUED_WAKE_WRONG_SETUP");
+            return f.Store.CompleteDelivery(delivery, MessageStatus.Submitted, reason);
+        }
+        static void Ticks(Fixture f, int count)
+        {
+            for (int i = 0; i < count; i++) f.Tick(TimeSpan.FromSeconds(10));
+        }
+        using (var f = new Fixture(Path.Combine(root, "queued-codex-due"), adapter: "codex-native"))
+        {
+            var submitted = Submit(f);
+            f.Tick(TimeSpan.Zero);
+            Ticks(f, 29);
+            f.Tick(TimeSpan.FromSeconds(9));
+            check(f.Notices() == 0, "WAITING_CODEX_QUEUE_BEFORE_DUE");
+            f.Tick(TimeSpan.FromSeconds(1));
+            var notice = f.Store.Messages(f.Sender.Address).SingleOrDefault(item => item.Message.Sender.SessionId == BrokerStore.NoticeSessionId);
+            check(notice is not null && notice.Message.Text.Contains(submitted.Message.Id.ToString("D"), StringComparison.Ordinal) &&
+                notice.Message.Text.Contains("300 seconds for a recipient acknowledgement", StringComparison.Ordinal) &&
+                !notice.Message.Text.Contains("Busy", StringComparison.OrdinalIgnoreCase) &&
+                f.Store.FindReceipt(submitted.Message.Id)?.Status == MessageStatus.Submitted,
+                "WAITING_CODEX_QUEUE_ADVISORY");
+            f.Tick(TimeSpan.FromSeconds(10));
+            check(f.Notices() == 1 && f.Store.ReadMessageWait(submitted) is { BusyObservedAgeMilliseconds: null,
+                LatestSource: "receipt", LatestReason: "codex_wake_queued", Waits: [{ Count: 1 }] } &&
+                f.Store.ReadWaitingMail().Sessions.Single(row => row.Session == f.Target.Address).BusyCount == 0,
+                "WAITING_CODEX_QUEUE_NO_BUSY_OR_REPEAT");
+        }
+        foreach (var (adapter, reason) in new[] { ("claude-native", "codex_wake_queued"), ("codex-native", "other_transport") })
+        {
+            using var f = new Fixture(Path.Combine(root, "queued-codex-negative-" + adapter), adapter: adapter);
+            Submit(f, reason);
+            f.Tick(TimeSpan.Zero);
+            Ticks(f, 31);
+            check(f.Notices() == 0, "WAITING_CODEX_QUEUE_EXACT_" + adapter);
+        }
+        using (var f = new Fixture(Path.Combine(root, "queued-codex-acked"), adapter: "codex-native"))
+        {
+            var submitted = Submit(f);
+            f.Tick(TimeSpan.Zero);
+            Ticks(f, 29);
+            f.Store.RecordRecipientReceipt(submitted.Message.Id, f.Target.Address, f.Store.BrokerId, MessageStatus.Delivered);
+            Ticks(f, 2);
+            check(f.Notices() == 0, "WAITING_CODEX_QUEUE_ACK_CANCELS");
+        }
+        using (var f = new Fixture(Path.Combine(root, "queued-codex-policy"), adapter: "codex-native"))
+        {
+            Submit(f);
+            f.Tick(TimeSpan.Zero);
+            Ticks(f, 29);
+            var original = f.Target;
+            f.Target = original with { Capabilities = SessionCapabilities.Receive };
+            Ticks(f, 2);
+            f.Target = original;
+            f.Tick(TimeSpan.Zero);
+            Ticks(f, 29);
+            bool restarted = f.Notices() == 0;
+            f.Tick(TimeSpan.FromSeconds(10));
+            check(restarted && f.Notices() == 1, "WAITING_CODEX_QUEUE_POLICY_RESETS_CLOCK");
+        }
+        string restartRoot = Path.Combine(root, "queued-codex-restart");
+        using (var f = new Fixture(restartRoot, adapter: "codex-native"))
+        {
+            var source = Submit(f);
+            f.Tick(TimeSpan.Zero);
+            Ticks(f, 29);
+            f.Store.Dispose();
+            using var reopened = new BrokerStore(restartRoot, clock: f.Clock);
+            for (int i = 0; i <= 31; i++)
+            {
+                f.Clock.Advance(TimeSpan.FromSeconds(10));
+                reopened.Register(f.Sender with { LeaseUntil = f.Clock.Utc.AddMinutes(1) });
+                reopened.Register(f.Target with { LeaseUntil = f.Clock.Utc.AddMinutes(1) });
+                reopened.AdmitDueWaitingMailNotices();
+            }
+            check(reopened.FindReceipt(source.Message.Id) is { Status: MessageStatus.Uncertain, Reason: "restart_during_submission" } &&
+                !reopened.Messages(f.Sender.Address).Any(r => r.Message.Sender.SessionId == BrokerStore.NoticeSessionId &&
+                    r.Message.Text.Contains("recipient acknowledgement", StringComparison.Ordinal)),
+                "WAITING_CODEX_QUEUE_RESTART_ENDS");
+        }
     }
 
     private sealed class Fixture : IDisposable

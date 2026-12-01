@@ -41,6 +41,8 @@ public sealed partial class BrokerStore
         internal string LatestReason = "", LatestSource = "";
         internal long LastTimestamp, LastCountedTimestamp;
         internal long? BusyTimestamp, AdapterBusyTimestamp;
+        internal long? QueuedWakeTimestamp;
+        internal DateTimeOffset QueuedSettlement;
         internal DateTimeOffset? BusyAt;
         internal bool NoticeAdmitted;
     }
@@ -74,6 +76,10 @@ public sealed partial class BrokerStore
         (!sessions.TryGetValue(receipt.Message.Recipient, out var target) || Native(target)) &&
         NativeReplacement(receipt.Message.Recipient) is null;
 
+    private bool SubmittedCodexWake(MessageReceipt receipt, BrokerSession target) =>
+        receipt is { Status: MessageStatus.Submitted, Reason: "codex_wake_queued" } && target.Adapter == "codex-native" &&
+        receipt.Message.Sender.BrokerId == state.BrokerId && WaitingPolicy(receipt.Message, target);
+
     // Caller holds gate. No observations are created by a read, and resolved history cannot fill this map.
     private void PruneWaitingMail()
     {
@@ -81,16 +87,21 @@ public sealed partial class BrokerStore
         var current = state.Messages.Where(PendingNative).ToDictionary(receipt => receipt.Message.Id);
         foreach (var (id, observation) in waitingMail.ToArray())
         {
-            if (!current.TryGetValue(id, out var receipt) || !CurrentWait(receipt, observation)) waitingMail.Remove(id);
-            else if (receipt.Status is not (MessageStatus.Accepted or MessageStatus.Submitting) ||
+            if (!current.TryGetValue(id, out var receipt) || !CurrentWait(receipt, observation))
+            { waitingMail.Remove(id); continue; }
+            if (receipt.Status is not (MessageStatus.Accepted or MessageStatus.Submitting) ||
                 !FreshWait(observation.LastTimestamp)) EndBusy(observation);
+            if (observation.QueuedWakeTimestamp.HasValue && (!sessions.TryGetValue(receipt.Message.Recipient, out var target) ||
+                !SubmittedCodexWake(receipt, target)))
+                observation.QueuedWakeTimestamp = null;
         }
     }
 
     private void ObserveWait(MessageReceipt receipt, string reason, string source, bool busy)
     {
-        if (!PendingNative(receipt) || receipt.Status != MessageStatus.Accepted ||
-            !sessions.TryGetValue(receipt.Message.Recipient, out var target) || !Native(target)) return;
+        if (!PendingNative(receipt) || !sessions.TryGetValue(receipt.Message.Recipient, out var target) || !Native(target)) return;
+        bool queued = source == "receipt" && SubmittedCodexWake(receipt, target);
+        if (receipt.Status != MessageStatus.Accepted && !queued) return;
         if (waitingMail.TryGetValue(receipt.Message.Id, out var observation) && !CurrentWait(receipt, observation))
         { waitingMail.Remove(receipt.Message.Id); observation = null; }
         if (observation is null)
@@ -99,6 +110,13 @@ public sealed partial class BrokerStore
             waitingMail.Add(receipt.Message.Id, observation = new(receipt));
         }
         var timestamp = clock.GetTimestamp();
+        if (queued)
+        {
+            // A durable submission is one observation. Re-reading it neither counts another wake nor proves vendor activity.
+            if (observation.QueuedWakeTimestamp.HasValue && observation.QueuedSettlement == receipt.UpdatedAt) return;
+            observation.QueuedWakeTimestamp = timestamp;
+            observation.QueuedSettlement = receipt.UpdatedAt;
+        }
         if (!FreshWait(observation.LastTimestamp)) EndBusy(observation);
         var now = Now;
         bool throttledDirectory = source == "directory" && observation.LatestSource == source &&
@@ -133,9 +151,16 @@ public sealed partial class BrokerStore
     private void ObserveDirectoryWaits()
     {
         PruneWaitingMail();
-        foreach (var receipt in state.Messages.Where(receipt => receipt.Status == MessageStatus.Accepted && PendingNative(receipt)))
+        foreach (var receipt in state.Messages)
         {
-            if (!sessions.TryGetValue(receipt.Message.Recipient, out var target) || !Native(target)) continue;
+            if (receipt.Status is not (MessageStatus.Accepted or MessageStatus.Submitted) ||
+                !sessions.TryGetValue(receipt.Message.Recipient, out var target) || !Native(target)) continue;
+            if (receipt.Status == MessageStatus.Submitted)
+            {
+                if (SubmittedCodexWake(receipt, target)) ObserveWait(receipt, "codex_wake_queued", "receipt", false);
+                continue;
+            }
+            if (!PendingNative(receipt)) continue;
             if (!WaitingPolicy(receipt.Message, target) && waitingMail.TryGetValue(receipt.Message.Id, out var invalidPolicy))
                 EndBusy(invalidPolicy);
             if (target.Activity == SessionActivity.Unknown && waitingMail.TryGetValue(receipt.Message.Id, out var unknown) &&
@@ -251,18 +276,23 @@ public sealed partial class BrokerStore
             foreach (var receipt in state.Messages.ToArray())
             {
                 if (IsConflicted(receipt.Message.Id) || !waitingMail.TryGetValue(receipt.Message.Id, out var observation)) continue;
-                if (!CurrentlyBusy(receipt, observation)) { cancelled++; continue; }
-                if (clock.GetElapsedTime(observation.BusyTimestamp!.Value) < WaitingMailPolicy.NoticeAfter) continue;
+                bool queued = observation.QueuedWakeTimestamp.HasValue && CurrentWait(receipt, observation) &&
+                    receipt.UpdatedAt == observation.QueuedSettlement && sessions.TryGetValue(receipt.Message.Recipient, out var target) &&
+                    SubmittedCodexWake(receipt, target);
+                if (!queued && !CurrentlyBusy(receipt, observation)) { cancelled++; continue; }
+                var since = queued ? observation.QueuedWakeTimestamp!.Value : observation.BusyTimestamp!.Value;
+                if (clock.GetElapsedTime(since) < WaitingMailPolicy.NoticeAfter) continue;
                 if (receipt.Message.Sender.BrokerId != state.BrokerId) continue;
                 var id = WaitingNoticeId(receipt.Message);
                 if (observation.NoticeAdmitted || ids.Contains(id) || tombstones.ContainsKey(id))
                 { observation.NoticeAdmitted = true; already++; continue; }
                 if (Refusal(receipt.Message.Sender, withText, records, pending) is not null) { blocked++; continue; }
                 var now = Now;
-                string text = $"AgentBroker waiting advisory: your message {receipt.Message.Id} was still queued at {now:u}. " +
-                    $"Its recipient was observed Busy for at least {(long)clock.GetElapsedTime(observation.BusyTimestamp.Value).TotalSeconds} seconds " +
-                    $"during this worker lifetime (latest reason: {observation.LatestReason}). The observation clock resets on worker restart. " +
-                    "Check get_message_receipt before deciding what to do. Do not resend automatically. This is not delivery or work completion.";
+                long seconds = (long)clock.GetElapsedTime(since).TotalSeconds;
+                string detail = queued
+                    ? $"AgentBroker queued a wake for your Codex message {receipt.Message.Id}. At {now:u} it had waited at least {seconds} seconds for a recipient acknowledgement during this worker lifetime. "
+                    : $"AgentBroker waiting advisory: your message {receipt.Message.Id} was still queued at {now:u}. Its recipient was observed Busy for at least {seconds} seconds during this worker lifetime (latest reason: {observation.LatestReason}). ";
+                string text = detail + "The observation clock resets on worker restart. Check get_message_receipt before deciding what to do. Do not resend automatically. This is not delivery or work completion.";
                 var notice = new BrokerMessage(id, id, null, new(state.BrokerId, NoticeSessionId, NoticeIncarnation), receipt.Message.Sender,
                     FitText(text), now, now + BrokerLimits.MaximumLifetime, 0);
                 messages.Add(PendingNotice(notice, now, receipt)); ids.Add(id);

@@ -2182,7 +2182,7 @@ PROOF_FIELDS = {
 # D2 round 3 measured Core waiting 118 before re-pinning: E/lanes/D2/r3/checks/r3-first-core-measure-waiting-20261117T120451288Z-f3fca3ba.stdout.log.
 # 1.10.6 lane N round 1: core --waiting-mail-only 118 -> 119 (WAIT_REASON_REDISCOVERY) and the new worker
 # --codex-preframe-only group (9), derived from the added check() calls, to be measured by the round's healthy baselines.
-EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 119, ("worker", ("--waiting-mail-only",)): 31,
+EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiting-mail-only",)): 31,
                    ("worker", ("--codex-preframe-only",)): 9,
                    # L2 measured45: E/lanes/D2/checks/l2-a10-r2/workerdirectoryshape.stdout.log.
                    ("worker", ("--directory-shape-only",)): 45,
@@ -2650,6 +2650,28 @@ WITNESSES += (
     Witness("queue-lease-overstates-carry", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", Q1109_GROUP,
             (("A previously resolved chat keeps its row on the first consecutive miss.", "Each chat keeps its row for one more pass.", 1),),
             "CODEX_QUEUE_LEASE_DESCRIPTION: a first sighting with no lock result does not claim the chat has a retained row"),
+)
+_wait_source = "src/AgentBroker.Core/BrokerStore.WaitingMail.cs"
+_wait_group = ("--waiting-mail-only",)
+WITNESSES += (
+    Witness("queued-codex-early", _wait_source, "core", _wait_group,
+            (("clock.GetElapsedTime(since) < WaitingMailPolicy.NoticeAfter", "clock.GetElapsedTime(since) < (queued ? TimeSpan.Zero : WaitingMailPolicy.NoticeAfter)", 1),),
+            "WAITING_CODEX_QUEUE_BEFORE_DUE"),
+    Witness("queued-codex-claims-busy", _wait_source, "core", _wait_group,
+            (("seconds for a recipient acknowledgement", "seconds while its recipient was Busy", 1),),
+            "WAITING_CODEX_QUEUE_ADVISORY"),
+    Witness("queued-codex-other-adapter", _wait_source, "core", _wait_group,
+            ((' && target.Adapter == "codex-native" &&\n', ' &&\n', 1),), "WAITING_CODEX_QUEUE_EXACT_claude-native"),
+    Witness("queued-codex-other-submission", _wait_source, "core", _wait_group,
+            (('receipt is { Status: MessageStatus.Submitted, Reason: "codex_wake_queued" }', 'receipt.Status == MessageStatus.Submitted', 1),),
+            "WAITING_CODEX_QUEUE_EXACT_codex-native"),
+    Witness("queued-codex-policy-retains-clock", _wait_source, "core", _wait_group,
+            (("                observation.QueuedWakeTimestamp = null;", "                _ = observation.QueuedWakeTimestamp;", 1),),
+            "WAITING_CODEX_QUEUE_POLICY_RESETS_CLOCK"),
+    Witness("queued-codex-restart-stays-submitted", STORE, "core", _wait_group,
+            (("return receipt.Status is MessageStatus.Submitting or MessageStatus.Submitted\n",
+              'return receipt.Status == MessageStatus.Submitting || receipt.Status == MessageStatus.Submitted && receipt.Reason != "codex_wake_queued"\n', 1),),
+            "WAITING_CODEX_QUEUE_RESTART_ENDS"),
 )
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
