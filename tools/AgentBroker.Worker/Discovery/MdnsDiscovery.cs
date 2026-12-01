@@ -7,22 +7,34 @@ public sealed class DiscoveryCache(TimeProvider? timeProvider = null)
 {
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly object gate = new();
-    private readonly Dictionary<Guid, (BrokerAdvertisement Peer, DateTimeOffset Until)> peers = new();
-    public IReadOnlyList<BrokerAdvertisement> Entries { get { lock (gate) { Trim(); return peers.Values.Select(p => p.Peer).ToArray(); } } }
+    private sealed record Entry(BrokerAdvertisement Peer, long Received, TimeSpan Ttl);
+    private readonly Dictionary<Guid, Entry> peers = new();
+    public IReadOnlyList<BrokerAdvertisement> Entries
+    {
+        get { lock (gate) { Trim(clock.GetTimestamp()); return peers.Values.Select(p => p.Peer).ToArray(); } }
+    }
     public void Observe(byte[] packet, IPAddress source, Guid self)
     {
         lock (gate)
         {
-            Trim(); foreach (var item in DnsSdCodec.Parse(packet, source, clock.GetUtcNow()))
+            long received = clock.GetTimestamp();
+            Trim(received);
+            foreach (var item in DnsSdCodec.Parse(packet, source, clock.GetUtcNow()))
             {
                 if (item.Broker.BrokerId == self) continue;
                 if (item.Ttl == 0) { peers.Remove(item.Broker.BrokerId); continue; }
-                if (!peers.ContainsKey(item.Broker.BrokerId) && peers.Count >= 32) peers.Remove(peers.MinBy(p => p.Value.Until).Key);
-                peers[item.Broker.BrokerId] = (item.Broker, clock.GetUtcNow().AddSeconds(item.Ttl));
+                if (!peers.ContainsKey(item.Broker.BrokerId) && peers.Count >= 32)
+                    peers.Remove(peers.MinBy(p => Remaining(p.Value, received)).Key);
+                peers[item.Broker.BrokerId] = new(item.Broker, received, TimeSpan.FromSeconds(item.Ttl));
             }
         }
     }
-    private void Trim() { foreach (var p in peers.Where(p => p.Value.Until <= clock.GetUtcNow()).ToArray()) peers.Remove(p.Key); }
+    private TimeSpan Remaining(Entry entry, long now) => entry.Ttl - clock.GetElapsedTime(entry.Received, now);
+
+    private void Trim(long now)
+    {
+        foreach (var p in peers.Where(p => Remaining(p.Value, now) <= TimeSpan.Zero).ToArray()) peers.Remove(p.Key);
+    }
 }
 
 public sealed class MdnsDiscovery : IAsyncDisposable

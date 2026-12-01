@@ -280,6 +280,53 @@ void CheckDnsBound(IPAddress source, DateTimeOffset now)
     Check(DnsSdCodec.Parse(valid, source, now).Count == 1 && DnsSdCodec.Parse(oversized, source, now).Count == 0,
         "DNS_RESPONSE_SIZE: an otherwise valid advertisement is refused when padded past the datagram bound");
     Check(DnsSdCodec.IsQuery(DnsSdCodec.Query()), "the service question parses");
+    var clock = new DiscoveryTestClock();
+    var cache = new DiscoveryCache(clock);
+    var other = Guid.NewGuid();
+    cache.Observe(valid, source, other);
+    clock.AdjustWall(TimeSpan.FromMinutes(10));
+    clock.Advance(TimeSpan.FromSeconds(1));
+    Check(cache.Entries.Any(peer => peer.BrokerId == advert.BrokerId),
+        "DISCOVERY_TTL_FORWARD: advancing wall time leaves a one-second-old advertisement available");
+    clock.AdjustWall(TimeSpan.FromMinutes(-20));
+    clock.Advance(TimeSpan.FromSeconds(118));
+    Check(cache.Entries.Count == 1, "DISCOVERY_TTL_BEFORE: the advertisement remains available at 119 elapsed seconds");
+    clock.Advance(TimeSpan.FromSeconds(1));
+    Check(cache.Entries.Count == 0,
+        "DISCOVERY_TTL_BACKWARD: the advertisement expires at 120 elapsed seconds despite the backward wall step");
+
+    cache.Observe(valid, source, other);
+    clock.Advance(TimeSpan.FromSeconds(90));
+    clock.AdjustWall(TimeSpan.FromMinutes(5));
+    var renewedAt = clock.GetUtcNow();
+    cache.Observe(valid, source, other);
+    clock.Advance(TimeSpan.FromSeconds(119));
+    bool renewed = cache.Entries.SingleOrDefault()?.SeenAt == renewedAt;
+    clock.Advance(TimeSpan.FromSeconds(1));
+    Check(renewed && cache.Entries.Count == 0,
+        "DISCOVERY_TTL_RENEW: a fresh advertisement starts a new elapsed lifetime and records its displayed wall time");
+
+    cache.Observe(valid, source, other);
+    clock.Advance(TimeSpan.FromSeconds(119));
+    clock.AdjustWall(TimeSpan.FromMinutes(-10));
+    var shortLived = advert with { BrokerId = Guid.NewGuid() };
+    cache.Observe(DnsSdCodec.Announce(shortLived, 5), source, other);
+    for (int i = 0; i < 31; i++)
+        cache.Observe(DnsSdCodec.Announce(advert with { BrokerId = Guid.NewGuid() }), source, other);
+    Check(cache.Entries.Count == 32 && cache.Entries.All(peer => peer.BrokerId != advert.BrokerId) &&
+        cache.Entries.Any(peer => peer.BrokerId == shortLived.BrokerId),
+        "DISCOVERY_TTL_CAPACITY: a full cache evicts the advertisement with the shortest remaining lifetime");
+}
+
+sealed class DiscoveryTestClock : TimeProvider
+{
+    private long utcTicks = DateTimeOffset.UnixEpoch.UtcTicks;
+    private long ticks;
+    public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref utcTicks), TimeSpan.Zero);
+    public override long GetTimestamp() => Interlocked.Read(ref ticks);
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    internal void AdjustWall(TimeSpan by) => Interlocked.Add(ref utcTicks, by.Ticks);
+    internal void Advance(TimeSpan by) { AdjustWall(by); Interlocked.Add(ref ticks, by.Ticks); }
 }
 
 sealed class TestClock : TimeProvider
