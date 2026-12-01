@@ -80,8 +80,15 @@
     <!-- Source Link OFF (N-bd-w12-converter-1-01); the trade-off and the alternative not taken are beside the same
          line in DesktopAICompanion.Contracts.csproj. Here it is the record that reached users: the SDK's default
          Source Link record maps the absolute checkout folder, outside PathMap's reach, and this dll ships in every
-         modules-dist zip. CoreTests ("ModuleKit shipped symbols") fails on any Source Link record. -->
+         modules-dist zip. Two checks fail on any Source Link record (N-bd-w14-review-12): CoreTests ("ModuleKit
+         shipped symbols") on this dll as built, and the build-identity scan in packaging/Test-ModulePublishFreshness.ps1
+         (Get-BuildIdentityFindings, packaging/EmbeddedPortablePdb.ps1) on the copy in every modules-dist zip. OFF is the
+         decision (Contracts' comment, N-bd-w14-review-17). -->
     <EnableSourceLink>false</EnableSourceLink>
+    <!-- A plain build and a shipping build of the same revision agree (N-fulltier-1123-06); the reason, and why that is
+         not a rebuild of the published bytes, is beside the same lines in DesktopAICompanion.Contracts.csproj. -->
+    <EmbedUntrackedSources>false</EmbedUntrackedSources>
+    <EmbedAllSources>false</EmbedAllSources>
   </PropertyGroup>
 
   <ItemGroup>
