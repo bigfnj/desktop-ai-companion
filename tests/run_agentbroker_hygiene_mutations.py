@@ -2561,6 +2561,13 @@ Q1109_ADAPTER = "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs"
 Q1109_GRANTS = "tools/AgentBroker.Worker/Adapters/CodexWakeGrants.cs"
 Q1109_GROUP = ("--codex-engine-queue-only",)
 LANE_1109_Q_WITNESSES = (
+    Witness("codex-census-ignores-truncation", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((" && listing.Truncated == 0 &&", " &&", 1),),
+            "CODEX_CENSUS_TRUNCATED: an omitted lock name cannot establish the absence of a busy recipient"),
+    Witness("codex-census-ignores-snapshot", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((" && listing.Truncated == 0 &&\n                query.Failure is null && query.LiveEngines is not null;",
+              " && listing.Truncated == 0;", 1),),
+            "CODEX_CENSUS_SNAPSHOT_FAILED: unbound results from a failed process snapshot cannot establish absence"),
     Witness("q1109-incarnation-no-home", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (('            "|" + HomeKey(home)));', '            ""));', 1),),
             "CODEX_WAKE_INCARNATION: the hash takes engine PID, creation time, thread and the case-insensitive home (A5)"),
@@ -2628,7 +2635,7 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 123})
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 126})
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
     ("file-open", "CodexImageFile", V1109_GROUP,

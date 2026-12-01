@@ -125,7 +125,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     private readonly record struct ImageKey(uint Pid, ulong Created, string Image, string Home);
     private readonly Dictionary<ImageKey, bool> imageReuse = [];
     private readonly object imageGate = new();
-    private int unreachedLastPass;
+    private volatile bool discoveryCensusComplete;
     private IReadOnlyList<AdapterDiscoveryDiagnostic> diagnostics = [];
     private volatile IReadOnlyList<DiscoveryTraceRow>? lastTrace;
 
@@ -143,7 +143,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     }
 
     public string Id => "codex-native";
-    public bool DiscoveryCensusComplete => unreachedLastPass == 0;
+    public bool DiscoveryCensusComplete => discoveryCensusComplete;
     public IReadOnlyList<AdapterDiscoveryDiagnostic> DiscoveryDiagnostics => diagnostics;
     public IReadOnlyList<DiscoveryTraceRow>? LastDiscoveryTrace => lastTrace;
     internal ICodexWakeGrants Grants => grants;
@@ -191,6 +191,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
+            discoveryCensusComplete = false;
             var listing = locks.List(token);
             if (listing.Failure is { } listFailure) throw new AdapterDiscoveryException(DescribeFailure(listFailure));
             // Oldest observation first, never-observed first of all, so a pass cut short reaches the others next time.
@@ -250,9 +251,10 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             // proves no exit, and an unreadable process keeps only its own entries (CodexWakeGrants.PruneExited).
             if (query.LiveEngines is { } live) grants.PruneExited(live, query.Unreadable ?? new HashSet<uint>());
             rows = next;
-            unreachedLastPass = unreached;
             diagnostics = Diagnostics(listing, query, causes, unreached);
             lastTrace = trace.OrderBy(row => row.SessionId, StringComparer.Ordinal).ToArray();
+            discoveryCensusComplete = unreached == 0 && !token.IsCancellationRequested && listing.Truncated == 0 &&
+                query.Failure is null && query.LiveEngines is not null;
             return sessions;
         }
         finally { gate.Release(); }

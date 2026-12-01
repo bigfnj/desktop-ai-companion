@@ -41,6 +41,31 @@ internal static class CodexEngineQueueWakeChecks
         await UnsavedRevocationRetryAsync(check);
         await DefaultOnAsync(check);
         await ImageReasonsAsync(check);
+        await PartialCensusAsync(check);
+    }
+
+    private static async Task PartialCensusAsync(Action<bool, string> check)
+    {
+        await using var f = Fixture.Create();
+        var thread = Guid.NewGuid();
+        await f.EligibleRowAsync(thread);
+        f.Locks.Holdings.Clear();
+        f.Locks.Truncated = 1;
+        check((await f.PassAsync()).Count == 0 && !f.Adapter.DiscoveryCensusComplete &&
+            f.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_lock_bound"),
+            "CODEX_CENSUS_TRUNCATED: an omitted lock name cannot establish the absence of a busy recipient");
+
+        f.Locks.Truncated = 0;
+        f.Locks.SnapshotFailed = true;
+        f.Locks.Holdings[thread] = new(thread, -1, null, null, "query_failed");
+        check((await f.PassAsync()).Count == 0 && !f.Adapter.DiscoveryCensusComplete &&
+            f.Adapter.DiscoveryDiagnostics.Any(d => d.Code == "codex_engine_snapshot_failed"),
+            "CODEX_CENSUS_SNAPSHOT_FAILED: unbound results from a failed process snapshot cannot establish absence");
+
+        f.Locks.SnapshotFailed = false;
+        f.Locks.Holdings.Clear();
+        check((await f.PassAsync()).Count == 0 && f.Adapter.DiscoveryCensusComplete,
+            "CODEX_CENSUS_COMPLETE_EMPTY: a subsequent complete empty pass can end a busy observation");
     }
 
     private static async Task ImageReasonsAsync(Action<bool, string> check)
@@ -1381,14 +1406,17 @@ internal static class CodexEngineQueueWakeChecks
         internal List<CodexEngine>? Live;
         internal HashSet<uint>? Unreadable;
         internal HashSet<int>? UnverifiedHomes;
+        internal int Truncated;
+        internal bool SnapshotFailed;
         internal void Hold(Guid thread, CodexEngine engine, int home = 0)
         { lock (Holdings) Holdings[thread] = new(thread, home, engine, EngineImage, engine.Host == CodexEngineHost.Code ? "code_engine" : "desktop_engine"); }
-        public CodexLockListing List(CancellationToken token) { lock (Holdings) return new(Holdings.Keys.ToList(), Homes.ToList(), null); }
+        public CodexLockListing List(CancellationToken token) { lock (Holdings) return new(Holdings.Keys.ToList(), Homes.ToList(), null, Truncated); }
         public CodexLockQuery Query(IReadOnlyList<Guid> threads, CancellationToken token)
         {
             lock (Holdings)
             {
                 var found = threads.Where(Holdings.ContainsKey).ToDictionary(thread => thread, thread => Holdings[thread]);
+                if (SnapshotFailed) return new(found, Homes.ToList(), null, "codex_engine_snapshot_failed");
                 var live = Live ?? Holdings.Values.Where(h => h.Holder is not null).Select(h => h.Holder!).Distinct().ToList();
                 return new(found, Homes.ToList(), live, null, Unreadable, UnverifiedHomes);
             }
