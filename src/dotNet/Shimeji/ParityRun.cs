@@ -206,7 +206,7 @@ namespace DesktopAICompanion.Shimeji
         /// emittedCache and calls, the first three strings, the cache in its closed set, the slot a slot key; calls a nonempty
         /// array of objects holding exactly ordinal, emittedOffset, sourceRefKey, sourceAttribute and sourceOrdinal, the
         /// numbers canonical nonnegative Int32 tokens, each ordinal its 1-based position, each refKey imageSet|file|path
-        /// ending in Name[k] in this member, each attribute nonempty, and each (refKey, attribute) pair one contiguous block
+        /// with a pack-relative configuration file and every step from the root LocalName[k], in this member, each attribute nonempty, and each (refKey, attribute) pair one contiguous block
         /// numbered from 1. Each rule is its own statement with its own message, so each can be removed alone and fail one
         /// check, as the map/3 rows are (C13).
         /// </summary>
@@ -290,7 +290,7 @@ namespace DesktopAICompanion.Shimeji
                 if (c.Ordinal != j + 1)
                     throw new InvalidDataException(at + "has ordinal " + c.Ordinal + " at position " + (j + 1));
                 if (!IsSourceRefKey(c.SourceRefKey))
-                    throw new InvalidDataException(at + "has a sourceRefKey that is not imageSet|file|path ending in Name[k]");
+                    throw new InvalidDataException(at + "has a sourceRefKey that is not imageSet|file|path with a pack-relative configuration file and every step from the root LocalName[k]");
                 string member = c.SourceRefKey.Substring(0, c.SourceRefKey.IndexOf('|'));
                 if (member != ImageSet)
                     throw new InvalidDataException(at + "has a sourceRefKey in image set '" + member + "', not '" + ImageSet + "'");
@@ -337,16 +337,43 @@ namespace DesktopAICompanion.Shimeji
             return last.Length > 0;
         }
 
-        /// <summary>A section 3 refKey as ReadPose reads one: three pipe-separated parts, a nonempty first, and a last path
-        /// step Name[k] with k a canonical positive Int32.</summary>
+        /// <summary>A whole section 3 refKey (CONTRACT section 3, 12.2): three pipe-separated parts, the image set, the
+        /// configuration file (nonempty, pack-relative, so neither rooted nor drive-qualified, with forward slashes only) and
+        /// an element path from the document root in which EVERY step is LocalName[i], LocalName an XML local name and i a
+        /// canonical positive Int32. Each rule is its own statement, so each can be removed alone and fail one check. Map/4
+        /// only: map/3's pose keys keep ReadPose's historic check.</summary>
         private static bool IsSourceRefKey(string refKey)
         {
             if (string.IsNullOrEmpty(refKey)) return false;
             string[] parts = refKey.Split('|');
             if (parts.Length != 3 || parts[0].Length == 0) return false;
-            string step = parts[2].Substring(parts[2].LastIndexOf('/') + 1);
+            if (parts[1].Length == 0) return false;
+            if (parts[1].StartsWith("/", StringComparison.Ordinal) || parts[1].IndexOf(':') >= 0) return false;
+            if (parts[1].IndexOf((char)92) >= 0) return false;
+            if (!parts[2].StartsWith("/", StringComparison.Ordinal)) return false;
+            foreach (string step in parts[2].Substring(1).Split('/'))
+                if (!IsIndexedStep(step)) return false;
+            return true;
+        }
+
+        /// <summary>One element path step, LocalName[i]: an XML local name (an NCName, so any name XML allows, Unicode ones
+        /// included), then a canonical positive Int32 index.</summary>
+        private static bool IsIndexedStep(string step)
+        {
             int open = step.IndexOf('['), k;
-            return open > 0 && step[step.Length - 1] == ']' && CanonicalFault(step.Substring(open + 1, step.Length - open - 2), out k) == null && k >= 1;
+            if (open <= 0 || step[step.Length - 1] != ']') return false;
+            if (!IsLocalName(step.Substring(0, open))) return false;
+            return CanonicalFault(step.Substring(open + 1, step.Length - open - 2), out k) == null && k >= 1;
+        }
+
+        private static bool IsLocalName(string name)
+        {
+            try
+            {
+                System.Xml.XmlConvert.VerifyNCName(name);
+                return true;
+            }
+            catch (System.Xml.XmlException) { return false; }
         }
 
         /// <summary>One compiled definition a slot key can name: its program (null for a literal or an empty expression) and

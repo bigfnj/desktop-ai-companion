@@ -172,6 +172,7 @@ namespace DesktopAICompanion.Shimeji
                     check(wrong.Count == 0, label + " (" + (wrong.Count == 0 ? cases.Count + " shapes" : string.Join("; ", wrong)) + ")");
                 };
                 const string at = "parity map scriptDrawSites row ";
+                const string badRef = "has a sourceRefKey that is not imageSet|file|path with a pack-relative configuration file and every step from the root LocalName[k]";
 
                 // The WITNESS: every slot kind, accepted, and each compiled program finds its own call table by identity.
                 ParityMap witness = ParityMap.Parse(SdMap(table(complete)));
@@ -276,10 +277,52 @@ namespace DesktopAICompanion.Shimeji
                     at + "0 call 0 has ordinal 2 at position 1");
                 var refKeys = new List<KeyValuePair<string, string>>();
                 foreach (string bad in new[] { "Sd|/Mascot[1]/BehaviorList[1]/Condition[1]", "Sd|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Condition",
-                    "Sd|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Condition[0]", "Sd|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/[1]" })
-                    refKeys.Add(new KeyValuePair<string, string>(withCall(SdCall(1, 0, bad, "Condition", 1)),
-                        at + "0 call 0 has a sourceRefKey that is not imageSet|file|path ending in Name[k]"));
+                    "Sd|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Condition[0]", "Sd|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/[1]",
+                    // Four parts, the third a valid path: only the part count refuses it.
+                    "Sd|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Condition[1]|/Mascot[1]/BehaviorList[1]/Condition[1]" })
+                    refKeys.Add(new KeyValuePair<string, string>(withCall(SdCall(1, 0, bad, "Condition", 1)), at + "0 call 0 " + badRef));
                 parts("parity map/4: a malformed sourceRefKey is refused", refKeys);
+
+                // The whole key, not only its last step (Codex A's review of cf7a7437): a configuration file, and every step
+                // from the root LocalName[i]. Each rule's label holds the reader's message and a run's: exit 2 and no trace,
+                // so no state is written. The run legs use the complete document with only that row's reference changed.
+                Func<string, string, string[]> refRun = ParRunner(Path.Combine(root, "refkeys"), "Sd", "Go");
+                string refXml = Serialize(document, Color.Red, Color.Blue);
+                Func<string, string> refusedByRun = json =>
+                {
+                    string reader = apply(json);
+                    string[] run = refRun(refXml, json);
+                    return reader == at + "0 call 0 " + badRef && run[0] == "2" && run[1] == null && run[2].Contains("refused " + run[3] + ": " + at + "0 call 0 " + badRef)
+                        ? null : "reader " + (reader ?? "accepted") + "; run exit " + run[0] + (run[1] == null ? ", no trace" : ", a trace");
+                };
+                string noFile = refusedByRun(withCall(SdCall(1, 0, "Sd||/Mascot[1]/BehaviorList[1]/Condition[1]", "Condition", 1)));
+                check(noFile == null, "parity map/4: a sourceRefKey with an empty configuration filename is refused, by the reader and by a run before any state ("
+                    + (noFile ?? "both refused") + ")");
+                var paths = new List<string>();
+                foreach (string bad in new[] { "Sd|conf/behaviors.xml|/Mascot[1]/BehaviorList/Condition[1]", "Sd|conf/behaviors.xml|/Mascot[1]//Condition[1]",
+                    "Sd|conf/behaviors.xml|Mascot[1]/BehaviorList[1]/Condition[1]" })
+                {
+                    string fault = refusedByRun(withCall(SdCall(1, 0, bad, "Condition", 1)));
+                    if (fault != null) paths.Add(bad + ": " + fault);
+                }
+                check(paths.Count == 0, "parity map/4: a sourceRefKey path that is not rooted with every step LocalName[i] is refused, by the reader and by a run before any state ("
+                    + (paths.Count == 0 ? "an unindexed intermediate step, an empty step and an unrooted path" : string.Join("; ", paths)) + ")");
+                var rooted = new List<string>();
+                foreach (string bad in new[] { "Sd|/conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Condition[1]", "Sd|C:/conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Condition[1]" })
+                {
+                    string fault = refusedByRun(withCall(SdCall(1, 0, bad, "Condition", 1)));
+                    if (fault != null) rooted.Add(bad + ": " + fault);
+                }
+                check(rooted.Count == 0, "parity map/4: a sourceRefKey whose configuration file is not pack-relative is refused, by the reader and by a run before any state ("
+                    + (rooted.Count == 0 ? "a rooted and a drive-qualified file" : string.Join("; ", rooted)) + ")");
+                string slashed = refusedByRun(withCall(SdCall(1, 0, "Sd|conf" + (char)92 + "behaviors.xml|/Mascot[1]/BehaviorList[1]/Condition[1]", "Condition", 1)));
+                check(slashed == null, "parity map/4: a sourceRefKey whose configuration file uses a backslash is refused, by the reader and by a run before any state ("
+                    + (slashed ?? "both refused") + ")");
+                // An NCName, so a Unicode local name passes (the control) and a name with a space does not.
+                string spaced = refusedByRun(withCall(SdCall(1, 0, "Sd|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Behavior Condition[1]", "Condition", 1)));
+                string unicode = apply(withCall(SdCall(1, 0, "Sd|conf/behaviors.xml|/Mascot[1]/" + "\u884c\u52d5\u30ea\u30b9\u30c8" + "[1]/Condition[1]", "Condition", 1)));
+                check(spaced == null && unicode == null, "parity map/4: a sourceRefKey step whose name is no XML local name is refused, by the reader and by a run before any state, "
+                    + "and a Unicode local name is accepted (" + (spaced ?? "space refused") + "; Unicode control " + (unicode ?? "accepted") + ")");
                 exact("parity map/4: a sourceRefKey naming another member is refused", withCall(SdCall(1, 0, "Other|conf/behaviors.xml|/Mascot[1]/BehaviorList[1]/Condition[1]", "Condition", 1)),
                     at + "0 call 0 has a sourceRefKey in image set 'Other', not 'Sd'");
                 exact("parity map/4: an empty sourceAttribute is refused", withCall(SdCall(1, 0, SdBehaviour + "Condition[1]", "", 1)), at + "0 call 0 has an empty sourceAttribute");
