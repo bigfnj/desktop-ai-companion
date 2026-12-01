@@ -415,11 +415,22 @@ namespace DesktopAICompanion.Wpf
             try
             {
                 bool any = false;
+                var notices = _seams.RemovalNotices?.Invoke();
+                var shown = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (string id in EnumerateInstalledIds())
                 {
-                    _installedList.Children.Add(BuildInstalledRow(id));
+                    string notice = null;
+                    notices?.TryGetValue(id, out notice);
+                    _installedList.Children.Add(BuildInstalledRow(id, notice));
+                    shown.Add(id);
                     any = true;
                 }
+                // A failed data cleanup may be the last thing left of the module. Give that
+                // refusal a line of its own when there is no installed row to carry it.
+                if (notices != null)
+                    foreach (var notice in notices)
+                        if (!shown.Contains(notice.Key) && _seams.IsBeingRemoved(notice.Key))
+                            _installedList.Children.Add(RemovalNotice(notice.Value));
                 if (!any)
                     _installedList.Children.Add(new TextBlock
                     {
@@ -597,7 +608,12 @@ namespace DesktopAICompanion.Wpf
             return null;
         }
 
-        private FrameworkElement BuildInstalledRow(string id)
+        private static TextBlock RemovalNotice(string message) => new TextBlock
+        {
+            Text = message, FontSize = 11, Foreground = Brushes.Goldenrod, TextWrapping = TextWrapping.Wrap,
+        };
+
+        private FrameworkElement BuildInstalledRow(string id, string removalNotice)
         {
             ModuleInfo info = LoadedInfo(id);
             DesktopAICompanion.Plugins.ModuleLoadFailure failure = info == null ? LoadFailure(id) : null;
@@ -755,15 +771,10 @@ namespace DesktopAICompanion.Wpf
             // that reason), so the line says what the press does instead. Right under the version, which it qualifies.
             if (_seams.IsBeingRemoved(id))
             {
-                nameStack.Children.Insert(2, new TextBlock
-                {
-                    Text = "Set to be uninstalled at the next start." + (offersUpdate
-                        ? " Updating it cancels the uninstall."
-                        : offersReinstall ? " Reinstalling it cancels the uninstall." : ""),
-                    FontSize = 11,
-                    Foreground = Brushes.Goldenrod,
-                    TextWrapping = TextWrapping.Wrap,
-                });
+                string message = removalNotice ?? "Set to be uninstalled at the next start.";
+                nameStack.Children.Insert(2, RemovalNotice(message + (offersUpdate
+                    ? " Updating it cancels the uninstall."
+                    : offersReinstall ? " Reinstalling it cancels the uninstall." : "")));
             }
 
             // THE ROW SAYS WHY ITS UPDATE IS MISSING (mockup M2): the catalog's entry for this module was refused, so
@@ -1738,6 +1749,7 @@ namespace DesktopAICompanion.Wpf
         /// <summary>Why a module on disk did not load, or null (2026-11-02, so a Reinstall row can be laid out under
         /// --wpf-options-selftest): the running host's failures, shipped. Null in a probe that sets none: no module failed.</summary>
         internal Func<string, DesktopAICompanion.Plugins.ModuleLoadFailure> LoadFailure;
+        internal Func<IReadOnlyDictionary<string, string>> RemovalNotices;
         /// <summary>Whether the .NET runtime folder this process loaded from is gone (N-host-module-update-runtime-01): the
         /// folder of the core library, shipped. Null in a probe that sets none: the runtime is where it was.</summary>
         internal Func<bool> RuntimeFolderGone;
@@ -1786,6 +1798,7 @@ namespace DesktopAICompanion.Wpf
                         id, allowed, ModulesPaneControl.LogGrant);
                 },
                 LoadFailure = ModulesPaneControl.LiveLoadFailure,
+                RemovalNotices = () => Program.Mainthread?.ModuleRemovalNotices,
             };
         }
     }

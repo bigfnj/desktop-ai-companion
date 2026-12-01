@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -93,7 +94,8 @@ namespace DesktopAICompanion.Plugins
         private static void MarkForRemoval(string folder, string admittedId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(folder)) return;
-            string f = folder.Trim();
+            ModuleRemovalTarget.RequireFolderName(folder);
+            string f = folder;
             string id = admittedId == null ? null : admittedId.Trim();
             if (f.IndexOf('\t') >= 0 || (id != null && id.IndexOf('\t') >= 0))
                 throw new IOException("A module folder or id with a tab in it cannot be marked for removal.");
@@ -101,8 +103,11 @@ namespace DesktopAICompanion.Plugins
             if (marked == null)
                 throw new IOException("The list of uninstalls waiting for the next start could not be read, so it was " +
                     "left as it was. Try the uninstall again in a moment.");
+            string entry = id == null ? f : f + "\t" + id;
+            bool sameRequest = marked.Contains(entry);
             marked.RemoveAll(line => string.Equals(FolderOf(line), f, StringComparison.OrdinalIgnoreCase));
-            marked.Add(id == null ? f : f + "\t" + id);
+            marked.Add(entry);
+            if (!sameRequest) File.Delete(ModuleRemovalTarget.ReceiptPath(markerPath, f));
             WriteIds(markerPath, marked);
         }
 
@@ -111,7 +116,7 @@ namespace DesktopAICompanion.Plugins
         {
             string text = line ?? "";
             int tab = text.IndexOf('\t');
-            return (tab < 0 ? text : text.Substring(0, tab)).Trim();
+            return tab < 0 ? text : text.Substring(0, tab);
         }
 
         /// <summary>The identity a marker line proves: the admitted id after the tab, or null when the line names none (a
@@ -188,6 +193,7 @@ namespace DesktopAICompanion.Plugins
             ids.RemoveAll(line => string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));
             if (ids.Count == before) return;
             WriteIds(markerPath, ids);
+            File.Delete(ModuleRemovalTarget.ReceiptPath(markerPath, wanted));
         }
 
         /// <summary>
@@ -197,10 +203,14 @@ namespace DesktopAICompanion.Plugins
         /// process trying to remove it, and hand the returned ids to LoadFrom so a folder whose delete threw
         /// is not loaded and locked again by this launch either. A no-op when nothing is pending.
         /// </summary>
-        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, Action<string> log)
+        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, Action<string> log) =>
+            ProcessPending(modulesRoot, log, null);
+
+        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, Action<string> log, Action<string, string> reportFailure)
         {
             var removed = new List<string>();
-            IReadOnlyList<string> unfinished = ProcessPending(modulesRoot, FilePath, DefaultModuleDataRoot, PendingModuleUpdates.DefaultStagingRoot, log, removed);
+            IReadOnlyList<string> unfinished = ProcessPending(modulesRoot, FilePath, DefaultModuleDataRoot,
+                PendingModuleUpdates.DefaultStagingRoot, log, removed, reportFailure);
             // A removed module's grant of the shared Claude Code sign-in goes with it (host 1.8.0), and so does a no the user
             // recorded for it, so a module installed later under the same id is asked afresh; the saved token itself stays for
             // the other modules allowed it, since uninstalling one module is not a Remove token. Only for the ids removed.
@@ -239,11 +249,15 @@ namespace DesktopAICompanion.Plugins
             string moduleDataRoot,
             string stagingRoot,
             Action<string> log,
-            List<string> removed)
+            List<string> removed) => ProcessPending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, null);
+
+        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, string markerPath,
+            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure)
         {
             List<string> ids = ReadIds(markerPath);
             var unfinished = new List<string>();
             var unfinishedLines = new List<string>();
+            var finishedProofs = new List<string>();
             if (ids == null)
             {
                 // An UNREADABLE marker is not an empty one, and not a reason to fail the launch either
@@ -261,12 +275,13 @@ namespace DesktopAICompanion.Plugins
                 // module may declare; an unknown identity leaves both alone.
                 string id = FolderOf(line);
                 string identity = IdentityOf(line);
+                bool installRemoved = false;
                 try
                 {
                     // Install folder first, data folder second, in ONE try: a locked install folder must not
                     // cost the user their settings while the module itself survives.
-                    string installDir = Path.Combine(modulesRoot, id);
-                    if (Directory.Exists(installDir)) Directory.Delete(installDir, true);
+                    ModuleRemovalTarget.Remove(modulesRoot, id, markerPath, line);
+                    installRemoved = true;
                     // The data directory's PATH, never the mkdir helper CompanionHost.ModuleDataDir, which creates
                     // the folder it names: a removal must not bring into existence the thing it is about to delete.
                     if (identity != null)
@@ -290,21 +305,32 @@ namespace DesktopAICompanion.Plugins
                         (identity == null ? "; its data and sign-in grant were kept, since no loaded module proved which id it was"
                          : !string.Equals(identity, id, StringComparison.OrdinalIgnoreCase) ? " (its data and grant under the id it declared, '" + identity + "')" : ""));
                     if (removed != null && identity != null) removed.Add(identity);   // the grant is forgotten under that id alone
+                    finishedProofs.Add(ModuleRemovalTarget.ReceiptPath(markerPath, id));
                 }
                 catch (Exception ex)
                 {
                     unfinished.Add(id);
                     unfinishedLines.Add(line);
-                    if (log != null)
-                        log("could not finish removing '" + id + "': " + ex.Message +
-                            " -- it stays marked, is not loaded this launch, and is retried next launch");
+                    string reason = FailureReason(ex);
+                    string message = installRemoved ? id + " was removed, but its cleanup could not finish: " + reason
+                        : id + " was not removed: " + reason;
+                    log?.Invoke(message + " The uninstall stays marked for the next start.");
+                    reportFailure?.Invoke(id, message);
                 }
             }
             // Rewrite rather than delete: the ids that DID go must not be retried, and the ones that did not
             // must not be forgotten. Caught and logged HERE, unlike the pane-facing marks above: this runs at
             // launch with nobody to tell, and a rewrite that fails leaves the old marker, whose finished ids
             // are retried next launch against folders that are already gone (a no-op).
-            try { WriteIds(markerPath, unfinishedLines); }
+            try
+            {
+                WriteIds(markerPath, unfinishedLines);
+                foreach (string proof in finishedProofs)
+                {
+                    try { File.Delete(proof); }
+                    catch (Exception ex) { log?.Invoke("Could not clear the completed uninstall receipt '" + Path.GetFileName(proof) + "': " + ex.Message); }
+                }
+            }
             catch (Exception ex)
             {
                 if (log != null)
@@ -312,6 +338,23 @@ namespace DesktopAICompanion.Plugins
                         " -- the finished ids are retried next launch against folders that are already gone");
             }
             return unfinished;
+        }
+
+        private static string FailureReason(Exception error)
+        {
+            int code = error is Win32Exception native ? native.NativeErrorCode :
+                (uint)error.HResult >> 16 == 0x8007 ? error.HResult & 0xffff : 0;
+            switch (code)
+            {
+                case 2:
+                case 3: return "a required folder or file is missing. Restore the original path and restart to retry.";
+                case 5: return "access to the module files was denied. Check the folder permissions and restart to retry.";
+                case 32:
+                case 33: return "a module file or folder is in use. Close other copies of the app and any program using the files, then restart to retry.";
+                default: return error is Win32Exception
+                    ? "Windows could not verify or finish the uninstall (error " + code + "). Check that the module folder is accessible and restart to retry."
+                    : error.Message;
+            }
         }
 
         /// <summary>Write the id list, or delete the marker when it is empty. THROWS on a failed write or
@@ -324,8 +367,8 @@ namespace DesktopAICompanion.Plugins
         internal static void WriteIds(string markerPath, IEnumerable<string> ids)
         {
             var kept = new List<string>();
-            // Spaces and line ends only: a tab separates a folder from the identity it proved (N-audit-1106-241).
-            foreach (string id in ids) if (!string.IsNullOrWhiteSpace(id)) kept.Add(id.Trim(' ', '\r', '\n'));
+            // Preserve refused records exactly. Trimming could turn an ambiguous name into a different installed module.
+            foreach (string id in ids) if (!string.IsNullOrWhiteSpace(id)) kept.Add(id);
             if (kept.Count == 0)
             {
                 try { File.Delete(markerPath); }
@@ -355,7 +398,7 @@ namespace DesktopAICompanion.Plugins
             catch { return null; }
             var result = new List<string>();
             foreach (string line in lines)
-                if (!string.IsNullOrWhiteSpace(line)) result.Add(line.Trim(' ', '\r', '\n'));
+                if (!string.IsNullOrWhiteSpace(line)) result.Add(line);
             return result;
         }
 

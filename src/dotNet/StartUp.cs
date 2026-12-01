@@ -178,6 +178,9 @@ namespace DesktopAICompanion
             return moduleHost != null ? moduleHost.AdmittedIdOf(folder) : null;
         }
 
+        private readonly Dictionary<string, string> moduleRemovalNotices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        internal IReadOnlyDictionary<string, string> ModuleRemovalNotices => moduleRemovalNotices;
+
         /// <summary>Module folders that did not end up running, so the Modules pane can say so instead of
         /// showing them as installed-and-waiting forever.</summary>
         internal IReadOnlyList<DesktopAICompanion.Plugins.ModuleLoadFailure> ModuleFailures
@@ -340,7 +343,8 @@ namespace DesktopAICompanion
                 // A removal that could not finish (the folder still locked) stays marked and is handed to the
                 // loader so this launch does not load and lock what is left of it (F352).
                 IReadOnlyList<string> stillRemoving = DesktopAICompanion.Plugins.PendingModuleRemovals.ProcessPending(
-                    modulesDir, msg => AddDebugInfo(DEBUG_TYPE.info, "[module] " + msg));
+                    modulesDir, msg => AddDebugInfo(DEBUG_TYPE.info, "[module] " + msg),
+                    (folder, message) => moduleRemovalNotices[folder] = message);
                 // Then finish any Update the same way, for the same locking reason. Order matters: removals
                 // first, so an uninstall that raced an update wins rather than the staged copy resurrecting
                 // the module the user just removed.

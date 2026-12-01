@@ -83,7 +83,7 @@ namespace DesktopAICompanion.Plugins
             {
                 if (IsPendingRemoval(dir, pendingRemoval))
                 {
-                    Fail(dir, "still being removed: its folder was locked when this launch tried; it goes on a later launch", log);
+                    Fail(dir, "still being removed. See the startup log for the reason the uninstall could not finish.", log);
                     continue;
                 }
                 ModuleLoadContext alc = null;
