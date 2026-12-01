@@ -400,16 +400,62 @@ namespace DesktopAICompanion.Shimeji
                     + " | mixed exit " + mixed[0] + " " + ScHeader(mixed[1]) + " " + string.Join("; ", mixedDraws) + " | no member declares " + !noneOk;
             });
 
-            leg("parity script draw: sites-off binds no active table (map-absent, no scriptSites) and still refuses a malformed map/4", () =>
+            leg("parity script draw: sites-off writes map-absent and no scriptSites", () =>
             {
                 string[] off = ScRun(root, "sites-off", "Sk", 2, false, new[] { "Sk", sk, SkMap() });
-                string[] broken = ScRun(root, "sites-off-broken", "Sk", 2, false, new[] { "Sk", sk, SkMap().Replace("\"emittedOffset\":28", "\"emittedOffset\":27") });
                 List<string> draws = ScDraws(off[1]);
                 bool offOk = off[0] == "0" && !ScHeader(off[1]).Contains("scriptSites") && draws.Count > 0
                     && draws.TrueForAll(d => !d.StartsWith("script:draw ", StringComparison.Ordinal) || d.EndsWith(" null map-absent", StringComparison.Ordinal));
-                bool refused = broken[0] == "2" && broken[1] == null && broken[2].Contains("(wrong offset)");
-                return offOk && refused ? null : "off exit " + off[0] + " " + ScHeader(off[1]) + " " + string.Join("; ", draws) + " | broken exit " + broken[0]
-                    + (broken[1] == null ? ", no trace: " : ", a trace: ") + OneLine(broken[2]);
+                return offOk ? null : "off exit " + off[0] + " " + ScHeader(off[1]) + " " + string.Join("; ", draws);
+            });
+
+            // CONTRACT v1.5 12.5 (Codex A's review of 5607c1ab): with observation off no call table is bound at all, and every map
+            // is still validated. Read at the map (Apply) and in a real run (ParityRun.PetsLoaded, the maps the run applied).
+            leg("parity script draw: sites-off verifies every map/4 and installs no call table; an observed run installs one per drawing program", () =>
+            {
+                XmlData.RootNode document = SkDocument();
+                var faults = new List<string>();
+                foreach (bool observed in new[] { true, false })
+                {
+                    TickType type = TickType.Compile("Sk", document);
+                    ParityMap map = ParityMap.Parse(SkMap());
+                    map.Apply(type, document, observed);
+                    ParityMap.ScriptSite[] sites;
+                    bool found = map.TryGetScriptSites(type.ActionsById[30].Params["Duration"].Program, out sites);
+                    if (!map.ScriptSitesVerified || map.ScriptSiteTableCount != (observed ? 1 : 0) || found != observed)
+                        faults.Add((observed ? "observed" : "sites-off") + " Apply: verified " + map.ScriptSitesVerified + ", tables " + map.ScriptSiteTableCount + ", lookup " + found);
+                    var seen = new List<string>();
+                    ParityRun.PetsLoaded = pets => { foreach (KeyValuePair<TickType, ParityMap> p in pets) seen.Add(p.Key.Name + " " + p.Value.ScriptSitesVerified + " " + p.Value.ScriptSiteTableCount); };
+                    string[] run;
+                    try { run = ScRun(root, "tables-" + (observed ? "on" : "off"), "Sk", 2, observed, new[] { "Sk", sk, SkMap() }); }
+                    finally { ParityRun.PetsLoaded = null; }
+                    string want = "Sk True " + (observed ? 1 : 0);
+                    if (run[0] != "0" || string.Join("; ", seen) != want)
+                        faults.Add((observed ? "observed" : "sites-off") + " run: exit " + run[0] + ", maps " + string.Join("; ", seen) + " where " + want);
+                }
+                return faults.Count == 0 ? null : string.Join(" | ", faults);
+            });
+
+            leg("parity script draw: a malformed map/4 is refused in both observation modes, by the reader and by a run, before any state", () =>
+            {
+                XmlData.RootNode document = SkDocument();
+                string broken = SkMap().Replace("\"emittedOffset\":28", "\"emittedOffset\":27");
+                const string reason = "parity map scriptDrawSites row 0 call 1 has emittedOffset 27, but direct call 2 of the program at 'action:30:Duration' is at 28 (wrong offset)";
+                var faults = new List<string>();
+                foreach (bool observed in new[] { true, false })
+                {
+                    string reader;
+                    try
+                    {
+                        ParityMap.Parse(broken).Apply(TickType.Compile("Sk", document), document, observed);
+                        reader = "accepted";
+                    }
+                    catch (InvalidDataException e) { reader = e.Message; }
+                    string[] run = ScRun(root, "broken-" + (observed ? "on" : "off"), "Sk", 2, observed, new[] { "Sk", sk, broken });
+                    if (reader != reason || run[0] != "2" || run[1] != null || !run[2].Contains(reason))
+                        faults.Add((observed ? "observed" : "sites-off") + ": reader " + reader + "; run exit " + run[0] + (run[1] == null ? ", no trace" : ", a trace"));
+                }
+                return faults.Count == 0 ? null : string.Join(" | ", faults);
             });
 
             leg("parity script draw: an offset that is no direct call ends the run in error before it draws (injected-offset witness)", () =>

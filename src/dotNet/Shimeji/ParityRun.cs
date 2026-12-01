@@ -178,8 +178,12 @@ namespace DesktopAICompanion.Shimeji
         private readonly Dictionary<ScriptProgram, ScriptSite[]> _scriptSites = new Dictionary<ScriptProgram, ScriptSite[]>(ReferenceEqualityComparer.Instance);
 
         /// <summary>True once this map/4's every row was checked against its member's compiled programs and every drawing
-        /// program bound (Apply); false for a map/3.</summary>
-        public bool ScriptSitesBound { get; private set; }
+        /// program had its row (Apply), in either observation mode; false for a map/3.</summary>
+        public bool ScriptSitesVerified { get; private set; }
+
+        /// <summary>How many per-program call tables Apply installed: one per drawing program when observation is on,
+        /// none in sites-off (CONTRACT v1.5 12.5: no bound call table with observation disabled).</summary>
+        internal int ScriptSiteTableCount { get { return _scriptSites.Count; } }
 
         /// <summary>The call table bound to <paramref name="program"/>; false for a program this map binds none to.</summary>
         internal bool TryGetScriptSites(ScriptProgram program, out ScriptSite[] sites)
@@ -442,7 +446,7 @@ namespace DesktopAICompanion.Shimeji
         /// its offset; and every drawing program of the member has a row (missing). The table is bound by the program object
         /// (<see cref="TryGetScriptSites"/>). Reading a program's stored text and sites is passive: nothing is evaluated.
         /// </summary>
-        private void BindScriptSites(TickType type, XmlData.RootNode document)
+        private void BindScriptSites(TickType type, XmlData.RootNode document, bool install)
         {
             Dictionary<string, ScriptSlot> slots = CompiledScriptSlots(type, document);
             var named = new HashSet<string>(StringComparer.Ordinal);
@@ -478,12 +482,13 @@ namespace DesktopAICompanion.Shimeji
                     table[k] = new ScriptSite { RefKey = call.SourceRefKey, Attribute = call.SourceAttribute, SourceOrdinal = call.SourceOrdinal };
                 }
                 slot.Bound = true;
-                _scriptSites.Add(slot.Program, table);
+                // Validated in both modes; installed only with observation on (CONTRACT v1.5 12.5).
+                if (install) _scriptSites.Add(slot.Program, table);
             }
             foreach (KeyValuePair<string, ScriptSlot> s in slots)
                 if (!s.Value.Bound && s.Value.Program != null && s.Value.Program.RandomSites.Count > 0)
                     throw new InvalidDataException("parity map has no scriptDrawSites row for the program at '" + s.Key + "' (missing)");
-            ScriptSitesBound = true;
+            ScriptSitesVerified = true;
         }
 
         /// <summary>One soundParameters row as read (CONTRACT v1.4 draft P1-B): the location of a compiled Sound definition
@@ -895,7 +900,9 @@ namespace DesktopAICompanion.Shimeji
         /// not in it, and its poses would go unchecked. <paramref name="document"/> is the validated XML the type was
         /// compiled from: map/3's Sound rows are checked against its attribute text, never against compiled values
         /// (CONTRACT v1.4 draft P1-D), so the caller hands over both.</summary>
-        public void Apply(TickType type, XmlData.RootNode document)
+        /// <param name="installScriptSites">CONTRACT v1.5 12.5: false (sites-off) checks a map/4's scriptDrawSites exactly as
+        /// true does, refusing a malformed one, and installs no call table.</param>
+        public void Apply(TickType type, XmlData.RootNode document, bool installScriptSites = true)
         {
             if (document == null) throw new ArgumentNullException("document");
             string key;
@@ -933,7 +940,7 @@ namespace DesktopAICompanion.Shimeji
             if (Version == 4)
             {
                 ReadScriptRows();
-                BindScriptSites(type, document);
+                BindScriptSites(type, document, installScriptSites);
             }
         }
 
@@ -1336,7 +1343,7 @@ namespace DesktopAICompanion.Shimeji
             {
                 if (!_scriptSites || _maps.Count == 0) return false;
                 foreach (ParityMap map in _maps.Values)
-                    if (map.Version != 4 || !map.ScriptSitesBound) return false;
+                    if (map.Version != 4 || !map.ScriptSitesVerified) return false;
                 return true;
             }
         }
@@ -1642,7 +1649,7 @@ namespace DesktopAICompanion.Shimeji
             ParityMap map = null;
             if (!_scriptSites) unresolved = "map-absent";
             else if (owner == null) throw new TickAttributionException("tick " + _tick + " " + mascot.Sid + ": a script draw has no owner member to find a map by");
-            else if (!_maps.TryGetValue(owner.Name, out map) || (map.Version == 4 && !map.ScriptSitesBound)) unresolved = "map-absent";
+            else if (!_maps.TryGetValue(owner.Name, out map) || (map.Version == 4 && !map.ScriptSitesVerified)) unresolved = "map-absent";
             else if (map.Version != 4) unresolved = "map-legacy";
             else
             {
@@ -2603,7 +2610,8 @@ namespace DesktopAICompanion.Shimeji
         /// parity-map.json (or the reverse) is refused, not skipped: a member a Breed or Transform names that is absent
         /// from the world falls back to the parent's type (TickPacks), inside a trace that would look valid.
         /// </summary>
-        internal static List<KeyValuePair<TickType, ParityMap>> LoadPets(string petsDir, TextWriter log)
+        /// <param name="installScriptSites">False for a sites-off run: every map is still validated, no call table installed.</param>
+        internal static List<KeyValuePair<TickType, ParityMap>> LoadPets(string petsDir, TextWriter log, bool installScriptSites = true)
         {
             var loaded = new List<KeyValuePair<TickType, ParityMap>>();
             string[] petDirs;
@@ -2645,7 +2653,7 @@ namespace DesktopAICompanion.Shimeji
                     at = xmlPath;
                     TickType type = TickType.Compile(map.ImageSet, root);
                     at = mapPath;
-                    map.Apply(type, root);
+                    map.Apply(type, root, installScriptSites);
                     loaded.Add(new KeyValuePair<TickType, ParityMap>(type, map));
                 }
                 catch (Exception e) when (IsRefusal(e))
@@ -2819,7 +2827,7 @@ namespace DesktopAICompanion.Shimeji
                 List<KeyValuePair<TickType, ParityMap>> pets = null;
                 if (admission == null)
                 {
-                    pets = LoadPets(petsDir, log);
+                    pets = LoadPets(petsDir, log, scriptSites);
                     if (pets == null) return 2;
                 }
                 // The pack is hashed before the trace file is opened too, and for the same reason (N-bd-w6-coordinator-01).
@@ -2876,7 +2884,7 @@ namespace DesktopAICompanion.Shimeji
                         return 2;
                     }
                     log.WriteLine(ParityRunLog.InputAdmittedLine(ParityPolicyRegistry.VerifiedDigest, admission.Row, scenarioFile.Sha256, packSha256, runId));
-                    pets = LoadPets(petsDir, log);
+                    pets = LoadPets(petsDir, log, scriptSites);
                     if (pets == null)
                         return 2;
                 }
@@ -3186,6 +3194,12 @@ namespace DesktopAICompanion.Shimeji
         /// <summary>The world a parity run steps (and the window self-test's in-process parity legs, so they step the same
         /// one): an attribution fault ends the run instead of one companion (CONTRACT v1.5 12.2), so no draw or site is
         /// fabricated and nothing steps after it.</summary>
+        /// <summary>Test seam, null in the product (nothing outside the self-tests sets it): told with the pets a run loaded,
+        /// maps applied, before anything steps, so ShimejiWindowSelfTest can see how many call tables each map installed in
+        /// each observation mode. Per thread, so no test leaks it into another.</summary>
+        internal static Action<List<KeyValuePair<TickType, ParityMap>>> PetsLoaded { get { return _petsLoaded; } set { _petsLoaded = value; } }
+        [ThreadStatic] private static Action<List<KeyValuePair<TickType, ParityMap>>> _petsLoaded;
+
         internal static TickWorld ParityWorld(ITickEnvironment environment, ITickRandom random, ITickSettings settings, ITickObserver writer)
         {
             return new TickWorld(environment, random, settings, writer) { EndRunOnAttributionFault = true };
@@ -3197,6 +3211,8 @@ namespace DesktopAICompanion.Shimeji
         {
             {
                 JsonElement s = scenario.Root;
+                Action<List<KeyValuePair<TickType, ParityMap>>> loaded = PetsLoaded;
+                if (loaded != null) loaded(pets);
                 var maps = new Dictionary<string, ParityMap>(StringComparer.Ordinal);
                 var types = new List<TickType>();
                 foreach (KeyValuePair<TickType, ParityMap> pet in pets)

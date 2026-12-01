@@ -204,7 +204,7 @@ namespace DesktopAICompanion.Shimeji
                     bound.Add(p.Key + (sites == null ? " none" : " [" + string.Join(", ", described) + "]"));
                 }
                 string boundText = string.Join("; ", bound);
-                check(witnessFault == null && witness.Version == 4 && witness.ScriptSitesBound && boundText == "edge:1:0 [Condition[1] Condition 1]; "
+                check(witnessFault == null && witness.Version == 4 && witness.ScriptSitesVerified && boundText == "edge:1:0 [Condition[1] Condition 1]; "
                       + "behaviour:10:Duration [Behavior[1] Duration 1]; edge:10:0 [BehaviorReference[1] Condition 1]; "
                       + "child:20:0:Draggable [ActionReference[1] Draggable 1]; action:30:Draggable [Action[2] Draggable 1, Action[2] Draggable 2]; "
                       + "guard:30:when [Action[2] Condition 1]; guard:30:duration [Action[2] Duration 1]; guard:30:draggable [Action[2] Draggable 1]; "
@@ -219,7 +219,7 @@ namespace DesktopAICompanion.Shimeji
                 catch (Exception e) { legacyFault = e.GetType().Name + ": " + e.Message; }
                 // A map/3 holding scriptDrawSites stays refused by map/3's own unknown-property rule, which the existing label
                 // "parity map/3: an unknown top-level property is refused" pins; a second label here would fail beside it.
-                check(legacyFault == null && legacy.Version == 3 && !legacy.ScriptSitesBound,
+                check(legacyFault == null && legacy.Version == 3 && !legacy.ScriptSitesVerified,
                     "parity map/3: WITNESS a map/3 still binds beside map/4, as legacy, with no call table (" + (legacyFault ?? "version " + legacy.Version) + ")");
                 exact("parity map/4: an unknown top-level property is refused by the map/4 rule", SdMap(table(complete), extra: ",\"extra\":1"),
                     "parity map has the top-level property 'extra'; map/4 allows only schema, imageSet, frames, actions, children, behaviours, sourceNames, poses, soundParameters and scriptDrawSites");
