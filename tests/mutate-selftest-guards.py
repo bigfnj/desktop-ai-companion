@@ -34015,6 +34015,28 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "update footer: an offered update is a focusable Hyperlink that UI Automation can invoke"),
+    # F-A34: a tray question is charged time it was not counting again. Three intervals, one case each, each run alone: a
+    # RunsWhileHeld question from its ask (here: from when it reached the card, so one held and never shown is charged the
+    # whole gap), an ordinary one from when it reached the card (Codex A's case; here: from its ask), and a clock that stepped
+    # back behind that moment (here: the clamp removed, so time is credited back).
+    ("pfhost: F-A34 a held RunsWhileHeld question is charged the gap before it was asked again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                DateTimeOffset countingSince = e.RunsWhileHeld ? e.AskedUtc : e.ShownUtc;\n",
+     b"                DateTimeOffset countingSince = e.ShownUtc;\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: a question is charged only for time after it was asked"),
+    ("pfhost: F-A34 an ordinary question is charged the time it waited held before reaching the card again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                DateTimeOffset countingSince = e.RunsWhileHeld ? e.AskedUtc : e.ShownUtc;\n",
+     b"                DateTimeOffset countingSince = e.RunsWhileHeld ? e.AskedUtc : e.AskedUtc;\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: an ordinary question is charged only for time on the card"),
+    ("pfhost: F-A34 a clock that steps back credits a question time again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                if (counted < TimeSpan.Zero) counted = TimeSpan.Zero;\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: a clock that steps back charges nothing"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
