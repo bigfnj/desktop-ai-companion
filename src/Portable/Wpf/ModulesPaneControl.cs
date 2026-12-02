@@ -559,7 +559,9 @@ namespace DesktopAICompanion.Wpf
             if (loaded == null) return null;
             foreach (IModule m in loaded)
             {
-                if (m == null || m.Info == null) continue;
+                // SafeInfo, not m.Info (marathon 2026-12-01, F-A38): a module before the requested folder whose third-party
+                // getter throws used to end the walk, and LiveLoadedInfo's catch then gave a healthy row no info.
+                if (m == null || SafeInfo(m) == null) continue;
                 string from = LoadedFolderOf(m);
                 if (string.Equals(from ?? m.Info.Id, folder, StringComparison.OrdinalIgnoreCase))
                     return m.Info;
@@ -577,6 +579,13 @@ namespace DesktopAICompanion.Wpf
         }
 
         /// <summary>The name of the folder <paramref name="module"/>'s assembly was loaded from, or null when it has no location.</summary>
+        /// <summary>A loaded module's Info, or null when its getter throws (F-A38).</summary>
+        private static ModuleInfo SafeInfo(IModule module)
+        {
+            try { return module.Info; }
+            catch { return null; }
+        }
+
         internal static string LoadedFolderOf(IModule module)
         {
             string location = module.GetType().Assembly.Location;

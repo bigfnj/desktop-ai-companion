@@ -34053,6 +34053,22 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "module updates: an equal version spelt with more components is not an update"),
+    # F-A38: one module's throwing metadata getter aborts the weekly scan, and hides the next module's pane row, again.
+    ("pfhost: F-A38 scan: a throwing metadata getter aborts the whole weekly scan again",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleUpdateScan.cs"),
+     b"                try { info = module == null ? null : module.Info; }\n"
+     b"                catch { continue; }\n",
+     b"                info = module == null ? null : module.Info;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module updates: a module whose metadata getter throws costs only its own offer"),
+    ("pfhost: F-A38 pane: a throwing metadata getter hides the next module's row again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b"                if (m == null || SafeInfo(m) == null) continue;\n",
+     b"                if (m == null || m.Info == null) continue;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "modules pane: a module whose metadata getter throws does not hide the next module's row"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

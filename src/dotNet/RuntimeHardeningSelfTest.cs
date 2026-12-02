@@ -2629,6 +2629,41 @@ namespace DesktopAICompanion
                         Plugins.ModuleUpdateScan.FindUpdate(spelt, "threepart", "1.1.9") != null);
                 }
 
+                // F-A38 (marathon 2026-12-01): one module's metadata getter that throws after admission aborted the weekly
+                // update scan for every module, and hid the next module's live info from the Modules pane. Fake modules only.
+                {
+                    var healthyCatalog = new RemoteCatalog();
+                    healthyCatalog.Modules.Add(new CatalogModule { Id = "healthy", Name = "Healthy", Version = "2.0.0" });
+                    var healthy = new FixedInfoModule("healthy", "1.0.0");
+                    var throwing = new ThrowingInfoModule();
+                    Func<DesktopAICompanion.Modules.IModule[], string> scan = delegate (DesktopAICompanion.Modules.IModule[] loaded)
+                    {
+                        try { return Plugins.ModuleUpdateScan.Describe(Plugins.ModuleUpdateScan.FindUpdates(healthyCatalog, loaded, "99.0.0", null)); }
+                        catch (Exception ex) { return "threw " + ex.GetType().Name; }
+                    };
+                    string throwingFirst = scan(new DesktopAICompanion.Modules.IModule[] { throwing, healthy });
+                    string throwingLast = scan(new DesktopAICompanion.Modules.IModule[] { healthy, throwing });
+                    Check("module updates: a module whose metadata getter throws costs only its own offer (first '" + throwingFirst +
+                          "', last '" + throwingLast + "')",
+                        throwingFirst == "Healthy 2.0.0" && throwingLast == "Healthy 2.0.0");
+                    string folder = Wpf.ModulesPaneControl.LoadedFolderOf(healthy);
+                    Func<DesktopAICompanion.Modules.IModule[], string> paneInfo = delegate (DesktopAICompanion.Modules.IModule[] loaded)
+                    {
+                        try
+                        {
+                            DesktopAICompanion.Modules.ModuleInfo info = Wpf.ModulesPaneControl.LoadedInfoIn(loaded, folder);
+                            return info == null ? "none" : info.Id + " " + info.Version;
+                        }
+                        catch (Exception ex) { return "threw " + ex.GetType().Name; }
+                    };
+                    string paneThrowingFirst = paneInfo(new DesktopAICompanion.Modules.IModule[] { throwing, healthy });
+                    Check("modules pane: a module whose metadata getter throws does not hide the next module's row ('" + paneThrowingFirst + "')",
+                        paneThrowingFirst == "healthy 1.0.0");
+                    Check("module updates: WITNESS the healthy module alone is offered its update and has its row",
+                        scan(new DesktopAICompanion.Modules.IModule[] { healthy }) == "Healthy 2.0.0" &&
+                        paneInfo(new DesktopAICompanion.Modules.IModule[] { healthy }) == "healthy 1.0.0");
+                }
+
                 // F-B22 (marathon 2026-12-01): the tray presence schedule's last line. A positive repair count won before the
                 // final reading was asked whether it was known, so an INCONCLUSIVE last reading after one or three re-adds was
                 // logged "recovered", which told the operator the icon was back when nothing said so. The verdict is given the
@@ -2816,6 +2851,30 @@ namespace DesktopAICompanion
         /// before anything is saved, nothing is saved when the side file cannot be written, a side file holding other
         /// text is never overwritten, and the launch line and the persist-failure warning say only what is true.
         /// </summary>
+        /// <summary>A loaded module whose metadata getter throws, as a third-party getter can after admission (F-A38).</summary>
+        private sealed class ThrowingInfoModule : DesktopAICompanion.Modules.IModule
+        {
+            public DesktopAICompanion.Modules.ModuleInfo Info
+            {
+                get { throw new InvalidOperationException("metadata getter fails (hardening self-test fixture, F-A38)"); }
+            }
+            public void Init(DesktopAICompanion.Modules.IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>A loaded module reporting a fixed id and version (F-A38).</summary>
+        private sealed class FixedInfoModule : DesktopAICompanion.Modules.IModule
+        {
+            private readonly DesktopAICompanion.Modules.ModuleInfo _info;
+            public FixedInfoModule(string id, string version)
+            {
+                _info = new DesktopAICompanion.Modules.ModuleInfo { Id = id, Name = id, Version = version };
+            }
+            public DesktopAICompanion.Modules.ModuleInfo Info { get { return _info; } }
+            public void Init(DesktopAICompanion.Modules.IHost host) { }
+            public void Shutdown() { }
+        }
+
         private static void CheckActiveCompanionSource(Action<string, bool> check, StringBuilder sb)
         {
             Func<string, string, string, string> pet = (petname, title, body) =>

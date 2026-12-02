@@ -77,10 +77,15 @@ namespace DesktopAICompanion.Plugins
             if (catalog == null || loadedModules == null) return offers;
             foreach (IModule module in loadedModules)
             {
-                if (module == null || module.Info == null) continue;
-                CatalogModule newer = FindUpdate(catalog, module.Info.Id, module.Info.Version);
+                // Read once, inside this module's own try (marathon 2026-12-01, F-A38): Info is a third-party getter, and one
+                // that threw after admission aborted the whole weekly scan, so every other module lost its offer too.
+                ModuleInfo info;
+                try { info = module == null ? null : module.Info; }
+                catch { continue; }
+                if (info == null) continue;
+                CatalogModule newer = FindUpdate(catalog, info.Id, info.Version);
                 if (newer == null) continue;
-                var offer = new ModuleUpdateOffer { Offered = newer, InstalledVersion = module.Info.Version };
+                var offer = new ModuleUpdateOffer { Offered = newer, InstalledVersion = info.Version };
                 string requirement;
                 if (!ModuleHostRequirement.IsSatisfied(hostVersion, newer.MinHostVersion, out requirement))
                 {
