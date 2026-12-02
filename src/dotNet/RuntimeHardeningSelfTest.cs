@@ -2612,6 +2612,23 @@ namespace DesktopAICompanion
                     finally { try { Directory.Delete(catalogRoots, true); } catch { } }
                 }
 
+                // F-A43 (marathon 2026-12-01): the module update rule compared System.Version values whose absent components
+                // read -1, so an equal version spelt with one more part was an update for ever.
+                {
+                    var spelt = new RemoteCatalog();
+                    spelt.Modules.Add(new CatalogModule { Id = "fourpart", Name = "Four Part", Version = "1.2.0.0" });
+                    spelt.Modules.Add(new CatalogModule { Id = "threepart", Name = "Three Part", Version = "1.2.0" });
+                    spelt.Modules.Add(new CatalogModule { Id = "revision", Name = "Revision", Version = "1.2.0.1" });
+                    bool fourAsThree = Plugins.ModuleUpdateScan.FindUpdate(spelt, "fourpart", "1.2.0") != null;
+                    bool threeAsTwo = Plugins.ModuleUpdateScan.FindUpdate(spelt, "threepart", "1.2") != null;
+                    Check("module updates: an equal version spelt with more components is not an update (1.2.0 vs 1.2.0.0 offered " +
+                          fourAsThree + ", 1.2 vs 1.2.0 offered " + threeAsTwo + ")",
+                        !fourAsThree && !threeAsTwo);
+                    Check("module updates: WITNESS a real fourth-component update and a real minor update are still offered",
+                        Plugins.ModuleUpdateScan.FindUpdate(spelt, "revision", "1.2.0") != null &&
+                        Plugins.ModuleUpdateScan.FindUpdate(spelt, "threepart", "1.1.9") != null);
+                }
+
                 // F-B22 (marathon 2026-12-01): the tray presence schedule's last line. A positive repair count won before the
                 // final reading was asked whether it was known, so an INCONCLUSIVE last reading after one or three re-adds was
                 // logged "recovered", which told the operator the icon was back when nothing said so. The verdict is given the

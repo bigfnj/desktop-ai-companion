@@ -34045,6 +34045,14 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "pet catalog: an incomplete bundled folder does not hide the library's complete copy of the same id"),
+    # F-A43: module versions are compared unpadded again, so 1.2.0.0 is an update over 1.2.0 for ever.
+    ("pfhost: F-A43 an equal module version spelt with more components is an update again",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleUpdateScan.cs"),
+     b"                return Padded(offered) > Padded(installed) ? m : null;\n",
+     b"                return offered > installed ? m : null;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module updates: an equal version spelt with more components is not an update"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
