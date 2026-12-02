@@ -7641,7 +7641,7 @@ foreach ($w14R in $w14Real) {
 $hpRun = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Shimeji\ParityRun.cs') -Raw)
 $hpRegistry = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Shimeji\ParityPolicyRegistry.cs') -Raw)
 $hpMembers = @("`n        public ", "`n        internal ", "`n        private ")
-$hpCore = Get-MethodBody $hpRun ("internal static int Run(ScenarioFile scenarioFile, string petsDir, string tracePath, Dictionary<string, string> build, TextWriter log, bool traceOff,`n            ParityLoadedEngine engine, bool synthetic)") $hpMembers
+$hpCore = Get-MethodBody $hpRun ("internal static int Run(ScenarioFile scenarioFile, string petsDir, string tracePath, Dictionary<string, string> build, TextWriter log, bool traceOff,`n            ParityLoadedEngine engine, bool synthetic, bool scriptSites = true)") $hpMembers
 $hpPaths = Get-MethodBody $hpRun ("internal static int Run(string scenarioPath, string petsDir, string tracePath, Dictionary<string, string> build, TextWriter log, bool traceOff,`n            ParityEnginePaths paths)") $hpMembers
 $hpExecute = Get-MethodBody $hpRun 'internal static int Execute(string[] args, int at, TextWriter log, System.Reflection.Assembly stamped, bool isolated)' $hpMembers
 $hpFile = Get-MethodBody $hpRun 'internal sealed class ScenarioFile' @("`n        }")
@@ -7679,9 +7679,9 @@ Assert-True ($hpEnsure -ge 0 -and $hpFind -gt $hpEnsure -and [regex]::Matches($h
 $hpPackHash = $hpCore.IndexOf('packSha256 = PackSha256(packDir);', [StringComparison]::Ordinal)
 $hpPackCompare = $hpCore.IndexOf('if (!string.Equals(packSha256, admission.Row.PackSha256, StringComparison.Ordinal))', [StringComparison]::Ordinal)
 $hpAdmittedLine = $hpCore.IndexOf('ParityRunLog.InputAdmittedLine(', [StringComparison]::Ordinal)
-$hpLoads = [regex]::Matches($hpCore, 'LoadPets\(petsDir, log\)')
+$hpLoads = [regex]::Matches($hpCore, 'LoadPets\(petsDir, log, scriptSites\)')
 $hpAdmittedLoad = if ($hpLoads.Count -eq 2) { $hpLoads[1].Index } else { -1 }
-Assert-True ($hpLoads.Count -eq 2 -and $hpCore -cmatch 'if \(admission == null\)\s*\{\s*pets = LoadPets\(petsDir, log\);' -and
+Assert-True ($hpLoads.Count -eq 2 -and $hpCore -cmatch 'if \(admission == null\)\s*\{\s*pets = LoadPets\(petsDir, log, scriptSites\);' -and
              $hpPackHash -gt $hpLoads[0].Index -and $hpAdmittedLoad -gt $hpPackHash) (
     'host-policy-1: the admitted branch hashes the pack before LoadPets, the legacy branch keeps pets first (H step 6)')
 Assert-True ([regex]::Matches($hpCore, 'InputAdmittedLine\(').Count -eq 1 -and $hpPackCompare -gt $hpPackHash -and $hpAdmittedLine -gt $hpPackCompare -and
