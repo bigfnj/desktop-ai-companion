@@ -218,15 +218,15 @@ The marathon's Phase F audit (most F-A ids found by Codex A and every F-B id by 
 the exceptions) and the items the marathon raised beyond its brief. Every Phase F id closed so far has one row in
 [`docs/backlog-20261201-ledger.md`](docs/backlog-20261201-ledger.md); the ids below are open, and no fix described below
 is on master. Paths that start with lanes/ or runs/ are in the marathon-1201 evidence folder, outside the repository;
-"DECISIONS n" is a row of that folder's DECISIONS.md. Lane states are a snapshot of 2026-12-02, after the AgentBroker
-1.10.13 publish; a later lane commit is not reflected here.
+"DECISIONS n" is a row of that folder's DECISIONS.md. Lane states are a snapshot taken at 2026-12-02 14:09Z, after
+AgentBroker 1.10.13 was published (STATE 2026-12-02 13:49Z); a lane commit or review after that cutoff is not reflected here.
 
 ### Phase F: fixed and approved on a lane that has not merged
 
 Each closes when its lane merges, with its commit and mutation result in the ledger: FIXED, except F-A17, a comment-only
 change that no mutation can kill, whose entry says what evidence there is. The AgentBroker and ModuleKit
-lanes wait for AgentBroker 1.10.13 to publish (DECISIONS 40: until then no merge may touch the AgentBroker watch set) and
-ride the 1.10.14 all-zip round. lane/1201-fbbroker (tip 8beb1d99) was fixed by Codex A and approved by Codex B, its finder
+lanes were held until AgentBroker 1.10.13 was published (DECISIONS 40: until then no merge could touch the AgentBroker watch
+set), which happened on 2026-12-02 (STATE 13:49Z); they now wait to merge and ride the 1.10.14 all-zip round. lane/1201-fbbroker (tip 8beb1d99) was fixed by Codex A and approved by Codex B, its finder
 (lanes/fbbroker/DISPOSITIONS.md, lanes/broker/REVIEW-fbbroker.md); the run folders named in its entries are under
 lanes/fbbroker. lane/1201-modkit (tip 3ead1fe1) was approved commit by commit by a Claude reviewer (lanes/modkit/REVIEW.md;
 DECISIONS 32, 35, 36). The lane/1201-pfhost fixes were approved by Codex A, their finder (lanes/pfhost/REVIEW-codexA.md),
@@ -254,7 +254,7 @@ and are planned for host 1.14.0 (RESUME-0355). Line references are at the audit 
 ### Phase F: open on lane/1201-pfhost
 
 Verified by reproduction at 80ce50f7 by a Claude verifier, which kept F-A32, F-A37 and F-A40 Medium and rated the rest Low
-on reach (lanes/audit/phaseF-codexA-2-VERIFIED.md; DECISIONS 39). As of 2026-12-02 none of these has a commit on the lane; each
+on reach (lanes/audit/phaseF-codexA-2-VERIFIED.md; DECISIONS 39). At the 14:09Z cutoff none of these had a commit on the lane; each
 Next is the lane's written plan (lanes/pfhost/RESULT.md). Line references are at 80ce50f7.
 
 - ⬜ **N-audit-1201-F-A33** [low/host-plugins] Startup can erase another instance's newly queued module update: PendingModuleUpdates snapshots the marker before applying updates and then replaces or deletes the file from that snapshot (src/dotNet/Plugins/PendingModuleUpdates.cs:166, :202, :207), while MarkForUpdate reads and writes the same file (:103, :113). Next: re-read the marker at the end of ProcessPending and remove only the ids it completed, ideally under a CrossSessionLock shared with MarkForUpdate; PendingModuleRemovals needs the same.
@@ -267,8 +267,8 @@ Next is the lane's written plan (lanes/pfhost/RESULT.md). Line references are at
 
 ### Phase F: open on lane/1201-pfshim
 
-Verified at 80ce50f7 by a Claude verifier, which rated all ten Low (lanes/audit/phaseF-codexA-1-VERIFIED.md). As of
-2026-12-02 the lane holds F-A22's dc4019cd and 51b53d8e and F-A23's 1e80a225, both under REWORK; the rest are as the
+Verified at 80ce50f7 by a Claude verifier, which rated all ten Low (lanes/audit/phaseF-codexA-1-VERIFIED.md). At the
+14:09Z cutoff the lane held F-A22's dc4019cd and 51b53d8e and F-A23's 1e80a225, both under REWORK; the rest are as the
 lane's pause note left them (lanes/pfshim/PAUSE.md), and the dispositions it plans are plans, not decisions. Line references are at 80ce50f7.
 
 - 📌 **N-audit-1201-F-A22** [low/converter] A failed classic conversion could replace the user's existing XML: both CLI routes write the new XML before its residue report, and an I/O failure between them is not handled (tools/ShimejiConvert/Program.cs:946, :948; bundle route :905, :907). lane/1201-pfshim dc4019cd publishes the XML and its residue as one owned pair, and fixup 51b53d8e creates the ownership file exclusively, so a file already there is never deleted: Codex A approved that ownership rework, and the mutant reopening it with OpenOrCreate FIRED CLI_PAIR_STRAY_OWNERSHIP_FILE alone (commit message). The overall verdict on 51b53d8e is still REWORK (Codex A, 14:09 UTC): the private staging name appends 41 characters to the caller's file name, so a name the 255-character component limit allowed at 7e4d430d now fails with exit 1 (first failing case tested: a 203-character XML leaf beside its 215-character residue leaf) (lanes/pfshim/REVIEW-codexA.md). Next: short, unique staging names in the same folder, independent of the final name's length, keeping the two-writer behaviour, the rollback and the cleanup.

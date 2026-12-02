@@ -7,8 +7,8 @@ DECLINED-MEASURED (a number), ACCEPTED-RECORDED (the owner's decision). Rows are
 Rows named N-audit-1201-F-A<n> and N-audit-1201-F-B<n> are the marathon's Phase F audit findings F-A<n> and F-B<n>. The
 series letter does not name the finder: most F-A ids came from Codex A and every F-B id from Codex B, but F-A21 was found
 by the independent Claude verifier and verified by Codex A (DECISIONS 23), and the lead filed F-A47 to F-A51 (DECISIONS 41,
-42; STATE 2026-12-02 13:49Z). Each row
-or entry says who found it where that differs. The work ran under the rule that a finder never verifies its own finding
+42; STATE 2026-12-02 13:49Z). The 1.10.13 release agent found F-A47 and F-A49 in its gate on e780b606. The lead found
+F-A48, F-A50 and F-A51 and filed all five. Each row or entry says who found it where that differs. The work ran under the rule that a finder never verifies its own finding
 and a fixer never reviews its own fix (marathon-1201 DECISIONS 14, 15, 17). The Phase F ids still open are in BACKLOG.md under "Filed by the
 2026-12-01 backlog marathon". An ACCEPTED-RECORDED row from this marathon that says "lead decision" awaits the owner's
 review. Paths that start with lanes/ or runs/ are in the marathon-1201 evidence folder, outside the repository. Unless a
