@@ -34069,6 +34069,24 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "modules pane: a module whose metadata getter throws does not hide the next module's row"),
+    # F-A41: a failed header read is cached as "no name" again, by path (the swallowing catch put back) or by id.
+    ("pfhost: F-A41 path: a failed header read is cached as no name again",
+     COMPANION_CATALOG,
+     b"            HeaderFileReads++;\n"
+     b"            return HeaderNameFromText(ReadHeaderText(xmlPath));\n",
+     b"            HeaderFileReads++;\n"
+     b"            try { return HeaderNameFromText(ReadHeaderText(xmlPath)); } catch { return null; }\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: a header that could not be read is not cached, by path or by id"),
+    ("pfhost: F-A41 id: a label from a failed header read is cached for the session again",
+     COMPANION_CATALOG,
+     b"            if (!unavailable)\n"
+     b"                lock (HeaderNameCache) HeaderNameCache[id] = resolved;\n",
+     b"            lock (HeaderNameCache) HeaderNameCache[id] = resolved;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: a header that could not be read is not cached, by path or by id"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

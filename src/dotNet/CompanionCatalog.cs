@@ -107,6 +107,12 @@ namespace DesktopAICompanion
         /// </summary>
         internal static string DisplayNameForId(string id)
         {
+            return DisplayNameForId(id, AppPaths.LibraryPetsDirectory, AppPaths.BundledPetsDirectory);
+        }
+
+        /// <summary>As <see cref="DisplayNameForId(string)"/> over the roots given: the self-test's seam (F-A41).</summary>
+        internal static string DisplayNameForId(string id, string libraryRoot, string bundledRoot)
+        {
             if (string.IsNullOrEmpty(id)) return PrettyName(id);
             // The built-in has no folder to read a header from, and PrettyName upper-cases the first letter
             // of a folder id -- so the default pet would read "ESheep". Return the id's own casing.
@@ -115,8 +121,12 @@ namespace DesktopAICompanion
             lock (HeaderNameCache)
                 if (HeaderNameCache.TryGetValue(id, out cached)) return cached;
 
-            string resolved = DisplayName(id, ReadHeaderNameForId(id));
-            lock (HeaderNameCache) HeaderNameCache[id] = resolved;
+            bool unavailable;
+            string resolved = DisplayName(id, ReadHeaderNameForId(id, libraryRoot, bundledRoot, out unavailable));
+            // A header that could not be READ is not cached (marathon 2026-12-01, F-A41): this cache is cleared only by
+            // Forget or a restart, so one held read used to show the folder label for the rest of the session.
+            if (!unavailable)
+                lock (HeaderNameCache) HeaderNameCache[id] = resolved;
             return resolved;
         }
 
@@ -150,15 +160,16 @@ namespace DesktopAICompanion
 
         /// <summary>The pet's own header name, located the same way <see cref="TryReadPetXml"/> locates its
         /// xml (library root first, then bundled), or null when the pet is not on disk.</summary>
-        private static string ReadHeaderNameForId(string id)
+        private static string ReadHeaderNameForId(string id, string libraryRoot, string bundledRoot, out bool unavailable)
         {
+            unavailable = false;
             if (!SecureDownload.IsSafeId(id)) return null;
-            foreach (string root in new[] { AppPaths.LibraryPetsDirectory, AppPaths.BundledPetsDirectory })
+            foreach (string root in new[] { libraryRoot, bundledRoot })
             {
                 if (string.IsNullOrEmpty(root)) continue;
                 string path = Path.Combine(root, id, "animations.xml");
                 if (!File.Exists(path)) continue;
-                return ReadHeaderName(path);
+                return ReadHeaderName(path, out unavailable);
             }
             return null;
         }
@@ -193,6 +204,16 @@ namespace DesktopAICompanion
         /// </summary>
         internal static string ReadHeaderName(string xmlPath)
         {
+            bool unavailable;
+            return ReadHeaderName(xmlPath, out unavailable);
+        }
+
+        /// <summary>As <see cref="ReadHeaderName(string)"/>, saying whether the file could not be read (F-A41). A failed read
+        /// throws out of ReadHeaderNameUncached before the cache store below, so it answers null without being cached and
+        /// the next look reads the file again; a header that was read and holds no name is cached as before.</summary>
+        private static string ReadHeaderName(string xmlPath, out bool unavailable)
+        {
+            unavailable = false;
             try
             {
                 var info = new FileInfo(xmlPath);
@@ -209,7 +230,7 @@ namespace DesktopAICompanion
                     HeaderByPath[xmlPath] = new CachedHeader { WrittenUtc = writtenUtc, Length = length, Name = name };
                 return name;
             }
-            catch { return null; }
+            catch { unavailable = true; return null; }
         }
 
         private sealed class CachedHeader { public DateTime WrittenUtc; public long Length; public string Name; }
@@ -226,14 +247,13 @@ namespace DesktopAICompanion
         /// </summary>
         internal const int HeaderReadBoundChars = CompanionXmlValidator.MaximumIconBytes * 4 / 3 + 70 * 1024;
 
+        /// <summary>Throws on an I/O failure (marathon 2026-12-01, F-A41). It used to answer null, the answer for a header with
+        /// no name, and the caller cached that null under the file's length and write time, which a transient hold (an
+        /// antivirus or sync client) does not change, so the pet showed its folder label for the rest of the session.</summary>
         private static string ReadHeaderNameUncached(string xmlPath)
         {
-            try
-            {
-                HeaderFileReads++;
-                return HeaderNameFromText(ReadHeaderText(xmlPath));
-            }
-            catch { return null; }
+            HeaderFileReads++;
+            return HeaderNameFromText(ReadHeaderText(xmlPath));
         }
 
         /// <summary>The start of an animations.xml up to its &lt;/header&gt; (or the bound): what the header name and the

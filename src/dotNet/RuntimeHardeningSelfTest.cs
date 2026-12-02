@@ -2664,6 +2664,37 @@ namespace DesktopAICompanion
                         paneInfo(new DesktopAICompanion.Modules.IModule[] { healthy }) == "healthy 1.0.0");
                 }
 
+                // F-A41 (marathon 2026-12-01): a header read that failed (a transient hold) was cached as "no name", by path
+                // under the file's unchanged length and write time, and by id until Forget or a restart. Scratch root under
+                // TEMP; the id is Forgotten afterwards.
+                {
+                    string headerRoot = Path.Combine(Path.GetTempPath(), "dp-fa41-selftest-" + Guid.NewGuid().ToString("N"));
+                    string petId = "dp_fa41_" + Guid.NewGuid().ToString("N").Substring(0, 12);
+                    try
+                    {
+                        string petDir = Path.Combine(headerRoot, petId);
+                        Directory.CreateDirectory(petDir);
+                        string petXml = Path.Combine(petDir, "animations.xml");
+                        File.WriteAllText(petXml, "<?xml version=\"1.0\"?><animations><header><petname>Atlas</petname></header></animations>");
+                        string heldPath, heldId;
+                        using (new FileStream(petXml, FileMode.Open, FileAccess.Read, FileShare.None))
+                        {
+                            heldPath = CompanionCatalog.ReadHeaderName(petXml);
+                            heldId = CompanionCatalog.DisplayNameForId(petId, headerRoot, null);
+                        }
+                        string afterPath = CompanionCatalog.ReadHeaderName(petXml);
+                        string afterId = CompanionCatalog.DisplayNameForId(petId, headerRoot, null);
+                        Check("pet names: a header that could not be read is not cached, by path or by id (held: " + (heldPath ?? "null") +
+                              ", '" + heldId + "'; released: " + (afterPath ?? "null") + ", '" + afterId + "')",
+                            heldPath == null && afterPath == "Atlas" && afterId == "Atlas");
+                    }
+                    finally
+                    {
+                        CompanionCatalog.Forget(petId);
+                        try { Directory.Delete(headerRoot, true); } catch { }
+                    }
+                }
+
                 // F-B22 (marathon 2026-12-01): the tray presence schedule's last line. A positive repair count won before the
                 // final reading was asked whether it was known, so an INCONCLUSIVE last reading after one or three re-adds was
                 // logged "recovered", which told the operator the icon was back when nothing said so. The verdict is given the
