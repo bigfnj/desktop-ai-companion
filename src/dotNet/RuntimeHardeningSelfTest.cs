@@ -2725,6 +2725,74 @@ namespace DesktopAICompanion
                         oneNew == "offers 'Healthy 2.0.0', not stamped, quiet '-'");
                 }
 
+                // F-A42 (marathon 2026-12-01): the header name was found by a literal search for <petname>, so a commented-out
+                // name won, a character reference stayed literal and a CDATA name came back as markup. Compared with XDocument
+                // on the same strings, with plain and &amp; controls.
+                {
+                    string[] headerDocs =
+                    {
+                        "<animations><header><!-- <petname>Old</petname> --><petname>Atlas</petname></header></animations>",
+                        "<animations><header><petname>R&#38;D</petname></header></animations>",
+                        "<animations><header><petname><![CDATA[R&D]]></petname></header></animations>",
+                        "<animations><header><petname>Atlas</petname></header></animations>",
+                        "<animations><header><petname>R&amp;D</petname></header></animations>",
+                    };
+                    var headerMismatches = new StringBuilder();
+                    foreach (string doc in headerDocs)
+                    {
+                        string fromCatalog = CompanionCatalog.HeaderNameFromText(doc);
+                        System.Xml.Linq.XElement petElement = System.Xml.Linq.XDocument.Parse(doc).Root.Element("header").Element("petname");
+                        string fromXml = petElement == null ? null : petElement.Value;
+                        if (fromCatalog != fromXml) headerMismatches.Append("[" + (fromCatalog ?? "null") + " vs " + (fromXml ?? "null") + "] ");
+                    }
+                    Check("pet names: a header is read as XML: a commented-out name, a character reference and CDATA give what XDocument gives (" +
+                          (headerMismatches.Length == 0 ? "all agree" : headerMismatches.ToString().Trim()) + ")",
+                        headerMismatches.Length == 0);
+                }
+
+                // F-A42, Codex A's case from disk: the shipped default pet with a valid 34,000-character comment right inside
+                // <header>, a literal </header> near its start. The file-backed read stopped at that raw </header> and found no
+                // name. Scratch files under TEMP, removed after; the plain-comment copy is the control.
+                {
+                    string commentRoot = Path.Combine(Path.GetTempPath(), "dp-fa42-selftest-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        Directory.CreateDirectory(commentRoot);
+                        string shipped = Properties.Resources.animations;
+                        int headerOpen = shipped.IndexOf("<header", StringComparison.Ordinal);
+                        int insertAt = headerOpen < 0 ? -1 : shipped.IndexOf('>', headerOpen) + 1;
+                        string bulk = new string('x', 34000 - "<!-- </header>  -->".Length);
+                        string holdingPath = Path.Combine(commentRoot, "holding.xml"), plainPath = Path.Combine(commentRoot, "plain.xml");
+                        File.WriteAllText(holdingPath, shipped.Insert(insertAt, "<!-- </header> " + bulk + " -->"), new UTF8Encoding(false));
+                        File.WriteAllText(plainPath, shipped.Insert(insertAt, "<!-- " + bulk + " -->"), new UTF8Encoding(false));
+                        // By local name: the shipped document declares a default namespace.
+                        System.Xml.Linq.XElement shippedHeader = null, shippedPet = null;
+                        foreach (System.Xml.Linq.XElement e in System.Xml.Linq.XDocument.Load(holdingPath).Root.Elements())
+                            if (e.Name.LocalName == "header") { shippedHeader = e; break; }
+                        if (shippedHeader != null)
+                            foreach (System.Xml.Linq.XElement e in shippedHeader.Elements())
+                                if (e.Name.LocalName == "petname") { shippedPet = e; break; }
+                        string expected = shippedPet == null ? null : shippedPet.Value;
+                        string fromHolding = CompanionCatalog.ReadHeaderName(holdingPath);
+                        string fromPlain = CompanionCatalog.ReadHeaderName(plainPath);
+                        Check("pet names: from disk, a comment in the header holding </header> does not cut the header short ('" +
+                              (fromHolding ?? "null") + "', plain '" + (fromPlain ?? "null") + "', XDocument '" + (expected ?? "null") + "')",
+                            expected != null && fromHolding == expected && fromPlain == expected);
+                        // Codex A's second case: a valid 771,000-character comment IMMEDIATELY after the complete </petname>,
+                        // past the read bound. A reader that moves past </petname> before keeping its text skips into that
+                        // comment, runs out at the bound and gives the title instead.
+                        int petClose = shipped.IndexOf("</petname>", StringComparison.Ordinal);
+                        string afterPath = Path.Combine(commentRoot, "after-petname.xml");
+                        File.WriteAllText(afterPath, shipped.Insert(petClose + "</petname>".Length, "<!--" + new string('x', 771000) + "-->"),
+                            new UTF8Encoding(false));
+                        string fromAfter = CompanionCatalog.ReadHeaderName(afterPath);
+                        Check("pet names: from disk, a long comment right after </petname> does not lose the petname to the title ('" +
+                              (fromAfter ?? "null") + "', XDocument '" + (expected ?? "null") + "')",
+                            petClose > 0 && expected != null && fromAfter == expected);
+                    }
+                    finally { try { Directory.Delete(commentRoot, true); } catch { } }
+                }
+
                 // F-A41 (marathon 2026-12-01): a header read that failed (a transient hold) was cached as "no name", by path
                 // under the file's unchanged length and write time, and by id until Forget or a restart. Scratch root under
                 // TEMP; the id is Forgotten afterwards.

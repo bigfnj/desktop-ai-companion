@@ -253,7 +253,47 @@ namespace DesktopAICompanion
         private static string ReadHeaderNameUncached(string xmlPath)
         {
             HeaderFileReads++;
+            // The FILE is read as XML, through a reader bounded where ReadHeaderText stops (F-A42, Codex A's case): a comment
+            // inside the header holding a literal </header> cut ReadHeaderText's raw scan short in its first 32K chunk, and
+            // the name behind the comment was lost. A file not readable as XML up to its header falls back to that scan.
+            using (var file = new StreamReader(xmlPath, Encoding.UTF8, true))
+            using (var bounded = new BoundedTextReader(file, HeaderReadBoundChars))
+            {
+                string petname, title;
+                if (TryReadHeaderElements(bounded, out petname, out title)) return HeaderNameOf(petname, title);
+            }
             return HeaderNameFromText(ReadHeaderText(xmlPath));
+        }
+
+        /// <summary>A reader that hands out at most <c>bound</c> characters of another (F-A42): the header read's limit.</summary>
+        private sealed class BoundedTextReader : TextReader
+        {
+            private readonly TextReader _inner;
+            private int _left;
+
+            public BoundedTextReader(TextReader inner, int bound)
+            {
+                _inner = inner;
+                _left = bound;
+            }
+
+            public override int Peek() { return _left > 0 ? _inner.Peek() : -1; }
+
+            public override int Read()
+            {
+                if (_left <= 0) return -1;
+                int c = _inner.Read();
+                if (c >= 0) _left--;
+                return c;
+            }
+
+            public override int Read(char[] buffer, int index, int count)
+            {
+                if (_left <= 0) return 0;
+                int n = _inner.Read(buffer, index, Math.Min(count, _left));
+                if (n > 0) _left -= n;
+                return n;
+            }
         }
 
         /// <summary>The start of an animations.xml up to its &lt;/header&gt; (or the bound): what the header name and the
@@ -292,10 +332,94 @@ namespace DesktopAICompanion
         internal static string HeaderNameFromText(string text)
         {
             if (string.IsNullOrEmpty(text)) return null;
-            string name = Between(text, "<petname>", "</petname>");
+            string petname, title;
+            using (var source = new StringReader(text))
+                if (!TryReadHeaderElements(source, out petname, out title))
+                {
+                    // Not readable as XML up to its header (a damaged or hand-cut text): the literal search, as before.
+                    petname = DecodeEntities(Between(text, "<petname>", "</petname>"));
+                    title = DecodeEntities(Between(text, "<title>", "</title>"));
+                }
+            return HeaderNameOf(petname, title);
+        }
+
+        /// <summary>
+        /// The header's petname and title, read as XML (marathon 2026-12-01, F-A42): forward-only, DTDs ignored and nothing
+        /// resolved, comments and processing instructions skipped, stopping at the header's end element. The literal
+        /// search this replaces took a commented-out name before the real one, left a character reference ("R&amp;#38;D")
+        /// literal and returned a CDATA name as its markup. False when the reader never reached a header element (the
+        /// caller then searches literally); once inside the header, damage further on keeps what was read before it.
+        /// </summary>
+        private static bool TryReadHeaderElements(TextReader source, out string petname, out string title)
+        {
+            petname = null;
+            title = null;
+            bool inHeader = false;
+            var settings = new System.Xml.XmlReaderSettings
+            {
+                DtdProcessing = System.Xml.DtdProcessing.Ignore,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+                CloseInput = false,
+                MaxCharactersFromEntities = 1024,
+            };
+            try
+            {
+                using (System.Xml.XmlReader xml = System.Xml.XmlReader.Create(source, settings))
+                {
+                    int headerDepth = -1;
+                    while (xml.Read())
+                    {
+                        if (headerDepth < 0)
+                        {
+                            if (xml.NodeType == System.Xml.XmlNodeType.Element && xml.LocalName == "header")
+                            {
+                                inHeader = true;
+                                if (xml.IsEmptyElement) break;
+                                headerDepth = xml.Depth;
+                            }
+                            continue;
+                        }
+                        if (xml.NodeType == System.Xml.XmlNodeType.EndElement && xml.Depth == headerDepth) break;
+                        if (xml.NodeType != System.Xml.XmlNodeType.Element) continue;
+                        if (xml.LocalName == "petname" && petname == null) petname = ReadTextContent(xml);
+                        else if (xml.LocalName == "title" && title == null) title = ReadTextContent(xml);
+                    }
+                }
+            }
+            catch (System.Xml.XmlException) { }
+            return inHeader;
+        }
+
+        /// <summary>
+        /// An element's text, taken AT its end element, before the reader moves on (F-A42, Codex A's case).
+        /// ReadElementContentAsString moves past the end element first, skipping any comment that follows, so a long comment
+        /// straight after &lt;/petname&gt; ran the read into its bound and the petname was lost to the title. Null when the
+        /// text ends inside the element.
+        /// </summary>
+        private static string ReadTextContent(System.Xml.XmlReader xml)
+        {
+            if (xml.IsEmptyElement) return "";
+            int depth = xml.Depth;
+            var text = new StringBuilder();
+            while (xml.Read())
+            {
+                if (xml.NodeType == System.Xml.XmlNodeType.EndElement && xml.Depth == depth) return text.ToString();
+                if (xml.NodeType == System.Xml.XmlNodeType.Text || xml.NodeType == System.Xml.XmlNodeType.CDATA ||
+                    xml.NodeType == System.Xml.XmlNodeType.Whitespace || xml.NodeType == System.Xml.XmlNodeType.SignificantWhitespace)
+                    text.Append(xml.Value);
+            }
+            return null;
+        }
+
+        /// <summary>The header name from its petname and title: the petname, else the title minus a legacy " (converted)".</summary>
+        private static string HeaderNameOf(string petname, string title)
+        {
+            string name = petname;
             if (string.IsNullOrWhiteSpace(name))
             {
-                name = Between(text, "<title>", "</title>");
+                name = title;
                 // LEGACY. The converter no longer appends this -- it decorated a title the Author line
                 // already explained, and stripping it here to get a usable label is what proved it was
                 // noise. Kept because a skin someone converted with an older Companion Studio still
@@ -306,7 +430,7 @@ namespace DesktopAICompanion
                     name = name.Substring(0, name.Length - suffix.Length);
             }
             if (string.IsNullOrWhiteSpace(name)) return null;
-            return DecodeEntities(name.Trim());
+            return name.Trim();
         }
 
         private static string Between(string s, string open, string close)
@@ -322,6 +446,7 @@ namespace DesktopAICompanion
         // does not collapse to "<").
         private static string DecodeEntities(string s)
         {
+            if (s == null) return null;
             return s.Replace("&lt;", "<").Replace("&gt;", ">").Replace("&quot;", "\"")
                     .Replace("&apos;", "'").Replace("&amp;", "&");
         }

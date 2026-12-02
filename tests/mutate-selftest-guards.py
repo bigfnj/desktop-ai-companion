@@ -964,7 +964,10 @@ CASES = (
      b"        internal const int HeaderReadBoundChars = CompanionXmlValidator.MaximumIconBytes * 4 / 3 + 70 * 1024;",
      b"        internal const int HeaderReadBoundChars = 32 * 1024;",
      HOST_CSPROJ, HOST_DLL,
-     "--hardening-selftest", "dp-hardening-selftest.txt", "past the old 32K read"),
+     # A declared two-label owner since F-A42 (lane 1201-pfhost): Codex A's disk fixture puts a 34,000-character comment in
+     # the header, past a 32K bound, so the file-backed read needs the real bound too.
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("past the old 32K read", "pet names: from disk, a comment in the header holding </header> does not cut the header short")),
 
     # F251: the header cache stops keying on the file's write time and length, so a rewrite is a hit.
     ("the header cache ignores a rewritten file",
@@ -34096,12 +34099,12 @@ CASES += (
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "module updates: a throwing getter leaves the weekly check incomplete"),
     # F-A41: a failed header read is cached as "no name" again, by path (the swallowing catch put back) or by id.
+    # Re-pointed by F-A42: the file is opened for its XML read first, so the swallowing catch goes around that open.
     ("pfhost: F-A41 path: a failed header read is cached as no name again",
      COMPANION_CATALOG,
-     b"            HeaderFileReads++;\n"
-     b"            return HeaderNameFromText(ReadHeaderText(xmlPath));\n",
-     b"            HeaderFileReads++;\n"
-     b"            try { return HeaderNameFromText(ReadHeaderText(xmlPath)); } catch { return null; }\n",
+     b"            using (var file = new StreamReader(xmlPath, Encoding.UTF8, true))\n",
+     b"            try { using (new StreamReader(xmlPath, Encoding.UTF8, true)) { } } catch { return null; }\n"
+     b"            using (var file = new StreamReader(xmlPath, Encoding.UTF8, true))\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "pet names: a header that could not be read is not cached, by path or by id"),
@@ -34113,6 +34116,29 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "pet names: a header that could not be read is not cached, by path or by id"),
+    # F-A42: the header name is found by the literal search again, from text (comments, references, CDATA) or from disk
+    # (a comment holding </header> cuts the raw scan short).
+    ("pfhost: F-A42 text: a header name is found by a literal search again",
+     COMPANION_CATALOG,
+     b"            using (var source = new StringReader(text))\n",
+     b"            using (var source = new StringReader(\"\"))\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: a header is read as XML: a commented-out name, a character reference and CDATA give what XDocument gives"),
+    ("pfhost: F-A42 disk: the file-backed header read stops at a raw </header> again",
+     COMPANION_CATALOG,
+     b"            using (var bounded = new BoundedTextReader(file, HeaderReadBoundChars))\n",
+     b"            using (var bounded = new BoundedTextReader(file, 0))\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: from disk, a comment in the header holding </header> does not cut the header short"),
+    ("pfhost: F-A42 after: the petname is read by moving past its end element first again",
+     COMPANION_CATALOG,
+     b'                        if (xml.LocalName == "petname" && petname == null) petname = ReadTextContent(xml);\n',
+     b'                        if (xml.LocalName == "petname" && petname == null) petname = xml.ReadElementContentAsString();\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: from disk, a long comment right after </petname> does not lose the petname to the title"),
     # F-A44: an incomplete weekly check says everything (or every pet) is current again.
     ("pfhost: F-A44 module: a check with a refused entry says everything is current again",
      os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
