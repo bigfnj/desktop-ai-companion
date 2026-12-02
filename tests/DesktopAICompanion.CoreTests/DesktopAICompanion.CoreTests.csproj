@@ -160,6 +160,12 @@
     <Compile Include="ParityScanTests.cs" />
     <Compile Include="ParityTracePathTests.cs" />
     <Compile Include="..\..\src\dotNet\Shimeji\ParityTracePaths.cs" Link="Production\Shimeji\ParityTracePaths.cs" />
+    <Compile Include="ParityMotionTests.cs" />
+    <Compile Include="..\..\src\dotNet\Shimeji\ParityMotion.cs" Link="Production\Shimeji\ParityMotion.cs" />
+    <Compile Include="TickRetiredPreviewsTests.cs" />
+    <Compile Include="..\..\src\dotNet\Shimeji\TickRetiredPreviews.cs" Link="Production\Shimeji\TickRetiredPreviews.cs" />
+    <Compile Include="ParityScenarioRulesTests.cs" />
+    <Compile Include="..\..\src\dotNet\Shimeji\ParityScenarioRules.cs" Link="Production\Shimeji\ParityScenarioRules.cs" />
     <EmbeddedResource Include="..\..\tools\ShimejiParity\policy\SCANNER-CONTROLS.json" LogicalName="ParityScannerControls.json" />
     <Compile Include="..\..\src\dotNet\Shimeji\ParityScenarioScan.cs">
       <Link>Production\Shimeji\ParityScenarioScan.cs</Link>

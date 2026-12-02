@@ -183,6 +183,9 @@
     <Compile Include="dotNet\Shimeji\TickSocialFamily.cs" />
     <Compile Include="dotNet\Shimeji\TickWindowFamily.cs" />
     <Compile Include="dotNet\Shimeji\ParityRun.cs" />
+    <Compile Include="dotNet\Shimeji\ParityMotion.cs" />
+    <Compile Include="dotNet\Shimeji\TickRetiredPreviews.cs" />
+    <Compile Include="dotNet\Shimeji\ParityScenarioRules.cs" />
     <Compile Include="dotNet\Shimeji\ParityTracePaths.cs" />
     <Compile Include="dotNet\Shimeji\ParityScenarioScan.cs" />
     <Compile Include="dotNet\Shimeji\ParityProof.cs" />

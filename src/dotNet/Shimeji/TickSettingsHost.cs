@@ -72,14 +72,13 @@ namespace DesktopAICompanion.Shimeji
     /// </summary>
     internal static class TickPaneRows
     {
-        private static readonly Regex TickClock = new Regex(@"<clock>\s*tick\s*</clock>", RegexOptions.CultureInvariant);
-
         /// <summary>The rows for a companion's animations.xml text: empty for a classic companion or a document that does
         /// not load (the card then offers nothing it could not honour).</summary>
         public static List<TickSettingRow> ForPetXml(string xml)
         {
-            // Only a tick-clock document is parsed and compiled; a classic one (most companions) costs one regex.
-            if (string.IsNullOrEmpty(xml) || !TickClock.IsMatch(xml)) return new List<TickSettingRow>();
+            // Only a tick-clock document is parsed and compiled; a classic one (most companions) costs a read of its header.
+            // F-A27: the clock is read as XML (TickSettingRows.DeclaresTickClock), not matched as text.
+            if (!TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();
             try
             {
                 XmlData.RootNode root;

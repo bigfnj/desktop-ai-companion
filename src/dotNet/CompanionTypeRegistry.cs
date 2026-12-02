@@ -31,6 +31,9 @@ namespace DesktopAICompanion
         private readonly Dictionary<string, Entry> _byId =
             new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>Every id held now (F-A30: a retired preview's record goes when none of its ids is left).</summary>
+        internal IEnumerable<string> Ids { get { return _byId.Keys; } }
+
         internal bool TryGet(string id, out Entry entry)
         {
             return _byId.TryGetValue(id ?? "", out entry);
@@ -165,6 +168,10 @@ namespace DesktopAICompanion
         /// type drawn from it, so a later pack reference stages it afresh instead of drawing from a disposed sheet.</summary>
         internal Action<Entry> EntryDisposing;
 
+        /// <summary>Told once an entry's pair IS disposed (its Animations and Xml null) and it has left the map: StartUp hands
+        /// a preview's entries to TickPreviewPacks.EntryDisposed (F-A30).</summary>
+        internal Action<Entry> EntryDisposed;
+
         private void DisposePair(Entry entry)
         {
             if (entry.Xml != null && EntryDisposing != null)
@@ -174,6 +181,10 @@ namespace DesktopAICompanion
             // Xml.Dispose/Animations.Dispose are idempotent, so a double-dispose is harmless.
             if (entry.Animations != null) { entry.Animations.Dispose(); entry.Animations = null; }
             if (entry.Xml != null) { entry.Xml.Dispose(); entry.Xml = null; }
+            if (EntryDisposed != null)
+            {
+                try { EntryDisposed(entry); } catch { }
+            }
         }
     }
 }

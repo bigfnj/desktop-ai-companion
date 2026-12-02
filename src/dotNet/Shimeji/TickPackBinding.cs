@@ -180,7 +180,12 @@ namespace DesktopAICompanion.Shimeji
         }
 
         private readonly Dictionary<string, Prepared> _open = new Dictionary<string, Prepared>(StringComparer.Ordinal);
-        private readonly HashSet<string> _closed = new HashSet<string>(StringComparer.Ordinal);
+        // F-A30: closed and retired previews, each kept until no registry entry of it is left (TickRetiredPreviews).
+        private readonly TickRetiredPreviews _closed = new TickRetiredPreviews();
+
+        /// <summary>Every id the app's registry holds, read when a record may go (F-A30). Null keeps every record for the
+        /// process, which is what a self-test that builds this without a registry gets.</summary>
+        internal Func<IEnumerable<string>> LiveEntryIds;
 
         /// <summary>
         /// Validate a whole pack for a preview, or null with the reason. Each member through the host's own parser and limits
@@ -287,9 +292,26 @@ namespace DesktopAICompanion.Shimeji
         {
             if (string.IsNullOrEmpty(previewId)) return;
             if (_open.Remove(previewId)) _closed.Add(previewId);
+            Release(previewId);
         }
 
         public bool IsOpen(string previewId) { return previewId != null && _open.ContainsKey(previewId); }
+
+        /// <summary>The registry disposed an entry (CompanionTypeRegistry.EntryDisposed): when it was its preview's last, the
+        /// preview's record goes (F-A30). Its Animations are null by now, so OpenBornTickPet refuses a birth of it first.</summary>
+        public void EntryDisposed(CompanionTypeRegistry.Entry entry)
+        {
+            if (entry != null && entry.IsTransient) Release(TickRetiredPreviews.PreviewOf(entry.Id));
+        }
+
+        /// <summary>How many previews are on record (F-A30).</summary>
+        internal int RetiredCount { get { return _closed.Count; } }
+
+        private void Release(string previewId)
+        {
+            Func<IEnumerable<string>> live = LiveEntryIds;
+            if (live != null) _closed.Release(previewId, live());
+        }
 
         /// <summary>Retire a SINGLE preview, which never opened a namespace here, when its handle is removed
         /// (N-host-pack-abi-01): a birth of it still queued then gets no window, as a closed whole-pack preview's does.
@@ -299,6 +321,7 @@ namespace DesktopAICompanion.Shimeji
             if (string.IsNullOrEmpty(previewId)) return;
             _open.Remove(previewId);
             _closed.Add(previewId);
+            Release(previewId);
         }
 
         /// <summary>Whether a window may open for a companion of this registry entry: false only for an entry of a preview

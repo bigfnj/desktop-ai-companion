@@ -205,6 +205,7 @@ namespace DesktopAICompanion
                 Run("Tick settings store: a per-type choice survives a restart, a merge and a save that could not read the file", TestTickSettingsPersist);
                 Run("Tick settings defaults: lifecycle on, window actions off, a toggle its header default, anything else off", TestTickSettingsDefaults);
                 Run("Tick settings toggles: a turned-off toggle keeps its behaviour from being chosen or entered", TestTickSettingsToggleOff);
+                Run("Tick pane rows: a clock spelled with CDATA, a character reference or a space in its tag is the tick clock", TestTickClockSpellings);
                 Run("Tick settings transform: a transformed companion reads its new type's switches", TestTickSettingsTransform);
                 Run("Tick settings retained state: a root candidate is filtered by the companion's current type's switches", TestTickSettingsRetainedRoot);
                 Run("Tick settings retained state: a next-list candidate is filtered by the companion's current type's switches", TestTickSettingsRetainedNext);
@@ -238,6 +239,12 @@ namespace DesktopAICompanion
                 // One group per scanner vector, "Parity scan vector NAME" (ParityScanTests.cs).
                 RunParityScanGroups();
                 RunParityTracePathGroups();
+                // F-A31: the trace writer's motion memory forgets companions that left (ParityMotionTests.cs).
+                RunParityMotionGroups();
+                // F-A30: a retired preview's record goes only when nothing of it is left (TickRetiredPreviewsTests.cs).
+                RunTickRetiredPreviewGroups();
+                // F-A28, F-A29: the parity run's starter-namespace and dpiScale admission rules (ParityScenarioRulesTests.cs).
+                RunParityScenarioRuleGroups();
                 // policy:birth-cap's write-recorded limit and birth decision, one group per check (TickPolicyTests.cs).
                 RunTickPolicyGroups();
             }

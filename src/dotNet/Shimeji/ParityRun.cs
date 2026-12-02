@@ -1313,8 +1313,8 @@ namespace DesktopAICompanion.Shimeji
         private readonly Dictionary<string, ParityMap> _maps;
         private int _tick;
         private int _states, _events, _draws;
-        private readonly Dictionary<string, TickPoint> _lastAnchor = new Dictionary<string, TickPoint>(StringComparer.Ordinal);
-        private readonly Dictionary<string, TickPoint> _velocity = new Dictionary<string, TickPoint>(StringComparer.Ordinal);
+        // F-A31: each companion's last anchor and kept velocity, forgotten at the first checkpoint it is not in (ParityMotion).
+        private readonly ParityMotion _motion = new ParityMotion();
 
         /// <param name="traceOff">CONTRACT v1.1 section 5's trace-off run: every event record is formed and folded into
         /// <see cref="EventSequenceSha256"/> exactly as a traced run forms it, but no event or per-tick state line is
@@ -1430,12 +1430,15 @@ namespace DesktopAICompanion.Shimeji
         {
             if (_traceOff)
             {
-                foreach (TickMascot m in world.Mascots) _velocity[m.Sid] = Velocity(m);
-                foreach (TickMascot m in world.Pending) _velocity[m.Sid] = Velocity(m);
-                return;
+                foreach (TickMascot m in world.Mascots) _motion.Step(m.Sid, m.Anchor, true);
+                foreach (TickMascot m in world.Pending) _motion.Step(m.Sid, m.Anchor, true);
             }
-            foreach (TickMascot m in world.Mascots) State(m, false, Velocity(m));
-            foreach (TickMascot m in world.Pending) State(m, true, Velocity(m));
+            else
+            {
+                foreach (TickMascot m in world.Mascots) State(m, false, _motion.Step(m.Sid, m.Anchor, false));
+                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));
+            }
+            _motion.EndCheckpoint();
         }
 
         /// <summary>A trace-off run's one set of state lines, the last tick's, written at its end; nothing for a traced run,
@@ -1443,16 +1446,8 @@ namespace DesktopAICompanion.Shimeji
         public void FinalStates(TickWorld world)
         {
             if (!_traceOff) return;
-            foreach (TickMascot m in world.Mascots) State(m, false, _velocity[m.Sid]);
-            foreach (TickMascot m in world.Pending) State(m, true, _velocity[m.Sid]);
-        }
-
-        private TickPoint Velocity(TickMascot m)
-        {
-            TickPoint prev;
-            TickPoint velocity = _lastAnchor.TryGetValue(m.Sid, out prev) ? new TickPoint(m.Anchor.X - prev.X, m.Anchor.Y - prev.Y) : new TickPoint(0, 0);
-            _lastAnchor[m.Sid] = m.Anchor;
-            return velocity;
+            foreach (TickMascot m in world.Mascots) State(m, false, _motion.Final(m.Sid));
+            foreach (TickMascot m in world.Pending) State(m, true, _motion.Final(m.Sid));
         }
 
         private void State(TickMascot m, bool pending, TickPoint velocity)
@@ -3126,6 +3121,14 @@ namespace DesktopAICompanion.Shimeji
             foreach (JsonElement m in mascots.EnumerateArray())
                 if (!m.TryGetProperty("behavior", out e) || e.ValueKind != JsonValueKind.String || ScenarioText(e, "behavior").Length == 0)
                     return "start companion '" + m.GetProperty("sid").GetString() + "' names no behavior (a directed start runs no selection draw)";
+            // F-A28 (phase F audit): unique sids are not enough when one starter's sid is another's child name ('a' and
+            // 'a.b1'): a birth of the first took the second's sid, and the run ended in error with the duplicate in its trace.
+            // Refused here, before anything runs (ParityScenarioRules). The comparer's validate_scenario does not state this
+            // rule; it is the host's own admission, as the screens rule below follows the oracle.
+            var starterSids = new List<string>();
+            foreach (JsonElement m in mascots.EnumerateArray()) starterSids.Add(m.GetProperty("sid").GetString());
+            string clash = ParityScenarioRules.StarterNamespaceRefusal(starterSids);
+            if (clash != null) return clash;
             foreach (string timeline in new[] { "input", "activeWindow" })
             {
                 if (!s.TryGetProperty(timeline, out e)) continue;
@@ -3165,6 +3168,17 @@ namespace DesktopAICompanion.Shimeji
                     return sid + " lacks its anchor [x, y]";
                 if (!m.TryGetProperty("lookRight", out e) || (e.ValueKind != JsonValueKind.True && e.ValueKind != JsonValueKind.False))
                     return sid + " lacks its lookRight boolean";
+            }
+            // F-A29 (phase F audit): a dpiScale literal past the double range (1e400) reads as infinity, and the header wrote
+            // the bare token Infinity, which no strict JSON reader takes (ParityScenarioRules). Read from the literal itself,
+            // whatever the JSON reader would make of it; a value that is not a number is ReadScenario's to refuse, as before.
+            JsonElement dpi = s.GetProperty("dpiScale");
+            double scale;
+            if (dpi.ValueKind == JsonValueKind.Number
+                && double.TryParse(dpi.GetRawText(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out scale))
+            {
+                string unscalable = ParityScenarioRules.DpiScaleRefusal(scale);
+                if (unscalable != null) return unscalable;
             }
             return null;
         }

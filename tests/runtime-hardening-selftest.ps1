@@ -5766,7 +5766,8 @@ Assert-True ($hpaBorn -cmatch 'if \(!previewPacks\.MayOpenWindow\(entry\)\) retu
     $hpaBorn.IndexOf('previewPacks.MayOpenWindow(entry)') -lt $hpaBorn.IndexOf('CreateAndInitializeOwnedPet(')) (
     "host-pack-abi: a closed pack preview's pending birth gets no window")
 $birthCode = $hpaBorn -creplace '(?s)/\*.*?\*/', ''
-$birthLookup = $birthCode.IndexOf('tickEntries.TryGetValue(type.Type.Name, out entry);')
+# F-A30 (lane pfshim): the lookup is StartUp.EntryForBirth now, the table's entry or the type's owner once the table let it go.
+$birthLookup = $birthCode.IndexOf('CompanionTypeRegistry.Entry entry = EntryForBirth(tickEntries, type.Type.Name, type.Owner);')
 $birthGuard = [regex]::Match($birthCode, '(?m)^[ \t]*if \(RefusePreviewBirth\(entry, PreviewCapRefusal\(\)\)\) return null;[ \t]*\r?$')
 $birthWindow = $birthCode.IndexOf('CreateAndInitializeOwnedPet(')
 Assert-True ($birthLookup -ge 0 -and $birthGuard.Success -and $birthGuard.Index -gt $birthLookup -and $birthWindow -gt $birthGuard.Index) (
@@ -7320,10 +7321,12 @@ Assert-True ($w11Reg.Length -gt 0 -and $w11RegFinally -ge 0 -and $w11RegKeep -gt
 # --shimeji-window-selftest drives StartUp.RemovePendingBirthsOfInstalledType through the real tick host and registry;
 # StartUp's live desktop is out of a self-test's reach, so the wiring is pinned here: the drop is RemoveEveryPetOfType's
 # first statement, unconditional, with the app's tick host, the uninstalled id and the map OpenBornTickPet looks a born
-# window's entry up in. WITNESS: OpenBornTickPet's lookup is in tickEntries by the type's name.
+# window's entry up in. WITNESS: OpenBornTickPet's lookup is in tickEntries by the type's name (through StartUp.EntryForBirth
+# since F-A30, lane pfshim, which falls back to the type's owner only when the table has no entry for that name).
 $w12Every = Get-MethodBody $startUpCodeHost 'internal int RemoveEveryPetOfType(string id)' @("`n        private ", "`n        internal ", "`n        public ")
 $w12Born = Get-MethodBody $startUpCodeHost 'private FormCompanion OpenBornTickPet(Shimeji.TickHostType type)' @("`n        private ", "`n        internal ", "`n        public ")
-Assert-True ($w12Every.Length -gt 0 -and $w12Born.Length -gt 0 -and $w12Born -cmatch 'tickEntries\.TryGetValue\(type\.Type\.Name, out entry\);') (
+Assert-True ($w12Every.Length -gt 0 -and $w12Born.Length -gt 0 -and $w12Born -cmatch 'CompanionTypeRegistry\.Entry entry = EntryForBirth\(tickEntries, type\.Type\.Name, type\.Owner\);' -and
+    $startUpCodeHost -cmatch 'if \(entries != null && typeName != null && entries\.TryGetValue\(typeName, out entry\)\) return entry;') (
     'w12-host-1: WITNESS RemoveEveryPetOfType and OpenBornTickPet were located, and OpenBornTickPet looks a born window''s entry up in tickEntries by type name')
 Assert-True ($w12Every -cmatch '^internal int RemoveEveryPetOfType\(string id\)\s*\{\s*RemovePendingBirthsOfInstalledType\(tickHost, tickEntries, id\);\s*int removed = 0;') (
     'w12-host-1: an uninstall first drops the births of the type still queued in the app''s tick host, through the entries OpenBornTickPet reads')
@@ -8855,6 +8858,63 @@ foreach ($blc4Name in @('CatalogTickInstall.cs', 'CatalogFiles.cs')) {
 Assert-True ($blc4Faults.Count -eq 0) (
     'lane bl/c r4: the catalog install looks at a file only by opening it: no File.Exists(, File.Delete( or recursive Directory.Delete( in CatalogTickInstall.cs or CatalogFiles.cs' +
     $(if ($blc4Faults.Count) { ' -- ' + ($blc4Faults -join '; ') } else { '' }))
+
+# F-A31 (lane pfshim, marathon-1201 phase F audit): the parity trace writer forgets every companion a checkpoint did not
+# step (ParityMotion; CoreTests grades the forgetting with a 2,000-descendant churn). What CoreTests cannot see is the
+# writer's own call, and the window self-test that drives the writer is not run on agent lanes, so its CONDITION and ORDER
+# are asserted here: States steps every member through _motion in both branches (trace-off keeping velocities, traced not)
+# and only then ends the checkpoint, once, at the method's own depth, outside both branches. Inside one branch the other
+# mode's memory grows again; before a step it forgets a companion still in the run.
+$pfsRun = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Shimeji\ParityRun.cs') -Raw)
+$pfsStates = Get-MethodBody $pfsRun 'public void States(TickWorld world)' @("`n        /// ", "`n        public ", "`n        private ")
+$pfsSteps = @([regex]::Matches($pfsStates, '_motion\.Step\(m\.Sid, m\.Anchor, (true|false)\)'))
+$pfsEnds = @([regex]::Matches($pfsStates, '_motion\.EndCheckpoint\(\);'))
+$pfsDepth = -1
+if ($pfsEnds.Count -eq 1) {
+    $pfsBefore = $pfsStates.Substring(0, $pfsEnds[0].Index)
+    $pfsDepth = ([regex]::Matches($pfsBefore, '\{')).Count - ([regex]::Matches($pfsBefore, '\}')).Count
+}
+Assert-True ($pfsStates.Length -gt 0 -and $pfsSteps.Count -eq 4 -and
+    (@($pfsSteps | ForEach-Object { $_.Groups[1].Value }) -join ',') -ceq 'true,true,false,false' -and
+    $pfsEnds.Count -eq 1 -and $pfsEnds[0].Index -gt $pfsSteps[3].Index -and $pfsDepth -eq 1 -and
+    $pfsRun -cmatch 'State\(m, true, _motion\.Final\(m\.Sid\)\)') (
+    'lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes, outside both branches' +
+    ' -- ' + $pfsSteps.Count + ' step(s), ' + $pfsEnds.Count + ' end(s) at depth ' + $pfsDepth)
+
+# F-A30 (lane pfshim, marathon-1201 phase F audit): a closed or retired preview's record (TickRetiredPreviews, graded in
+# CoreTests) goes only when the registry holds no entry of it, and the registry says so only AFTER the entry's pair is
+# disposed, so a released record can never meet an entry a birth could still open a window for (OpenBornTickPet refuses
+# an entry whose Animations are null before it asks MayOpenWindow). The window self-test that drives the previews is not
+# run on agent lanes, so the ORDER in DisposePair and the app's wiring of both hooks are asserted here.
+$pfsRegistry = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\CompanionTypeRegistry.cs') -Raw)
+$pfsDispose = Get-MethodBody $pfsRegistry 'private void DisposePair(Entry entry)' @("`n        }`n")
+$pfsAnimNull = $pfsDispose.IndexOf('entry.Animations = null;', [StringComparison]::Ordinal)
+$pfsXmlNull = $pfsDispose.IndexOf('entry.Xml = null;', [StringComparison]::Ordinal)
+$pfsTold = $pfsDispose.IndexOf('EntryDisposed(entry);', [StringComparison]::Ordinal)
+$pfsStart = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\StartUp.cs') -Raw)
+$pfsCtor = Get-MethodBody $pfsStart 'public StartUp(ProcessIcon processIcon)' @("`n        }`n")
+$pfsWire = Get-MethodBody $pfsStart 'internal static void WirePreviewRecords(' @("`n        }`n")
+Assert-True ($pfsAnimNull -gt 0 -and $pfsXmlNull -gt 0 -and $pfsTold -gt $pfsAnimNull -and $pfsTold -gt $pfsXmlNull -and
+    $pfsCtor -cmatch 'WirePreviewRecords\(registry, previewPacks, tickEntries\);' -and
+    $pfsWire -cmatch 'previews\.LiveEntryIds = delegate \{ return registry\.Ids; \};' -and
+    $pfsWire -cmatch 'ForgetTickEntries\(entries, gone\);' -and $pfsWire -cmatch 'previews\.EntryDisposed\(gone\);') (
+    'lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed, and the app wires both preview-record hooks' +
+    ' -- Animations null at ' + $pfsAnimNull + ', Xml null at ' + $pfsXmlNull + ', told at ' + $pfsTold)
+
+# F-A27 (lane pfshim, marathon-1201 phase F audit): the Pets pane's first test of a companion document reads the header's
+# clock as XML (TickSettingRows.DeclaresTickClock, graded in CoreTests over every spelling the validator accepts), not a
+# raw-text pattern, which hid every switch of a tick companion spelling its clock with CDATA, a character reference or a
+# space in the tag. The window self-test that drives the pane rows is not run on agent lanes, so the call is asserted here:
+# it is ForPetXml's FIRST test, before the parse, and no text pattern for the clock is left in the file.
+$pfsSettingsHost = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Shimeji\TickSettingsHost.cs') -Raw)
+$pfsRows = Get-MethodBody $pfsSettingsHost 'public static List<TickSettingRow> ForPetXml(string xml)' @("`n        }`n")
+$pfsClock = $pfsRows.IndexOf('if (!TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();', [StringComparison]::Ordinal)
+$pfsParse = $pfsRows.IndexOf('CompanionXmlValidator.TryParse(', [StringComparison]::Ordinal)
+$pfsFirstIf = $pfsRows.IndexOf('if (', [StringComparison]::Ordinal)
+Assert-True ($pfsRows.Length -gt 0 -and $pfsClock -gt 0 -and $pfsClock -eq $pfsFirstIf -and $pfsParse -gt $pfsClock -and
+    $pfsSettingsHost -cnotmatch '<clock>') (
+    'lane pfshim: F-A27 the Pets pane reads the clock as XML first, before the parse, with no text pattern for it' +
+    ' -- clock test at ' + $pfsClock + ', first if at ' + $pfsFirstIf + ', parse at ' + $pfsParse)
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

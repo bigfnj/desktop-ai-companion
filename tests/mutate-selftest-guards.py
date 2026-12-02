@@ -21337,8 +21337,8 @@ CASES = (
      'put back: the tray menu has the item, hidden until a window was moved'),
     ('shimeji-settings: a tick document offers no switch',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickSettingsHost.cs"),
-     b'if (string.IsNullOrEmpty(xml) || !TickClock.IsMatch(xml)) return new List<TickSettingRow>();',
-     b'if (string.IsNullOrEmpty(xml) || TickClock.IsMatch(xml)) return new List<TickSettingRow>();',
+     b'if (!TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();',
+     b'if (TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      "pane rows: a tick companion's document offers its header toggle"),
@@ -30096,8 +30096,8 @@ CASES = (
      'parity proof: births at the cap reconcile at every checkpoint, traced ('),
     ('bd-host-policy-1: proof final states hide the last pending child',
      os.path.join(REPO, "src", "dotNet", "Shimeji", 'ParityRun.cs'),
-     b'            foreach (TickMascot m in world.Pending) State(m, true, _velocity[m.Sid]);\n',
-     b'            for (int i = 0; i < world.Pending.Count - 1; i++) State(world.Pending[i], true, _velocity[world.Pending[i].Sid]);\n',
+     b'            foreach (TickMascot m in world.Pending) State(m, true, _motion.Final(m.Sid));\n',
+     b'            for (int i = 0; i < world.Pending.Count - 1; i++) State(world.Pending[i], true, _motion.Final(world.Pending[i].Sid));\n',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      'parity proof: births at the cap reconcile at every checkpoint, trace-off ('),
@@ -33132,6 +33132,245 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, to delete whole"),
+)
+
+# ---- lane pfshim (marathon-1201 phase F, Codex A findings F-A22 to F-A31) ----
+# F-A22: convert publishes out.xml and its residue as one owned pair (PublishPair). Every case runs the converter's
+# cli-roundtrip group, whose CLI_PAIR legs drive the real verb and PublishPair over private files.
+CASES += (
+    # The defect as it shipped at the convert verb: out.xml first, then the residue, no staging and no catch. Three legs
+    # fail, each by its own label (a documented multi-label owner): the two residue refusals and the out.xml refusal, and
+    # the stray-ownership-file leg, which the shipped code (no ownership at all) publishes past instead of refusing.
+    ("pfshim F-A22: convert writes out.xml and then the residue again, as shipped",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'            ConversionResult r = ShimejiEngine.ConvertSkin(bundled ? "" : confDirectory, imgDirectory, skinName, out error);\n'
+     b'            if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }\n\n'
+     b'            string residuePath = outXml + ".residue.txt";\n'
+     b'            string unpublished = PublishPair(outXml, r.EmittedXml, residuePath, r.Residue.ToText(skinName));\n'
+     b'            if (unpublished != null) { Console.Error.WriteLine("Write failed: " + unpublished); return 1; }\n',
+     b'            ConversionResult r = ShimejiEngine.ConvertSkin(bundled ? "" : confDirectory, imgDirectory, skinName, out error);\n'
+     b'            if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }\n\n'
+     b'            File.WriteAllText(outXml, r.EmittedXml, new UTF8Encoding(false));\n'
+     b'            string residuePath = outXml + ".residue.txt";\n'
+     b'            File.WriteAllText(residuePath, r.Residue.ToText(skinName), new UTF8Encoding(false));\n',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     ("CLI_PAIR_RESIDUE_DIRECTORY", "CLI_PAIR_RESIDUE_READONLY", "CLI_PAIR_XML_DIRECTORY", "CLI_PAIR_STRAY_OWNERSHIP_FILE")),
+    # The rollback is dropped: the out.xml refusal and the rollback-ownership leg both find this run's residue left behind.
+    ("pfshim F-A22: a failed out.xml leaves this run's residue in place",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'                    if (earlierResidue != null) File.WriteAllBytes(residuePath, earlierResidue);\n'
+     b'                    else File.Delete(residuePath);\n',
+     b'',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     ("CLI_PAIR_XML_DIRECTORY", "CLI_PAIR_OWNED_THROUGH_ROLLBACK")),
+    # No ownership: the ownership file is shared, so a second publisher gets in between the renames (a mixed pair) and
+    # before the rollback (its residue overwritten). Both ownership legs fail, each by its own label.
+    ("pfshim F-A22: the pair's ownership file is shared, so nothing owns the pair",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'FileShare.None, 1, FileOptions.DeleteOnClose',
+     b'FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.DeleteOnClose',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     ("CLI_PAIR_OWNED_BETWEEN_RENAMES", "CLI_PAIR_OWNED_THROUGH_ROLLBACK")),
+    # Ownership released before the rollback: only the rollback leg can tell.
+    ("pfshim F-A22: the pair's ownership ends before the rollback",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'                if (BeforeRollbackForSelfTest != null) BeforeRollbackForSelfTest();\n',
+     b'                owned.Dispose();\n                if (BeforeRollbackForSelfTest != null) BeforeRollbackForSelfTest();\n',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     "CLI_PAIR_OWNED_THROUGH_ROLLBACK"),
+)
+
+# F-A22 rework (Codex A's review of dc4019cd): the ownership file is created exclusively, so a file already there is
+# refused by name and kept byte for byte, never deleted on close.
+CASES += (
+    ("pfshim F-A22: the ownership file is opened even when a file is already there",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None',
+     b'FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     "CLI_PAIR_STRAY_OWNERSHIP_FILE"),
+)
+
+# F-A23: paritypack writes the pack into a private sibling and renames it onto the output (TickPackEmitter.ConvertPack).
+# Each case runs the tick-emitter group's concurrent-output-claim case alone.
+CASES += (
+    # The defect as it shipped: members written in place, so a second writer's members are replaced.
+    ("pfshim F-A23: paritypack writes members in place again",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'                    string directory = Path.Combine(staging, member.Name);\n',
+     b'                    string directory = Path.Combine(outDir, member.Name);\n',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/concurrent-output-claim",
+     "the refused writer replaced the first writer's published member"),
+    # A refused writer's staging sibling is left beside the output.
+    ("pfshim F-A23: a refused paritypack writer leaves its staging directory",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'                if (staged && Directory.Exists(staging)) Directory.Delete(staging, true);\n',
+     b'                if (staged && !Directory.Exists(staging)) Directory.Delete(staging, true);\n',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/concurrent-output-claim",
+     "the refused writer left its staging directory beside the output"),
+    # Codex A's review of the draft: without the root-aware trim, "out\" and "out/" staged INSIDE the output and every such
+    # run was refused. Runs the trailing-separator-output case alone.
+    ("pfshim F-A23: a trailing separator on the output stages the pack inside it again",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'            outDir = Path.TrimEndingDirectorySeparator(outDir);\n',
+     b'',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/trailing-separator-output",
+     "trailing separator: output"),
+)
+
+# F-A31: the parity trace writer's motion memory (ParityMotion) forgets every companion a checkpoint did not step. CoreTests'
+# churn groups count each map on its own, so each mutant fails one group. The writer's call is graded by
+# tests/mutate-hardening-guards.py's "pfshim: F-A31" cases against runtime-hardening-selftest.ps1.
+CASES += (
+    ("pfshim F-A31: the motion memory keeps every companion's anchor again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityMotion.cs"),
+     b'            Forget(_lastAnchor);\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Parity motion: traced churn of 2,000 successive descendants retains only the live companion's anchor"),
+    ("pfshim F-A31: the motion memory keeps every kept velocity again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityMotion.cs"),
+     b'            Forget(_velocity);\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Parity motion: trace-off churn of 2,000 successive descendants retains only the live companion's velocity"),
+)
+
+# F-A22 rework (Codex A's review of 51b53d8e): PublishPair's stage names are short and do not grow with the destination's,
+# so a 203-character out.xml (residue 215) publishes as it did at 7e4d430d.
+CASES += (
+    ("pfshim F-A22: the pair is staged under its destinations' names plus a long suffix again",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'            string xmlStage = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(xmlPath)), PairStagePrefix + unique + ".x"), '
+     b'residueStage = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(residuePath)), PairStagePrefix + unique + ".r");\n',
+     b'            string xmlStage = xmlPath + "." + Guid.NewGuid().ToString("N") + ".partial", '
+     b'residueStage = residuePath + "." + Guid.NewGuid().ToString("N") + ".partial";\n',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     "CLI_PAIR_LONG_LEAF"),
+)
+
+# F-A23 rework (Codex A's review of 1e80a225): the pack's staging folder name is short and does not grow with the output's,
+# so a 215-character output folder name publishes as it did at 7e4d430d.
+CASES += (
+    ("pfshim F-A23: the pack is staged under the output's name plus a long suffix again",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'            string staging = Path.Combine(Path.GetDirectoryName(outDir), PackStagePrefix + Guid.NewGuid().ToString("N").Substring(0, 16));\n',
+     b'            string staging = outDir + ".partial-" + Guid.NewGuid().ToString("N");\n',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/long-output-leaf",
+     "long output leaf:"),
+)
+
+# F-A22 rework (Codex A's review of 8e01c269): a stage is this call's from the moment CreateNew succeeds, so a write fault
+# after it still removes it. The mutant records ownership after the write, as 8e01c269 did.
+CASES += (
+    ("pfshim F-A22: a stage is owned only after its bytes are written",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'            {\n'
+     b'                created = true;\n'
+     b'                if (StageCreatedForSelfTest != null) StageCreatedForSelfTest(path);\n'
+     b'                stream.Write(bytes, 0, bytes.Length);\n'
+     b'            }\n',
+     b'            {\n'
+     b'                if (StageCreatedForSelfTest != null) StageCreatedForSelfTest(path);\n'
+     b'                stream.Write(bytes, 0, bytes.Length);\n'
+     b'            }\n'
+     b'            created = true;\n',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     "CLI_PAIR_STAGE_FAULT"),
+)
+
+# F-A30: closed and retired previews are kept on record (TickRetiredPreviews) until no registry entry of them is left, never
+# evicted by count. Each case runs CoreTests; the order and wiring are graded by mutate-hardening-guards.py "pfshim: F-A30".
+CASES += (
+    # Codex A's after-churn case: a plain FIFO cap of 128 re-admits a retired preview whose entries are still held.
+    ("pfshim F-A30: the retired-preview record evicts its oldest past 128 (plain FIFO)",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRetiredPreviews.cs"),
+     b'            if (!string.IsNullOrEmpty(previewId)) _retired.Add(previewId);\n',
+     b'            if (!string.IsNullOrEmpty(previewId)) _retired.Add(previewId);\n'
+     b'            if (_retired.Count > 128) { string oldest = null; foreach (string id in _retired) { oldest = id; break; } _retired.Remove(oldest); }\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick retired previews: a retired single preview and a closed pack stay refused through 10,000 later retirements"),
+    # The record never lets a preview go, which is the growth the audit found.
+    ("pfshim F-A30: the retired-preview record never lets a preview go",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRetiredPreviews.cs"),
+     b'            return _retired.Remove(previewId);\n',
+     b'            return false;\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick retired previews: a preview's record goes once no entry of it is left, and only then"),
+)
+
+# F-A25: Companion Studio decodes the primary sheet again when its whole base64 changed, not only its key (SameSprite).
+CASES += (
+    ("pfshim F-A25: Studio compares the primary sheet by its key alone again",
+     PETSTUDIO_WINDOW,
+     b'                && string.Equals(report.SpritePngBase64 ?? "", decodedPrimary ?? "", StringComparison.Ordinal)\n',
+     b'',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "a primary sheet edited in place, same encoded length and ends, is decoded again"),
+)
+
+# F-A27: the Pets pane reads a companion's clock as XML (TickSettingRows.DeclaresTickClock). Each case runs CoreTests; the
+# pane's call is graded by mutate-hardening-guards.py "pfshim: F-A27".
+CASES += (
+    ("pfshim F-A27: the clock is read as its raw markup, so CDATA and a character reference are not tick",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickTypeSettings.cs"),
+     b'                            return string.Equals(reader.ReadElementContentAsString().Trim(), "tick", StringComparison.Ordinal);\n',
+     b'                            return string.Equals(reader.ReadInnerXml().Trim(), "tick", StringComparison.Ordinal);\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick pane rows: a clock spelled with CDATA, a character reference or a space in its tag is the tick clock"),
+    ("pfshim F-A27: the clock is looked for past the header",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickTypeSettings.cs"),
+     b'                        if (reader.NodeType == XmlNodeType.EndElement && reader.LocalName == "header") return false;\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick pane rows: a clock spelled with CDATA, a character reference or a space in its tag is the tick clock"),
+)
+
+# F-A30 rework (Codex B's review of 0af340b2): the registry's disposal also forgets the tick-entry mappings of the disposed
+# entry, and a birth whose mapping is gone resolves through its type's owner. Each case runs --pettyperegistry-selftest
+# (windowless), which drives StartUp.WirePreviewRecords over a real registry for 64 preview packs.
+CASES += (
+    ("pfshim F-A30: a disposed entry's tick-entry mappings are kept",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            foreach (string name in names) entries.Remove(name);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--pettyperegistry-selftest", "dp-pettyperegistry-selftest.txt",
+     "F-A30: 64 preview packs staged, closed and let go leave the tick-entry table at its baseline"),
+    ("pfshim F-A30: a birth whose mapping is gone resolves to no entry",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            return owner as CompanionTypeRegistry.Entry;\n',
+     b'            return owner == null ? null : (CompanionTypeRegistry.Entry)null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--pettyperegistry-selftest", "dp-pettyperegistry-selftest.txt",
+     "F-A30: a birth queued for a preview whose mapping is gone finds its disposed entry and is refused"),
+)
+
+# F-A27 rework (Codex B's review of c70966ef): the clock precheck removes exactly one leading U+FEFF, as the validator does.
+CASES += (
+    ("pfshim F-A27: the clock precheck keeps a leading U+FEFF the validator removes",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickTypeSettings.cs"),
+     b"            if (xml[0] == '\\uFEFF') xml = xml.Substring(1);\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick pane rows: a clock spelled with CDATA, a character reference or a space in its tag is the tick clock"),
+)
+
+# F-A28, F-A29: the parity run's starter-namespace and dpiScale admission rules (ParityScenarioRules), graded by CoreTests.
+CASES += (
+    ("pfshim F-A29: an infinite dpiScale is admitted again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityScenarioRules.cs"),
+     b'            if (double.IsNaN(dpiScale) || double.IsInfinity(dpiScale))\n',
+     b'            if (double.IsNaN(dpiScale))\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Parity scenario: a dpiScale that is not finite is refused, 1e400 included"),
+    ("pfshim F-A28: no starter sid is read as another's child",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityScenarioRules.cs"),
+     b'            return Generated.IsMatch(sid.Substring(parent.Length));\n',
+     b'            return Generated.IsMatch(sid.Substring(parent.Length)) && sid.Length < 0;\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Parity scenario: a start companion inside another's birth namespace is refused"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers

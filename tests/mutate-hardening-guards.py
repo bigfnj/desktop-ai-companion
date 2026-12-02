@@ -2393,14 +2393,14 @@ CASES = (
         b"        }\n"
         b"\n"
         b"        /// <summary>\n"
-        b"        /// Write a migrated animations.xml back",
+        b"        /// F-A22 (phase F audit, 2026-12-01): a conversion's XML",
         b"            Console.WriteLine(\"wrote \" + residuePath);\n"
         b"            if (!r.Valid) Console.Error.WriteLine(\"validator: \" + r.Error);\n"
         b"            return r.Accepted ? 0 : 1;\n"
         b"        }\n"
         b"\n"
         b"        /// <summary>\n"
-        b"        /// Write a migrated animations.xml back",
+        b"        /// F-A22 (phase F audit, 2026-12-01): a conversion's XML",
         "both convert verbs print the engine's reason whenever it has one",
     ),
     # N-deadcode-03: every migration verb commits through CommitMigratedPet; none writes the file itself.
@@ -7622,6 +7622,71 @@ CASES = (
         rb"$blc4Recursive = 'Directory\.Delete\(NEVER'",
         'lane bl/c r4: WITNESS the recursive-delete pattern matches CompanionHost.UninstallType',
     ),
+
+    # ---- lane pfshim (marathon-1201 phase F audit F-A31) ---- the trace writer's motion memory ends each checkpoint once,
+    # after every step of both modes, outside both branches. CoreTests grades ParityMotion; this grades the writer's call.
+    ("pfshim: F-A31: the trace writer ends its motion checkpoint inside the traced branch only",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"            }\n"
+     b"            _motion.EndCheckpoint();\n",
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"                _motion.EndCheckpoint();\n"
+     b"            }\n",
+     "lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes"),
+    ("pfshim: F-A31: the trace writer ends its motion checkpoint before it steps anyone",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b"            if (_traceOff)\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"                foreach (TickMascot m in world.Pending) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"            }\n"
+     b"            else\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) State(m, false, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"            }\n"
+     b"            _motion.EndCheckpoint();\n",
+     b"            _motion.EndCheckpoint();\n"
+     b"            if (_traceOff)\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"                foreach (TickMascot m in world.Pending) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"            }\n"
+     b"            else\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) State(m, false, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"            }\n",
+     "lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes"),
+    # ---- lane pfshim F-A30 ---- the registry reports a disposed entry only after its pair is disposed, and StartUp wires both
+    # preview-record hooks. CoreTests grades TickRetiredPreviews; this grades the order and the wiring.
+    ("pfshim: F-A30: the registry reports a disposed entry before its pair is disposed",
+     os.path.join(REPO, "src", "dotNet", "CompanionTypeRegistry.cs"),
+     b"            if (entry.Animations != null) { entry.Animations.Dispose(); entry.Animations = null; }\n"
+     b"            if (entry.Xml != null) { entry.Xml.Dispose(); entry.Xml = null; }\n"
+     b"            if (EntryDisposed != null)\n"
+     b"            {\n"
+     b"                try { EntryDisposed(entry); } catch { }\n"
+     b"            }\n",
+     b"            if (EntryDisposed != null)\n"
+     b"            {\n"
+     b"                try { EntryDisposed(entry); } catch { }\n"
+     b"            }\n"
+     b"            if (entry.Animations != null) { entry.Animations.Dispose(); entry.Animations = null; }\n"
+     b"            if (entry.Xml != null) { entry.Xml.Dispose(); entry.Xml = null; }\n",
+     "lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed"),
+    ("pfshim: F-A30: the app never hands the registry's disposals to the preview record",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"            WirePreviewRecords(registry, previewPacks, tickEntries);\n",
+     b"",
+     "lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed"),
+    # ---- lane pfshim F-A27 ---- the Pets pane's first test reads the clock as XML (DeclaresTickClock), not as text.
+    ("pfshim: F-A27: the Pets pane matches the clock as raw text again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickSettingsHost.cs"),
+     b"            if (!TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();\n",
+     b"            if (string.IsNullOrEmpty(xml) || !xml.Contains(\"<clock>tick</clock>\")) return new List<TickSettingRow>();\n",
+     "lane pfshim: F-A27 the Pets pane reads the clock as XML first"),
 )
 
 
