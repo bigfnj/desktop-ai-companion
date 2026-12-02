@@ -306,7 +306,10 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # Integration of 2026-11-30 (backlog-1130, AgentBroker 1.10.12): per-connection MCP client attribution (lane 1130-pane)
 # and the named Codex wake image causes (lane 1130-wakecause) measured on 1cf14cab: Network 365, Worker 2715.
 # Each floor is the measured count, so dropping a new Worker group or check fails its floor.
-$assertionFloors = @{ Core = 770; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 365; Worker = 2715 }
+# Release of 2026-12-01 (marathon-1201, AgentBroker 1.10.13): the broker lane (sender image admission, queued Codex wake
+# advisories, paired clock lead, inspect_codex_thread) and the tests-only lanes merged before it, measured on 80ce50f7:
+# Core 782, Network 382, Worker 2740. Each floor is the measured count, so removing one new check or group fails its floor.
+$assertionFloors = @{ Core = 782; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 382; Worker = 2740 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
