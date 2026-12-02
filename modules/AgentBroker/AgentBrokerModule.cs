@@ -44,7 +44,17 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.12", // Clients: AgentBroker checks Claude and Codex setup when the broker is ready, and again after a
+        Version = "1.10.13", // Senders: over a direct local connection without a token, AgentBroker delivers mail automatically only
+                             //        from a running Claude Code program signed by Anthropic or a publisher-signed Codex engine installed
+                             //        with VS Code or Codex Desktop, under your Windows account. Mail from any other direct caller waits in
+                             //        the inbox for a manual read. A local sender can get a waiting advisory once its queued Codex wake has
+                             //        gone five minutes without the recipient's acknowledgement while that chat stays eligible for wake. For
+                             //        mail from a paired broker, this PC allows the message creation time to be up to ten minutes ahead of
+                             //        its clock. It refuses an otherwise valid message dated farther ahead with sender_clock_ahead. The new
+                             //        local inspect_codex_thread tool shows whether this PC lists a particular Codex chat and whether the
+                             //        chat is eligible to receive mail or wake when idle. An unlisted chat's capabilities are unknown. The
+                             //        tool reads no mail and grants no wake permission (the backlog marathon of 2026-12-01).
+                             // 1.10.12: Clients: AgentBroker checks Claude and Codex setup when the broker is ready, and again after a
                              //        settings restart, a change of address, or a change in which app owns the worker. The Inbox row says
                              //        "not needed" when at least one chat for that client can receive at its own address and no registered
                              //        inbox is attributed to it. A tool-list request without a client name can use the name supplied when that
