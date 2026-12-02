@@ -2539,15 +2539,56 @@ namespace DesktopAICompanion
                         return stamp != null && stamp.Cursor == System.Windows.Input.Cursors.Hand && stamp.ToolTip != null;
                     };
                     // A current or an older catalog answer both leave the cache cleared ("") and answer false (AppUpdateCheck).
+                    // The text SHOWN, read from the stamp's content: TextBlock.Text does not follow the link's inlines (F-A40).
+                    Func<System.Windows.Controls.TextBlock, string> shown = Wpf.OptionsWindow.StampText;
                     var withdrawn = refreshed("2.1", false, "");
                     Check("update footer: a successful answer that withdraws the offer repaints the open footer as the plain version (" +
-                          (withdrawn == null ? "refresh did not complete" : "'" + withdrawn.Text + "', link " + isLink(withdrawn)) + ")",
-                        withdrawn != null && withdrawn.Text == AppUpdateCheck.FooterText("2.0", "") && !isLink(withdrawn));
+                          (withdrawn == null ? "refresh did not complete" : "'" + shown(withdrawn) + "', link " + isLink(withdrawn)) + ")",
+                        withdrawn != null && shown(withdrawn) == AppUpdateCheck.FooterText("2.0", "") && !isLink(withdrawn));
                     var failed = refreshed("2.1", false, "2.1");
                     var newer = refreshed("2.1", true, "2.2");
                     Check("update footer: WITNESS a failed read keeps the cached offer's link and a newer release replaces it",
-                        failed != null && failed.Text == AppUpdateCheck.FooterText("2.0", "2.1") && isLink(failed) &&
-                        newer != null && newer.Text == AppUpdateCheck.FooterText("2.0", "2.2") && isLink(newer));
+                        failed != null && shown(failed) == AppUpdateCheck.FooterText("2.0", "2.1") && isLink(failed) &&
+                        newer != null && shown(newer) == AppUpdateCheck.FooterText("2.0", "2.2") && isLink(newer));
+                }
+
+                // F-A40 (marathon 2026-12-01): the footer's update link was the version TextBlock restyled, with a mouse-up handler
+                // as its only gesture: not focusable, an automation peer of type Text with no Invoke, so the one place an app
+                // update is offered could not be reached by keyboard or invoked by assistive technology. It is a Hyperlink inside
+                // the stamp now. Built on bare TextBlocks in memory: no window, and nothing is clicked or invoked (the click opens
+                // the releases page in a browser).
+                {
+                    Func<System.Windows.Controls.TextBlock, System.Windows.Documents.Hyperlink> linkOf = delegate (System.Windows.Controls.TextBlock stamp)
+                    {
+                        foreach (System.Windows.Documents.Inline inline in stamp.Inlines)
+                        {
+                            var found = inline as System.Windows.Documents.Hyperlink;
+                            if (found != null) return found;
+                        }
+                        return null;
+                    };
+                    var offered = new System.Windows.Controls.TextBlock();
+                    Wpf.OptionsWindow.ApplyRefreshedStamp(offered, "2.0", "2.1");
+                    System.Windows.Documents.Hyperlink link = linkOf(offered);
+                    System.Windows.Automation.Peers.AutomationPeer peer = link == null ? null
+                        : System.Windows.Automation.Peers.ContentElementAutomationPeer.CreatePeerForElement(link);
+                    bool invokable = peer != null && peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke) != null;
+                    string peerName = peer == null ? "" : (peer.GetName() ?? "");
+                    string peerType = peer == null ? "-" : peer.GetAutomationControlType().ToString();
+                    Check("update footer: an offered update is a focusable Hyperlink that UI Automation can invoke (link " + (link != null) +
+                          ", focusable " + (link != null && link.Focusable) + ", invoke " + invokable + ", type " + peerType +
+                          ", name '" + peerName + "')",
+                        link != null && link.Focusable && invokable && peerType == "Hyperlink" &&
+                        peerName.IndexOf("2.1", StringComparison.Ordinal) >= 0);
+                    Wpf.OptionsWindow.ApplyRefreshedStamp(offered, "2.0", "2.2");
+                    System.Windows.Documents.Hyperlink repainted = linkOf(offered);
+                    var hint = new System.Windows.Controls.TextBlock();
+                    Wpf.OptionsWindow.ApplyRefreshedStamp(hint, "2.0", "");
+                    Check("update footer: WITNESS a newer offer repaints the same link (one click handler, F373) and the plain version has no link ('" +
+                          Wpf.OptionsWindow.StampText(offered) + "', '" + Wpf.OptionsWindow.StampText(hint) + "')",
+                        ReferenceEquals(link, repainted) &&
+                        Wpf.OptionsWindow.StampText(offered) == AppUpdateCheck.FooterText("2.0", "2.2") &&
+                        linkOf(hint) == null && Wpf.OptionsWindow.StampText(hint) == AppUpdateCheck.FooterText("2.0", ""));
                 }
 
                 // F-B22 (marathon 2026-12-01): the tray presence schedule's last line. A positive repair count won before the

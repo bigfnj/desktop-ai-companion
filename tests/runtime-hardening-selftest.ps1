@@ -2357,9 +2357,20 @@ $refreshStampBody = Get-MethodBody $optionsWindowCodeHost 'private static async 
 $openReleasesBody = Get-MethodBody $optionsWindowCodeHost 'private static void OpenReleasesPage(string runningVersion)' `
     @("`n        private ", "`n        internal ", "`n        public ", "`n        protected ")
 Assert-True ($refreshStampBody.Length -gt 0 -and $openReleasesBody.Length -gt 0) 'RefreshUpdateStampAsync and OpenReleasesPage were located'
+# Since F-A40 the link is a Hyperlink inside the stamp, made once per stamp in MarkAsUpdateLink and kept in its Tag: the ONE
+# attach must sit inside that creation guard (create, attach, keep, in that order), nothing may attach a mouse-up handler to
+# the stamp again, and the refresh attaches nothing.
+$markLinkBody = Get-MethodBody $optionsWindowCodeHost 'private static void MarkAsUpdateLink(TextBlock label, string runningVersion, string text)' `
+    @("`n        private ", "`n        internal ", "`n        public ", "`n        protected ")
+$linkCreated = $markLinkBody.IndexOf('if (link == null)')
+$linkAttached = $markLinkBody.IndexOf('link.Click += delegate { OpenReleasesPage(runningVersion); };')
+$linkKept = $markLinkBody.IndexOf('label.Tag = link;')
 Assert-True (
-    ([regex]::Matches($optionsWindowCodeHost, 'MouseLeftButtonUp \+=')).Count -eq 1 -and
-    $refreshStampBody -cnotmatch 'MouseLeftButtonUp' -and
+    $markLinkBody.Length -gt 0 -and
+    ([regex]::Matches($optionsWindowCodeHost, 'MouseLeftButtonUp \+=')).Count -eq 0 -and
+    ([regex]::Matches($optionsWindowCodeHost, 'Click \+= delegate \{ OpenReleasesPage\(')).Count -eq 1 -and
+    $linkCreated -ge 0 -and $linkCreated -lt $linkAttached -and $linkAttached -lt $linkKept -and
+    $refreshStampBody -cnotmatch 'Click \+=' -and
     $refreshStampBody -cnotmatch 'Process\.Start'
 ) 'the footer update stamp attaches exactly one click handler, and the interactive refresh only restyles it'
 Assert-True (

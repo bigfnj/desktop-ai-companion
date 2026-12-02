@@ -34004,6 +34004,17 @@ CASES += (
      b'',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Settings capped pet mix merge refuses dropping the other instance's entry"),
+    # F-A40: the footer's offered update is plain restyled text again, so the keyboard cannot reach it and UI Automation
+    # finds no Invoke.
+    ("pfhost: F-A40 the footer's update link is restyled text with no Hyperlink again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+     b"                label.Inlines.Clear();\n"
+     b"                label.Inlines.Add(link);\n",
+     b"                label.Inlines.Clear();\n"
+     b"                label.Text = text;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "update footer: an offered update is a focusable Hyperlink that UI Automation can invoke"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

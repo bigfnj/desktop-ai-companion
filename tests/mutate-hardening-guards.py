@@ -1418,10 +1418,10 @@ CASES = (
     (
         "the update stamp's refresh attaches a second click handler",
         os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
-        b"                label.Text = text;\n"
-        b"                MarkAsUpdateLink(label);\n",
-        b"                label.Text = text;\n"
-        b"                MarkAsUpdateLink(label);\n"
+        # Re-pointed by lane 1201-pfhost (F-A40): the link is a Hyperlink made once in MarkAsUpdateLink, and the refresh
+        # restyles it through that call.
+        b"                MarkAsUpdateLink(label, runningVersion, text);\n",
+        b"                MarkAsUpdateLink(label, runningVersion, text);\n"
         b"                label.MouseLeftButtonUp += delegate { OpenReleasesPage(runningVersion); };\n",
         "attaches exactly one click handler",
     ),
