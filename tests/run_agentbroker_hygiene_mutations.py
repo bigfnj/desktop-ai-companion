@@ -2881,7 +2881,71 @@ WITNESSES += tuple(
 WITNESSES += (Witness("stdio-startup-drop-control", STDIO_STARTUP_SOURCE, "worker", STDIO_STARTUP_GROUP,
                       (("catch (IOException error) when (initializing)", "catch (IOException error) when (!initializing)", 1),),
                       "STDIO_INITIALIZE_DROPPED_CONTROL: a worker exit during discovery retries and returns the next worker's refusal"),)
-EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 5
+EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 9  # lane elevwake R6: 5 -> 9, measured
+
+# Lane elevwake (owner decision 2026-12-01): a same-user ELEVATED VS Code Codex engine is a wake target, every other
+# KernelProcessImage caller keeps the refusal (R3), and a -32003 bridge refusal names its substage (R6). Measured 23 checks.
+ELEV_GROUP = ("--elevated-codex-only",)
+ELEV_ENGINE = "tools/AgentBroker.Worker/Adapters/CodexEngineImage.cs"
+ELEV_FILE = "tools/AgentBroker.Worker/Adapters/CodexImageFile.cs"
+ELEV_EVIDENCE = "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs"
+WITNESSES += tuple(
+    Witness("elevwake-" + case, source, "worker", group, ((old, new, 1),), label)
+    for case, source, group, old, new, label in (
+        ("codex-open-refuses", ELEV_ENGINE, ELEV_GROUP,
+         "try { return KernelProcessImage.OpenAllowingElevated(pid); }", "try { return new KernelProcessImage(pid); }",
+         "R3_CODEX_ENGINE_OPEN_ADMITS_ELEVATED (CodexEngineImage.cs): the Codex engine and parent open admits an elevated process and says so"),
+        ("claude-discovery-admits", "tools/AgentBroker.Worker/Adapters/ClaudeDiscoverySource.cs", ELEV_GROUP,
+         "this(processId => new KernelProcessImage(processId))", "this(processId => KernelProcessImage.OpenAllowingElevated(processId))",
+         "R3_CLAUDE_DISCOVERY_REFUSES_ELEVATED (ClaudeDiscoverySource.cs): Claude discovery still refuses an elevated process"),
+        ("native-peer-admits", "tools/AgentBroker.ClaudeAdapter/WindowsNativePeerConnection.cs", ELEV_GROUP,
+         "pid => new KernelProcessImage(pid)", "pid => KernelProcessImage.OpenAllowingElevated(pid)",
+         "R3_NATIVE_PEER_REFUSES_ELEVATED (WindowsNativePeerConnection.cs): the Claude native peer connection still refuses an elevated process"),
+        ("sender-any-bridge", ELEV_EVIDENCE, ELEV_GROUP,
+         'bridge && string.Equals(Path.GetFileName(originImage), "codex.exe", StringComparison.OrdinalIgnoreCase);', "bridge;",
+         "R3_ELEVATED_NON_CODEX_BRIDGE_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an elevated bridge under a non-Codex origin stays unverified"),
+        ("sender-direct-elevated", ELEV_EVIDENCE, ELEV_GROUP,
+         "!(peerElevated || originElevated) ||", "!originElevated ||",
+         "R3_ELEVATED_DIRECT_SENDER_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an elevated direct HTTP caller stays an unverified sender"),
+        ("limited-any-denial", ELEV_ENGINE, ELEV_GROUP,
+         "if (limited && (error != CodexImageFile.ErrorAccessDenied || !engine.Elevated))",
+         "if (limited && error != CodexImageFile.ErrorAccessDenied)",
+         "FULL_DENIED_UNELEVATED_STAYS_OPEN_FAILED (CodexEngineImage.cs): a denied full query of an unelevated engine is still a process open failure"),
+        ("engine-unknown-code", ELEV_ENGINE, ELEV_GROUP,
+         "processes.Open((int)target.Engine.Pid, EngineElevationUnknown)",
+         'processes.Open((int)target.Engine.Pid, "image_process_open_failed")',
+         "ENGINE_ELEVATION_UNKNOWN_NAMED (CodexEngineImage.cs): an engine whose elevation cannot be read is named as that"),
+        ("pane-words", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", ELEV_GROUP,
+         'CodexEngineImage.EngineElevationUnknown => "administrator status unknown",',
+         'CodexEngineImage.EngineElevationUnknown => "process open failed",',
+         "ENGINE_ELEVATION_UNKNOWN_NAMED (CodexEngineImage.cs): an engine whose elevation cannot be read is named as that"),
+        ("write-time-ignored", ELEV_FILE, ELEV_GROUP,
+         'return written == 0 || written > created ? "image_changed_after_start" : "ok";',
+         'return written == 0 ? "image_changed_after_start" : "ok";',
+         "LIMITED_COMPARE_WRITE_TIME (CodexImageFile.cs): a file written after the process started is refused"),
+        ("section-ignored", ELEV_FILE, ELEV_GROUP,
+         'if (readFile(file) is not { } held || held != running) return "image_section_mismatch";',
+         'if (readFile(file) is not { } held) return "image_section_mismatch";',
+         "LIMITED_COMPARE_LIVE_MISMATCH (CodexImageFile.cs): a different program file is refused as a section mismatch"),
+        ("bridge-any-denial", ELEV_EVIDENCE, ELEV_GROUP,
+         'if (limited && (error != CodexImageFile.ErrorAccessDenied || !elevated)) return "bridge_unverified";',
+         'if (limited && error != CodexImageFile.ErrorAccessDenied) return "bridge_unverified";',
+         "R5C_UNELEVATED_BRIDGE_DENIED_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge denied the full query stays unverified"),
+        ("stdio-pipe-open-stage", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         "catch (UnauthorizedAccessException error) { throw new UnauthorizedAccessException(\"control_pipe_open_denied\", error); }",
+         "catch (UnauthorizedAccessException error) when (error is null) { throw new UnauthorizedAccessException(\"control_pipe_open_denied\", error); }",
+         "STDIO_INITIALIZE_REFUSAL_STAGE_PIPE_OPEN (McpStdioBridge.cs): a control pipe this user may not open is named as that substage"),
+        ("stdio-http-stage", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         'HttpRequestException { StatusCode: { } status } => "stage: http; reason: status_"',
+         'HttpRequestException { StatusCode: { } status } => "stage: unknown; reason: status_"',
+         "STDIO_INITIALIZE_REFUSAL_STAGE_HTTP (McpStdioBridge.cs): an HTTP 4xx refusal names stage http and its status"),
+        ("stdio-free-text", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         "UnauthorizedAccessException { Message: var reason } when FixedCode(reason) =>",
+         "UnauthorizedAccessException { Message: var reason } =>",
+         "STDIO_INITIALIZE_REFUSAL_NO_FREE_TEXT (McpStdioBridge.cs): an exception message that is not a fixed code never reaches the client"),
+    )
+)
+EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 23
 
 # Each control changes one synthetic observation or makes the empty-journal rule more restrictive.
 # The real Worker entry points and every installed connection keep their normal admission policy.

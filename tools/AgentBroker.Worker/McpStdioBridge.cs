@@ -109,7 +109,7 @@ public static class McpStdioBridge
                         (true, WorkerUnreachableException) when !deadline.IsCancellationRequested =>
                             (-32002, "AgentBroker could not reach the local worker during startup. Check that the companion is running, then reconnect the MCP client."),
                         (true, UnauthorizedAccessException or HttpRequestException { StatusCode: >= System.Net.HttpStatusCode.BadRequest and < System.Net.HttpStatusCode.InternalServerError }) =>
-                            (-32003, "AgentBroker initialization was refused. Check the local broker connection and access settings."),
+                            (-32003, "AgentBroker initialization was refused. Check the local broker connection and access settings. (" + RefusalDetail(e) + ")"),
                         (true, _) => (-32001, "AgentBroker initialization was not confirmed. Check the local broker connection."),
                         _ => (-32001, "AgentBroker request was not confirmed. For message submission, check its receipt before retrying the identical message ID and payload.")
                     };
@@ -168,6 +168,20 @@ public static class McpStdioBridge
 
     private sealed class WorkerUnreachableException(Exception cause) : IOException("Local worker unavailable.", cause);
 
+    // Lane elevwake (R6). A -32003 refusal names WHICH substage refused, with fixed codes only: the control pipe (its open was
+    // denied, the worker's identity or descriptor was refused, or the worker answered with a refusal code) or HTTP (the
+    // status). On 2026-12-01 twelve refusals on one workstation could not be attributed because both shapes read the same.
+    // Nothing here can carry a path, token, user name or exception text: an unknown message becomes "unclassified".
+    internal static string RefusalDetail(Exception error) => error switch
+    {
+        HttpRequestException { StatusCode: { } status } => "stage: http; reason: status_" + ((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        UnauthorizedAccessException { Message: var reason } when FixedCode(reason) => "stage: control_pipe; reason: " + reason,
+        _ => "stage: unknown; reason: unclassified"
+    };
+
+    internal static bool FixedCode(string? value) => value is { Length: > 0 and <= 80 } &&
+        value.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or ':');
+
     // McpChannelBridge and McpCallClient share this verified lookup with their ordinary, single-attempt deadline.
     internal static async Task<LocalConnection> GetConnectionAsync(string directory, CancellationToken token, bool initializing = false)
     {
@@ -179,6 +193,9 @@ public static class McpStdioBridge
             try { await pipe.ConnectAsync(750, deadline.Token); }
             catch (Exception error) when (error is TimeoutException or OperationCanceledException)
             { throw new WorkerUnreachableException(error); }
+            // R6: the pipe's descriptor admits only this Windows user and SYSTEM, so a bridge running as another account
+            // (a sandbox user, for example) is refused here, before any identity check.
+            catch (UnauthorizedAccessException error) { throw new UnauthorizedAccessException("control_pipe_open_denied", error); }
         }
         else await pipe.ConnectAsync(deadline.Token);
         ControlPipeSecurity.ValidateConnectedServer(pipe);
@@ -192,7 +209,8 @@ public static class McpStdioBridge
         }
         // A validated worker can exit between discovery and its reply. Invalid frames and explicit refusals are final.
         catch (IOException error) when (initializing) { throw new WorkerUnreachableException(error); }
-        if (initializing && response is { Success: false }) throw new UnauthorizedAccessException("Local connection refused.");
+        if (initializing && response is { Success: false })
+            throw new UnauthorizedAccessException("control_refused" + (FixedCode(response.Code) ? ":" + response.Code : ""));
         var connection = response?.Success == true ? response.Connection : null;
         if (connection is null || !Uri.TryCreate(connection.McpEndpoint, UriKind.Absolute, out var endpoint) ||
             endpoint.Scheme != "http" || endpoint.Host != "127.0.0.1" || endpoint.AbsolutePath != "/mcp" ||
