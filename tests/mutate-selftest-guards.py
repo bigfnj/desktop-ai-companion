@@ -33979,6 +33979,22 @@ CASES += (
      b"                target.CompanionSwitches = true || AppSettingsDocument.CompanionSwitchesEqual(target.CompanionSwitches, baseline.CompanionSwitches)\n",
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Settings list merge across instances: Companion switches"),
+    # F-A37 review (the lead's ruling): a merged save whose cap drops a change this caller asked for answers true again,
+    # with a partial write. One case per list check named by the ruling, each run alone.
+    ("pfhost: F-A37 cap: a merged pet mix past its cap drops the caller's pet and saves anyway",
+     APPSETTINGS_STORE,
+     b'            if (!KeepsKeyedChanges(current.Pets, all ? null : baseline.Pets, written.Pets,\n'
+     b'                    e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Count == y.Count)) return false;\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings capped pet mix merge refuses a dropped change"),
+    ("pfhost: F-A37 cap: a merged muted list past its cap drops the caller's mute and saves anyway",
+     APPSETTINGS_STORE,
+     b'            if (!KeepsKeyedChanges(current.MutedPets, all ? null : baseline.MutedPets, written.MutedPets,\n'
+     b'                    id => id.ToUpperInvariant(), (x, y) => true)) return false;\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings capped muted pets merge refuses a dropped change"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -1288,6 +1288,9 @@ namespace DesktopAICompanion
                 // The merged document again (marathon 2026-12-01, F-B18): each side was normalized alone, but a pair with
                 // an invariant between its fields can arrive half from each, as the random-drop interval and its jitter do.
                 target.Normalize();
+                // A change this caller asked for that the merged document's caps then dropped fails the save, with the file
+                // left exactly as it was, rather than answering true for a partial write (F-A37 review, the lead's ruling).
+                if (!KeepsListChanges(settings, _baseline, target)) return false;
             }
 
             if (!SaveCore(target)) return false;
@@ -1551,6 +1554,53 @@ namespace DesktopAICompanion
                     result.Add(clone(entry));
                 }
             return result;
+        }
+
+        /// <summary>
+        /// Whether every list change this caller made survived into the document about to be written (F-A37 review). Each
+        /// list is capped by Normalize: the pet mix at <see cref="AppSettingsDocument.MaximumOnScreenPets"/> pets in all,
+        /// the per-pet lists at their entry counts. A key merge can therefore carry both instances' additions past a cap
+        /// that each alone was under (15 of 16 pets, and two instances each adding one), and Normalize then cuts the later
+        /// addition off the end while SaveMerged answered true. Every key this caller added or changed against its
+        /// baseline must be in the written list with this caller's value, and every key it removed must be absent. One
+        /// line per list, with the merge's own keys, so each list's check stands alone.
+        /// </summary>
+        private static bool KeepsListChanges(AppSettingsDocument current, AppSettingsDocument baseline, AppSettingsDocument written)
+        {
+            bool all = baseline == null;
+            if (!KeepsKeyedChanges(current.Pets, all ? null : baseline.Pets, written.Pets,
+                    e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Count == y.Count)) return false;
+            if (!KeepsKeyedChanges(current.MutedPets, all ? null : baseline.MutedPets, written.MutedPets,
+                    id => id.ToUpperInvariant(), (x, y) => true)) return false;
+            if (!KeepsKeyedChanges(current.EggArrivalOff, all ? null : baseline.EggArrivalOff, written.EggArrivalOff,
+                    id => id.ToUpperInvariant(), (x, y) => true)) return false;
+            if (!KeepsKeyedChanges(current.PetSizes, all ? null : baseline.PetSizes, written.PetSizes,
+                    e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Level == y.Level && x.Percent == y.Percent)) return false;
+            if (!KeepsKeyedChanges(current.PetMonitors, all ? null : baseline.PetMonitors, written.PetMonitors,
+                    e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Display == y.Display)) return false;
+            if (!KeepsKeyedChanges(current.TriggerSpeech, all ? null : baseline.TriggerSpeech, written.TriggerSpeech,
+                    e => (e.Id ?? "").ToUpperInvariant(),
+                    (x, y) => string.Equals(x.Module ?? "", y.Module ?? "", StringComparison.OrdinalIgnoreCase))) return false;
+            if (!KeepsKeyedChanges(current.CompanionSwitches, all ? null : baseline.CompanionSwitches, written.CompanionSwitches,
+                    e => (e.Id ?? "").ToUpperInvariant() + "\n" + (e.Key ?? ""), (x, y) => x.On == y.On)) return false;
+            return true;
+        }
+
+        private static bool KeepsKeyedChanges<T>(List<T> current, List<T> baseline, List<T> written,
+            Func<T, string> keyOf, Func<T, T, bool> sameValue) where T : class
+        {
+            Dictionary<string, T> mine = IndexByKey(current, keyOf);
+            Dictionary<string, T> before = IndexByKey(baseline, keyOf);
+            Dictionary<string, T> after = IndexByKey(written, keyOf);
+            foreach (KeyValuePair<string, T> pair in mine)
+            {
+                T was, now;
+                if (before.TryGetValue(pair.Key, out was) && sameValue(pair.Value, was)) continue;   // not this caller's change
+                if (!after.TryGetValue(pair.Key, out now) || !sameValue(pair.Value, now)) return false;
+            }
+            foreach (string key in before.Keys)
+                if (!mine.ContainsKey(key) && after.ContainsKey(key)) return false;
+            return true;
         }
 
         private static Dictionary<string, T> IndexByKey<T>(List<T> list, Func<T, string> keyOf) where T : class
