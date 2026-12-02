@@ -158,17 +158,17 @@ namespace DesktopAICompanion.AgentFlow
         internal static int ChunkAllocationsForSelfTest { get { return _chunkAllocations; } }
 
         /// <summary>
-        /// The last write time we actually observed, kept for two jobs.
+        /// The last write time we actually observed, kept for ONE job: it is what a FAILED stat
+        /// reports instead of "now". Returning DateTime.UtcNow from a transient IO error restarted
+        /// the idle clock, so a genuinely stalled agent read as Working every time its transcript
+        /// was briefly unreadable -- the failure mode being watched for was erased by the act of
+        /// failing to look.
         ///
-        /// It is how a replacement of EXACTLY the current length is noticed: no new bytes means
-        /// nothing would otherwise open the file, so the head check never runs and the cursor
-        /// reports a dead session's state for ever. A file that was written without growing is
-        /// the only case that pays for the extra open, and an idle tick is not that case.
-        ///
-        /// And it is what a FAILED stat reports instead of "now". Returning DateTime.UtcNow from
-        /// a transient IO error restarted the idle clock, so a genuinely stalled agent read as
-        /// Working every time its transcript was briefly unreadable -- the failure mode being
-        /// watched for was erased by the act of failing to look.
+        /// It is NOT how a replacement of exactly the current length is noticed, though it once
+        /// was: that check compares the stat against <see cref="_checkedUtc"/>, the write time a
+        /// read last got through at. This field records every write time observed, including
+        /// one whose open failed, so comparing against it is the F-A11 defect: a same-length
+        /// replacement behind one failed open was never opened again.
         /// </summary>
         private DateTime _writtenUtc = DateTime.UtcNow;
 
@@ -366,9 +366,12 @@ namespace DesktopAICompanion.AgentFlow
         /// Read from the committed offset to <paramref name="length"/>, folding whole lines and
         /// leaving any partial tail for next time. Returns a reset reason when the file turned out
         /// not to be the one we were resuming into; null on the ordinary path.
+        /// <paramref name="readThrough"/> is true only when the file was opened and read to the end
+        /// without an exception; Advance retires the write time (_checkedUtc) on that alone (F-A11).
         ///
-        /// Called with length == _offset when the file was written without growing, in which case
-        /// there is nothing to read and the identity check is the whole point of the call.
+        /// Also called when the file was written without changing length. With length == _offset
+        /// there is nothing to read and the identity check is the whole point of the call; with an
+        /// unfinished last record after the offset (F-A20), that tail is read again from the offset.
         /// </summary>
         private string Consume(long length, out bool readThrough)
         {
