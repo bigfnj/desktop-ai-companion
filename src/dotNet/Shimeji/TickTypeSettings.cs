@@ -120,6 +120,10 @@ namespace DesktopAICompanion.Shimeji
         public static bool DeclaresTickClock(string xml)
         {
             if (string.IsNullOrEmpty(xml)) return false;
+            // As CompanionXmlValidator.TryParse does (Codex B's review of c70966ef): exactly one leading U+FEFF goes, the one a
+            // file saved with a byte-order mark beside its encoding preamble keeps after decoding. The parse accepts that
+            // document as tick; an XmlReader over the string meets the character as text before the root and refused it.
+            if (xml[0] == '\uFEFF') xml = xml.Substring(1);
             var settings = new XmlReaderSettings
             {
                 DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true, IgnoreProcessingInstructions = true,

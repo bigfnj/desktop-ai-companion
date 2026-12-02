@@ -33340,6 +33340,16 @@ CASES += (
      "F-A30: a birth queued for a preview whose mapping is gone finds its disposed entry and is refused"),
 )
 
+# F-A27 rework (Codex B's review of c70966ef): the clock precheck removes exactly one leading U+FEFF, as the validator does.
+CASES += (
+    ("pfshim F-A27: the clock precheck keeps a leading U+FEFF the validator removes",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickTypeSettings.cs"),
+     b"            if (xml[0] == '\\uFEFF') xml = xml.Substring(1);\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick pane rows: a clock spelled with CDATA, a character reference or a space in its tag is the tick clock"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (

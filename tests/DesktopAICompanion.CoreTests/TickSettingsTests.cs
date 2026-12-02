@@ -24,6 +24,10 @@ namespace DesktopAICompanion
                 "<clock>\n  tick\n</clock>" };
             foreach (string spelling in tick)
                 AssertTrue(TickSettingRows.DeclaresTickClock(open + spelling + close), "Not read as the tick clock: " + spelling);
+            // Codex B's review of c70966ef: a file with the UTF-8 preamble and one more byte-order mark keeps one U+FEFF in
+            // its text, which the validator removes before it parses; the clean spellings above are the controls.
+            AssertTrue(TickSettingRows.DeclaresTickClock("\uFEFF" + open + "<clock>tick</clock>" + close),
+                "Not read as the tick clock: a document that keeps one leading U+FEFF");
             var not = new[] { open + "<clock>classic</clock>" + close, open + close, open + "<!-- <clock>tick</clock> -->" + close,
                 "<animations xmlns='https://esheep.petrucci.ch/'><header><title>t</title></header><clock>tick</clock></animations>", "", "<animations" };
             foreach (string document in not)
