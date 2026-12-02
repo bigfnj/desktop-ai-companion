@@ -73,6 +73,11 @@ internal sealed class ScratchAudit : IDisposable
     internal void ReportFailure(Exception error, string? context = null)
     {
         PrimaryFailureReported = true;
+        WriteFailure(error, context);
+    }
+
+    internal static void WriteFailure(Exception error, string? context = null)
+    {
         // Mutation graders consume the original exception and stack from stderr.
         Console.Error.WriteLine(error);
         string detail = error.GetType().Name + ": " + error.Message;
