@@ -45,81 +45,81 @@ void Check(bool value, string name)
 if (args.SequenceEqual(["--codex-provenance-only"]))
 {
     try { await CodexProvenanceChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args is ["--sender-admission-only"] or ["--sender-admission-only", "transport"])
 {
     try { await SenderAdmissionChecks.RunAsync(Check, includeRestart: args.Length == 1); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--inbox-watch-only"]))
 {
     try { await InboxWatchChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--list-sessions-scope-only"]))
 {
     try { await ListSessionsScopeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--waiting-mail-only"]))
 {
     try { await WaitingMailToolChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // 1.10.6 lane N: the Codex typed pre-frame deferral in the adapter and provider (N-broker-native-confirmation-01).
 if (args.SequenceEqual(["--codex-preframe-only"]))
 {
     try { await CodexPreFrameChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // ---- lane 1109-q ---- AgentBroker 1.10.9: Codex wake through the engine queue, the delivery side (fakes of
 // CodexQueueContracts.cs only; no codex.exe, no Codex profile). Self-contained, so lane V's --codex-provenance-only block merges beside it.
 if (args.SequenceEqual(["--codex-engine-queue-only"]))
 {
     try { await CodexEngineQueueWakeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // 1.10.6 lane N round 2: the report-only discovery trace, discovery_pass and session_forgotten (N-broker-native-lease-gap-01).
 if (args.SequenceEqual(["--discovery-trace-only"]))
 {
     try { await RuntimeLifecycleChecks.DiscoveryTraceAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // Lane 1108-n: a restarted worker needs no re-initialize from an HTTP client (N-broker-long-outage-client-recovery-01).
 if (args.SequenceEqual(["--http-restart-only"]))
 {
     try { await HttpRestartChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // Lane 1108-n: an unlisted Codex endpoint described, and an adapter's failed pass carried to a refusal (N-broker-native-eligibility-reason-01).
 if (args.SequenceEqual(["--native-eligibility-only"]))
 {
     try { await RuntimeLifecycleChecks.NativeEligibilityAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // 1.10.6 lane N round 2: the report-only native_submission_stage line of each settled native attempt (N-broker-native-confirmation-01).
 if (args.SequenceEqual(["--native-stage-events-only"]))
 {
     try { await NativeStageEventChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // 1.10.6 lane N round 2: the advisory kinds a release emits (N-broker-standby-response-shape-01, BACKLOG.md:117).
 if (args.SequenceEqual(["--advisory-kinds-only"]))
 {
     try { await SendAdvisoryChecks.RunAsync(Check); AdvisoryKindChecks.Run(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // 1.10.6 lane N round 2: one running stdio bridge across a worker restart on the same data root (N-broker-long-outage-client-recovery-01, BACKLOG.md:89).
 if (args.SequenceEqual(["--stdio-bridge-restart-only"]))
 {
     try { await StdioBridgeRestartChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--stdio-initialize-only"]))
 {
     try { await StdioInitializeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--certificate-continuity-only"]) ||
     args.SequenceEqual(["--certificate-renewal-only"]) ||
@@ -132,7 +132,7 @@ if (args.SequenceEqual(["--certificate-continuity-only"]) ||
         if (args[0] == "--certificate-renewal-lifecycle-only") await CertificateRenewalLifecycleChecks.RunAsync(Check);
         Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
     }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--directory-shape-only"]) || args.SequenceEqual(["--directory-shape-policy-only"]))
 {
@@ -142,22 +142,22 @@ if (args.SequenceEqual(["--directory-shape-only"]) || args.SequenceEqual(["--dir
         else await PeerDirectoryShapeChecks.RunAsync(Check);
         Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
     }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--claim-contract-only"]))
 {
     try { await DeliveryClaimContractChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--scratch-lifetime-only"]))
 {
     try { await ScratchLifetimeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--benchmark-validation-only"]))
 {
     try { await BenchmarkValidationChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--postpush-cleanup-only"]))
 {
@@ -171,32 +171,32 @@ if (args.SequenceEqual(["--postpush-cleanup-only"]))
         await PollingLeaseChecks.RunAsync(Check);
         Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
     }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--claude-title-hook-only")
 {
     try { await ClaudeTitleHookChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--claude-submission-boundary-only")
 {
     try { await ClaudeSubmissionBoundaryChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--durable-failure-only")
 {
     try { await DurableFailureChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--adapter-safety-only")
 {
     try { await AdapterSafetyChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--local-output-only")
 {
     try { LocalOutputFileChecks.Run(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] is "--handoff-client-only" or "--mcp-output-only" or "--mcp-publication-only")
 {
@@ -207,7 +207,7 @@ if (args.Length == 1 && args[0] is "--handoff-client-only" or "--mcp-output-only
         else await McpCallClientChecks.PublicationContractsAsync(Check);
         Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
     }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--mcp-call-client-only")
 {
@@ -217,12 +217,12 @@ if (args.Length == 1 && args[0] == "--mcp-call-client-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--recovery-guidance-only")
 {
     try { await RecoveryGuidanceChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--observation-pruning-only")
 {
@@ -233,14 +233,14 @@ if (args.Length == 1 && args[0] == "--observation-pruning-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // O-agentbroker-02: a measurement, not a check. Driven one fresh process at a time by tests/Measure-AgentBrokerCoordination.ps1.
 if (args.Length >= 1 && args[0] == "--coordination-benchmark") return await CoordinationBenchmark.RunAsync(args[1..]);
 if (args.SequenceEqual(["--native-recovery-compatibility"]))
 {
     try { NativeRecoveryCompatibilityChecks.Run(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--claude-public-discovery-observation")
 {
@@ -250,7 +250,7 @@ if (args.Length == 1 && args[0] == "--claude-public-discovery-observation")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--claude-public-discovery-tolerant")
 {
@@ -260,7 +260,7 @@ if (args.Length == 1 && args[0] == "--claude-public-discovery-tolerant")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length >= 1 && args[0] is "--firewall-setup-only" or "--firewall-setup-case")
 {
@@ -272,7 +272,7 @@ if (args.Length >= 1 && args[0] is "--firewall-setup-only" or "--firewall-setup-
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--polling-lease-only")
 {
@@ -282,22 +282,22 @@ if (args.Length == 1 && args[0] == "--polling-lease-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--peer-observations-only")
 {
     try { PeerObservationChecks.Run(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--engine-observation-order-only")
 {
     try { await EngineObservationOrderChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--local-snapshot-mapping-only")
 {
     try { await LocalSnapshotMappingChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] is "--mailbox-only" or "--wait-tools-only" or "--wait-lifecycle-only" or "--wait-lifecycle-core-only" or "--wait-lifecycle-registry-only" or "--wait-host-stop-only" or "--directory-stop-only" or "--directory-stop-core-only" or "--directory-host-stop-only" or "--send-only" or "--instructions-only" or
     "--inbox-attribution-only" or "--lan-profile-only" or "--receipt-wait-only" or "--first-contact-only" or "--send-advisory-only" or "--peer-forward-only" or
@@ -334,7 +334,7 @@ if (args.Length == 1 && args[0] is "--mailbox-only" or "--wait-tools-only" or "-
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--loopback-host-only")
 {
@@ -344,7 +344,7 @@ if (args.Length == 1 && args[0] == "--loopback-host-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // Tombstone on acknowledgement (lane feature/agentbroker-backlog-e, N-broker-a-02). --tombstone-case runs one group,
 // so each mutation witness fails on the check it targets.
@@ -358,7 +358,7 @@ if (args.Length >= 1 && args[0] is "--tombstone-only" or "--tombstone-case")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // What the Native status line says about the embedded pin document (lane broker-pins). --pin-status-case runs one
 // group, so each mutation witness fails on the check it targets.
@@ -372,7 +372,7 @@ if (args.Length >= 1 && args[0] is "--pin-status-only" or "--pin-status-case")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // Update-tolerant Claude delivery (the owner's decision of 2026-11-02). --claude-update-tolerant-case runs one group, so
 // each mutation witness fails on the check it targets.
@@ -386,7 +386,7 @@ if (args.Length >= 1 && args[0] is "--claude-update-tolerant-only" or "--claude-
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--channel-only")
 {
@@ -396,7 +396,7 @@ if (args.Length == 1 && args[0] == "--channel-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--message-lifetime-only")
 {
@@ -406,7 +406,7 @@ if (args.Length == 1 && args[0] == "--message-lifetime-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--pipe-security-only")
 {
@@ -416,12 +416,12 @@ if (args.Length == 1 && args[0] == "--pipe-security-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--codex-discovery-fairness-only")
 {
     try { await CodexDiscoveryFairnessChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
-    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--runtime-lifecycle-only")
 {
@@ -431,7 +431,7 @@ if (args.Length == 1 && args[0] == "--runtime-lifecycle-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--peer-diagnostics-only")
 {
@@ -441,7 +441,7 @@ if (args.Length == 1 && args[0] == "--peer-diagnostics-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 2 && args[0] == "--claude-public-image-trust")
 {
@@ -451,7 +451,7 @@ if (args.Length == 2 && args[0] == "--claude-public-image-trust")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length >= 1 && args[0] is "--codex-tolerant-note-only" or "--codex-tolerant-note-case")
 {
@@ -463,7 +463,7 @@ if (args.Length >= 1 && args[0] is "--codex-tolerant-note-only" or "--codex-tole
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--codex-trust-policy-only")
 {
@@ -473,7 +473,7 @@ if (args.Length == 1 && args[0] == "--codex-trust-policy-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--claude-observation-only")
 {
@@ -483,7 +483,7 @@ if (args.Length == 1 && args[0] == "--claude-observation-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] is "--reply-only" or "--reply-runtime-only")
 {
@@ -494,7 +494,7 @@ if (args.Length == 1 && args[0] is "--reply-only" or "--reply-runtime-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--pagination-only")
 {
@@ -504,7 +504,7 @@ if (args.Length == 1 && args[0] == "--pagination-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--mcp-status-only")
 {
@@ -514,7 +514,7 @@ if (args.Length == 1 && args[0] == "--mcp-status-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--codex-queue-only")
 {
@@ -524,7 +524,7 @@ if (args.Length == 1 && args[0] == "--codex-queue-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length == 1 && args[0] == "--deferred-claim-only")
 {
@@ -534,7 +534,7 @@ if (args.Length == 1 && args[0] == "--deferred-claim-only")
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.Length >= 1 && args[0] is "--pin-diagnostics-only" or "--claude-pin-diagnostics-only" or
     "--codex-provider-diagnostics-only" or
@@ -558,7 +558,7 @@ if (args.Length >= 1 && args[0] is "--pin-diagnostics-only" or "--claude-pin-dia
         Console.WriteLine($"RESULT=PASS assertions={assertions}");
         return 0;
     }
-    catch (Exception ex) { Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 // The startup-cleanup group alone (N-bd-w4-coordinator-01, AgentBroker 1.10.8 lane T), so a mutation witness grades the line
 // that names a failed startup cleanup without the whole suite. Its own scratch, and the same owned-key cleanup as below.
@@ -568,13 +568,13 @@ if (args.Length == 1 && args[0] == "--startup-cleanup-only")
     var startupKeys = new HashSet<string>(StringComparer.Ordinal);
     int startupExit = 1;
     try { await StartupCleanupChecks.RunAsync(Check, startupScratch.Root, startupKeys); startupExit = 0; }
-    catch (Exception ex) { Console.Error.WriteLine(ex); }
+    catch (Exception ex) { scratchAudit.ReportFailure(ex); }
     finally
     {
         foreach (string name in startupKeys)
         {
             try { using var key = CngKey.Open(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); key.Delete(); }
-            catch (Exception ex) { Console.Error.WriteLine("Owned test key cleanup failed: " + ex.GetType().Name); startupExit = 1; }
+            catch (Exception ex) { scratchAudit.ReportFailure(ex, "Owned test key cleanup failed"); startupExit = 1; }
         }
     }
     Console.WriteLine(startupExit == 0 ? $"RESULT=PASS assertions={assertions}" : "RESULT=FAIL");
@@ -854,13 +854,13 @@ try
     await StartupCleanupChecks.RunAsync(Check, scratch, keys);
     exit = 0;
 }
-catch (Exception ex) { Console.Error.WriteLine(ex); }
+catch (Exception ex) { scratchAudit.ReportFailure(ex); }
 finally
 {
     foreach (string name in keys)
     {
         try { using var key = CngKey.Open(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); key.Delete(); }
-        catch (Exception ex) { Console.Error.WriteLine("Owned test key cleanup failed: " + ex.GetType().Name); exit = 1; }
+        catch (Exception ex) { scratchAudit.ReportFailure(ex, "Owned test key cleanup failed"); exit = 1; }
     }
 }
 if (exit == 0) Console.WriteLine($"WORKER_EXISTING_SUITE_ASSERTIONS={assertions - fullOnlyAssertions}");

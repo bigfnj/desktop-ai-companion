@@ -12,86 +12,115 @@ using AgentBroker.Worker.Security;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 
 int assertions = 0;
-using var scratchAudit = new ScratchAudit();
+var failures = new List<Exception>();
 var ownedKeys = new HashSet<string>(StringComparer.Ordinal);
+ScratchAudit? scratchAudit = null;
+OwnedScratch? scratchOwner = null;
+try
+{
+    scratchAudit = new ScratchAudit();
+    scratchOwner = OwnedScratch.Create("network");
+    await RunChecksAsync(scratchOwner.Root);
+}
+catch (Exception error) { failures.Add(error); }
+
+// Only exact keys returned by this invocation's new scratch identities. Never enumerate the key store.
+var keyFailures = new List<Exception>();
+foreach (string name in ownedKeys)
+{
+    try { using var key = CngKey.Open(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); key.Delete(); }
+    catch (Exception error) { keyFailures.Add(error); }
+}
+if (keyFailures.Count != 0) failures.Add(new AggregateException("Owned test key cleanup failed.", keyFailures));
+try { scratchOwner?.Dispose(); } catch (Exception error) { failures.Add(error); }
+try { scratchAudit?.Dispose(); } catch (Exception error) { failures.Add(error); }
+
+foreach (Exception error in failures) ScratchAudit.WriteFailure(error);
+Console.WriteLine(failures.Count == 0 ? $"RESULT=PASS assertions={assertions}" : "RESULT=FAIL");
+return failures.Count == 0 ? 0 : 1;
+
 BrokerIdentity Identity(string directory, Guid id) { var identity = BrokerIdentity.LoadOrCreate(directory, id); ownedKeys.Add(identity.KeyName); return identity; }
-void Check(bool value, string name) { if (!value) { scratchAudit.PrimaryFailureReported = true; throw new InvalidOperationException(name); } assertions++; Console.WriteLine("PASS: " + name); }
+void Check(bool value, string name) {
+    if (!value) throw new InvalidOperationException(name);
+    assertions++;
+    Console.WriteLine("PASS: " + name);
+}
 async Task Refuses(Func<Task> action, string name)
 {
     try { await action(); throw new InvalidOperationException("Expected refusal: " + name); }
     catch (Exception ex) when (ex is HttpRequestException or UnauthorizedAccessException or InvalidDataException) { Check(true, name); }
 }
-using var scratchOwner = OwnedScratch.Create("network");
-string scratch = scratchOwner.Root;
-Console.WriteLine("WITNESS: POSTPUSH_NETWORK_EXECUTED");
-Console.WriteLine("NETWORK_WORKER_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(PeerFederation).Assembly.Location))));
-Console.WriteLine("NETWORK_CORE_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerStore).Assembly.Location))));
-Console.WriteLine("NETWORK_HARNESS_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(System.Reflection.Assembly.GetExecutingAssembly().Location))));
-try
+
+async Task RunChecksAsync(string scratch)
 {
+    Console.WriteLine("WITNESS: POSTPUSH_NETWORK_EXECUTED");
+    Console.WriteLine("NETWORK_WORKER_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(PeerFederation).Assembly.Location))));
+    Console.WriteLine("NETWORK_CORE_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerStore).Assembly.Location))));
+    Console.WriteLine("NETWORK_HARNESS_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(System.Reflection.Assembly.GetExecutingAssembly().Location))));
+
     if (args.SequenceEqual(["--certificate-renewal-only"]))
     {
         await CertificateRenewalNetworkChecks.RunAsync(scratch, ownedKeys, Check);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     if (args.Contains("--fixture-ownership-only"))
     {
         await NodeOwnershipContractChecks.RunAsync(Check);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     if (args.Contains("--dns-contract-only"))
     {
         CheckDnsBound(IPAddress.Parse("10.23.4.5"), DateTimeOffset.UtcNow);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     if (args.SequenceEqual(["--attachment-finish-only"]))
     {
         await AttachmentFederationChecks.FinishOwnershipAsync(scratch, Identity, Check);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     if (args.SequenceEqual(["--attachment-lifecycle-only"]))
     {
         await AttachmentFederationChecks.RunLifecycleAsync(scratch, Identity, Check);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     if (args.Contains("--attachments-only"))
     {
         await AttachmentFederationChecks.RunAsync(scratch, Identity, Check);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     if (args.Contains("--federation-boundaries-only"))
     {
         await FederationBoundaryChecks.RunAsync(scratch, Identity, Check);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     if (args.SequenceEqual(["--mailbox-forward-only"]))
     {
         await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     if (args.Contains("--paired-admission-only"))
     {
         Console.WriteLine("WITNESS: AUTHENTICATED_PAIRED_ADMISSION_EXECUTED");
         await PairedAdmissionChecks.RunAsync(scratch, Identity, Check);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     if (args.Contains("--paired-reconnect-only"))
     {
         Console.WriteLine("RECONNECT_WORKER_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(PeerFederation).Assembly.Location))));
         Console.WriteLine("RECONNECT_CORE_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerStore).Assembly.Location))));
         await PairedReconnectChecks.RunAsync(scratch, Identity, Check);
-        Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0;
+        return;
     }
     await NodeOwnershipContractChecks.RunAsync(Check);
     await DiscoveryLifetimeChecks.RunAsync(Check);
-    if (args.Contains("--discovery-only")) { Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    if (args.Contains("--discovery-only")) return;
     await CertificateRenewalNetworkChecks.RunAsync(scratch, ownedKeys, Check);
     var clock = new TestClock();
     await using var a = await Node.Create(Path.Combine(scratch, "a"), clock, Identity);
     await using var b = await Node.Create(Path.Combine(scratch, "b"), clock, Identity);
     await using var c = await Node.Create(Path.Combine(scratch, "c"), new SkewClock(clock, TimeSpan.FromMinutes(15)), Identity);
     await ConcurrentPairingChecks.RunAsync(a, b, Check);
-    if (args.Contains("--pairing-collision-only")) { Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    if (args.Contains("--pairing-collision-only")) return;
     using (var plain = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
         { BaseAddress = new Uri(a.HttpEndpoint), Timeout = TimeSpan.FromSeconds(5) })
     {
@@ -133,7 +162,7 @@ try
         using var chunkedResponse = await stranger.SendAsync(chunked);
         Check(!chunkedResponse.IsSuccessStatusCode, "PAIRING_BODY_STREAM: otherwise valid chunked pairing body enforces the streaming size limit");
     }
-    if (args.Contains("--body-contract-only")) { Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    if (args.Contains("--body-contract-only")) return;
     await a.Federation.RequestPairAsync(b.Advertisement, default);
     var outbound = a.Federation.PairingOffers.Single(); var incoming = b.Federation.PairingOffers.Single();
     Check(outbound.VerificationCode == incoming.VerificationCode && outbound.RequestId == incoming.RequestId, "both local users see the same identity-bound verification code");
@@ -255,21 +284,6 @@ try
     await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
     await FederationBoundaryChecks.RunAsync(scratch, Identity, Check);
     await AttachmentFederationChecks.RunAsync(scratch, Identity, Check);
-    Console.WriteLine($"RESULT=PASS assertions={assertions}");
-    return 0;
-}
-catch (Exception ex) { scratchAudit.PrimaryFailureReported = true; Console.Error.WriteLine(ex); Console.WriteLine("RESULT=FAIL"); return 1; }
-finally
-{
-    // Only exact keys returned by this invocation's new scratch identities. Never enumerate the key store.
-    var cleanupFailures = new List<Exception>();
-    foreach (string name in ownedKeys)
-    {
-        try { using var key = CngKey.Open(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); key.Delete(); }
-        catch (CryptographicException ex) { cleanupFailures.Add(ex); }
-    }
-    if (cleanupFailures.Count != 0) { scratchAudit.PrimaryFailureReported = true; throw new AggregateException("Owned test key cleanup failed.", cleanupFailures); }
-    // The invocation-owned tree is removed after all nodes and exact CNG keys have been disposed.
 }
 
 void CheckDnsBound(IPAddress source, DateTimeOffset now)

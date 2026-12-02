@@ -69,6 +69,21 @@ internal sealed class OwnedScratch : IDisposable
 internal sealed class ScratchAudit : IDisposable
 {
     internal bool PrimaryFailureReported { get; set; }
+
+    internal void ReportFailure(Exception error, string? context = null)
+    {
+        PrimaryFailureReported = true;
+        WriteFailure(error, context);
+    }
+
+    internal static void WriteFailure(Exception error, string? context = null)
+    {
+        // Mutation graders consume the original exception and stack from stderr.
+        Console.Error.WriteLine(error);
+        string detail = error.GetType().Name + ": " + error.Message;
+        Console.WriteLine("FAIL: " + (context is null ? detail : context + ": " + detail));
+    }
+
     private readonly string parent = Path.Combine(AppContext.BaseDirectory, "scratch");
     private readonly HashSet<string> before;
     internal ScratchAudit() => before = Entries();
