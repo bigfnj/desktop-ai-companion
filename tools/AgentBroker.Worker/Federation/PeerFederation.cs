@@ -58,7 +58,16 @@ public sealed partial class PeerFederation : IPeerFederation
     // so a check can hold a connect that is never answered, as a peer that drops connection attempts does (asleep, or behind
     // a filtering firewall). No loopback listener can withhold its answer to a connect.
     internal Func<Socket, IPEndPoint, CancellationToken, ValueTask>? SocketConnect { get; set; }
-    public BrokerAdvertisement LocalAdvertisement => Local(PrivateAddresses().FirstOrDefault() ?? IPAddress.Loopback);
+    internal Func<IReadOnlyList<IPAddress>> ReadPrivateAddresses { get; set; } = PrivateAddresses;
+    public BrokerAdvertisement LocalAdvertisement
+    {
+        get
+        {
+            try { return Local(ReadPrivateAddresses().FirstOrDefault() ?? IPAddress.Loopback); }
+            catch (System.Net.NetworkInformation.NetworkInformationException) { return Local(IPAddress.Loopback); }
+        }
+    }
+    public string? DiscoveryStatus => options.EnableLan ? discovery?.Status ?? "manual_pairing_available" : null;
     public IReadOnlyList<BrokerAdvertisement> Discovered => DiscoverySource?.Invoke() ?? discovery?.Entries ?? [];
     public IReadOnlyList<PeerClockView> ClockObservations => store.Peers().Take(32)
         .Select(peer => peerClocks.Read(peer.BrokerId)).ToArray();
@@ -177,7 +186,7 @@ public sealed partial class PeerFederation : IPeerFederation
         if (!options.EnableLan) return;
         if (port == 0 && app is not null) port = app.Urls.Select(u => new Uri(u)).First(u => u.Scheme == "https").Port;
         if (port == 0) throw new InvalidOperationException("Start HTTPS before starting peer federation.");
-        if (enableDiscovery) { discovery = new MdnsDiscovery(LocalAdvertisement, clock); await discovery.StartAsync(token); }
+        if (enableDiscovery) { discovery = new MdnsDiscovery(LocalAdvertisement, clock, ReadPrivateAddresses); await discovery.StartAsync(token); }
         if (enableDiscovery || DiscoverySource is not null) StartReconnect(token);
     }
     public async Task RequestPairAsync(BrokerAdvertisement peer, CancellationToken token)
@@ -409,8 +418,12 @@ public sealed partial class PeerFederation : IPeerFederation
     }
     public async ValueTask DisposeAsync()
     {
-        StopAttachments();
-        await StopReconnectAsync();
-        if (discovery is not null) await discovery.DisposeAsync();
+        var pullsStopped = StopAttachmentsAsync();
+        try
+        {
+            await StopReconnectAsync();
+            if (discovery is not null) await discovery.DisposeAsync();
+        }
+        finally { await pullsStopped; }
     }
 }

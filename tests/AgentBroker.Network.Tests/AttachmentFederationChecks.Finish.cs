@@ -113,5 +113,23 @@ internal static partial class AttachmentFederationChecks
             files.Reserve(key.Peer, following, 2) == ReserveResult.Reserved,
             "ATTACHMENT_FINISH_AND_DROP: competing retirements leave the one owned source closed and its room available");
         files.Release(key.Peer, following);
+
+        foreach (bool retired in new[] { false, true })
+        {
+            await using var stopping = new PeerFederation(store, certificate, new WorkerOptions(root, "Pull shutdown fixture"), enableDiscovery: false);
+            using var source = new CancellationTokenSource();
+            var pendingKey = (key.Peer, Guid.NewGuid());
+            var pending = stopping.TrackNewPull(pendingKey, textSha256, source);
+            var publication = new TaskCompletionSource<PeerFederation.PullOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending.Task = publication.Task;
+            if (retired) stopping.Drop(pendingKey, pending, files);
+            var shutdown = stopping.DisposeAsync().AsTask();
+            bool waited = !shutdown.IsCompleted;
+            publication.SetResult(PeerFederation.PullOutcome.Verified);
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
+            check(waited, retired
+                ? "ATTACHMENT_SHUTDOWN_RETIRED: federation disposal waits for a retired inbound pull to finish"
+                : "ATTACHMENT_SHUTDOWN_CURRENT: federation disposal waits for an active inbound pull to finish");
+        }
     }
 }

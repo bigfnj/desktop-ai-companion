@@ -50,6 +50,13 @@ public sealed partial class AgentBrokerModule
         // the healthy fixture open also breaks each "...FOLDS" check that expects a fold, and none can fail this label alone.
         // Its killers are those of the fold checks; a sole killer would have to target the fixture, which is not product code.
         check(Fold(), "CLIENTS_HEALTHY_FOLDS: healthy current configuration, tools, inbox and native evidence folds Clients");
+        var discovery = Fixture();
+        const string discoveryText = "Automatic broker discovery is waiting for a private LAN.";
+        Notes(discovery, "peer-discovery", "discovery_waiting_for_private_lan: " + discoveryText);
+        var withDiscovery = discovery.BuildOptions().Load();
+        check(withDiscovery["pairingStatus"].Contains(discoveryText, StringComparison.Ordinal) &&
+            discovery.ClientsAreHealthy() && discovery.ClientsSummaryText() == "2 OK, 0 notes",
+            "PEER_DISCOVERY_PAIRING_PANE: broker discovery appears under Pairing and leaves healthy coding clients folded");
         check(!Fold(module => module.claudeInspection = null),
             "CLIENTS_UNCHECKED_OPENS: configuration not checked after restart keeps Clients open");
         check(Fold(module => module.clientSetupResults["claude"] = "Synthetic setup completed."),

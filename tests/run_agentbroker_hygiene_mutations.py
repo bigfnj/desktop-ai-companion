@@ -903,6 +903,12 @@ ATTACHMENT_GROUP = ("--attachments-only",)
 ATTACHMENT_LIFECYCLE_GROUP = ("--attachment-lifecycle-only",)
 ATTACHMENT_FINISH_GROUP = ("--attachment-finish-only",)
 ATTACHMENT_LIFECYCLE_WITNESSES = (
+    Witness("attachment-shutdown-skips-pull-join", "tools/AgentBroker.Worker/Federation/PeerFederation.cs", "network", ATTACHMENT_FINISH_GROUP,
+            (("finally { await pullsStopped; }", "finally { _ = pullsStopped; }", 1),),
+            "ATTACHMENT_SHUTDOWN_CURRENT: federation disposal waits for an active inbound pull to finish"),
+    Witness("attachment-shutdown-forgets-retired", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
+            (("pending = pullLifetimes.Select(pull => pull.Task).ToArray();", "pending = pulls.Values.Select(pull => pull.Task).ToArray();", 1),),
+            "ATTACHMENT_SHUTDOWN_RETIRED: federation disposal waits for a retired inbound pull to finish"),
     Witness("attachment-abandon-disposed-source", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
             (("            try { cancel.Cancel(); }\n            catch (ObjectDisposedException) { }\n",
               "            cancel.Cancel();\n", 1),),
@@ -1717,9 +1723,16 @@ NATIVE_R2_TRACE_WITNESSES = (
               'new DiscoveryTraceRow(pair.Key, pair.Value, "renewed")', 1),),
             'CLAUDE_TRACE_CENSUS: a Claude session renewed last pass and not this pass reads absent once, then leaves the census'),
     Witness('native-r2-claude-absent-sticky', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
-            (('            renewedLastPass = renewed;',
-              '            foreach (var pair in renewed) renewedLastPass[pair.Key] = pair.Value;', 1),),
+            (('                lastCompleteCensus = renewed;',
+              '                foreach (var pair in renewed) lastCompleteCensus[pair.Key] = pair.Value;', 1),),
             'CLAUDE_TRACE_CENSUS: a Claude session renewed last pass and not this pass reads absent once, then leaves the census'),
+    Witness('claude-trace-partial-claims-absence', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
+            (('lastCompleteCensus.Where(pair => complete && !renewed.ContainsKey(pair.Key))',
+              'lastCompleteCensus.Where(pair => !renewed.ContainsKey(pair.Key))', 1),),
+            'CLAUDE_TRACE_PARTIAL_RENEWALS: a partial scan reports its observed session without declaring the omitted one absent'),
+    Witness('claude-trace-partial-replaces-census', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
+            (('            if (complete)\n                lastCompleteCensus = renewed;', '            lastCompleteCensus = renewed;', 1),),
+            'CLAUDE_TRACE_CONFIRMED_ABSENCE: the first complete scan after an omission reports the last confirmed incarnation absent'),
     Witness('native-r2-append-removed', 'tools/AgentBroker.Worker/BrokerRuntime.DiscoveryTrace.cs', "worker", NATIVE_R2_TRACE_GROUP,
             (('        store.AppendEvent(PassLine(adapterId, failure, census, diagnostics, changed, dropped));',
               '        _ = PassLine(adapterId, failure, census, diagnostics, changed, dropped);', 1),),
@@ -1837,6 +1850,15 @@ NATIVE_R2_OUTAGE_WITNESSES = (
 )
 
 WITNESSES = (
+    Witness("held-deadline-receipt-race", STORE, "core", ("--hygiene-only",),
+            (("""            if (previous.Status == MessageStatus.Held && previous.Message.ExpiresAt <= Now)
+            {
+                // Use the same expiry, retention and sender-notice path as a receipt read.
+                Commit(state with { Messages = Expire(messages) });
+                Fail(Stored(messageId, null, out _) is null ? "recipient_mismatch" : "receipt_final");
+            }
+""", "", 1),),
+            "HELD_DEADLINE_RECEIPT_ORDER: a timely Held expires at its deadline whether the recipient acknowledges or the sender reads first"),
     Witness("hygiene-late-held-allowed", STORE, "core", ("--hygiene-only",), ((X1_GUARD, "", 1),),
             "LATE_HELD_REFUSED: a local Held after the deadline is refused message_expired and the record stays Uncertain"),
     Witness("hygiene-late-held-widened", STORE, "core", ("--hygiene-only",),
@@ -2189,7 +2211,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    # L2 measured45: E/lanes/D2/checks/l2-a10-r2/workerdirectoryshape.stdout.log.
                    ("worker", ("--directory-shape-only",)): 45,
                    ("worker", ("--benchmark-validation-only",)): 12,
-                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 13, ("core", ("--peer-receipt-only",)): 22,
+                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 15, ("core", ("--peer-receipt-only",)): 22,
                    ("core", ("--commit-timing-only",)): 9, ("worker", ("--receipt-wait-only",)): 24,
                    # A10 re-pinned 11/23/37: E/lanes/D2/r2/checks focused scope/instructions/pagination receipts; 10/23/36 is historical.
                    ("worker", ("--list-sessions-scope-only",)): 11, ("worker", ("--pagination-only",)): 37,
@@ -2221,11 +2243,11 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    # by the rebase campaign's baseline.
                    ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 99,
                    ("network", ("--attachments-only",)): 84,
-                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 20, ("network", ATTACHMENT_FINISH_GROUP): 15}
+                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 22, ("network", ATTACHMENT_FINISH_GROUP): 17}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
-EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", ("--native-stage-events-only",)): 9,
+EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 20, ("worker", ("--native-stage-events-only",)): 9,
                         ("worker", ("--advisory-kinds-only",)): 7, ("worker", ("--stdio-bridge-restart-only",)): 3})
 # ---- lane 1108-n ----
 # AdapterSafetyChecks (CodexIsolationChecks with it): measured 64 on the lane's healthy focused run at 6b371cd8 (2026-11-28).
@@ -2561,6 +2583,40 @@ Q1109_ADAPTER = "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs"
 Q1109_GRANTS = "tools/AgentBroker.Worker/Adapters/CodexWakeGrants.cs"
 Q1109_GROUP = ("--codex-engine-queue-only",)
 LANE_1109_Q_WITNESSES = (
+    Witness("codex-census-forgets-earlier-lock", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("locksConclusive &=", "locksConclusive =", 1),),
+            "CODEX_CENSUS_MIXED_LOCKS: one indeterminate result keeps a whole pass partial in either query order"),
+    Witness("codex-census-trusts-failed-lock", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('holding.Reason is ("lock_missing" or "no_holder" or "foreign_holder")',
+              'holding.Reason is ("query_failed" or "lock_missing" or "no_holder" or "foreign_holder")', 1),),
+            "CODEX_CENSUS_LOCK_READ_FAILED: one unreadable lock cannot clear busy evidence even when its engine was found"),
+    Witness("codex-census-rejects-unheld-lock", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('holding.Reason is ("lock_missing" or "no_holder" or "foreign_holder")',
+              'holding.Reason is ("lock_missing" or "foreign_holder")', 1),),
+            "CODEX_CENSUS_CONCLUSIVE_LOCK: missing, unheld or solely foreign-held locks can establish absence"),
+    Witness("codex-lock-page-cancel-rewinds", "tools/AgentBroker.CodexDesktopAdapter/CodexLockDirectory.cs", "worker", Q1109_GROUP,
+            (("if (token.IsCancellationRequested)\n                return new([], homes, null) { IsPartialPage = true };",
+              "if (token.IsCancellationRequested) { ResetCursor(); return new([], homes, null) { IsPartialPage = true }; }", 1),),
+            "CODEX_LOCK_PAGE_CANCELED: a discovery deadline preserves progress for the next healthy listing"),
+    Witness("codex-lock-page-restarts", "tools/AgentBroker.CodexDesktopAdapter/CodexLockDirectory.cs", "worker", Q1109_GROUP,
+            (("bool continuation = cursor is not null;", "ResetCursor(); bool continuation = false;", 1),),
+            "CODEX_LOCK_PAGES_ADVANCE: bounded passes reach every stable lock name and the later home"),
+    Witness("codex-lock-page-drops-remainder", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("pendingPage = remaining.Length == 0 ? null : listing with { Threads = remaining };", "pendingPage = null;", 1),),
+            "CODEX_LOCK_PAGE_DEADLINE: an unfinished page reaches its remaining names before the next listing"),
+    Witness("codex-lock-page-forgets-live", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("var known = rows.Values.OrderBy(row => row.ObservedAt).Select(row => row.Thread).ToArray();",
+              "var known = Array.Empty<Guid>();", 1),),
+            "CODEX_LOCK_PAGE_LIVE: a previously bound chat is freshly queried while other pages pass"),
+    Witness("codex-lock-page-claims-census", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((" && !listing.IsPartialPage &&", " &&", 1),),
+            "CODEX_LOCK_PAGE_CENSUS: a fully queried partial page still reports a partial directory"),
+    Witness("codex-census-ignores-truncation", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((" && listing.Truncated == 0 &&", " &&", 1),),
+            "CODEX_CENSUS_TRUNCATED: an omitted lock name cannot establish the absence of a busy recipient"),
+    Witness("codex-census-ignores-snapshot", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((" &&\n                query.Failure is null && query.LiveEngines is not null;", ";", 1),),
+            "CODEX_CENSUS_SNAPSHOT_FAILED: unbound results from a failed process snapshot cannot establish absence"),
     Witness("q1109-incarnation-no-home", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (('            "|" + HomeKey(home)));', '            ""));', 1),),
             "CODEX_WAKE_INCARNATION: the hash takes engine PID, creation time, thread and the case-insensitive home (A5)"),
@@ -2628,7 +2684,9 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 131})
+# Integration 1201-ab1114: 123 at 84f82dc2, +8 on master (131 at ba19c07c: thread report, one-pass lease) and +16 on
+# lane/1201-fbbroker (139 at 8beb1d99: census completeness, lock-directory pages), so 147 merged.
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 147})
 WITNESSES += (
     Witness("thread-report-enrolls", "tools/AgentBroker.Worker/McpActivityTracker.cs", "worker", Q1109_GROUP,
             (("        else if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&",
@@ -2942,6 +3000,32 @@ LANE_1129_WAKE_WITNESSES = (
             "CODEX_WAKE_CONTRADICTORY_FILE_REFUSED: a stop list with a tombstone outside it wakes nothing and names the recovery; a consistent file and the empty file load"),
 )
 WITNESSES = WITNESSES + LANE_1129_WAKE_WITNESSES
+
+DISCOVERY_STATUS_GROUP = ("--discovery-only",)
+LOCAL_STATUS_GROUP = ("--local-snapshot-mapping-only",)
+WITNESSES += (
+    Witness("discovery-response-breaks-previous-client", "tools/AgentBroker.Worker/ControlProtocol.cs", "worker", LOCAL_STATUS_GROUP,
+            (("CodexWakeView? CodexWake = null);", 'CodexWakeView? CodexWake = null, string DiscoveryState = "active");', 1),),
+            "LOCAL_CONTROL_PREVIOUS_CLIENT: the pre-change client reads both discovery states over the private control pipe"),
+    Witness("discovery-interface-error-overwritten", "tools/AgentBroker.Worker/Discovery/MdnsDiscovery.cs", "network", DISCOVERY_STATUS_GROUP,
+            (('offlineStatus = "discovery_unavailable_manual_pairing_available";', 'offlineStatus = "discovery_waiting_for_private_lan";', 1),),
+            "DISCOVERY_INTERFACE_ERROR: a failed interface read stays unavailable while manual pairing remains available"),
+    Witness("discovery-status-drops-note", "tools/AgentBroker.Worker/LocalControlServer.cs", "worker", LOCAL_STATUS_GROUP,
+            (("notes[ControlProtocol.PeerDiscoveryNoteKey] = discovery +", 'notes["discarded-discovery"] = discovery +', 1),),
+            "LOCAL_CONTROL_DISCOVERY_STATUS: the status request survives an interface failure and reports discovery as unavailable"),
+)
+EXPECTED_COUNTS.update({("network", DISCOVERY_STATUS_GROUP): 20, ("worker", LOCAL_STATUS_GROUP): 7})
+
+DNS_CACHE_GROUP = ("--dns-contract-only",)
+WITNESSES += (
+    Witness("discovery-ttl-uses-wall-time", "tools/AgentBroker.Worker/Discovery/MdnsDiscovery.cs", "network", DNS_CACHE_GROUP,
+            (("entry.Ttl - clock.GetElapsedTime(entry.Received, now)", "entry.Ttl - (clock.GetUtcNow() - entry.Peer.SeenAt)", 1),),
+            "DISCOVERY_TTL_FORWARD: advancing wall time leaves a one-second-old advertisement available"),
+    Witness("discovery-ttl-evicts-by-original-lifetime", "tools/AgentBroker.Worker/Discovery/MdnsDiscovery.cs", "network", DNS_CACHE_GROUP,
+            (("peers.MinBy(p => Remaining(p.Value, received))", "peers.MinBy(p => p.Value.Ttl)", 1),),
+            "DISCOVERY_TTL_CAPACITY: a full cache evicts the advertisement with the shortest remaining lifetime"),
+)
+EXPECTED_COUNTS[("network", DNS_CACHE_GROUP)] = 7
 
 # 1.10.10 MCP startup. The group exercises real stdio, owner-validated control pipes and a token-required worker.
 STDIO_STARTUP_GROUP = ("--stdio-initialize-only",)

@@ -213,6 +213,20 @@ internal static partial class RuntimeLifecycleChecks
         bool left = await TraceClaudePassAsync(adapter, brokerId) && TraceSame(adapter.LastDiscoveryTrace,
             (ClaudeId(kept), kept.NativeSessionIncarnation, "renewed"));
         check(before && both && absent && left, TraceClaudeCensus);
+
+        provider.Candidates = [kept, closed];
+        await adapter.DiscoverAsync(brokerId, default);
+        provider.Complete = false;
+        provider.Candidates = [kept];
+        await adapter.DiscoverAsync(brokerId, default);
+        check(!adapter.DiscoveryCensusComplete && TraceSame(adapter.LastDiscoveryTrace,
+            (ClaudeId(kept), kept.NativeSessionIncarnation, "renewed")),
+            "CLAUDE_TRACE_PARTIAL_RENEWALS: a partial scan reports its observed session without declaring the omitted one absent");
+        provider.Complete = true;
+        await adapter.DiscoverAsync(brokerId, default);
+        check(adapter.DiscoveryCensusComplete && TraceSame(adapter.LastDiscoveryTrace,
+            (ClaudeId(kept), kept.NativeSessionIncarnation, "renewed"), (ClaudeId(closed), closed.NativeSessionIncarnation, "absent")),
+            "CLAUDE_TRACE_CONFIRMED_ABSENCE: the first complete scan after an omission reports the last confirmed incarnation absent");
     }
 
     private static async Task<bool> TraceClaudePassAsync(ClaudeNativeAdapter adapter, Guid brokerId)
@@ -637,6 +651,8 @@ internal static partial class RuntimeLifecycleChecks
     private sealed class TraceCensusProvider : IClaudeNativeProvider
     {
         internal ClaudeNativeCandidate[] Candidates = [];
+        internal bool Complete = true;
+        public bool DiscoveryCensusComplete => Complete;
         public Task<IReadOnlyList<ClaudeNativeCandidate>> DiscoverAsync(CancellationToken token)
             => Task.FromResult<IReadOnlyList<ClaudeNativeCandidate>>(Candidates);
         public Task<ClaudeNativeCandidate?> RefreshAsync(int processId, CancellationToken token) => Task.FromResult<ClaudeNativeCandidate?>(null);

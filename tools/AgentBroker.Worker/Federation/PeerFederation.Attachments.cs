@@ -61,6 +61,9 @@ public sealed partial class PeerFederation
     }
     private readonly object attachmentGate = new();
     private readonly Dictionary<(Guid Peer, Guid Message), PullState> pulls = new();
+    // A retired pull can still be finishing publication after it leaves the retry table.
+    private readonly HashSet<PullState> pullLifetimes = [];
+    private bool attachmentsStopping;
     // F-7/F-21: when the first ACTUAL pull for a message started, on the monotonic clock; capacity waits start nothing.
     private readonly Dictionary<(Guid Peer, Guid Message), long> firstPull = new();
     private readonly Dictionary<Guid, int> serving = new();
@@ -292,6 +295,7 @@ public sealed partial class PeerFederation
         var limits = attachments.Limits;
         lock (attachmentGate)
         {
+            if (attachmentsStopping) return null;
             // F-8 / F-1: stale states go BEFORE any lookup, so a cached outcome can never outlive what it described.
             CleanupPulls(attachments);
             if (pulls.TryGetValue(key, out var existing))
@@ -339,6 +343,8 @@ public sealed partial class PeerFederation
         {
             var state = new PullState(key.Peer, textSha256, cancel);
             pulls.Add(key, state);
+            pullLifetimes.RemoveWhere(pull => pull.Task.IsCompleted);
+            pullLifetimes.Add(state);
             firstPull.TryAdd(key, clock.GetTimestamp());
             Interlocked.Increment(ref AttachmentLinkedSourcesLive);
             Interlocked.Increment(ref AttachmentPullsStarted);
@@ -488,9 +494,16 @@ public sealed partial class PeerFederation
         return PullOutcome.Verified;
     }
 
-    private void StopAttachments()
+    private async Task StopAttachmentsAsync()
     {
+        Task[] pending;
+        lock (attachmentGate)
+        {
+            attachmentsStopping = true;
+            pending = pullLifetimes.Select(pull => pull.Task).ToArray();
+            foreach (var state in pulls.Values) DisposeWhenDone(state);
+        }
         try { attachmentStop.Cancel(); }
-        catch (ObjectDisposedException) { }
+        finally { await Task.WhenAll(pending); }
     }
 }

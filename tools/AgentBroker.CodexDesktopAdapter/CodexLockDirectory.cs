@@ -14,7 +14,10 @@ namespace AgentBroker.CodexDesktopAdapter;
 /// <summary>One listing of every configured home's lock names. Homes[0] is the default home, the rest the configured
 /// additional homes, each canonical (see <see cref="WindowsCodexLockSource.CanonicalHome"/>) or, when the folder is absent,
 /// its normalized path (an absent home is never occupied). Failure is a pass-level code, or null.</summary>
-public sealed record CodexLockListing(IReadOnlyList<Guid> Threads, IReadOnlyList<string> Homes, string? Failure, int Truncated = 0);
+public sealed record CodexLockListing(IReadOnlyList<Guid> Threads, IReadOnlyList<string> Homes, string? Failure, int Truncated = 0)
+{
+    public bool IsPartialPage { get; init; }
+}
 
 /// <summary>One fresh query of some threads in every configured home. A thread absent from Holdings was not reached before
 /// the token ended. LiveEngines is the engine selection the holders were matched against, or null when it was not read or
@@ -39,6 +42,14 @@ public static class CodexLockNames
 {
     public const int MaximumThreads = 256;
 
+    internal static bool TryParse(string? name, out Guid thread)
+    {
+        thread = default;
+        return name is { Length: 41 } && name.EndsWith(".lock", StringComparison.Ordinal) &&
+            Guid.TryParseExact(name.AsSpan(0, 36), "D", out thread) && thread != Guid.Empty &&
+            name.AsSpan(0, 36).SequenceEqual(thread.ToString("D"));
+    }
+
     /// <summary>Pure: the thread IDs named by lock files. Only "&lt;canonical lowercase D GUID&gt;.lock" counts; anything
     /// else (another case, braces, no extension, a non-empty GUID in another format, the empty GUID) is ignored. Distinct,
     /// in the order seen, cut at <paramref name="bound"/>; Truncated says how many were left out.</summary>
@@ -49,10 +60,7 @@ public static class CodexLockNames
         int truncated = 0;
         foreach (string name in fileNames)
         {
-            if (name is null || name.Length != 36 + 5 || !name.EndsWith(".lock", StringComparison.Ordinal)) continue;
-            string stem = name[..36];
-            if (!Guid.TryParseExact(stem, "D", out var thread) || thread == Guid.Empty ||
-                !string.Equals(thread.ToString("D"), stem, StringComparison.Ordinal) || !seen.Add(thread)) continue;
+            if (!TryParse(name, out var thread) || !seen.Add(thread)) continue;
             if (result.Count >= bound) { truncated++; continue; }
             result.Add(thread);
         }
@@ -62,11 +70,19 @@ public static class CodexLockNames
 
 /// <summary>Production lock source: the default home and the configured additional homes, one Restart Manager query per
 /// thread and home (WindowsCodexEngineBindingSource.Query), and one engine selection per query call.</summary>
-public sealed class WindowsCodexLockSource : ICodexLockSource
+public sealed class WindowsCodexLockSource : ICodexLockSource, IDisposable
 {
     private readonly string[] additionalHomes;
+    private readonly string? defaultHome;
+    private readonly object listingGate = new();
+    private string[] cursorDirectories = [];
+    private IEnumerator<string>? cursor;
+    private bool disposed;
     public WindowsCodexLockSource(IReadOnlyList<string>? additionalHomes = null)
         => this.additionalHomes = CodexHomePaths.NormalizeAdditional(additionalHomes ?? []);
+
+    internal WindowsCodexLockSource(string defaultHome, IReadOnlyList<string> additionalHomes) : this(additionalHomes)
+        => this.defaultHome = defaultHome;
 
     private string[]? ConfiguredHomes() => ConfiguredHomes(out _);
 
@@ -75,7 +91,7 @@ public sealed class WindowsCodexLockSource : ICodexLockSource
         unverified = [];
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(profile)) return null;
-        var configured = new[] { Path.Combine(profile, ".codex") }.Concat(additionalHomes).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var configured = new[] { defaultHome ?? Path.Combine(profile, ".codex") }.Concat(additionalHomes).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var result = new string[configured.Length];
         for (int index = 0; index < configured.Length; index++)
         {
@@ -88,33 +104,70 @@ public sealed class WindowsCodexLockSource : ICodexLockSource
 
     public CodexLockListing List(CancellationToken token)
     {
+        lock (listingGate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return ListPage(token);
+        }
+    }
+
+    private CodexLockListing ListPage(CancellationToken token)
+    {
         var homes = ConfiguredHomes();
         if (homes is null) return new([], [], "codex_lock_directory_unavailable");
-        var names = new List<string>();
+        var directories = new List<string>();
         foreach (string home in homes)
         {
-            if (token.IsCancellationRequested) break;
             string directory = Path.Combine(home, "thread-writer-locks");
             switch (CodexEngineBinding.CheckPath(directory, File.GetAttributes))
             {
                 case WriterLockState.Missing: continue; // A missing folder is an empty home.
-                case WriterLockState.Queried: break;
-                default: return new([], homes, "codex_lock_directory_unavailable");
+                case WriterLockState.Queried: directories.Add(directory); break;
+                default: ResetCursor(); return new([], homes, "codex_lock_directory_unavailable");
             }
-            try
-            {
-                // Names only, bounded: enumeration stops a little past the bound so Truncated stays meaningful.
-                foreach (string path in Directory.EnumerateFiles(directory, "*.lock", SearchOption.TopDirectoryOnly))
-                {
-                    names.Add(Path.GetFileName(path));
-                    if (names.Count > CodexLockNames.MaximumThreads * 4) break;
-                }
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            { return new([], homes, "codex_lock_directory_unavailable"); }
         }
-        var (threads, truncated) = CodexLockNames.Parse(names);
-        return new(threads, homes, null, truncated);
+        if (!cursorDirectories.SequenceEqual(directories, StringComparer.OrdinalIgnoreCase)) ResetCursor();
+        var threads = new HashSet<Guid>();
+        bool continuation = cursor is not null;
+        try
+        {
+            if (token.IsCancellationRequested)
+                return new([], homes, null) { IsPartialPage = true };
+            if (cursor is null)
+            {
+                cursorDirectories = directories.ToArray();
+                cursor = cursorDirectories.SelectMany(directory => Directory.EnumerateFiles(directory, "*.lock",
+                    SearchOption.TopDirectoryOnly)).GetEnumerator();
+                if (!cursor.MoveNext()) ResetCursor();
+            }
+            // Keep one name of lookahead. Exactly 256 names can still be a complete census.
+            for (int raw = 0; cursor is not null && raw < CodexLockNames.MaximumThreads * 4 &&
+                threads.Count < CodexLockNames.MaximumThreads && !token.IsCancellationRequested; raw++)
+            {
+                if (CodexLockNames.TryParse(Path.GetFileName(cursor.Current), out var thread)) threads.Add(thread);
+                if (!cursor.MoveNext()) ResetCursor();
+            }
+            bool partial = continuation || cursor is not null || token.IsCancellationRequested;
+            // A pass deadline does not end the adapter's ownership of its directory cursor.
+            return new(threads.ToArray(), homes, null) { IsPartialPage = partial };
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ResetCursor();
+            return new([], homes, "codex_lock_directory_unavailable");
+        }
+    }
+
+    private void ResetCursor()
+    {
+        cursor?.Dispose();
+        cursor = null;
+        cursorDirectories = [];
+    }
+
+    public void Dispose()
+    {
+        lock (listingGate) { disposed = true; ResetCursor(); }
     }
 
     public CodexLockQuery Query(IReadOnlyList<Guid> threads, CancellationToken token)

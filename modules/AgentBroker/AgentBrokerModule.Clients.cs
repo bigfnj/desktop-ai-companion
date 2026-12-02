@@ -216,6 +216,7 @@ public sealed partial class AgentBrokerModule
         if (snapshot?.AdapterNotes is not { } notes) yield break;
         foreach (var pair in notes)
         {
+            if (pair.Key == ControlProtocol.PeerDiscoveryNoteKey) continue;
             string[] parts = pair.Value.Split(ControlProtocol.NoteSeparator, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 0) yield return (pair.Key, "");
             foreach (string text in parts) yield return (pair.Key, text);

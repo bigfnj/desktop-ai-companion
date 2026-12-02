@@ -43,6 +43,15 @@ internal static class DiscoveryLifetimeChecks
         check(true, "concurrent parent cancellation and discovery disposal complete without callbacks using disposed state");
 
         var scenario = new Scenario();
+        await using (var failed = new MdnsDiscovery(own, TimeProvider.System,
+            () => throw new System.Net.NetworkInformation.NetworkInformationException(),
+            _ => throw new InvalidOperationException("An unavailable interface cannot open a transport."),
+            TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)))
+        {
+            await failed.StartAsync(default);
+            check(failed.Status == "discovery_unavailable_manual_pairing_available",
+                "DISCOVERY_INTERFACE_ERROR: a failed interface read stays unavailable while manual pairing remains available");
+        }
         var recovery = new MdnsDiscovery(own, TimeProvider.System, scenario.ReadAddresses, scenario.Connect,
             TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(30));
         try
@@ -87,7 +96,8 @@ internal static class DiscoveryLifetimeChecks
             "recovery shutdown closes each transport exactly once and leaves no pending receive loop");
 
         var inbound = new Scenario(); inbound.SetAddresses([IPAddress.Parse("10.10.0.2")]);
-        await using (var discovery = new MdnsDiscovery(own, TimeProvider.System, inbound.ReadAddresses, inbound.Connect,
+        var discoveryClock = new DiscoveryTestClock();
+        await using (var discovery = new MdnsDiscovery(own, discoveryClock, inbound.ReadAddresses, inbound.Connect,
             TimeSpan.FromMilliseconds(20), TimeSpan.FromHours(1)))
         {
             await discovery.StartAsync(default);
@@ -102,6 +112,13 @@ internal static class DiscoveryLifetimeChecks
             transport.Inject(DnsSdCodec.Query(), IPAddress.Parse("10.10.0.9"), 5353);
             await Until(() => transport.ReceiveCalls >= 5);
             check(transport.SendCount == 3, "DISCOVERY_QUERY_RATE: after the repeated query is processed, the global one-second reply bound still holds");
+            var peer = own with { BrokerId = Guid.NewGuid(), Endpoint = "https://10.10.0.9:7433/" };
+            transport.Inject(DnsSdCodec.Announce(peer), IPAddress.Parse("10.10.0.9"), 5353);
+            await Until(() => discovery.Entries.Any(entry => entry.BrokerId == peer.BrokerId));
+            discoveryClock.AdjustWall(TimeSpan.FromMinutes(-10));
+            discoveryClock.Advance(TimeSpan.FromSeconds(120));
+            check(discovery.Entries.Count == 0,
+                "DISCOVERY_RECEIVER_TTL: a received advertisement ages out of the running discovery service after a wall-clock step");
         }
     }
 
