@@ -53,6 +53,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "right-only-refusal", Run = (Action)RightOnlyRefusal },
                 new { Name = "right-path-refusal", Run = (Action)RightPathRefusal },
                 new { Name = "existing-output-refusal", Run = (Action)ExistingOutputRefusal },
+                new { Name = "concurrent-output-claim", Run = (Action)ConcurrentOutputClaim },
+                new { Name = "trailing-separator-output", Run = (Action)TrailingSeparatorOutput },
                 new { Name = "private-action-reference-refusal", Run = (Action)PrivateReferenceRefusal },
                 new { Name = "private-behavior-action-refusal", Run = (Action)PrivateBehaviorRefusal },
                 new { Name = "composite-cycle-refusal", Run = (Action)CompositeCycleRefusal },
@@ -1177,6 +1179,57 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 Refusal(fixture, "TICK_OUTPUT_EXISTS");
                 Require(File.ReadAllText(fixture.XmlPath) == "owner xml" && File.ReadAllText(fixture.MapPath) == "owner map",
                     "existing output changed during refusal");
+            }
+        }
+
+        /// <summary>F-A23 (Codex A's review of the draft): a new output named with a trailing separator, either one, publishes
+        /// its member and map as the plain name does, with no staging folder left inside the output or beside it.</summary>
+        private static void TrailingSeparatorOutput()
+        {
+            foreach (char separator in new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar })
+                using (var fixture = new Fixture())
+                {
+                    string spelled = fixture.Output + separator;
+                    string failure = null;
+                    try { TickPackEmitter.ConvertPack(fixture.Pack, spelled); }
+                    catch (InvalidDataException error) { failure = error.Message; }
+                    string[] staged = Directory.GetDirectories(fixture.Root, "*.partial-*", SearchOption.AllDirectories);
+                    foreach (string directory in staged) if (Directory.Exists(directory)) Directory.Delete(directory, true);
+                    Require(failure == null && File.Exists(fixture.XmlPath) && File.Exists(fixture.MapPath) && staged.Length == 0,
+                        "trailing separator: output '" + spelled + "' did not publish its member and map ("
+                        + (failure ?? "no refusal") + "; " + staged.Length + " staging folder(s) left)");
+                }
+        }
+
+        /// <summary>F-A23: a second writer publishes the output after this conversion passed its TICK_OUTPUT_EXISTS check
+        /// and before it writes (the window two simultaneous paritypack runs on one new directory both fell into). This one
+        /// is refused, the other writer's member is left exactly as it published it, and no staging sibling remains.
+        /// WITNESS: the same conversion with no second writer publishes its member.</summary>
+        private static void ConcurrentOutputClaim()
+        {
+            using (var fixture = new Fixture())
+            {
+                TickPackEmitter.AfterOutputCheckForSelfTest = delegate (string outDir)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(fixture.XmlPath));
+                    File.WriteAllText(fixture.XmlPath, "first writer xml", new UTF8Encoding(false));
+                    File.WriteAllText(fixture.MapPath, "first writer map", new UTF8Encoding(false));
+                };
+                try { Refusal(fixture, "TICK_OUTPUT_EXISTS"); }
+                finally { TickPackEmitter.AfterOutputCheckForSelfTest = null; }
+                Require(File.ReadAllText(fixture.XmlPath) == "first writer xml" && File.ReadAllText(fixture.MapPath) == "first writer map",
+                    "concurrent output: the refused writer replaced the first writer's published member");
+                // Removed before the verdict, so the fixture's own disposal cannot replace this failure with its own.
+                string[] staged = Directory.GetDirectories(fixture.Root, "output.partial-*");
+                foreach (string directory in staged) Directory.Delete(directory, true);
+                Require(staged.Length == 0 && Directory.GetFileSystemEntries(fixture.Root).Length == 2,
+                    "concurrent output: the refused writer left its staging directory beside the output");
+            }
+            using (var fixture = new Fixture())
+            {
+                XDocument document = fixture.Convert();
+                Require(document.Root.Name.Namespace == Ns && Directory.GetFileSystemEntries(fixture.Root).Length == 2,
+                    "concurrent output: WITNESS a lone writer did not publish its member, or left its staging directory");
             }
         }
 

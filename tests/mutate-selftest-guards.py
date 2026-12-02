@@ -33184,6 +33184,33 @@ CASES += (
      "CLI_PAIR_STRAY_OWNERSHIP_FILE"),
 )
 
+# F-A23: paritypack writes the pack into a private sibling and renames it onto the output (TickPackEmitter.ConvertPack).
+# Each case runs the tick-emitter group's concurrent-output-claim case alone.
+CASES += (
+    # The defect as it shipped: members written in place, so a second writer's members are replaced.
+    ("pfshim F-A23: paritypack writes members in place again",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'                    string directory = Path.Combine(staging, member.Name);\n',
+     b'                    string directory = Path.Combine(outDir, member.Name);\n',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/concurrent-output-claim",
+     "the refused writer replaced the first writer's published member"),
+    # A refused writer's staging sibling is left beside the output.
+    ("pfshim F-A23: a refused paritypack writer leaves its staging directory",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'                if (Directory.Exists(staging)) Directory.Delete(staging, true);\n',
+     b'',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/concurrent-output-claim",
+     "the refused writer left its staging directory beside the output"),
+    # Codex A's review of the draft: without the root-aware trim, "out\" and "out/" staged INSIDE the output and every such
+    # run was refused. Runs the trailing-separator-output case alone.
+    ("pfshim F-A23: a trailing separator on the output stages the pack inside it again",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'            outDir = Path.TrimEndingDirectorySeparator(outDir);\n',
+     b'',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/trailing-separator-output",
+     "trailing separator: output"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (
