@@ -136,13 +136,20 @@ namespace DesktopAICompanion.AgentFlow
 
         private static string CountedSessionsLine(List<Detection> results, int? screenPrompts)
         {
-            if (results == null || results.Count == 0)
-                return "None active in the last " + ((int)(ActiveWindowSeconds / 60)).ToString(CultureInfo.InvariantCulture) + " minutes.";
-            var order = new List<string>();
-            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
             // The screen is authoritative for the sessions it reads (N-audit-1106-108): their prompts are counted once, from
             // the screen, and their transcripts neither add to it nor leave them unjudged.
             int waiting = screenPrompts.HasValue ? Math.Max(0, screenPrompts.Value) : 0;
+            if (results == null || results.Count == 0)
+            {
+                // ...and that holds when no transcript is in the window at all (F-A12). Claude Code writes nothing while it waits
+                // on a prompt, so a prompt left standing longer than the window has no transcript in it, and this returned before
+                // the screen count was read: the row said only "None active" beside a prompt the same tick read off the screen,
+                // which is the moment someone back from a break opens the card to see what is waiting.
+                string none = "None active in the last " + ((int)(ActiveWindowSeconds / 60)).ToString(CultureInfo.InvariantCulture) + " minutes.";
+                return waiting > 0 ? none + " " + WaitingClause(waiting, 0, true) : none;
+            }
+            var order = new List<string>();
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
             int unjudged = 0;
             foreach (Detection detection in results)
             {

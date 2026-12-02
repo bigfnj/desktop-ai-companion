@@ -675,7 +675,7 @@ CASES = (
     (
         "a very long command is not capped",
         FEED,
-        '            return flat.Length <= Max ? flat : flat.Substring(0, Max - 1) + "\u2026";',
+        '            if (flat.Length <= Max) return flat;',
         "            return flat;",
         "a very long command is capped",
     ),
@@ -3403,6 +3403,73 @@ CASES = (
         'internal const int DefaultThreshold = 88;',
         'internal const int DefaultThreshold = 90;',
         "session limit: the switch is OFF until the user turns it on, at 88 %",
+    ),
+    # ---- lane 1201-afaudit ---- the confirmed AgentFlow findings of codexA-findings-2 (F-A11 to F-A14, F-A20) and
+    # codexA-F-A21 (marathon-1201). Each killing mutation puts back the defect, so a FIRED case is also the proof that its
+    # check fails on af0c561c.
+    (
+        "lane 1201-afaudit F-A12: the sessions row returns None active before it reads the screen count",
+        STATUS,
+        "                return waiting > 0 ? none + \" \" + WaitingClause(waiting, 0, true) : none;\n",
+        "                return none;\n",
+        ("(F-A12) a prompt read on screen is counted as waiting when no transcript is in the window",
+         "(F-A12) a tick that reads a prompt off the screen with no transcript in the window puts it on the Status"),
+    ),
+    (
+        "lane 1201-afaudit F-A12: Apply builds the sessions row without the screen count",
+        MODULE,
+        "            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, _screenPrompts);\n",
+        "            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, null);\n",
+        "(F-A12) a tick that reads a prompt off the screen with no transcript in the window puts it on the Status",
+    ),
+    (
+        "lane 1201-afaudit F-A21: a read that throws part-way commits none of the lines it folded",
+        CURSOR,
+        "            catch (IOException) { }\n",
+        "            catch (IOException) { consumed = 0; }\n",
+        "(F-A21) a session retired before a cut read was retried counts only its new call",
+    ),
+    (
+        "lane 1201-afaudit F-A20: an unfinished last record is read again on every poll",
+        CURSOR,
+        "            bool grew = length > _offset && length != _readTo;\n",
+        "            bool grew = length > _offset;\n",
+        "(F-A20) three polls that find an unfinished last record unchanged do not read it again",
+    ),
+    (
+        "lane 1201-afaudit F-A11: a failed open still retires the new write time",
+        CURSOR,
+        "                !grew && _readTo > 0 && resetReason == null && writtenUtc != _checkedUtc;\n",
+        "                !grew && _readTo > 0 && resetReason == null && writtenUtc != _writtenUtc;\n",
+        "(F-A11) a same-length replacement whose first open failed is caught on the next poll",
+    ),
+    (
+        "lane 1201-afaudit F-A13: the approvals card cuts inside a surrogate pair",
+        FEED,
+        "            if (char.IsHighSurrogate(flat[keep - 1])) keep--;\n",
+        "            // no surrogate check\n",
+        "(F-A13) a cut that would end inside a surrogate pair drops the whole character instead",
+    ),
+    (
+        "lane 1201-afaudit F-A14: the reached flag is said after every window it could refer to has reset",
+        CODEXLIMIT,
+        "                if (ReachedNow(reading, now)) part += ",
+        "                if (reading.Reached) part += ",
+        "(F-A14) rate_limit_reached is not said once every window it could refer to has reset",
+    ),
+    (
+        "lane 1201-afaudit F-A14 follow-up: rate_limit_reached ignores the primary window's reset",
+        CODEXLIMIT,
+        "            foreach (string slot in new[] { \"primary\", \"secondary\" })\n",
+        "            foreach (string slot in new[] { \"secondary\" })\n",
+        "(F-A14) rate_limit_reached is not said once every window it could refer to has reset",
+    ),
+    (
+        "lane 1201-afaudit F-A14 follow-up: a window reset ends every reached type, credits and workspace limits too",
+        CODEXLIMIT,
+        "            if (reached.ValueKind != JsonValueKind.String\n                || !string.Equals(reached.GetString(), WindowLimitReached, StringComparison.Ordinal)) return null;\n",
+        "            if (reached.ValueKind != JsonValueKind.String) return null;\n",
+        "(F-A14) a credits-depleted or workspace usage limit is still said after a window resets",
     ),
 )
 

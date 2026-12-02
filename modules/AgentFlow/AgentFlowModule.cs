@@ -4123,6 +4123,8 @@ namespace DesktopAICompanion.AgentFlow
                         SelfCheckTeardown,
                         SelfCheckFoldEquivalence,
                         SelfCheckCursorResets,
+                        SelfCheckUnfinishedTail,
+                        SelfCheckSwapBehindFailedOpen,
                         SelfCheckScanEquivalence,
                         SelfCheckWatchSection,
                         SelfCheckScreenPrompt,
@@ -4140,6 +4142,7 @@ namespace DesktopAICompanion.AgentFlow
                         SelfCheckPetChoices,
                         SelfCheckProjectRules,
                         SelfCheckResumedSessionNotRetallied,
+                        SelfCheckPartialReadCommits,
                         SelfCheckInitNeedsUiContext,
                         SelfCheckSaveFailuresAreSaid,
                         SelfCheckUserFacingLabels,
@@ -4154,6 +4157,7 @@ namespace DesktopAICompanion.AgentFlow
                         SelfCheckTickBeat,
                         SelfCheckLimitWhenPortGone,
                         SelfCheckWatchToggledMidScan,
+                        SelfCheckPromptPastTheWindow,
                         SelfCheckPendingEditsSurvivePetChange,
                         SelfCheckCacheBound,
                     };
@@ -7190,6 +7194,17 @@ namespace DesktopAICompanion.AgentFlow
             probe.Check("WITNESS a very long command is capped, and says it was cut",
                 longOne.Render().Length < 200
                 && longOne.Render().IndexOf('\u2026') > 0);
+            // F-A13: the cut never splits a surrogate pair. 68 letters, an emoji (two UTF-16 units, at 68 and 69) and one
+            // letter is 71 units, and the 69 kept used to end on the emoji's high half. The control is the same length with
+            // the emoji one unit earlier (67 letters, emoji, two letters), so its pair ends inside the 69 and stays whole.
+            string wrench = char.ConvertFromUtf32(0x1F527);
+            string acrossPair = ApprovalFeed.OneLine(new string('a', 68) + wrench + "b");
+            string beforePair = ApprovalFeed.OneLine(new string('a', 67) + wrench + "bb");
+            probe.Check("(F-A13) a cut that would end inside a surrogate pair drops the whole character instead",
+                acrossPair == new string('a', 68) + "\u2026");
+            probe.Check("WITNESS (F-A13) both inputs are 71 UTF-16 units and both are cut, and a pair that ends inside the cut stays whole",
+                (new string('a', 68) + wrench + "b").Length == 71 && (new string('a', 67) + wrench + "bb").Length == 71
+                && beforePair == new string('a', 67) + wrench + "\u2026");
 
             // ---- the containment ------------------------------------------------------
             // A real scan, through the real detector, against a transcript carrying a command
@@ -8385,6 +8400,147 @@ namespace DesktopAICompanion.AgentFlow
             return true;
         }
 
+        /// <summary>
+        /// F-A21: a transcript read that fails part-way, AFTER it has folded a completed call. The cursor skipped its one
+        /// offset commit on the IOException, so the next read folded that call again from the old offset. Two runs over the
+        /// same shape. In the first the read is retried while the session is still active, and the counted-keys set hides
+        /// the repeat on either code, which is the control the finding asked for. In the second the session leaves the
+        /// window before any read gets through: the cursor retires at the stale offset, the keys are pruned, and when the
+        /// session comes back the call was counted, and shown on the approvals card, a second time.
+        ///
+        /// The failure is a real one, not a seam: a second handle holds an exclusive byte-range lock (FileStream.Lock) over
+        /// the file from one chunk past the committed offset, so the cursor's first 64 KiB read succeeds and folds the call,
+        /// and its next read throws the lock violation as an IOException. Everything lives in a temporary folder; the
+        /// transcript roots and the rules home point there.
+        /// </summary>
+        private static bool SelfCheckPartialReadCommits(SelfTestProbe probe)
+        {
+            var utf8 = new System.Text.UTF8Encoding(false);
+            Func<string, string> pair = id =>
+                "{\"timestamp\":\"2026-12-01T09:00:00Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\""
+                + id + "\",\"name\":\"Bash\",\"input\":{\"command\":\"git status\"}}]}}\n"
+                + "{\"timestamp\":\"2026-12-01T09:00:01Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\""
+                + id + "\"}]}}\n";
+            Func<string, string> start = id =>
+                "{\"timestamp\":\"2026-12-01T09:05:00Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\""
+                + id + "\",\"name\":\"Bash\",\"input\":{\"command\":\"git status\"}}]}}\n";
+            string pad = "{\"pad\":\"" + new string('p', 1000) + "\"}\n";
+            Func<List<Detection>, bool> sawCallPastLock = found =>
+            {
+                foreach (Detection detection in found)
+                    if (detection != null && detection.Session != null)
+                        foreach (OutstandingCall call in detection.Session.Outstanding)
+                            if (call.Id == "z9") return true;
+                return false;
+            };
+
+            foreach (bool retireFirst in new[] { false, true })
+            {
+                string run = retireFirst ? "retired before the retry" : "retried while active";
+                string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                    "dp-agentflow-partial-" + Guid.NewGuid().ToString("N").Substring(0, 10));
+                string home = System.IO.Path.Combine(root, "home");
+                string transcripts = System.IO.Path.Combine(root, "transcripts");
+                string empty = System.IO.Path.Combine(root, "none");
+                string homeWas = Environment.GetEnvironmentVariable(RuleLoader.HomeVariable);
+                string claudeWas = Environment.GetEnvironmentVariable(TranscriptReader.ClaudeRootVariable);
+                string codexWas = Environment.GetEnvironmentVariable(TranscriptReader.CodexRootVariable);
+                System.IO.FileStream locker = null;
+                try
+                {
+                    System.IO.Directory.CreateDirectory(System.IO.Path.Combine(home, ".claude"));
+                    System.IO.Directory.CreateDirectory(transcripts);
+                    System.IO.Directory.CreateDirectory(empty);
+                    System.IO.File.WriteAllBytes(System.IO.Path.Combine(home, ".claude", "settings.json"),
+                        utf8.GetBytes("{\"permissions\":{\"allow\":[\"Bash(git status)\"]}}"));
+                    Environment.SetEnvironmentVariable(RuleLoader.HomeVariable, home);
+                    Environment.SetEnvironmentVariable(TranscriptReader.ClaudeRootVariable, transcripts);
+                    Environment.SetEnvironmentVariable(TranscriptReader.CodexRootVariable, empty);
+
+                    string path = System.IO.Path.Combine(transcripts, "partial.jsonl");
+                    System.IO.File.WriteAllBytes(path, utf8.GetBytes(
+                        "{\"type\":\"permission-mode\",\"permissionMode\":\"default\"}\n" + pair("a1")));
+                    var cache = new SessionCache();
+                    var counted = new HashSet<string>(StringComparer.Ordinal);
+                    var feed = new List<ApprovalEntry>();
+                    Dictionary<string, int> approved;
+                    int git;
+
+                    // The committed offset D: the first call is read and counted.
+                    Scan(true, false, 30.0, counted, out approved, feed, cache, null);
+                    long committed = new System.IO.FileInfo(path).Length;
+
+                    // Appended: call x1 and its result at once, then more than a chunk of padding, then a call z9 past it.
+                    var appended = new System.Text.StringBuilder(pair("x1"));
+                    while (utf8.GetByteCount(appended.ToString()) < 64 * 1024 + 8 * 1024) appended.Append(pad);
+                    appended.Append(start("z9"));
+                    using (var append = new System.IO.FileStream(path, System.IO.FileMode.Append, System.IO.FileAccess.Write))
+                    {
+                        byte[] more = utf8.GetBytes(appended.ToString());
+                        append.Write(more, 0, more.Length);
+                    }
+                    long length = new System.IO.FileInfo(path).Length;
+
+                    // Everything from one chunk past D is locked by another handle: the cursor's first read gets x1 whole,
+                    // its second throws.
+                    long lockAt = committed + 64 * 1024;
+                    locker = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.ReadWrite,
+                                                      System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
+                    locker.Lock(lockAt, length - lockAt + 4096);
+                    feed.Clear();
+                    List<Detection> cut = Scan(true, false, 30.0, counted, out approved, feed, cache, null);
+                    bool cutCounted = approved.TryGetValue("git", out git) && git == 1 && feed.Count == 1;
+                    bool stoppedShort = !sawCallPastLock(cut);
+                    locker.Dispose();
+                    locker = null;
+                    probe.Check("WITNESS (F-A21, " + run + ") a read cut short by a locked range counts the call it folded before "
+                                + "the lock, once, and folds nothing past it",
+                        cutCounted && stoppedShort && cache.Count == 1);
+
+                    if (!retireFirst)
+                    {
+                        // The retry, while the session is still in the window.
+                        feed.Clear();
+                        List<Detection> retried = Scan(true, false, 30.0, counted, out approved, feed, cache, null);
+                        probe.Check("WITNESS (F-A21) an active retry after the cut read reads on past the lock and does not count "
+                                    + "the call again",
+                            approved.Count == 0 && feed.Count == 0 && sawCallPastLock(retried));
+                    }
+                    else
+                    {
+                        // The session leaves the window before any read gets through: cursor retired, counted keys pruned.
+                        System.IO.File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(-5000));
+                        Scan(true, false, 30.0, counted, out approved, feed, cache, null);
+                        bool retired = cache.Count == 0 && cache.RetiredCount == 1 && counted.Count == 0;
+                        // ...and comes back with one new call.
+                        using (var append = new System.IO.FileStream(path, System.IO.FileMode.Append, System.IO.FileAccess.Write))
+                        {
+                            byte[] more = utf8.GetBytes(pair("b1"));
+                            append.Write(more, 0, more.Length);
+                        }
+                        feed.Clear();
+                        Scan(true, false, 30.0, counted, out approved, feed, cache, null);
+                        int counts = approved.TryGetValue("git", out git) ? git : 0;
+                        probe.Check("(F-A21) a session retired before a cut read was retried counts only its new call when it comes "
+                                    + "back, not the call that read folded ("
+                                    + counts.ToString(CultureInfo.InvariantCulture) + " counted, "
+                                    + feed.Count.ToString(CultureInfo.InvariantCulture) + " on the card)",
+                            retired && counts == 1 && feed.Count == 1);
+                    }
+                }
+                catch (Exception ex) { probe.Check("(F-A21, " + run + ") partial read: " + ex.GetType().Name + ": " + ex.Message, false); }
+                finally
+                {
+                    if (locker != null) { try { locker.Dispose(); } catch { } }
+                    Environment.SetEnvironmentVariable(RuleLoader.HomeVariable, homeWas);
+                    Environment.SetEnvironmentVariable(TranscriptReader.ClaudeRootVariable, claudeWas);
+                    Environment.SetEnvironmentVariable(TranscriptReader.CodexRootVariable, codexWas);
+                    try { System.IO.Directory.Delete(root, true); } catch { }
+                }
+            }
+            return true;
+        }
+
         /// <summary>Every “quoted” control name in a sentence. The sentences that tell a user which
         /// button to press quote it this way, so this is what makes "does the pane HAVE that button"
         /// answerable rather than readable (RA-030, RA-053).</summary>
@@ -9332,6 +9488,99 @@ namespace DesktopAICompanion.AgentFlow
                     quiet.Outstanding.Count == 1 && quiet.Outstanding[0].Id == "e1");
             }
             catch (Exception ex) { probe.Check("cursor resets: " + ex.Message, false); }
+            finally { try { System.IO.File.Delete(path); } catch { } }
+            return true;
+        }
+
+        /// <summary>
+        /// F-A20: a transcript whose last record is unfinished. The offset only ever stops at a newline, and "grew" was
+        /// length past the offset, so every poll reopened the file and read the same tail again for as long as it sat in
+        /// the active window, with nothing new to fold. Measured by the bytes the cursor's reads return
+        /// (BytesReadForSelfTest): three quiet polls over a 64 KiB unfinished tail must read nothing, and the record must
+        /// still be folded once its newline arrives.
+        /// </summary>
+        private static bool SelfCheckUnfinishedTail(SelfTestProbe probe)
+        {
+            var utf8 = new System.Text.UTF8Encoding(false);
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "dp-agentflow-tail-" + Guid.NewGuid().ToString("N").Substring(0, 10) + ".jsonl");
+            try
+            {
+                string whole = "{\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\"}]}}\n";
+                string unfinished = "{\"pad\":\"" + new string('p', 64 * 1024)
+                                    + "\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Read\"}]";
+                System.IO.File.WriteAllBytes(path, utf8.GetBytes(whole + unfinished));
+                var cursor = new TranscriptCursor(path, TranscriptReader.AgentClaude);
+                string reason;
+                AgentSession first = cursor.Advance(out reason);
+                long afterFirst = cursor.BytesReadForSelfTest;
+                probe.Check("WITNESS (F-A20) the first read folds the whole record, reads the unfinished one, and commits only to "
+                            + "the newline",
+                    reason == null && first.Outstanding.Count == 1 && first.Outstanding[0].Id == "t1"
+                    && cursor.Offset == utf8.GetByteCount(whole)
+                    && afterFirst == utf8.GetByteCount(whole + unfinished));
+
+                for (int poll = 0; poll < 3; poll++) cursor.Advance(out reason);
+                long quiet = cursor.BytesReadForSelfTest - afterFirst;
+                probe.Check("(F-A20) three polls that find an unfinished last record unchanged do not read it again ("
+                            + quiet.ToString(CultureInfo.InvariantCulture) + " bytes read)",
+                    quiet == 0 && reason == null);
+
+                using (var append = new System.IO.FileStream(path, System.IO.FileMode.Append, System.IO.FileAccess.Write))
+                {
+                    byte[] end = utf8.GetBytes("}}\n");
+                    append.Write(end, 0, end.Length);
+                }
+                AgentSession finished = cursor.Advance(out reason);
+                probe.Check("WITNESS (F-A20) ...and once its newline arrives the record is read and folded",
+                    reason == null && finished.Outstanding.Count == 2
+                    && cursor.Offset == new System.IO.FileInfo(path).Length);
+            }
+            catch (Exception ex) { probe.Check("(F-A20) unfinished tail: " + ex.GetType().Name + ": " + ex.Message, false); }
+            finally { try { System.IO.File.Delete(path); } catch { } }
+            return true;
+        }
+
+        /// <summary>
+        /// F-A11: a same-length replacement whose first open fails. The poll that saw the new write time could not open the
+        /// file (a holder denying read sharing; here a second handle opened with FileShare.None, as on the probe of
+        /// 2026-12-01), swallowed it, and recorded the write time anyway, so no later poll opened the file and the old
+        /// session's state stood until the next append. The replacement is written in place, so length and creation time
+        /// are unchanged, and differs inside the 256-byte head, so the head check can see it once it runs.
+        /// </summary>
+        private static bool SelfCheckSwapBehindFailedOpen(SelfTestProbe probe)
+        {
+            var utf8 = new System.Text.UTF8Encoding(false);
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "dp-agentflow-heldswap-" + Guid.NewGuid().ToString("N").Substring(0, 10) + ".jsonl");
+            try
+            {
+                string pad = new string('p', 60);
+                string first = "{\"pad\":\"" + pad + "\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"g1\",\"name\":\"Bash\"}]}}\n";
+                string second = "{\"pad\":\"" + pad + "\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"h1\",\"name\":\"Bash\"}]}}\n";
+                System.IO.File.WriteAllBytes(path, utf8.GetBytes(first));
+                var cursor = new TranscriptCursor(path, TranscriptReader.AgentClaude);
+                string reason;
+                cursor.Advance(out reason);
+
+                System.IO.File.WriteAllBytes(path, utf8.GetBytes(second));
+                System.IO.File.SetLastWriteTimeUtc(path, System.IO.File.GetLastWriteTimeUtc(path).AddSeconds(5));
+                AgentSession held;
+                string heldReason;
+                using (new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None))
+                    held = cursor.Advance(out heldReason);
+                probe.Check("WITNESS (F-A11) while another handle denies sharing, the poll cannot open the file and the old session "
+                            + "stands",
+                    utf8.GetByteCount(first) == utf8.GetByteCount(second) && heldReason == null
+                    && held.Outstanding.Count == 1 && held.Outstanding[0].Id == "g1");
+
+                AgentSession after = cursor.Advance(out reason);
+                probe.Check("(F-A11) a same-length replacement whose first open failed is caught on the next poll ("
+                            + (reason ?? "no reset") + ")",
+                    reason != null && reason.IndexOf("different file", StringComparison.Ordinal) >= 0
+                    && after.Outstanding.Count == 1 && after.Outstanding[0].Id == "h1");
+            }
+            catch (Exception ex) { probe.Check("(F-A11) held swap: " + ex.GetType().Name + ": " + ex.Message, false); }
             finally { try { System.IO.File.Delete(path); } catch { } }
             return true;
         }

@@ -23,6 +23,11 @@ namespace DesktopAICompanion.AgentFlow
         public LimitReading Weekly;
         /// <summary>The server said a limit is reached (`rate_limit_reached_type` was set).</summary>
         public bool Reached;
+        /// <summary>When the reached limit is known to be over (F-A14): for <see cref="CodexLimits.WindowLimitReached"/> only,
+        /// the latest reset among the windows sent. Null when that is not known: any other reached type (credits, a
+        /// workspace's usage limit), no window sent (a Business account's only shape), or a window with no reset. See
+        /// <see cref="CodexLimits.ReachedNow"/>.</summary>
+        public DateTimeOffset? ReachedResetsAt;
         /// <summary>When the rollout recorded it.</summary>
         public DateTimeOffset CapturedAt;
     }
@@ -100,7 +105,53 @@ namespace DesktopAICompanion.AgentFlow
             JsonElement reached;
             reading.Reached = rateLimits.TryGetProperty("rate_limit_reached_type", out reached)
                               && reached.ValueKind != JsonValueKind.Null;
+            if (reading.Reached) reading.ReachedResetsAt = ReachedResets(rateLimits, reached);
             return reading;
+        }
+
+        /// <summary>
+        /// The one `rate_limit_reached_type` a window's reset ends (F-A14). The installed Codex CLI 0.160.1 carries the
+        /// whole value table of its RateLimitReachedType (read from the binary's strings on 2026-12-01, no rollout on this
+        /// box having carried one): rate_limit_reached, workspace_owner_credits_depleted, workspace_member_credits_depleted,
+        /// workspace_owner_usage_limit_reached and workspace_member_usage_limit_reached. Only the first is a usage window's
+        /// limit. Credits that ran out, or a workspace's own usage limit, are not ended by a window's reset. None of them
+        /// names a slot, so the reached limit is not tied to "primary" or "secondary".
+        /// </summary>
+        internal const string WindowLimitReached = "rate_limit_reached";
+
+        /// <summary>
+        /// When a reached limit is known to be over (F-A14). For <see cref="WindowLimitReached"/>, the latest reset among
+        /// the windows sent, whatever their length, since the value does not say which window ran out. For every other
+        /// reached type, null: a window's reset does not end it, so the flag stands whatever the windows say. Null also when
+        /// no window was sent, or one has no reset: then nothing says the limit is over. A Business account sends no window
+        /// at all, so for it the flag is the only signal and always stays.
+        /// </summary>
+        private static DateTimeOffset? ReachedResets(JsonElement rateLimits, JsonElement reached)
+        {
+            if (reached.ValueKind != JsonValueKind.String
+                || !string.Equals(reached.GetString(), WindowLimitReached, StringComparison.Ordinal)) return null;
+            DateTimeOffset? latest = null;
+            foreach (string slot in new[] { "primary", "secondary" })
+            {
+                JsonElement window;
+                if (!rateLimits.TryGetProperty(slot, out window) || window.ValueKind != JsonValueKind.Object) continue;
+                DateTimeOffset? reset = Epoch(window, "resets_at");
+                if (!reset.HasValue) return null;
+                if (!latest.HasValue || reset.Value > latest.Value) latest = reset;
+            }
+            return latest;
+        }
+
+        /// <summary>
+        /// Whether the row says a limit is reached at <paramref name="now"/> (F-A14): the flag, unless it is
+        /// <see cref="WindowLimitReached"/> and every window sent has a known reset that has passed. Kept as a bare bool, the
+        /// flag outlived its window: a reading taken a minute before a five-hour reset said "no usage window reported · a
+        /// limit is reached" two minutes later. Every other reached type keeps the flag.
+        /// </summary>
+        internal static bool ReachedNow(CodexLimitReading reading, DateTimeOffset now)
+        {
+            return reading != null && reading.Reached
+                   && !(reading.ReachedResetsAt.HasValue && reading.ReachedResetsAt.Value <= now);
         }
 
         /// <summary>One slot's window, filed by its length. A length that is neither five hours nor seven days is not
@@ -205,7 +256,7 @@ namespace DesktopAICompanion.AgentFlow
                 if (session != null) windows.Add("session " + Figure(session, now, zone));
                 if (weekly != null) windows.Add("weekly " + Figure(weekly, now, zone));
                 part += windows.Count > 0 ? string.Join(", ", windows.ToArray()) : "no usage window reported";
-                if (reading.Reached) part += " · a limit is reached";
+                if (ReachedNow(reading, now)) part += " · a limit is reached";
                 if (pauseOn && OverThreshold(reading, now, threshold))
                     part += " · past your " + threshold.ToString(CultureInfo.InvariantCulture) + " % pause threshold, not paused";
                 parts.Add(part);

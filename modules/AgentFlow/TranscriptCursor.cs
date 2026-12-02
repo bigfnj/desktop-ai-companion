@@ -158,17 +158,17 @@ namespace DesktopAICompanion.AgentFlow
         internal static int ChunkAllocationsForSelfTest { get { return _chunkAllocations; } }
 
         /// <summary>
-        /// The last write time we actually observed, kept for two jobs.
+        /// The last write time we actually observed, kept for ONE job: it is what a FAILED stat
+        /// reports instead of "now". Returning DateTime.UtcNow from a transient IO error restarted
+        /// the idle clock, so a genuinely stalled agent read as Working every time its transcript
+        /// was briefly unreadable -- the failure mode being watched for was erased by the act of
+        /// failing to look.
         ///
-        /// It is how a replacement of EXACTLY the current length is noticed: no new bytes means
-        /// nothing would otherwise open the file, so the head check never runs and the cursor
-        /// reports a dead session's state for ever. A file that was written without growing is
-        /// the only case that pays for the extra open, and an idle tick is not that case.
-        ///
-        /// And it is what a FAILED stat reports instead of "now". Returning DateTime.UtcNow from
-        /// a transient IO error restarted the idle clock, so a genuinely stalled agent read as
-        /// Working every time its transcript was briefly unreadable -- the failure mode being
-        /// watched for was erased by the act of failing to look.
+        /// It is NOT how a replacement of exactly the current length is noticed, though it once
+        /// was: that check compares the stat against <see cref="_checkedUtc"/>, the write time a
+        /// read last got through at. This field records every write time observed, including
+        /// one whose open failed, so comparing against it is the F-A11 defect: a same-length
+        /// replacement behind one failed open was never opened again.
         /// </summary>
         private DateTime _writtenUtc = DateTime.UtcNow;
 
@@ -207,6 +207,31 @@ namespace DesktopAICompanion.AgentFlow
         /// tick can see" idiom the rest of this module holds to on purpose.
         /// </summary>
         private long _tallyFloor;
+
+        /// <summary>
+        /// How far the last read got: the committed offset plus the unfinished line after it, or the offset alone when the
+        /// file ended on a newline (F-A20). The offset only ever stops at a newline, so a transcript whose last record is
+        /// unfinished stays longer than the offset on every poll, and "length past the offset" alone reopened the file and
+        /// read that tail again every ten seconds for as long as the file sat in the window: a 64 KiB tail was 64 KiB of
+        /// reads per poll, and a runaway line up to 16 MiB. A poll now reads when the file's length differs from where the
+        /// last read stopped (or it was written without changing length), so an unchanged tail costs the stat alone, like
+        /// any quiet tick, and the tail is read again only once the file changes.
+        /// </summary>
+        private long _readTo;
+
+        /// <summary>
+        /// The write time whose content a read last got through to the end (F-A11). The same-length check compares the
+        /// stat against THIS, not against <see cref="_writtenUtc"/>, which records every write time observed. A poll that
+        /// saw a new write time and could not open the file (another process holding it without read sharing) swallowed
+        /// the failure, and the write time was recorded all the same, so the next poll saw the same length and the same
+        /// write time and never opened the file again: a same-length replacement behind one failed open kept reporting the
+        /// old session until the next append. Now only a read that got through retires a write time.
+        /// </summary>
+        private DateTime _checkedUtc;
+
+        /// <summary>Test seam (F-A20): the bytes this cursor's reads have returned past the head, summed.</summary>
+        private long _bytesRead;
+        internal long BytesReadForSelfTest { get { return _bytesRead; } }
 
         internal TranscriptCursor(string path, string agent)
         {
@@ -289,22 +314,28 @@ namespace DesktopAICompanion.AgentFlow
             {
                 _state.Reset();
                 _offset = 0;
+                _readTo = 0;
                 _head = null;
                 _tallyFloor = 0;
             }
             _createdUtc = createdUtc;
             _seenOnce = true;
 
-            // Grew: read the new bytes, and verify identity on the way past.
+            // Grew: read the new bytes, and verify identity on the way past. Measured against where the last read
+            // STOPPED, not the committed offset, so an unfinished last record is not read again on every poll (F-A20);
+            // a length that differs from it either way (longer, or a tail cut back) is read again from the offset.
             // Same length but TOUCHED: nothing to read, yet the file may have been swapped for a
             // same-sized one. Verify identity alone, which is the only way that case is ever seen.
-            bool grew = length > _offset;
+            bool grew = length > _offset && length != _readTo;
             bool touchedWithoutGrowing =
-                !grew && _offset > 0 && resetReason == null && writtenUtc != _writtenUtc;
+                !grew && _readTo > 0 && resetReason == null && writtenUtc != _checkedUtc;
             if (grew || touchedWithoutGrowing)
             {
-                string swapped = Consume(length);
+                bool readThrough;
+                string swapped = Consume(length, out readThrough);
                 if (swapped != null && resetReason == null) resetReason = swapped;
+                // Only a read that got through retires this write time (F-A11); after a failed one the next poll asks again.
+                if (readThrough) _checkedUtc = writtenUtc;
             }
             _writtenUtc = writtenUtc;
             return Snapshot(writtenUtc);
@@ -335,13 +366,26 @@ namespace DesktopAICompanion.AgentFlow
         /// Read from the committed offset to <paramref name="length"/>, folding whole lines and
         /// leaving any partial tail for next time. Returns a reset reason when the file turned out
         /// not to be the one we were resuming into; null on the ordinary path.
+        /// <paramref name="readThrough"/> is true only when the file was opened and read to the end
+        /// without an exception; Advance retires the write time (_checkedUtc) on that alone (F-A11).
         ///
-        /// Called with length == _offset when the file was written without growing, in which case
-        /// there is nothing to read and the identity check is the whole point of the call.
+        /// Also called when the file was written without changing length. With length == _offset
+        /// there is nothing to read and the identity check is the whole point of the call; with an
+        /// unfinished last record after the offset (F-A20), that tail is read again from the offset.
         /// </summary>
-        private string Consume(long length)
+        private string Consume(long length, out bool readThrough)
         {
             string swapped = null;
+            readThrough = false;
+            // Bytes committed, always ending on a newline. Out here, and committed in the finally below, because a read can
+            // fail AFTER it has folded whole lines (F-A21): a chunk read that throws an IOException part-way through the
+            // file (a byte-range lock, a network share that drops) used to skip the one commit at the end, so the next read
+            // folded those lines a second time from the old offset. While the cursor lived, the module's counted-keys set
+            // hid the repeat; once the session left the window before a read got through, the retired offset was the stale
+            // one, the keys were pruned, and the resumed cursor handed the same completions out again: the approvals count
+            // and the approvals card repeated them.
+            long consumed = 0;
+            long pendingBytes = 0;             // bytes of the unfinished line after `consumed`, not yet committed
             try
             {
                 // ReadWrite share for the same reason the whole-file reader needs it: the agent
@@ -374,8 +418,6 @@ namespace DesktopAICompanion.AgentFlow
                     MemoryStream line = _line;
                     line.SetLength(0);
                     line.Position = 0;
-                    long consumed = 0;                 // bytes committed, always ending on a newline
-                    long pendingBytes = 0;             // bytes buffered into `line`, not yet committed
                     long remaining = length - _offset;
 
                     while (remaining > 0)
@@ -384,13 +426,15 @@ namespace DesktopAICompanion.AgentFlow
                         int got = stream.Read(chunk, 0, want);
                         if (got <= 0) break;
                         remaining -= got;
+                        _bytesRead += got;
 
                         for (int i = 0; i < got; i++)
                         {
                             if (chunk[i] != (byte)'\n')
                             {
-                                // A line this long is not a record. Drop it rather than buffer it,
-                                // and let the offset move past it so we do not re-read it for ever.
+                                // A line this long is not a record. Drop it rather than buffer it. The offset moves
+                                // past it only once its newline arrives; until then the bytes after the offset are
+                                // read again when the file changes, not on every poll (_readTo, F-A20).
                                 if (pendingBytes < MaxLineBytes) line.WriteByte(chunk[i]);
                                 pendingBytes++;
                                 continue;
@@ -405,12 +449,21 @@ namespace DesktopAICompanion.AgentFlow
                             pendingBytes = 0;
                         }
                     }
-
-                    _offset += consumed;
+                    readThrough = true;
                 }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            finally
+            {
+                // Every whole line folded is committed, however the read ended (F-A21). The partial line after the last
+                // newline is not, so the next read starts at its first byte, and the completion stamps set above were
+                // absolute (offset at entry + consumed), so they agree with the offset committed here.
+                _offset += consumed;
+                // ...and where this read stopped, so a poll that finds the same length does not read that tail again
+                // (F-A20). A read that failed stops short of the length, so the next poll still retries it.
+                _readTo = _offset + pendingBytes;
+            }
             return swapped;
         }
 

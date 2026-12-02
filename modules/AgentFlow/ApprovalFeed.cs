@@ -117,7 +117,12 @@ namespace DesktopAICompanion.AgentFlow
                 flat = flat.Replace("  ", " ");
             flat = flat.Trim();
             const int Max = 70;
-            return flat.Length <= Max ? flat : flat.Substring(0, Max - 1) + "…";
+            if (flat.Length <= Max) return flat;
+            // Never between the two halves of a surrogate pair (F-A13): an emoji whose high half was the last unit kept
+            // rendered as a lone surrogate, a replacement box, on the approvals card. The whole character goes instead.
+            int keep = Max - 1;
+            if (char.IsHighSurrogate(flat[keep - 1])) keep--;
+            return flat.Substring(0, keep) + "…";
         }
     }
 }

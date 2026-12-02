@@ -181,6 +181,20 @@ namespace DesktopAICompanion.AgentFlow
             probe.Check("status: WITNESS (N-audit-1106-108) every session judged and none waiting still reads None waiting on a prompt",
                 SessionsLine(new List<Detection> { new Detection { Outcome = DetectionOutcome.Idle, Session = new AgentSession { Agent = "claude", Host = "claude-vscode" } } },
                              true, true, 0).EndsWith(". None waiting on a prompt.", StringComparison.Ordinal));
+            // F-A12: the screen stays authoritative when no transcript is in the window at all. Claude Code writes nothing while
+            // it waits, so a prompt left standing longer than the window has no transcript in it, and the row returned "None
+            // active" before it read the screen count. SelfCheckPromptPastTheWindow drives the same through a tick.
+            string pastWindow = SessionsLine(new List<Detection>(), true, true, 1);
+            probe.Check("status: (F-A12) a prompt read on screen is counted as waiting when no transcript is in the window ("
+                        + pastWindow + ")",
+                pastWindow == "None active in the last 15 minutes. 1 waiting on a prompt."
+                && SessionsLine(null, true, true, 2) == "None active in the last 15 minutes. 2 waiting on a prompt."
+                && SessionsLine(new List<Detection>(), true, false, 1)
+                   == "None active in the last 15 minutes. 1 waiting on a prompt. Codex not counted: Watch Codex is off.");
+            probe.Check("status: WITNESS (F-A12) with no screen read, or nothing waiting on it, the empty row is what it was",
+                SessionsLine(new List<Detection>(), true, true, null) == "None active in the last 15 minutes."
+                && SessionsLine(new List<Detection>(), true, true, 0) == "None active in the last 15 minutes."
+                && SessionsLine(new List<Detection>(), true, true, -3) == "None active in the last 15 minutes.");
             var watchHost = new DesktopAICompanion.ModuleKit.Testing.RecordingHost();
             using (var watchStorage = new DesktopAICompanion.ModuleKit.Testing.TempModuleStorage("agentflow-watchrow"))
             {
