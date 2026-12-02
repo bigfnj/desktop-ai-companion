@@ -33995,6 +33995,15 @@ CASES += (
      b'',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Settings capped muted pets merge refuses a dropped change"),
+    # F-A37 rework: only the caller's own delta is protected again (8a33755a's shape), so the cap cuts the OTHER instance's
+    # pet while the save answers true.
+    ("pfhost: F-A37 cap rework: the cap drops the other instance's pet and the save answers true again",
+     APPSETTINGS_STORE,
+     b'            if (!KeepsOtherEntries(current.Pets, all ? null : baseline.Pets, merged.Pets, written.Pets,\n'
+     b'                    e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Count == y.Count)) return false;\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings capped pet mix merge refuses dropping the other instance's entry"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

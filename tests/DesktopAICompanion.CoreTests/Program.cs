@@ -57,6 +57,7 @@ namespace DesktopAICompanion
                 Run("Settings list merge across instances", TestSettingsListMergeAcrossInstances);
                 Run("Settings capped pet mix merge refuses a dropped change", TestSettingsCappedPetMixMerge);
                 Run("Settings capped muted pets merge refuses a dropped change", TestSettingsCappedMutedPetsMerge);
+                Run("Settings capped pet mix merge refuses dropping the other instance's entry", TestSettingsCappedPetMixOtherEntry);
                 Run("Tray questions: a press at or after the absolute deadline answers TimedOut", TestTrayQuestionDeadlinePress);
                 Run("Tray questions: a card that could not be shown is not reported as shown", TestTrayQuestionFailedShow);
                 Run("Tray questions: the Answer row's override admits only the question it chose", TestTrayQuestionPresentingOverrideScope);
@@ -1330,6 +1331,44 @@ namespace DesktopAICompanion
                 AssertTrue(Convert.ToBase64String(afterA) == Convert.ToBase64String(File.ReadAllBytes(path)),
                     "A save refused for a capped pet mix still wrote the file (a partial write; mix " + mix + ", volume " + reloaded.Volume + ").");
                 AssertEqual("charlie=15,alpha=1", mix, "WITNESS: A's pet-mix addition is not what the file holds after B's refused save.");
+            }
+        }
+
+        /// <summary>F-A37 rework (Codex A's fixture, the lead's ruling). The cap can cut the OTHER instance's entry instead of
+        /// the caller's: from base:15, A appends alpha:1 and saves; B raises base to 16 and saves; the merged base:16,alpha:1
+        /// is 17 pets, and Normalize keeps base:16 and drops A's alpha while B's save answered true. B's save must fail and
+        /// leave the file exactly as A left it. WITNESS from base:14: both saves keep both edits (base:15, alpha:1).</summary>
+        private static void TestSettingsCappedPetMixOtherEntry()
+        {
+            foreach (int seedCount in new[] { 14, 15 })
+            {
+                string directory = NewDirectory("settings-capped-other", seedCount.ToString(CultureInfo.InvariantCulture));
+                string path = Path.Combine(directory, "settings.json");
+                var seedStore = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument seed = seedStore.Load();
+                seed.Pets = new List<CompanionCountEntry> { new CompanionCountEntry { Id = "base", Count = seedCount } };
+                AssertTrue(seedStore.Save(seed), "WITNESS: the pet-mix seed could not be saved.");
+                var storeA = new AppSettingsStore(path, new string[0]);
+                var storeB = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument a = storeA.Load();
+                AppSettingsDocument b = storeB.Load();
+                a.Pets.Add(new CompanionCountEntry { Id = "Alpha", Count = 1 });
+                AssertTrue(storeA.Save(a), "WITNESS: A's pet-mix save failed (seed base:" + seedCount + ").");
+                byte[] afterA = File.ReadAllBytes(path);
+                b.Pets[0].Count = seedCount + 1;
+                bool savedB = storeB.Save(b);
+                string mix = string.Join(",", new AppSettingsStore(path, new string[0]).Load().Pets.ConvertAll(e => e.Id + ":" + e.Count).ToArray());
+                if (seedCount == 14)
+                {
+                    AssertTrue(savedB && mix == "base:15,Alpha:1",
+                        "WITNESS: with room for both, raising base and adding Alpha did not both save (B " + savedB + ", mix " + mix + ").");
+                    continue;
+                }
+                AssertFalse(savedB,
+                    "From base:15, B's raise to base:16 answered true although the merged mix's cap dropped the other instance's Alpha (mix " + mix + ").");
+                AssertTrue(Convert.ToBase64String(afterA) == Convert.ToBase64String(File.ReadAllBytes(path)),
+                    "A save refused because the cap dropped the other instance's entry still wrote the file (mix " + mix + ").");
+                AssertEqual("base:15,Alpha:1", mix, "WITNESS: A's Alpha is not what the file holds after B's refused save.");
             }
         }
 
