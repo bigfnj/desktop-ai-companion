@@ -1092,8 +1092,10 @@ namespace DesktopAICompanion.Modules
         // lets a caller fall back to showing a bubble instead.
         //
         // Deliberately no completion callback and no IsSoundPlaying: a caller knows the duration of the audio
-        // it just produced (sample count / sample rate) and can time its own queue, whereas a callback would
-        // mean invoking module code from the audio callback thread.
+        // it just produced and can time its own queue, whereas a callback would mean invoking module code from
+        // the audio callback thread. The duration is FRAMES / sample rate, a frame being one sample per channel:
+        // for the interleaved array WavAudio.FromPcm takes, its length / channels / sample rate (96,000 stereo
+        // samples at 48 kHz are 1 s, not 2).
         //
         // THREAD-SAFE, unlike the rest of this interface: PlaySound and StopSound may be called from any
         // thread. The host takes them straight to the shared audio output under its own lock

@@ -2691,12 +2691,20 @@ namespace DesktopAICompanion.Wpf
         }
 
         /// <summary>
-        /// An Int field's declared Min/Max, applied to what the pane hands back.
+        /// What the pane hands back for an Int field: the typed number in the invariant culture, clamped into the field's
+        /// declared Min/Max when it has a range.
         ///
-        /// Non-Int fields, unparseable text and an unset range (Min == Max) all pass through
-        /// untouched. Unparseable rather than clamped on purpose: "" and "abc" are for the module's
-        /// own GetInt fallback to resolve, and turning them into Min would silently invent a value
-        /// the user never typed.
+        /// Non-Int fields and unparseable text pass through untouched. Unparseable rather than clamped on purpose: "" and
+        /// "abc" are for the module's own GetInt fallback to resolve, and turning them into Min would silently invent a
+        /// value the user never typed.
+        ///
+        /// INVARIANT FOR EVERY INT FIELD (F-A18, host 1.14.0). The typed text is read in the user's culture first and then
+        /// in the invariant one (<see cref="TryParseTypedInt"/>), and what goes back is the invariant form, bounded or not,
+        /// because the host's GetInt and ModuleKit's settings parse with the invariant culture. Before 1.14.0 a field with
+        /// no range (Min == Max) went through raw, so sv-SE stored a typed U+2212 minus, its own sign, which the invariant
+        /// reader rejects; and the current-culture parse alone rejected the ASCII hyphen a keyboard types in the 57
+        /// cultures whose minus sign is neither a bare hyphen nor U+2212 (ar-*, he, fa, ur, ckb, ks, lrc, mzn), so a typed
+        /// "-7" went through raw and unclamped, and the invariant reader then read it as -7 below the field's Min.
         ///
         /// Clamped on READ rather than on keystroke, because rejecting characters as they are typed
         /// makes it impossible to replace "300" with "45" -- you would have to pass through "30",
@@ -2705,14 +2713,26 @@ namespace DesktopAICompanion.Wpf
         internal static string ClampIfBounded(SettingField f, string text)
         {
             if (f == null || f.Kind != SettingKind.Int) return text;
-            if (f.Min == f.Max) return text;
             int value;
-            if (!int.TryParse((text ?? "").Trim(), out value)) return text;
-            int low = Math.Min(f.Min, f.Max);
-            int high = Math.Max(f.Min, f.Max);
-            if (value < low) value = low;
-            if (value > high) value = high;
+            if (!TryParseTypedInt(text, out value)) return text;
+            if (f.Min != f.Max)
+            {
+                int low = Math.Min(f.Min, f.Max);
+                int high = Math.Max(f.Min, f.Max);
+                if (value < low) value = low;
+                if (value > high) value = high;
+            }
             return value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>Typed text as an integer: the user's culture first (its own minus sign, sv-SE's U+2212 for one), then
+        /// the invariant culture (the ASCII hyphen a keyboard types, which the ar-*, he, fa, ur, ckb, ks, lrc and mzn cultures
+        /// reject).</summary>
+        internal static bool TryParseTypedInt(string text, out int value)
+        {
+            string typed = (text ?? "").Trim();
+            return int.TryParse(typed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.CurrentCulture, out value)
+                || int.TryParse(typed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);
         }
 
         /// <param name="cardLive">The row's card's <see cref="SettingField.CardEnabledWhen"/>, when it has one: a

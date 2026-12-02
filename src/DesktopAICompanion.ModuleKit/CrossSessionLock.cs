@@ -153,9 +153,15 @@ namespace DesktopAICompanion.ModuleKit
             return (int)Math.Min(int.MaxValue, timeout - elapsed);
         }
 
+        // Both readers of the current user dispose the WindowsIdentity they open (F-A15). GetCurrent() opens the process
+        // token, and an identity left undisposed holds that handle until its finalizer runs. A lock taken by name opened two
+        // (BuildGlobalMutexName through CurrentUserSid, then TryAcquire through this), and the app's settings and
+        // credential stores, its instance lock and AiBrain's and Fortunes' stores take one per save, credential operation
+        // or start. The SecurityIdentifier is a copy of the SID, so it outlives the identity.
         private static MutexSecurity CurrentUserMutexSecurity()
         {
-            SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
+            SecurityIdentifier user;
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) user = identity.User;
             if (user == null)
                 throw new UnauthorizedAccessException("The current Windows user has no security identifier.");
             var security = new MutexSecurity();
@@ -168,8 +174,11 @@ namespace DesktopAICompanion.ModuleKit
         {
             try
             {
-                SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
-                return user == null ? "" : user.Value;
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    SecurityIdentifier user = identity.User;
+                    return user == null ? "" : user.Value;
+                }
             }
             catch
             {

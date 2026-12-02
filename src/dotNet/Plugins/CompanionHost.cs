@@ -1549,7 +1549,19 @@ namespace DesktopAICompanion.Plugins
                         : "settings.json could not be read (locked or denied), so this module starts from its default settings this time; the file is left as it is.");
             }
             public string Get(string key, string fallback) { string v; return _d.TryGetValue(key, out v) ? v : fallback; }
-            public int GetInt(string key, int fallback) { string v; int n; return (_d.TryGetValue(key, out v) && int.TryParse(v, out n)) ? n : fallback; }
+            // Parsed with the invariant culture (F-A18, host 1.14.0), as ModuleKit's MemoryModuleSettings and FakeModuleSettings
+            // do. The in-tree writers store integers in it: the options pane for every Int field (PaneView.ClampIfBounded,
+            // from 1.14.0; before that it stored some typed text raw, sv-SE's own U+2212 minus in a field with no range, and
+            // an ASCII hyphen the current culture rejected in ar-*, he, fa, ur, ckb, ks, lrc and mzn), ModuleKit's
+            // SpeechStyleSettings and AgentBroker's BrokerSettings. A module may write its own integers in any form; the two
+            // parses differ only in their sign symbols. The current culture rejected the ASCII "-7" in ar-EG, fa-IR and he-IL.
+            // --hardening-selftest reads one back under five cultures.
+            public int GetInt(string key, int fallback)
+            {
+                string v; int n;
+                return (_d.TryGetValue(key, out v) && int.TryParse(v, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out n)) ? n : fallback;
+            }
             public bool GetBool(string key, bool fallback) { string v; bool b; return (_d.TryGetValue(key, out v) && bool.TryParse(v, out b)) ? b : fallback; }
             public void Set(string key, string value) { _d[key] = value ?? ""; _setKeys.Add(key); }
             public bool Save()

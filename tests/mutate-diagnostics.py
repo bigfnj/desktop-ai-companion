@@ -106,14 +106,16 @@ CASES = [
     # SettingField.Min/Max are honoured as of 1.1.5, after an audit found them read by nothing.
     # Both directions: a clamp that never fires leaves the ABI members decorative again, and one
     # that fires on unparseable text invents a value the user never typed.
+    # Re-anchored by the F-A18 rework (marathon-1201 lane modkit): the clamp now sits in an if over the range, after
+    # the parse, so the mutant makes that condition never hold for a bounded field. Same intent, new bytes.
     ("the declared Int bounds stop being applied", OPTIONSWINDOW,
-     "            if (f.Min == f.Max) return text;",
-     "            if (f.Min != f.Max) return text;",
+     "            if (f.Min != f.Max)",
+     "            if (f.Min != f.Max && f.Min == f.Max)",
      "wpf", "a value above Max is clamped down"),
 
     ("unparseable text is clamped into the range instead of being left alone", OPTIONSWINDOW,
-     "            if (!int.TryParse((text ?? \"\").Trim(), out value)) return text;",
-     "            if (!int.TryParse((text ?? \"\").Trim(), out value)) value = f.Min;",
+     "            if (!TryParseTypedInt(text, out value)) return text;",
+     "            if (!TryParseTypedInt(text, out value)) value = f.Min;",
      "wpf", "left for the module's own fallback"),
 
     # --- behaviour: these need the binary rebuilt -------------------------------------------

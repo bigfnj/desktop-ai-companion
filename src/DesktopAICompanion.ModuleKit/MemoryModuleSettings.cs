@@ -40,6 +40,11 @@ namespace DesktopAICompanion.ModuleKit
             return fallback;
         }
 
+        // The invariant culture, the one the in-tree writers store integers in (F-A18): the host's options pane for every
+        // Int field from host 1.14.0 (before that it stored some typed text raw), ModuleKit's SpeechStyleSettings and
+        // AgentBroker's BrokerSettings. FakeModuleSettings and, from host 1.14.0, the host's settings parse with it too;
+        // they parsed with the current culture, which in ar-EG, fa-IR and he-IL rejects the ASCII "-7" this accepts. The
+        // two parses differ only in their sign symbols.
         public int GetInt(string key, int fallback)
         {
             int parsed;
