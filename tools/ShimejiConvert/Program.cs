@@ -864,7 +864,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             }
             void Clear()
             {
-                foreach (string staged in Directory.GetFiles(folder, "*.partial"))
+                foreach (string staged in Directory.GetFiles(folder, PairStagePrefix + "*"))
                 {
                     failures.Add("CLI_PAIR_STAGE_LEFT: a leg left " + Path.GetFileName(staged));
                     File.Delete(staged);
@@ -995,6 +995,29 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             if (strayProblems.Count != 0)
                 failures.Add("CLI_PAIR_STRAY_OWNERSHIP_FILE: a file already at " + Path.GetFileName(stray) + " was "
                     + string.Join("; and ", strayProblems));
+
+            // A 203-character out.xml name, which 7e4d430d published (Codex A's review of 51b53d8e): its residue's name is 215
+            // characters, and stage names built from it plus a 41-character suffix passed the 255-character limit.
+            string longXml = Path.Combine(folder, new string('x', 199) + ".xml"), longResidue = longXml + ".residue.txt";
+            try
+            {
+                File.WriteAllText(longXml, EarlierXml, encoding);
+                File.WriteAllText(longResidue, EarlierResidue, encoding);
+                using (var output = new StringWriter(CultureInfo.InvariantCulture))
+                {
+                    Console.SetOut(output); Console.SetError(output);
+                    try { exit = ConvertVerb(conf, img, "Synthetic", longXml); }
+                    catch (Exception e) { exit = -1; output.Write(" [threw " + e.GetType().Name + ": " + e.Message + "]"); }
+                    text = output.ToString();
+                }
+                if (exit != 0 || Left(longXml) == "'" + EarlierXml + "'" || Left(longResidue) == "'" + EarlierResidue + "'")
+                    failures.Add("CLI_PAIR_LONG_LEAF: a 203-character out.xml name was not published whole (exit " + exit + "): " + Short(text));
+            }
+            finally
+            {
+                foreach (string path in new[] { longXml, longResidue }) if (File.Exists(path)) File.Delete(path);
+                Clear();
+            }
 
             // WITNESS: a writable earlier pair is replaced whole.
             try
@@ -1190,16 +1213,22 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
                 return xmlPath + ": " + OwnershipRefusal(ownership, e) + "; " + xmlPath + " and " + residuePath + " were left as they were";
             }
             var encoding = new UTF8Encoding(false);
-            string token = "." + Guid.NewGuid().ToString("N") + ".partial";
-            string xmlStage = xmlPath + token, residueStage = residuePath + token;
+            // Short stage names that do not grow with the destination's (Codex A's review of 51b53d8e: the residue's leaf plus a
+            // 41-character suffix passed the 255-character name limit at a 203-character out.xml, which 7e4d430d accepted).
+            // Each is created exclusively, so a stage never replaces a file, and removed only when this call created it.
+            string unique = Guid.NewGuid().ToString("N").Substring(0, 16);
+            string xmlStage = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(xmlPath)), PairStagePrefix + unique + ".x"), residueStage = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(residuePath)), PairStagePrefix + unique + ".r");
+            bool xmlStaged = false, residueStaged = false;
             string failed = residuePath;
             byte[] earlierResidue = null;
             bool residuePublished = false;
             try
             {
-                File.WriteAllText(residueStage, residue, encoding);
+                WriteNew(residueStage, residue, encoding);
+                residueStaged = true;
                 failed = xmlPath;
-                File.WriteAllText(xmlStage, xml, encoding);
+                WriteNew(xmlStage, xml, encoding);
+                xmlStaged = true;
                 failed = residuePath;
                 if (File.Exists(residuePath)) earlierResidue = File.ReadAllBytes(residuePath);
                 File.Move(residueStage, residuePath, true);
@@ -1227,9 +1256,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             }
             finally
             {
-                // A stage left behind is litter, not a wrong result: the pair was decided above.
-                foreach (string stage in new[] { residueStage, xmlStage })
-                    try { if (File.Exists(stage)) File.Delete(stage); }
+                // A stage left behind is litter, not a wrong result: the pair was decided above. Only this call's own.
+                foreach (string stage in new[] { residueStaged ? residueStage : null, xmlStaged ? xmlStage : null })
+                    try { if (stage != null && File.Exists(stage)) File.Delete(stage); }
                     catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
                 // Released, and so deleted, only now: after the rollback, never between the two renames.
                 owned.Dispose();
@@ -1238,6 +1267,17 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
 
         /// <summary>The ownership file's suffix on out.xml (<see cref="PublishPair"/>).</summary>
         internal const string PairOwnershipSuffix = ".publishing";
+
+        /// <summary>The prefix of PublishPair's two stage files, beside their destinations.</summary>
+        internal const string PairStagePrefix = ".convert-";
+
+        /// <summary>Write a new file, refusing one that is already there (FileMode.CreateNew).</summary>
+        private static void WriteNew(string path, string text, Encoding encoding)
+        {
+            byte[] bytes = encoding.GetBytes(text);
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                stream.Write(bytes, 0, bytes.Length);
+        }
 
         /// <summary>Why the ownership file could not be created, as far as the file itself says: one another conversion
         /// holds (it was created with no sharing, so a read of it fails); one nothing holds, which is a leftover or the

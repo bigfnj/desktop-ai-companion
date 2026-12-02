@@ -33229,6 +33229,19 @@ CASES += (
      "Parity motion: trace-off churn of 2,000 successive descendants retains only the live companion's velocity"),
 )
 
+# F-A22 rework (Codex A's review of 51b53d8e): PublishPair's stage names are short and do not grow with the destination's,
+# so a 203-character out.xml (residue 215) publishes as it did at 7e4d430d.
+CASES += (
+    ("pfshim F-A22: the pair is staged under its destinations' names plus a long suffix again",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'            string xmlStage = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(xmlPath)), PairStagePrefix + unique + ".x"), '
+     b'residueStage = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(residuePath)), PairStagePrefix + unique + ".r");\n',
+     b'            string xmlStage = xmlPath + "." + Guid.NewGuid().ToString("N") + ".partial", '
+     b'residueStage = residuePath + "." + Guid.NewGuid().ToString("N") + ".partial";\n',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     "CLI_PAIR_LONG_LEAF"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (
