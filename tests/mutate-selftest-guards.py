@@ -21332,8 +21332,8 @@ CASES = (
      'put back: the tray menu has the item, hidden until a window was moved'),
     ('shimeji-settings: a tick document offers no switch',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickSettingsHost.cs"),
-     b'if (string.IsNullOrEmpty(xml) || !TickClock.IsMatch(xml)) return new List<TickSettingRow>();',
-     b'if (string.IsNullOrEmpty(xml) || TickClock.IsMatch(xml)) return new List<TickSettingRow>();',
+     b'if (!TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();',
+     b'if (TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      "pane rows: a tick companion's document offers its header toggle"),
@@ -33301,6 +33301,23 @@ CASES += (
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
      "a primary sheet edited in place, same encoded length and ends, is decoded again"),
+)
+
+# F-A27: the Pets pane reads a companion's clock as XML (TickSettingRows.DeclaresTickClock). Each case runs CoreTests; the
+# pane's call is graded by mutate-hardening-guards.py "pfshim: F-A27".
+CASES += (
+    ("pfshim F-A27: the clock is read as its raw markup, so CDATA and a character reference are not tick",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickTypeSettings.cs"),
+     b'                            return string.Equals(reader.ReadElementContentAsString().Trim(), "tick", StringComparison.Ordinal);\n',
+     b'                            return string.Equals(reader.ReadInnerXml().Trim(), "tick", StringComparison.Ordinal);\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick pane rows: a clock spelled with CDATA, a character reference or a space in its tag is the tick clock"),
+    ("pfshim F-A27: the clock is looked for past the header",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickTypeSettings.cs"),
+     b'                        if (reader.NodeType == XmlNodeType.EndElement && reader.LocalName == "header") return false;\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick pane rows: a clock spelled with CDATA, a character reference or a space in its tag is the tick clock"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers

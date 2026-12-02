@@ -13,6 +13,23 @@ namespace DesktopAICompanion
     /// </summary>
     internal static partial class Program
     {
+        /// <summary>F-A27 (phase F audit): the Pets pane's first test reads the header's clock as XML. Every spelling the
+        /// shared validator accepts as tick is tick here; WITNESSES: a classic clock, none, one only inside a comment, and
+        /// one outside the header are not.</summary>
+        private static void TestTickClockSpellings()
+        {
+            const string open = "<animations xmlns='https://esheep.petrucci.ch/'><header><title>t</title>";
+            const string close = "</header><image><png>AAAA</png></image></animations>";
+            var tick = new[] { "<clock>tick</clock>", "<clock><![CDATA[tick]]></clock>", "<clock>t&#105;ck</clock>", "<clock >tick</clock>",
+                "<clock>\n  tick\n</clock>" };
+            foreach (string spelling in tick)
+                AssertTrue(TickSettingRows.DeclaresTickClock(open + spelling + close), "Not read as the tick clock: " + spelling);
+            var not = new[] { open + "<clock>classic</clock>" + close, open + close, open + "<!-- <clock>tick</clock> -->" + close,
+                "<animations xmlns='https://esheep.petrucci.ch/'><header><title>t</title></header><clock>tick</clock></animations>", "", "<animations" };
+            foreach (string document in not)
+                AssertFalse(TickSettingRows.DeclaresTickClock(document), "Read as the tick clock: " + document);
+        }
+
         // ---- fakes
 
         /// <summary>The user's choices in memory, by (type id, key).</summary>

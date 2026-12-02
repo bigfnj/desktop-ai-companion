@@ -8736,6 +8736,21 @@ Assert-True ($pfsAnimNull -gt 0 -and $pfsXmlNull -gt 0 -and $pfsTold -gt $pfsAni
     'lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed, and the app wires both preview-record hooks' +
     ' -- Animations null at ' + $pfsAnimNull + ', Xml null at ' + $pfsXmlNull + ', told at ' + $pfsTold)
 
+# F-A27 (lane pfshim, marathon-1201 phase F audit): the Pets pane's first test of a companion document reads the header's
+# clock as XML (TickSettingRows.DeclaresTickClock, graded in CoreTests over every spelling the validator accepts), not a
+# raw-text pattern, which hid every switch of a tick companion spelling its clock with CDATA, a character reference or a
+# space in the tag. The window self-test that drives the pane rows is not run on agent lanes, so the call is asserted here:
+# it is ForPetXml's FIRST test, before the parse, and no text pattern for the clock is left in the file.
+$pfsSettingsHost = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Shimeji\TickSettingsHost.cs') -Raw)
+$pfsRows = Get-MethodBody $pfsSettingsHost 'public static List<TickSettingRow> ForPetXml(string xml)' @("`n        }`n")
+$pfsClock = $pfsRows.IndexOf('if (!TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();', [StringComparison]::Ordinal)
+$pfsParse = $pfsRows.IndexOf('CompanionXmlValidator.TryParse(', [StringComparison]::Ordinal)
+$pfsFirstIf = $pfsRows.IndexOf('if (', [StringComparison]::Ordinal)
+Assert-True ($pfsRows.Length -gt 0 -and $pfsClock -gt 0 -and $pfsClock -eq $pfsFirstIf -and $pfsParse -gt $pfsClock -and
+    $pfsSettingsHost -cnotmatch '<clock>') (
+    'lane pfshim: F-A27 the Pets pane reads the clock as XML first, before the parse, with no text pattern for it' +
+    ' -- clock test at ' + $pfsClock + ', first if at ' + $pfsFirstIf + ', parse at ' + $pfsParse)
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

@@ -7493,6 +7493,12 @@ CASES = (
      b"            registry.EntryDisposed = previewPacks.EntryDisposed;\n",
      b"",
      "lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed"),
+    # ---- lane pfshim F-A27 ---- the Pets pane's first test reads the clock as XML (DeclaresTickClock), not as text.
+    ("pfshim: F-A27: the Pets pane matches the clock as raw text again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickSettingsHost.cs"),
+     b"            if (!TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();\n",
+     b"            if (string.IsNullOrEmpty(xml) || !xml.Contains(\"<clock>tick</clock>\")) return new List<TickSettingRow>();\n",
+     "lane pfshim: F-A27 the Pets pane reads the clock as XML first"),
 )
 
 
