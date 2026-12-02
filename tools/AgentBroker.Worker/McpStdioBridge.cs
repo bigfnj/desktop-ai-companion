@@ -171,16 +171,29 @@ public static class McpStdioBridge
     // Lane elevwake (R6). A -32003 refusal names WHICH substage refused, with fixed codes only: the control pipe (its open was
     // denied, the worker's identity or descriptor was refused, or the worker answered with a refusal code) or HTTP (the
     // status). On 2026-12-01 twelve refusals on one workstation could not be attributed because both shapes read the same.
-    // Nothing here can carry a path, token, user name or exception text: an unknown message becomes "unclassified".
+    // Nothing here can carry a path, token, user name or exception text. Reworked after Codex A's review: only an explicit,
+    // reviewed vocabulary reaches the message (a string SHAPE is not evidence: control_refused:gardenlantern has a code's
+    // shape). The HTTP arm carries only the typed status number. Anything else renders as the fixed "unclassified".
+    private static readonly string[] WorkerRefusalCodes = ["control_request_failed", "control_response_limit"];
+    private static readonly HashSet<string> RefusalReasons = new(StringComparer.Ordinal)
+    {
+        // This bridge's own pipe open, then ControlPipeSecurity's fixed refusals.
+        "control_pipe_open_denied", "control_pipe_security_refused", "control_pipe_security_unavailable",
+        "control_server_identity_unavailable", "control_server_user_mismatch", "control_current_user_unavailable",
+        // The worker answered with a refusal: its code from the reviewed set (LocalControlServer, ControlProtocol), or other.
+        "control_refused:control_request_failed", "control_refused:control_response_limit", "control_refused:other"
+    };
+
     internal static string RefusalDetail(Exception error) => error switch
     {
         HttpRequestException { StatusCode: { } status } => "stage: http; reason: status_" + ((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture),
-        UnauthorizedAccessException { Message: var reason } when FixedCode(reason) => "stage: control_pipe; reason: " + reason,
+        UnauthorizedAccessException { Message: var reason } when RefusalReasons.Contains(reason) => "stage: control_pipe; reason: " + reason,
         _ => "stage: unknown; reason: unclassified"
     };
 
-    internal static bool FixedCode(string? value) => value is { Length: > 0 and <= 80 } &&
-        value.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or ':');
+    // The worker's own refusal code only from its reviewed set; any other answer is "other", never echoed.
+    internal static string ControlRefusal(string? code) =>
+        "control_refused:" + (code is not null && WorkerRefusalCodes.Contains(code) ? code : "other");
 
     // McpChannelBridge and McpCallClient share this verified lookup with their ordinary, single-attempt deadline.
     internal static async Task<LocalConnection> GetConnectionAsync(string directory, CancellationToken token, bool initializing = false)
@@ -210,7 +223,7 @@ public static class McpStdioBridge
         // A validated worker can exit between discovery and its reply. Invalid frames and explicit refusals are final.
         catch (IOException error) when (initializing) { throw new WorkerUnreachableException(error); }
         if (initializing && response is { Success: false })
-            throw new UnauthorizedAccessException("control_refused" + (FixedCode(response.Code) ? ":" + response.Code : ""));
+            throw new UnauthorizedAccessException(ControlRefusal(response.Code));
         var connection = response?.Success == true ? response.Connection : null;
         if (connection is null || !Uri.TryCreate(connection.McpEndpoint, UriKind.Absolute, out var endpoint) ||
             endpoint.Scheme != "http" || endpoint.Host != "127.0.0.1" || endpoint.AbsolutePath != "/mcp" ||

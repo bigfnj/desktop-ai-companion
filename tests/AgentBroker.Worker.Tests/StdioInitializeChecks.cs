@@ -64,9 +64,9 @@ internal static class StdioInitializeChecks
             var refused = await ReplyAsync();
             check(HasId(refused, 303) && HasError(refused, -32003, "initialization was refused"),
                 "STDIO_INITIALIZE_REFUSED: an explicit control refusal is final and distinct from an outage");
-            // Lane elevwake (R6): the refusal names its substage and the worker's fixed code, nothing else.
-            check(HasError(refused, -32003, "(stage: control_pipe; reason: control_refused:refused)"),
-                "STDIO_INITIALIZE_REFUSAL_STAGE_CONTROL (McpStdioBridge.cs): a control refusal names stage control_pipe and the worker's code");
+            // Lane elevwake (R6): the refusal names its substage; the fixture's "refused" is no reviewed worker code, so "other".
+            check(HasError(refused, -32003, "(stage: control_pipe; reason: control_refused:other)"),
+                "STDIO_INITIALIZE_REFUSAL_STAGE_CONTROL (McpStdioBridge.cs): a control refusal names stage control_pipe, and an unreviewed worker code as other");
 
             Task staleDiscovery = ReplyToDiscoveryAsync(unavailable, stop.Token);
             await SendAsync(304, "tools/call");
@@ -161,6 +161,15 @@ internal static class StdioInitializeChecks
         check(McpStdioBridge.RefusalDetail(new UnauthorizedAccessException(@"Access to the path 'C:\Users\someone' is denied.")) ==
             "stage: unknown; reason: unclassified",
             "STDIO_INITIALIZE_REFUSAL_NO_FREE_TEXT (McpStdioBridge.cs): an exception message that is not a fixed code never reaches the client");
+        // Codex A's review: placeholders with a code's shape must not pass through either.
+        check(new[] { "gardenlantern", "garden_lantern", "control_refused:gardenlantern", "control_refused:refused" }
+                .All(code => McpStdioBridge.RefusalDetail(new UnauthorizedAccessException(code)) == "stage: unknown; reason: unclassified"),
+            "STDIO_INITIALIZE_REFUSAL_UNKNOWN_CODE_FIXED (McpStdioBridge.cs): an unknown code of any shape renders as the fixed unclassified text");
+        check(McpStdioBridge.ControlRefusal("gardenlantern") == "control_refused:other" && McpStdioBridge.ControlRefusal(null) == "control_refused:other" &&
+            McpStdioBridge.ControlRefusal("control_response_limit") == "control_refused:control_response_limit" &&
+            McpStdioBridge.RefusalDetail(new UnauthorizedAccessException(McpStdioBridge.ControlRefusal("garden_lantern"))) ==
+                "stage: control_pipe; reason: control_refused:other",
+            "STDIO_INITIALIZE_REFUSAL_UNKNOWN_SUFFIX_FIXED (McpStdioBridge.cs): a worker refusal code outside the reviewed set renders as other");
     }
 
     private static bool HasId(JsonElement reply, int id) =>

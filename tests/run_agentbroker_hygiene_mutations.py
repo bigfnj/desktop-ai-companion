@@ -2881,7 +2881,7 @@ WITNESSES += tuple(
 WITNESSES += (Witness("stdio-startup-drop-control", STDIO_STARTUP_SOURCE, "worker", STDIO_STARTUP_GROUP,
                       (("catch (IOException error) when (initializing)", "catch (IOException error) when (!initializing)", 1),),
                       "STDIO_INITIALIZE_DROPPED_CONTROL: a worker exit during discovery retries and returns the next worker's refusal"),)
-EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 9  # lane elevwake R6: 5 -> 9, measured
+EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 11  # lane elevwake R6: 5 -> 9 -> 11 (reviewed vocabulary), measured
 
 # Lane elevwake (owner decision 2026-12-01): a same-user ELEVATED VS Code Codex engine is a wake target, every other
 # KernelProcessImage caller keeps the refusal (R3), and a -32003 bridge refusal names its substage (R6). Measured 23 checks.
@@ -2968,9 +2968,18 @@ WITNESSES += tuple(
          'HttpRequestException { StatusCode: { } status } => "stage: unknown; reason: status_"',
          "STDIO_INITIALIZE_REFUSAL_STAGE_HTTP (McpStdioBridge.cs): an HTTP 4xx refusal names stage http and its status"),
         ("stdio-free-text", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
-         "UnauthorizedAccessException { Message: var reason } when FixedCode(reason) =>",
+         "UnauthorizedAccessException { Message: var reason } when RefusalReasons.Contains(reason) =>",
          "UnauthorizedAccessException { Message: var reason } =>",
          "STDIO_INITIALIZE_REFUSAL_NO_FREE_TEXT (McpStdioBridge.cs): an exception message that is not a fixed code never reaches the client"),
+        # Codex A's R6 review: shape-matching restored, for the reason and for the worker's response suffix.
+        ("stdio-shape-restored", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         "UnauthorizedAccessException { Message: var reason } when RefusalReasons.Contains(reason) =>",
+         "UnauthorizedAccessException { Message: var reason } when reason.Length is > 0 and <= 80 && reason.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or ':') =>",
+         "STDIO_INITIALIZE_REFUSAL_UNKNOWN_CODE_FIXED (McpStdioBridge.cs): an unknown code of any shape renders as the fixed unclassified text"),
+        ("stdio-suffix-shape-restored", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         '(code is not null && WorkerRefusalCodes.Contains(code) ? code : "other")',
+         '(code ?? "other")',
+         "STDIO_INITIALIZE_REFUSAL_UNKNOWN_SUFFIX_FIXED (McpStdioBridge.cs): a worker refusal code outside the reviewed set renders as other"),
     )
 )
 EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 32  # rework after Codex A's review: 23 -> 29 (R5c/R3) -> 31 (R2) -> 32 (bridge-only), measured
