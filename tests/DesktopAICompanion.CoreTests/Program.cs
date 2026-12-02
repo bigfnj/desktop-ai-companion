@@ -230,6 +230,8 @@ namespace DesktopAICompanion
                 // One group per scanner vector, "Parity scan vector NAME" (ParityScanTests.cs).
                 RunParityScanGroups();
                 RunParityTracePathGroups();
+                // F-A31: the trace writer's motion memory forgets companions that left (ParityMotionTests.cs).
+                RunParityMotionGroups();
                 // policy:birth-cap's write-recorded limit and birth decision, one group per check (TickPolicyTests.cs).
                 RunTickPolicyGroups();
             }

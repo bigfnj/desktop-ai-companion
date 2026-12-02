@@ -7435,6 +7435,42 @@ CASES = (
      b"              try { $null = Assert-CoreRegressionSummary $coreOutput }\n",
      b"",
      "w2-packaging-ci-1: release test step runs core tests, self-tests, module self-tests and invariants, and throws on a failure"),
+    # ---- lane pfshim (marathon-1201 phase F audit F-A31) ---- the trace writer's motion memory ends each checkpoint once,
+    # after every step of both modes, outside both branches. CoreTests grades ParityMotion; this grades the writer's call.
+    ("pfshim: F-A31: the trace writer ends its motion checkpoint inside the traced branch only",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"            }\n"
+     b"            _motion.EndCheckpoint();\n",
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"                _motion.EndCheckpoint();\n"
+     b"            }\n",
+     "lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes"),
+    ("pfshim: F-A31: the trace writer ends its motion checkpoint before it steps anyone",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b"            if (_traceOff)\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"                foreach (TickMascot m in world.Pending) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"            }\n"
+     b"            else\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) State(m, false, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"            }\n"
+     b"            _motion.EndCheckpoint();\n",
+     b"            _motion.EndCheckpoint();\n"
+     b"            if (_traceOff)\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"                foreach (TickMascot m in world.Pending) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"            }\n"
+     b"            else\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) State(m, false, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"            }\n",
+     "lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes"),
 )
 
 

@@ -30089,8 +30089,8 @@ CASES = (
      'parity proof: births at the cap reconcile at every checkpoint, traced ('),
     ('bd-host-policy-1: proof final states hide the last pending child',
      os.path.join(REPO, "src", "dotNet", "Shimeji", 'ParityRun.cs'),
-     b'            foreach (TickMascot m in world.Pending) State(m, true, _velocity[m.Sid]);\n',
-     b'            for (int i = 0; i < world.Pending.Count - 1; i++) State(world.Pending[i], true, _velocity[world.Pending[i].Sid]);\n',
+     b'            foreach (TickMascot m in world.Pending) State(m, true, _motion.Final(m.Sid));\n',
+     b'            for (int i = 0; i < world.Pending.Count - 1; i++) State(world.Pending[i], true, _motion.Final(world.Pending[i].Sid));\n',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      'parity proof: births at the cap reconcile at every checkpoint, trace-off ('),
@@ -33209,6 +33209,24 @@ CASES += (
      b'',
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/trailing-separator-output",
      "trailing separator: output"),
+)
+
+# F-A31: the parity trace writer's motion memory (ParityMotion) forgets every companion a checkpoint did not step. CoreTests'
+# churn groups count each map on its own, so each mutant fails one group. The writer's call is graded by
+# tests/mutate-hardening-guards.py's "pfshim: F-A31" cases against runtime-hardening-selftest.ps1.
+CASES += (
+    ("pfshim F-A31: the motion memory keeps every companion's anchor again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityMotion.cs"),
+     b'            Forget(_lastAnchor);\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Parity motion: traced churn of 2,000 successive descendants retains only the live companion's anchor"),
+    ("pfshim F-A31: the motion memory keeps every kept velocity again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityMotion.cs"),
+     b'            Forget(_velocity);\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Parity motion: trace-off churn of 2,000 successive descendants retains only the live companion's velocity"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers

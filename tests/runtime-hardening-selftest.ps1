@@ -8696,6 +8696,28 @@ Assert-True ($blfFreeze -ge 0 -and $blfFreeze -lt $blfBranch -and $blfFinishes.C
     'lane bl/f: both stop paths finish the captions with the trim, before the audio save' +
     ' -- ' + $blfFinishes.Count + ' FinishCaptions call(s): ' + (@($blfFinishes | ForEach-Object { $_.Groups[1].Value }) -join '; '))
 
+# F-A31 (lane pfshim, marathon-1201 phase F audit): the parity trace writer forgets every companion a checkpoint did not
+# step (ParityMotion; CoreTests grades the forgetting with a 2,000-descendant churn). What CoreTests cannot see is the
+# writer's own call, and the window self-test that drives the writer is not run on agent lanes, so its CONDITION and ORDER
+# are asserted here: States steps every member through _motion in both branches (trace-off keeping velocities, traced not)
+# and only then ends the checkpoint, once, at the method's own depth, outside both branches. Inside one branch the other
+# mode's memory grows again; before a step it forgets a companion still in the run.
+$pfsRun = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Shimeji\ParityRun.cs') -Raw)
+$pfsStates = Get-MethodBody $pfsRun 'public void States(TickWorld world)' @("`n        /// ", "`n        public ", "`n        private ")
+$pfsSteps = @([regex]::Matches($pfsStates, '_motion\.Step\(m\.Sid, m\.Anchor, (true|false)\)'))
+$pfsEnds = @([regex]::Matches($pfsStates, '_motion\.EndCheckpoint\(\);'))
+$pfsDepth = -1
+if ($pfsEnds.Count -eq 1) {
+    $pfsBefore = $pfsStates.Substring(0, $pfsEnds[0].Index)
+    $pfsDepth = ([regex]::Matches($pfsBefore, '\{')).Count - ([regex]::Matches($pfsBefore, '\}')).Count
+}
+Assert-True ($pfsStates.Length -gt 0 -and $pfsSteps.Count -eq 4 -and
+    (@($pfsSteps | ForEach-Object { $_.Groups[1].Value }) -join ',') -ceq 'true,true,false,false' -and
+    $pfsEnds.Count -eq 1 -and $pfsEnds[0].Index -gt $pfsSteps[3].Index -and $pfsDepth -eq 1 -and
+    $pfsRun -cmatch 'State\(m, true, _motion\.Final\(m\.Sid\)\)') (
+    'lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes, outside both branches' +
+    ' -- ' + $pfsSteps.Count + ' step(s), ' + $pfsEnds.Count + ' end(s) at depth ' + $pfsDepth)
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

@@ -1313,8 +1313,8 @@ namespace DesktopAICompanion.Shimeji
         private readonly Dictionary<string, ParityMap> _maps;
         private int _tick;
         private int _states, _events, _draws;
-        private readonly Dictionary<string, TickPoint> _lastAnchor = new Dictionary<string, TickPoint>(StringComparer.Ordinal);
-        private readonly Dictionary<string, TickPoint> _velocity = new Dictionary<string, TickPoint>(StringComparer.Ordinal);
+        // F-A31: each companion's last anchor and kept velocity, forgotten at the first checkpoint it is not in (ParityMotion).
+        private readonly ParityMotion _motion = new ParityMotion();
 
         /// <param name="traceOff">CONTRACT v1.1 section 5's trace-off run: every event record is formed and folded into
         /// <see cref="EventSequenceSha256"/> exactly as a traced run forms it, but no event or per-tick state line is
@@ -1430,12 +1430,15 @@ namespace DesktopAICompanion.Shimeji
         {
             if (_traceOff)
             {
-                foreach (TickMascot m in world.Mascots) _velocity[m.Sid] = Velocity(m);
-                foreach (TickMascot m in world.Pending) _velocity[m.Sid] = Velocity(m);
-                return;
+                foreach (TickMascot m in world.Mascots) _motion.Step(m.Sid, m.Anchor, true);
+                foreach (TickMascot m in world.Pending) _motion.Step(m.Sid, m.Anchor, true);
             }
-            foreach (TickMascot m in world.Mascots) State(m, false, Velocity(m));
-            foreach (TickMascot m in world.Pending) State(m, true, Velocity(m));
+            else
+            {
+                foreach (TickMascot m in world.Mascots) State(m, false, _motion.Step(m.Sid, m.Anchor, false));
+                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));
+            }
+            _motion.EndCheckpoint();
         }
 
         /// <summary>A trace-off run's one set of state lines, the last tick's, written at its end; nothing for a traced run,
@@ -1443,16 +1446,8 @@ namespace DesktopAICompanion.Shimeji
         public void FinalStates(TickWorld world)
         {
             if (!_traceOff) return;
-            foreach (TickMascot m in world.Mascots) State(m, false, _velocity[m.Sid]);
-            foreach (TickMascot m in world.Pending) State(m, true, _velocity[m.Sid]);
-        }
-
-        private TickPoint Velocity(TickMascot m)
-        {
-            TickPoint prev;
-            TickPoint velocity = _lastAnchor.TryGetValue(m.Sid, out prev) ? new TickPoint(m.Anchor.X - prev.X, m.Anchor.Y - prev.Y) : new TickPoint(0, 0);
-            _lastAnchor[m.Sid] = m.Anchor;
-            return velocity;
+            foreach (TickMascot m in world.Mascots) State(m, false, _motion.Final(m.Sid));
+            foreach (TickMascot m in world.Pending) State(m, true, _motion.Final(m.Sid));
         }
 
         private void State(TickMascot m, bool pending, TickPoint velocity)
