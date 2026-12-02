@@ -23,6 +23,10 @@ namespace DesktopAICompanion.AgentFlow
         public LimitReading Weekly;
         /// <summary>The server said a limit is reached (`rate_limit_reached_type` was set).</summary>
         public bool Reached;
+        /// <summary>When the reached limit is known to be over (F-A14): the latest reset among the windows it could refer to,
+        /// or null when that is not known (no window sent, which is a Business account's only shape, or a window with no
+        /// reset). See <see cref="CodexLimits.ReachedNow"/>.</summary>
+        public DateTimeOffset? ReachedResetsAt;
         /// <summary>When the rollout recorded it.</summary>
         public DateTimeOffset CapturedAt;
     }
@@ -100,7 +104,47 @@ namespace DesktopAICompanion.AgentFlow
             JsonElement reached;
             reading.Reached = rateLimits.TryGetProperty("rate_limit_reached_type", out reached)
                               && reached.ValueKind != JsonValueKind.Null;
+            if (reading.Reached) reading.ReachedResetsAt = ReachedResets(rateLimits, reached);
             return reading;
+        }
+
+        /// <summary>
+        /// The latest reset among the windows a reached limit could refer to (F-A14): the one slot `rate_limit_reached_type`
+        /// names when it names a slot that was sent ("primary" or "secondary"), and otherwise every window sent, whatever its
+        /// length. Null when no window was sent, or any of those has no reset: then nothing says the limit is over, and the
+        /// flag stands. A Business account sends no window at all, so for it the flag is the only signal and always stays.
+        /// </summary>
+        private static DateTimeOffset? ReachedResets(JsonElement rateLimits, JsonElement reached)
+        {
+            string named = reached.ValueKind == JsonValueKind.String ? reached.GetString() : null;
+            var slots = new List<JsonElement>();
+            JsonElement window;
+            if ((named == "primary" || named == "secondary")
+                && rateLimits.TryGetProperty(named, out window) && window.ValueKind == JsonValueKind.Object)
+                slots.Add(window);
+            else
+                foreach (string slot in new[] { "primary", "secondary" })
+                    if (rateLimits.TryGetProperty(slot, out window) && window.ValueKind == JsonValueKind.Object) slots.Add(window);
+            if (slots.Count == 0) return null;
+            DateTimeOffset? latest = null;
+            foreach (JsonElement sent in slots)
+            {
+                DateTimeOffset? reset = Epoch(sent, "resets_at");
+                if (!reset.HasValue) return null;
+                if (!latest.HasValue || reset.Value > latest.Value) latest = reset;
+            }
+            return latest;
+        }
+
+        /// <summary>
+        /// Whether the row says a limit is reached at <paramref name="now"/> (F-A14): the flag, unless every window it could
+        /// refer to has a known reset that has passed. Kept as a bare bool, the flag outlived its window: a reading taken a
+        /// minute before a five-hour reset said "no usage window reported · a limit is reached" two minutes later.
+        /// </summary>
+        internal static bool ReachedNow(CodexLimitReading reading, DateTimeOffset now)
+        {
+            return reading != null && reading.Reached
+                   && !(reading.ReachedResetsAt.HasValue && reading.ReachedResetsAt.Value <= now);
         }
 
         /// <summary>One slot's window, filed by its length. A length that is neither five hours nor seven days is not
@@ -205,7 +249,7 @@ namespace DesktopAICompanion.AgentFlow
                 if (session != null) windows.Add("session " + Figure(session, now, zone));
                 if (weekly != null) windows.Add("weekly " + Figure(weekly, now, zone));
                 part += windows.Count > 0 ? string.Join(", ", windows.ToArray()) : "no usage window reported";
-                if (reading.Reached) part += " · a limit is reached";
+                if (ReachedNow(reading, now)) part += " · a limit is reached";
                 if (pauseOn && OverThreshold(reading, now, threshold))
                     part += " · past your " + threshold.ToString(CultureInfo.InvariantCulture) + " % pause threshold, not paused";
                 parts.Add(part);

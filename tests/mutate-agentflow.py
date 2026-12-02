@@ -3450,6 +3450,13 @@ CASES = (
         "            // no surrogate check\n",
         "(F-A13) a cut that would end inside a surrogate pair drops the whole character instead",
     ),
+    (
+        "lane 1201-afaudit F-A14: the reached flag is said after every window it could refer to has reset",
+        CODEXLIMIT,
+        "                if (ReachedNow(reading, now)) part += ",
+        "                if (reading.Reached) part += ",
+        "(F-A14) a reached limit is not said once every window it could refer to has reset",
+    ),
 )
 
 
