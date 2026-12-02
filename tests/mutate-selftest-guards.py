@@ -33127,6 +33127,51 @@ CASES = (
      "captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, to delete whole"),
 )
 
+# ---- lane pfshim (marathon-1201 phase F, Codex A findings F-A22 to F-A31) ----
+# F-A22: convert publishes out.xml and its residue as one owned pair (PublishPair). Every case runs the converter's
+# cli-roundtrip group, whose CLI_PAIR legs drive the real verb and PublishPair over private files.
+CASES += (
+    # The defect as it shipped at the convert verb: out.xml first, then the residue, no staging and no catch. Three legs
+    # fail, each by its own label (a documented multi-label owner): the two residue refusals and the out.xml refusal.
+    ("pfshim F-A22: convert writes out.xml and then the residue again, as shipped",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'            ConversionResult r = ShimejiEngine.ConvertSkin(bundled ? "" : confDirectory, imgDirectory, skinName, out error);\n'
+     b'            if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }\n\n'
+     b'            string residuePath = outXml + ".residue.txt";\n'
+     b'            string unpublished = PublishPair(outXml, r.EmittedXml, residuePath, r.Residue.ToText(skinName));\n'
+     b'            if (unpublished != null) { Console.Error.WriteLine("Write failed: " + unpublished); return 1; }\n',
+     b'            ConversionResult r = ShimejiEngine.ConvertSkin(bundled ? "" : confDirectory, imgDirectory, skinName, out error);\n'
+     b'            if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }\n\n'
+     b'            File.WriteAllText(outXml, r.EmittedXml, new UTF8Encoding(false));\n'
+     b'            string residuePath = outXml + ".residue.txt";\n'
+     b'            File.WriteAllText(residuePath, r.Residue.ToText(skinName), new UTF8Encoding(false));\n',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     ("CLI_PAIR_RESIDUE_DIRECTORY", "CLI_PAIR_RESIDUE_READONLY", "CLI_PAIR_XML_DIRECTORY")),
+    # The rollback is dropped: the out.xml refusal and the rollback-ownership leg both find this run's residue left behind.
+    ("pfshim F-A22: a failed out.xml leaves this run's residue in place",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'                    if (earlierResidue != null) File.WriteAllBytes(residuePath, earlierResidue);\n'
+     b'                    else File.Delete(residuePath);\n',
+     b'',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     ("CLI_PAIR_XML_DIRECTORY", "CLI_PAIR_OWNED_THROUGH_ROLLBACK")),
+    # No ownership: the ownership file is shared, so a second publisher gets in between the renames (a mixed pair) and
+    # before the rollback (its residue overwritten). Both ownership legs fail, each by its own label.
+    ("pfshim F-A22: the pair's ownership file is shared, so nothing owns the pair",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'FileShare.None, 1, FileOptions.DeleteOnClose',
+     b'FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.DeleteOnClose',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     ("CLI_PAIR_OWNED_BETWEEN_RENAMES", "CLI_PAIR_OWNED_THROUGH_ROLLBACK")),
+    # Ownership released before the rollback: only the rollback leg can tell.
+    ("pfshim F-A22: the pair's ownership ends before the rollback",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'                if (BeforeRollbackForSelfTest != null) BeforeRollbackForSelfTest();\n',
+     b'                owned.Dispose();\n                if (BeforeRollbackForSelfTest != null) BeforeRollbackForSelfTest();\n',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     "CLI_PAIR_OWNED_THROUGH_ROLLBACK"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (
