@@ -58,12 +58,16 @@ internal static class CodexImageFile
     // with only the limited handle: the kernel's creation-time image path equals the held file's final path (CodexEngineImage
     // and VerifyHeldPath); the held file cannot be written, renamed or deleted while held (no write or delete sharing); its
     // Authenticode signature is verified on that held handle; the process creation time matches; the running image's
-    // SECTION_IMAGE_INFORMATION (class 43's sibling class 37, limited access) agrees with the held file on its full size, PE
-    // checksum and machine; and the held file was last written no later than the process started. What it gives up: a file
-    // renamed into the same path after the engine started, with the same size, checksum and machine and an older write time,
-    // would pass. Producing that needs a process that is already elevated (the engine is), which already has administrator
-    // rights here. ChangeTime would catch a rename but is deliberately NOT compared: an inherited-ACL propagation (the Codex
-    // sandbox setup writes ACEs) also moves it, which would refuse a genuine engine.
+    // SECTION_IMAGE_INFORMATION (class 37, readable with limited access) agrees with the held file on its full size, PE
+    // checksum and machine; and the held file was last written no later than the process started. That is attribute
+    // agreement, weaker than class 44's file-object binding. What it gives up: a different file put at the same path after
+    // the engine started, with the same size, checksum and machine and an older write time, would pass. Nothing here assumes
+    // the program directory is protected: the engine's token says nothing about who may change that directory, and a
+    // same-user unelevated process may be able to (Codex A's review, 2026-12-01). It fails closed wherever the running
+    // image's attributes or the held file's cannot be read: class 37 unavailable or short, a held file that is no PE image,
+    // a write time that cannot be read, or any exception, each refuses. ChangeTime would catch a rename but is deliberately
+    // NOT compared: an inherited-ACL propagation (the Codex sandbox setup writes ACEs) also moves it, which would refuse a
+    // genuine engine.
     internal delegate int QuerySection(SafeProcessHandle process, int informationClass, IntPtr buffer, int bytes, out int returned);
     private static readonly Lazy<QuerySection?> Section = new(BindSection);
 

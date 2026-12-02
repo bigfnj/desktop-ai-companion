@@ -7309,7 +7309,9 @@ used by exactly two production factories, `CodexEngineImage.OpenProcess` (engine
 and the native peer connection still refuse (`ProcessElevationException`, still error 5). Class 44 needs `PROCESS_QUERY_INFORMATION`, which a Medium worker never gets on a High process (measured: 0x0400
 error 5, 0x1000 opens, class 44 0xC0000022 on a 0x1000 handle), so an elevated engine or bridge is compared with the limited
 check (`CodexImageFile.CompareLimited`: class 37 size, PE checksum and machine, and a last-write time no later than the
-start). Kept: only verified senders' mail wakes, a peer message never becomes owner or privileged input, and the chain walk
+start). That is attribute agreement, weaker than class 44's file-object binding: a different file put at the same path after
+start with the same three attributes and an older write time would pass, and nothing assumes the program directory is
+protected. It refuses whenever any of those attributes cannot be read. Kept: only verified senders' mail wakes, a peer message never becomes owner or privileged input, and the chain walk
 still answers `caller_elevated` for every other elevated caller.
 
 **Receipts tell their age; busySince and the Busy row are process-local presentation (N-broker-busy-visibility-01).** The

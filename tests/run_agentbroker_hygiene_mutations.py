@@ -2941,6 +2941,14 @@ WITNESSES += tuple(
          'if (readFile(file) is not { } held || held != running) return "image_section_mismatch";',
          'if (readFile(file) is not { } held) return "image_section_mismatch";',
          "LIMITED_COMPARE_LIVE_MISMATCH (CodexImageFile.cs): a different program file is refused as a section mismatch"),
+        ("section-status-ignored", ELEV_FILE, ELEV_GROUP,
+         'if (query(process, 37, buffer, 64, out int returned) != 0 || returned != 64) return "image_section_unavailable";',
+         'if (query(process, 37, buffer, 64, out int returned) == int.MinValue) return "image_section_unavailable";',
+         "LIMITED_COMPARE_SECTION_UNAVAILABLE_REFUSED (CodexImageFile.cs): a running image whose class 37 cannot be read is refused"),
+        ("write-time-unreadable-accepted", ELEV_FILE, ELEV_GROUP,
+         'return written == 0 || written > created ? "image_changed_after_start" : "ok";',
+         'return written > created ? "image_changed_after_start" : "ok";',
+         "LIMITED_COMPARE_UNREADABLE_WRITE_TIME_REFUSED (CodexImageFile.cs): a held file whose write time cannot be read is refused"),
         ("bridge-any-denial", ELEV_EVIDENCE, ELEV_GROUP,
          'if (limited && (error != CodexImageFile.ErrorAccessDenied || !elevated)) return "bridge_unverified";',
          'if (limited && error != CodexImageFile.ErrorAccessDenied) return "bridge_unverified";',
@@ -2959,7 +2967,7 @@ WITNESSES += tuple(
          "STDIO_INITIALIZE_REFUSAL_NO_FREE_TEXT (McpStdioBridge.cs): an exception message that is not a fixed code never reaches the client"),
     )
 )
-EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 29  # rework after Codex A's review: 23 -> 29, measured
+EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 31  # rework after Codex A's review: 23 -> 29 (R5c/R3) -> 31 (R2), measured
 
 # Each control changes one synthetic observation or makes the empty-journal rule more restrictive.
 # The real Worker entry points and every installed connection keep their normal admission policy.

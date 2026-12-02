@@ -125,6 +125,29 @@ internal static class ElevatedCodexWakeChecks
             "R5C_UNELEVATED_BRIDGE_DENIED_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge denied the full query stays unverified");
 
         LiveLimitedComparison(check);
+        LimitedComparisonFailsClosed(check);
+    }
+
+    // R2 (Codex A's review): the limited comparison refuses wherever the running image's identity cannot be established.
+    private static void LimitedComparisonFailsClosed(Action<bool, string> check)
+    {
+        using var file = File.OpenHandle(Environment.ProcessPath!, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var process = new SafeProcessHandle(new IntPtr(99), ownsHandle: false);
+        var facts = new CodexImageFile.ImageFacts(4096, 0x1234, 0x8664);
+        int Denied(SafeProcessHandle _, int __, IntPtr ___, int ____, out int returned) { returned = 0; return unchecked((int)0xC0000022); }
+        int Answered(SafeProcessHandle _, int __, IntPtr buffer, int ____, out int returned)
+        {
+            Marshal.WriteInt16(buffer, 0x30, unchecked((short)facts.Machine));
+            Marshal.WriteInt32(buffer, 0x38, (int)facts.FileSize);
+            Marshal.WriteInt32(buffer, 0x3C, (int)facts.CheckSum);
+            returned = 64; return 0;
+        }
+        check(CodexImageFile.CompareLimited(process, file, 500, Denied, _ => new CodexImageFile.ImageFacts(1, 1, 1), _ => 100) == "image_section_unavailable" &&
+            CodexImageFile.CompareLimited(process, file, 500, null, _ => facts, _ => 100) == "image_section_unavailable",
+            "LIMITED_COMPARE_SECTION_UNAVAILABLE_REFUSED (CodexImageFile.cs): a running image whose class 37 cannot be read is refused");
+        check(CodexImageFile.CompareLimited(process, file, 500, Answered, _ => facts, _ => 100) == "ok" &&
+            CodexImageFile.CompareLimited(process, file, 500, Answered, _ => facts, _ => 0) == "image_changed_after_start",
+            "LIMITED_COMPARE_UNREADABLE_WRITE_TIME_REFUSED (CodexImageFile.cs): a held file whose write time cannot be read is refused");
     }
 
     // The real class 37 query and file reads, on this test process and its own program file.
