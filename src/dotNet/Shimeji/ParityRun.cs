@@ -3161,6 +3161,17 @@ namespace DesktopAICompanion.Shimeji
                 if (!m.TryGetProperty("lookRight", out e) || (e.ValueKind != JsonValueKind.True && e.ValueKind != JsonValueKind.False))
                     return sid + " lacks its lookRight boolean";
             }
+            // F-A29 (phase F audit): a dpiScale literal past the double range (1e400) reads as infinity, and the header wrote
+            // the bare token Infinity, which no strict JSON reader takes (ParityScenarioRules). Read from the literal itself,
+            // whatever the JSON reader would make of it; a value that is not a number is ReadScenario's to refuse, as before.
+            JsonElement dpi = s.GetProperty("dpiScale");
+            double scale;
+            if (dpi.ValueKind == JsonValueKind.Number
+                && double.TryParse(dpi.GetRawText(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out scale))
+            {
+                string unscalable = ParityScenarioRules.DpiScaleRefusal(scale);
+                if (unscalable != null) return unscalable;
+            }
             return null;
         }
 

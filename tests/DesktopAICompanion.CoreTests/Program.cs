@@ -235,6 +235,8 @@ namespace DesktopAICompanion
                 RunParityMotionGroups();
                 // F-A30: a retired preview's record goes only when nothing of it is left (TickRetiredPreviewsTests.cs).
                 RunTickRetiredPreviewGroups();
+                // F-A28, F-A29: the parity run's starter-namespace and dpiScale admission rules (ParityScenarioRulesTests.cs).
+                RunParityScenarioRuleGroups();
                 // policy:birth-cap's write-recorded limit and birth decision, one group per check (TickPolicyTests.cs).
                 RunTickPolicyGroups();
             }

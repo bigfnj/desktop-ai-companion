@@ -33350,6 +33350,16 @@ CASES += (
      "Tick pane rows: a clock spelled with CDATA, a character reference or a space in its tag is the tick clock"),
 )
 
+# F-A28, F-A29: the parity run's starter-namespace and dpiScale admission rules (ParityScenarioRules), graded by CoreTests.
+CASES += (
+    ("pfshim F-A29: an infinite dpiScale is admitted again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityScenarioRules.cs"),
+     b'            if (double.IsNaN(dpiScale) || double.IsInfinity(dpiScale))\n',
+     b'            if (double.IsNaN(dpiScale))\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Parity scenario: a dpiScale that is not finite is refused, 1e400 included"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (
