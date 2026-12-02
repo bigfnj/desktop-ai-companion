@@ -6759,8 +6759,8 @@ CASES = (
     (
         'bd-host-policy-1: registry admitted pets loaded before the pack is hashed',
         os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
-        b'                if (admission == null)\n                {\n                    pets = LoadPets(petsDir, log);\n',
-        b'                if (admission == null || admission != null)\n                {\n                    pets = LoadPets(petsDir, log);\n',
+        b'                if (admission == null)\n                {\n                    pets = LoadPets(petsDir, log, scriptSites);\n',
+        b'                if (admission == null || admission != null)\n                {\n                    pets = LoadPets(petsDir, log, scriptSites);\n',
         'host-policy-1: the admitted branch hashes the pack before LoadPets',
     ),
     (
