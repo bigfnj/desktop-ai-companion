@@ -2905,9 +2905,11 @@ LANE_1109_Q_ROUND2D_WITNESSES = (
             (("        if (query.UnverifiedHomes?.Contains(holding.HomeIndex) == true) return null;\n", "", 1),),
             "CODEX_WAKE_HOME_UNVERIFIED_AT_LAUNCH: a home that stops being verified after the pass or after the preflight launches nothing (R6) "
             "before-gate-6:codex_wake_queued:1,before-gate-8:codex_wake_queued:1"),
+    # F-A53 (integration 1201-ab1114): dropping the whole unsaved-stop row also emptied the retry-row count, so since
+    # 0bf9eab6 the mutant failed CODEX_WAKE_RETRY_ROWS_ONLY_FOR_REAL_STOPS first. Narrowed: the row stays listed as not
+    # saved but loses the id the owner retries it by, which only the R7 check reads.
     Witness("q1109-r7-unsaved-not-listed", Q1109_ADAPTER, "worker", Q1109_GROUP,
-            (('            // R7: listed until a save succeeds, so the owner can retry the stop by the same id.\n'
-              '            .Concat(saved.UnsavedRevocations.Select(pair => new AgentBroker.Protocol.CodexWakeGrantView(pair.Thread, IndexOf(pair.Home), "revocation_not_saved", null, GrantIdOf(pair.Thread, pair.Home))))\n', "", 1),),
+            (('"revocation_not_saved", null, GrantIdOf(pair.Thread, pair.Home))))', '"revocation_not_saved", null, Guid.Empty)))', 1),),
             "CODEX_WAKE_UNSAVED_REVOKE_RETRY: a stop that could not be saved stays listed, is retried by its id, and after the retry and a restart the grant stays gone (R7)"),
     Witness("q1109-f1-capped-entry", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (("            if (globalLaunches.Count >= GlobalHourly) return null; // before any per-thread entry exists (F1)\n", "", 1),),
