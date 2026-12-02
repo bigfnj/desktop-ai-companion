@@ -1258,8 +1258,9 @@ CASES = [
      "wpf", "uninstall-pending: a row still offering Update or Reinstall says that pressing it cancels the uninstall"),
     # N-audit-1106-257: the pane looks a loaded module up by Info.Id again instead of by the folder it came from.
     ("bd-w7-options-ui-1: the live lookup matches the folder against Info.Id again (N-audit-1106-257)", MODULESPANE,
-     "                if (string.Equals(from ?? m.Info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
-     "                if (string.Equals(m.Info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
+     # Re-pointed by lane 1201-pfhost (F-A38 rework): the lookup matches one Info snapshot per module.
+     "                if (string.Equals(from ?? info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
+     "                if (string.Equals(info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
      "wpf", "renamed-folder: a module loaded from a folder not named after its id shows its live version on its row"),
     # The sign-in grant is asked under the row's folder, which the store's gate never checks.
     ("bd-w7-options-ui-1: the sign-in grant is keyed by the row's folder (N-audit-1106-257)", MODULESPANE,

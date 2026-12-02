@@ -2662,6 +2662,67 @@ namespace DesktopAICompanion
                     Check("module updates: WITNESS the healthy module alone is offered its update and has its row",
                         scan(new DesktopAICompanion.Modules.IModule[] { healthy }) == "Healthy 2.0.0" &&
                         paneInfo(new DesktopAICompanion.Modules.IModule[] { healthy }) == "healthy 1.0.0");
+
+                    // F-A38 rework (Codex A, the lead's rulings). The pane takes ONE snapshot per module: a located module
+                    // whose getter answers once and then throws keeps its row, and the row's info is that first snapshot.
+                    var onceLocated = new OnceThenThrowModule("onceid", "1.0.0");
+                    Func<DesktopAICompanion.Modules.IModule, string> wanted = delegate (DesktopAICompanion.Modules.IModule m)
+                    {
+                        return ReferenceEquals(m, onceLocated) || ReferenceEquals(m, healthy) ? "wanted" : null;
+                    };
+                    string onceAnswer;
+                    try
+                    {
+                        DesktopAICompanion.Modules.ModuleInfo got = Wpf.ModulesPaneControl.LoadedInfoIn(
+                            new DesktopAICompanion.Modules.IModule[] { onceLocated }, "wanted", wanted);
+                        onceAnswer = got == null ? "none" : (ReferenceEquals(got, onceLocated.FirstSnapshot) ? "first snapshot" : "another object");
+                    }
+                    catch (Exception ex) { onceAnswer = "threw " + ex.GetType().Name; }
+                    Check("modules pane: a module whose getter answers once then throws keeps its row, from that one snapshot ('" +
+                          onceAnswer + "', " + onceLocated.Reads + " read(s))",
+                        onceAnswer == "first snapshot" && onceLocated.Reads == 1);
+                    // A module with no load location (the documented fallback) ahead of a healthy one, whose getter answers an
+                    // unrelated id once and then throws, does not hide the healthy row.
+                    var onceLocationless = new OnceThenThrowModule("unrelated", "1.0.0");
+                    string fallbackAnswer;
+                    try
+                    {
+                        DesktopAICompanion.Modules.ModuleInfo got = Wpf.ModulesPaneControl.LoadedInfoIn(
+                            new DesktopAICompanion.Modules.IModule[] { onceLocationless, healthy }, "wanted", wanted);
+                        fallbackAnswer = got == null ? "none" : got.Id + " " + got.Version;
+                    }
+                    catch (Exception ex) { fallbackAnswer = "threw " + ex.GetType().Name; }
+                    Check("modules pane: a locationless earlier module whose getter answers once then throws does not hide the healthy row ('" +
+                          fallbackAnswer + "', " + onceLocationless.Reads + " read(s))",
+                        fallbackAnswer == "healthy 1.0.0" && onceLocationless.Reads == 1);
+
+                    // The weekly caller treats a throwing getter as an incomplete scan, as it treats a refused catalog entry:
+                    // known offers are announced, the week is not stamped, and nothing says everything is current. Codex A's
+                    // two scenarios: the healthy module current, and the healthy module with an update of its own.
+                    var currentCatalog = new RemoteCatalog();
+                    currentCatalog.Modules.Add(new CatalogModule { Id = "healthy", Name = "Healthy", Version = "1.0.0" });
+                    Func<RemoteCatalog, string> weekly = delegate (RemoteCatalog weeklyCatalog)
+                    {
+                        try
+                        {
+                            int unreadable;
+                            System.Collections.Generic.List<Plugins.ModuleUpdateOffer> found = Plugins.ModuleUpdateScan.FindUpdates(weeklyCatalog,
+                                new DesktopAICompanion.Modules.IModule[] { new ThrowingInfoModule(), healthy }, "99.0.0",
+                                new System.Collections.Generic.List<string>(), out unreadable);
+                            string notStamped = StartUp.ModuleCheckNotStampedLine(0, unreadable);
+                            string quiet = found.Count == 0 ? StartUp.ModuleCheckQuietLine(0, unreadable) : null;
+                            return "offers '" + Plugins.ModuleUpdateScan.Describe(found) + "', " + (notStamped == null ? "stamped" : "not stamped") +
+                                ", quiet '" + (quiet ?? "-") + "'";
+                        }
+                        catch (Exception ex) { return "threw " + ex.GetType().Name; }
+                    };
+                    string nothingNew = weekly(currentCatalog);
+                    string oneNew = weekly(healthyCatalog);
+                    Check("module updates: a throwing getter leaves the weekly check incomplete: known offers announced, not stamped, never everything current (" +
+                          nothingNew + "; " + oneNew + ")",
+                        nothingNew.StartsWith("offers '', not stamped", StringComparison.Ordinal) &&
+                        nothingNew.IndexOf("everything is current", StringComparison.Ordinal) < 0 &&
+                        oneNew == "offers 'Healthy 2.0.0', not stamped, quiet '-'");
                 }
 
                 // F-A41 (marathon 2026-12-01): a header read that failed (a transient hold) was cached as "no name", by path
@@ -2905,6 +2966,29 @@ namespace DesktopAICompanion
             public DesktopAICompanion.Modules.ModuleInfo Info
             {
                 get { throw new InvalidOperationException("metadata getter fails (hardening self-test fixture, F-A38)"); }
+            }
+            public void Init(DesktopAICompanion.Modules.IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>A loaded module whose getter answers once and then throws, the same snapshot object on that one read
+        /// (F-A38 rework, Codex A).</summary>
+        private sealed class OnceThenThrowModule : DesktopAICompanion.Modules.IModule
+        {
+            public readonly DesktopAICompanion.Modules.ModuleInfo FirstSnapshot;
+            public int Reads;
+            public OnceThenThrowModule(string id, string version)
+            {
+                FirstSnapshot = new DesktopAICompanion.Modules.ModuleInfo { Id = id, Name = id, Version = version };
+            }
+            public DesktopAICompanion.Modules.ModuleInfo Info
+            {
+                get
+                {
+                    Reads++;
+                    if (Reads > 1) throw new InvalidOperationException("metadata getter fails on its second read (hardening self-test fixture, F-A38)");
+                    return FirstSnapshot;
+                }
             }
             public void Init(DesktopAICompanion.Modules.IHost host) { }
             public void Shutdown() { }

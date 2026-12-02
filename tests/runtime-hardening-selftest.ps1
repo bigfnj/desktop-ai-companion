@@ -4793,8 +4793,9 @@ Assert-True (
 Assert-True (
     $insightModuleAfterFetch -cmatch 'int refusedModules = catalog\.RefusedCount\(CatalogRejection\.Module\);' -and
     ([regex]::Matches($insightModuleAfterFetch, 'SetModuleUpdateResult\(')).Count -eq 1 -and
-    $insightModuleAfterFetch -cmatch 'if \(refusedModules == 0\) data\.SetModuleUpdateResult\(DateTimeOffset\.UtcNow\);'
-) 'catalog-insight: the weekly module check stamps itself done only when no module entry was refused'
+    $insightModuleAfterFetch -cmatch 'string notStamped = ModuleCheckNotStampedLine\(refusedModules, unreadableModules\);' -and
+    $insightModuleAfterFetch -cmatch 'if \(notStamped == null\) data\.SetModuleUpdateResult\(DateTimeOffset\.UtcNow\);'
+) 'catalog-insight: the weekly module check stamps itself done only when no module entry was refused (nor any loaded module unreadable, F-A38)'
 
 # A failed fetch is said in its own case's words wherever the panes say it. Both catch sites of the Modules pane (the
 # on-open fetch, which used to swallow everything, and the Check button) hand the failure to ShowFetchFailure, and the
@@ -5387,7 +5388,7 @@ $hrtSpeaker = Get-MethodBody $hrtStartUp 'internal FormCompanion DefaultSpeaker(
 $hrtDrop = Get-MethodBody $hrtStartUp 'private FormCompanion PickDropSubject()' $hrtStops
 Assert-True ($hrtModuleCheck.Length -gt 0 -and $hrtScan.Length -gt 0 -and $hrtSpeaker.Length -gt 0 -and $hrtDrop.Length -gt 0) (
     'host-runtime: EvaluateModuleUpdateCheck, BlockedMonitors, DefaultSpeaker and PickDropSubject were all found')
-Assert-True ($hrtModuleCheck -cmatch 'ModuleUpdateScan\.FindUpdates\(\s*catalog, modules, Application\.ProductVersion, needsNewerApp\);') (
+Assert-True ($hrtModuleCheck -cmatch 'ModuleUpdateScan\.FindUpdates\(\s*catalog, modules, Application\.ProductVersion, needsNewerApp, out unreadableModules\);') (
     'host-runtime: the weekly module check asks FindUpdates with the running host version, so it announces only what this host can run')
 Assert-True ($hrtScan -cmatch 'decider\.Offer\(hWnd, Rectangle\.FromLTRB\(r\.Left, r\.Top, r\.Right, r\.Bottom\), ExtendedStyle\(hWnd\), IsFramedMaximised\(hWnd\)\);') (
     "host-runtime: the fullscreen enumeration offers each window's extended style and whether it is a framed maximized window, so a click-through overlay passes to the window beneath and a maximized window is never fullscreen")

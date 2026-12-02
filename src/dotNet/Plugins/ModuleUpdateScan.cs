@@ -73,6 +73,18 @@ namespace DesktopAICompanion.Plugins
         internal static List<ModuleUpdateOffer> FindUpdates(
             RemoteCatalog catalog, IEnumerable<IModule> loadedModules, string hostVersion, List<string> needsNewerApp)
         {
+            int unreadable;
+            return FindUpdates(catalog, loadedModules, hostVersion, needsNewerApp, out unreadable);
+        }
+
+        /// <summary>As above, counting in <paramref name="unreadable"/> the loaded modules whose metadata getter threw (F-A38
+        /// rework). Such a scan is INCOMPLETE, as one with a refused catalog entry is: the weekly caller announces what it
+        /// found but does not stamp the week, so the next tick asks again once the module can say what it is.</summary>
+        internal static List<ModuleUpdateOffer> FindUpdates(
+            RemoteCatalog catalog, IEnumerable<IModule> loadedModules, string hostVersion, List<string> needsNewerApp,
+            out int unreadable)
+        {
+            unreadable = 0;
             var offers = new List<ModuleUpdateOffer>();
             if (catalog == null || loadedModules == null) return offers;
             foreach (IModule module in loadedModules)
@@ -81,7 +93,7 @@ namespace DesktopAICompanion.Plugins
                 // that threw after admission aborted the whole weekly scan, so every other module lost its offer too.
                 ModuleInfo info;
                 try { info = module == null ? null : module.Info; }
-                catch { continue; }
+                catch { unreadable++; continue; }
                 if (info == null) continue;
                 CatalogModule newer = FindUpdate(catalog, info.Id, info.Version);
                 if (newer == null) continue;

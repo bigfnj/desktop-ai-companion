@@ -556,15 +556,25 @@ namespace DesktopAICompanion.Wpf
         /// </summary>
         internal static ModuleInfo LoadedInfoIn(IEnumerable<IModule> loaded, string folder)
         {
+            return LoadedInfoIn(loaded, folder, LoadedFolderOf);
+        }
+
+        /// <summary>As above, with the folder lookup passed in: the self-test's seam for a module whose assembly has no
+        /// location, which no loader path makes (F-A38 rework).</summary>
+        internal static ModuleInfo LoadedInfoIn(IEnumerable<IModule> loaded, string folder, Func<IModule, string> folderOf)
+        {
             if (loaded == null) return null;
             foreach (IModule m in loaded)
             {
-                // SafeInfo, not m.Info (marathon 2026-12-01, F-A38): a module before the requested folder whose third-party
-                // getter throws used to end the walk, and LiveLoadedInfo's catch then gave a healthy row no info.
-                if (m == null || SafeInfo(m) == null) continue;
-                string from = LoadedFolderOf(m);
-                if (string.Equals(from ?? m.Info.Id, folder, StringComparison.OrdinalIgnoreCase))
-                    return m.Info;
+                // ONE snapshot of the third-party getter per module, and only it is used: for the null check, the id the
+                // locationless fallback matches, and the value returned (marathon 2026-12-01, F-A38 and Codex A's rework).
+                // A getter that threw used to end the walk, and LiveLoadedInfo's catch then gave a healthy row no info; and
+                // reading it again after the guard showed no row for a module whose getter answered once and then threw.
+                ModuleInfo info = m == null ? null : SafeInfo(m);
+                if (info == null) continue;
+                string from = folderOf(m);
+                if (string.Equals(from ?? info.Id, folder, StringComparison.OrdinalIgnoreCase))
+                    return info;
             }
             return null;
         }
@@ -578,7 +588,6 @@ namespace DesktopAICompanion.Wpf
             return "Its folder is “" + folder + "”, not its id “" + id + "”; its settings are kept under the id.";
         }
 
-        /// <summary>The name of the folder <paramref name="module"/>'s assembly was loaded from, or null when it has no location.</summary>
         /// <summary>A loaded module's Info, or null when its getter throws (F-A38).</summary>
         private static ModuleInfo SafeInfo(IModule module)
         {
@@ -586,6 +595,7 @@ namespace DesktopAICompanion.Wpf
             catch { return null; }
         }
 
+        /// <summary>The name of the folder <paramref name="module"/>'s assembly was loaded from, or null when it has no location.</summary>
         internal static string LoadedFolderOf(IModule module)
         {
             string location = module.GetType().Assembly.Location;

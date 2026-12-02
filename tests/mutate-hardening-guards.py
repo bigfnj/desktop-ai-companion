@@ -3311,7 +3311,9 @@ CASES = (
     (
         "catalog-insight: the weekly module check stamps with a module refused",
         os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
-        b"                if (refusedModules == 0) data.SetModuleUpdateResult(DateTimeOffset.UtcNow);",
+        # Re-pointed by lane 1201-pfhost (F-A38 rework): the stamp now waits on ModuleCheckNotStampedLine, which also counts
+        # loaded modules whose metadata getter threw.
+        b"                if (notStamped == null) data.SetModuleUpdateResult(DateTimeOffset.UtcNow);",
         b"                data.SetModuleUpdateResult(DateTimeOffset.UtcNow);",
         "the weekly module check stamps itself done only when",
     ),
@@ -4404,8 +4406,9 @@ CASES = (
     (
         "host-runtime: the weekly module check asks FindUpdates with a fixed host version",
         STARTUP,
-        b"                    catalog, modules, Application.ProductVersion, needsNewerApp);\n",
-        b"                    catalog, modules, \"999.0.0\", needsNewerApp);\n",
+        # Re-pointed by lane 1201-pfhost (F-A38 rework): the call also counts unreadable modules.
+        b"                    catalog, modules, Application.ProductVersion, needsNewerApp, out unreadableModules);\n",
+        b"                    catalog, modules, \"999.0.0\", needsNewerApp, out unreadableModules);\n",
         "host-runtime: the weekly module check asks FindUpdates with the running host version",
     ),
     (

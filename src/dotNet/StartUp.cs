@@ -2657,9 +2657,26 @@ namespace DesktopAICompanion
         }
 
         /// <summary>
+        /// Why the weekly module check is NOT stamped, or null when it is complete and may be (F-A38 rework). Incomplete
+        /// means a module entry the catalog refused or a loaded module whose metadata getter threw: either may be the
+        /// update the check is for, so the next tick checks again. Pure, for --hardening-selftest.
+        /// </summary>
+        internal static string ModuleCheckNotStampedLine(int refused, int unreadable)
+        {
+            if (refused == 0 && unreadable == 0) return null;
+            var reasons = new System.Collections.Generic.List<string>();
+            if (refused > 0) reasons.Add(refused + " module entr" + (refused == 1 ? "y was" : "ies were") + " refused");
+            if (unreadable > 0) reasons.Add(unreadable + " loaded module" + (unreadable == 1 ? "" : "s") + " could not say what " +
+                (unreadable == 1 ? "it is" : "they are"));
+            return "[module] update check: not stamped, because " + string.Join(" and ", reasons.ToArray()) +
+                "; the next tick checks again";
+        }
+
+        /// <summary>
         /// The weekly module check's line when it found nothing to announce, or null when the "too old" line already said
         /// what there is (F-A44). "everything is current" only for a complete check: with a refused module entry, which
-        /// the "not stamped" line has already counted, the refused entry may be the very update the check is for.
+        /// the "not stamped" line has already counted, the refused entry may be the very update the check is for. Since
+        /// the F-A38 rework the caller passes refused entries and unreadable modules together.
         /// </summary>
         internal static string ModuleCheckQuietLine(int needsNewerApp, int refused)
         {
@@ -2782,22 +2799,24 @@ namespace DesktopAICompanion
                 // Only what this host can run is announced (N-modules-update-all-01): the pane shows the rest as
                 // "needs a newer app", and a balloon pointing at that row would ask for a click with nothing to press.
                 var needsNewerApp = new System.Collections.Generic.List<string>();
+                int unreadableModules;
                 var offers = DesktopAICompanion.Plugins.ModuleUpdateScan.FindUpdates(
-                    catalog, modules, Application.ProductVersion, needsNewerApp);
+                    catalog, modules, Application.ProductVersion, needsNewerApp, out unreadableModules);
                 if (needsNewerApp.Count > 0)
                     AddDebugInfo(DEBUG_TYPE.info, "[module] update check: not announced, this app is too old for " +
                         string.Join("; ", needsNewerApp.ToArray()));
                 // NOT STAMPED while a module entry was refused, for the reason the pet check gives: the refused
                 // entry may be exactly the update this check exists to announce (it was, on 2026-10-06: agentflow
                 // 1.5.0, BUG-014). The offers it did find are still announced; the next tick checks again.
+                // A module whose metadata getter threw makes the scan incomplete in the same way (F-A38 rework): its update
+                // may be the one this check exists to announce, so the week is not stamped and the next tick asks again.
                 int refusedModules = catalog.RefusedCount(CatalogRejection.Module);
-                if (refusedModules == 0) data.SetModuleUpdateResult(DateTimeOffset.UtcNow);
-                else
-                    AddDebugInfo(DEBUG_TYPE.info, "[module] update check: not stamped, because " + refusedModules +
-                        " module entr" + (refusedModules == 1 ? "y was" : "ies were") + " refused; the next tick checks again");
+                string notStamped = ModuleCheckNotStampedLine(refusedModules, unreadableModules);
+                if (notStamped == null) data.SetModuleUpdateResult(DateTimeOffset.UtcNow);
+                else AddDebugInfo(DEBUG_TYPE.info, notStamped);
                 if (offers.Count == 0)
                 {
-                    string quiet = ModuleCheckQuietLine(needsNewerApp.Count, refusedModules);
+                    string quiet = ModuleCheckQuietLine(needsNewerApp.Count, refusedModules + unreadableModules);
                     if (quiet != null) AddDebugInfo(DEBUG_TYPE.info, quiet);
                     return;
                 }
