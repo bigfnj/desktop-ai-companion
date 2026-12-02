@@ -94,6 +94,30 @@ namespace DesktopAICompanion.Plugins
         private static void MarkForRemoval(string folder, string admittedId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(folder)) return;
+            using (Locked(markerPath, "this uninstall was not queued")) MarkForRemovalLocked(folder, admittedId, markerPath, beforeReRead);
+        }
+
+        /// <summary>
+        /// The removal marker's cross-instance lock (marathon 2026-12-01, F-A33): held by every write of the marker (a mark,
+        /// an Unmark) and by the launch consumer from its snapshot to its final rewrite. Without it a sibling's uninstall
+        /// queued while the consumer ran (another folder, or a new request for the same folder) was erased by the rewrite
+        /// from the old snapshot, and an Unmark made meanwhile (a successful update cancels a pending uninstall) was undone
+        /// when the consumer rewrote its old unfinished line, so the next launch removed a module the user had kept.
+        /// </summary>
+        private static IDisposable Locked(string markerPath, string consequence)
+        {
+            IDisposable held = DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
+                DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleRemovalMarker", markerPath),
+                markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds);
+            if (held == null)
+                throw new IOException("Another copy of the app is working on the list of uninstalls waiting for the next start, so " +
+                    consequence + ". Try again in a moment.");
+            return held;
+        }
+
+        private static void MarkForRemovalLocked(string folder, string admittedId, string markerPath, Action beforeReRead)
+        {
+            if (string.IsNullOrWhiteSpace(folder)) return;
             ModuleRemovalTarget.RequireFolderName(folder);
             string f = folder;
             string id = admittedId == null ? null : admittedId.Trim();
@@ -184,6 +208,11 @@ namespace DesktopAICompanion.Plugins
         internal static void Unmark(string moduleId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(moduleId)) return;
+            using (Locked(markerPath, "an uninstall of this module may still run at the next start")) UnmarkLocked(moduleId, markerPath, beforeReRead);
+        }
+
+        private static void UnmarkLocked(string moduleId, string markerPath, Action beforeReRead)
+        {
             List<string> ids = ReadIdsReReading(markerPath, beforeReRead);
             if (ids == null)
                 throw new IOException("The list of uninstalls waiting for the next start could not be read, so an " +
@@ -252,6 +281,22 @@ namespace DesktopAICompanion.Plugins
             List<string> removed) => ProcessPending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, null);
 
         internal static IReadOnlyList<string> ProcessPending(string modulesRoot, string markerPath,
+            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure)
+        {
+            // Under the marker's lock from the snapshot to the final rewrite (F-A33): a mark or an Unmark made meanwhile by a
+            // sibling waits and lands after the rewrite, so it is neither erased nor undone by it.
+            IDisposable held = DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
+                DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleRemovalMarker", markerPath),
+                markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds);
+            if (held == null)
+            {
+                if (log != null) log("another copy of the app holds the removal marker; nothing is removed this launch, and it is tried again at the next");
+                return new List<string>();
+            }
+            using (held) return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);
+        }
+
+        private static IReadOnlyList<string> ProcessPendingLocked(string modulesRoot, string markerPath,
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure)
         {
             List<string> ids = ReadIds(markerPath);

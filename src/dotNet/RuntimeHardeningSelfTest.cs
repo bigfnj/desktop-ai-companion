@@ -2888,6 +2888,152 @@ namespace DesktopAICompanion
                     finally { RemoteCatalogClient.InvalidateShared(); }
                 }
 
+                // F-A33 (marathon 2026-12-01): the update and removal markers are rewritten by their launch consumers from a
+                // snapshot taken before the swaps or removals, so a request another instance made meanwhile was erased, and an
+                // Unmark made meanwhile was undone. Codex A's five cases on scratch roots. The other instance is a thread
+                // started from inside the consumer's own callback and waited for there up to 2 s: without the marker lock it
+                // finishes in that window and the rewrite erases it; with the lock it waits for the rewrite and is joined
+                // after the consumer returns.
+                {
+                    string pendingRoot = Path.Combine(Path.GetTempPath(), "dp-fa33-selftest-" + Guid.NewGuid().ToString("N"));
+                    var siblings = new System.Collections.Generic.List<System.Threading.Thread>();
+                    var siblingErrors = new StringBuilder();
+                    Action<Action> sibling = delegate (Action request)
+                    {
+                        var thread = new System.Threading.Thread(delegate ()
+                        {
+                            try { request(); }
+                            catch (Exception ex) { lock (siblingErrors) siblingErrors.Append(ex.GetType().Name + ": " + ex.Message + " "); }
+                        }) { IsBackground = true };
+                        siblings.Add(thread);
+                        thread.Start();
+                        thread.Join(2000);
+                    };
+                    Action joinSiblings = delegate
+                    {
+                        foreach (System.Threading.Thread thread in siblings) thread.Join(30000);
+                        siblings.Clear();
+                    };
+                    Func<string, string, string, string> install = delegate (string modules, string folder, string content)
+                    {
+                        string dir = Path.Combine(modules, folder);
+                        Directory.CreateDirectory(dir);
+                        File.WriteAllText(Path.Combine(dir, "Module.dll"), content);
+                        return dir;
+                    };
+                    Func<string, string, string> installed = delegate (string modules, string folder)
+                    {
+                        string file = Path.Combine(modules, folder, "Module.dll");
+                        return File.Exists(file) ? File.ReadAllText(file) : "(none)";
+                    };
+                    Func<string, string, string, string> stage = delegate (string staging, string id, string content)
+                    {
+                        string dir = Plugins.PendingModuleUpdates.PrepareStagingDirectory(id, staging);
+                        File.WriteAllText(Path.Combine(dir, "Module.dll"), content);
+                        return dir;
+                    };
+                    try
+                    {
+                        // Updates. 1: the same module queued again once its first swap has landed (Codex A's alpha-twice).
+                        foreach (bool sameModule in new[] { true, false })
+                        {
+                            string root = Path.Combine(pendingRoot, sameModule ? "update-twice" : "update-bravo");
+                            string modules = Path.Combine(root, "modules"), staging = Path.Combine(root, "staging");
+                            string marker = Path.Combine(root, "pending-module-updates.txt");
+                            install(modules, "alpha", "alpha v1");
+                            install(modules, "bravo", "bravo v1");
+                            stage(staging, "alpha", "alpha v2");
+                            Plugins.PendingModuleUpdates.MarkForUpdate("alpha", marker);
+                            string second = sameModule ? "alpha" : "bravo";
+                            bool queued = false;
+                            Plugins.PendingModuleUpdates.ProcessPending(modules, staging, marker, delegate (string line)
+                            {
+                                if (queued || !line.StartsWith("updated module 'alpha'", StringComparison.Ordinal)) return;
+                                queued = true;
+                                sibling(delegate
+                                {
+                                    stage(staging, second, second + (sameModule ? " v3" : " v2"));
+                                    Plugins.PendingModuleUpdates.MarkForUpdate(second, marker);
+                                });
+                            });
+                            joinSiblings();
+                            bool stillStaged = Plugins.PendingModuleUpdates.IsStaged(second, marker, staging);
+                            Plugins.PendingModuleUpdates.ProcessPending(modules, staging, marker, null);
+                            string result = "queued " + queued + ", staged after the first launch " + stillStaged + ", " + second + " now '" +
+                                installed(modules, second) + "'";
+                            if (sameModule)
+                                Check("module updates: the same module queued again while its first swap finishes is applied at the next launch (" + result + ")",
+                                    queued && stillStaged && installed(modules, "alpha") == "alpha v3");
+                            else
+                                Check("module updates: another module queued while a swap runs is applied at the next launch (" + result + ")",
+                                    queued && stillStaged && installed(modules, "bravo") == "bravo v2");
+                        }
+
+                        // Removals. bravo queued while alpha's removal completes; a new request for the same folder (a reinstalled
+                        // alpha, new identity); and an Unmark made while the consumer runs (a successful update cancels the pending
+                        // uninstall of a module whose removal failed this launch).
+                        foreach (string removalCase in new[] { "other", "same-folder", "cancel" })
+                        {
+                            string root = Path.Combine(pendingRoot, "removal-" + removalCase);
+                            string modules = Path.Combine(root, "modules"), staging = Path.Combine(root, "staging");
+                            string data = Path.Combine(root, "data"), marker = Path.Combine(root, "pending-module-removals.txt");
+                            Directory.CreateDirectory(data);
+                            string alphaDir = install(modules, "alpha", "alpha v1");
+                            install(modules, "bravo", "bravo v1");
+                            Plugins.PendingModuleRemovals.MarkForRemoval("alpha", removalCase == "same-folder" ? "alpha-old" : "alpha", marker);
+                            bool queued = false;
+                            FileStream hold = removalCase == "cancel"
+                                ? new FileStream(Path.Combine(alphaDir, "Module.dll"), FileMode.Open, FileAccess.Read, FileShare.None) : null;
+                            try
+                            {
+                                Plugins.PendingModuleRemovals.ProcessPending(modules, marker, data, staging, delegate (string line)
+                                {
+                                    if (queued) return;
+                                    if (removalCase == "cancel" ? line.StartsWith("alpha was not removed", StringComparison.Ordinal)
+                                                                : line.StartsWith("removed pending-uninstalled module 'alpha'", StringComparison.Ordinal))
+                                    {
+                                        queued = true;
+                                        sibling(delegate
+                                        {
+                                            if (removalCase == "other") Plugins.PendingModuleRemovals.MarkForRemoval("bravo", "next-id", marker);
+                                            else if (removalCase == "same-folder")
+                                            {
+                                                install(modules, "alpha", "alpha reinstalled");
+                                                Plugins.PendingModuleRemovals.MarkForRemoval("alpha", "next-id", marker);
+                                            }
+                                            else Plugins.PendingModuleRemovals.Unmark("alpha", marker);
+                                        });
+                                    }
+                                }, new System.Collections.Generic.List<string>());
+                            }
+                            finally { if (hold != null) hold.Dispose(); }
+                            joinSiblings();
+                            bool alphaMarked = Plugins.PendingModuleRemovals.IsMarked("alpha", marker);
+                            bool bravoMarked = Plugins.PendingModuleRemovals.IsMarked("bravo", marker);
+                            Plugins.PendingModuleRemovals.ProcessPending(modules, marker, data, staging, null, new System.Collections.Generic.List<string>());
+                            bool alphaThere = Directory.Exists(Path.Combine(modules, "alpha")), bravoThere = Directory.Exists(Path.Combine(modules, "bravo"));
+                            string result = "queued " + queued + ", marked after the first launch alpha " + alphaMarked + " bravo " + bravoMarked +
+                                ", after the second alpha " + (alphaThere ? "present" : "gone") + " bravo " + (bravoThere ? "present" : "gone");
+                            if (removalCase == "other")
+                                Check("module removals: an uninstall queued while another completes runs at the next launch (" + result + ")",
+                                    queued && bravoMarked && !bravoThere);
+                            else if (removalCase == "same-folder")
+                                Check("module removals: a new uninstall of the same folder queued while the old one completes runs at the next launch (" + result + ")",
+                                    queued && alphaMarked && !alphaThere);
+                            else
+                                Check("module removals: an Unmark made while the consumer runs is not undone by its rewrite (" + result + ")",
+                                    queued && !alphaMarked && alphaThere);
+                        }
+                        Check("module markers: WITNESS no other-instance request failed (" + (siblingErrors.Length == 0 ? "none" : siblingErrors.ToString().Trim()) + ")",
+                            siblingErrors.Length == 0);
+                    }
+                    finally
+                    {
+                        joinSiblings();
+                        try { Directory.Delete(pendingRoot, true); } catch { }
+                    }
+                }
+
                 // F-A41 (marathon 2026-12-01): a header read that failed (a transient hold) was cached as "no name", by path
                 // under the file's unchanged length and write time, and by id until Forget or a restart. Scratch root under
                 // TEMP; the id is Forgotten afterwards.
