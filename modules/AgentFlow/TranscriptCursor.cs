@@ -342,6 +342,14 @@ namespace DesktopAICompanion.AgentFlow
         private string Consume(long length)
         {
             string swapped = null;
+            // Bytes committed, always ending on a newline. Out here, and committed in the finally below, because a read can
+            // fail AFTER it has folded whole lines (F-A21): a chunk read that throws an IOException part-way through the
+            // file (a byte-range lock, a network share that drops) used to skip the one commit at the end, so the next read
+            // folded those lines a second time from the old offset. While the cursor lived, the module's counted-keys set
+            // hid the repeat; once the session left the window before a read got through, the retired offset was the stale
+            // one, the keys were pruned, and the resumed cursor handed the same completions out again: the approvals count
+            // and the approvals card repeated them.
+            long consumed = 0;
             try
             {
                 // ReadWrite share for the same reason the whole-file reader needs it: the agent
@@ -374,7 +382,6 @@ namespace DesktopAICompanion.AgentFlow
                     MemoryStream line = _line;
                     line.SetLength(0);
                     line.Position = 0;
-                    long consumed = 0;                 // bytes committed, always ending on a newline
                     long pendingBytes = 0;             // bytes buffered into `line`, not yet committed
                     long remaining = length - _offset;
 
@@ -405,12 +412,17 @@ namespace DesktopAICompanion.AgentFlow
                             pendingBytes = 0;
                         }
                     }
-
-                    _offset += consumed;
                 }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            finally
+            {
+                // Every whole line folded is committed, however the read ended (F-A21). The partial line after the last
+                // newline is not, so the next read starts at its first byte, and the completion stamps set above were
+                // absolute (offset at entry + consumed), so they agree with the offset committed here.
+                _offset += consumed;
+            }
             return swapped;
         }
 

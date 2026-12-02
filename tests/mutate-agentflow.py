@@ -3422,6 +3422,13 @@ CASES = (
         "            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, null);\n",
         "(F-A12) a tick that reads a prompt off the screen with no transcript in the window puts it on the Status",
     ),
+    (
+        "lane 1201-afaudit F-A21: a read that throws part-way commits none of the lines it folded",
+        CURSOR,
+        "            catch (IOException) { }\n",
+        "            catch (IOException) { consumed = 0; }\n",
+        "(F-A21) a session retired before a cut read was retried counts only its new call",
+    ),
 )
 
 
