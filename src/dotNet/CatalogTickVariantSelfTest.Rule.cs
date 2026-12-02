@@ -853,6 +853,82 @@ namespace DesktopAICompanion
                   !partialCancel.Complete && partialCancelText.IndexOf(EntryId + "\\notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
                   partialCancelText.IndexOf(EntryId + "\\animations.xml (in use by another program", StringComparison.Ordinal) >= 0);
 
+            // ---- round four, Codex B's review of d489e9b7: a stop lists what it never reached -----------------------------
+            // The helper's file held by another program that lets it be read: the uninstall stops at the helper, and the main
+            // member's files it never reached are listed as the app's own, left for the retry; the retry removes them and
+            // keeps the sidecar. The same for a cancel; for a failure part way; and a member folder already gone is not listed.
+            string notYet = CatalogTickInstall.LeftText(CatalogLeftReason.NotYetRemoved, null);
+            reset();
+            File.WriteAllText(Path.Combine(helperDir, "notes.txt"), "mine");
+            bool heldStamp = File.Exists(stampFile);
+            TickInstallOutcome heldHelper;
+            using (new FileStream(helperFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                heldHelper = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            string heldHelperText = CatalogTickInstall.ResultText("Tick pet", heldHelper, library);
+            bool heldOnDisk = File.Exists(mainFile) && File.Exists(stampFile) && File.Exists(helperFile);
+            TickInstallOutcome heldRetry = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            check("catalog install: R4 an uninstall that stops lists the files it never reached as left for the retry, and the retry removes them (" +
+                  said(heldHelper.Left) + ")",
+                  !heldHelper.Complete && heldStamp && heldOnDisk &&
+                  lists(heldHelper.Left, HelperId + "\\animations.xml", CatalogLeftReason.InUse) &&
+                  !lists(heldHelper.Left, HelperId + "\\animations.xml", CatalogLeftReason.NotYetRemoved) &&
+                  lists(heldHelper.Left, HelperId + "\\notes.txt", CatalogLeftReason.NotWritten) &&
+                  lists(heldHelper.Left, EntryId + "\\animations.xml", CatalogLeftReason.NotYetRemoved) &&
+                  lists(heldHelper.Left, EntryId + "\\catalog.sha256", CatalogLeftReason.NotYetRemoved) &&
+                  heldHelperText.IndexOf(EntryId + "\\animations.xml (" + notYet + ")", StringComparison.Ordinal) >= 0 &&
+                  heldRetry.Complete && !File.Exists(mainFile) && !File.Exists(helperFile) && File.Exists(Path.Combine(helperDir, "notes.txt")));
+
+            reset();
+            File.WriteAllText(Path.Combine(helperDir, "notes.txt"), "mine");
+            TickInstallOutcome heldCancel;
+            using (new FileStream(helperFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                heldCancel = CatalogTickInstall.Cancel(EntryId, library, null);
+            string heldCancelText = CatalogTickInstall.CancelText(EntryId, heldCancel, library);
+            check("catalog install: R4 a cancel that stops lists the files it never reached as left for the retry (" + said(heldCancel.Left) + ")",
+                  !heldCancel.Complete && File.Exists(mainFile) && File.Exists(helperFile) &&
+                  lists(heldCancel.Left, HelperId + "\\animations.xml", CatalogLeftReason.InUse) &&
+                  !lists(heldCancel.Left, HelperId + "\\animations.xml", CatalogLeftReason.NotYetRemoved) &&
+                  lists(heldCancel.Left, EntryId + "\\animations.xml", CatalogLeftReason.NotYetRemoved) &&
+                  heldCancelText.IndexOf(EntryId + "\\animations.xml (" + notYet + ")", StringComparison.Ordinal) >= 0);
+
+            // A stop after earlier rows were removed: the helper's file is gone and not listed, the main file is in use, the
+            // stamp never reached is listed for the retry, and a sidecar stays the user's, worded as before.
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
+            TickInstallOutcome afterSome;
+            using (new FileStream(mainFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                afterSome = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            check("catalog install: R4 a stop after earlier removals lists only what it never reached, apart from the user's files (" + said(afterSome.Left) + ")",
+                  !afterSome.Complete && afterSome.Removed.Contains(HelperId) && !File.Exists(helperFile) &&
+                  !afterSome.Left.Exists(l => l.Path.StartsWith(HelperId + "\\", StringComparison.OrdinalIgnoreCase)) &&
+                  lists(afterSome.Left, EntryId + "\\animations.xml", CatalogLeftReason.InUse) &&
+                  lists(afterSome.Left, EntryId + "\\catalog.sha256", CatalogLeftReason.NotYetRemoved) &&
+                  lists(afterSome.Left, EntryId + "\\notes.txt", CatalogLeftReason.NotWritten) &&
+                  !lists(afterSome.Left, EntryId + "\\notes.txt", CatalogLeftReason.NotYetRemoved));
+
+            reset();
+            TickInstallOutcome faultStop = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, faultAt("remove:" + HelperId));
+            check("catalog install: R4 an uninstall stopped by a failure part way lists the files it never reached (" + said(faultStop.Left) + ")",
+                  !faultStop.Complete && faultStop.Error != null && File.Exists(helperFile) && File.Exists(mainFile) &&
+                  lists(faultStop.Left, HelperId + "\\animations.xml", CatalogLeftReason.NotYetRemoved) &&
+                  lists(faultStop.Left, EntryId + "\\animations.xml", CatalogLeftReason.NotYetRemoved));
+
+            reset();
+            TickInstallOutcome goneHelper;
+            var goneSeams = new CatalogSeams
+            {
+                BeforeTypeRemoved = delegate (string id)
+                {
+                    if (string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) && Directory.Exists(helperDir)) Directory.Delete(helperDir, true);
+                },
+            };
+            using (new FileStream(mainFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                goneHelper = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, goneSeams);
+            check("catalog install: R4 a stop does not list the files of a member folder that was already gone (" + said(goneHelper.Left) + ")",
+                  !goneHelper.Complete && !Directory.Exists(helperDir) &&
+                  lists(goneHelper.Left, EntryId + "\\animations.xml", CatalogLeftReason.InUse) &&
+                  !goneHelper.Left.Exists(l => l.Path.StartsWith(HelperId + "\\", StringComparison.OrdinalIgnoreCase)));
+
             // The one plain-folder delete (the pane's uninstall and the module API's): under the library's lease, and only
             // while the folder is still not a catalog install. A peer holding the lease makes it busy; a pack member is refused.
             clear();
@@ -966,6 +1042,7 @@ namespace DesktopAICompanion
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.Link, "a folder or a link, not a file the app wrote"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.RecordDamaged, "the app's record of what it installed, which is damaged: R"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.CannotShow, "the app cannot show it wrote it, because its record is damaged"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.NotYetRemoved, "written by the app and not removed yet, because the removal stopped first; running it again removes it"),
             };
             var s4Wrong = new List<string>();
             foreach (KeyValuePair<CatalogLeftReason, string> pair in s4)

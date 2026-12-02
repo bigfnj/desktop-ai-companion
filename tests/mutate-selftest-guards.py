@@ -33595,6 +33595,57 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: 1 an uninstall keeps the main file edited during its question'),
+    # ---- lane bl/c r11 ----
+    # Codex B's review of d489e9b7 (marathon-1201 tick round four): a stopped uninstall or cancel lists every planned
+    # removal it never reached, as the app's own file left for the retry. "bl/c r11:" for one --only.
+    ('bl/c r11: a stop does not list what it never reached',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            foreach (TickRemoval r in removals)\n'
+     b'                if (!attempted.Contains(r.File))\n'
+     b'                    outcome.Left.Add(new CatalogLeft { Path = r.Id + "\\\\" + r.Name, Reason = CatalogLeftReason.NotYetRemoved });\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R4 an uninstall that stops lists the files it never reached as left for the retry, and the retry removes them',
+        'catalog install: R4 a cancel that stops lists the files it never reached as left for the retry',
+        'catalog install: R4 an uninstall stopped by a failure part way lists the files it never reached',
+        "catalog install: R4 a stop after earlier removals lists only what it never reached, apart from the user's files",
+     )),
+    ('bl/c r11: a removal reached is not noted',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    Step(seams, "remove:" + id);\n'
+     b'                    if (attempted != null) attempted.Add(r.File);\n',
+     b'                    Step(seams, "remove:" + id);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R4 an uninstall that stops lists the files it never reached as left for the retry, and the retry removes them',
+        'catalog install: R4 a cancel that stops lists the files it never reached as left for the retry',
+        "catalog install: R4 a stop after earlier removals lists only what it never reached, apart from the user's files",
+     )),
+    ('bl/c r11: a member folder already gone is not noted',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    record.Written.RemoveAll(w => string.Equals(w.File, r.File, StringComparison.OrdinalIgnoreCase));\n'
+     b'                    if (attempted != null) attempted.Add(r.File);\n',
+     b'                    record.Written.RemoveAll(w => string.Equals(w.File, r.File, StringComparison.OrdinalIgnoreCase));\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R4 a stop does not list the files of a member folder that was already gone'),
+    ('bl/c r11: a failure part way is not caught',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                catch (Exception ex) { stop = ex.Message; }\n',
+     b'                catch (Exception ex) { stop = ex.Message; throw; }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R4 an uninstall stopped by a failure part way lists the files it never reached'),
+    ('bl/c r11: the reason left for a retry is worded otherwise',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                case CatalogLeftReason.NotYetRemoved: return "written by the app and not removed yet, because the removal stopped first; running it again removes it";\n',
+     b'                case CatalogLeftReason.NotYetRemoved: return "not removed";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: S4 each reason in the closed set is worded as the design says'),
     # ---- lane bl/c r10 ----
     # Codex B's review of feddb663 (marathon-1201 tick round three): a copy whose folder cannot be opened is neither
     # verified nor removed, and the answer says so without claiming where it is. "bl/c r10:" for one --only.
@@ -33802,10 +33853,8 @@ CASES += (
      'catalog install: R3 an uninstall that stops part way says why once and lists every file it left'),
     ('bl/c r6 pane: the stopped uninstall repeats its retry sentence',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     b'                stop = RemoveRows(entry, removals, record, guard, seams, outcome, givenUp);\n'
-     b'                if (stop != null) { outcome.Error = stop; return; }\n',
-     b'                stop = RemoveRows(entry, removals, record, guard, seams, outcome, givenUp);\n'
-     b'                if (stop != null) { outcome.Error = stop + ". Nothing more was removed; Uninstall again to finish"; return; }\n',
+     b'            outcome.Error = why;\n',
+     b'            outcome.Error = why + ". Nothing more was removed; Uninstall again to finish";\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: R3 an uninstall that stops part way says why once and lists every file it left'),
