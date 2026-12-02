@@ -1259,10 +1259,12 @@ Assert-True (
 # a build output ships no bundled pets, so a runtime assertion over installed pets passes vacuously on a
 # clean runner -- the same "a correct function nobody wires up" hole that let ScaleVelocity ship unguarded.
 $petCatalogSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\CompanionCatalog.cs') -Raw
+# Re-pointed by lane 1201-pfhost (F-A41): the resolver takes its roots and reports an unreadable header, so a failed read
+# is not cached by id.
 Assert-True (
-    $petCatalogSource -match 'string resolved = DisplayName\(id, ReadHeaderNameForId\(id\)\);' -and
-    $petCatalogSource -match 'private static string ReadHeaderNameForId\(string id\)' -and
-    $petCatalogSource -match 'return ReadHeaderName\(path\);'
+    $petCatalogSource -match 'string resolved = DisplayName\(id, ReadHeaderNameForId\(id, libraryRoot, bundledRoot, out unavailable\)\);' -and
+    $petCatalogSource -match 'private static string ReadHeaderNameForId\(string id, string libraryRoot, string bundledRoot, out bool unavailable\)' -and
+    $petCatalogSource -match 'return ReadHeaderName\(path, out unavailable\);'
 ) 'the id-only resolver reads the pet header rather than falling straight to the folder id'
 
 # Replacing a pet's animations.xml must drop every per-id cache keyed off it.

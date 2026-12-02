@@ -1414,6 +1414,15 @@ CASES = (
         b"                try { NoteFullscreenScan(FullscreenScan.BlockedMonitors(SheepHandles())); }",
         "stamps the attempt before it walks the desktop",
     ),
+    # Lane 1201-pfhost (F-A41 follow-up): the id-only resolver, re-pointed at its roots-and-unavailable signature, stops
+    # reading the header again.
+    (
+        "pfhost: F-A41 the id-only resolver stops reading the pet header",
+        os.path.join(REPO, "src", "dotNet", "CompanionCatalog.cs"),
+        b"                return ReadHeaderName(path, out unavailable);\n",
+        b"                return null;\n",
+        "the id-only resolver reads the pet header rather than falling straight to the folder id",
+    ),
     # F373: the interactive refresh attaches a second click handler again, so a stale cache opens two tabs.
     (
         "the update stamp's refresh attaches a second click handler",
