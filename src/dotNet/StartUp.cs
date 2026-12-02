@@ -196,6 +196,9 @@ namespace DesktopAICompanion
         public StartUp(ProcessIcon processIcon)
         {
             pi = processIcon ?? throw new ArgumentNullException("processIcon");
+            // F-A30: a closed or retired preview's record goes once the registry holds no entry of it.
+            previewPacks.LiveEntryIds = delegate { return registry.Ids; };
+            registry.EntryDisposed = previewPacks.EntryDisposed;
             uiContext = SynchronizationContext.Current;
             uiThreadId = Thread.CurrentThread.ManagedThreadId;
 

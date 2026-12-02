@@ -232,6 +232,8 @@ namespace DesktopAICompanion
                 RunParityTracePathGroups();
                 // F-A31: the trace writer's motion memory forgets companions that left (ParityMotionTests.cs).
                 RunParityMotionGroups();
+                // F-A30: a retired preview's record goes only when nothing of it is left (TickRetiredPreviewsTests.cs).
+                RunTickRetiredPreviewGroups();
                 // policy:birth-cap's write-recorded limit and birth decision, one group per check (TickPolicyTests.cs).
                 RunTickPolicyGroups();
             }

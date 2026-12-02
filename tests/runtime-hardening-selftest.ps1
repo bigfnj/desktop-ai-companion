@@ -8718,6 +8718,24 @@ Assert-True ($pfsStates.Length -gt 0 -and $pfsSteps.Count -eq 4 -and
     'lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes, outside both branches' +
     ' -- ' + $pfsSteps.Count + ' step(s), ' + $pfsEnds.Count + ' end(s) at depth ' + $pfsDepth)
 
+# F-A30 (lane pfshim, marathon-1201 phase F audit): a closed or retired preview's record (TickRetiredPreviews, graded in
+# CoreTests) goes only when the registry holds no entry of it, and the registry says so only AFTER the entry's pair is
+# disposed, so a released record can never meet an entry a birth could still open a window for (OpenBornTickPet refuses
+# an entry whose Animations are null before it asks MayOpenWindow). The window self-test that drives the previews is not
+# run on agent lanes, so the ORDER in DisposePair and the app's wiring of both hooks are asserted here.
+$pfsRegistry = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\CompanionTypeRegistry.cs') -Raw)
+$pfsDispose = Get-MethodBody $pfsRegistry 'private void DisposePair(Entry entry)' @("`n        }`n")
+$pfsAnimNull = $pfsDispose.IndexOf('entry.Animations = null;', [StringComparison]::Ordinal)
+$pfsXmlNull = $pfsDispose.IndexOf('entry.Xml = null;', [StringComparison]::Ordinal)
+$pfsTold = $pfsDispose.IndexOf('EntryDisposed(entry);', [StringComparison]::Ordinal)
+$pfsStart = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\StartUp.cs') -Raw)
+$pfsCtor = Get-MethodBody $pfsStart 'public StartUp(ProcessIcon processIcon)' @("`n        }`n")
+Assert-True ($pfsAnimNull -gt 0 -and $pfsXmlNull -gt 0 -and $pfsTold -gt $pfsAnimNull -and $pfsTold -gt $pfsXmlNull -and
+    $pfsCtor -cmatch 'previewPacks\.LiveEntryIds = delegate \{ return registry\.Ids; \};' -and
+    $pfsCtor -cmatch 'registry\.EntryDisposed = previewPacks\.EntryDisposed;') (
+    'lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed, and the app wires both preview-record hooks' +
+    ' -- Animations null at ' + $pfsAnimNull + ', Xml null at ' + $pfsXmlNull + ', told at ' + $pfsTold)
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

@@ -7471,6 +7471,28 @@ CASES = (
      b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
      b"            }\n",
      "lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes"),
+    # ---- lane pfshim F-A30 ---- the registry reports a disposed entry only after its pair is disposed, and StartUp wires both
+    # preview-record hooks. CoreTests grades TickRetiredPreviews; this grades the order and the wiring.
+    ("pfshim: F-A30: the registry reports a disposed entry before its pair is disposed",
+     os.path.join(REPO, "src", "dotNet", "CompanionTypeRegistry.cs"),
+     b"            if (entry.Animations != null) { entry.Animations.Dispose(); entry.Animations = null; }\n"
+     b"            if (entry.Xml != null) { entry.Xml.Dispose(); entry.Xml = null; }\n"
+     b"            if (EntryDisposed != null)\n"
+     b"            {\n"
+     b"                try { EntryDisposed(entry); } catch { }\n"
+     b"            }\n",
+     b"            if (EntryDisposed != null)\n"
+     b"            {\n"
+     b"                try { EntryDisposed(entry); } catch { }\n"
+     b"            }\n"
+     b"            if (entry.Animations != null) { entry.Animations.Dispose(); entry.Animations = null; }\n"
+     b"            if (entry.Xml != null) { entry.Xml.Dispose(); entry.Xml = null; }\n",
+     "lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed"),
+    ("pfshim: F-A30: the app never hands the registry's disposals to the preview record",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"            registry.EntryDisposed = previewPacks.EntryDisposed;\n",
+     b"",
+     "lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed"),
 )
 
 

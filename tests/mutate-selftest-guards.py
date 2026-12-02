@@ -33272,6 +33272,26 @@ CASES += (
      "CLI_PAIR_STAGE_FAULT"),
 )
 
+# F-A30: closed and retired previews are kept on record (TickRetiredPreviews) until no registry entry of them is left, never
+# evicted by count. Each case runs CoreTests; the order and wiring are graded by mutate-hardening-guards.py "pfshim: F-A30".
+CASES += (
+    # Codex A's after-churn case: a plain FIFO cap of 128 re-admits a retired preview whose entries are still held.
+    ("pfshim F-A30: the retired-preview record evicts its oldest past 128 (plain FIFO)",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRetiredPreviews.cs"),
+     b'            if (!string.IsNullOrEmpty(previewId)) _retired.Add(previewId);\n',
+     b'            if (!string.IsNullOrEmpty(previewId)) _retired.Add(previewId);\n'
+     b'            if (_retired.Count > 128) { string oldest = null; foreach (string id in _retired) { oldest = id; break; } _retired.Remove(oldest); }\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick retired previews: a retired single preview and a closed pack stay refused through 10,000 later retirements"),
+    # The record never lets a preview go, which is the growth the audit found.
+    ("pfshim F-A30: the retired-preview record never lets a preview go",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRetiredPreviews.cs"),
+     b'            return _retired.Remove(previewId);\n',
+     b'            return false;\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tick retired previews: a preview's record goes once no entry of it is left, and only then"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (
