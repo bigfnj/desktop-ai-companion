@@ -1253,8 +1253,8 @@ CASES = [
      "wpf", "uninstall-pending: each row whose uninstall waits for the next start says so"),
     # It says the uninstall waits, but not that the row's Update cancels it.
     ("bd-w7-options-ui-1: the pending-uninstall line leaves out what Update does (N-audit-1106-258)", MODULESPANE,
-     "                        ? \" Updating it cancels the uninstall.\"\n",
-     "                        ? \"\"\n",
+     "                    ? \" Updating it cancels the uninstall.\"\n",
+     "                    ? \"\"\n",
      "wpf", "uninstall-pending: a row still offering Update or Reinstall says that pressing it cancels the uninstall"),
     # N-audit-1106-257: the pane looks a loaded module up by Info.Id again instead of by the folder it came from.
     ("bd-w7-options-ui-1: the live lookup matches the folder against Info.Id again (N-audit-1106-257)", MODULESPANE,
