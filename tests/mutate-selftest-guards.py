@@ -33607,6 +33607,23 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: 1 an uninstall keeps the main file edited during its question'),
+    # ---- lane bl/c r14 pane ----
+    # Codex B's review of 087f2d88 (marathon-1201 tick round five): the pane's error branch says what the set-aside did.
+    # "bl/c r14 pane:" for one --only.
+    ('bl/c r14 pane: the error branch says nothing of the set-aside',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'                string head = setAside + "Couldn\'t finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";\n',
+     b'                string head = "Couldn\'t finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): R5 a download stopped by an error after a set-aside says where the record was set aside'),
+    ('bl/c r14 pane: a set-aside is said where none happened',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (outcome.SetAsideAs == null) return "";\n',
+     b'            if (outcome.SetAsideAs == "x") return "";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): R5 a download stopped by an error after a set-aside says where the record was set aside'),
     # ---- lane bl/c r13 ----
     # Codex B's review of e7e08e36 (marathon-1201 tick round five): a stop reports each unreached row as it is on disk
     # now, and the app's own rows left for the retry apart from the files for the user. "bl/c r13:" for one --only.

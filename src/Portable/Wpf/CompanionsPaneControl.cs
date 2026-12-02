@@ -1266,7 +1266,10 @@ namespace DesktopAICompanion.Wpf
             }
             else
             {
-                string head = "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";
+                // What a set-aside did is said on an error too, first, as on a refusal (Codex B's review of 087f2d88: a replace
+                // that failed after a set-aside said nothing of the copy).
+                string setAside = CatalogTickInstall.SetAsideSentence(display, installed);
+                string head = setAside + "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";
                 string tail = ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
                 full = head + installed.Error + tail;
                 shown = head + PaneText.Short(installed.Error) + tail;

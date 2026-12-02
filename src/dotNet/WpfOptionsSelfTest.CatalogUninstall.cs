@@ -24,7 +24,7 @@ namespace DesktopAICompanion
             bool ok = true;
             string library = AppPaths.LibraryPetsDirectory;
             const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
-            const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain";
+            const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
             var created = new List<string>();
             var informed = new List<string>();
             Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
@@ -136,6 +136,38 @@ namespace DesktopAICompanion
                     clipStatus.Length + " of " + clippedFull.Length + " on the line; " + (clipSaid.Length == 0 ? "not offered" : "offered") + ")",
                     clippedFull.Length > 200 && clipStatus.EndsWith("…", StringComparison.Ordinal) && clipStatus.Length < clippedFull.Length &&
                     clipSaid == clippedFull && shortInformed == 0);
+
+                // Round five (Codex B's review of 087f2d88): a download that set the damaged record aside and was approved, then
+                // stopped on an error (the main file held by another program at the replace), says where the record was set
+                // aside, through the real ReportUnfinished; an error with no set-aside says nothing of one.
+                string setErrorDir = Path.Combine(library, setError);
+                string installedSetError = install(setError);
+                File.WriteAllText(Path.Combine(setErrorDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+                File.WriteAllBytes(Path.Combine(setErrorDir, "animations.xml"), edited);
+                var setErrorPet = new CatalogCompanion { Id = setError, Name = setError, Sha256 = CompanionProvenance.HashBytes(bytes) };
+                Func<TickInstallPlan> setErrorReplan = delegate { return CatalogTickInstall.PlanInstall(setErrorPet, null, library, null, true); };
+                TickInstallPlan setErrorPlan = setErrorReplan();
+                var setErrorAsked = new TickInstallOutcome();
+                CatalogConsent setErrorConsent = CatalogTickInstall.Ask(ref setErrorPlan, setErrorReplan, library, "Set aside",
+                    delegate (string question) { return true; }, setErrorAsked);
+                TickInstallOutcome setErrorRun = null;
+                if (setErrorConsent != null)
+                    using (new FileStream(Path.Combine(setErrorDir, "animations.xml"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                        setErrorRun = CatalogTickInstall.Execute(setErrorPlan, new Dictionary<string, byte[]> { { "", bytes } }, setErrorConsent,
+                            library, null, null, setErrorAsked);
+                informed.Clear();
+                if (setErrorRun != null) reportUnfinished.Invoke(pane, new object[] { setErrorRun, "Set aside", false });
+                string setErrorStatus = status.Text;
+                string setErrorSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                reportUnfinished.Invoke(pane, new object[] { new TickInstallOutcome { Error = "a plain failure" }, "Plain error", false });
+                string plainErrorStatus = status.Text;
+                ok &= Check(sb, "catalog uninstall (pane): R5 a download stopped by an error after a set-aside says where the record was set aside (" +
+                    setErrorStatus + "; " + plainErrorStatus + ")",
+                    installedSetError == null && setErrorRun != null && setErrorRun.Refusal == null && setErrorRun.Error != null &&
+                    setErrorAsked.SetAsideAs != null && File.Exists(Path.Combine(library, setErrorAsked.SetAsideAs)) &&
+                    setErrorStatus.IndexOf("was set aside as " + setErrorAsked.SetAsideAs, StringComparison.Ordinal) >= 0 &&
+                    (setErrorSaid.Length == 0 || setErrorSaid.IndexOf("was set aside as " + setErrorAsked.SetAsideAs, StringComparison.Ordinal) >= 0) &&
+                    plainErrorStatus.StartsWith("Couldn't finish downloading Plain error", StringComparison.Ordinal));
 
                 // A plain folder's uninstall refused because another instance holds the library's lease leaves the type's
                 // companions on the screen; admitted, it takes them off before the folder goes.

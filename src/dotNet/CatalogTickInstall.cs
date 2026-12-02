@@ -1274,6 +1274,15 @@ namespace DesktopAICompanion
                   .Append(LeftList(pending).TrimEnd('\n'));
         }
 
+        /// <summary>The sentence that opens a stopped download's or update's answer after Ask set a damaged record aside (its
+        /// error as well as its refusal: Codex B's review of 087f2d88), with a space after it; empty when nothing was set
+        /// aside.</summary>
+        internal static string SetAsideSentence(string display, TickInstallOutcome outcome)
+        {
+            if (outcome.SetAsideAs == null) return "";
+            return "The damaged record of “" + display + "” was set aside as " + outcome.SetAsideAs + ". ";
+        }
+
         /// <summary>The list of what stays, one line per file, every file (amendment A5: no cap).</summary>
         internal static string LeftList(IEnumerable<CatalogLeft> left)
         {
