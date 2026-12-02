@@ -48,7 +48,11 @@ public sealed class KernelProcessImage : IDisposable, INativeImageProcess
     public KernelProcessImage(int processId) : this(processId, Operations) { }
 
     /// <summary>Owner decision 2026-12-01 (lane elevwake): a same-user ELEVATED VS Code Codex engine and its Code.exe parent
-    /// are wake targets. Only CodexEngineImage opens with this; an elevation that cannot be read is still refused, as
+    /// are wake targets. Exactly two production factories use this, and each confines what it admits:
+    /// CodexEngineImage.OpenProcess (the engine and parent, bound to the thread's writer-lock holder) and
+    /// EnrollmentProcesses.Windows (a Codex call's peer, bound to that holder by CheckRoute and VerifyEngine; a sender's
+    /// peer and stdin origin, wake-capable only on a request whose own call identity was so verified). Everything else uses
+    /// the refusing constructor. An elevation that cannot be read is still refused, as
     /// <see cref="ProcessElevationException"/> with Unknown set, so the pane can name it.</summary>
     public static KernelProcessImage OpenAllowingElevated(int processId) => new(processId, Operations, allowElevated: true);
 

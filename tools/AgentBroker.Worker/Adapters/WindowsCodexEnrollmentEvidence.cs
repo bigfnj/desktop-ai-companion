@@ -7,17 +7,39 @@ using Microsoft.Win32.SafeHandles;
 
 namespace AgentBroker.Worker.Adapters;
 
+// The operating-system boundary of enrollment and sender identification. Production is Windows; synthetic checks pass
+// inert evidence through the same decisions (lane elevwake, Codex A's review: cover the production wiring).
+internal sealed record EnrollmentProcesses(
+    Func<IPEndPoint, IPEndPoint, int?> Owner,
+    Func<int, KernelProcessImage> Open,
+    Func<int, int> ParentOf,
+    Func<KernelProcessImage, SafeFileHandle, string> CheckBridge,
+    Func<SafeFileHandle?> WorkerImage)
+{
+    // The permitting open (R5 c). It admits nothing by itself: enrollment confines an elevated caller to the thread's
+    // writer-lock holder (CheckRoute, then VerifyEngine), and sender identification admits an elevated caller only on a
+    // request whose own Codex call identity was verified that way (ElevatedSenderAllowed).
+    internal static readonly EnrollmentProcesses Windows = new(LoopbackConnectionOwner.Resolve,
+        KernelProcessImage.OpenAllowingElevated, WindowsCallerProcessResolver.ParentOf,
+        WindowsCodexEnrollmentEvidence.CheckBridge, () => WindowsCodexEnrollmentEvidence.WorkerImageReference);
+}
+
 internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
 {
     // The broker's reference survives an installation replacement. FileShare.Delete lets the
     // updater retire this version. A new worker gets a new reference at process startup.
     private static readonly Lazy<SafeFileHandle?> WorkerImage = new(OpenWorkerImage);
-    private readonly SafeFileHandle? workerImage = WorkerImage.Value;
+    internal static SafeFileHandle? WorkerImageReference => WorkerImage.Value;
     private readonly SemaphoreSlim signatureChecks = new(2);
     private readonly CodexEnrollmentPublisherCache publishers = new(TimeProvider.System);
 
     public CodexEnrollmentCheck Check(HttpContext request, Guid localBrokerId, Guid metadataThreadId,
-        CodexQueueTarget target, CancellationToken stop)
+        CodexQueueTarget target, CancellationToken stop) =>
+        Check(request, localBrokerId, metadataThreadId, target, stop, EnrollmentProcesses.Windows,
+            engine => VerifyEngine(engine, stop, signatureChecks, publishers));
+
+    internal static CodexEnrollmentCheck Check(HttpContext request, Guid localBrokerId, Guid metadataThreadId,
+        CodexQueueTarget target, CancellationToken stop, EnrollmentProcesses os, Func<CodexQueueTarget, string> verifyEngine)
     {
         if (!OperatingSystem.IsWindows() || stop.IsCancellationRequested || localBrokerId == Guid.Empty ||
             request.Items["agentbroker.identity"] is not Guid caller || caller != localBrokerId || request.Request.IsHttps ||
@@ -27,20 +49,19 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
         {
             var client = new IPEndPoint(remote, request.Connection.RemotePort);
             var server = new IPEndPoint(local, request.Connection.LocalPort);
-            if (LoopbackConnectionOwner.Resolve(client, server) is not int peerPid) return Refuse("caller_unresolved");
+            if (os.Owner(client, server) is not int peerPid) return Refuse("caller_unresolved");
             // Lane elevwake (R5 c, owner 2026-12-01): the caller may be elevated, because an elevated VS Code engine's bridge
             // is. That alone admits nothing: CheckRoute binds it to the holder engine (itself, or our bridge whose parent and
             // observed stdin are that engine) and VerifyEngine checks the engine as wake discovery does.
-            using var peer = KernelProcessImage.OpenAllowingElevated(peerPid);
+            using var peer = os.Open(peerPid);
             if (!peer.IsCurrentUser || peer.HasExited) return Refuse("caller_unresolved");
             request.Request.Headers.TryGetValue(CodexStdinOrigin.HeaderName, out var header);
-            var route = CheckRoute(target.Engine, peerPid, peer.StartFileTime, header, workerImage,
-                reference => CheckBridge(peer, reference),
-                () => WindowsCallerProcessResolver.ParentOf(peerPid));
+            var route = CheckRoute(target.Engine, peerPid, peer.StartFileTime, header, os.WorkerImage(),
+                reference => os.CheckBridge(peer, reference), () => os.ParentOf(peerPid));
             if (route.Route == CodexEnrollmentRoute.None) return route;
-            string reason = VerifyEngine(target, stop, signatureChecks, publishers);
+            string reason = verifyEngine(target);
             if (reason != "ok") return Refuse(reason);
-            if (stop.IsCancellationRequested || peer.HasExited || LoopbackConnectionOwner.Resolve(client, server) != peerPid)
+            if (stop.IsCancellationRequested || peer.HasExited || os.Owner(client, server) != peerPid)
                 return Refuse("caller_unresolved");
             return route;
         }
@@ -49,7 +70,9 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
 
     private static CodexEnrollmentCheck Refuse(string reason) => new(CodexEnrollmentRoute.None, reason);
 
-    internal static SenderPrincipal IdentifyLocalSender(HttpContext request)
+    internal static SenderPrincipal IdentifyLocalSender(HttpContext request) => IdentifyLocalSender(request, EnrollmentProcesses.Windows);
+
+    internal static SenderPrincipal IdentifyLocalSender(HttpContext request, EnrollmentProcesses os)
     {
         if (!OperatingSystem.IsWindows() || request.Request.IsHttps ||
             request.Connection.RemoteIpAddress is not { } remote || request.Connection.LocalIpAddress is not { } local)
@@ -58,27 +81,31 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
         {
             var client = new IPEndPoint(remote, request.Connection.RemotePort);
             var server = new IPEndPoint(local, request.Connection.LocalPort);
-            if (LoopbackConnectionOwner.Resolve(client, server) is not int pid) return SenderPrincipal.Unverified;
-            using var peer = KernelProcessImage.OpenAllowingElevated(pid);
+            if (os.Owner(client, server) is not int pid) return SenderPrincipal.Unverified;
+            using var peer = os.Open(pid);
             if (peer.HasExited) return SenderPrincipal.Unverified;
             bool bridge = string.Equals(Path.GetFileName(peer.ImagePath), "AgentBroker.Worker.exe", StringComparison.OrdinalIgnoreCase);
             bool hasOrigin = request.Request.Headers.TryGetValue(CodexStdinOrigin.HeaderName, out var header);
-            bool StableSocket() => !peer.HasExited && LoopbackConnectionOwner.Resolve(client, server) == pid;
+            // Lane elevwake (R5 c, Codex A's review): holder-bound evidence is this request's own Codex call identity, verified
+            // before the tool ran (McpActivityFilters.CallTool -> Check) against the thread's writer-lock holder, its route
+            // and its signed engine image. A basename is not evidence. Without it an elevated caller stays mailbox-only.
+            bool holderBound = request.Items[CodexQueueAdapter.CallIdentityKey] is CodexCallIdentity { Verified: true };
+            bool StableSocket() => !peer.HasExited && os.Owner(client, server) == pid;
             if (!bridge)
-                return ElevatedSenderAllowed(false, peer.Elevated, false, null)
+                return ElevatedSenderAllowed(peer.Elevated, false, holderBound)
                     ? LocalAccountPrincipal(peer, !hasOrigin && StableSocket(), false) : SenderPrincipal.Unverified;
 
-            if (WorkerImage.Value is not { } image || CheckBridge(peer, image) != "ok") return SenderPrincipal.Unverified;
-            int parent = WindowsCallerProcessResolver.ParentOf(pid);
+            if (os.WorkerImage() is not { } image || os.CheckBridge(peer, image) != "ok") return SenderPrincipal.Unverified;
+            int parent = os.ParentOf(pid);
             if (parent <= 4) return SenderPrincipal.Unverified;
             var observed = hasOrigin ? CodexStdinOrigin.Parse(header) : null;
-            using var origin = KernelProcessImage.OpenAllowingElevated(parent);
-            if (!ElevatedSenderAllowed(true, peer.Elevated, origin.Elevated, origin.ImagePath)) return SenderPrincipal.Unverified;
+            using var origin = os.Open(parent);
+            if (!ElevatedSenderAllowed(peer.Elevated, origin.Elevated, holderBound)) return SenderPrincipal.Unverified;
             if (!origin.IsCurrentUser || !MatchesBridgeParent(hasOrigin, observed, parent, origin.StartFileTime, peer.StartFileTime))
                 return SenderPrincipal.Unverified;
             // Older bridges may have no observation of stdin. The running file, creator and socket
             // still have independent OS evidence. Only an observed stdin identity earns StdioOrigin.
-            bool stable = !origin.HasExited && WindowsCallerProcessResolver.ParentOf(pid) == parent && StableSocket();
+            bool stable = !origin.HasExited && os.ParentOf(pid) == parent && StableSocket();
             return LocalAccountPrincipal(peer, stable, observed is not null);
         }
         catch (Exception error) when (CodexImageFile.ObservationError(error)) { return SenderPrincipal.Unverified; }
@@ -89,13 +116,12 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
         parent > 4 && parentCreated != 0 && parentCreated <= bridgeCreated &&
         (hasOrigin ? observation is not null && observation.Pid == parent && observation.CreationFileTime == parentCreated : observation is null);
 
-    // Lane elevwake (R5 c, owner 2026-12-01). Elevated sender evidence is accepted only from AgentBroker's own stdio bridge
-    // whose parent, the observed stdin origin, is a codex.exe: an elevated VS Code Codex chat. Every other elevated caller (a
-    // direct HTTP client, a Claude channel bridge) stays unverified, so its mail stays mailbox-only as before. This direction
-    // (an elevated process's mail reaching Medium peers) grants an elevated process nothing it lacks.
-    internal static bool ElevatedSenderAllowed(bool bridge, bool peerElevated, bool originElevated, string? originImage) =>
-        !(peerElevated || originElevated) ||
-        bridge && string.Equals(Path.GetFileName(originImage), "codex.exe", StringComparison.OrdinalIgnoreCase);
+    // Lane elevwake (R5 c, owner 2026-12-01; reworked after Codex A's review). An elevated caller (the peer or the bridge's
+    // stdin origin) is a wake-capable sender only on a request whose own Codex call identity was verified against the
+    // thread's writer-lock holder. Without that evidence its mail stays mailbox-only and wakes nothing. Unelevated callers
+    // are unchanged.
+    internal static bool ElevatedSenderAllowed(bool peerElevated, bool originElevated, bool holderBound) =>
+        !(peerElevated || originElevated) || holderBound;
 
     internal static SenderPrincipal LocalAccountPrincipal(KernelProcessImage peer, bool stableEvidence, bool observedStdin) =>
         !stableEvidence || !peer.IsCurrentUser ? SenderPrincipal.Unverified :
@@ -135,7 +161,7 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
         return new(CodexEnrollmentRoute.StdioBridge, "ok");
     }
 
-    private static string CheckBridge(KernelProcessImage peer, SafeFileHandle workerImage) =>
+    internal static string CheckBridge(KernelProcessImage peer, SafeFileHandle workerImage) =>
         CheckBridge(peer.ProcessId, peer.ImagePath, peer.StartFileTime, peer.Elevated, workerImage,
             CodexImageFile.TryOpenProcess, CodexImageFile.Created, CompareBridgeImage, CompareBridgeLimited);
 

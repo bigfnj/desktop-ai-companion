@@ -1,8 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using AgentBroker.ClaudeAdapter;
+using AgentBroker.Core;
+using Microsoft.AspNetCore.Http;
 using AgentBroker.CodexDesktopAdapter;
 using AgentBroker.Worker.Adapters;
 using Microsoft.Win32.SafeHandles;
@@ -96,15 +99,16 @@ internal static class ElevatedCodexWakeChecks
             catch (Exception error) when (error is IOException or Win32Exception) { admitted = false; }
             check(admitted,
                 "R3_CODEX_ENGINE_OPEN_ADMITS_ELEVATED (CodexEngineImage.cs): the Codex engine and parent open admits an elevated process and says so");
+            // The enrollment wiring's factory (Check's peer, the sender's peer and stdin origin) is the other permitting open;
+            // what it admits is confined by the decisions checked below on inert evidence.
+            bool wired;
+            try { using var peer = EnrollmentProcesses.Windows.Open(4242); wired = peer.Elevated; }
+            catch (Win32Exception) { wired = false; }
+            check(wired,
+                "R3_ENROLLMENT_WIRING_OPENS_ELEVATED (WindowsCodexEnrollmentEvidence.cs): the production enrollment wiring observes an elevated caller instead of failing the open");
         }
         finally { KernelProcessImage.OperationsOverride.Value = null; }
-        check(!WindowsCodexEnrollmentEvidence.ElevatedSenderAllowed(false, true, false, null),
-            "R3_ELEVATED_DIRECT_SENDER_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an elevated direct HTTP caller stays an unverified sender");
-        check(!WindowsCodexEnrollmentEvidence.ElevatedSenderAllowed(true, true, true, @"C:\Synthetic\claude.exe"),
-            "R3_ELEVATED_NON_CODEX_BRIDGE_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an elevated bridge under a non-Codex origin stays unverified");
-        check(WindowsCodexEnrollmentEvidence.ElevatedSenderAllowed(true, true, true, @"C:\Synthetic\codex.exe") &&
-            WindowsCodexEnrollmentEvidence.ElevatedSenderAllowed(false, false, false, null),
-            "R5C_ELEVATED_CODEX_BRIDGE_SENDER (WindowsCodexEnrollmentEvidence.cs): the bridge of an elevated codex.exe is a verified sender; unelevated callers are unchanged");
+        EnrollmentAndSender(check);
 
         // R5 (c): the bridge comparison. An elevated bridge whose full query is denied takes the limited comparison; an
         // unelevated one whose full query is denied stays unverified.
@@ -148,6 +152,71 @@ internal static class ElevatedCodexWakeChecks
         check(WindowsCodexEnrollmentEvidence.CompareBridgeLimited(limited, held, own, started) == "ok" &&
             WindowsCodexEnrollmentEvidence.CompareBridgeLimited(limited, held, Path.Combine(Path.GetTempPath(), "AgentBroker.Worker.exe"), started) == "bridge_outdated",
             "R5C_BRIDGE_LIMITED_PATH (WindowsCodexEnrollmentEvidence.cs): a limited bridge check needs the held worker file's own path");
+    }
+
+    // The full enrollment and sender-identification boundary, production decisions on inert evidence: a bridge (6100) whose
+    // parent and observed stdin origin is the engine (6200) that holds the thread's writer lock.
+    private const int BridgePid = 6100, HolderPid = 6200, OtherEnginePid = 6300;
+    private const ulong HolderStart = 100, BridgeStart = 200;
+
+    private static void EnrollmentAndSender(Action<bool, string> check)
+    {
+        using var workerFile = File.OpenHandle(Environment.ProcessPath!, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var brokerId = Guid.NewGuid();
+        var thread = Guid.NewGuid();
+        var target = new CodexQueueTarget(thread, @"C:\Synthetic\home", new CodexEngine(HolderPid, HolderStart, CodexEngineHost.Code),
+            @"C:\Synthetic\ext\codex.exe");
+        var address = new SessionAddress(brokerId, "codex:" + thread.ToString("D"), Guid.NewGuid());
+        Ops World(bool bridgeElevated, bool holderElevated)
+        {
+            var ops = new Ops();
+            ops.Known[BridgePid] = (@"C:\Synthetic\AgentBroker.Worker.exe", BridgeStart);
+            ops.Known[HolderPid] = (@"C:\Synthetic\ext\codex.exe", HolderStart);
+            if (bridgeElevated) ops.ElevatedPids.Add(BridgePid);
+            if (holderElevated) ops.ElevatedPids.Add(HolderPid);
+            return ops;
+        }
+        EnrollmentProcesses Os(Ops ops, int owner) => new((_, _) => owner, pid => new KernelProcessImage(pid, ops, allowElevated: true),
+            pid => pid == BridgePid ? HolderPid : 0, (_, _) => "ok", () => workerFile);
+        DefaultHttpContext Request(int? originPid, CodexCallIdentity? identity)
+        {
+            var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback; context.Connection.RemotePort = 50000;
+            context.Connection.LocalIpAddress = IPAddress.Loopback; context.Connection.LocalPort = 50001;
+            context.Items["agentbroker.identity"] = brokerId;
+            if (originPid is int origin) context.Request.Headers[CodexStdinOrigin.HeaderName] = new CodexStdinOrigin(origin, HolderStart).HeaderValue;
+            if (identity is not null) context.Items[CodexQueueAdapter.CallIdentityKey] = identity;
+            return context;
+        }
+        var verified = new CodexCallIdentity(thread, CodexEnrollmentRoute.StdioBridge, "ok", "home", target, address);
+        var unverified = new CodexCallIdentity(thread, CodexEnrollmentRoute.None, "stdin_origin_unverified", "home", null, null);
+        var elevated = World(bridgeElevated: true, holderElevated: true);
+
+        // Enrollment (Check): an elevated caller is admitted only through the holder's route and engine verification.
+        int engineChecks = 0;
+        var enrolled = WindowsCodexEnrollmentEvidence.Check(Request(HolderPid, null), brokerId, thread, target, default,
+            Os(elevated, BridgePid), _ => { engineChecks++; return "ok"; });
+        check(OperatingSystem.IsWindows() && enrolled is { Route: CodexEnrollmentRoute.StdioBridge, Reason: "ok" } && engineChecks == 1,
+            "R5C_ENROLLMENT_ELEVATED_HOLDER_ROUTE (WindowsCodexEnrollmentEvidence.cs): the elevated bridge of the holder engine enrolls through the holder route and engine verification");
+        var stranger = WindowsCodexEnrollmentEvidence.Check(Request(OtherEnginePid, null), brokerId, thread, target, default,
+            Os(elevated, BridgePid), _ => { engineChecks++; return "ok"; });
+        check(stranger.Route == CodexEnrollmentRoute.None && engineChecks == 1,
+            "R3_ENROLLMENT_ELEVATED_OTHER_ORIGIN_REFUSED (WindowsCodexEnrollmentEvidence.cs): an elevated bridge whose stdin origin is not the holder is refused before engine verification");
+
+        // Sender identification: unelevated callers are unchanged; an elevated one is wake-capable only with this request's
+        // own verified call identity, otherwise mailbox-only.
+        check(WindowsCodexEnrollmentEvidence.IdentifyLocalSender(Request(HolderPid, null), Os(World(false, false), BridgePid)) == SenderPrincipal.StdioOrigin,
+            "SENDER_UNELEVATED_UNCHANGED (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge with observed stdin is a verified sender as before");
+        check(WindowsCodexEnrollmentEvidence.IdentifyLocalSender(Request(HolderPid, null), Os(elevated, BridgePid)) == SenderPrincipal.Unverified,
+            "R5C_SENDER_ELEVATED_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an elevated bridge without a verified call identity stays mailbox-only");
+        check(WindowsCodexEnrollmentEvidence.IdentifyLocalSender(Request(HolderPid, unverified), Os(elevated, BridgePid)) == SenderPrincipal.Unverified,
+            "R5C_SENDER_UNVERIFIED_IDENTITY_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): a call identity that failed verification gives an elevated sender nothing");
+        check(WindowsCodexEnrollmentEvidence.IdentifyLocalSender(Request(HolderPid, null), Os(World(false, true), BridgePid)) == SenderPrincipal.Unverified,
+            "R5C_SENDER_ELEVATED_ORIGIN_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge under an elevated origin stays mailbox-only without a verified identity");
+        check(WindowsCodexEnrollmentEvidence.IdentifyLocalSender(Request(null, null), Os(elevated, HolderPid)) == SenderPrincipal.Unverified,
+            "R3_SENDER_ELEVATED_DIRECT_UNBOUND (WindowsCodexEnrollmentEvidence.cs): an elevated direct caller without a verified identity stays mailbox-only");
+        check(WindowsCodexEnrollmentEvidence.IdentifyLocalSender(Request(HolderPid, verified), Os(elevated, BridgePid)) == SenderPrincipal.StdioOrigin,
+            "R5C_SENDER_ELEVATED_HOLDER_BOUND (WindowsCodexEnrollmentEvidence.cs): an elevated bridge on a request whose call identity was verified is a verified sender");
     }
 
     private static bool Refused(Func<object> open)
@@ -199,15 +268,18 @@ internal static class ElevatedCodexWakeChecks
     private sealed class Ops : IKernelProcessOperations
     {
         internal readonly HashSet<int> ElevatedPids = [], UnknownPids = [];
+        internal readonly Dictionary<int, (string Image, ulong Start)> Known = [];
         public SafeProcessHandle Open(int processId, uint access) => new(new IntPtr(processId), ownsHandle: false);
         private static int Pid(SafeProcessHandle handle) => (int)handle.DangerousGetHandle();
         public bool QueryImagePath(SafeProcessHandle handle, uint flags, StringBuilder path, ref uint length)
         {
-            string image = Pid(handle) == ParentPid ? @"C:\Synthetic\VS Code\Code.exe" : EngineImage;
+            string image = Known.TryGetValue(Pid(handle), out var known) ? known.Image
+                : Pid(handle) == ParentPid ? @"C:\Synthetic\VS Code\Code.exe" : EngineImage;
             path.Clear().Append(image); length = (uint)image.Length; return true;
         }
         internal static string EngineImage = "";
-        public ulong StartFileTime(SafeProcessHandle handle) => Pid(handle) == ParentPid ? ParentStart : EngineStart;
+        public ulong StartFileTime(SafeProcessHandle handle) => Known.TryGetValue(Pid(handle), out var known) ? known.Start
+            : Pid(handle) == ParentPid ? ParentStart : EngineStart;
         public uint ExitCode(SafeProcessHandle handle) => 259;
         public bool IsCurrentUser(SafeProcessHandle handle) => true;
         public bool IsElevated(SafeProcessHandle handle)

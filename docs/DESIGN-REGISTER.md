@@ -7299,11 +7299,14 @@ OVERRIDDEN IN PART, 2026-12-01 (lane elevwake), by the owner directly: "you have
 wake capability if it is wakeable". A same-user ELEVATED VS Code Codex engine and its elevated Code.exe parent are wake
 targets under the existing switch and per-chat Stop, with every other check kept (current user, creation time, kernel image
 path, Code.exe parent started first, OpenAI signature on the held file, writer-lock holder identity, caps and rate limits).
-The elevated chat's own calls are verified by its `_meta.threadId` like any other (`WindowsCodexEnrollmentEvidence.Check`),
-and AgentBroker's stdio bridge under an elevated codex.exe counts as a verified sender (`ElevatedSenderAllowed`). Only
-`KernelProcessImage.OpenAllowingElevated` admits an elevated process, and only the Codex engine, parent, call peer and
-bridge-origin opens use it; Claude discovery and the native peer connection still refuse (`ProcessElevationException`, still
-error 5). Class 44 needs `PROCESS_QUERY_INFORMATION`, which a Medium worker never gets on a High process (measured: 0x0400
+The elevated chat's own calls are verified by its `_meta.threadId` like any other (`WindowsCodexEnrollmentEvidence.Check`,
+bound to the thread's writer-lock holder by its route and engine verification). After Codex A's review (REWORK, 2026-12-01):
+an elevated caller's mail is wake-capable only on a request whose own Codex call identity was so verified
+(`ElevatedSenderAllowed`, holder-bound); without it the mail stays mailbox-only and wakes nothing. With the wake switch off
+no call identity is verified, so an elevated chat's mail is then mailbox-only. `KernelProcessImage.OpenAllowingElevated` is
+used by exactly two production factories, `CodexEngineImage.OpenProcess` (engine and parent) and
+`EnrollmentProcesses.Windows` (the call's peer, the sender's peer and stdin origin), each confined as above; Claude discovery
+and the native peer connection still refuse (`ProcessElevationException`, still error 5). Class 44 needs `PROCESS_QUERY_INFORMATION`, which a Medium worker never gets on a High process (measured: 0x0400
 error 5, 0x1000 opens, class 44 0xC0000022 on a 0x1000 handle), so an elevated engine or bridge is compared with the limited
 check (`CodexImageFile.CompareLimited`: class 37 size, PE checksum and machine, and a last-write time no later than the
 start). Kept: only verified senders' mail wakes, a peer message never becomes owner or privileged input, and the chain walk

@@ -2901,12 +2901,26 @@ WITNESSES += tuple(
         ("native-peer-admits", "tools/AgentBroker.ClaudeAdapter/WindowsNativePeerConnection.cs", ELEV_GROUP,
          "pid => new KernelProcessImage(pid)", "pid => KernelProcessImage.OpenAllowingElevated(pid)",
          "R3_NATIVE_PEER_REFUSES_ELEVATED (WindowsNativePeerConnection.cs): the Claude native peer connection still refuses an elevated process"),
-        ("sender-any-bridge", ELEV_EVIDENCE, ELEV_GROUP,
-         'bridge && string.Equals(Path.GetFileName(originImage), "codex.exe", StringComparison.OrdinalIgnoreCase);', "bridge;",
-         "R3_ELEVATED_NON_CODEX_BRIDGE_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an elevated bridge under a non-Codex origin stays unverified"),
-        ("sender-direct-elevated", ELEV_EVIDENCE, ELEV_GROUP,
-         "!(peerElevated || originElevated) ||", "!originElevated ||",
-         "R3_ELEVATED_DIRECT_SENDER_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an elevated direct HTTP caller stays an unverified sender"),
+        # Reworked after Codex A's review: an elevated sender needs this request's verified call identity (holder-bound).
+        ("sender-unbound-admits", ELEV_EVIDENCE, ELEV_GROUP,
+         "!(peerElevated || originElevated) || holderBound;", "true;",
+         "R5C_SENDER_ELEVATED_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an elevated bridge without a verified call identity stays mailbox-only"),
+        ("sender-identity-unverified-admits", ELEV_EVIDENCE, ELEV_GROUP,
+         "is CodexCallIdentity { Verified: true };", "is CodexCallIdentity;",
+         "R5C_SENDER_UNVERIFIED_IDENTITY_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): a call identity that failed verification gives an elevated sender nothing"),
+        ("sender-origin-ignored", ELEV_EVIDENCE, ELEV_GROUP,
+         "ElevatedSenderAllowed(peer.Elevated, origin.Elevated, holderBound)", "ElevatedSenderAllowed(peer.Elevated, false, holderBound)",
+         "R5C_SENDER_ELEVATED_ORIGIN_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge under an elevated origin stays mailbox-only without a verified identity"),
+        ("sender-direct-ignored", ELEV_EVIDENCE, ELEV_GROUP,
+         "return ElevatedSenderAllowed(peer.Elevated, false, holderBound)", "return ElevatedSenderAllowed(false, false, holderBound)",
+         "R3_SENDER_ELEVATED_DIRECT_UNBOUND (WindowsCodexEnrollmentEvidence.cs): an elevated direct caller without a verified identity stays mailbox-only"),
+        ("enroll-wiring-refuses", ELEV_EVIDENCE, ELEV_GROUP,
+         "KernelProcessImage.OpenAllowingElevated, WindowsCallerProcessResolver.ParentOf,",
+         "pid => new KernelProcessImage(pid), WindowsCallerProcessResolver.ParentOf,",
+         "R3_ENROLLMENT_WIRING_OPENS_ELEVATED (WindowsCodexEnrollmentEvidence.cs): the production enrollment wiring observes an elevated caller instead of failing the open"),
+        ("enroll-route-skipped", ELEV_EVIDENCE, ELEV_GROUP,
+         "if (route.Route == CodexEnrollmentRoute.None) return route;", "_ = route.Route;",
+         "R3_ENROLLMENT_ELEVATED_OTHER_ORIGIN_REFUSED (WindowsCodexEnrollmentEvidence.cs): an elevated bridge whose stdin origin is not the holder is refused before engine verification"),
         ("limited-any-denial", ELEV_ENGINE, ELEV_GROUP,
          "if (limited && (error != CodexImageFile.ErrorAccessDenied || !engine.Elevated))",
          "if (limited && error != CodexImageFile.ErrorAccessDenied)",
@@ -2945,7 +2959,7 @@ WITNESSES += tuple(
          "STDIO_INITIALIZE_REFUSAL_NO_FREE_TEXT (McpStdioBridge.cs): an exception message that is not a fixed code never reaches the client"),
     )
 )
-EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 23
+EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 29  # rework after Codex A's review: 23 -> 29, measured
 
 # Each control changes one synthetic observation or makes the empty-journal rule more restrictive.
 # The real Worker entry points and every installed connection keep their normal admission policy.
