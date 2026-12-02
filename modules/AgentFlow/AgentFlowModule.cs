@@ -4124,6 +4124,7 @@ namespace DesktopAICompanion.AgentFlow
                         SelfCheckFoldEquivalence,
                         SelfCheckCursorResets,
                         SelfCheckUnfinishedTail,
+                        SelfCheckSwapBehindFailedOpen,
                         SelfCheckScanEquivalence,
                         SelfCheckWatchSection,
                         SelfCheckScreenPrompt,
@@ -9525,6 +9526,50 @@ namespace DesktopAICompanion.AgentFlow
                     && cursor.Offset == new System.IO.FileInfo(path).Length);
             }
             catch (Exception ex) { probe.Check("(F-A20) unfinished tail: " + ex.GetType().Name + ": " + ex.Message, false); }
+            finally { try { System.IO.File.Delete(path); } catch { } }
+            return true;
+        }
+
+        /// <summary>
+        /// F-A11: a same-length replacement whose first open fails. The poll that saw the new write time could not open the
+        /// file (a holder denying read sharing; here a second handle opened with FileShare.None, as on the probe of
+        /// 2026-12-01), swallowed it, and recorded the write time anyway, so no later poll opened the file and the old
+        /// session's state stood until the next append. The replacement is written in place, so length and creation time
+        /// are unchanged, and differs inside the 256-byte head, so the head check can see it once it runs.
+        /// </summary>
+        private static bool SelfCheckSwapBehindFailedOpen(SelfTestProbe probe)
+        {
+            var utf8 = new System.Text.UTF8Encoding(false);
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "dp-agentflow-heldswap-" + Guid.NewGuid().ToString("N").Substring(0, 10) + ".jsonl");
+            try
+            {
+                string pad = new string('p', 60);
+                string first = "{\"pad\":\"" + pad + "\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"g1\",\"name\":\"Bash\"}]}}\n";
+                string second = "{\"pad\":\"" + pad + "\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"h1\",\"name\":\"Bash\"}]}}\n";
+                System.IO.File.WriteAllBytes(path, utf8.GetBytes(first));
+                var cursor = new TranscriptCursor(path, TranscriptReader.AgentClaude);
+                string reason;
+                cursor.Advance(out reason);
+
+                System.IO.File.WriteAllBytes(path, utf8.GetBytes(second));
+                System.IO.File.SetLastWriteTimeUtc(path, System.IO.File.GetLastWriteTimeUtc(path).AddSeconds(5));
+                AgentSession held;
+                string heldReason;
+                using (new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None))
+                    held = cursor.Advance(out heldReason);
+                probe.Check("WITNESS (F-A11) while another handle denies sharing, the poll cannot open the file and the old session "
+                            + "stands",
+                    utf8.GetByteCount(first) == utf8.GetByteCount(second) && heldReason == null
+                    && held.Outstanding.Count == 1 && held.Outstanding[0].Id == "g1");
+
+                AgentSession after = cursor.Advance(out reason);
+                probe.Check("(F-A11) a same-length replacement whose first open failed is caught on the next poll ("
+                            + (reason ?? "no reset") + ")",
+                    reason != null && reason.IndexOf("different file", StringComparison.Ordinal) >= 0
+                    && after.Outstanding.Count == 1 && after.Outstanding[0].Id == "h1");
+            }
+            catch (Exception ex) { probe.Check("(F-A11) held swap: " + ex.GetType().Name + ": " + ex.Message, false); }
             finally { try { System.IO.File.Delete(path); } catch { } }
             return true;
         }

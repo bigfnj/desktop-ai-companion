@@ -3436,6 +3436,13 @@ CASES = (
         "            bool grew = length > _offset;\n",
         "(F-A20) three polls that find an unfinished last record unchanged do not read it again",
     ),
+    (
+        "lane 1201-afaudit F-A11: a failed open still retires the new write time",
+        CURSOR,
+        "                !grew && _readTo > 0 && resetReason == null && writtenUtc != _checkedUtc;\n",
+        "                !grew && _readTo > 0 && resetReason == null && writtenUtc != _writtenUtc;\n",
+        "(F-A11) a same-length replacement whose first open failed is caught on the next poll",
+    ),
 )
 
 

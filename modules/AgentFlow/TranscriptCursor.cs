@@ -219,6 +219,16 @@ namespace DesktopAICompanion.AgentFlow
         /// </summary>
         private long _readTo;
 
+        /// <summary>
+        /// The write time whose content a read last got through to the end (F-A11). The same-length check compares the
+        /// stat against THIS, not against <see cref="_writtenUtc"/>, which records every write time observed. A poll that
+        /// saw a new write time and could not open the file (another process holding it without read sharing) swallowed
+        /// the failure, and the write time was recorded all the same, so the next poll saw the same length and the same
+        /// write time and never opened the file again: a same-length replacement behind one failed open kept reporting the
+        /// old session until the next append. Now only a read that got through retires a write time.
+        /// </summary>
+        private DateTime _checkedUtc;
+
         /// <summary>Test seam (F-A20): the bytes this cursor's reads have returned past the head, summed.</summary>
         private long _bytesRead;
         internal long BytesReadForSelfTest { get { return _bytesRead; } }
@@ -318,11 +328,14 @@ namespace DesktopAICompanion.AgentFlow
             // same-sized one. Verify identity alone, which is the only way that case is ever seen.
             bool grew = length > _offset && length != _readTo;
             bool touchedWithoutGrowing =
-                !grew && _readTo > 0 && resetReason == null && writtenUtc != _writtenUtc;
+                !grew && _readTo > 0 && resetReason == null && writtenUtc != _checkedUtc;
             if (grew || touchedWithoutGrowing)
             {
-                string swapped = Consume(length);
+                bool readThrough;
+                string swapped = Consume(length, out readThrough);
                 if (swapped != null && resetReason == null) resetReason = swapped;
+                // Only a read that got through retires this write time (F-A11); after a failed one the next poll asks again.
+                if (readThrough) _checkedUtc = writtenUtc;
             }
             _writtenUtc = writtenUtc;
             return Snapshot(writtenUtc);
@@ -357,9 +370,10 @@ namespace DesktopAICompanion.AgentFlow
         /// Called with length == _offset when the file was written without growing, in which case
         /// there is nothing to read and the identity check is the whole point of the call.
         /// </summary>
-        private string Consume(long length)
+        private string Consume(long length, out bool readThrough)
         {
             string swapped = null;
+            readThrough = false;
             // Bytes committed, always ending on a newline. Out here, and committed in the finally below, because a read can
             // fail AFTER it has folded whole lines (F-A21): a chunk read that throws an IOException part-way through the
             // file (a byte-range lock, a network share that drops) used to skip the one commit at the end, so the next read
@@ -432,6 +446,7 @@ namespace DesktopAICompanion.AgentFlow
                             pendingBytes = 0;
                         }
                     }
+                    readThrough = true;
                 }
             }
             catch (IOException) { }
