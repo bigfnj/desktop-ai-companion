@@ -2382,14 +2382,14 @@ CASES = (
         b"        }\n"
         b"\n"
         b"        /// <summary>\n"
-        b"        /// Write a migrated animations.xml back",
+        b"        /// F-A22 (phase F audit, 2026-12-01): a conversion's XML",
         b"            Console.WriteLine(\"wrote \" + residuePath);\n"
         b"            if (!r.Valid) Console.Error.WriteLine(\"validator: \" + r.Error);\n"
         b"            return r.Accepted ? 0 : 1;\n"
         b"        }\n"
         b"\n"
         b"        /// <summary>\n"
-        b"        /// Write a migrated animations.xml back",
+        b"        /// F-A22 (phase F audit, 2026-12-01): a conversion's XML",
         "both convert verbs print the engine's reason whenever it has one",
     ),
     # N-deadcode-03: every migration verb commits through CommitMigratedPet; none writes the file itself.

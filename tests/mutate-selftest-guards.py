@@ -33132,7 +33132,8 @@ CASES = (
 # cli-roundtrip group, whose CLI_PAIR legs drive the real verb and PublishPair over private files.
 CASES += (
     # The defect as it shipped at the convert verb: out.xml first, then the residue, no staging and no catch. Three legs
-    # fail, each by its own label (a documented multi-label owner): the two residue refusals and the out.xml refusal.
+    # fail, each by its own label (a documented multi-label owner): the two residue refusals and the out.xml refusal, and
+    # the stray-ownership-file leg, which the shipped code (no ownership at all) publishes past instead of refusing.
     ("pfshim F-A22: convert writes out.xml and then the residue again, as shipped",
      os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
      b'            ConversionResult r = ShimejiEngine.ConvertSkin(bundled ? "" : confDirectory, imgDirectory, skinName, out error);\n'
@@ -33146,7 +33147,7 @@ CASES += (
      b'            string residuePath = outXml + ".residue.txt";\n'
      b'            File.WriteAllText(residuePath, r.Residue.ToText(skinName), new UTF8Encoding(false));\n',
      SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
-     ("CLI_PAIR_RESIDUE_DIRECTORY", "CLI_PAIR_RESIDUE_READONLY", "CLI_PAIR_XML_DIRECTORY")),
+     ("CLI_PAIR_RESIDUE_DIRECTORY", "CLI_PAIR_RESIDUE_READONLY", "CLI_PAIR_XML_DIRECTORY", "CLI_PAIR_STRAY_OWNERSHIP_FILE")),
     # The rollback is dropped: the out.xml refusal and the rollback-ownership leg both find this run's residue left behind.
     ("pfshim F-A22: a failed out.xml leaves this run's residue in place",
      os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
@@ -33170,6 +33171,17 @@ CASES += (
      b'                owned.Dispose();\n                if (BeforeRollbackForSelfTest != null) BeforeRollbackForSelfTest();\n',
      SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
      "CLI_PAIR_OWNED_THROUGH_ROLLBACK"),
+)
+
+# F-A22 rework (Codex A's review of dc4019cd): the ownership file is created exclusively, so a file already there is
+# refused by name and kept byte for byte, never deleted on close.
+CASES += (
+    ("pfshim F-A22: the ownership file is opened even when a file is already there",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None',
+     b'FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     "CLI_PAIR_STRAY_OWNERSHIP_FILE"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers

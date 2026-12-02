@@ -967,6 +967,35 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             }
             finally { Clear(); }
 
+            // A file already named <out.xml>.publishing (a leftover, or the caller's own) is never this call's to delete: on the
+            // path that would have published and on the one that would have failed, the verb refuses by name, says nobody
+            // holds it, and leaves it byte for byte with the earlier pair (Codex A's review of dc4019cd: OpenOrCreate with
+            // DeleteOnClose deleted it on both paths).
+            byte[] sentinel = encoding.GetBytes("caller-owned sentinel");
+            string stray = outXml + PairOwnershipSuffix;
+            var strayProblems = new List<string>();
+            foreach (bool failing in new[] { false, true })
+            {
+                try
+                {
+                    File.WriteAllBytes(stray, sentinel);
+                    exit = Run(false, failing, false, out text);
+                    bool kept = File.Exists(stray) && Convert.ToBase64String(File.ReadAllBytes(stray)) == Convert.ToBase64String(sentinel);
+                    if (exit != 1 || !kept || Left(outXml) != "'" + EarlierXml + "'"
+                        || !text.Contains(stray + " already exists and no conversion holds it"))
+                        strayProblems.Add((kept ? "kept" : "deleted or changed") + " on the " + (failing ? "failing" : "publishing")
+                            + " path (exit " + exit + "): " + Short(text));
+                }
+                finally
+                {
+                    if (File.Exists(stray)) File.Delete(stray);
+                    Clear();
+                }
+            }
+            if (strayProblems.Count != 0)
+                failures.Add("CLI_PAIR_STRAY_OWNERSHIP_FILE: a file already at " + Path.GetFileName(stray) + " was "
+                    + string.Join("; and ", strayProblems));
+
             // WITNESS: a writable earlier pair is replaced whole.
             try
             {
@@ -1141,9 +1170,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
         ///
         /// The pair is OWNED for the whole publish, rollback included (Codex A's review of the first cut: a second publisher
         /// between this one's two renames left A's XML beside B's residue, and this one's rollback overwrote B's residue):
-        /// <see cref="PairOwnershipSuffix"/> beside out.xml is opened exclusively before the first stage is written and closed,
+        /// <see cref="PairOwnershipSuffix"/> beside out.xml is CREATED exclusively before the first stage is written and closed,
         /// and so deleted, only after the rollback. A second call naming the same out.xml meanwhile is refused by name and
-        /// touches nothing. Returns null, or the reason, naming the destination that failed.
+        /// touches nothing. Only a file this call created is ever deleted (Codex A's review of dc4019cd: opening with
+        /// OpenOrCreate took deletion ownership of a caller's own file of that name, on success and on failure alike), so a
+        /// file already there refuses the publish and is left byte for byte (<see cref="OwnershipRefusal"/>). Returns null,
+        /// or the reason, naming the destination that failed.
         /// </summary>
         internal static string PublishPair(string xmlPath, string xml, string residuePath, string residue)
         {
@@ -1151,12 +1183,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             FileStream owned;
             try
             {
-                owned = new FileStream(ownership, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+                owned = new FileStream(ownership, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                return xmlPath + ": another conversion is publishing this pair (" + ownership + " is held: " + e.Message
-                    + "); " + xmlPath + " and " + residuePath + " were left as they were";
+                return xmlPath + ": " + OwnershipRefusal(ownership, e) + "; " + xmlPath + " and " + residuePath + " were left as they were";
             }
             var encoding = new UTF8Encoding(false);
             string token = "." + Guid.NewGuid().ToString("N") + ".partial";
@@ -1207,6 +1238,29 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
 
         /// <summary>The ownership file's suffix on out.xml (<see cref="PublishPair"/>).</summary>
         internal const string PairOwnershipSuffix = ".publishing";
+
+        /// <summary>Why the ownership file could not be created, as far as the file itself says: one another conversion
+        /// holds (it was created with no sharing, so a read of it fails); one nothing holds, which is a leftover or the
+        /// caller's own file and is the user's to remove (it is only read, never deleted or truncated); or neither, when it
+        /// could not be created at all or was gone again by the time it was looked at.</summary>
+        internal static string OwnershipRefusal(string ownership, Exception failure)
+        {
+            if (Directory.Exists(ownership))
+                return ownership + " is a directory; remove it, since a conversion publishing this pair creates a file there";
+            if (!File.Exists(ownership))
+                return "the ownership file " + ownership + " could not be created (" + failure.Message + "); if another conversion"
+                    + " was publishing this pair it has finished, so try again";
+            try
+            {
+                using (new FileStream(ownership, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { }
+            }
+            catch (Exception held) when (held is IOException || held is UnauthorizedAccessException)
+            {
+                return "another conversion is publishing this pair (" + ownership + " is held: " + held.Message + ")";
+            }
+            return ownership + " already exists and no conversion holds it: a leftover or another program's file, left as it is;"
+                + " remove it if no conversion is running";
+        }
 
         /// <summary>F-A22: null except in the cli-roundtrip self-test's ownership legs, which use them to play a second
         /// publisher of the same pair between this one's renames, and between a failed XML rename and the rollback.</summary>
