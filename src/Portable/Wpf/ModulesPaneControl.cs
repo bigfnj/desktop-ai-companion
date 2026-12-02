@@ -777,7 +777,8 @@ namespace DesktopAICompanion.Wpf
                     IsEnabled = !_updatingAll,   // Update all is staging this module, or another, right now
                 };
                 ModuleInfo installedInfo = info;
-                update.Click += async delegate { await UpdateModuleAsync(newer, update, installedInfo); };
+                string rowFolder = id;   // where the update lands: the folder this row is, not the catalog id (F-A35)
+                update.Click += async delegate { await UpdateModuleAsync(newer, rowFolder, update, installedInfo); };
                 sp.Children.Add(update);
                 offersUpdate = true;
             }
@@ -881,7 +882,17 @@ namespace DesktopAICompanion.Wpf
         private CatalogModule FindCatalogUpdate(string id, ModuleInfo info)
         {
             if (info == null) return null;
-            return DesktopAICompanion.Plugins.ModuleUpdateScan.FindUpdate(_lastCatalog, id, info.Version);
+            // By the module's OWN id (marathon 2026-12-01, F-A35), as the weekly scan asks: a module loaded from a folder
+            // not named after its id was looked up by the folder, so alpha in folder "beta" was offered BETA's update (and
+            // staging unpacked beta into beta.staged), while alpha's own update went unoffered. The folder stays the
+            // destination: UpdateModuleAsync and Update all stage into it and mark it.
+            return DesktopAICompanion.Plugins.ModuleUpdateScan.FindUpdate(_lastCatalog, CatalogIdOf(id, info), info.Version);
+        }
+
+        /// <summary>The catalog id of the module a row (a folder) holds: its declared id, else the folder name (F-A35).</summary>
+        private static string CatalogIdOf(string folder, ModuleInfo info)
+        {
+            return info == null || string.IsNullOrWhiteSpace(info.Id) ? folder : info.Id.Trim();
         }
 
         /// <summary>The catalog's entry for an id whatever its version, for repairing a broken install. This
@@ -908,7 +919,7 @@ namespace DesktopAICompanion.Wpf
         /// <see cref="StageUpdateAsync"/>, which Update all takes for every module it fetches, so the row's
         /// button and the run cannot drift on what a module is asked or how its payload reaches the next launch.
         /// </summary>
-        private async Task UpdateModuleAsync(CatalogModule module, Button update, ModuleInfo installed)
+        private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update, ModuleInfo installed)
         {
             if (module == null) return;
 
@@ -930,13 +941,13 @@ namespace DesktopAICompanion.Wpf
             try
             {
                 if (_netCts == null) _netCts = new CancellationTokenSource();
-                stagedHere = await StageUpdateAsync(module, _netCts.Token);
+                stagedHere = await StageUpdateAsync(module, folder, _netCts.Token);
                 if (stagedHere == null) return;   // the pane went away during the download; nothing is staged
                 // The restart goes through the tested save-then-restart gate (RA-248, RA-249): the marker write
                 // is the save. A failed write THROWS past the gate (RA-296) into the catch below, which discards
                 // the staged copy and says so, and no restart that would apply nothing is asked for.
                 Program.TryRequestRestartAfterSave(
-                    delegate { _seams.MarkForUpdate(module.Id); return true; },
+                    delegate { _seams.MarkForUpdate(folder); return true; },
                     delegate
                     {
                         stagedHere = null;   // marked: the next launch owns it now
@@ -1083,9 +1094,12 @@ namespace DesktopAICompanion.Wpf
             return gone ? RuntimeReplacedText : null;
         }
 
-        private async Task<string> StageUpdateAsync(CatalogModule module, CancellationToken token)
+        /// <summary>Download, verify and unpack <paramref name="module"/>'s payload into the staging folder of
+        /// <paramref name="folder"/>, the folder the installed module was loaded from: the catalog id and the destination
+        /// are two facts, which are equal for every module the pane installed itself (F-A35).</summary>
+        private async Task<string> StageUpdateAsync(CatalogModule module, string folder, CancellationToken token)
         {
-            string installDir = SafeModuleDir(module.Id);   // validates the id, and where it will land
+            string installDir = SafeModuleDir(folder);   // validates the folder name, and where it will land
             if (!Directory.Exists(installDir))
                 throw new InvalidDataException(module.Name + " is not installed.");
 
@@ -1094,7 +1108,7 @@ namespace DesktopAICompanion.Wpf
             byte[] bytes = await _seams.DownloadVerified(module, token);
             if (!IsUp) return null;
 
-            string staged = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareStagingDirectory(module.Id, _seams.StagingRoot);
+            string staged = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareStagingDirectory(folder, _seams.StagingRoot);
             try
             {
                 // Awaited, not synchronous: fortunes.zip is ~31 MB and unpacking it on the UI thread froze the
@@ -1121,6 +1135,8 @@ namespace DesktopAICompanion.Wpf
         {
             public CatalogModule Module;
             public ModuleInfo Installed;
+            /// <summary>The folder the installed module was loaded from, where its update lands (F-A35).</summary>
+            public string Folder;
             public bool Staged;
             public string NeedsNewerApp;
             public bool BeingRemoved;
@@ -1139,7 +1155,7 @@ namespace DesktopAICompanion.Wpf
         private UpdateOffer UpdateOfferFor(string id, ModuleInfo info)
         {
             if (info == null) return null;   // only a loaded module reports a version to update from
-            if (_seams.IsStaged(id)) return new UpdateOffer { Installed = info, Staged = true };
+            if (_seams.IsStaged(id)) return new UpdateOffer { Installed = info, Folder = id, Staged = true };
             CatalogModule newer = FindCatalogUpdate(id, info);
             if (newer == null) return null;
             string requirement;
@@ -1149,6 +1165,7 @@ namespace DesktopAICompanion.Wpf
             {
                 Module = newer,
                 Installed = info,
+                Folder = id,
                 NeedsNewerApp = runnable ? null
                     : (string.IsNullOrWhiteSpace(requirement) ? "this module needs a newer version of the app" : requirement),
                 BeingRemoved = _seams.IsBeingRemoved(id),
@@ -1284,11 +1301,12 @@ namespace DesktopAICompanion.Wpf
                             string stagedHere = null;
                             try
                             {
-                                stagedHere = await StageUpdateAsync(module, token);
+                                string folder = offers[toFetch[n]].Folder;   // where it lands, not the catalog id (F-A35)
+                                stagedHere = await StageUpdateAsync(module, folder, token);
                                 if (stagedHere == null) return;   // the pane went away during the download
-                                _seams.MarkForUpdate(module.Id);
+                                _seams.MarkForUpdate(folder);
                                 stagedHere = null;   // marked: the next launch owns it now
-                                staged.Add(module.Id);
+                                staged.Add(folder);
                                 lines[toFetch[n]] = "✓ " + module.Name + " v" + module.Version + " is ready to apply.";
                             }
                             catch (OperationCanceledException)
@@ -1474,6 +1492,13 @@ namespace DesktopAICompanion.Wpf
             var result = new List<CatalogModule>();
             if (_lastCatalog == null) return result;
             var local = new HashSet<string>(EnumerateInstalledIds(), StringComparer.OrdinalIgnoreCase);
+            // A loaded module's OWN id is installed too, whatever its folder is called (F-A35): alpha loaded from "beta" was
+            // listed as alpha to install, and installing it would put a second copy beside it.
+            foreach (string folder in new List<string>(local))
+            {
+                ModuleInfo info = LoadedInfo(folder);
+                if (info != null && !string.IsNullOrWhiteSpace(info.Id)) local.Add(info.Id.Trim());
+            }
             foreach (CatalogModule m in _lastCatalog.Modules)
                 if (!local.Contains(m.Id)) result.Add(m);
             return result;

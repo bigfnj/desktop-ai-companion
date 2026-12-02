@@ -1748,6 +1748,8 @@ namespace DesktopAICompanion
                 ok &= ModulesReinstallAsksTheLoader(sb);
                 ok &= ModulesRowSaysUninstallPending(sb);
                 ok &= ModulesRowOfARenamedFolder(sb);
+                // ---- lane 1201-pfhost ----
+                ok &= ModulesUpdateOfAModuleInAnotherFolder(sb);
                 // ---- burndown/w9-host-2 ----
                 ok &= WindowContainsAPaneThatFailsToBuild(sb);
                 ok &= ReloadAfterTheWindowClosedIsDeclined(sb);
@@ -2035,6 +2037,91 @@ namespace DesktopAICompanion
                 string releaseDetail;
                 if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
                     sb.AppendLine("NOTE: uninstall-pending scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// F-A35 (marathon 2026-12-01), Codex A's alpha-in-beta case: module alpha 1.0 loaded from folder "beta", the catalog
+        /// offering alpha 2.0 and beta 3.0. The pane matched the catalog by FOLDER, so the row and Update all offered beta
+        /// 3.0 for the loaded alpha, staging unpacked beta into beta.staged, and alpha was listed as a new install. The catalog
+        /// id and the destination are two facts: the offer is alpha 2.0 (the module's own id), its payload is staged into
+        /// the folder it was loaded from (beta.staged holds Alpha.dll "alpha 2.0") and that folder is marked; alpha is not
+        /// offered as new. The row's path and Update all's path, each pressed in its own probe, nothing restarted.
+        /// </summary>
+        private static bool ModulesUpdateOfAModuleInAnotherFolder(StringBuilder sb)
+        {
+            bool ok = true;
+            string root = DesktopAICompanion.Plugins.SelfTestScratch.Create("alias-folder");
+            SynchronizationContext previousContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+            try
+            {
+                Func<string, bool, ModulesPaneProbe> alphaInBeta = delegate (string name, bool withGamma)
+                {
+                    var probe = new ModulesPaneProbe(root, name);
+                    string beta = Path.Combine(probe.ModulesRoot, "beta");
+                    Directory.CreateDirectory(beta);
+                    File.WriteAllText(Path.Combine(beta, "Alpha.dll"), "alpha 1.0.0");
+                    probe.Loaded["beta"] = new ModuleInfo { Id = "alpha", Name = "Alpha", Version = "1.0.0" };
+                    probe.Available("alpha", "Alpha", "2.0.0");
+                    probe.Available("beta", "Beta", "3.0.0");
+                    if (withGamma) probe.Offer("gamma", "Gamma", "1.0.0", "1.1.0");
+                    probe.Answer = delegate { return false; };   // decline every restart
+                    probe.Build();
+                    return probe;
+                };
+                Func<ModulesPaneProbe, string> stagedInBeta = delegate (ModulesPaneProbe probe)
+                {
+                    string file = Path.Combine(probe.StagingRoot, "beta.staged", "Alpha.dll");
+                    string other = Path.Combine(probe.StagingRoot, "beta.staged", "Beta.dll");
+                    return (File.Exists(file) ? File.ReadAllText(file) : "-") + (File.Exists(other) ? " + " + File.ReadAllText(other) : "");
+                };
+
+                var row = alphaInBeta("alias-row", false);
+                List<System.Windows.Controls.Button> rowButtons = row.Buttons();
+                System.Windows.Controls.Button rowUpdate = ModulesPaneProbe.Find(rowButtons, "Update to v2.0.0");
+                int installCards = 0;
+                foreach (System.Windows.Controls.Button b in rowButtons) if ((b.Content as string) == "Install") installCards++;
+                ok &= Check(sb, "alias-folder: alpha loaded from folder beta is offered alpha 2.0, never beta 3.0, and not as a new install (" +
+                    ModulesPaneProbe.Captions(ModulesPaneProbe.Visible(rowButtons)) + "; install cards " + installCards + ")",
+                    rowUpdate != null && ModulesPaneProbe.Find(rowButtons, "Update to v3.0.0") == null && installCards == 0);
+                if (rowUpdate != null)
+                {
+                    ModulesPaneProbe.Press(rowUpdate);
+                    PumpUntil(delegate { return row.Downloads.Count == 1 && !row.Pane.IsBusy && row.MarkedIds().Length > 0; }, 20000);
+                }
+                ok &= Check(sb, "alias-folder: the row stages alpha's payload into the folder it was loaded from and marks that folder (" +
+                    "downloads " + string.Join(",", row.Downloads.ToArray()) + ", beta.staged " + stagedInBeta(row) + ", marked " +
+                    string.Join(",", row.MarkedIds()) + "; " + row.Pane.StatusText + ")",
+                    row.Downloads.Count == 1 && row.Downloads[0] == "alpha" && stagedInBeta(row) == "alpha 2.0.0" && row.MarkedAre("beta"));
+
+                var all = alphaInBeta("alias-all", true);
+                System.Windows.Controls.Button updateAll = ModulesPaneProbe.UpdateAll(all.Buttons());
+                if (updateAll != null)
+                {
+                    ModulesPaneProbe.Press(updateAll);
+                    PumpUntil(delegate { return !all.Pane.IsBusy && all.Downloads.Count == 2; }, 20000);
+                    PumpUntil(delegate { return !all.Pane.IsBusy; }, 20000);
+                }
+                ok &= Check(sb, "alias-folder: Update all stages alpha's payload into the folder it was loaded from and marks that folder (" +
+                    "button " + (updateAll == null ? "absent" : updateAll.Content as string) + ", downloads " + string.Join(",", all.Downloads.ToArray()) +
+                    ", beta.staged " + stagedInBeta(all) + ", marked " + string.Join(",", all.MarkedIds()) + ")",
+                    updateAll != null && all.Downloads.Contains("alpha") && !all.Downloads.Contains("beta") &&
+                    stagedInBeta(all) == "alpha 2.0.0" && all.StagedHolds("gamma", "Gamma", "1.1.0") && all.MarkedAre("beta", "gamma"));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("FAIL: the alias-folder probe threw " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+                string releaseDetail;
+                if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: alias-folder scratch left for the next sweep (" + releaseDetail + ")");
             }
             return ok;
         }
