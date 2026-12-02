@@ -126,6 +126,40 @@ internal static class ElevatedCodexWakeChecks
 
         LiveLimitedComparison(check);
         LimitedComparisonFailsClosed(check);
+        await WorkerImageAcquiredAtConstruction(check);
+    }
+
+    // Integration 1201-ab1114 (Codex B's review of d0fbb78d): the production factory takes the worker image reference when it
+    // constructs the evidence, as 1.10.13 did. Checked in a fresh child process, because checks earlier in this one may
+    // already have read the process-wide lazy reference. The child runs under dotnet, so the reference it takes is null (the
+    // process is not AgentBroker.Worker.exe); what is checked is when it was taken, not what it holds.
+    private static async Task WorkerImageAcquiredAtConstruction(Action<bool, string> check)
+    {
+        var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        info.ArgumentList.Add(typeof(ElevatedCodexWakeChecks).Assembly.Location);
+        info.ArgumentList.Add("--worker-image-construction-child");
+        using var child = Process.Start(info) ?? throw new IOException("Worker image construction child not started.");
+        Task<string> output = child.StandardOutput.ReadToEndAsync();
+        Task<string> error = child.StandardError.ReadToEndAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        try { await child.WaitForExitAsync(deadline.Token); }
+        catch (OperationCanceledException) { child.Kill(true); await child.WaitForExitAsync(); }
+        string observed = (await output).Trim();
+        await error;
+        check(child.ExitCode == 0 && observed == "WORKER_IMAGE_CONSTRUCTION before=False after=True",
+            "WORKER_IMAGE_ACQUIRED_AT_CONSTRUCTION (WindowsCodexEnrollmentEvidence.cs): in a fresh process the production evidence factory takes the worker image reference as it constructs the evidence");
+    }
+
+    // The child half (Program.cs, --worker-image-construction-child).
+    internal static int WorkerImageConstructionChild()
+    {
+        bool before = WindowsCodexEnrollmentEvidence.WorkerImageAcquired;
+        _ = CodexQueueWiring.EnrollmentEvidence();
+        bool after = WindowsCodexEnrollmentEvidence.WorkerImageAcquired;
+        Console.WriteLine("WORKER_IMAGE_CONSTRUCTION before=" + before + " after=" + after);
+        return 0;
     }
 
     // R2 (Codex A's review): the limited comparison refuses wherever the running image's identity cannot be established.

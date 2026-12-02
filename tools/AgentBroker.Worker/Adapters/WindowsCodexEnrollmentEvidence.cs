@@ -31,8 +31,15 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     private static readonly Lazy<SafeFileHandle?> WorkerImage = new(OpenWorkerImage);
     private static readonly CodexEnrollmentPublisherCache SenderPublishers = CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System);
     internal static SafeFileHandle? WorkerImageReference => WorkerImage.Value;
+    internal static bool WorkerImageAcquired => WorkerImage.IsValueCreated;
     private readonly SemaphoreSlim signatureChecks = new(2);
     private readonly CodexEnrollmentPublisherCache publishers = new(TimeProvider.System);
+
+    // Integration 1201-ab1114 (Codex B's review of d0fbb78d): the reference is taken when the production adapter constructs
+    // its evidence (CodexQueueWiring.EnrollmentEvidence at worker startup), as 1.10.13 did through an instance field. Taken
+    // later, after an update retired or replaced the installed file, it could cache null and leave bridge identification
+    // unavailable until the worker restarts. EnrollmentProcesses.Windows reads the same cached handle.
+    public WindowsCodexEnrollmentEvidence() => _ = WorkerImage.Value;
 
     public CodexEnrollmentCheck Check(HttpContext request, Guid localBrokerId, Guid metadataThreadId,
         CodexQueueTarget target, CancellationToken stop) =>

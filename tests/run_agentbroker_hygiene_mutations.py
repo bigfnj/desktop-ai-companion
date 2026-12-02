@@ -3127,6 +3127,10 @@ WITNESSES += tuple(
          'if (limited && (error != CodexImageFile.ErrorAccessDenied || !elevated)) return "bridge_unverified";',
          'if (limited && error != CodexImageFile.ErrorAccessDenied) return "bridge_unverified";',
          "R5C_UNELEVATED_BRIDGE_DENIED_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge denied the full query stays unverified"),
+        # Integration 1201-ab1114 (Codex B's review of d0fbb78d): deferring the worker image reference past construction.
+        ("worker-image-deferred", ELEV_EVIDENCE, ELEV_GROUP,
+         "public WindowsCodexEnrollmentEvidence() => _ = WorkerImage.Value;", "public WindowsCodexEnrollmentEvidence() { }",
+         "WORKER_IMAGE_ACQUIRED_AT_CONSTRUCTION (WindowsCodexEnrollmentEvidence.cs): in a fresh process the production evidence factory takes the worker image reference as it constructs the evidence"),
         ("stdio-pipe-open-stage", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
          "catch (UnauthorizedAccessException error) { throw new UnauthorizedAccessException(\"control_pipe_open_denied\", error); }",
          "catch (UnauthorizedAccessException error) when (error is null) { throw new UnauthorizedAccessException(\"control_pipe_open_denied\", error); }",
@@ -3150,7 +3154,7 @@ WITNESSES += tuple(
          "STDIO_INITIALIZE_REFUSAL_UNKNOWN_SUFFIX_FIXED (McpStdioBridge.cs): a worker refusal code outside the reviewed set renders as other"),
     )
 )
-EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 32  # rework after Codex A's review: 23 -> 29 (R5c/R3) -> 31 (R2) -> 32 (bridge-only), measured
+EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 33  # rework after Codex A's review: 23 -> 29 (R5c/R3) -> 31 (R2) -> 32 (bridge-only), measured; 33 with WORKER_IMAGE_ACQUIRED_AT_CONSTRUCTION (integration 1201-ab1114)
 
 # Each control changes one synthetic observation or makes the empty-journal rule more restrictive.
 # The real Worker entry points and every installed connection keep their normal admission policy.

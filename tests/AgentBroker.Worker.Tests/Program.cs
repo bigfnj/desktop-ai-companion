@@ -31,6 +31,14 @@ if (args.Contains("--whoami-resolver-child", StringComparer.Ordinal))
     return FirstContactChecks.ResolverChild(args[1] == "IPV6", resolverPort);
 }
 
+// Integration 1201-ab1114: the child half of WORKER_IMAGE_ACQUIRED_AT_CONSTRUCTION in ElevatedCodexWakeChecks. A fresh
+// process in which nothing has read the worker image reference before the production factory runs.
+if (args.Contains("--worker-image-construction-child", StringComparer.Ordinal))
+{
+    if (!args.SequenceEqual(["--worker-image-construction-child"])) { Console.WriteLine("WORKER_IMAGE_CONSTRUCTION_MODE_REFUSED"); return 2; }
+    return ElevatedCodexWakeChecks.WorkerImageConstructionChild();
+}
+
 using var scratchAudit = new ScratchAudit();
 Console.WriteLine("WITNESS: POSTPUSH_WORKER_EXECUTED");
 Console.WriteLine("WORKER_PRODUCT_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerRuntime).Assembly.Location))));
