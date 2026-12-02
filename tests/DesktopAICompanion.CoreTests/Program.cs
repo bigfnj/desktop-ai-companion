@@ -53,9 +53,17 @@ namespace DesktopAICompanion
                 Run("Settings lock-failure fallback", TestSettingsLockFailureFallback);
                 Run("Settings UTF-8 byte-order mark", TestSettingsUtf8ByteOrderMark);
                 Run("Settings merged random-drop pair", TestSettingsMergedRandomDropPair);
+                Run("Settings held primary is not corruption", TestSettingsHeldPrimaryIsNotCorruption);
+                Run("Settings list merge across instances", TestSettingsListMergeAcrossInstances);
+                Run("Settings capped pet mix merge refuses a dropped change", TestSettingsCappedPetMixMerge);
+                Run("Settings capped muted pets merge refuses a dropped change", TestSettingsCappedMutedPetsMerge);
+                Run("Settings capped pet mix merge refuses dropping the other instance's entry", TestSettingsCappedPetMixOtherEntry);
                 Run("Tray questions: a press at or after the absolute deadline answers TimedOut", TestTrayQuestionDeadlinePress);
                 Run("Tray questions: a card that could not be shown is not reported as shown", TestTrayQuestionFailedShow);
                 Run("Tray questions: the Answer row's override admits only the question it chose", TestTrayQuestionPresentingOverrideScope);
+                Run("Tray questions: a question is charged only for time after it was asked", TestTrayQuestionChargeSinceAsked);
+                Run("Tray questions: an ordinary question is charged only for time on the card", TestTrayQuestionChargeSinceShown);
+                Run("Tray questions: a clock that steps back charges nothing", TestTrayQuestionBackwardClock);
                 Run("Diagnostic log launch rotation", TestDiagnosticLogLaunchRotation);
                 Run("Diagnostic log second instance", TestDiagnosticLogSecondInstance);
                 Run("Startup registration migration and removal", TestStartupRegistrationMigration);
@@ -1204,6 +1212,277 @@ namespace DesktopAICompanion
                     AssertEqual(0, reload.DurableWrites,
                         "The next load had to correct the merged random-drop pair with a write of its own (" + order + ").");
                 }
+        }
+
+        /// <summary>F-A37 (marathon 2026-12-01). Two instances share one settings.json, each with its own store and baseline.
+        /// Every list-valued setting is a set of per-key choices, and SaveMerged copied the caller's WHOLE list over the
+        /// latest document whenever it differed from that caller's baseline: A muted alpha, B muted bravo, both saves answered
+        /// true and only bravo stayed muted. Each of the seven lists below gets one edit per instance on a different key, plus
+        /// a removal, and a fresh load must hold all of them. WITNESS: two scalar edits through two stores both survive, and
+        /// an edit to the SAME key by both is the later writer's.</summary>
+        private static void TestSettingsListMergeAcrossInstances()
+        {
+            string directory = NewDirectory("settings-list-merge");
+            string path = Path.Combine(directory, "settings.json");
+            var seedStore = new AppSettingsStore(path, new string[0]);
+            AppSettingsDocument seed = seedStore.Load();
+            seed.MutedPets = new List<string> { "charlie" };
+            seed.EggArrivalOff = new List<string> { "charlie" };
+            seed.Pets = new List<CompanionCountEntry> { new CompanionCountEntry { Id = "charlie", Count = 1 } };
+            seed.PetSizes = new List<CompanionSizeEntry> { new CompanionSizeEntry { Id = "charlie", Level = 2 } };
+            seed.PetMonitors = new List<CompanionMonitorEntry> { new CompanionMonitorEntry { Id = "charlie", Display = 1 } };
+            seed.TriggerSpeech = new List<TriggerSpeechEntry> { new TriggerSpeechEntry { Id = "charlie", Module = "fortunes" } };
+            seed.CompanionSwitches = new List<CompanionSwitchEntry> { new CompanionSwitchEntry { Id = "charlie", Key = "Breeding", On = false } };
+            AssertTrue(seedStore.Save(seed), "WITNESS: the seed could not be saved.");
+
+            var storeA = new AppSettingsStore(path, new string[0]);
+            var storeB = new AppSettingsStore(path, new string[0]);
+            AppSettingsDocument a = storeA.Load();
+            AppSettingsDocument b = storeB.Load();
+
+            // A adds alpha everywhere; B adds bravo everywhere and removes charlie everywhere.
+            a.MutedPets.Add("alpha");
+            a.EggArrivalOff.Add("alpha");
+            a.Pets.Add(new CompanionCountEntry { Id = "alpha", Count = 2 });
+            a.PetSizes.Add(new CompanionSizeEntry { Id = "alpha", Level = 3 });
+            a.PetMonitors.Add(new CompanionMonitorEntry { Id = "alpha", Display = 2 });
+            a.TriggerSpeech.Add(new TriggerSpeechEntry { Id = "alpha", Module = "aibrain" });
+            a.CompanionSwitches.Add(new CompanionSwitchEntry { Id = "alpha", Key = "Breeding", On = true });
+            a.Volume = 0.65;
+            b.MutedPets = new List<string> { "bravo" };
+            b.EggArrivalOff = new List<string> { "bravo" };
+            b.Pets = new List<CompanionCountEntry> { new CompanionCountEntry { Id = "bravo", Count = 3 } };
+            b.PetSizes = new List<CompanionSizeEntry> { new CompanionSizeEntry { Id = "bravo", Level = 1 } };
+            b.PetMonitors = new List<CompanionMonitorEntry> { new CompanionMonitorEntry { Id = "bravo", Display = 0 } };
+            b.TriggerSpeech = new List<TriggerSpeechEntry> { new TriggerSpeechEntry { Id = "bravo", Module = "reminder" } };
+            b.CompanionSwitches = new List<CompanionSwitchEntry> { new CompanionSwitchEntry { Id = "bravo", Key = "Transients", On = true } };
+            b.MultiScreen = !b.MultiScreen;
+            bool expectedMulti = b.MultiScreen;
+            AssertTrue(storeA.Save(a), "WITNESS: A's save failed.");
+            AssertTrue(storeB.Save(b), "WITNESS: B's save failed.");
+
+            AppSettingsDocument merged = new AppSettingsStore(path, new string[0]).Load();
+            AssertEqual(0.65, merged.Volume, "WITNESS: A's scalar edit (volume) was lost across B's save.");
+            AssertEqual(expectedMulti, merged.MultiScreen, "WITNESS: B's scalar edit (multi-screen) was lost.");
+
+            Func<IEnumerable<string>, string> join = delegate (IEnumerable<string> keys)
+            {
+                var sorted = new List<string>(keys);
+                sorted.Sort(StringComparer.OrdinalIgnoreCase);
+                return string.Join(",", sorted.ToArray());
+            };
+            var muted = new List<string>(merged.MutedPets);
+            var eggs = new List<string>(merged.EggArrivalOff);
+            var pets = merged.Pets.ConvertAll(e => e.Id + "=" + e.Count);
+            var sizes = merged.PetSizes.ConvertAll(e => e.Id + "=" + e.Level);
+            var monitors = merged.PetMonitors.ConvertAll(e => e.Id + "=" + e.Display);
+            var speech = merged.TriggerSpeech.ConvertAll(e => e.Id + "=" + e.Module);
+            var switches = merged.CompanionSwitches.ConvertAll(e => e.Id + "." + e.Key + "=" + (e.On ? "on" : "off"));
+            AssertEqual("alpha,bravo", join(muted), "Muted pets: one instance's edit undid the other's (A muted alpha, B muted bravo and unmuted charlie).");
+            AssertEqual("alpha,bravo", join(eggs), "Egg-arrival exceptions: one instance's edit undid the other's.");
+            AssertEqual("alpha=2,bravo=3", join(pets), "Pet mix: one instance's edit undid the other's.");
+            AssertEqual("alpha=3,bravo=1", join(sizes), "Per-pet sizes: one instance's edit undid the other's.");
+            AssertEqual("alpha=2,bravo=0", join(monitors), "Per-pet monitor pins: one instance's edit undid the other's.");
+            AssertEqual("alpha=aibrain,bravo=reminder", join(speech), "Trigger speech: one instance's edit undid the other's.");
+            AssertEqual("alpha.Breeding=on,bravo.Transients=on", join(switches), "Companion switches: one instance's edit undid the other's.");
+
+            // WITNESS: the same key edited by both is the later writer's, as a scalar is.
+            AppSettingsDocument c = storeA.Load();
+            AppSettingsDocument d = storeB.Load();
+            c.PetSizes.Find(e => e.Id == "alpha").Level = 1;
+            d.PetSizes.Find(e => e.Id == "alpha").Level = 2;
+            AssertTrue(storeA.Save(c) && storeB.Save(d), "WITNESS: the same-key saves failed.");
+            AssertEqual(2, new AppSettingsStore(path, new string[0]).Load().PetSizes.Find(e => e.Id == "alpha").Level,
+                "WITNESS: the same key edited by both instances is not the later writer's.");
+        }
+
+        /// <summary>F-A37 review (Codex A; the lead's ruling). The key merge carries both instances' additions, and the
+        /// normalizers then cap the list: at 15 of 16 on-screen pets, A adds alpha and saves, the stale B adds bravo, and
+        /// the merged mix of 17 is cut back to 16 with bravo gone while B's save answered true. B's save must fail and leave
+        /// the file exactly as A left it, scalar edit included (no partial write). WITNESS: at 14 of 16 both saves keep
+        /// both pets.</summary>
+        private static void TestSettingsCappedPetMixMerge()
+        {
+            foreach (int seedCount in new[] { 14, 15 })
+            {
+                string directory = NewDirectory("settings-capped-petmix", seedCount.ToString(CultureInfo.InvariantCulture));
+                string path = Path.Combine(directory, "settings.json");
+                var seedStore = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument seed = seedStore.Load();
+                seed.Pets = new List<CompanionCountEntry> { new CompanionCountEntry { Id = "charlie", Count = seedCount } };
+                AssertTrue(seedStore.Save(seed), "WITNESS: the pet-mix seed could not be saved.");
+                var storeA = new AppSettingsStore(path, new string[0]);
+                var storeB = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument a = storeA.Load();
+                AppSettingsDocument b = storeB.Load();
+                a.Pets.Add(new CompanionCountEntry { Id = "alpha", Count = 1 });
+                AssertTrue(storeA.Save(a), "WITNESS: A's pet-mix save failed (seed " + seedCount + ").");
+                byte[] afterA = File.ReadAllBytes(path);
+                b.Pets.Add(new CompanionCountEntry { Id = "bravo", Count = 1 });
+                b.Volume = 0.42;
+                bool savedB = storeB.Save(b);
+                AppSettingsDocument reloaded = new AppSettingsStore(path, new string[0]).Load();
+                string mix = string.Join(",", reloaded.Pets.ConvertAll(e => e.Id + "=" + e.Count).ToArray());
+                if (seedCount == 14)
+                {
+                    AssertTrue(savedB && mix == "charlie=14,alpha=1,bravo=1",
+                        "WITNESS: with room for both, the two pet-mix additions did not both save (B " + savedB + ", mix " + mix + ").");
+                    continue;
+                }
+                AssertFalse(savedB,
+                    "At 15 of 16 pets, B's save answered true although the merged mix's cap dropped the bravo it added (mix " + mix + ").");
+                AssertTrue(Convert.ToBase64String(afterA) == Convert.ToBase64String(File.ReadAllBytes(path)),
+                    "A save refused for a capped pet mix still wrote the file (a partial write; mix " + mix + ", volume " + reloaded.Volume + ").");
+                AssertEqual("charlie=15,alpha=1", mix, "WITNESS: A's pet-mix addition is not what the file holds after B's refused save.");
+            }
+        }
+
+        /// <summary>F-A37 rework (Codex A's fixture, the lead's ruling). The cap can cut the OTHER instance's entry instead of
+        /// the caller's: from base:15, A appends alpha:1 and saves; B raises base to 16 and saves; the merged base:16,alpha:1
+        /// is 17 pets, and Normalize keeps base:16 and drops A's alpha while B's save answered true. B's save must fail and
+        /// leave the file exactly as A left it. WITNESS from base:14: both saves keep both edits (base:15, alpha:1).</summary>
+        private static void TestSettingsCappedPetMixOtherEntry()
+        {
+            foreach (int seedCount in new[] { 14, 15 })
+            {
+                string directory = NewDirectory("settings-capped-other", seedCount.ToString(CultureInfo.InvariantCulture));
+                string path = Path.Combine(directory, "settings.json");
+                var seedStore = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument seed = seedStore.Load();
+                seed.Pets = new List<CompanionCountEntry> { new CompanionCountEntry { Id = "base", Count = seedCount } };
+                AssertTrue(seedStore.Save(seed), "WITNESS: the pet-mix seed could not be saved.");
+                var storeA = new AppSettingsStore(path, new string[0]);
+                var storeB = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument a = storeA.Load();
+                AppSettingsDocument b = storeB.Load();
+                a.Pets.Add(new CompanionCountEntry { Id = "Alpha", Count = 1 });
+                AssertTrue(storeA.Save(a), "WITNESS: A's pet-mix save failed (seed base:" + seedCount + ").");
+                byte[] afterA = File.ReadAllBytes(path);
+                b.Pets[0].Count = seedCount + 1;
+                bool savedB = storeB.Save(b);
+                string mix = string.Join(",", new AppSettingsStore(path, new string[0]).Load().Pets.ConvertAll(e => e.Id + ":" + e.Count).ToArray());
+                if (seedCount == 14)
+                {
+                    AssertTrue(savedB && mix == "base:15,Alpha:1",
+                        "WITNESS: with room for both, raising base and adding Alpha did not both save (B " + savedB + ", mix " + mix + ").");
+                    continue;
+                }
+                AssertFalse(savedB,
+                    "From base:15, B's raise to base:16 answered true although the merged mix's cap dropped the other instance's Alpha (mix " + mix + ").");
+                AssertTrue(Convert.ToBase64String(afterA) == Convert.ToBase64String(File.ReadAllBytes(path)),
+                    "A save refused because the cap dropped the other instance's entry still wrote the file (mix " + mix + ").");
+                AssertEqual("base:15,Alpha:1", mix, "WITNESS: A's Alpha is not what the file holds after B's refused save.");
+            }
+        }
+
+        /// <summary>F-A37 review, the muted-pets cap (MaximumPetSizeEntries, 256). At 255 mutes A adds alpha and saves, the
+        /// stale B adds bravo, and the merged 257 are cut to 256 with bravo gone. B's save must fail and leave the file as A
+        /// left it. WITNESS: at 254 both mutes save.</summary>
+        private static void TestSettingsCappedMutedPetsMerge()
+        {
+            foreach (int seedCount in new[] { 254, 255 })
+            {
+                string directory = NewDirectory("settings-capped-muted", seedCount.ToString(CultureInfo.InvariantCulture));
+                string path = Path.Combine(directory, "settings.json");
+                var seedStore = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument seed = seedStore.Load();
+                seed.MutedPets = new List<string>();
+                for (int i = 0; i < seedCount; i++) seed.MutedPets.Add("m" + i.ToString("D3", CultureInfo.InvariantCulture));
+                AssertTrue(seedStore.Save(seed), "WITNESS: the muted-pets seed could not be saved.");
+                var storeA = new AppSettingsStore(path, new string[0]);
+                var storeB = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument a = storeA.Load();
+                AppSettingsDocument b = storeB.Load();
+                AssertEqual(seedCount, a.MutedPets.Count, "WITNESS: the muted-pets seed did not load whole.");
+                a.MutedPets.Add("alpha");
+                AssertTrue(storeA.Save(a), "WITNESS: A's mute save failed (seed " + seedCount + ").");
+                byte[] afterA = File.ReadAllBytes(path);
+                b.MutedPets.Add("bravo");
+                b.Volume = 0.42;
+                bool savedB = storeB.Save(b);
+                List<string> muted = new AppSettingsStore(path, new string[0]).Load().MutedPets;
+                bool hasAlpha = muted.Contains("alpha"), hasBravo = muted.Contains("bravo");
+                if (seedCount == 254)
+                {
+                    AssertTrue(savedB && hasAlpha && hasBravo && muted.Count == 256,
+                        "WITNESS: with room for both, the two mutes did not both save (B " + savedB + ", " + muted.Count + " muted).");
+                    continue;
+                }
+                AssertFalse(savedB,
+                    "At 255 of 256 mutes, B's save answered true although the merged list's cap dropped the bravo it muted (" +
+                    muted.Count + " muted, bravo " + hasBravo + ").");
+                AssertTrue(Convert.ToBase64String(afterA) == Convert.ToBase64String(File.ReadAllBytes(path)),
+                    "A save refused for a capped muted-pets list still wrote the file (a partial write).");
+                AssertTrue(hasAlpha && !hasBravo && muted.Count == 256,
+                    "WITNESS: A's mute is not what the file holds after B's refused save.");
+            }
+        }
+
+        /// <summary>F-A32 (marathon 2026-12-01). Another program holding settings.json open for WRITE (a sync or backup client,
+        /// an editor) made the read fail with a sharing violation, and the store treated that exactly as malformed JSON: it
+        /// kept a "corrupt" copy, deleted the valid primary, restored the older backup into it and told the user the file
+        /// could not be read. Each holder below writes nothing. The settings must stay as they are on disk, the session must
+        /// not run on the backup, and nothing may be called corrupt; a reader that shares reading is the control.</summary>
+        private static void TestSettingsHeldPrimaryIsNotCorruption()
+        {
+            var holders = new[]
+            {
+                new { Name = "write, sharing read/write/delete", Access = FileAccess.Write, Share = FileShare.ReadWrite | FileShare.Delete },
+                new { Name = "read/write, sharing read/write", Access = FileAccess.ReadWrite, Share = FileShare.ReadWrite },
+            };
+            foreach (var holder in holders)
+            {
+                string directory = NewDirectory("settings-held-primary", holder.Access.ToString());
+                string path = Path.Combine(directory, "settings.json");
+                var writer = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument doc = writer.Load();
+                doc.Volume = 0.55;
+                AssertTrue(writer.Save(doc), "WITNESS: could not save the first value.");
+                doc.Volume = 0.8;
+                AssertTrue(writer.Save(doc), "WITNESS: could not save the second value.");
+                AssertEqual(0.55, (double)JsonNode.Parse(File.ReadAllText(writer.BackupPath, Encoding.UTF8))["volume"],
+                    "WITNESS: the backup does not hold the older 0.55, so a restore could not be told from a clean read.");
+                byte[] before = File.ReadAllBytes(path);
+
+                var held = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument whileHeld;
+                bool savedWhileHeld;
+                using (new FileStream(path, FileMode.Open, holder.Access, holder.Share))
+                {
+                    whileHeld = held.Load();
+                    savedWhileHeld = held.Save(whileHeld);
+                }
+                AssertTrue(whileHeld.Volume != 0.55,
+                    "A primary held open by another program (" + holder.Name + ") was treated as corrupt and the older backup (0.55) restored over it.");
+                AssertTrue(string.IsNullOrEmpty(held.LastRecoveryNotice),
+                    "A primary held open by another program (" + holder.Name + ") produced a recovery notice: " + held.LastRecoveryNotice);
+                AssertEqual(0, Directory.GetFiles(directory, "settings.corrupt-*").Length,
+                    "A primary held open by another program (" + holder.Name + ") was kept aside as a corrupt file.");
+                AssertTrue(held.IsReadOnlyFallback && !string.IsNullOrWhiteSpace(held.LastLoadWarning),
+                    "A primary held open by another program (" + holder.Name + ") did not leave the session in the read-only fallback with a warning.");
+                AssertFalse(savedWhileHeld, "The read-only session saved while the primary was held (" + holder.Name + ").");
+                AssertTrue(Convert.ToBase64String(before) == Convert.ToBase64String(File.ReadAllBytes(path)),
+                    "The held primary's bytes changed (" + holder.Name + ").");
+                AssertEqual(0.8, new AppSettingsStore(path, new string[0]).Load().Volume,
+                    "Once released, the primary no longer loads its own 0.8 (" + holder.Name + ").");
+            }
+
+            // WITNESS: a reader that shares reading does not stop the load, so the case above is the writer's handle and
+            // nothing else.
+            {
+                string directory = NewDirectory("settings-held-primary", "reader");
+                string path = Path.Combine(directory, "settings.json");
+                var writer = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument doc = writer.Load();
+                doc.Volume = 0.8;
+                AssertTrue(writer.Save(doc), "WITNESS: could not save the reader fixture.");
+                var read = new AppSettingsStore(path, new string[0]);
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    AssertEqual(0.8, read.Load().Volume, "WITNESS: a shared reader stopped the settings load.");
+                    AssertFalse(read.IsReadOnlyFallback, "WITNESS: a shared reader left the session read-only.");
+                }
+            }
         }
 
         private static void TestSettingsRandomDrop()

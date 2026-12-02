@@ -1006,7 +1006,7 @@ CASES = (
         PETSPANE_MODULES,
         b"            ModulePermissions added;\n"
         b"            if (!ConfirmUpdatePermissions(module, installed, out added))",
-        b"            string prefetched = await StageUpdateAsync(module, _netCts.Token);\n"
+        b"            string prefetched = await StageUpdateAsync(module, folder, _netCts.Token);\n"
         b"            ModulePermissions added;\n"
         b"            if (!ConfirmUpdatePermissions(module, installed, out added))",
         "BEFORE the update is downloaded",
@@ -1414,14 +1414,23 @@ CASES = (
         b"                try { NoteFullscreenScan(FullscreenScan.BlockedMonitors(SheepHandles())); }",
         "stamps the attempt before it walks the desktop",
     ),
+    # Lane 1201-pfhost (F-A41 follow-up): the id-only resolver, re-pointed at its roots-and-unavailable signature, stops
+    # reading the header again.
+    (
+        "pfhost: F-A41 the id-only resolver stops reading the pet header",
+        os.path.join(REPO, "src", "dotNet", "CompanionCatalog.cs"),
+        b"                return ReadHeaderName(path, out unavailable);\n",
+        b"                return null;\n",
+        "the id-only resolver reads the pet header rather than falling straight to the folder id",
+    ),
     # F373: the interactive refresh attaches a second click handler again, so a stale cache opens two tabs.
     (
         "the update stamp's refresh attaches a second click handler",
         os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
-        b"                label.Text = text;\n"
-        b"                MarkAsUpdateLink(label);\n",
-        b"                label.Text = text;\n"
-        b"                MarkAsUpdateLink(label);\n"
+        # Re-pointed by lane 1201-pfhost (F-A40): the link is a Hyperlink made once in MarkAsUpdateLink, and the refresh
+        # restyles it through that call.
+        b"                MarkAsUpdateLink(label, runningVersion, text);\n",
+        b"                MarkAsUpdateLink(label, runningVersion, text);\n"
         b"                label.MouseLeftButtonUp += delegate { OpenReleasesPage(runningVersion); };\n",
         "attaches exactly one click handler",
     ),
@@ -3226,7 +3235,7 @@ CASES = (
         b"                var lines = new string[offers.Count];\n"
         b"                var toFetch = new List<int>();\n",
         b"                var lines = new string[offers.Count];\n"
-        b"                if (offers.Count > 0) await StageUpdateAsync(offers[0].Module, CancellationToken.None);\n"
+        b"                if (offers.Count > 0) await StageUpdateAsync(offers[0].Module, offers[0].Folder, CancellationToken.None);\n"
         b"                var toFetch = new List<int>();\n",
         "Update all puts every consent to the user BEFORE its first download",
     ),
@@ -3304,7 +3313,9 @@ CASES = (
     (
         "catalog-insight: the weekly module check stamps with a module refused",
         os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
-        b"                if (refusedModules == 0) data.SetModuleUpdateResult(DateTimeOffset.UtcNow);",
+        # Re-pointed by lane 1201-pfhost (F-A38 rework): the stamp now waits on ModuleCheckNotStampedLine, which also counts
+        # loaded modules whose metadata getter threw.
+        b"                if (notStamped == null) data.SetModuleUpdateResult(DateTimeOffset.UtcNow);",
         b"                data.SetModuleUpdateResult(DateTimeOffset.UtcNow);",
         "the weekly module check stamps itself done only when",
     ),
@@ -4397,8 +4408,9 @@ CASES = (
     (
         "host-runtime: the weekly module check asks FindUpdates with a fixed host version",
         STARTUP,
-        b"                    catalog, modules, Application.ProductVersion, needsNewerApp);\n",
-        b"                    catalog, modules, \"999.0.0\", needsNewerApp);\n",
+        # Re-pointed by lane 1201-pfhost (F-A38 rework): the call also counts unreadable modules.
+        b"                    catalog, modules, Application.ProductVersion, needsNewerApp, out unreadableModules);\n",
+        b"                    catalog, modules, \"999.0.0\", needsNewerApp, out unreadableModules);\n",
         "host-runtime: the weekly module check asks FindUpdates with the running host version",
     ),
     (

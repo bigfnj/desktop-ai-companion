@@ -964,7 +964,10 @@ CASES = (
      b"        internal const int HeaderReadBoundChars = CompanionXmlValidator.MaximumIconBytes * 4 / 3 + 70 * 1024;",
      b"        internal const int HeaderReadBoundChars = 32 * 1024;",
      HOST_CSPROJ, HOST_DLL,
-     "--hardening-selftest", "dp-hardening-selftest.txt", "past the old 32K read"),
+     # A declared two-label owner since F-A42 (lane 1201-pfhost): Codex A's disk fixture puts a 34,000-character comment in
+     # the header, past a 32K bound, so the file-backed read needs the real bound too.
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("past the old 32K read", "pet names: from disk, a comment in the header holding </header> does not cut the header short")),
 
     # F251: the header cache stops keying on the file's write time and length, so a rewrite is a hit.
     ("the header cache ignores a rewritten file",
@@ -21145,10 +21148,12 @@ CASES = (
     # back runs through a fake record. Generated from the real source text, each old text asserted to occur once.
     ('shimeji-settings: a save does not merge the switch list',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
-     b'            if (all || !AppSettingsDocument.CompanionSwitchesEqual(current.CompanionSwitches, baseline.CompanionSwitches))\n                target.CompanionSwitches = AppSettingsDocument.CloneCompanionSwitches(current.CompanionSwitches);\n',
-     b'',
+     b'            if (all || !AppSettingsDocument.CompanionSwitchesEqual(current.CompanionSwitches, baseline.CompanionSwitches))\n',
+     b'            if (all && !all)\n',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, 'Tick settings store: a per-type choice survives a restart, a merge and a save that could not read the file'),
+     # A declared two-label owner since F-A37 (lane 1201-pfhost): the two-instance list merge group reads the switch list too.
+     CORETESTS, None, ('Tick settings store: a per-type choice survives a restart, a merge and a save that could not read the file',
+                       'Settings list merge across instances: Companion switches')),
     ('shimeji-settings: the document clone drops the switch list',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
      b'                CompanionSwitches = AppSettingsDocument.CloneCompanionSwitches(source.CompanionSwitches),\n',
@@ -21473,10 +21478,12 @@ CASES = (
      CORETESTS, None, 'Tick packs settings: Arrive as an egg defaults on and a turned-off one survives saves'),
     ('shimeji-packs: a merged save drops the egg-arrival change',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
-     b'target.EggArrivalOff = current.EggArrivalOff == null ? null : new List<string>(current.EggArrivalOff);',
-     b'target.EggArrivalOff = baseline == null ? current.EggArrivalOff : target.EggArrivalOff;',
+     b'            if (all || !StringListEquals(current.EggArrivalOff, baseline.EggArrivalOff))\n',
+     b'            if (all)\n',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, 'Tick packs settings: Arrive as an egg defaults on and a turned-off one survives saves'),
+     # A declared two-label owner since F-A37 (lane 1201-pfhost): the two-instance list merge group reads the egg list too.
+     CORETESTS, None, ('Tick packs settings: Arrive as an egg defaults on and a turned-off one survives saves',
+                       'Settings list merge across instances: Egg-arrival exceptions')),
     ('shimeji-packs: a recovery save drops the egg-arrival list',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
      b'EggArrivalOff = source.EggArrivalOff == null ? null : new List<string>(source.EggArrivalOff),',
@@ -35396,6 +35403,279 @@ CASES += (
      BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
      "a SendInput that inserted 1 of the 2 events is refused as a partial delivery, never a whole blink (0, 1 and 2 of 2)"),
+)
+
+# ---- lane 1201-pfhost ---- Codex A's phase F host slice 2 (F-A32..F-A45, marathon-1201). Named "pfhost: F-A<n> ..." so one
+# --only=pfhost runs the lane and --only="pfhost: F-A<n> " runs one finding. Each mutant puts the shipped defect back.
+CASES += (
+    # F-A32: a sharing violation on settings.json reads as malformed JSON again, so a held primary is kept aside as corrupt
+    # and the older backup restored over it.
+    ("pfhost: F-A32 a settings file another program holds open is called corrupt again",
+     APPSETTINGS_STORE,
+     b"            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)\n"
+     b"            {\n",
+     b"            catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && false)\n"
+     b"            {\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings held primary is not corruption"),
+    # F-A37: a list-valued setting is copied whole over the latest document again, so one instance's mute (or switch) undoes
+    # another's. Two cases, the first and the last list the check reads, so every assertion between them is reachable.
+    ("pfhost: F-A37 one instance's muted-pets save undoes another's again",
+     APPSETTINGS_STORE,
+     b"                target.MutedPets = all || StringListEquals(target.MutedPets, baseline.MutedPets)\n",
+     b"                target.MutedPets = true || StringListEquals(target.MutedPets, baseline.MutedPets)\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings list merge across instances: Muted pets"),
+    ("pfhost: F-A37 one instance's companion-switch save undoes another's again",
+     APPSETTINGS_STORE,
+     b"                target.CompanionSwitches = all || AppSettingsDocument.CompanionSwitchesEqual(target.CompanionSwitches, baseline.CompanionSwitches)\n",
+     b"                target.CompanionSwitches = true || AppSettingsDocument.CompanionSwitchesEqual(target.CompanionSwitches, baseline.CompanionSwitches)\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings list merge across instances: Companion switches"),
+    # F-A37 review (the lead's ruling): a merged save whose cap drops a change this caller asked for answers true again,
+    # with a partial write. One case per list check named by the ruling, each run alone.
+    ("pfhost: F-A37 cap: a merged pet mix past its cap drops the caller's pet and saves anyway",
+     APPSETTINGS_STORE,
+     b'            if (!KeepsKeyedChanges(current.Pets, all ? null : baseline.Pets, written.Pets,\n'
+     b'                    e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Count == y.Count)) return false;\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings capped pet mix merge refuses a dropped change"),
+    ("pfhost: F-A37 cap: a merged muted list past its cap drops the caller's mute and saves anyway",
+     APPSETTINGS_STORE,
+     b'            if (!KeepsKeyedChanges(current.MutedPets, all ? null : baseline.MutedPets, written.MutedPets,\n'
+     b'                    id => id.ToUpperInvariant(), (x, y) => true)) return false;\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings capped muted pets merge refuses a dropped change"),
+    # F-A37 rework: only the caller's own delta is protected again (8a33755a's shape), so the cap cuts the OTHER instance's
+    # pet while the save answers true.
+    ("pfhost: F-A37 cap rework: the cap drops the other instance's pet and the save answers true again",
+     APPSETTINGS_STORE,
+     b'            if (!KeepsOtherEntries(current.Pets, all ? null : baseline.Pets, merged.Pets, written.Pets,\n'
+     b'                    e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Count == y.Count)) return false;\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings capped pet mix merge refuses dropping the other instance's entry"),
+    # F-A40: the footer's offered update is plain restyled text again, so the keyboard cannot reach it and UI Automation
+    # finds no Invoke.
+    ("pfhost: F-A40 the footer's update link is restyled text with no Hyperlink again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+     b"                label.Inlines.Clear();\n"
+     b"                label.Inlines.Add(link);\n",
+     b"                label.Inlines.Clear();\n"
+     b"                label.Text = text;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "update footer: an offered update is a focusable Hyperlink that UI Automation can invoke"),
+    # F-A34: a tray question is charged time it was not counting again. Three intervals, one case each, each run alone: a
+    # RunsWhileHeld question from its ask (here: from when it reached the card, so one held and never shown is charged the
+    # whole gap), an ordinary one from when it reached the card (Codex A's case; here: from its ask), and a clock that stepped
+    # back behind that moment (here: the clamp removed, so time is credited back).
+    ("pfhost: F-A34 a held RunsWhileHeld question is charged the gap before it was asked again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                DateTimeOffset countingSince = e.RunsWhileHeld ? e.AskedUtc : e.ShownUtc;\n",
+     b"                DateTimeOffset countingSince = e.ShownUtc;\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: a question is charged only for time after it was asked"),
+    ("pfhost: F-A34 an ordinary question is charged the time it waited held before reaching the card again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                DateTimeOffset countingSince = e.RunsWhileHeld ? e.AskedUtc : e.ShownUtc;\n",
+     b"                DateTimeOffset countingSince = e.RunsWhileHeld ? e.AskedUtc : e.AskedUtc;\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: an ordinary question is charged only for time on the card"),
+    ("pfhost: F-A34 a clock that steps back credits a question time again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                if (counted < TimeSpan.Zero) counted = TimeSpan.Zero;\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Tray questions: a clock that steps back charges nothing"),
+    # F-A39: a pet folder's id is marked seen before its animations.xml is checked again.
+    ("pfhost: F-A39 an empty bundled pet folder hides the library's complete copy again",
+     os.path.join(REPO, "src", "dotNet", "CompanionCatalog.cs"),
+     b"                if (!SecureDownload.IsSafeId(folder) || seen.Contains(folder)) continue;\n",
+     b"                if (!SecureDownload.IsSafeId(folder) || !seen.Add(folder)) continue;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet catalog: an incomplete bundled folder does not hide the library's complete copy of the same id"),
+    # F-A43: module versions are compared unpadded again, so 1.2.0.0 is an update over 1.2.0 for ever.
+    ("pfhost: F-A43 an equal module version spelt with more components is an update again",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleUpdateScan.cs"),
+     b"                return Padded(offered) > Padded(installed) ? m : null;\n",
+     b"                return offered > installed ? m : null;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module updates: an equal version spelt with more components is not an update"),
+    # F-A38: one module's throwing metadata getter aborts the weekly scan, and hides the next module's pane row, again.
+    ("pfhost: F-A38 scan: a throwing metadata getter aborts the whole weekly scan again",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleUpdateScan.cs"),
+     b"                try { info = module == null ? null : module.Info; }\n"
+     b"                catch { unreadable++; continue; }\n",
+     b"                info = module == null ? null : module.Info;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     # A declared two-label owner since the F-A38 rework: the weekly check's scenarios run the same scan.
+     ("module updates: a module whose metadata getter throws costs only its own offer",
+      "module updates: a throwing getter leaves the weekly check incomplete")),
+    ("pfhost: F-A38 pane: a throwing metadata getter hides the next module's row again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     # Re-pointed by the F-A38 rework: the walk takes one snapshot per module.
+     b"                ModuleInfo info = m == null ? null : SafeInfo(m);\n",
+     b"                ModuleInfo info = m == null ? null : m.Info;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "modules pane: a module whose metadata getter throws does not hide the next module's row"),
+    # F-A38 rework (Codex A, the lead's rulings): the pane reads a module's getter again after its snapshot, for the value it
+    # returns or for the locationless fallback's id; and the weekly scan stops counting a throwing getter as incomplete.
+    ("pfhost: F-A38 rework once: the pane returns a second read of the getter again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b"                    return info;\n            }\n            return null;\n",
+     b"                    return m.Info;\n            }\n            return null;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "modules pane: a module whose getter answers once then throws keeps its row"),
+    ("pfhost: F-A38 rework fallback: the locationless fallback reads the getter again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
+     b"                if (string.Equals(from ?? info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
+     b"                if (string.Equals(from ?? m.Info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "modules pane: a locationless earlier module whose getter answers once then throws does not hide the healthy row"),
+    ("pfhost: F-A38 rework weekly: a throwing getter no longer makes the weekly scan incomplete",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleUpdateScan.cs"),
+     b"                catch { unreadable++; continue; }\n",
+     b"                catch { continue; }\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module updates: a throwing getter leaves the weekly check incomplete"),
+    # F-A41: a failed header read is cached as "no name" again, by path (the swallowing catch put back) or by id.
+    # Re-pointed by F-A42: the file is opened for its XML read first, so the swallowing catch goes around that open.
+    ("pfhost: F-A41 path: a failed header read is cached as no name again",
+     COMPANION_CATALOG,
+     b"            using (var file = new StreamReader(xmlPath, Encoding.UTF8, true))\n",
+     b"            try { using (new StreamReader(xmlPath, Encoding.UTF8, true)) { } } catch { return null; }\n"
+     b"            using (var file = new StreamReader(xmlPath, Encoding.UTF8, true))\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: a header that could not be read is not cached, by path or by id"),
+    ("pfhost: F-A41 id: a label from a failed header read is cached for the session again",
+     COMPANION_CATALOG,
+     b"            if (!unavailable)\n"
+     b"                lock (HeaderNameCache) HeaderNameCache[id] = resolved;\n",
+     b"            lock (HeaderNameCache) HeaderNameCache[id] = resolved;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: a header that could not be read is not cached, by path or by id"),
+    # F-A42: the header name is found by the literal search again, from text (comments, references, CDATA) or from disk
+    # (a comment holding </header> cuts the raw scan short).
+    ("pfhost: F-A42 text: a header name is found by a literal search again",
+     COMPANION_CATALOG,
+     b"            using (var source = new StringReader(text))\n",
+     b"            using (var source = new StringReader(\"\"))\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: a header is read as XML: a commented-out name, a character reference and CDATA give what XDocument gives"),
+    ("pfhost: F-A42 disk: the file-backed header read stops at a raw </header> again",
+     COMPANION_CATALOG,
+     b"            using (var bounded = new BoundedTextReader(file, HeaderReadBoundChars))\n",
+     b"            using (var bounded = new BoundedTextReader(file, 0))\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: from disk, a comment in the header holding </header> does not cut the header short"),
+    ("pfhost: F-A42 after: the petname is read by moving past its end element first again",
+     COMPANION_CATALOG,
+     b'                        if (xml.LocalName == "petname" && petname == null) petname = ReadTextContent(xml);\n',
+     b'                        if (xml.LocalName == "petname" && petname == null) petname = xml.ReadElementContentAsString();\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet names: from disk, a long comment right after </petname> does not lose the petname to the title"),
+    # F-A36: a catalog fetch publishes into whatever generation it finishes in again (the guard removed: the base
+    # behaviour). ONE guard covers Codex A's four scenarios, so that mutant is a declared four-label owner (the lead's
+    # ruling), the warm-cache WITNESS staying green; each of the four checks names its own scenario and fails on it.
+    ("pfhost: F-A36 a fetch publishes its bytes whatever generation it began in again",
+     os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
+     b"                if (generation == sharedGeneration)\n",
+     b"                if (generation <= sharedGeneration)\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("catalog cache: a late old answer after one refresh does not replace the refreshed copy",
+      "catalog cache: a late old answer after two refreshes does not replace the newest copy",
+      "catalog cache: a late old answer after a plain invalidation is not served warm",
+      "catalog cache: a late old answer after a failed refresh is not served warm")),
+    # Codex A's one-change mutant for the two-refresh case: a generation that only toggles between two states, so the
+    # second invalidation brings back the generation the old request began in.
+    ("pfhost: F-A36 the cache generation only toggles between two states",
+     os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
+     b" sharedFetchedUtc = DateTimeOffset.MinValue; sharedGeneration++; }\n",
+     b" sharedFetchedUtc = DateTimeOffset.MinValue; sharedGeneration = 1 - sharedGeneration; }\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "catalog cache: a late old answer after two refreshes does not replace the newest copy"),
+    # F-A33: a marker's lock is let go again, by a launch consumer (its snapshot rewrite erases or undoes what a sibling did
+    # meanwhile) or by one writer. A consumer's lock covers each of its scenarios, so those mutants carry a declared, measured
+    # label set (the lead's F-A36 precedent); the Unmark writer's lock is the cancel case's alone.
+    ("pfhost: F-A33 the update consumer lets the marker lock go before its snapshot again",
+     PENDING_UPDATES,
+     b"            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);\n",
+     b"            held.Dispose(); ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("module updates: the same module queued again while its first swap finishes is applied at the next launch",
+      "module updates: another module queued while a swap runs is applied at the next launch")),
+    # Not taken at all: acquiring and then dropping it would still wait for the consumer, which is the serialization itself.
+    ("pfhost: F-A33 an update mark is written without the marker lock again",
+     PENDING_UPDATES,
+     b"            IDisposable held = MarkerLock(markerPath);\n"
+     b"            if (held == null)\n"
+     b"                throw new IOException(\"Another copy of the app is working on the list of updates waiting for the next \" +\n",
+     b"            IDisposable held = new MemoryStream();\n"
+     b"            if (held == null)\n"
+     b"                throw new IOException(\"Another copy of the app is working on the list of updates waiting for the next \" +\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("module updates: the same module queued again while its first swap finishes is applied at the next launch",
+      "module updates: another module queued while a swap runs is applied at the next launch")),
+    ("pfhost: F-A33 the removal consumer lets the marker lock go before its snapshot again",
+     PENDING_REMOVALS,
+     b"            using (held) return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);\n",
+     b"            held.Dispose(); return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("module removals: an uninstall queued while another completes runs at the next launch",
+      "module removals: a new uninstall of the same folder queued while the old one completes runs at the next launch",
+      "module removals: an Unmark made while the consumer runs is not undone by its rewrite")),
+    ("pfhost: F-A33 a removal mark is written without the marker lock again",
+     PENDING_REMOVALS,
+     b'            using (Locked(markerPath, "this uninstall was not queued")) MarkForRemovalLocked(folder, admittedId, markerPath, beforeReRead);\n',
+     b'            MarkForRemovalLocked(folder, admittedId, markerPath, beforeReRead);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("module removals: an uninstall queued while another completes runs at the next launch",
+      "module removals: a new uninstall of the same folder queued while the old one completes runs at the next launch")),
+    ("pfhost: F-A33 an Unmark is written without the marker lock again",
+     PENDING_REMOVALS,
+     b'            using (Locked(markerPath, "an uninstall of this module may still run at the next start")) UnmarkLocked(moduleId, markerPath, beforeReRead);\n',
+     b'            UnmarkLocked(moduleId, markerPath, beforeReRead);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module removals: an Unmark made while the consumer runs is not undone by its rewrite"),
+    # F-A44: an incomplete weekly check says everything (or every pet) is current again.
+    ("pfhost: F-A44 module: a check with a refused entry says everything is current again",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            if (refused > 0) return "[module] update check: no update among the module entries that could be read";\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "update checks: a module check with a refused entry never says everything is current"),
+    ("pfhost: F-A44 pets: a check with a refused entry says every pet is current again",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"                : refused == 0\n"
+     b'                    ? "[pets] update check: every installed pet is current"\n',
+     b"                : refused >= 0\n"
+     b'                    ? "[pets] update check: every installed pet is current"\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "update checks: a pet check with a refused entry never says every pet is current"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

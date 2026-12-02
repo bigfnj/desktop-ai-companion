@@ -707,20 +707,41 @@ namespace DesktopAICompanion
         /// Two callers arriving at once may both fetch; that is accepted rather than locked around the
         /// await, because holding a lock across a network call to save one redundant request is the
         /// worse trade.</summary>
-        private static async Task<byte[]> FetchSharedBytesAsync(bool proxySignIn, CancellationToken cancellationToken)
+        private static Task<byte[]> FetchSharedBytesAsync(bool proxySignIn, CancellationToken cancellationToken)
         {
+            return FetchSharedBytesAsync(proxySignIn, cancellationToken, FetchBytesAsync);
+        }
+
+        /// <summary>
+        /// Bumped by <see cref="InvalidateShared"/> (marathon 2026-12-01, F-A36). A fetch publishes its bytes only into the
+        /// generation it began in, so a request that started before a "check now" (or a plain invalidation) and answers
+        /// after it cannot put its older bytes back with a fresh stamp: before this, the next pane read them warm for
+        /// <see cref="SharedLifetime"/>. Its own caller still gets its answer.
+        /// </summary>
+        private static long sharedGeneration;
+
+        /// <summary>As above, with the transport passed in: the self-test's seam (F-A36), so the cache's rules are driven
+        /// with no request.</summary>
+        internal static async Task<byte[]> FetchSharedBytesAsync(bool proxySignIn, CancellationToken cancellationToken,
+            Func<bool, CancellationToken, Task<byte[]>> transport)
+        {
+            long generation;
             lock (SharedLock)
             {
                 if (sharedBytes != null &&
                     DateTimeOffset.UtcNow - sharedFetchedUtc < SharedLifetime)
                     return sharedBytes;
+                generation = sharedGeneration;
             }
-            byte[] fetched = await FetchBytesAsync(proxySignIn, cancellationToken).ConfigureAwait(false);
+            byte[] fetched = await transport(proxySignIn, cancellationToken).ConfigureAwait(false);
             lock (SharedLock)
             {
-                sharedBytes = fetched;
-                sharedCatalog = null;   // parsed on first demand, from these bytes
-                sharedFetchedUtc = DateTimeOffset.UtcNow;
+                if (generation == sharedGeneration)
+                {
+                    sharedBytes = fetched;
+                    sharedCatalog = null;   // parsed on first demand, from these bytes
+                    sharedFetchedUtc = DateTimeOffset.UtcNow;
+                }
             }
             return fetched;
         }
@@ -780,7 +801,7 @@ namespace DesktopAICompanion
         /// where reusing a cached answer would make the button look broken.</summary>
         internal static void InvalidateShared()
         {
-            lock (SharedLock) { sharedBytes = null; sharedCatalog = null; sharedFetchedUtc = DateTimeOffset.MinValue; }
+            lock (SharedLock) { sharedBytes = null; sharedCatalog = null; sharedFetchedUtc = DateTimeOffset.MinValue; sharedGeneration++; }
         }
 
         /// <summary>

@@ -385,16 +385,17 @@ CASES = [
      "                                           \" (\" + (n + 1) + \" of \" + toFetch.Count + \")…\";",
      "                            _status.Text = \"Downloading update \" + (n + 1) + \" of \" + toFetch.Count + \"…\";",
      "wpf", "the progress names each module as it is fetched"),
+    # Re-pointed by lane 1201-pfhost (F-A35): Update all stages and marks the row's folder.
     ("feature/modules-update-all: Update all stops marking what it staged", MODULESPANE,
-     "                                _seams.MarkForUpdate(module.Id);\n"
+     "                                _seams.MarkForUpdate(folder);\n"
      "                                stagedHere = null;   // marked: the next launch owns it now\n"
-     "                                staged.Add(module.Id);\n",
+     "                                staged.Add(folder);\n",
      "                                stagedHere = null;   // marked: the next launch owns it now\n"
-     "                                staged.Add(module.Id);\n",
+     "                                staged.Add(folder);\n",
      "wpf", "a press stages both through the row's path"),
     ("feature/modules-update-all: Update all asks to restart once per module", MODULESPANE,
-     "                                staged.Add(module.Id);\n",
-     "                                staged.Add(module.Id);\n"
+     "                                staged.Add(folder);\n",
+     "                                staged.Add(folder);\n"
      "                                RestartToApply(staged.Count);\n",
      "wpf", "asks to restart exactly ONCE"),
     ("feature/modules-update-all: the result stops naming a staged module", MODULESPANE,
@@ -441,8 +442,8 @@ CASES = [
      "                if (string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase)) return false;\n",
      "wpf", "a module set to be uninstalled is left out"),
     ("feature/modules-update-all: a staged update is offered again", MODULESPANE,
-     "            if (_seams.IsStaged(id)) return new UpdateOffer { Installed = info, Staged = true };",
-     "            if (_seams.IsStaged(id) && info == null) return new UpdateOffer { Installed = info, Staged = true };",
+     "            if (_seams.IsStaged(id)) return new UpdateOffer { Installed = info, Folder = id, Staged = true };",
+     "            if (_seams.IsStaged(id) && info == null) return new UpdateOffer { Installed = info, Folder = id, Staged = true };",
      "wpf", "an update already staged shows as staged on its row"),
     ("feature/modules-update-all: the row is not redrawn after its own update stages", MODULESPANE,
      "                // Restart declined: the row now says the update is staged, rather than offering it again.\n"
@@ -473,7 +474,7 @@ CASES = [
      "            if (_checkInFlight)\n",
      "wpf", "pressed while a row's own update is downloading, it starts nothing"),
     ("feature/modules-update-all: the row's own Update stops marking its payload", MODULESPANE,
-     "                    delegate { _seams.MarkForUpdate(module.Id); return true; },\n",
+     "                    delegate { _seams.MarkForUpdate(folder); return true; },\n",
      "                    delegate { return true; },\n",
      "wpf", "WITNESS the row's own Update still stages its one module"),
 
@@ -1258,9 +1259,33 @@ CASES = [
      "wpf", "uninstall-pending: a row still offering Update or Reinstall says that pressing it cancels the uninstall"),
     # N-audit-1106-257: the pane looks a loaded module up by Info.Id again instead of by the folder it came from.
     ("bd-w7-options-ui-1: the live lookup matches the folder against Info.Id again (N-audit-1106-257)", MODULESPANE,
-     "                if (string.Equals(from ?? m.Info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
-     "                if (string.Equals(m.Info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
+     # Re-pointed by lane 1201-pfhost (F-A38 rework): the lookup matches one Info snapshot per module.
+     "                if (string.Equals(from ?? info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
+     "                if (string.Equals(info.Id, folder, StringComparison.OrdinalIgnoreCase))\n",
      "wpf", "renamed-folder: a module loaded from a folder not named after its id shows its live version on its row"),
+    # ---- lane 1201-pfhost (F-A35, Codex A's alpha-in-beta case) ----
+    # The row's path stages under the catalog id again, so alpha's payload goes looking for a folder named alpha.
+    ("pfhost: F-A35 row: the row stages under the catalog id again", MODULESPANE,
+     "                stagedHere = await StageUpdateAsync(module, folder, _netCts.Token);\n",
+     "                stagedHere = await StageUpdateAsync(module, module.Id, _netCts.Token);\n",
+     "wpf", "alias-folder: the row stages alpha's payload into the folder it was loaded from"),
+    # Update all stages under the catalog id again.
+    ("pfhost: F-A35 all: Update all stages under the catalog id again", MODULESPANE,
+     "                                string folder = offers[toFetch[n]].Folder;   // where it lands, not the catalog id (F-A35)\n",
+     "                                string folder = module.Id;\n",
+     "wpf", "alias-folder: Update all stages alpha's payload into the folder it was loaded from"),
+    # F-A35 rework (Codex A): the physical folder is validated by the catalog-id rule again, so a folder named with a space
+    # is refused before the download. Row and Update all share StageUpdateAsync by design, so this one mutant carries the
+    # declared pair (the row case and the Update all witness): run alone, it fails both and nothing else.
+    ("pfhost: F-A35 spaced: the physical folder is validated as a catalog id again", MODULESPANE,
+     "            string installDir = DesktopAICompanion.Plugins.ModuleUpdateDirectories.Child(ModulesRoot(), folder, string.Empty);\n",
+     "            string installDir = SafeModuleDir(folder);\n",
+     "wpf", "alias-folder: the row stages alpha into a folder named with a space"),
+    # A loaded module's own id is listed as a new install again.
+    ("pfhost: F-A35 new: a loaded module's own id is offered as a new install again", MODULESPANE,
+     "                if (info != null && !string.IsNullOrWhiteSpace(info.Id)) local.Add(info.Id.Trim());\n",
+     "                if (info != null && info.Id == \"\") local.Add(info.Id.Trim());\n",
+     "wpf", "alias-folder: alpha loaded from folder beta is offered alpha 2.0, never beta 3.0, and not as a new install"),
     # The sign-in grant is asked under the row's folder, which the store's gate never checks.
     ("bd-w7-options-ui-1: the sign-in grant is keyed by the row's folder (N-audit-1106-257)", MODULESPANE,
      "                string grantId = string.IsNullOrWhiteSpace(info.Id) ? id : info.Id.Trim();\n",

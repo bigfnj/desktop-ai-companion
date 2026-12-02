@@ -1261,10 +1261,12 @@ Assert-True (
 # a build output ships no bundled pets, so a runtime assertion over installed pets passes vacuously on a
 # clean runner -- the same "a correct function nobody wires up" hole that let ScaleVelocity ship unguarded.
 $petCatalogSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\CompanionCatalog.cs') -Raw
+# Re-pointed by lane 1201-pfhost (F-A41): the resolver takes its roots and reports an unreadable header, so a failed read
+# is not cached by id.
 Assert-True (
-    $petCatalogSource -match 'string resolved = DisplayName\(id, ReadHeaderNameForId\(id\)\);' -and
-    $petCatalogSource -match 'private static string ReadHeaderNameForId\(string id\)' -and
-    $petCatalogSource -match 'return ReadHeaderName\(path\);'
+    $petCatalogSource -match 'string resolved = DisplayName\(id, ReadHeaderNameForId\(id, libraryRoot, bundledRoot, out unavailable\)\);' -and
+    $petCatalogSource -match 'private static string ReadHeaderNameForId\(string id, string libraryRoot, string bundledRoot, out bool unavailable\)' -and
+    $petCatalogSource -match 'return ReadHeaderName\(path, out unavailable\);'
 ) 'the id-only resolver reads the pet header rather than falling straight to the folder id'
 
 # Replacing a pet's animations.xml must drop every per-id cache keyed off it.
@@ -1828,7 +1830,7 @@ $confirmUpdateCode = Get-MethodBody $modulesPaneHelpersCode 'private bool Confir
 $stageUpdateCode = Get-MethodBody $modulesPaneHelpersCode 'private async Task<string> StageUpdateAsync(' $modulesPaneMemberStops
 $liveSeamsCode = Get-MethodBody $modulesPaneHelpersCode 'internal static ModulesPaneSeams Live()' $modulesPaneMemberStops
 $consentIndex = $updateCode.IndexOf('ConfirmUpdatePermissions(module, installed, out added)')
-$downloadIndex = $updateCode.IndexOf('StageUpdateAsync(module, _netCts.Token)')
+$downloadIndex = $updateCode.IndexOf('StageUpdateAsync(module, folder, _netCts.Token)')
 Assert-True ($consentIndex -ge 0 -and $confirmUpdateCode -cmatch 'ModulePermissionConsent\.NewlyRequested\(') (
     'the module update path consults ModulePermissionConsent at all')
 Assert-True ($downloadIndex -ge 0 -and $stageUpdateCode -cmatch '_seams\.DownloadVerified\(module, token\)' -and
@@ -2366,9 +2368,20 @@ $refreshStampBody = Get-MethodBody $optionsWindowCodeHost 'private static async 
 $openReleasesBody = Get-MethodBody $optionsWindowCodeHost 'private static void OpenReleasesPage(string runningVersion)' `
     @("`n        private ", "`n        internal ", "`n        public ", "`n        protected ")
 Assert-True ($refreshStampBody.Length -gt 0 -and $openReleasesBody.Length -gt 0) 'RefreshUpdateStampAsync and OpenReleasesPage were located'
+# Since F-A40 the link is a Hyperlink inside the stamp, made once per stamp in MarkAsUpdateLink and kept in its Tag: the ONE
+# attach must sit inside that creation guard (create, attach, keep, in that order), nothing may attach a mouse-up handler to
+# the stamp again, and the refresh attaches nothing.
+$markLinkBody = Get-MethodBody $optionsWindowCodeHost 'private static void MarkAsUpdateLink(TextBlock label, string runningVersion, string text)' `
+    @("`n        private ", "`n        internal ", "`n        public ", "`n        protected ")
+$linkCreated = $markLinkBody.IndexOf('if (link == null)')
+$linkAttached = $markLinkBody.IndexOf('link.Click += delegate { OpenReleasesPage(runningVersion); };')
+$linkKept = $markLinkBody.IndexOf('label.Tag = link;')
 Assert-True (
-    ([regex]::Matches($optionsWindowCodeHost, 'MouseLeftButtonUp \+=')).Count -eq 1 -and
-    $refreshStampBody -cnotmatch 'MouseLeftButtonUp' -and
+    $markLinkBody.Length -gt 0 -and
+    ([regex]::Matches($optionsWindowCodeHost, 'MouseLeftButtonUp \+=')).Count -eq 0 -and
+    ([regex]::Matches($optionsWindowCodeHost, 'Click \+= delegate \{ OpenReleasesPage\(')).Count -eq 1 -and
+    $linkCreated -ge 0 -and $linkCreated -lt $linkAttached -and $linkAttached -lt $linkKept -and
+    $refreshStampBody -cnotmatch 'Click \+=' -and
     $refreshStampBody -cnotmatch 'Process\.Start'
 ) 'the footer update stamp attaches exactly one click handler, and the interactive refresh only restyles it'
 Assert-True (
@@ -2479,7 +2492,7 @@ Assert-True (
 $modulesPaneCodeHost = Remove-LineComments $modulesPaneSource
 $installBody = Get-MethodBody $modulesPaneCodeHost 'private async Task InstallModuleAsync(CatalogModule module, Button install)' `
     @("`n        private ", "`n        internal ", "`n        public ")
-$updateBody = Get-MethodBody $modulesPaneCodeHost 'private async Task UpdateModuleAsync(CatalogModule module, Button update, ModuleInfo installed)' `
+$updateBody = Get-MethodBody $modulesPaneCodeHost 'private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update, ModuleInfo installed)' `
     @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($installBody.Length -gt 0 -and $updateBody.Length -gt 0) 'InstallModuleAsync and UpdateModuleAsync were located'
 $installExtract = $installBody.LastIndexOf('ZipFile.ExtractToDirectoryAsync(zipStream, stagedHere, true, _netCts.Token)')
@@ -4582,9 +4595,9 @@ $updatePathPaneCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $
 $updatePathStops = @("`n        private ", "`n        internal ", "`n        public ")
 $liveSeamsWiring = Get-MethodBody $updatePathPaneCode 'internal static ModulesPaneSeams Live()' $updatePathStops
 $updatePathBodies = @(@(
-        'private async Task UpdateModuleAsync(CatalogModule module, Button update, ModuleInfo installed)',
+        'private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update, ModuleInfo installed)',
         'private bool ConfirmUpdatePermissions(CatalogModule module, ModuleInfo installed, out ModulePermissions added)',
-        'private async Task<string> StageUpdateAsync(CatalogModule module, CancellationToken token)',
+        'private async Task<string> StageUpdateAsync(CatalogModule module, string folder, CancellationToken token)',
         'private async Task UpdateAllAsync()',
         'private void RestartToApply(int changes)') |
     ForEach-Object { Get-MethodBody $updatePathPaneCode $_ $updatePathStops })
@@ -4792,8 +4805,9 @@ Assert-True (
 Assert-True (
     $insightModuleAfterFetch -cmatch 'int refusedModules = catalog\.RefusedCount\(CatalogRejection\.Module\);' -and
     ([regex]::Matches($insightModuleAfterFetch, 'SetModuleUpdateResult\(')).Count -eq 1 -and
-    $insightModuleAfterFetch -cmatch 'if \(refusedModules == 0\) data\.SetModuleUpdateResult\(DateTimeOffset\.UtcNow\);'
-) 'catalog-insight: the weekly module check stamps itself done only when no module entry was refused'
+    $insightModuleAfterFetch -cmatch 'string notStamped = ModuleCheckNotStampedLine\(refusedModules, unreadableModules\);' -and
+    $insightModuleAfterFetch -cmatch 'if \(notStamped == null\) data\.SetModuleUpdateResult\(DateTimeOffset\.UtcNow\);'
+) 'catalog-insight: the weekly module check stamps itself done only when no module entry was refused (nor any loaded module unreadable, F-A38)'
 
 # A failed fetch is said in its own case's words wherever the panes say it. Both catch sites of the Modules pane (the
 # on-open fetch, which used to swallow everything, and the Check button) hand the failure to ShowFetchFailure, and the
@@ -5386,7 +5400,7 @@ $hrtSpeaker = Get-MethodBody $hrtStartUp 'internal FormCompanion DefaultSpeaker(
 $hrtDrop = Get-MethodBody $hrtStartUp 'private FormCompanion PickDropSubject()' $hrtStops
 Assert-True ($hrtModuleCheck.Length -gt 0 -and $hrtScan.Length -gt 0 -and $hrtSpeaker.Length -gt 0 -and $hrtDrop.Length -gt 0) (
     'host-runtime: EvaluateModuleUpdateCheck, BlockedMonitors, DefaultSpeaker and PickDropSubject were all found')
-Assert-True ($hrtModuleCheck -cmatch 'ModuleUpdateScan\.FindUpdates\(\s*catalog, modules, Application\.ProductVersion, needsNewerApp\);') (
+Assert-True ($hrtModuleCheck -cmatch 'ModuleUpdateScan\.FindUpdates\(\s*catalog, modules, Application\.ProductVersion, needsNewerApp, out unreadableModules\);') (
     'host-runtime: the weekly module check asks FindUpdates with the running host version, so it announces only what this host can run')
 Assert-True ($hrtScan -cmatch 'decider\.Offer\(hWnd, Rectangle\.FromLTRB\(r\.Left, r\.Top, r\.Right, r\.Bottom\), ExtendedStyle\(hWnd\), IsFramedMaximised\(hWnd\)\);') (
     "host-runtime: the fullscreen enumeration offers each window's extended style and whether it is a framed maximized window, so a click-through overlay passes to the window beneath and a maximized window is never fullscreen")

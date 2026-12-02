@@ -99,6 +99,34 @@ namespace DesktopAICompanion.Plugins
         internal static void MarkForUpdate(string moduleId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(moduleId)) return;
+            // The marker's writers and its launch consumer take turns, across instances (marathon 2026-12-01, F-A33).
+            IDisposable held = MarkerLock(markerPath);
+            if (held == null)
+                throw new IOException("Another copy of the app is working on the list of updates waiting for the next " +
+                    "start, so this one was not queued. Try the update again in a moment.");
+            using (held) MarkForUpdateLocked(moduleId, markerPath, beforeReRead);
+        }
+
+        /// <summary>
+        /// The update marker's cross-instance lock (marathon 2026-12-01, F-A33): held by every write of the marker and by
+        /// the launch consumer from its snapshot to its final rewrite. Without it, a sibling instance that queued an update
+        /// while the consumer was swapping (another module, or the same module again once its first swap had landed) saw
+        /// its line erased when the consumer rewrote or deleted the marker from its old snapshot: the next launch applied
+        /// nothing and the payload was stranded. Codex A's alpha-twice case: an id-only reconciliation cannot tell the second
+        /// alpha request from the first, so the writes are serialized instead. Null when it could not be had in time.
+        /// </summary>
+        internal static IDisposable MarkerLock(string markerPath)
+        {
+            return DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
+                DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleUpdateMarker", markerPath),
+                markerPath, MarkerLockTimeoutMilliseconds);
+        }
+
+        internal const int MarkerLockTimeoutMilliseconds = 10000;
+
+        private static void MarkForUpdateLocked(string moduleId, string markerPath, Action beforeReRead)
+        {
+            if (string.IsNullOrWhiteSpace(moduleId)) return;
             ModuleUpdateDirectories.RequireName(moduleId);
             List<string> known = ReadIds(markerPath);
             for (int reRead = 0; known == null && reRead < MarkerReReads; reRead++)
@@ -158,6 +186,23 @@ namespace DesktopAICompanion.Plugins
         internal static readonly TimeSpan AbandonedStagingAge = TimeSpan.FromHours(1);
 
         internal static void ProcessPending(
+            string modulesRoot,
+            string stagingRoot,
+            string markerPath,
+            Action<string> log)
+        {
+            // Under the marker's lock from the snapshot to the final rewrite (F-A33), so a sibling's update queued meanwhile
+            // waits and lands after the rewrite, for the next launch, instead of being erased by it.
+            IDisposable held = MarkerLock(markerPath);
+            if (held == null)
+            {
+                if (log != null) log("another copy of the app holds the update marker; nothing is swapped or swept this launch");
+                return;
+            }
+            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);
+        }
+
+        private static void ProcessPendingLocked(
             string modulesRoot,
             string stagingRoot,
             string markerPath,

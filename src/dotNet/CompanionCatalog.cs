@@ -107,6 +107,12 @@ namespace DesktopAICompanion
         /// </summary>
         internal static string DisplayNameForId(string id)
         {
+            return DisplayNameForId(id, AppPaths.LibraryPetsDirectory, AppPaths.BundledPetsDirectory);
+        }
+
+        /// <summary>As <see cref="DisplayNameForId(string)"/> over the roots given: the self-test's seam (F-A41).</summary>
+        internal static string DisplayNameForId(string id, string libraryRoot, string bundledRoot)
+        {
             if (string.IsNullOrEmpty(id)) return PrettyName(id);
             // The built-in has no folder to read a header from, and PrettyName upper-cases the first letter
             // of a folder id -- so the default pet would read "ESheep". Return the id's own casing.
@@ -115,8 +121,12 @@ namespace DesktopAICompanion
             lock (HeaderNameCache)
                 if (HeaderNameCache.TryGetValue(id, out cached)) return cached;
 
-            string resolved = DisplayName(id, ReadHeaderNameForId(id));
-            lock (HeaderNameCache) HeaderNameCache[id] = resolved;
+            bool unavailable;
+            string resolved = DisplayName(id, ReadHeaderNameForId(id, libraryRoot, bundledRoot, out unavailable));
+            // A header that could not be READ is not cached (marathon 2026-12-01, F-A41): this cache is cleared only by
+            // Forget or a restart, so one held read used to show the folder label for the rest of the session.
+            if (!unavailable)
+                lock (HeaderNameCache) HeaderNameCache[id] = resolved;
             return resolved;
         }
 
@@ -150,15 +160,16 @@ namespace DesktopAICompanion
 
         /// <summary>The pet's own header name, located the same way <see cref="TryReadPetXml"/> locates its
         /// xml (library root first, then bundled), or null when the pet is not on disk.</summary>
-        private static string ReadHeaderNameForId(string id)
+        private static string ReadHeaderNameForId(string id, string libraryRoot, string bundledRoot, out bool unavailable)
         {
+            unavailable = false;
             if (!SecureDownload.IsSafeId(id)) return null;
-            foreach (string root in new[] { AppPaths.LibraryPetsDirectory, AppPaths.BundledPetsDirectory })
+            foreach (string root in new[] { libraryRoot, bundledRoot })
             {
                 if (string.IsNullOrEmpty(root)) continue;
                 string path = Path.Combine(root, id, "animations.xml");
                 if (!File.Exists(path)) continue;
-                return ReadHeaderName(path);
+                return ReadHeaderName(path, out unavailable);
             }
             return null;
         }
@@ -193,6 +204,16 @@ namespace DesktopAICompanion
         /// </summary>
         internal static string ReadHeaderName(string xmlPath)
         {
+            bool unavailable;
+            return ReadHeaderName(xmlPath, out unavailable);
+        }
+
+        /// <summary>As <see cref="ReadHeaderName(string)"/>, saying whether the file could not be read (F-A41). A failed read
+        /// throws out of ReadHeaderNameUncached before the cache store below, so it answers null without being cached and
+        /// the next look reads the file again; a header that was read and holds no name is cached as before.</summary>
+        private static string ReadHeaderName(string xmlPath, out bool unavailable)
+        {
+            unavailable = false;
             try
             {
                 var info = new FileInfo(xmlPath);
@@ -209,7 +230,7 @@ namespace DesktopAICompanion
                     HeaderByPath[xmlPath] = new CachedHeader { WrittenUtc = writtenUtc, Length = length, Name = name };
                 return name;
             }
-            catch { return null; }
+            catch { unavailable = true; return null; }
         }
 
         private sealed class CachedHeader { public DateTime WrittenUtc; public long Length; public string Name; }
@@ -226,14 +247,53 @@ namespace DesktopAICompanion
         /// </summary>
         internal const int HeaderReadBoundChars = CompanionXmlValidator.MaximumIconBytes * 4 / 3 + 70 * 1024;
 
+        /// <summary>Throws on an I/O failure (marathon 2026-12-01, F-A41). It used to answer null, the answer for a header with
+        /// no name, and the caller cached that null under the file's length and write time, which a transient hold (an
+        /// antivirus or sync client) does not change, so the pet showed its folder label for the rest of the session.</summary>
         private static string ReadHeaderNameUncached(string xmlPath)
         {
-            try
+            HeaderFileReads++;
+            // The FILE is read as XML, through a reader bounded where ReadHeaderText stops (F-A42, Codex A's case): a comment
+            // inside the header holding a literal </header> cut ReadHeaderText's raw scan short in its first 32K chunk, and
+            // the name behind the comment was lost. A file not readable as XML up to its header falls back to that scan.
+            using (var file = new StreamReader(xmlPath, Encoding.UTF8, true))
+            using (var bounded = new BoundedTextReader(file, HeaderReadBoundChars))
             {
-                HeaderFileReads++;
-                return HeaderNameFromText(ReadHeaderText(xmlPath));
+                string petname, title;
+                if (TryReadHeaderElements(bounded, out petname, out title)) return HeaderNameOf(petname, title);
             }
-            catch { return null; }
+            return HeaderNameFromText(ReadHeaderText(xmlPath));
+        }
+
+        /// <summary>A reader that hands out at most <c>bound</c> characters of another (F-A42): the header read's limit.</summary>
+        private sealed class BoundedTextReader : TextReader
+        {
+            private readonly TextReader _inner;
+            private int _left;
+
+            public BoundedTextReader(TextReader inner, int bound)
+            {
+                _inner = inner;
+                _left = bound;
+            }
+
+            public override int Peek() { return _left > 0 ? _inner.Peek() : -1; }
+
+            public override int Read()
+            {
+                if (_left <= 0) return -1;
+                int c = _inner.Read();
+                if (c >= 0) _left--;
+                return c;
+            }
+
+            public override int Read(char[] buffer, int index, int count)
+            {
+                if (_left <= 0) return 0;
+                int n = _inner.Read(buffer, index, Math.Min(count, _left));
+                if (n > 0) _left -= n;
+                return n;
+            }
         }
 
         /// <summary>The start of an animations.xml up to its &lt;/header&gt; (or the bound): what the header name and the
@@ -272,10 +332,94 @@ namespace DesktopAICompanion
         internal static string HeaderNameFromText(string text)
         {
             if (string.IsNullOrEmpty(text)) return null;
-            string name = Between(text, "<petname>", "</petname>");
+            string petname, title;
+            using (var source = new StringReader(text))
+                if (!TryReadHeaderElements(source, out petname, out title))
+                {
+                    // Not readable as XML up to its header (a damaged or hand-cut text): the literal search, as before.
+                    petname = DecodeEntities(Between(text, "<petname>", "</petname>"));
+                    title = DecodeEntities(Between(text, "<title>", "</title>"));
+                }
+            return HeaderNameOf(petname, title);
+        }
+
+        /// <summary>
+        /// The header's petname and title, read as XML (marathon 2026-12-01, F-A42): forward-only, DTDs ignored and nothing
+        /// resolved, comments and processing instructions skipped, stopping at the header's end element. The literal
+        /// search this replaces took a commented-out name before the real one, left a character reference ("R&amp;#38;D")
+        /// literal and returned a CDATA name as its markup. False when the reader never reached a header element (the
+        /// caller then searches literally); once inside the header, damage further on keeps what was read before it.
+        /// </summary>
+        private static bool TryReadHeaderElements(TextReader source, out string petname, out string title)
+        {
+            petname = null;
+            title = null;
+            bool inHeader = false;
+            var settings = new System.Xml.XmlReaderSettings
+            {
+                DtdProcessing = System.Xml.DtdProcessing.Ignore,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+                CloseInput = false,
+                MaxCharactersFromEntities = 1024,
+            };
+            try
+            {
+                using (System.Xml.XmlReader xml = System.Xml.XmlReader.Create(source, settings))
+                {
+                    int headerDepth = -1;
+                    while (xml.Read())
+                    {
+                        if (headerDepth < 0)
+                        {
+                            if (xml.NodeType == System.Xml.XmlNodeType.Element && xml.LocalName == "header")
+                            {
+                                inHeader = true;
+                                if (xml.IsEmptyElement) break;
+                                headerDepth = xml.Depth;
+                            }
+                            continue;
+                        }
+                        if (xml.NodeType == System.Xml.XmlNodeType.EndElement && xml.Depth == headerDepth) break;
+                        if (xml.NodeType != System.Xml.XmlNodeType.Element) continue;
+                        if (xml.LocalName == "petname" && petname == null) petname = ReadTextContent(xml);
+                        else if (xml.LocalName == "title" && title == null) title = ReadTextContent(xml);
+                    }
+                }
+            }
+            catch (System.Xml.XmlException) { }
+            return inHeader;
+        }
+
+        /// <summary>
+        /// An element's text, taken AT its end element, before the reader moves on (F-A42, Codex A's case).
+        /// ReadElementContentAsString moves past the end element first, skipping any comment that follows, so a long comment
+        /// straight after &lt;/petname&gt; ran the read into its bound and the petname was lost to the title. Null when the
+        /// text ends inside the element.
+        /// </summary>
+        private static string ReadTextContent(System.Xml.XmlReader xml)
+        {
+            if (xml.IsEmptyElement) return "";
+            int depth = xml.Depth;
+            var text = new StringBuilder();
+            while (xml.Read())
+            {
+                if (xml.NodeType == System.Xml.XmlNodeType.EndElement && xml.Depth == depth) return text.ToString();
+                if (xml.NodeType == System.Xml.XmlNodeType.Text || xml.NodeType == System.Xml.XmlNodeType.CDATA ||
+                    xml.NodeType == System.Xml.XmlNodeType.Whitespace || xml.NodeType == System.Xml.XmlNodeType.SignificantWhitespace)
+                    text.Append(xml.Value);
+            }
+            return null;
+        }
+
+        /// <summary>The header name from its petname and title: the petname, else the title minus a legacy " (converted)".</summary>
+        private static string HeaderNameOf(string petname, string title)
+        {
+            string name = petname;
             if (string.IsNullOrWhiteSpace(name))
             {
-                name = Between(text, "<title>", "</title>");
+                name = title;
                 // LEGACY. The converter no longer appends this -- it decorated a title the Author line
                 // already explained, and stripping it here to get a usable label is what proved it was
                 // noise. Kept because a skin someone converted with an older Companion Studio still
@@ -286,7 +430,7 @@ namespace DesktopAICompanion
                     name = name.Substring(0, name.Length - suffix.Length);
             }
             if (string.IsNullOrWhiteSpace(name)) return null;
-            return DecodeEntities(name.Trim());
+            return name.Trim();
         }
 
         private static string Between(string s, string open, string close)
@@ -302,6 +446,7 @@ namespace DesktopAICompanion
         // does not collapse to "<").
         private static string DecodeEntities(string s)
         {
+            if (s == null) return null;
             return s.Replace("&lt;", "<").Replace("&gt;", ">").Replace("&quot;", "\"")
                     .Replace("&apos;", "'").Replace("&amp;", "&");
         }
@@ -406,9 +551,13 @@ namespace DesktopAICompanion
             {
                 if (list.Count > maxPets) break;
                 string folder = Path.GetFileName(directory);
-                if (!SecureDownload.IsSafeId(folder) || !seen.Add(folder)) continue;
+                if (!SecureDownload.IsSafeId(folder) || seen.Contains(folder)) continue;
                 string xmlPath = Path.Combine(directory, "animations.xml");
                 if (!File.Exists(xmlPath)) continue;
+                // Seen only once its folder holds the pet document (marathon 2026-12-01, F-A39): marked before the check, an
+                // empty or damaged bundled folder hid the library's complete copy of the same id from every list, while
+                // TryReadPetXml still read that copy by id. Two complete copies: the bundled one still wins, as before.
+                seen.Add(folder);
                 list.Add(new CompanionInfo
                 {
                     Id = folder,

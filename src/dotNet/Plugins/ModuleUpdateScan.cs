@@ -40,9 +40,20 @@ namespace DesktopAICompanion.Plugins
                 if (m == null || !string.Equals(m.Id, moduleId, StringComparison.OrdinalIgnoreCase)) continue;
                 Version offered;
                 if (!Version.TryParse((m.Version ?? "").Trim(), out offered)) return null;
-                return offered > installed ? m : null;
+                return Padded(offered) > Padded(installed) ? m : null;
             }
             return null;
+        }
+
+        /// <summary>
+        /// The version with an absent build or revision read as 0, as the app's own comparer reads it
+        /// (AppUpdateCheck.ParseVersion). System.Version reads an absent component as -1, so 1.2.0.0 compared newer than
+        /// 1.2.0 and 1.2.0 newer than 1.2, and a catalog entry spelt with one more part than the module reports was offered
+        /// for ever: accepting it installs a module reporting the same version (marathon 2026-12-01, F-A43).
+        /// </summary>
+        private static Version Padded(Version v)
+        {
+            return new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
         }
 
         /// <summary>
@@ -62,14 +73,31 @@ namespace DesktopAICompanion.Plugins
         internal static List<ModuleUpdateOffer> FindUpdates(
             RemoteCatalog catalog, IEnumerable<IModule> loadedModules, string hostVersion, List<string> needsNewerApp)
         {
+            int unreadable;
+            return FindUpdates(catalog, loadedModules, hostVersion, needsNewerApp, out unreadable);
+        }
+
+        /// <summary>As above, counting in <paramref name="unreadable"/> the loaded modules whose metadata getter threw (F-A38
+        /// rework). Such a scan is INCOMPLETE, as one with a refused catalog entry is: the weekly caller announces what it
+        /// found but does not stamp the week, so the next tick asks again once the module can say what it is.</summary>
+        internal static List<ModuleUpdateOffer> FindUpdates(
+            RemoteCatalog catalog, IEnumerable<IModule> loadedModules, string hostVersion, List<string> needsNewerApp,
+            out int unreadable)
+        {
+            unreadable = 0;
             var offers = new List<ModuleUpdateOffer>();
             if (catalog == null || loadedModules == null) return offers;
             foreach (IModule module in loadedModules)
             {
-                if (module == null || module.Info == null) continue;
-                CatalogModule newer = FindUpdate(catalog, module.Info.Id, module.Info.Version);
+                // Read once, inside this module's own try (marathon 2026-12-01, F-A38): Info is a third-party getter, and one
+                // that threw after admission aborted the whole weekly scan, so every other module lost its offer too.
+                ModuleInfo info;
+                try { info = module == null ? null : module.Info; }
+                catch { unreadable++; continue; }
+                if (info == null) continue;
+                CatalogModule newer = FindUpdate(catalog, info.Id, info.Version);
                 if (newer == null) continue;
-                var offer = new ModuleUpdateOffer { Offered = newer, InstalledVersion = module.Info.Version };
+                var offer = new ModuleUpdateOffer { Offered = newer, InstalledVersion = info.Version };
                 string requirement;
                 if (!ModuleHostRequirement.IsSatisfied(hostVersion, newer.MinHostVersion, out requirement))
                 {

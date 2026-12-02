@@ -119,22 +119,19 @@ namespace DesktopAICompanion.Wpf
             // request: opening Preferences must not wait on the network, and must work offline.
             string runningVersion = System.Windows.Forms.Application.ProductVersion;
             string latestKnown = Program.MyData != null ? Program.MyData.GetAppUpdateLatestVersion() : "";
-            bool offersUpdate = AppUpdateCheck.OffersUpdate(runningVersion, latestKnown);
             var version = new TextBlock
             {
-                Text = AppUpdateCheck.FooterText(runningVersion, latestKnown),
                 Foreground = new SolidColorBrush(Color.FromRgb(0x80, 0x80, 0x80)),   // a hint until there is something to click
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(4, 0, 0, 0),
             };
-            if (offersUpdate) MarkAsUpdateLink(version);
-            // ONE handler, attached whether or not an update is on offer, deciding at click time (F373).
-            // This constructor and the interactive refresh each attached their own copy when both saw an
-            // update: with a stale cache (the weekly launch check saw 1.9.8, the refresh finds 1.9.9) the
-            // two texts differed, the refresh's early return did not fire, and every click opened the
-            // releases page twice. A handler that re-reads the cached answer is inert for a plain "v1.9.7"
-            // stamp, so attaching it once is safe, and the refresh only restyles the label.
-            version.MouseLeftButtonUp += delegate { OpenReleasesPage(runningVersion); };
+            // Painted by the method the interactive refresh uses: the plain version hint, or, while a newer version is on
+            // offer, a real Hyperlink inside the stamp (marathon 2026-12-01, F-A40). The link used to be this TextBlock
+            // restyled, with a mouse-up handler as its only gesture: not focusable, an automation peer of type Text with no
+            // Invoke, so the one place an app update is offered could not be reached by keyboard or invoked by assistive
+            // technology. A Hyperlink takes Tab focus, answers Enter and exposes Invoke, and all three raise its ONE Click,
+            // attached when MarkAsUpdateLink first makes the link and re-reading the cached answer at click time (F373).
+            ApplyRefreshedStamp(version, runningVersion, latestKnown);
             DockPanel.SetDock(version, Dock.Left);
             bottomBar.Children.Add(version);
 
@@ -238,12 +235,50 @@ namespace DesktopAICompanion.Wpf
             return item;
         }
 
-        /// <summary>Restyle the footer stamp as a link: something to click, not a hint.</summary>
-        private static void MarkAsUpdateLink(TextBlock label)
+        /// <summary>
+        /// The footer stamp as a link to the releases page: ONE Hyperlink per stamp, made here the first time and kept in the
+        /// stamp's Tag, so its single Click handler is the only one however often the stamp is repainted (F373), and a
+        /// repaint with the same text leaves the link (and any keyboard focus on it) where it is (F-A40). Mouse, Enter and
+        /// UI Automation's Invoke all raise that Click.
+        /// </summary>
+        private static void MarkAsUpdateLink(TextBlock label, string runningVersion, string text)
         {
-            label.Foreground = new SolidColorBrush(Color.FromRgb(0x4D, 0x9B, 0xE8));
+            var link = label.Tag as System.Windows.Documents.Hyperlink;
+            if (link == null)
+            {
+                link = new System.Windows.Documents.Hyperlink();
+                link.Click += delegate { OpenReleasesPage(runningVersion); };
+                label.Tag = link;
+            }
+            bool showing = label.Inlines.Count == 1 && ReferenceEquals(label.Inlines.FirstInline, link) &&
+                string.Equals(StampText(link), text, StringComparison.Ordinal);
+            if (!showing)
+            {
+                link.Inlines.Clear();
+                link.Inlines.Add(new System.Windows.Documents.Run(text));
+                label.Inlines.Clear();
+                label.Inlines.Add(link);
+            }
+            var blue = new SolidColorBrush(Color.FromRgb(0x4D, 0x9B, 0xE8));
+            const string tip = "A newer version is available — open the releases page";
+            link.Foreground = blue;
+            link.ToolTip = tip;
+            System.Windows.Automation.AutomationProperties.SetName(link, text + ": a newer version is available, open the releases page");
+            label.Foreground = blue;
             label.Cursor = System.Windows.Input.Cursors.Hand;
-            label.ToolTip = "A newer version is available — open the releases page";
+            label.ToolTip = tip;
+        }
+
+        /// <summary>The text the footer stamp shows. TextBlock.Text does not follow inlines added in code (it keeps the last
+        /// value it was SET to), so the link's text is read from the content itself.</summary>
+        internal static string StampText(TextBlock label)
+        {
+            return label == null ? null : new System.Windows.Documents.TextRange(label.ContentStart, label.ContentEnd).Text;
+        }
+
+        private static string StampText(System.Windows.Documents.Hyperlink link)
+        {
+            return new System.Windows.Documents.TextRange(link.ContentStart, link.ContentEnd).Text;
         }
 
         /// <summary>The footer stamp as the plain version hint the constructor builds: muted, no hand, no tooltip.</summary>
@@ -448,12 +483,9 @@ namespace DesktopAICompanion.Wpf
             string text = AppUpdateCheck.FooterText(runningVersion, latest);
             if (AppUpdateCheck.OffersUpdate(runningVersion, latest))
             {
-                // Already showing it (the cached answer was current) — nothing to redraw.
-                if (string.Equals(label.Text, text, StringComparison.Ordinal)) return;
-                // Restyle only. The click handler was attached once, in the constructor, and reads the
-                // cached answer when clicked (F373).
-                label.Text = text;
-                MarkAsUpdateLink(label);
+                // Restyle only: the link and its one click handler are made once per stamp, and the click reads the
+                // cached answer (F373); a stamp already showing this text is left as it is (F-A40).
+                MarkAsUpdateLink(label, runningVersion, text);
                 return;
             }
             // The offer was withdrawn (a catalog that rolled back, or the running build caught up): the stamp goes back
