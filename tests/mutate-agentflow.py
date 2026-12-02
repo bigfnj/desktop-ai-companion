@@ -675,7 +675,7 @@ CASES = (
     (
         "a very long command is not capped",
         FEED,
-        '            return flat.Length <= Max ? flat : flat.Substring(0, Max - 1) + "\u2026";',
+        '            if (flat.Length <= Max) return flat;',
         "            return flat;",
         "a very long command is capped",
     ),
@@ -3442,6 +3442,13 @@ CASES = (
         "                !grew && _readTo > 0 && resetReason == null && writtenUtc != _checkedUtc;\n",
         "                !grew && _readTo > 0 && resetReason == null && writtenUtc != _writtenUtc;\n",
         "(F-A11) a same-length replacement whose first open failed is caught on the next poll",
+    ),
+    (
+        "lane 1201-afaudit F-A13: the approvals card cuts inside a surrogate pair",
+        FEED,
+        "            if (char.IsHighSurrogate(flat[keep - 1])) keep--;\n",
+        "            // no surrogate check\n",
+        "(F-A13) a cut that would end inside a surrogate pair drops the whole character instead",
     ),
 )
 

@@ -7194,6 +7194,17 @@ namespace DesktopAICompanion.AgentFlow
             probe.Check("WITNESS a very long command is capped, and says it was cut",
                 longOne.Render().Length < 200
                 && longOne.Render().IndexOf('\u2026') > 0);
+            // F-A13: the cut never splits a surrogate pair. 68 letters, an emoji (two UTF-16 units, at 68 and 69) and one
+            // letter is 71 units, and the 69 kept used to end on the emoji's high half. The control is the same length with
+            // the emoji one unit earlier (67 letters, emoji, two letters), so its pair ends inside the 69 and stays whole.
+            string wrench = char.ConvertFromUtf32(0x1F527);
+            string acrossPair = ApprovalFeed.OneLine(new string('a', 68) + wrench + "b");
+            string beforePair = ApprovalFeed.OneLine(new string('a', 67) + wrench + "bb");
+            probe.Check("(F-A13) a cut that would end inside a surrogate pair drops the whole character instead",
+                acrossPair == new string('a', 68) + "\u2026");
+            probe.Check("WITNESS (F-A13) both inputs are 71 UTF-16 units and both are cut, and a pair that ends inside the cut stays whole",
+                (new string('a', 68) + wrench + "b").Length == 71 && (new string('a', 67) + wrench + "bb").Length == 71
+                && beforePair == new string('a', 67) + wrench + "\u2026");
 
             // ---- the containment ------------------------------------------------------
             // A real scan, through the real detector, against a transcript carrying a command
