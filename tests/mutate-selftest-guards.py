@@ -33253,10 +33253,13 @@ CASES += (
      # other.
      # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
      # other.
+     # Measured again (marathon-1201 tick round three, r3k-blc, the regrade on e5971aba with the commit-4 fixup): a
+     # 4-label owner; the legs added since also fail with this mutant.
      (
         'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
         'tick variant: an uninstall removes only the members the record names, and one that fails part way is finished by the next',
         'catalog install: R3 a set-aside records the operation it was for: an update of an installed companion, an install of an interrupted download',
+        'catalog install: R3 a first install interrupted at its commit stays an install through a set-aside',
      )),
     ('bl/c: a cancel leaves its emptied folder behind (re-review 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
@@ -33317,10 +33320,13 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
      # other.
+     # Measured again (marathon-1201 tick round three, r3k-blc, the regrade on e5971aba with the commit-4 fixup): a
+     # 4-label owner; the legs added since also fail with this mutant.
      (
         'tick variant: a failure on the last write leaves the install open, and a retry writes the same ids and finishes',
         'tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it',
         "catalog install: 5 a migration interrupted after the helper's row resumes asking nothing and finishes with exactly the rows it wrote",
+        'catalog install: R3 a retried first install interrupted at its commit is still an install',
      )),
     ('bl/c: removals ignore what the record says this entry installed (review 2, 3, 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
@@ -33380,8 +33386,14 @@ CASES += (
      # other.
      # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
      # other.
+     # Measured again (marathon-1201 tick round three, r3k-r4, the regrade on e5971aba with the commit-4 fixup): a
+     # 7-label owner; the legs added since also fail with this mutant.
      (
         'catalog install: 4 a member edited just before its removal is kept and listed as changed',
+        "catalog install: R3 an unreleased build's record changed before its removal undoes the set-aside",
+        'catalog install: R3 a set-aside it cannot take back keeps its copy and says so',
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified',
         'catalog install: RemoveIfUnchanged keeps a file whose bytes are not the ones it was given',
         'catalog install: a file edited after the last check is kept as animations.xml.kept-1 when the replace displaces it',
      )),
@@ -33772,6 +33784,71 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: R3 the peer acts only inside this run's fixture by real path"),
+    # ---- lane bl/c r6 pane ----
+    # Codex B's review of 70a14189 (marathon-1201 tick round three): partial results shown in full, the set-aside's
+    # refusal text, and the one locked plain-folder delete. "bl/c r6 pane:" for one --only.
+    ("bl/c r6 pane: an incomplete uninstall's result has no list",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (outcome.Left.Count > 0)\n'
+     b'                sb.Append("\\n\\nLeft in your companion library for you to remove:\\n").Append(LeftList(outcome.Left))\n'
+     b'                  .Append("They are in ").Append(libraryRoot).Append(\'.\');\n'
+     b'            if (outcome.Tombstone)',
+     b'            if (outcome.Left.Count > 0 && outcome.Complete)\n'
+     b'                sb.Append("\\n\\nLeft in your companion library for you to remove:\\n").Append(LeftList(outcome.Left))\n'
+     b'                  .Append("They are in ").Append(libraryRoot).Append(\'.\');\n'
+     b'            if (outcome.Tombstone)',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 an uninstall that stops part way says why once and lists every file it left'),
+    ('bl/c r6 pane: the stopped uninstall repeats its retry sentence',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                stop = RemoveRows(entry, removals, record, guard, seams, outcome, givenUp);\n'
+     b'                if (stop != null) { outcome.Error = stop; return; }\n',
+     b'                stop = RemoveRows(entry, removals, record, guard, seams, outcome, givenUp);\n'
+     b'                if (stop != null) { outcome.Error = stop + ". Nothing more was removed; Uninstall again to finish"; return; }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 an uninstall that stops part way says why once and lists every file it left'),
+    ('bl/c r6 pane: a stopped cancel lists nothing',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (outcome.Left.Count > 0)\n'
+     b'                    stopped.Append(',
+     b'                if (outcome.Left.Count < 0)\n'
+     b'                    stopped.Append(',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a cancel that stops part way lists every file it left'),
+    ('bl/c r6 pane: a stopped download says nothing was changed after a set-aside',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (outcome.SetAsideAs != null)\n',
+     b'            if (outcome.SetAsideAs == "\\0")\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a download that stops after a set-aside says the record was set aside'),
+    ('bl/c r6 pane: the plain-folder delete takes no lease',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+     b'            IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);\n'
+     b'            if (lease == null) return CatalogTickInstall.BusyText;\n',
+     b'            IDisposable lease = new System.IO.MemoryStream();\n'
+     b'            if (lease == null) return CatalogTickInstall.BusyText;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 a plain folder is deleted only under the library's lease"),
+    ('bl/c r6 pane: the plain-folder delete does not classify the folder again',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+     b'                string refusal = CatalogRefusal(typeId, libraryRoot);\n'
+     b'                if (refusal != null) return refusal;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 a plain folder is deleted only under the library's lease"),
+    ('bl/c r6 pane: an incomplete uninstall is not shown',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            if (outcome.Damaged || outcome.Left.Count > 0 || outcome.StillInstalled || (!outcome.Complete && outcome.Error != null))\n',
+     b'            if (outcome.Damaged || (outcome.Complete && (outcome.Left.Count > 0 || outcome.StillInstalled)))\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left'),
     # ---- lane bl/c r5 pane ----
     # The pane's catalog uninstall (design 4.1 items 1 and 10, A5, A6) graded by --wpf-options-selftest, and the module
     # API's refusal (design 2.5) graded by --catalog-selftest. Neither flag loads a module. "bl/c r5 pane:" for one --only.
@@ -33781,7 +33858,12 @@ CASES += (
      b'            if (kind != null) return null;\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: 2.5 the module API refuses to uninstall a catalog install'),
+     # Measured again (marathon-1201 tick round three, r3k-r5p, the regrade on e5971aba with the commit-4 fixup): a
+     # 2-label owner; the legs added since also fail with this mutant.
+     (
+        "catalog install: R3 a plain folder is deleted only under the library's lease, and never once it is a catalog install",
+        'catalog install: 2.5 the module API refuses to uninstall a catalog install, a pack member included, and leaves a plain folder to its own uninstall',
+     )),
     ('bl/c r5 pane: 1 the catalog uninstall also deletes the folder recursively',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
      b'            foreach (string removed in outcome.Removed) CompanionCatalog.Forget(removed);\n            _status.Text = CatalogTickInstall.StatusText(name, outcome);\n',
@@ -33790,9 +33872,12 @@ CASES += (
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      # Measured (runs/c4-pane): a 2-label owner; the recursive delete also takes the tombstone entry's folder, so its
      # card is gone as well.
+     # Measured again (marathon-1201 tick round three, r3k-pane1, the regrade on e5971aba with the commit-4 fixup): a
+     # 3-label owner; the legs added since also fail with this mutant.
      (
-        'catalog uninstall (pane): 1 the pane\'s uninstall keeps the main file edited during its question',
-        'catalog uninstall (pane): A6 a kept file leaves a tombstone card',
+        "catalog uninstall (pane): 1 the pane's uninstall keeps the main file edited during its question, a sidecar and a set-aside record, and says so",
+        'catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left, the sidecar included',
+        'catalog uninstall (pane): A6 a kept file leaves a tombstone card with Clear and Show what was kept',
      )),
     ('bl/c r5 pane: A5 the result dialog has no Copy list',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
@@ -33934,7 +34019,12 @@ CASES += (
      b'                if (seen.State != CatalogFileState.Hashed)\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: R3 SetAside sets aside only the bytes it was asked about'),
+     # Measured again (marathon-1201 tick round three, r3k-r5, the regrade on e5971aba with the commit-4 fixup): a
+     # 2-label owner; the legs added since also fail with this mutant.
+     (
+        'catalog install: 8 a set-aside renames only the record its question was about: changed then yes renames nothing, no renames nothing; WITNESS yes renames it',
+        'catalog install: R3 SetAside sets aside only the bytes it was asked about, read through the handle that keeps them',
+     )),
     # bl/c r5: 8 a set-aside runs while another operation holds the entry: RETIRED (CLOSED-VERIFIED), round three: the in-process busy set is replaced by the library's cross-process lease; its mutant is 'bl/c r6: lease removed from the set-aside', which grades both this leg and the two-process one.
     ('bl/c r5: 9 an unreadable stamp reads as no stamp',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -34003,9 +34093,12 @@ CASES += (
      # other.
      # Measured (marathon-1201 tick round two): a 6-label owner; every label below fails with this mutant and no
      # other.
+     # Measured again (marathon-1201 tick round three, r3k-r5, the regrade on e5971aba with the commit-4 fixup): a
+     # 7-label owner; the legs added since also fail with this mutant.
      (
         'catalog install: 1 an uninstall keeps the main file edited during its question, a sidecar in a member folder and a set-aside record, and lists each',
         'catalog install: R3 a set-aside then a declined replace keeps an edited helper a member, after a restart and a later retry',
+        'catalog install: R3 a download that stops after a set-aside says the record was set aside',
         'catalog install: S3 a dropped edited member is listed and kept, never asked about or removed, and stays a member of its entry',
         "catalog install: A6 a pack uninstall with an edited helper leaves a tombstone naming it, and a fresh engine routes the helper's own uninstall to it, removing nothing",
         "catalog install: A6 Clear removes the tombstone only when every folder it names is gone, the entry's own record family aside",
@@ -34017,7 +34110,13 @@ CASES += (
      b'                case CatalogLeftReason.NotWritten: return "not written by this app";\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: S4 each reason in the closed set is worded as the design says'),
+     # Measured again (marathon-1201 tick round three, r3k-r5, the regrade on e5971aba with the commit-4 fixup): a
+     # 3-label owner; the legs added since also fail with this mutant.
+     (
+        'catalog install: R3 an uninstall that stops part way says why once and lists every file it left, the sidecar included',
+        'catalog install: R3 a cancel that stops part way lists every file it left',
+        'catalog install: S4 each reason in the closed set is worded as the design says',
+     )),
     ('bl/c r5: S5 another copy of the pack is planned for removal again',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                        { plan.Shadowed.Add(w.Key + ": " + holder.TypeId); break; }\n',

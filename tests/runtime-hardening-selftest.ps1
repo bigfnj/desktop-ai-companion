@@ -2743,8 +2743,9 @@ Assert-True (
     $uninstallTypeBody -cmatch 'CompanionCatalog\.Forget\(typeId\)'
 ) 'a Companion Studio install forgets the cached name and reloads the on-screen copies, and its uninstall forgets too'
 Assert-True (
-    $uninstallPetBody.IndexOf('Directory.Delete(dir, true)') -ge 0 -and
-    $uninstallPetBody.IndexOf('CompanionCatalog.Forget(id)') -gt $uninstallPetBody.IndexOf('Directory.Delete(dir, true)') -and
+    # Re-pointed in marathon-1201's tick round three: the folder goes through the one locked plain-folder delete.
+    $uninstallPetBody.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory)') -ge 0 -and
+    $uninstallPetBody.IndexOf('CompanionCatalog.Forget(id)') -gt $uninstallPetBody.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory)') -and
     $companionsPaneCodeHost -cmatch 'CompanionCatalog\.Forgotten \+= ForgetStats;'
 ) "the pane's uninstall forgets the deleted pet's caches, and the pane's own caches follow the catalog's Forget"
 
@@ -7208,7 +7209,8 @@ $w11Uninstall = Get-MethodBody $companionsPaneCodeHost 'private void UninstallPe
 $w11Every = Get-MethodBody $startUpCodeHost 'internal int RemoveEveryPetOfType(string id)' @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($w11Uninstall.Length -gt 0 -and $w11Every.Length -gt 0 -and $w2Chosen.Length -gt 0) 'w11-options-ui-1: UninstallPet, RemoveEveryPetOfType and RemoveOneChosenPet were located'
 $w11Removal = $w11Uninstall.IndexOf('Program.Mainthread.RemoveEveryPetOfType(id);', [StringComparison]::Ordinal)
-$w11Delete = $w11Uninstall.IndexOf('Directory.Delete(dir, true);', [StringComparison]::Ordinal)
+# Re-pointed in marathon-1201's tick round three: the delete is the one locked plain-folder delete.
+$w11Delete = $w11Uninstall.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory);', [StringComparison]::Ordinal)
 $w11OldLoop = '                for (int i = 0; i < onScreen; i++)'
 Assert-True ($w11Removal -ge 0 -and $w11Delete -gt $w11Removal -and
     $w11Uninstall -cnotmatch 'RemoveOnePet\(' -and $w11Uninstall -cnotmatch 'i < onScreen' -and $w11OldLoop -cmatch 'i < onScreen') (
@@ -8744,33 +8746,41 @@ $blcKind1 = & $blcAt $blcUninstall $blcKind
 $blcBranch = & $blcAt $blcUninstall 'UninstallCatalogPet(id, name);'
 $blcShow = & $blcAt $blcUninstall 'MessageBox.Show('
 $blcKind2 = if ($blcKind1 -ge 0) { $blcUninstall.IndexOf($blcKind, $blcKind1 + 1, [StringComparison]::Ordinal) } else { -1 }
-$blcDelete = & $blcAt $blcUninstall 'Directory.Delete(dir, true);'
+$blcDelete = & $blcAt $blcUninstall 'CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory);'
 $blcBranchReturns = $blcBranch -ge 0 -and $blcShow -gt $blcBranch -and $blcUninstall.Substring($blcBranch, $blcShow - $blcBranch) -cmatch '(?s)^UninstallCatalogPet\(id, name\);\s*return;'
 Assert-True ($blcKind1 -ge 0 -and $blcBranch -gt $blcKind1 -and $blcBranchReturns -and $blcKind2 -gt $blcShow -and
     (& $blcReturnsBetween $blcUninstall $blcKind2 $blcDelete) -and $blcDelete -gt $blcKind2) (
     "bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet, and master's recursive delete runs only after KindOf again " +
     "(kind $blcKind1, branch $blcBranch, question $blcShow, kind again $blcKind2, delete $blcDelete)")
 $blcOwnDelete = 'Directory\.Delete\(|File\.Delete\('
+$blcHostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw)
+$blcDeletePlain = Get-MethodBody $blcHostCode 'internal static string DeletePlainFolder(string typeId, string libraryRoot)' @("`n        public ", "`n        private ", "`n        internal ", "`n        ///")
 Assert-True ($blcCatalogUninstall -cnotmatch $blcOwnDelete -and ([regex]::Matches($blcCatalogUninstall, 'CatalogTickInstall\.Uninstall\(')).Count -eq 1 -and
     $blcUnfinished -cnotmatch $blcOwnDelete -and ([regex]::Matches($blcUnfinished, 'CatalogTickInstall\.Cancel\(')).Count -eq 1 -and
     $blcUnfinished -cnotmatch '_lastCatalog|RemoteCatalogClient' -and
     $blcReload -cmatch 'CatalogTickInstall\.UnfinishedInstalls\(AppPaths\.LibraryPetsDirectory\)' -and
-    $blcUninstall -cmatch $blcOwnDelete -and $blcFetch -cmatch 'RemoteCatalogClient') (
+    $blcDeletePlain -cmatch $blcOwnDelete -and $blcFetch -cmatch 'RemoteCatalogClient') (
     "bl/c: a catalog uninstall and an unfinished-download removal make one call each and delete nothing themselves, the removal without the catalog, and unfinished entries are listed (WITNESS: master's uninstall deletes, the download reads the catalog)")
 $blcInstallCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\CatalogTickInstall.cs') -Raw)
 $blcProven = Get-MethodBody $blcInstallCode 'internal static string ProvenSha(CatalogInstallRecord record, string file)' @("`n        private ", "`n        internal ", "`n        public ")
 $blcNamed = Get-MethodBody $blcInstallCode 'public List<string> NamedIds()' @("`n        public ", "`n        private ", "`n        internal ")
 Assert-True ($blcProven.Length -gt 0 -and $blcProven -cnotmatch 'Pending' -and $blcNamed -cmatch 'Pending') (
     'bl/c: ownership is only the written rows: ProvenSha never reads the pending operation (WITNESS: NamedIds does)')
-# H6 (design 2.5): the module API's UninstallType refuses a catalog install, a pack member included, before its
-# recursive delete, which stays for Studio-created and hand-placed companions. ORDER: the refusal, its return, the delete.
-$blcHostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw)
+# H6 (design 2.5, Codex B's round-two review): the module API's UninstallType and the pane's plain-folder uninstall delete a
+# folder only through DeletePlainFolder, which takes the library's lease, classifies the folder again under it, returns on
+# a catalog install, and only then deletes. ORDER in DeletePlainFolder: the lease, busy returning, the refusal, its return,
+# the delete. ABSENCE: UninstallType deletes nothing itself and returns on the refusal.
 $blcUninstallType = Get-MethodBody $blcHostCode 'public bool UninstallType(string typeId, out string error)' @("`n        public ", "`n        private ", "`n        internal ")
-$blcRefuse = & $blcAt $blcUninstallType 'string refusal = CatalogRefusal(typeId, AppPaths.LibraryPetsDirectory);'
+$blcDpLease = & $blcAt $blcDeletePlain 'IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);'
+$blcDpBusy = & $blcAt $blcDeletePlain 'if (lease == null) return CatalogTickInstall.BusyText;'
+$blcDpRefuse = & $blcAt $blcDeletePlain 'string refusal = CatalogRefusal(typeId, libraryRoot);'
+$blcDpReturn = & $blcAt $blcDeletePlain 'if (refusal != null) return refusal;'
+$blcDpDelete = & $blcAt $blcDeletePlain 'Directory.Delete(directory, true);'
+$blcRefuse = & $blcAt $blcUninstallType 'string refusal = DeletePlainFolder(typeId, AppPaths.LibraryPetsDirectory);'
 $blcRefuseReturn = & $blcAt $blcUninstallType 'if (refusal != null) { error = refusal; return false; }'
-$blcTypeDelete = & $blcAt $blcUninstallType 'Directory.Delete(directory, true);'
-Assert-True ($blcRefuse -ge 0 -and $blcRefuseReturn -gt $blcRefuse -and $blcTypeDelete -gt $blcRefuseReturn) (
-    "bl/c: the module API's UninstallType refuses a catalog install before its recursive delete (refusal $blcRefuse, return $blcRefuseReturn, delete $blcTypeDelete)")
+Assert-True ($blcDpLease -ge 0 -and $blcDpBusy -gt $blcDpLease -and $blcDpRefuse -gt $blcDpBusy -and $blcDpReturn -gt $blcDpRefuse -and
+    $blcDpDelete -gt $blcDpReturn -and $blcRefuse -ge 0 -and $blcRefuseReturn -gt $blcRefuse -and $blcUninstallType -cnotmatch 'Directory\.Delete\(') (
+    "bl/c: the module API's UninstallType refuses a catalog install before its recursive delete, which is DeletePlainFolder's, under the library's lease (lease $blcDpLease, busy $blcDpBusy, refusal $blcDpRefuse, return $blcDpReturn, delete $blcDpDelete)")
 
 # ---- lane bl/c r4 ----
 # H4 (N-shipped-shimeji-tick-01, design 4.3, amendment A3): the catalog install looks at a file only by OPENING it and
@@ -8784,7 +8794,8 @@ $blc4Exists = '\bFile\.Exists\('
 $blc4Delete = '\bFile\.Delete\('
 $blc4Recursive = 'Directory\.Delete\([^;]*,\s*(?:recursive:\s*)?true\s*\)'
 $blc4HostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw)
-$blc4Uninstall = Get-MethodBody $blc4HostCode 'public bool UninstallType(string typeId, out string error)' @("`n        public ", "`n        private ", "`n        internal ")
+# Re-pointed in marathon-1201's tick round three: UninstallType's recursive delete is now DeletePlainFolder's.
+$blc4Uninstall = Get-MethodBody $blc4HostCode 'internal static string DeletePlainFolder(string typeId, string libraryRoot)' @("`n        public ", "`n        private ", "`n        internal ", "`n        ///")
 $blc4OldLine = 'if (File.Exists(path)) File.Delete(path);'
 Assert-True ($blc4Uninstall.Length -gt 0 -and $blc4Uninstall -cmatch $blc4Recursive -and
              $blc4OldLine -cmatch $blc4Exists -and $blc4OldLine -cmatch $blc4Delete) (

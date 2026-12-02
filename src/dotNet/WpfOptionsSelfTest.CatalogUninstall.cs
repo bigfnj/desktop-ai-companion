@@ -24,6 +24,7 @@ namespace DesktopAICompanion
             bool ok = true;
             string library = AppPaths.LibraryPetsDirectory;
             const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
+            const string partial = "dp-wpf-cat-partial";
             var created = new List<string>();
             var informed = new List<string>();
             Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
@@ -91,6 +92,26 @@ namespace DesktopAICompanion
                     installedMany == null && sidecars == 22 && box != null && box.Text == listed && box.IsReadOnly &&
                     box.VerticalScrollBarVisibility == ScrollBarVisibility.Auto && buttons.Contains("Copy list") && buttons.Contains("OK"));
                 dialog.Close();
+
+                // Round three: an uninstall that stops part way (the main file held by another program that lets it be read)
+                // shows every file it left, the sidecar included, with the reason (Codex B's partial-uninstall fixture).
+                string partialDir = Path.Combine(library, partial);
+                string installedPartial = install(partial);
+                File.WriteAllText(Path.Combine(partialDir, "my-notes.txt"), "mine");
+                informed.Clear();
+                string partialThrew = null;
+                using (new FileStream(Path.Combine(partialDir, "animations.xml"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                    if (catalogKind(partial))
+                    {
+                        try { uninstall.Invoke(pane, new object[] { partial, "Partial" }); }
+                        catch (TargetInvocationException ex) { partialThrew = "threw " + (ex.InnerException ?? ex).GetType().Name; }
+                    }
+                string partialSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                ok &= Check(sb, "catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left, the sidecar included (" +
+                    (installedPartial ?? "installed") + "; " + (partialThrew ?? partialSaid.Split('\n')[0]) + ")",
+                    installedPartial == null && partialThrew == null && partialSaid.IndexOf("Couldn't finish uninstalling “Partial”", StringComparison.Ordinal) == 0 &&
+                    partialSaid.IndexOf(partial + "\\my-notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
+                    partialSaid.IndexOf(partial + "\\animations.xml (in use by another program", StringComparison.Ordinal) >= 0);
 
                 // Item 10 through the pane: removing an unfinished download whose record is damaged removes nothing and says so.
                 string damagedDir = Path.Combine(library, damaged);

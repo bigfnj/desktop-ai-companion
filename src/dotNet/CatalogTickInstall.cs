@@ -1169,7 +1169,10 @@ namespace DesktopAICompanion
                   .Append("Other folders installed with it cannot be identified without that record.");
                 return sb.ToString();
             }
-            if (outcome.StillInstalled)
+            if (!outcome.Complete)
+                sb.Append("Couldn't finish uninstalling “").Append(display).Append("”: ").Append(outcome.Error ?? outcome.Refusal ?? "it stopped")
+                  .Append(". Nothing more was removed; Uninstall again to finish.");
+            else if (outcome.StillInstalled)
                 sb.Append("“").Append(display).Append("” is still installed: ").Append(outcome.Entry).Append("\\").Append(FileName)
                   .Append(" changed since the app installed it.");
             else sb.Append("Uninstalled “").Append(display).Append("”.");
@@ -1205,7 +1208,14 @@ namespace DesktopAICompanion
                     ", so the app cannot tell which files it wrote.\n\nEverything stays where it is:\n" + LeftList(outcome.Left) +
                     "Other folders this download may have written cannot be identified without that record.";
             }
-            if (!outcome.Complete) return "Nothing more was removed: " + (outcome.Refusal ?? outcome.Error) + ".";
+            if (!outcome.Complete)
+            {
+                var stopped = new StringBuilder("Nothing more was removed: " + (outcome.Refusal ?? outcome.Error) + ".");
+                if (outcome.Left.Count > 0)
+                    stopped.Append("\n\nLeft in your companion library for you to remove:\n").Append(LeftList(outcome.Left))
+                      .Append("They are in ").Append(libraryRoot).Append('.');
+                return stopped.ToString();
+            }
             var sb = new StringBuilder(outcome.Tombstone
                 ? "Some files of “" + id + "” are still in your companion library, so the app keeps its record of them."
                 : "Removed what the unfinished download of “" + id + "” left.");
@@ -1231,6 +1241,15 @@ namespace DesktopAICompanion
                   .Append(": ").Append(shadow.Substring(cut + 2)).Append(". The app did not install it and leaves it; remove it yourself to use this install's.\n");
             }
             return sb.ToString().TrimEnd('\n');
+        }
+
+        /// <summary>What a download or update that did not run says: the refusal, and the set-aside when one happened
+        /// first (Codex B's round-two review: "Nothing was changed" after the record was set aside was false).</summary>
+        internal static string RefusalText(string display, TickInstallOutcome outcome)
+        {
+            if (outcome.SetAsideAs != null)
+                return "The damaged record of “" + display + "” was set aside as " + outcome.SetAsideAs + "; nothing else was changed: " + outcome.Refusal + ".";
+            return "Nothing was changed: " + outcome.Refusal + ".";
         }
 
         /// <summary>The list of what stays, one line per file, every file (amendment A5: no cap).</summary>
@@ -2280,10 +2299,10 @@ namespace DesktopAICompanion
                 foreach (string h in survey.Helpers)
                 {
                     stop = RemoveRows(h, removals, record, guard, seams, outcome, givenUp);
-                    if (stop != null) { outcome.Error = stop + ". Nothing more was removed; Uninstall again to finish"; return; }
+                    if (stop != null) { outcome.Error = stop; return; }
                 }
                 stop = RemoveRows(entry, removals, record, guard, seams, outcome, givenUp);
-                if (stop != null) { outcome.Error = stop + ". Nothing more was removed; Uninstall again to finish"; return; }
+                if (stop != null) { outcome.Error = stop; return; }
             }
             foreach (string h in survey.Helpers) CatalogFiles.RemoveFolderIfEmpty(libraryRoot, h);
 

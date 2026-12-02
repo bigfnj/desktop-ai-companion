@@ -483,6 +483,11 @@ namespace DesktopAICompanion
                   afterRetry.Kind == CatalogKind.Member && sha(helperFile) == shaOf(f.Edited) &&
                   declinedAsked[1].IndexOf("a change made at the very moment it is replaced is kept beside it as a .kept file too", StringComparison.Ordinal) >= 0);
 
+            check("catalog install: R3 a download that stops after a set-aside says the record was set aside (" +
+                  CatalogTickInstall.RefusalText("Tick pet", declinedOut) + ")",
+                  CatalogTickInstall.RefusalText("Tick pet", declinedOut).IndexOf("The damaged record of “Tick pet” was set aside as " + EntryId + "\\" +
+                      CatalogTickInstall.RecordFileName + ".damaged; nothing else was changed", StringComparison.Ordinal) == 0);
+
             // A set-aside's yes rechecks the damage under the lease: a conflict cleared while the question was open leaves the
             // healthy record alone.
             reset();
@@ -819,6 +824,53 @@ namespace DesktopAICompanion
                   (staleRun.Refusal ?? staleRun.Error ?? "no refusal") + ")",
                   staleRun.Refusal != null && staleRun.Refusal.IndexOf("changed since the plan was made", StringComparison.Ordinal) >= 0 &&
                   !File.Exists(helperFile) && !File.Exists(mainFile) && !File.Exists(recordFile));
+
+            // ---- round three, the pane's partial results: a stopped uninstall or cancel lists every file it left ----------
+            // The main file held by another program that still lets it be read (seen proven, refused at the delete): Codex
+            // B's partial-uninstall fixture.
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
+            TickInstallOutcome partial;
+            using (new FileStream(mainFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                partial = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            string partialStatus = CatalogTickInstall.StatusText("Tick pet", partial);
+            string partialResult = CatalogTickInstall.ResultText("Tick pet", partial, library);
+            int retrySentences = partialStatus.Split(new[] { "Uninstall again to finish" }, StringSplitOptions.None).Length - 1;
+            check("catalog install: R3 an uninstall that stops part way says why once and lists every file it left, the sidecar included (" +
+                  partialStatus + ")",
+                  !partial.Complete && retrySentences == 1 && lists(partial.Left, EntryId + "\\notes.txt", CatalogLeftReason.NotWritten) &&
+                  lists(partial.Left, EntryId + "\\animations.xml", CatalogLeftReason.InUse) &&
+                  partialResult.IndexOf("Couldn't finish uninstalling “Tick pet”", StringComparison.Ordinal) == 0 &&
+                  partialResult.IndexOf(EntryId + "\\notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
+                  partialResult.IndexOf(EntryId + "\\animations.xml (in use by another program", StringComparison.Ordinal) >= 0);
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
+            TickInstallOutcome partialCancel;
+            using (new FileStream(mainFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                partialCancel = CatalogTickInstall.Cancel(EntryId, library, null);
+            string partialCancelText = CatalogTickInstall.CancelText(EntryId, partialCancel, library);
+            check("catalog install: R3 a cancel that stops part way lists every file it left (" + partialCancelText.Split('\n')[0] + ")",
+                  !partialCancel.Complete && partialCancelText.IndexOf(EntryId + "\\notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
+                  partialCancelText.IndexOf(EntryId + "\\animations.xml (in use by another program", StringComparison.Ordinal) >= 0);
+
+            // The one plain-folder delete (the pane's uninstall and the module API's): under the library's lease, and only
+            // while the folder is still not a catalog install. A peer holding the lease makes it busy; a pack member is refused.
+            clear();
+            string plainDir = Path.Combine(library, "dp-plain-delete");
+            place("dp-plain-delete", f.Main);
+            System.Diagnostics.Process plainHolder = HoldLease(library, 2000);
+            string plainBusy = CompanionManagerBridge.DeletePlainFolder("dp-plain-delete", library);
+            bool plainKeptWhileHeld = Directory.Exists(plainDir);
+            if (plainHolder != null) { plainHolder.WaitForExit(15000); plainHolder.Dispose(); }
+            reset();
+            string memberRefused = CompanionManagerBridge.DeletePlainFolder(HelperId, library);
+            bool memberKept = File.Exists(helperFile);
+            place("dp-plain-delete", f.Main);
+            string plainDone = CompanionManagerBridge.DeletePlainFolder("dp-plain-delete", library);
+            check("catalog install: R3 a plain folder is deleted only under the library's lease, and never once it is a catalog install (" +
+                  (plainBusy ?? "deleted") + "; " + (memberRefused ?? "member deleted") + ")",
+                  plainHolder != null && plainBusy == CatalogTickInstall.BusyText && plainKeptWhileHeld &&
+                  memberRefused != null && memberKept && plainDone == null && !Directory.Exists(plainDir));
 
             // ---- item 9: a failure to read grants no removal -----------------------------------------------------------
             reset();

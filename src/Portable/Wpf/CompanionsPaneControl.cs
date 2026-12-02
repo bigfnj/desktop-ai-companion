@@ -1257,7 +1257,7 @@ namespace DesktopAICompanion.Wpf
         private void ReportUnfinished(TickInstallOutcome installed, string display, bool isUpdate)
         {
             _status.Text = installed.Refusal != null
-                ? "Nothing was changed: " + PaneText.Short(installed.Refusal) + "."
+                ? PaneText.Short(CatalogTickInstall.RefusalText(display, installed))
                 : "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": " + PaneText.Short(installed.Error) +
                   ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
             Reload();
@@ -1650,7 +1650,15 @@ namespace DesktopAICompanion.Wpf
                 // deleted folder until exit; a count taken when the card was built also missed a pet added from the
                 // tray since. StartUp selects by the windows' own registry entries instead.
                 try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }
-                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                // The folder goes through the one locked delete (Codex B's round-two review): decided again under the
+                // library's lease, so a catalog install another instance is writing is never deleted whole.
+                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory);
+                if (notDeleted != null)
+                {
+                    _status.Text = "Nothing was removed: " + notDeleted + ".";
+                    Reload();
+                    return;
+                }
                 // The file is gone, so the name, icon and counts cached under this id are for a pet that no
                 // longer exists; a later reinstall under the same id would have shown the old ones (F249).
                 CompanionCatalog.Forget(id);
@@ -1673,7 +1681,9 @@ namespace DesktopAICompanion.Wpf
                 new CatalogSeams { BeforeTypeRemoved = RemoveFromScreen });
             foreach (string removed in outcome.Removed) CompanionCatalog.Forget(removed);
             _status.Text = CatalogTickInstall.StatusText(name, outcome);
-            if (outcome.Damaged || (outcome.Complete && (outcome.Left.Count > 0 || outcome.StillInstalled)))
+            // Every result that leaves something behind is shown in full, an uninstall that stopped part way included
+            // (Codex B's round-two review: its list was collected and never shown).
+            if (outcome.Damaged || outcome.Left.Count > 0 || outcome.StillInstalled || (!outcome.Complete && outcome.Error != null))
                 Inform("Uninstall companion", CatalogTickInstall.ResultText(name, outcome, library));
             Reload();
             RenderAvailable(DiffNew());

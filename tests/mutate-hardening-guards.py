@@ -6326,10 +6326,13 @@ CASES = (
     (
         "bd-w11-options-ui-1: Uninstall deletes the folder before it removes the companions (N-bd-w10-host-1-01)",
         PETSPANE,
+        # Re-pointed in marathon-1201's tick round three: the delete is the one locked plain-folder delete; the defect is
+        # still the delete before the companions go.
         b'                try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }\n'
-        b'                if (Directory.Exists(dir)) Directory.Delete(dir, true);\n',
-        b'                if (Directory.Exists(dir)) Directory.Delete(dir, true);\n'
-        b'                try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }\n',
+        b'                // The folder goes through the one locked delete',
+        b'                string earlyDelete = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory);\n'
+        b'                try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }\n'
+        b'                // The folder goes through the one locked delete',
         "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
     ),
     (
@@ -7483,6 +7486,13 @@ CASES = (
         b'            foreach (CatalogWrittenRow row in record.Written)\n                if (string.Equals(row.File, file, StringComparison.OrdinalIgnoreCase)) return row.Sha256;\n            return null;\n',
         b'            foreach (CatalogWrittenRow row in record.Written)\n                if (string.Equals(row.File, file, StringComparison.OrdinalIgnoreCase)) return row.Sha256;\n            if (record.Pending != null) foreach (CatalogPackFile p in record.Pending.Planned) if (p.Id + "/" + FileName == file) return p.Sha256;\n            return null;\n',
         'bl/c: ownership is only the written rows',
+    ),
+    (
+        'bl/c r6: H6 the plain-folder delete takes no lease',
+        os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+        b'            IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);\n',
+        b'            IDisposable lease = new System.IO.MemoryStream();\n',
+        "bl/c: the module API's UninstallType refuses a catalog install before its recursive delete",
     ),
     (
         'bl/c r5: H6 UninstallType deletes a catalog install again',
