@@ -1617,7 +1617,8 @@ NATIVE_R1_GRACE_WITNESSES = (
               "            messages[index] = next; messages.RemoveAll(r => r.Message.Id == SenderNoticeId(previous)); Commit(state with { Messages = messages }); return Stored(messageId, null, out _)!;\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_SETTLE_AFTER: an advisory admitted at the grace stays historical when the recipient settles a second later"),
     Witness("native-r1-grace-scope-widened", STORE, "core", NOTICE_GROUP,
-            (("        source.Status == MessageStatus.Uncertain && source.Reason is { } reason && reason.StartsWith(\"native_\", StringComparison.Ordinal);\n",
+            (("        source.Status == MessageStatus.Uncertain && source.Reason is { } reason &&\n"
+              "        (reason.StartsWith(\"native_\", StringComparison.Ordinal) || WakeOnly(reason));\n",
               "        source.Status == MessageStatus.Uncertain;\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_RESTART_CAUSE_IMMEDIATE: a restart_during_submission advisory is admitted at once, outside the grace"),
     Witness("native-r1-grace-wall-clock", STORE, "core", NOTICE_GROUP,
@@ -2224,7 +2225,8 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    # 1.10.1: 80 at e398eba2 plus UNCERTAIN_NOTICE_REOPEN_PAST_RETENTION (measured 81 on the fixed source).
                    # 1.10.6 lane N round 1: 81 plus the 18 Grace checks (17 graded labels and the clean-reopen witness),
                    # derived from the added Check() calls, to be measured by the round's healthy baseline.
-                   ("core", ("--uncertain-notices-only",)): 100,
+                   # 1.10.14 lane 1201-wakeadv: 100 plus the five codex_wake_* checks, measured 105 (runs\core-notices-1).
+                   ("core", ("--uncertain-notices-only",)): 105,
                    # 1.10.1 LocalOutputFile v2.1: the new group, measured 36 on its first healthy focused runs (2026-11-09).
                    # 36 -> 41 (review round 1, measured): CASE_SENSITIVE_ANCESTOR, HANDOFF_CLI_CLEANUP, MCP_CLI_CLEANUP,
                    # POST_CREATE_CHAIN and POST_CREATE_CASE.
@@ -3461,6 +3463,41 @@ WITNESSES += (
             "the actual control server, connected within the shared budget, is verified by User SID and kernel server PID"),
 )
 EXPECTED_COUNTS[("worker", ("--pipe-security-only",))] = 20
+
+# ---- 1.10.14 lane 1201-wakeadv (Codex B review): Codex queue wake uncertainty joins the 1.10.6 advisory grace, with its own
+# advisory wording. The checks sit last in UncertainNoticeChecks.Grace, so every older grace mutant still reports first.
+WAKEADV_INGRACE = "        (reason.StartsWith(\"native_\", StringComparison.Ordinal) || WakeOnly(reason));\n"
+WAKEADV_WAKEONLY = "    private static bool WakeOnly(string? reason) => reason is not null && reason.StartsWith(\"codex_wake_\", StringComparison.Ordinal);\n"
+WAKEADV_DUE = "            if (InGrace(source) && !Due(timers ??= new(advisoryEligible), id, source, stamp)) continue;\n"
+WITNESSES += (
+    # Removes only the codex eligibility: the native_ grace and the advisory wording stay.
+    Witness("wakeadv-grace-codex-eligibility-removed", STORE, "core", NOTICE_GROUP,
+            ((WAKEADV_INGRACE, "        reason.StartsWith(\"native_\", StringComparison.Ordinal);\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_SETTLE_BEFORE: a codex_wake_exit_nonzero source the recipient acknowledges at 119 s sends no advisory and records advisory_withheld"),
+    # The over-fix: a codex_wake_* advisory that never comes due is silently dropped.
+    Witness("wakeadv-grace-codex-never-due", STORE, "core", NOTICE_GROUP,
+            ((WAKEADV_DUE, "            if (InGrace(source) && (!Due(timers ??= new(advisoryEligible), id, source, stamp) || WakeOnly(source.Reason))) continue;\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_UNSETTLED: an unsettled codex_wake_exit_nonzero advisory is admitted at exactly 120 s, not a second before"),
+    # A page read treated as a settlement.
+    Witness("wakeadv-inbox-read-settles", "src/AgentBroker.Core/PendingInbox.cs", "core", NOTICE_GROUP,
+            (("            evidence.CheckAvailability();\n            var messages = Expire(state.Messages);\n",
+              "            evidence.CheckAvailability();\n            var messages = Expire(state.Messages).Select(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Uncertain\n"
+              "                ? r with { Status = MessageStatus.Delivered, Reason = \"recipient_receipt\", UpdatedAt = Now } : r).ToList();\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_READ_NOT_SETTLED: a pending-inbox read without acknowledgement inside the grace leaves the advisory due at 120 s"),
+    # A non-exit codex_wake_ reason (codex_wake_timeout) left outside the grace.
+    Witness("wakeadv-grace-exit-reason-only", STORE, "core", NOTICE_GROUP,
+            ((WAKEADV_WAKEONLY, "    private static bool WakeOnly(string? reason) => reason == \"codex_wake_exit_nonzero\";\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_SHORT_LIVED: a codex_wake_timeout source whose deadline passes inside the grace leaves the pending inbox at its deadline and is advised at 120 s, neither before nor never"),
+    # The deadline passing inside the grace treated as a settlement.
+    Witness("wakeadv-grace-deadline-cancels", STORE, "core", NOTICE_GROUP,
+            ((WAKEADV_DUE, "            if (InGrace(source) && (!Due(timers ??= new(advisoryEligible), id, source, stamp) || WakeOnly(source.Reason) && source.Message.ExpiresAt <= Now)) continue;\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_SHORT_LIVED: a codex_wake_timeout source whose deadline passes inside the grace leaves the pending inbox at its deadline and is advised at 120 s, neither before nor never"),
+    # The codex_wake_* wording never reached: the generic "may have reached the recipient" advisory instead.
+    Witness("wakeadv-text-generic", STORE, "core", NOTICE_GROUP,
+            (("        if (ended.Status == MessageStatus.Uncertain && WakeOnly(ended.Reason))\n",
+              "        if (ended.Status == MessageStatus.Expired && WakeOnly(ended.Reason))\n", 1),),
+            "UNCERTAIN_NOTICE_CODEX_WAKE_TEXT: a codex_wake_* advisory names its exact source, address, time and reason, says the wake carries only an inbox reminder and that pending mail is retrievable before its deadline, and holds no payload"),
+)
 
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
