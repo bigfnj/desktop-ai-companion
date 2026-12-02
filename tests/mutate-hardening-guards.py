@@ -1006,7 +1006,7 @@ CASES = (
         PETSPANE_MODULES,
         b"            ModulePermissions added;\n"
         b"            if (!ConfirmUpdatePermissions(module, installed, out added))",
-        b"            string prefetched = await StageUpdateAsync(module, _netCts.Token);\n"
+        b"            string prefetched = await StageUpdateAsync(module, folder, _netCts.Token);\n"
         b"            ModulePermissions added;\n"
         b"            if (!ConfirmUpdatePermissions(module, installed, out added))",
         "BEFORE the update is downloaded",
@@ -3233,7 +3233,7 @@ CASES = (
         b"                var lines = new string[offers.Count];\n"
         b"                var toFetch = new List<int>();\n",
         b"                var lines = new string[offers.Count];\n"
-        b"                if (offers.Count > 0) await StageUpdateAsync(offers[0].Module, CancellationToken.None);\n"
+        b"                if (offers.Count > 0) await StageUpdateAsync(offers[0].Module, offers[0].Folder, CancellationToken.None);\n"
         b"                var toFetch = new List<int>();\n",
         "Update all puts every consent to the user BEFORE its first download",
     ),

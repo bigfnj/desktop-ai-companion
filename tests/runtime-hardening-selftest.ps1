@@ -1821,7 +1821,7 @@ $confirmUpdateCode = Get-MethodBody $modulesPaneHelpersCode 'private bool Confir
 $stageUpdateCode = Get-MethodBody $modulesPaneHelpersCode 'private async Task<string> StageUpdateAsync(' $modulesPaneMemberStops
 $liveSeamsCode = Get-MethodBody $modulesPaneHelpersCode 'internal static ModulesPaneSeams Live()' $modulesPaneMemberStops
 $consentIndex = $updateCode.IndexOf('ConfirmUpdatePermissions(module, installed, out added)')
-$downloadIndex = $updateCode.IndexOf('StageUpdateAsync(module, _netCts.Token)')
+$downloadIndex = $updateCode.IndexOf('StageUpdateAsync(module, folder, _netCts.Token)')
 Assert-True ($consentIndex -ge 0 -and $confirmUpdateCode -cmatch 'ModulePermissionConsent\.NewlyRequested\(') (
     'the module update path consults ModulePermissionConsent at all')
 Assert-True ($downloadIndex -ge 0 -and $stageUpdateCode -cmatch '_seams\.DownloadVerified\(module, token\)' -and
@@ -2483,7 +2483,7 @@ Assert-True (
 $modulesPaneCodeHost = Remove-LineComments $modulesPaneSource
 $installBody = Get-MethodBody $modulesPaneCodeHost 'private async Task InstallModuleAsync(CatalogModule module, Button install)' `
     @("`n        private ", "`n        internal ", "`n        public ")
-$updateBody = Get-MethodBody $modulesPaneCodeHost 'private async Task UpdateModuleAsync(CatalogModule module, Button update, ModuleInfo installed)' `
+$updateBody = Get-MethodBody $modulesPaneCodeHost 'private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update, ModuleInfo installed)' `
     @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($installBody.Length -gt 0 -and $updateBody.Length -gt 0) 'InstallModuleAsync and UpdateModuleAsync were located'
 $installExtract = $installBody.LastIndexOf('ZipFile.ExtractToDirectoryAsync(zipStream, stagedHere, true, _netCts.Token)')
@@ -4584,9 +4584,9 @@ $updatePathPaneCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $
 $updatePathStops = @("`n        private ", "`n        internal ", "`n        public ")
 $liveSeamsWiring = Get-MethodBody $updatePathPaneCode 'internal static ModulesPaneSeams Live()' $updatePathStops
 $updatePathBodies = @(@(
-        'private async Task UpdateModuleAsync(CatalogModule module, Button update, ModuleInfo installed)',
+        'private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update, ModuleInfo installed)',
         'private bool ConfirmUpdatePermissions(CatalogModule module, ModuleInfo installed, out ModulePermissions added)',
-        'private async Task<string> StageUpdateAsync(CatalogModule module, CancellationToken token)',
+        'private async Task<string> StageUpdateAsync(CatalogModule module, string folder, CancellationToken token)',
         'private async Task UpdateAllAsync()',
         'private void RestartToApply(int changes)') |
     ForEach-Object { Get-MethodBody $updatePathPaneCode $_ $updatePathStops })
