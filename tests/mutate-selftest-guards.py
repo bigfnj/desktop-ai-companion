@@ -837,12 +837,22 @@ CASES = (
     # Re-pointed 2026-12-01 (marathon-1201, merge of lane fb1): 2db5d73b..e13dc5fd moved the final marker rewrite
     # into a try block, so the one-line try/catch pattern matched zero times. Same defect, same place: the marker
     # rewritten EMPTY instead of with the unfinished lines.
+    # A documented six-label owner (measured with --only at 313c53b3 plus the marker-read fix: COLLATERAL, these 6 labels and
+    # no other). Every one asserts the unfinished line survives the rewrite: the two junction refusals read it back, and the
+    # three retries (the lock gone, the install re-checked, the cleanup unblocked) need it to run at all. Run alone before that fix,
+    # this case ended BROKEN: the junction check read the marker the mutant deleted and threw FileNotFoundException.
     ("a pending removal that could not finish is forgotten again",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
      b"                WriteIds(markerPath, unfinishedLines);\n",
      b"                WriteIds(markerPath, new List<string>());\n",
      HOST_CSPROJ, HOST_DLL,
-     "--module-host-selftest", "dp-module-host-selftest.txt", "the locked module stays marked"),
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("the locked module stays marked",
+      "once the lock is gone the retry removes it",
+      "REMOVAL_INSTALL_JUNCTION",
+      "REMOVAL_ANCESTOR_JUNCTION",
+      "REMOVAL_PRESENT_INSTALL_RECHECKED_ON_RETRY",
+      "REMOVAL_VERIFIED_CLEANUP_RETRY")),
 
     # F352: the loader stops honouring the pending-removal list (the folder never matches).
     ("the loader loads a folder whose removal is still pending",
@@ -32020,13 +32030,24 @@ CASES = (
      "removal: an uninstalled module's data and grant go only under the identity its removal proved"),
     # Re-pointed 2026-12-01 (marathon-1201, merge of lane fb1): the marker line is now built in `entry` before it is
     # added, so the old marked.Add pattern matched zero times. Same defect: the line ADDED as the folder alone.
+    # A documented eight-label owner (measured with --only at 313c53b3 plus the marker-read fix: COLLATERAL, these 8 labels
+    # and no other; the broader mutant before the re-point failed the same 8). A folder-only line proves no identity, so no
+    # removal deletes data or forgets a grant: every check below that expects a data folder gone, a cleanup deferred or
+    # retried, or a grant dropped depends on the identity this line writes.
     ("lane bl/d rw2 point 3: the removal is written without its identity (N-audit-1106-241)",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
      b'            marked.Add(entry);\n',
      b'            marked.Add(f);\n',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "removal: an uninstalled module's data and grant go only under the identity its removal proved"),
+     ("removal: an uninstalled module's data and grant go only under the identity its removal proved",
+      "the identity an uninstall records is the one the loader admitted",
+      "the unlocked module is removed, install folder and data folder both",
+      "once the lock is gone the retry removes it",
+      "REMOVAL_CLEANUP_DEFERRED",
+      "REMOVAL_VERIFIED_CLEANUP_RETRY",
+      "abi180: store: an applied uninstall drops that module's grant alone",
+      "abi180: store: WITNESS once the marker can be read the same launch path removes it and drops its grant")),
     ("lane bl/d rw2 point 3: an unknown identity is taken to be the folder's (N-audit-1106-241)",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
      b'            return id.Length == 0 ? null : id;\n',

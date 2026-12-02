@@ -3768,9 +3768,12 @@ namespace DesktopAICompanion.Plugins
                     string reason = null;
                     var pending = PendingModuleRemovals.ProcessPending(modules, marker, null, null, null, null,
                         (_, text) => reason = text);
-                    return pending.Count == 1 && pending[0] == folder && File.ReadAllText(marker).TrimEnd() == folder &&
+                    // An absent marker or sentinel FAILS the check: the defects these guard delete one or the other, and a read of
+                    // a file that is gone threw FileNotFoundException, so the self-test ended with no verdict instead of a label.
+                    return pending.Count == 1 && pending[0] == folder &&
+                        File.Exists(marker) && File.ReadAllText(marker).TrimEnd() == folder &&
                         reason != null && reason.Contains("linked folder", StringComparison.Ordinal) &&
-                        File.ReadAllText(sentinel) == "keep";
+                        File.Exists(sentinel) && File.ReadAllText(sentinel) == "keep";
                 }
                 ok &= Check(sb, "REMOVAL_INSTALL_JUNCTION", refusesRecord(root, "linked"));
                 ok &= Check(sb, "REMOVAL_ANCESTOR_JUNCTION", refusesRecord(Path.Combine(link, "nested"), "demo"));
