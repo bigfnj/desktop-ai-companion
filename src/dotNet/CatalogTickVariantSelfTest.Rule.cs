@@ -17,6 +17,9 @@ namespace DesktopAICompanion
         public CatalogTickVariant Variant;
         public CatalogTickVariant Second;
         public CatalogTickVariant Dropped;
+        /// <summary>The main member and two helpers (dp-tickpet-helper-b, dp-tickpet-helper-c): Codex B's pack.</summary>
+        public CatalogTickVariant TwoHelpers;
+        public Dictionary<string, byte[]> TwoHelperBytes;
         public Dictionary<string, byte[]> Bytes;
         public Dictionary<string, byte[]> Release2;
         public Dictionary<string, byte[]> MainOnly;
@@ -929,6 +932,93 @@ namespace DesktopAICompanion
                   lists(goneHelper.Left, EntryId + "\\animations.xml", CatalogLeftReason.InUse) &&
                   !goneHelper.Left.Exists(l => l.Path.StartsWith(HelperId + "\\", StringComparison.OrdinalIgnoreCase)));
 
+            // ---- round five, Codex B's review of e7e08e36: a stop reports what is on disk now -----------------------------
+            // Codex B's pack (two helpers) and a note. The first helper's file held for reads; at its removal step the second
+            // helper's file is edited and the main file deleted. The stop lists the held file in use, the edited one as
+            // changed (the user's, never as the app's for the retry), not the deleted one, and the stamp, still the app's, as
+            // not removed yet, under its own heading apart from the files for the user to remove; the retry keeps the edit and
+            // the note. The same for a cancel.
+            string helperCDir = Path.Combine(library, "dp-tickpet-helper-c");
+            string helperCFile = Path.Combine(helperCDir, "animations.xml");
+            string pendingHeading = "Not removed yet, the app's own files; the next attempt removes those still unchanged:";
+            Func<bool, TickInstallOutcome> twoHelperStop = delegate (bool cancel)
+            {
+                clear();
+                CatalogTickInstall.Execute(CatalogTickInstall.PlanInstall(f.Pet, f.TwoHelpers, library, f.Bundled, true), f.TwoHelperBytes,
+                    CatalogConsent.None, library, f.Bundled, null);
+                File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
+                var changing = new CatalogSeams
+                {
+                    BeforeTypeRemoved = delegate (string id)
+                    {
+                        if (!string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) || !File.Exists(mainFile)) return;
+                        File.WriteAllBytes(helperCFile, f.Edited);
+                        File.Delete(mainFile);
+                    },
+                };
+                using (new FileStream(helperFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    return cancel ? CatalogTickInstall.Cancel(EntryId, library, changing) : CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, changing);
+            };
+            // The stop as it is on disk: the held file in use, the edited one changed, no deleted main file, the stamp the app's.
+            Func<TickInstallOutcome, bool> asOnDisk = delegate (TickInstallOutcome o)
+            {
+                return !o.Complete && lists(o.Left, HelperId + "\\animations.xml", CatalogLeftReason.InUse) &&
+                    lists(o.Left, "dp-tickpet-helper-c\\animations.xml", CatalogLeftReason.Changed) &&
+                    !lists(o.Left, "dp-tickpet-helper-c\\animations.xml", CatalogLeftReason.NotYetRemoved) &&
+                    !o.Left.Exists(l => string.Equals(l.Path, EntryId + "\\animations.xml", StringComparison.OrdinalIgnoreCase)) &&
+                    lists(o.Left, EntryId + "\\catalog.sha256", CatalogLeftReason.NotYetRemoved) &&
+                    lists(o.Left, EntryId + "\\notes.txt", CatalogLeftReason.NotWritten);
+            };
+            // The text keeps the app's own rows under their heading, after the files for the user to remove.
+            Func<string, bool> grouped = delegate (string text)
+            {
+                int yours = text.IndexOf("for you to remove:", StringComparison.Ordinal), pending = text.IndexOf(pendingHeading, StringComparison.Ordinal);
+                int stamp = text.IndexOf(EntryId + "\\catalog.sha256 (", StringComparison.Ordinal);
+                int note = text.IndexOf(EntryId + "\\notes.txt (", StringComparison.Ordinal);
+                int edited = text.IndexOf("dp-tickpet-helper-c\\animations.xml (changed since the app wrote it)", StringComparison.Ordinal);
+                return yours >= 0 && pending > yours && stamp > pending && note > yours && note < pending && edited > yours && edited < pending;
+            };
+            TickInstallOutcome twoUninstall = twoHelperStop(false);
+            string twoUninstallText = CatalogTickInstall.ResultText("Tick pet", twoUninstall, library);
+            TickInstallOutcome twoRetry = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            check("catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart (" +
+                  said(twoUninstall.Left) + ")",
+                  asOnDisk(twoUninstall) && grouped(twoUninstallText) &&
+                  sha(helperCFile) == shaOf(f.Edited) && !File.Exists(helperFile) && !File.Exists(stampFile) && File.Exists(Path.Combine(mainDir, "notes.txt")));
+            TickInstallOutcome stoppedCancel = twoHelperStop(true);
+            string stoppedCancelText = CatalogTickInstall.CancelText(EntryId, stoppedCancel, library);
+            check("catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart (" +
+                  said(stoppedCancel.Left) + ")",
+                  asOnDisk(stoppedCancel) && grouped(stoppedCancelText));
+
+            // An unreached file another program holds without sharing reads is reported in use, one that became a folder as
+            // a folder; an unchanged one is still the app's for the retry.
+            clear();
+            CatalogTickInstall.Execute(CatalogTickInstall.PlanInstall(f.Pet, f.TwoHelpers, library, f.Bundled, true), f.TwoHelperBytes,
+                CatalogConsent.None, library, f.Bundled, null);
+            FileStream stampHold = null;
+            var odd = new CatalogSeams
+            {
+                BeforeTypeRemoved = delegate (string id)
+                {
+                    if (!string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) || stampHold != null) return;
+                    File.Delete(helperCFile);
+                    Directory.CreateDirectory(helperCFile);
+                    stampHold = new FileStream(stampFile, FileMode.Open, FileAccess.Read, FileShare.None);
+                },
+            };
+            TickInstallOutcome oddStop;
+            try
+            {
+                using (new FileStream(helperFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    oddStop = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, odd);
+            }
+            finally { if (stampHold != null) stampHold.Dispose(); }
+            check("catalog install: R5 a stop reports an unreached file it cannot read, or that became a folder, as such (" + said(oddStop.Left) + ")",
+                  !oddStop.Complete && stampHold != null && lists(oddStop.Left, "dp-tickpet-helper-c\\animations.xml", CatalogLeftReason.Link) &&
+                  lists(oddStop.Left, EntryId + "\\catalog.sha256", CatalogLeftReason.InUse) &&
+                  lists(oddStop.Left, EntryId + "\\animations.xml", CatalogLeftReason.NotYetRemoved));
+
             // ---- round four: what a download says after a set-aside, and the plain delete's admission --------------------
             // A set-aside that did not happen but left its copy (in use when it was to be removed): the download's answer
             // names it and never says nothing was changed; one whose copy was removed still says nothing was changed.
@@ -1098,7 +1188,7 @@ namespace DesktopAICompanion
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.Link, "a folder or a link, not a file the app wrote"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.RecordDamaged, "the app's record of what it installed, which is damaged: R"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.CannotShow, "the app cannot show it wrote it, because its record is damaged"),
-                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.NotYetRemoved, "written by the app and not removed yet, because the removal stopped first; running it again removes it"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.NotYetRemoved, "written by the app and still as it wrote it, not removed yet because the removal stopped first; running it again removes it if it is still unchanged"),
             };
             var s4Wrong = new List<string>();
             foreach (KeyValuePair<CatalogLeftReason, string> pair in s4)

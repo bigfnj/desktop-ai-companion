@@ -166,8 +166,9 @@ namespace DesktopAICompanion
     internal enum CatalogLeftReason
     {
         NotWritten, Changed, Interrupted, SetAside, YourCopy, PartialWrite, Unreadable, InUse, Link, RecordDamaged, CannotShow,
-        /// <summary>The app's own file, still holding what it wrote, that a stopped uninstall or cancel never reached: the
-        /// next attempt removes it (Codex B's review of d489e9b7).</summary>
+        /// <summary>The app's own file, still holding what it wrote when the stop was reported, that a stopped uninstall or
+        /// cancel never reached: the next attempt removes it if it is still unchanged (Codex B's reviews of d489e9b7 and
+        /// e7e08e36).</summary>
         NotYetRemoved,
     }
 
@@ -1158,7 +1159,7 @@ namespace DesktopAICompanion
                 case CatalogLeftReason.InUse: return "in use by another program; try again when it is closed";
                 case CatalogLeftReason.Link: return "a folder or a link, not a file the app wrote";
                 case CatalogLeftReason.RecordDamaged: return "the app's record of what it installed, which is damaged: " + (detail ?? "");
-                case CatalogLeftReason.NotYetRemoved: return "written by the app and not removed yet, because the removal stopped first; running it again removes it";
+                case CatalogLeftReason.NotYetRemoved: return "written by the app and still as it wrote it, not removed yet because the removal stopped first; running it again removes it if it is still unchanged";
                 default: return "the app cannot show it wrote it, because its record is damaged";
             }
         }
@@ -1183,9 +1184,7 @@ namespace DesktopAICompanion
                 sb.Append("“").Append(display).Append("” is still installed: ").Append(outcome.Entry).Append("\\").Append(FileName)
                   .Append(" changed since the app installed it.");
             else sb.Append("Uninstalled “").Append(display).Append("”.");
-            if (outcome.Left.Count > 0)
-                sb.Append("\n\nLeft in your companion library for you to remove:\n").Append(LeftList(outcome.Left))
-                  .Append("They are in ").Append(libraryRoot).Append('.');
+            AppendLeft(sb, outcome.Left, libraryRoot);
             if (outcome.Tombstone)
                 sb.Append("\n\nThe app keeps its record of this companion until those are gone; if you delete that record or its folder by hand " +
                     "while a kept folder survives, the app can no longer tell that folder was installed with it.");
@@ -1218,9 +1217,7 @@ namespace DesktopAICompanion
             if (!outcome.Complete)
             {
                 var stopped = new StringBuilder("Nothing more was removed: " + (outcome.Refusal ?? outcome.Error) + ".");
-                if (outcome.Left.Count > 0)
-                    stopped.Append("\n\nLeft in your companion library for you to remove:\n").Append(LeftList(outcome.Left))
-                      .Append("They are in ").Append(libraryRoot).Append('.');
+                AppendLeft(stopped, outcome.Left, libraryRoot);
                 return stopped.ToString();
             }
             var sb = new StringBuilder(outcome.Tombstone
@@ -1260,6 +1257,21 @@ namespace DesktopAICompanion
             if (outcome.SetAsideLeft != null)
                 return "The damaged record of “" + display + "” was not set aside: " + outcome.Refusal + ".";
             return "Nothing was changed: " + outcome.Refusal + ".";
+        }
+
+        /// <summary>What stays, in two groups (Codex B's review of e7e08e36): the files left for the user to remove, and
+        /// apart from them the app's own files a stopped removal had not reached, which the next attempt removes while they
+        /// still hold what it wrote. Every file, one line each (amendment A5).</summary>
+        private static void AppendLeft(StringBuilder sb, List<CatalogLeft> left, string libraryRoot)
+        {
+            List<CatalogLeft> yours = left.FindAll(l => l.Reason != CatalogLeftReason.NotYetRemoved);
+            List<CatalogLeft> pending = left.FindAll(l => l.Reason == CatalogLeftReason.NotYetRemoved);
+            if (yours.Count > 0)
+                sb.Append("\n\nLeft in your companion library for you to remove:\n").Append(LeftList(yours))
+                  .Append("They are in ").Append(libraryRoot).Append('.');
+            if (pending.Count > 0)
+                sb.Append("\n\nNot removed yet, the app's own files; the next attempt removes those still unchanged:\n")
+                  .Append(LeftList(pending).TrimEnd('\n'));
         }
 
         /// <summary>The list of what stays, one line per file, every file (amendment A5: no cap).</summary>
@@ -2111,11 +2123,7 @@ namespace DesktopAICompanion
             CatalogFolderOpen open = CatalogFiles.OpenFolder(guard.Root, id);
             if (open.Result == CatalogActResult.AlreadyAbsent)
             {
-                foreach (TickRemoval r in mine)
-                {
-                    record.Written.RemoveAll(w => string.Equals(w.File, r.File, StringComparison.OrdinalIgnoreCase));
-                    if (attempted != null) attempted.Add(r.File);
-                }
+                foreach (TickRemoval r in mine) record.Written.RemoveAll(w => string.Equals(w.File, r.File, StringComparison.OrdinalIgnoreCase));
                 string gone = guard.Write(record, seams, outcome.Left);
                 return gone;
             }
@@ -2318,7 +2326,7 @@ namespace DesktopAICompanion
             var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var guard = new RecordGuard(entry, libraryRoot, read.Observation);
             string stop = guard.Check();
-            if (stop != null) { Stopped(outcome, "the record changed while you were deciding; nothing was removed", removals, attempted); return; }
+            if (stop != null) { Stopped(outcome, "the record changed while you were deciding; nothing was removed", removals, attempted, libraryRoot); return; }
 
             var givenUp = new List<string>();
             if (removals.Count > 0)
@@ -2326,7 +2334,7 @@ namespace DesktopAICompanion
                 record.Pending = record.Pending ?? new CatalogPending();
                 record.Pending.Operation = operation;
                 stop = guard.Write(record, seams, outcome.Left);
-                if (stop != null) { Stopped(outcome, stop, removals, attempted); return; }
+                if (stop != null) { Stopped(outcome, stop, removals, attempted, libraryRoot); return; }
                 try
                 {
                     foreach (string h in survey.Helpers)
@@ -2337,7 +2345,7 @@ namespace DesktopAICompanion
                     if (stop == null) stop = RemoveRows(entry, removals, record, guard, seams, outcome, givenUp, attempted);
                 }
                 catch (Exception ex) { stop = ex.Message; }
-                if (stop != null) { Stopped(outcome, stop, removals, attempted); return; }
+                if (stop != null) { Stopped(outcome, stop, removals, attempted, libraryRoot); return; }
             }
             foreach (string h in survey.Helpers) CatalogFiles.RemoveFolderIfEmpty(libraryRoot, h);
 
@@ -2379,15 +2387,38 @@ namespace DesktopAICompanion
             outcome.Complete = true;
         }
 
-        /// <summary>A stopped uninstall or cancel: why, and every planned removal it never reached, still the app's own and
-        /// still on disk with its row kept, listed for the next attempt, which removes it (Codex B's review of d489e9b7: they
-        /// were left out of the list).</summary>
-        private static void Stopped(TickInstallOutcome outcome, string why, List<TickRemoval> removals, HashSet<string> attempted)
+        /// <summary>A stopped uninstall or cancel: why, and every planned removal it never reached, as it is on disk NOW
+        /// (Codex B's reviews of d489e9b7, where they were left out, and of e7e08e36, where they were listed from the plan):
+        /// see <see cref="Unreached"/>.</summary>
+        private static void Stopped(TickInstallOutcome outcome, string why, List<TickRemoval> removals, HashSet<string> attempted, string libraryRoot)
         {
             outcome.Error = why;
             foreach (TickRemoval r in removals)
                 if (!attempted.Contains(r.File))
-                    outcome.Left.Add(new CatalogLeft { Path = r.Id + "\\" + r.Name, Reason = CatalogLeftReason.NotYetRemoved });
+                {
+                    CatalogLeft now = Unreached(libraryRoot, r);
+                    if (now != null) outcome.Left.Add(now);
+                }
+        }
+
+        /// <summary>A planned removal a stop never reached, observed now: nothing when it is gone; the app's own file left for
+        /// the next attempt only while it holds exactly what the app wrote; a file that holds other bytes is the user's
+        /// (changed since the app wrote it); otherwise why it cannot be looked at.</summary>
+        private static CatalogLeft Unreached(string libraryRoot, TickRemoval r)
+        {
+            string path = r.Id + "\\" + r.Name;
+            CatalogFileObservation now = CatalogFiles.Observe(MemberPath(libraryRoot, r.Id, r.Name));
+            if (now.State == CatalogFileState.Absent) return null;
+            if (now.State == CatalogFileState.Hashed)
+                return new CatalogLeft
+                {
+                    Path = path,
+                    Reason = string.Equals(now.Hash, r.Sha256, StringComparison.OrdinalIgnoreCase) ? CatalogLeftReason.NotYetRemoved : CatalogLeftReason.Changed,
+                };
+            if (now.State == CatalogFileState.NotAFile) return new CatalogLeft { Path = path, Reason = CatalogLeftReason.Link };
+            return now.InUse
+                ? new CatalogLeft { Path = path, Reason = CatalogLeftReason.InUse }
+                : new CatalogLeft { Path = path, Reason = CatalogLeftReason.Unreadable, Detail = now.Reason };
         }
 
         private static bool HasConflictMarker(string entryId, string libraryRoot)

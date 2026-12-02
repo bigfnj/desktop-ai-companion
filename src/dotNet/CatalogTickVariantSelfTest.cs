@@ -559,10 +559,18 @@ namespace DesktopAICompanion
                       classicRecord.Status == CatalogRecordStatus.Valid && classicRecord.Record.Installed.Variant == "classic" &&
                       classicRecord.Record.Installed.Members.Count == 1 && classicRecord.Record.Installed.Members[0].Key == "");
 
+                // Codex B's pack for round five: the main member and two helpers.
+                var twoHelpers = new List<KeyValuePair<string, byte[]>>
+                {
+                    new KeyValuePair<string, byte[]>(MainKey, main), new KeyValuePair<string, byte[]>(HelperKey, helper),
+                    new KeyValuePair<string, byte[]>("Helper_C", doc("Helper_C", "helper", PackId)),
+                };
+
                 // The rule's own legs (design 4.1, 4.2 and the amendments).
                 Rule(check, new RuleFixture
                 {
                     Library = library, Bundled = bundled, Pet = pet, Variant = variant, Second = second, Dropped = dropped,
+                    TwoHelpers = VariantOf("1.13.0", PackId, twoHelpers), TwoHelperBytes = BytesOf(twoHelpers),
                     Bytes = bytes, Release2 = BytesOf(release2), MainOnly = BytesOf(mainOnly),
                     Main = main, Helper = helper, Helper2 = helper2, Edited = edited, EditedAgain = editedAgain,
                     ClassicBytes = classicBytes, Doc = doc,
