@@ -307,8 +307,9 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # and the named Codex wake image causes (lane 1130-wakecause) measured on 1cf14cab: Network 365, Worker 2715.
 # Each floor is the measured count, so dropping a new Worker group or check fails its floor.
 # Lane elevwake (2026-12-01): the elevated Codex wake group (23) and four R6 bridge-refusal checks measured Worker 2742
-# (2715 + 27); the floor is the measured count, so dropping either group fails it.
-$assertionFloors = @{ Core = 770; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 365; Worker = 2742 }
+# (2715 + 27); the floor is the measured count, so dropping either group fails it. After Codex A's review rework the
+# measured Worker run is 2750 (2742 + 6 sender and enrollment checks + 2 fail-closed checks).
+$assertionFloors = @{ Core = 770; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 365; Worker = 2750 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
