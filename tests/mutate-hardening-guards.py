@@ -1006,7 +1006,7 @@ CASES = (
         PETSPANE_MODULES,
         b"            ModulePermissions added;\n"
         b"            if (!ConfirmUpdatePermissions(module, installed, out added))",
-        b"            string prefetched = await StageUpdateAsync(module, _netCts.Token);\n"
+        b"            string prefetched = await StageUpdateAsync(module, folder, _netCts.Token);\n"
         b"            ModulePermissions added;\n"
         b"            if (!ConfirmUpdatePermissions(module, installed, out added))",
         "BEFORE the update is downloaded",
@@ -1414,14 +1414,23 @@ CASES = (
         b"                try { NoteFullscreenScan(FullscreenScan.BlockedMonitors(SheepHandles())); }",
         "stamps the attempt before it walks the desktop",
     ),
+    # Lane 1201-pfhost (F-A41 follow-up): the id-only resolver, re-pointed at its roots-and-unavailable signature, stops
+    # reading the header again.
+    (
+        "pfhost: F-A41 the id-only resolver stops reading the pet header",
+        os.path.join(REPO, "src", "dotNet", "CompanionCatalog.cs"),
+        b"                return ReadHeaderName(path, out unavailable);\n",
+        b"                return null;\n",
+        "the id-only resolver reads the pet header rather than falling straight to the folder id",
+    ),
     # F373: the interactive refresh attaches a second click handler again, so a stale cache opens two tabs.
     (
         "the update stamp's refresh attaches a second click handler",
         os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
-        b"                label.Text = text;\n"
-        b"                MarkAsUpdateLink(label);\n",
-        b"                label.Text = text;\n"
-        b"                MarkAsUpdateLink(label);\n"
+        # Re-pointed by lane 1201-pfhost (F-A40): the link is a Hyperlink made once in MarkAsUpdateLink, and the refresh
+        # restyles it through that call.
+        b"                MarkAsUpdateLink(label, runningVersion, text);\n",
+        b"                MarkAsUpdateLink(label, runningVersion, text);\n"
         b"                label.MouseLeftButtonUp += delegate { OpenReleasesPage(runningVersion); };\n",
         "attaches exactly one click handler",
     ),
@@ -2384,14 +2393,14 @@ CASES = (
         b"        }\n"
         b"\n"
         b"        /// <summary>\n"
-        b"        /// Write a migrated animations.xml back",
+        b"        /// F-A22 (phase F audit, 2026-12-01): a conversion's XML",
         b"            Console.WriteLine(\"wrote \" + residuePath);\n"
         b"            if (!r.Valid) Console.Error.WriteLine(\"validator: \" + r.Error);\n"
         b"            return r.Accepted ? 0 : 1;\n"
         b"        }\n"
         b"\n"
         b"        /// <summary>\n"
-        b"        /// Write a migrated animations.xml back",
+        b"        /// F-A22 (phase F audit, 2026-12-01): a conversion's XML",
         "both convert verbs print the engine's reason whenever it has one",
     ),
     # N-deadcode-03: every migration verb commits through CommitMigratedPet; none writes the file itself.
@@ -3226,7 +3235,7 @@ CASES = (
         b"                var lines = new string[offers.Count];\n"
         b"                var toFetch = new List<int>();\n",
         b"                var lines = new string[offers.Count];\n"
-        b"                if (offers.Count > 0) await StageUpdateAsync(offers[0].Module, CancellationToken.None);\n"
+        b"                if (offers.Count > 0) await StageUpdateAsync(offers[0].Module, offers[0].Folder, CancellationToken.None);\n"
         b"                var toFetch = new List<int>();\n",
         "Update all puts every consent to the user BEFORE its first download",
     ),
@@ -3304,7 +3313,9 @@ CASES = (
     (
         "catalog-insight: the weekly module check stamps with a module refused",
         os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
-        b"                if (refusedModules == 0) data.SetModuleUpdateResult(DateTimeOffset.UtcNow);",
+        # Re-pointed by lane 1201-pfhost (F-A38 rework): the stamp now waits on ModuleCheckNotStampedLine, which also counts
+        # loaded modules whose metadata getter threw.
+        b"                if (notStamped == null) data.SetModuleUpdateResult(DateTimeOffset.UtcNow);",
         b"                data.SetModuleUpdateResult(DateTimeOffset.UtcNow);",
         "the weekly module check stamps itself done only when",
     ),
@@ -4397,8 +4408,9 @@ CASES = (
     (
         "host-runtime: the weekly module check asks FindUpdates with a fixed host version",
         STARTUP,
-        b"                    catalog, modules, Application.ProductVersion, needsNewerApp);\n",
-        b"                    catalog, modules, \"999.0.0\", needsNewerApp);\n",
+        # Re-pointed by lane 1201-pfhost (F-A38 rework): the call also counts unreadable modules.
+        b"                    catalog, modules, Application.ProductVersion, needsNewerApp, out unreadableModules);\n",
+        b"                    catalog, modules, \"999.0.0\", needsNewerApp, out unreadableModules);\n",
         "host-runtime: the weekly module check asks FindUpdates with the running host version",
     ),
     (
@@ -7615,6 +7627,71 @@ CASES = (
         rb"$blc4Recursive = 'Directory\.Delete\(NEVER'",
         'lane bl/c r4: WITNESS the recursive-delete pattern matches CompanionHost.UninstallType',
     ),
+
+    # ---- lane pfshim (marathon-1201 phase F audit F-A31) ---- the trace writer's motion memory ends each checkpoint once,
+    # after every step of both modes, outside both branches. CoreTests grades ParityMotion; this grades the writer's call.
+    ("pfshim: F-A31: the trace writer ends its motion checkpoint inside the traced branch only",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"            }\n"
+     b"            _motion.EndCheckpoint();\n",
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"                _motion.EndCheckpoint();\n"
+     b"            }\n",
+     "lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes"),
+    ("pfshim: F-A31: the trace writer ends its motion checkpoint before it steps anyone",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b"            if (_traceOff)\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"                foreach (TickMascot m in world.Pending) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"            }\n"
+     b"            else\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) State(m, false, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"            }\n"
+     b"            _motion.EndCheckpoint();\n",
+     b"            _motion.EndCheckpoint();\n"
+     b"            if (_traceOff)\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"                foreach (TickMascot m in world.Pending) _motion.Step(m.Sid, m.Anchor, true);\n"
+     b"            }\n"
+     b"            else\n"
+     b"            {\n"
+     b"                foreach (TickMascot m in world.Mascots) State(m, false, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"                foreach (TickMascot m in world.Pending) State(m, true, _motion.Step(m.Sid, m.Anchor, false));\n"
+     b"            }\n",
+     "lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes"),
+    # ---- lane pfshim F-A30 ---- the registry reports a disposed entry only after its pair is disposed, and StartUp wires both
+    # preview-record hooks. CoreTests grades TickRetiredPreviews; this grades the order and the wiring.
+    ("pfshim: F-A30: the registry reports a disposed entry before its pair is disposed",
+     os.path.join(REPO, "src", "dotNet", "CompanionTypeRegistry.cs"),
+     b"            if (entry.Animations != null) { entry.Animations.Dispose(); entry.Animations = null; }\n"
+     b"            if (entry.Xml != null) { entry.Xml.Dispose(); entry.Xml = null; }\n"
+     b"            if (EntryDisposed != null)\n"
+     b"            {\n"
+     b"                try { EntryDisposed(entry); } catch { }\n"
+     b"            }\n",
+     b"            if (EntryDisposed != null)\n"
+     b"            {\n"
+     b"                try { EntryDisposed(entry); } catch { }\n"
+     b"            }\n"
+     b"            if (entry.Animations != null) { entry.Animations.Dispose(); entry.Animations = null; }\n"
+     b"            if (entry.Xml != null) { entry.Xml.Dispose(); entry.Xml = null; }\n",
+     "lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed"),
+    ("pfshim: F-A30: the app never hands the registry's disposals to the preview record",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"            WirePreviewRecords(registry, previewPacks, tickEntries);\n",
+     b"",
+     "lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed"),
+    # ---- lane pfshim F-A27 ---- the Pets pane's first test reads the clock as XML (DeclaresTickClock), not as text.
+    ("pfshim: F-A27: the Pets pane matches the clock as raw text again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickSettingsHost.cs"),
+     b"            if (!TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();\n",
+     b"            if (string.IsNullOrEmpty(xml) || !xml.Contains(\"<clock>tick</clock>\")) return new List<TickSettingRow>();\n",
+     "lane pfshim: F-A27 the Pets pane reads the clock as XML first"),
 )
 
 

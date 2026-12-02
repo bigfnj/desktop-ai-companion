@@ -319,6 +319,41 @@ namespace DesktopAICompanion
                     aGoku.AnimationFall == 5);
                 aGoku.Dispose(); xGoku.Dispose();
 
+                // F-A30 (Codex B's review of 0af340b2): the app's own wiring (StartUp.WirePreviewRecords) over a real registry.
+                // 64 preview packs each stage a member (recorded in the tick-entry table under its type name, as the pack
+                // binding records one), are closed while it is held, then let it go: the table is back at its baseline and no
+                // preview record is left. A birth queued for the last of them, whose mapping is gone, still finds its disposed
+                // entry through its type's owner, so OpenBornTickPet refuses it.
+                {
+                    var previewRegistry = new CompanionTypeRegistry();
+                    var previews = new Shimeji.TickPreviewPacks();
+                    var table = new System.Collections.Generic.Dictionary<string, CompanionTypeRegistry.Entry>(StringComparer.Ordinal);
+                    var xInstalled = new Xml(1);
+                    CompanionTypeRegistry.Entry installedEntry = previewRegistry.Add("sp-installed", xInstalled, new Animations(xInstalled));
+                    previewRegistry.Increment(installedEntry);
+                    table["sp-installed"] = installedEntry;
+                    StartUp.WirePreviewRecords(previewRegistry, previews, table);
+                    CompanionTypeRegistry.Entry lastMember = null;
+                    for (int i = 0; i < 64; i++)
+                    {
+                        string previewId = "preview:selftest-" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        var xMember = new Xml(1);
+                        CompanionTypeRegistry.Entry member = previewRegistry.Add(previewId + "/0", xMember, new Animations(xMember), true);
+                        table["Ball-" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)] = member;
+                        previewRegistry.Increment(member);
+                        previews.Retire(previewId);
+                        previewRegistry.Decrement(member);
+                        lastMember = member;
+                    }
+                    Check("F-A30: 64 preview packs staged, closed and let go leave the tick-entry table at its baseline ("
+                        + table.Count + " mapping(s), " + previews.RetiredCount + " preview record(s))",
+                        table.Count == 1 && ReferenceEquals(table["sp-installed"], installedEntry) && previews.RetiredCount == 0);
+                    CompanionTypeRegistry.Entry born = StartUp.EntryForBirth(table, "Ball-63", lastMember);
+                    Check("F-A30: a birth queued for a preview whose mapping is gone finds its disposed entry and is refused",
+                        born != null && ReferenceEquals(born, lastMember) && born.Animations == null);
+                    previewRegistry.DisposeAll();
+                }
+
                 if (ok) sb.AppendLine("PASS: CompanionTypeRegistry lifetime self-test.");
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
@@ -2539,15 +2574,547 @@ namespace DesktopAICompanion
                         return stamp != null && stamp.Cursor == System.Windows.Input.Cursors.Hand && stamp.ToolTip != null;
                     };
                     // A current or an older catalog answer both leave the cache cleared ("") and answer false (AppUpdateCheck).
+                    // The text SHOWN, read from the stamp's content: TextBlock.Text does not follow the link's inlines (F-A40).
+                    Func<System.Windows.Controls.TextBlock, string> shown = Wpf.OptionsWindow.StampText;
                     var withdrawn = refreshed("2.1", false, "");
                     Check("update footer: a successful answer that withdraws the offer repaints the open footer as the plain version (" +
-                          (withdrawn == null ? "refresh did not complete" : "'" + withdrawn.Text + "', link " + isLink(withdrawn)) + ")",
-                        withdrawn != null && withdrawn.Text == AppUpdateCheck.FooterText("2.0", "") && !isLink(withdrawn));
+                          (withdrawn == null ? "refresh did not complete" : "'" + shown(withdrawn) + "', link " + isLink(withdrawn)) + ")",
+                        withdrawn != null && shown(withdrawn) == AppUpdateCheck.FooterText("2.0", "") && !isLink(withdrawn));
                     var failed = refreshed("2.1", false, "2.1");
                     var newer = refreshed("2.1", true, "2.2");
                     Check("update footer: WITNESS a failed read keeps the cached offer's link and a newer release replaces it",
-                        failed != null && failed.Text == AppUpdateCheck.FooterText("2.0", "2.1") && isLink(failed) &&
-                        newer != null && newer.Text == AppUpdateCheck.FooterText("2.0", "2.2") && isLink(newer));
+                        failed != null && shown(failed) == AppUpdateCheck.FooterText("2.0", "2.1") && isLink(failed) &&
+                        newer != null && shown(newer) == AppUpdateCheck.FooterText("2.0", "2.2") && isLink(newer));
+                }
+
+                // F-A40 (marathon 2026-12-01): the footer's update link was the version TextBlock restyled, with a mouse-up handler
+                // as its only gesture: not focusable, an automation peer of type Text with no Invoke, so the one place an app
+                // update is offered could not be reached by keyboard or invoked by assistive technology. It is a Hyperlink inside
+                // the stamp now. Built on bare TextBlocks in memory: no window, and nothing is clicked or invoked (the click opens
+                // the releases page in a browser).
+                {
+                    Func<System.Windows.Controls.TextBlock, System.Windows.Documents.Hyperlink> linkOf = delegate (System.Windows.Controls.TextBlock stamp)
+                    {
+                        foreach (System.Windows.Documents.Inline inline in stamp.Inlines)
+                        {
+                            var found = inline as System.Windows.Documents.Hyperlink;
+                            if (found != null) return found;
+                        }
+                        return null;
+                    };
+                    var offered = new System.Windows.Controls.TextBlock();
+                    Wpf.OptionsWindow.ApplyRefreshedStamp(offered, "2.0", "2.1");
+                    System.Windows.Documents.Hyperlink link = linkOf(offered);
+                    System.Windows.Automation.Peers.AutomationPeer peer = link == null ? null
+                        : System.Windows.Automation.Peers.ContentElementAutomationPeer.CreatePeerForElement(link);
+                    bool invokable = peer != null && peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke) != null;
+                    string peerName = peer == null ? "" : (peer.GetName() ?? "");
+                    string peerType = peer == null ? "-" : peer.GetAutomationControlType().ToString();
+                    Check("update footer: an offered update is a focusable Hyperlink that UI Automation can invoke (link " + (link != null) +
+                          ", focusable " + (link != null && link.Focusable) + ", invoke " + invokable + ", type " + peerType +
+                          ", name '" + peerName + "')",
+                        link != null && link.Focusable && invokable && peerType == "Hyperlink" &&
+                        peerName.IndexOf("2.1", StringComparison.Ordinal) >= 0);
+                    Wpf.OptionsWindow.ApplyRefreshedStamp(offered, "2.0", "2.2");
+                    System.Windows.Documents.Hyperlink repainted = linkOf(offered);
+                    var hint = new System.Windows.Controls.TextBlock();
+                    Wpf.OptionsWindow.ApplyRefreshedStamp(hint, "2.0", "");
+                    Check("update footer: WITNESS a newer offer repaints the same link (one click handler, F373) and the plain version has no link ('" +
+                          Wpf.OptionsWindow.StampText(offered) + "', '" + Wpf.OptionsWindow.StampText(hint) + "')",
+                        ReferenceEquals(link, repainted) &&
+                        Wpf.OptionsWindow.StampText(offered) == AppUpdateCheck.FooterText("2.0", "2.2") &&
+                        linkOf(hint) == null && Wpf.OptionsWindow.StampText(hint) == AppUpdateCheck.FooterText("2.0", ""));
+                }
+
+                // F-A39 (marathon 2026-12-01): the pet catalog marked a folder's id seen before checking for its animations.xml,
+                // so an empty bundled folder hid the library's complete copy of the same id. Scratch roots under TEMP.
+                {
+                    string catalogRoots = Path.Combine(Path.GetTempPath(), "dp-fa39-selftest-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        string bundled = Path.Combine(catalogRoots, "bundled"), library = Path.Combine(catalogRoots, "library");
+                        Directory.CreateDirectory(Path.Combine(bundled, "alpha"));
+                        Directory.CreateDirectory(Path.Combine(library, "alpha"));
+                        Directory.CreateDirectory(Path.Combine(bundled, "bravo"));
+                        File.WriteAllText(Path.Combine(library, "alpha", "animations.xml"),
+                            "<?xml version=\"1.0\"?><animations><header><petname>Alpha</petname></header></animations>");
+                        var ids = CompanionCatalog.EnumerateIdsFrom(bundled, library);
+                        Check("pet catalog: an incomplete bundled folder does not hide the library's complete copy of the same id ([" +
+                              string.Join(",", ids.ToArray()) + "])", ids.Contains("alpha"));
+                        Check("pet catalog: WITNESS a folder with no animations.xml in either root is still not listed",
+                            !ids.Contains("bravo"));
+                    }
+                    finally { try { Directory.Delete(catalogRoots, true); } catch { } }
+                }
+
+                // F-A43 (marathon 2026-12-01): the module update rule compared System.Version values whose absent components
+                // read -1, so an equal version spelt with one more part was an update for ever.
+                {
+                    var spelt = new RemoteCatalog();
+                    spelt.Modules.Add(new CatalogModule { Id = "fourpart", Name = "Four Part", Version = "1.2.0.0" });
+                    spelt.Modules.Add(new CatalogModule { Id = "threepart", Name = "Three Part", Version = "1.2.0" });
+                    spelt.Modules.Add(new CatalogModule { Id = "revision", Name = "Revision", Version = "1.2.0.1" });
+                    bool fourAsThree = Plugins.ModuleUpdateScan.FindUpdate(spelt, "fourpart", "1.2.0") != null;
+                    bool threeAsTwo = Plugins.ModuleUpdateScan.FindUpdate(spelt, "threepart", "1.2") != null;
+                    Check("module updates: an equal version spelt with more components is not an update (1.2.0 vs 1.2.0.0 offered " +
+                          fourAsThree + ", 1.2 vs 1.2.0 offered " + threeAsTwo + ")",
+                        !fourAsThree && !threeAsTwo);
+                    Check("module updates: WITNESS a real fourth-component update and a real minor update are still offered",
+                        Plugins.ModuleUpdateScan.FindUpdate(spelt, "revision", "1.2.0") != null &&
+                        Plugins.ModuleUpdateScan.FindUpdate(spelt, "threepart", "1.1.9") != null);
+                }
+
+                // F-A38 (marathon 2026-12-01): one module's metadata getter that throws after admission aborted the weekly
+                // update scan for every module, and hid the next module's live info from the Modules pane. Fake modules only.
+                {
+                    var healthyCatalog = new RemoteCatalog();
+                    healthyCatalog.Modules.Add(new CatalogModule { Id = "healthy", Name = "Healthy", Version = "2.0.0" });
+                    var healthy = new FixedInfoModule("healthy", "1.0.0");
+                    var throwing = new ThrowingInfoModule();
+                    Func<DesktopAICompanion.Modules.IModule[], string> scan = delegate (DesktopAICompanion.Modules.IModule[] loaded)
+                    {
+                        try { return Plugins.ModuleUpdateScan.Describe(Plugins.ModuleUpdateScan.FindUpdates(healthyCatalog, loaded, "99.0.0", null)); }
+                        catch (Exception ex) { return "threw " + ex.GetType().Name; }
+                    };
+                    string throwingFirst = scan(new DesktopAICompanion.Modules.IModule[] { throwing, healthy });
+                    string throwingLast = scan(new DesktopAICompanion.Modules.IModule[] { healthy, throwing });
+                    Check("module updates: a module whose metadata getter throws costs only its own offer (first '" + throwingFirst +
+                          "', last '" + throwingLast + "')",
+                        throwingFirst == "Healthy 2.0.0" && throwingLast == "Healthy 2.0.0");
+                    string folder = Wpf.ModulesPaneControl.LoadedFolderOf(healthy);
+                    Func<DesktopAICompanion.Modules.IModule[], string> paneInfo = delegate (DesktopAICompanion.Modules.IModule[] loaded)
+                    {
+                        try
+                        {
+                            DesktopAICompanion.Modules.ModuleInfo info = Wpf.ModulesPaneControl.LoadedInfoIn(loaded, folder);
+                            return info == null ? "none" : info.Id + " " + info.Version;
+                        }
+                        catch (Exception ex) { return "threw " + ex.GetType().Name; }
+                    };
+                    string paneThrowingFirst = paneInfo(new DesktopAICompanion.Modules.IModule[] { throwing, healthy });
+                    Check("modules pane: a module whose metadata getter throws does not hide the next module's row ('" + paneThrowingFirst + "')",
+                        paneThrowingFirst == "healthy 1.0.0");
+                    Check("module updates: WITNESS the healthy module alone is offered its update and has its row",
+                        scan(new DesktopAICompanion.Modules.IModule[] { healthy }) == "Healthy 2.0.0" &&
+                        paneInfo(new DesktopAICompanion.Modules.IModule[] { healthy }) == "healthy 1.0.0");
+
+                    // F-A38 rework (Codex A, the lead's rulings). The pane takes ONE snapshot per module: a located module
+                    // whose getter answers once and then throws keeps its row, and the row's info is that first snapshot.
+                    var onceLocated = new OnceThenThrowModule("onceid", "1.0.0");
+                    Func<DesktopAICompanion.Modules.IModule, string> wanted = delegate (DesktopAICompanion.Modules.IModule m)
+                    {
+                        return ReferenceEquals(m, onceLocated) || ReferenceEquals(m, healthy) ? "wanted" : null;
+                    };
+                    string onceAnswer;
+                    try
+                    {
+                        DesktopAICompanion.Modules.ModuleInfo got = Wpf.ModulesPaneControl.LoadedInfoIn(
+                            new DesktopAICompanion.Modules.IModule[] { onceLocated }, "wanted", wanted);
+                        onceAnswer = got == null ? "none" : (ReferenceEquals(got, onceLocated.FirstSnapshot) ? "first snapshot" : "another object");
+                    }
+                    catch (Exception ex) { onceAnswer = "threw " + ex.GetType().Name; }
+                    Check("modules pane: a module whose getter answers once then throws keeps its row, from that one snapshot ('" +
+                          onceAnswer + "', " + onceLocated.Reads + " read(s))",
+                        onceAnswer == "first snapshot" && onceLocated.Reads == 1);
+                    // A module with no load location (the documented fallback) ahead of a healthy one, whose getter answers an
+                    // unrelated id once and then throws, does not hide the healthy row.
+                    var onceLocationless = new OnceThenThrowModule("unrelated", "1.0.0");
+                    string fallbackAnswer;
+                    try
+                    {
+                        DesktopAICompanion.Modules.ModuleInfo got = Wpf.ModulesPaneControl.LoadedInfoIn(
+                            new DesktopAICompanion.Modules.IModule[] { onceLocationless, healthy }, "wanted", wanted);
+                        fallbackAnswer = got == null ? "none" : got.Id + " " + got.Version;
+                    }
+                    catch (Exception ex) { fallbackAnswer = "threw " + ex.GetType().Name; }
+                    Check("modules pane: a locationless earlier module whose getter answers once then throws does not hide the healthy row ('" +
+                          fallbackAnswer + "', " + onceLocationless.Reads + " read(s))",
+                        fallbackAnswer == "healthy 1.0.0" && onceLocationless.Reads == 1);
+
+                    // The weekly caller treats a throwing getter as an incomplete scan, as it treats a refused catalog entry:
+                    // known offers are announced, the week is not stamped, and nothing says everything is current. Codex A's
+                    // two scenarios: the healthy module current, and the healthy module with an update of its own.
+                    var currentCatalog = new RemoteCatalog();
+                    currentCatalog.Modules.Add(new CatalogModule { Id = "healthy", Name = "Healthy", Version = "1.0.0" });
+                    Func<RemoteCatalog, string> weekly = delegate (RemoteCatalog weeklyCatalog)
+                    {
+                        try
+                        {
+                            int unreadable;
+                            System.Collections.Generic.List<Plugins.ModuleUpdateOffer> found = Plugins.ModuleUpdateScan.FindUpdates(weeklyCatalog,
+                                new DesktopAICompanion.Modules.IModule[] { new ThrowingInfoModule(), healthy }, "99.0.0",
+                                new System.Collections.Generic.List<string>(), out unreadable);
+                            string notStamped = StartUp.ModuleCheckNotStampedLine(0, unreadable);
+                            string quiet = found.Count == 0 ? StartUp.ModuleCheckQuietLine(0, unreadable) : null;
+                            return "offers '" + Plugins.ModuleUpdateScan.Describe(found) + "', " + (notStamped == null ? "stamped" : "not stamped") +
+                                ", quiet '" + (quiet ?? "-") + "'";
+                        }
+                        catch (Exception ex) { return "threw " + ex.GetType().Name; }
+                    };
+                    string nothingNew = weekly(currentCatalog);
+                    string oneNew = weekly(healthyCatalog);
+                    Check("module updates: a throwing getter leaves the weekly check incomplete: known offers announced, not stamped, never everything current (" +
+                          nothingNew + "; " + oneNew + ")",
+                        nothingNew.StartsWith("offers '', not stamped", StringComparison.Ordinal) &&
+                        nothingNew.IndexOf("everything is current", StringComparison.Ordinal) < 0 &&
+                        oneNew == "offers 'Healthy 2.0.0', not stamped, quiet '-'");
+                }
+
+                // F-A42 (marathon 2026-12-01): the header name was found by a literal search for <petname>, so a commented-out
+                // name won, a character reference stayed literal and a CDATA name came back as markup. Compared with XDocument
+                // on the same strings, with plain and &amp; controls.
+                {
+                    string[] headerDocs =
+                    {
+                        "<animations><header><!-- <petname>Old</petname> --><petname>Atlas</petname></header></animations>",
+                        "<animations><header><petname>R&#38;D</petname></header></animations>",
+                        "<animations><header><petname><![CDATA[R&D]]></petname></header></animations>",
+                        "<animations><header><petname>Atlas</petname></header></animations>",
+                        "<animations><header><petname>R&amp;D</petname></header></animations>",
+                    };
+                    var headerMismatches = new StringBuilder();
+                    foreach (string doc in headerDocs)
+                    {
+                        string fromCatalog = CompanionCatalog.HeaderNameFromText(doc);
+                        System.Xml.Linq.XElement petElement = System.Xml.Linq.XDocument.Parse(doc).Root.Element("header").Element("petname");
+                        string fromXml = petElement == null ? null : petElement.Value;
+                        if (fromCatalog != fromXml) headerMismatches.Append("[" + (fromCatalog ?? "null") + " vs " + (fromXml ?? "null") + "] ");
+                    }
+                    Check("pet names: a header is read as XML: a commented-out name, a character reference and CDATA give what XDocument gives (" +
+                          (headerMismatches.Length == 0 ? "all agree" : headerMismatches.ToString().Trim()) + ")",
+                        headerMismatches.Length == 0);
+                }
+
+                // F-A42, Codex A's case from disk: the shipped default pet with a valid 34,000-character comment right inside
+                // <header>, a literal </header> near its start. The file-backed read stopped at that raw </header> and found no
+                // name. Scratch files under TEMP, removed after; the plain-comment copy is the control.
+                {
+                    string commentRoot = Path.Combine(Path.GetTempPath(), "dp-fa42-selftest-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        Directory.CreateDirectory(commentRoot);
+                        string shipped = Properties.Resources.animations;
+                        int headerOpen = shipped.IndexOf("<header", StringComparison.Ordinal);
+                        int insertAt = headerOpen < 0 ? -1 : shipped.IndexOf('>', headerOpen) + 1;
+                        string bulk = new string('x', 34000 - "<!-- </header>  -->".Length);
+                        string holdingPath = Path.Combine(commentRoot, "holding.xml"), plainPath = Path.Combine(commentRoot, "plain.xml");
+                        File.WriteAllText(holdingPath, shipped.Insert(insertAt, "<!-- </header> " + bulk + " -->"), new UTF8Encoding(false));
+                        File.WriteAllText(plainPath, shipped.Insert(insertAt, "<!-- " + bulk + " -->"), new UTF8Encoding(false));
+                        // By local name: the shipped document declares a default namespace.
+                        System.Xml.Linq.XElement shippedHeader = null, shippedPet = null;
+                        foreach (System.Xml.Linq.XElement e in System.Xml.Linq.XDocument.Load(holdingPath).Root.Elements())
+                            if (e.Name.LocalName == "header") { shippedHeader = e; break; }
+                        if (shippedHeader != null)
+                            foreach (System.Xml.Linq.XElement e in shippedHeader.Elements())
+                                if (e.Name.LocalName == "petname") { shippedPet = e; break; }
+                        string expected = shippedPet == null ? null : shippedPet.Value;
+                        string fromHolding = CompanionCatalog.ReadHeaderName(holdingPath);
+                        string fromPlain = CompanionCatalog.ReadHeaderName(plainPath);
+                        Check("pet names: from disk, a comment in the header holding </header> does not cut the header short ('" +
+                              (fromHolding ?? "null") + "', plain '" + (fromPlain ?? "null") + "', XDocument '" + (expected ?? "null") + "')",
+                            expected != null && fromHolding == expected && fromPlain == expected);
+                        // Codex A's second case: a valid 771,000-character comment IMMEDIATELY after the complete </petname>,
+                        // past the read bound. A reader that moves past </petname> before keeping its text skips into that
+                        // comment, runs out at the bound and gives the title instead.
+                        int petClose = shipped.IndexOf("</petname>", StringComparison.Ordinal);
+                        string afterPath = Path.Combine(commentRoot, "after-petname.xml");
+                        File.WriteAllText(afterPath, shipped.Insert(petClose + "</petname>".Length, "<!--" + new string('x', 771000) + "-->"),
+                            new UTF8Encoding(false));
+                        string fromAfter = CompanionCatalog.ReadHeaderName(afterPath);
+                        Check("pet names: from disk, a long comment right after </petname> does not lose the petname to the title ('" +
+                              (fromAfter ?? "null") + "', XDocument '" + (expected ?? "null") + "')",
+                            petClose > 0 && expected != null && fromAfter == expected);
+                    }
+                    finally { try { Directory.Delete(commentRoot, true); } catch { } }
+                }
+
+                // F-A36 (marathon 2026-12-01): a catalog request that began before a refresh (or a plain invalidation) and
+                // answered after it published its older bytes with a fresh stamp, so the next pane read them warm. Codex A's
+                // four no-network cases, on fake transports that answer when told; bytes compared by reference, nothing parsed.
+                {
+                    var pending = new System.Collections.Generic.List<System.Threading.Tasks.TaskCompletionSource<byte[]>>();
+                    Func<bool, System.Threading.CancellationToken, System.Threading.Tasks.Task<byte[]>> transport =
+                        delegate (bool proxy, System.Threading.CancellationToken token)
+                        {
+                            var request = new System.Threading.Tasks.TaskCompletionSource<byte[]>();
+                            pending.Add(request);
+                            return request.Task;
+                        };
+                    Func<System.Threading.Tasks.Task<byte[]>> fetch = delegate
+                    {
+                        return RemoteCatalogClient.FetchSharedBytesAsync(false, System.Threading.CancellationToken.None, transport);
+                    };
+                    byte[] v1 = { 1 }, v2 = { 2 }, v3 = { 3 }, v4 = { 4 };
+                    Func<System.Threading.Tasks.Task<byte[]>, string> said = delegate (System.Threading.Tasks.Task<byte[]> t)
+                    {
+                        if (!t.IsCompleted) return "pending";
+                        if (t.IsFaulted) return "failed";
+                        byte[] b = t.Result;
+                        return ReferenceEquals(b, v1) ? "v1" : ReferenceEquals(b, v2) ? "v2" : ReferenceEquals(b, v3) ? "v3" : ReferenceEquals(b, v4) ? "v4" : "?";
+                    };
+                    // Answer request i and wait for the fetch that made it to finish (its continuation may run on the pool).
+                    Action<int, byte[], System.Threading.Tasks.Task<byte[]>> answer = delegate (int i, byte[] value, System.Threading.Tasks.Task<byte[]> waiter)
+                    {
+                        pending[i].SetResult(value);
+                        try { waiter.Wait(5000); } catch (AggregateException) { }
+                    };
+                    Action<int, System.Threading.Tasks.Task<byte[]>> fail = delegate (int i, System.Threading.Tasks.Task<byte[]> waiter)
+                    {
+                        pending[i].SetException(new IOException("offline (hardening self-test fixture, F-A36)"));
+                        try { waiter.Wait(5000); } catch (AggregateException) { }
+                    };
+                    try
+                    {
+                        // Control: an answer within its own generation is published, and the next read is warm.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var plainFetch = fetch(); answer(0, v1, plainFetch);
+                        var plainNext = fetch();
+                        string control = said(plainFetch) + "/" + said(plainNext) + "/" + pending.Count;
+
+                        // 1: one refresh, then the old answer.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var old1 = fetch();
+                        RemoteCatalogClient.InvalidateShared(); var refresh1 = fetch();
+                        answer(1, v2, refresh1); answer(0, v1, old1);
+                        var next1 = fetch();
+                        string one = "next " + said(next1) + ", requests " + pending.Count;
+                        control += "; " + said(old1) + "/" + said(refresh1);
+
+                        // 2: two refreshes, then the old answer.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var old2 = fetch();
+                        RemoteCatalogClient.InvalidateShared(); var refresh2a = fetch(); answer(1, v2, refresh2a);
+                        RemoteCatalogClient.InvalidateShared(); var refresh2b = fetch(); answer(2, v3, refresh2b);
+                        answer(0, v1, old2);
+                        var next2 = fetch();
+                        string two = "next " + said(next2) + ", requests " + pending.Count;
+
+                        // 3: a plain invalidation, then the old answer.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var old3 = fetch();
+                        RemoteCatalogClient.InvalidateShared();
+                        answer(0, v1, old3);
+                        var next3 = fetch();
+                        if (pending.Count > 1) answer(1, v4, next3);
+                        string three = "next " + said(next3) + ", requests " + pending.Count;
+
+                        // 4: a refresh that fails, then the old answer.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var old4 = fetch();
+                        RemoteCatalogClient.InvalidateShared(); var refresh4 = fetch();
+                        fail(1, refresh4);
+                        answer(0, v1, old4);
+                        var next4 = fetch();
+                        if (pending.Count > 2) answer(2, v4, next4);
+                        string four = "next " + said(next4) + ", requests " + pending.Count + ", refresh " + said(refresh4);
+
+                        Check("catalog cache: a late old answer after one refresh does not replace the refreshed copy (" + one + ")",
+                            one == "next v2, requests 2");
+                        Check("catalog cache: a late old answer after two refreshes does not replace the newest copy (" + two + ")",
+                            two == "next v3, requests 3");
+                        Check("catalog cache: a late old answer after a plain invalidation is not served warm (" + three + ")",
+                            three == "next v4, requests 2");
+                        Check("catalog cache: a late old answer after a failed refresh is not served warm (" + four + ")",
+                            four == "next v4, requests 3, refresh failed");
+                        Check("catalog cache: WITNESS an answer in its own generation is published and read warm, and every caller gets its own answer (" +
+                              control + ")",
+                            control == "v1/v1/1; v1/v2");
+                    }
+                    finally { RemoteCatalogClient.InvalidateShared(); }
+                }
+
+                // F-A33 (marathon 2026-12-01): the update and removal markers are rewritten by their launch consumers from a
+                // snapshot taken before the swaps or removals, so a request another instance made meanwhile was erased, and an
+                // Unmark made meanwhile was undone. Codex A's five cases on scratch roots. The other instance is a thread
+                // started from inside the consumer's own callback and waited for there up to 2 s: without the marker lock it
+                // finishes in that window and the rewrite erases it; with the lock it waits for the rewrite and is joined
+                // after the consumer returns.
+                {
+                    string pendingRoot = Path.Combine(Path.GetTempPath(), "dp-fa33-selftest-" + Guid.NewGuid().ToString("N"));
+                    var siblings = new System.Collections.Generic.List<System.Threading.Thread>();
+                    var siblingErrors = new StringBuilder();
+                    Action<Action> sibling = delegate (Action request)
+                    {
+                        var thread = new System.Threading.Thread(delegate ()
+                        {
+                            try { request(); }
+                            catch (Exception ex) { lock (siblingErrors) siblingErrors.Append(ex.GetType().Name + ": " + ex.Message + " "); }
+                        }) { IsBackground = true };
+                        siblings.Add(thread);
+                        thread.Start();
+                        thread.Join(2000);
+                    };
+                    Action joinSiblings = delegate
+                    {
+                        foreach (System.Threading.Thread thread in siblings) thread.Join(30000);
+                        siblings.Clear();
+                    };
+                    Func<string, string, string, string> install = delegate (string modules, string folder, string content)
+                    {
+                        string dir = Path.Combine(modules, folder);
+                        Directory.CreateDirectory(dir);
+                        File.WriteAllText(Path.Combine(dir, "Module.dll"), content);
+                        return dir;
+                    };
+                    Func<string, string, string> installed = delegate (string modules, string folder)
+                    {
+                        string file = Path.Combine(modules, folder, "Module.dll");
+                        return File.Exists(file) ? File.ReadAllText(file) : "(none)";
+                    };
+                    Func<string, string, string, string> stage = delegate (string staging, string id, string content)
+                    {
+                        string dir = Plugins.PendingModuleUpdates.PrepareStagingDirectory(id, staging);
+                        File.WriteAllText(Path.Combine(dir, "Module.dll"), content);
+                        return dir;
+                    };
+                    try
+                    {
+                        // Updates. 1: the same module queued again once its first swap has landed (Codex A's alpha-twice).
+                        foreach (bool sameModule in new[] { true, false })
+                        {
+                            string root = Path.Combine(pendingRoot, sameModule ? "update-twice" : "update-bravo");
+                            string modules = Path.Combine(root, "modules"), staging = Path.Combine(root, "staging");
+                            string marker = Path.Combine(root, "pending-module-updates.txt");
+                            install(modules, "alpha", "alpha v1");
+                            install(modules, "bravo", "bravo v1");
+                            stage(staging, "alpha", "alpha v2");
+                            Plugins.PendingModuleUpdates.MarkForUpdate("alpha", marker);
+                            string second = sameModule ? "alpha" : "bravo";
+                            bool queued = false;
+                            Plugins.PendingModuleUpdates.ProcessPending(modules, staging, marker, delegate (string line)
+                            {
+                                if (queued || !line.StartsWith("updated module 'alpha'", StringComparison.Ordinal)) return;
+                                queued = true;
+                                sibling(delegate
+                                {
+                                    stage(staging, second, second + (sameModule ? " v3" : " v2"));
+                                    Plugins.PendingModuleUpdates.MarkForUpdate(second, marker);
+                                });
+                            });
+                            joinSiblings();
+                            bool stillStaged = Plugins.PendingModuleUpdates.IsStaged(second, marker, staging);
+                            Plugins.PendingModuleUpdates.ProcessPending(modules, staging, marker, null);
+                            string result = "queued " + queued + ", staged after the first launch " + stillStaged + ", " + second + " now '" +
+                                installed(modules, second) + "'";
+                            if (sameModule)
+                                Check("module updates: the same module queued again while its first swap finishes is applied at the next launch (" + result + ")",
+                                    queued && stillStaged && installed(modules, "alpha") == "alpha v3");
+                            else
+                                Check("module updates: another module queued while a swap runs is applied at the next launch (" + result + ")",
+                                    queued && stillStaged && installed(modules, "bravo") == "bravo v2");
+                        }
+
+                        // Removals. bravo queued while alpha's removal completes; a new request for the same folder (a reinstalled
+                        // alpha, new identity); and an Unmark made while the consumer runs (a successful update cancels the pending
+                        // uninstall of a module whose removal failed this launch).
+                        foreach (string removalCase in new[] { "other", "same-folder", "cancel" })
+                        {
+                            string root = Path.Combine(pendingRoot, "removal-" + removalCase);
+                            string modules = Path.Combine(root, "modules"), staging = Path.Combine(root, "staging");
+                            string data = Path.Combine(root, "data"), marker = Path.Combine(root, "pending-module-removals.txt");
+                            Directory.CreateDirectory(data);
+                            string alphaDir = install(modules, "alpha", "alpha v1");
+                            install(modules, "bravo", "bravo v1");
+                            Plugins.PendingModuleRemovals.MarkForRemoval("alpha", removalCase == "same-folder" ? "alpha-old" : "alpha", marker);
+                            bool queued = false;
+                            FileStream hold = removalCase == "cancel"
+                                ? new FileStream(Path.Combine(alphaDir, "Module.dll"), FileMode.Open, FileAccess.Read, FileShare.None) : null;
+                            try
+                            {
+                                Plugins.PendingModuleRemovals.ProcessPending(modules, marker, data, staging, delegate (string line)
+                                {
+                                    if (queued) return;
+                                    if (removalCase == "cancel" ? line.StartsWith("alpha was not removed", StringComparison.Ordinal)
+                                                                : line.StartsWith("removed pending-uninstalled module 'alpha'", StringComparison.Ordinal))
+                                    {
+                                        queued = true;
+                                        sibling(delegate
+                                        {
+                                            if (removalCase == "other") Plugins.PendingModuleRemovals.MarkForRemoval("bravo", "next-id", marker);
+                                            else if (removalCase == "same-folder")
+                                            {
+                                                install(modules, "alpha", "alpha reinstalled");
+                                                Plugins.PendingModuleRemovals.MarkForRemoval("alpha", "next-id", marker);
+                                            }
+                                            else Plugins.PendingModuleRemovals.Unmark("alpha", marker);
+                                        });
+                                    }
+                                }, new System.Collections.Generic.List<string>());
+                            }
+                            finally { if (hold != null) hold.Dispose(); }
+                            joinSiblings();
+                            bool alphaMarked = Plugins.PendingModuleRemovals.IsMarked("alpha", marker);
+                            bool bravoMarked = Plugins.PendingModuleRemovals.IsMarked("bravo", marker);
+                            Plugins.PendingModuleRemovals.ProcessPending(modules, marker, data, staging, null, new System.Collections.Generic.List<string>());
+                            bool alphaThere = Directory.Exists(Path.Combine(modules, "alpha")), bravoThere = Directory.Exists(Path.Combine(modules, "bravo"));
+                            string result = "queued " + queued + ", marked after the first launch alpha " + alphaMarked + " bravo " + bravoMarked +
+                                ", after the second alpha " + (alphaThere ? "present" : "gone") + " bravo " + (bravoThere ? "present" : "gone");
+                            if (removalCase == "other")
+                                Check("module removals: an uninstall queued while another completes runs at the next launch (" + result + ")",
+                                    queued && bravoMarked && !bravoThere);
+                            else if (removalCase == "same-folder")
+                                Check("module removals: a new uninstall of the same folder queued while the old one completes runs at the next launch (" + result + ")",
+                                    queued && alphaMarked && !alphaThere);
+                            else
+                                Check("module removals: an Unmark made while the consumer runs is not undone by its rewrite (" + result + ")",
+                                    queued && !alphaMarked && alphaThere);
+                        }
+                        Check("module markers: WITNESS no other-instance request failed (" + (siblingErrors.Length == 0 ? "none" : siblingErrors.ToString().Trim()) + ")",
+                            siblingErrors.Length == 0);
+                    }
+                    finally
+                    {
+                        joinSiblings();
+                        try { Directory.Delete(pendingRoot, true); } catch { }
+                    }
+                }
+
+                // F-A41 (marathon 2026-12-01): a header read that failed (a transient hold) was cached as "no name", by path
+                // under the file's unchanged length and write time, and by id until Forget or a restart. Scratch root under
+                // TEMP; the id is Forgotten afterwards.
+                {
+                    string headerRoot = Path.Combine(Path.GetTempPath(), "dp-fa41-selftest-" + Guid.NewGuid().ToString("N"));
+                    string petId = "dp_fa41_" + Guid.NewGuid().ToString("N").Substring(0, 12);
+                    try
+                    {
+                        string petDir = Path.Combine(headerRoot, petId);
+                        Directory.CreateDirectory(petDir);
+                        string petXml = Path.Combine(petDir, "animations.xml");
+                        File.WriteAllText(petXml, "<?xml version=\"1.0\"?><animations><header><petname>Atlas</petname></header></animations>");
+                        string heldPath, heldId;
+                        using (new FileStream(petXml, FileMode.Open, FileAccess.Read, FileShare.None))
+                        {
+                            heldPath = CompanionCatalog.ReadHeaderName(petXml);
+                            heldId = CompanionCatalog.DisplayNameForId(petId, headerRoot, null);
+                        }
+                        string afterPath = CompanionCatalog.ReadHeaderName(petXml);
+                        string afterId = CompanionCatalog.DisplayNameForId(petId, headerRoot, null);
+                        Check("pet names: a header that could not be read is not cached, by path or by id (held: " + (heldPath ?? "null") +
+                              ", '" + heldId + "'; released: " + (afterPath ?? "null") + ", '" + afterId + "')",
+                            heldPath == null && afterPath == "Atlas" && afterId == "Atlas");
+                    }
+                    finally
+                    {
+                        CompanionCatalog.Forget(petId);
+                        try { Directory.Delete(headerRoot, true); } catch { }
+                    }
+                }
+
+                // F-A44 (marathon 2026-12-01): a weekly check that refused a catalog entry is incomplete, and it logged that
+                // everything (or every pet) was current all the same.
+                {
+                    string moduleRefused = StartUp.ModuleCheckQuietLine(0, 1) ?? "(none)";
+                    Check("update checks: a module check with a refused entry never says everything is current ('" + moduleRefused + "')",
+                        moduleRefused.IndexOf("everything is current", StringComparison.Ordinal) < 0 && moduleRefused != "(none)");
+                    string petRefused = StartUp.PetCheckLine(0, 1);
+                    Check("update checks: a pet check with a refused entry never says every pet is current ('" + petRefused + "')",
+                        petRefused.IndexOf("every installed pet is current", StringComparison.Ordinal) < 0 &&
+                        petRefused.IndexOf("1 companion entry was refused", StringComparison.Ordinal) >= 0);
+                    Check("update checks: WITNESS a complete check says everything is current, and found pets are counted",
+                        StartUp.ModuleCheckQuietLine(0, 0) == "[module] update check: everything is current" &&
+                        StartUp.ModuleCheckQuietLine(1, 0) == null &&
+                        StartUp.PetCheckLine(0, 0) == "[pets] update check: every installed pet is current" &&
+                        StartUp.PetCheckLine(2, 0) == "[pets] update check: 2 pet(s) have a newer version");
                 }
 
                 // F-B22 (marathon 2026-12-01): the tray presence schedule's last line. A positive repair count won before the
@@ -2778,6 +3345,53 @@ namespace DesktopAICompanion
         /// before anything is saved, nothing is saved when the side file cannot be written, a side file holding other
         /// text is never overwritten, and the launch line and the persist-failure warning say only what is true.
         /// </summary>
+        /// <summary>A loaded module whose metadata getter throws, as a third-party getter can after admission (F-A38).</summary>
+        private sealed class ThrowingInfoModule : DesktopAICompanion.Modules.IModule
+        {
+            public DesktopAICompanion.Modules.ModuleInfo Info
+            {
+                get { throw new InvalidOperationException("metadata getter fails (hardening self-test fixture, F-A38)"); }
+            }
+            public void Init(DesktopAICompanion.Modules.IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>A loaded module whose getter answers once and then throws, the same snapshot object on that one read
+        /// (F-A38 rework, Codex A).</summary>
+        private sealed class OnceThenThrowModule : DesktopAICompanion.Modules.IModule
+        {
+            public readonly DesktopAICompanion.Modules.ModuleInfo FirstSnapshot;
+            public int Reads;
+            public OnceThenThrowModule(string id, string version)
+            {
+                FirstSnapshot = new DesktopAICompanion.Modules.ModuleInfo { Id = id, Name = id, Version = version };
+            }
+            public DesktopAICompanion.Modules.ModuleInfo Info
+            {
+                get
+                {
+                    Reads++;
+                    if (Reads > 1) throw new InvalidOperationException("metadata getter fails on its second read (hardening self-test fixture, F-A38)");
+                    return FirstSnapshot;
+                }
+            }
+            public void Init(DesktopAICompanion.Modules.IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>A loaded module reporting a fixed id and version (F-A38).</summary>
+        private sealed class FixedInfoModule : DesktopAICompanion.Modules.IModule
+        {
+            private readonly DesktopAICompanion.Modules.ModuleInfo _info;
+            public FixedInfoModule(string id, string version)
+            {
+                _info = new DesktopAICompanion.Modules.ModuleInfo { Id = id, Name = id, Version = version };
+            }
+            public DesktopAICompanion.Modules.ModuleInfo Info { get { return _info; } }
+            public void Init(DesktopAICompanion.Modules.IHost host) { }
+            public void Shutdown() { }
+        }
+
         private static void CheckActiveCompanionSource(Action<string, bool> check, StringBuilder sb)
         {
             Func<string, string, string, string> pet = (petname, title, body) =>

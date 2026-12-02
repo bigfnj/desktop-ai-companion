@@ -545,6 +545,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
                     }
                 }
                 CheckCliPreflight(directory, failures);
+                CheckPairPublication(directory, failures);
                 symbols = CheckSymbolsNameNoBuildFolder(failures);
             }
             catch (Exception ex) { failures.Add("CLI_ROUNDTRIP_EXCEPTION: " + ex.GetType().Name + ": " + ex.Message); }
@@ -807,6 +808,258 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             }
         }
 
+        /// <summary>
+        /// F-A22: convert publishes out.xml and its residue together or not at all (<see cref="PublishPair"/>). Each leg runs
+        /// the real verb on a one-pose synthetic skin over an earlier pair. A residue destination that is a directory, or a
+        /// read-only file, refuses the run with exit 1 and a line naming it, and out.xml keeps the earlier text; an out.xml
+        /// destination that is a directory refuses it after the residue was replaced, and the earlier residue is put back.
+        /// WITNESS: over a writable earlier pair the run replaces both. No leg may leave a staged file behind, and none may
+        /// throw out of the verb, which is how the residue failure used to end the process.
+        /// </summary>
+        private static void CheckPairPublication(string parent, List<string> failures)
+        {
+            string root = Path.Combine(parent, "pair"), conf = Path.Combine(root, "conf"), img = Path.Combine(root, "img");
+            string folder = Path.Combine(root, "out"), outXml = Path.Combine(folder, "pet.xml"), residue = outXml + ".residue.txt";
+            Directory.CreateDirectory(conf); Directory.CreateDirectory(img); Directory.CreateDirectory(folder);
+            using (var bitmap = new System.Drawing.Bitmap(8, 8))
+            {
+                bitmap.SetPixel(0, 0, System.Drawing.Color.Coral);
+                bitmap.Save(Path.Combine(img, "stand.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            File.WriteAllText(Path.Combine(conf, "actions.xml"), "<Mascot xmlns='http://www.group-finity.com/Mascot'><ActionList>"
+                + "<Action Name='Stand' Type='Stay' BorderType='Floor'><Animation>"
+                + "<Pose Image='/stand.png' ImageAnchor='4,8' Velocity='0,0' Duration='1'/></Animation></Action></ActionList></Mascot>",
+                new UTF8Encoding(false));
+            const string EarlierXml = "EARLIER-XML", EarlierResidue = "EARLIER-RESIDUE";
+            var encoding = new UTF8Encoding(false);
+
+            // One leg: the earlier pair is laid down, the real verb runs, and anything it throws is the leg's own failure (the
+            // residue failure used to end the process), so each leg names at most one label.
+            int Run(bool xmlIsDirectory, bool residueIsDirectory, bool residueReadOnly, out string said)
+            {
+                if (xmlIsDirectory) Directory.CreateDirectory(outXml); else File.WriteAllText(outXml, EarlierXml, encoding);
+                if (residueIsDirectory) Directory.CreateDirectory(residue); else File.WriteAllText(residue, EarlierResidue, encoding);
+                if (residueReadOnly) File.SetAttributes(residue, FileAttributes.ReadOnly);
+                using (var output = new StringWriter(CultureInfo.InvariantCulture))
+                {
+                    Console.SetOut(output); Console.SetError(output);
+                    try { return ConvertVerb(conf, img, "Synthetic", outXml); }
+                    catch (Exception e)
+                    {
+                        output.Write(" [threw " + e.GetType().Name + ": " + e.Message + "]");
+                        return -1;
+                    }
+                    finally { said = output.ToString(); }
+                }
+            }
+            string Short(string said)
+            {
+                string flat = said.Replace("\r", " ").Replace("\n", " ").Trim();
+                return flat.Length > 300 ? flat.Substring(0, 300) : flat;
+            }
+            string Left(string path)
+            {
+                if (Directory.Exists(path)) return "a directory";
+                return File.Exists(path) ? "'" + File.ReadAllText(path) + "'" : "nothing";
+            }
+            void Clear()
+            {
+                foreach (string staged in Directory.GetFiles(folder, PairStagePrefix + "*"))
+                {
+                    failures.Add("CLI_PAIR_STAGE_LEFT: a leg left " + Path.GetFileName(staged));
+                    File.Delete(staged);
+                }
+                foreach (string path in new[] { outXml, residue })
+                {
+                    if (Directory.Exists(path)) Directory.Delete(path, true);
+                    else if (File.Exists(path)) { File.SetAttributes(path, FileAttributes.Normal); File.Delete(path); }
+                }
+            }
+            string text, xmlAfter, residueAfter;
+            int exit;
+
+            // A directory where the residue goes: refused, named, and out.xml keeps the earlier text.
+            try
+            {
+                exit = Run(false, true, false, out text);
+                xmlAfter = Left(outXml);
+                if (exit != 1 || xmlAfter != "'" + EarlierXml + "'" || !text.Contains("Write failed: " + residue))
+                    failures.Add("CLI_PAIR_RESIDUE_DIRECTORY: a residue that cannot be written replaced out.xml or went unnamed (exit "
+                        + exit + ", out.xml " + (xmlAfter.Length > 40 ? xmlAfter.Substring(0, 40) : xmlAfter) + "): " + Short(text));
+            }
+            finally { Clear(); }
+
+            // A read-only residue from an earlier run: refused, named, and both files keep the earlier text.
+            try
+            {
+                exit = Run(false, false, true, out text);
+                xmlAfter = Left(outXml); residueAfter = Left(residue);
+                if (exit != 1 || xmlAfter != "'" + EarlierXml + "'" || residueAfter != "'" + EarlierResidue + "'"
+                    || !text.Contains("Write failed: " + residue))
+                    failures.Add("CLI_PAIR_RESIDUE_READONLY: a read-only residue left a pair from two conversions or went unnamed (exit "
+                        + exit + "): " + Short(text));
+            }
+            finally { Clear(); }
+
+            // A directory where out.xml goes: the residue was replaced first, and is put back.
+            try
+            {
+                exit = Run(true, false, false, out text);
+                residueAfter = Left(residue);
+                if (exit != 1 || residueAfter != "'" + EarlierResidue + "'" || !text.Contains("Write failed: " + outXml))
+                    failures.Add("CLI_PAIR_XML_DIRECTORY: an out.xml that cannot be written left this run's residue or went unnamed (exit "
+                        + exit + ", residue " + (residueAfter.Length > 40 ? residueAfter.Substring(0, 40) : residueAfter) + "): " + Short(text));
+            }
+            finally { Clear(); }
+
+            // Ownership (Codex A's review): a second publisher of the same pair while this one holds it is refused by name and
+            // changes nothing, between the two renames (it used to leave A's XML beside B's residue) and between a failed XML
+            // rename and the rollback (A's rollback used to overwrite B's residue). Both legs publish text through PublishPair
+            // itself, with the self-test seams playing B; each seam clears both seams before it runs B, so B runs plain.
+            string B(out string second)
+            {
+                BeforeXmlMoveForSelfTest = null; BeforeRollbackForSelfTest = null;
+                second = PublishPair(outXml, "B-XML", residue, "B-RESIDUE");
+                return second;
+            }
+            string refusedBetween = null, refusedRollback = null;
+            try
+            {
+                File.WriteAllText(outXml, EarlierXml, encoding); File.WriteAllText(residue, EarlierResidue, encoding);
+                BeforeXmlMoveForSelfTest = delegate { B(out refusedBetween); };
+                string first = PublishPair(outXml, "A-XML", residue, "A-RESIDUE");
+                xmlAfter = Left(outXml); residueAfter = Left(residue);
+                if (first != null || refusedBetween == null || !refusedBetween.Contains("another conversion is publishing this pair")
+                    || xmlAfter != "'A-XML'" || residueAfter != "'A-RESIDUE'")
+                    failures.Add("CLI_PAIR_OWNED_BETWEEN_RENAMES: a second publisher between the renames was not refused, or the pair is "
+                        + xmlAfter + " beside " + residueAfter + " (first " + (first ?? "published") + "; second "
+                        + (refusedBetween ?? "published") + ")");
+            }
+            finally { BeforeXmlMoveForSelfTest = null; BeforeRollbackForSelfTest = null; Clear(); }
+            FileStream holder = null;
+            try
+            {
+                File.WriteAllText(outXml, EarlierXml, encoding); File.WriteAllText(residue, EarlierResidue, encoding);
+                // A's XML rename fails on a reader holding out.xml; the reader lets go before B runs, so B could publish whole.
+                BeforeXmlMoveForSelfTest = delegate { holder = new FileStream(outXml, FileMode.Open, FileAccess.Read, FileShare.Read); };
+                BeforeRollbackForSelfTest = delegate { holder.Dispose(); holder = null; B(out refusedRollback); };
+                string first = PublishPair(outXml, "A-XML", residue, "A-RESIDUE");
+                xmlAfter = Left(outXml); residueAfter = Left(residue);
+                if (first == null || refusedRollback == null || !refusedRollback.Contains("another conversion is publishing this pair")
+                    || xmlAfter != "'" + EarlierXml + "'" || residueAfter != "'" + EarlierResidue + "'")
+                    failures.Add("CLI_PAIR_OWNED_THROUGH_ROLLBACK: a second publisher before the rollback was not refused, or the pair is "
+                        + xmlAfter + " beside " + residueAfter + " (first " + (first ?? "published") + "; second "
+                        + (refusedRollback ?? "published") + ")");
+            }
+            finally
+            {
+                BeforeXmlMoveForSelfTest = null; BeforeRollbackForSelfTest = null;
+                if (holder != null) holder.Dispose();
+                Clear();
+            }
+            // WITNESS: once a publish ends its ownership file is gone, and the next publisher of the pair publishes.
+            try
+            {
+                string next = PublishPair(outXml, "C-XML", residue, "C-RESIDUE");
+                if (next != null || File.Exists(outXml + PairOwnershipSuffix) || Left(outXml) != "'C-XML'" || Left(residue) != "'C-RESIDUE'")
+                    failures.Add("CLI_PAIR_OWNERSHIP_RELEASED: a publisher after the others was refused or left its ownership file ("
+                        + (next ?? "published") + ")");
+            }
+            finally { Clear(); }
+
+            // A file already named <out.xml>.publishing (a leftover, or the caller's own) is never this call's to delete: on the
+            // path that would have published and on the one that would have failed, the verb refuses by name, says nobody
+            // holds it, and leaves it byte for byte with the earlier pair (Codex A's review of dc4019cd: OpenOrCreate with
+            // DeleteOnClose deleted it on both paths).
+            byte[] sentinel = encoding.GetBytes("caller-owned sentinel");
+            string stray = outXml + PairOwnershipSuffix;
+            var strayProblems = new List<string>();
+            foreach (bool failing in new[] { false, true })
+            {
+                try
+                {
+                    File.WriteAllBytes(stray, sentinel);
+                    exit = Run(false, failing, false, out text);
+                    bool kept = File.Exists(stray) && Convert.ToBase64String(File.ReadAllBytes(stray)) == Convert.ToBase64String(sentinel);
+                    if (exit != 1 || !kept || Left(outXml) != "'" + EarlierXml + "'"
+                        || !text.Contains(stray + " already exists and no conversion holds it"))
+                        strayProblems.Add((kept ? "kept" : "deleted or changed") + " on the " + (failing ? "failing" : "publishing")
+                            + " path (exit " + exit + "): " + Short(text));
+                }
+                finally
+                {
+                    if (File.Exists(stray)) File.Delete(stray);
+                    Clear();
+                }
+            }
+            if (strayProblems.Count != 0)
+                failures.Add("CLI_PAIR_STRAY_OWNERSHIP_FILE: a file already at " + Path.GetFileName(stray) + " was "
+                    + string.Join("; and ", strayProblems));
+
+            // A 203-character out.xml name, which 7e4d430d published (Codex A's review of 51b53d8e): its residue's name is 215
+            // characters, and stage names built from it plus a 41-character suffix passed the 255-character limit.
+            string longXml = Path.Combine(folder, new string('x', 199) + ".xml"), longResidue = longXml + ".residue.txt";
+            try
+            {
+                File.WriteAllText(longXml, EarlierXml, encoding);
+                File.WriteAllText(longResidue, EarlierResidue, encoding);
+                using (var output = new StringWriter(CultureInfo.InvariantCulture))
+                {
+                    Console.SetOut(output); Console.SetError(output);
+                    try { exit = ConvertVerb(conf, img, "Synthetic", longXml); }
+                    catch (Exception e) { exit = -1; output.Write(" [threw " + e.GetType().Name + ": " + e.Message + "]"); }
+                    text = output.ToString();
+                }
+                if (exit != 0 || Left(longXml) == "'" + EarlierXml + "'" || Left(longResidue) == "'" + EarlierResidue + "'")
+                    failures.Add("CLI_PAIR_LONG_LEAF: a 203-character out.xml name was not published whole (exit " + exit + "): " + Short(text));
+            }
+            finally
+            {
+                foreach (string path in new[] { longXml, longResidue }) if (File.Exists(path)) File.Delete(path);
+                Clear();
+            }
+
+            // A write that fails after its stage file was created (Codex A's review of 8e01c269): the stage is this call's from
+            // the moment it exists, so the failure removes it, for the residue's stage and for the XML's, and the earlier pair
+            // stays. The seam throws from inside WriteNew, after CreateNew and before the bytes are written, at the first
+            // stage created (the residue's) or the second (the XML's), counted rather than named so the leg does not depend
+            // on what the stages are called.
+            var faultProblems = new List<string>();
+            foreach (int faulted in new[] { 1, 2 })
+            {
+                try
+                {
+                    File.WriteAllText(outXml, EarlierXml, encoding); File.WriteAllText(residue, EarlierResidue, encoding);
+                    int created = 0;
+                    StageCreatedForSelfTest = delegate (string stage)
+                    {
+                        if (++created == faulted) throw new IOException("simulated write fault");
+                    };
+                    string refused;
+                    try { refused = PublishPair(outXml, "A-XML", residue, "A-RESIDUE"); }
+                    finally { StageCreatedForSelfTest = null; }
+                    string[] left = Directory.GetFiles(folder, PairStagePrefix + "*");
+                    foreach (string stage in left) File.Delete(stage);
+                    if (refused == null || !refused.Contains("simulated write fault") || left.Length != 0
+                        || Left(outXml) != "'" + EarlierXml + "'" || Left(residue) != "'" + EarlierResidue + "'")
+                        faultProblems.Add("the " + (faulted == 1 ? "residue" : "XML") + " stage's fault left " + left.Length
+                            + " stage(s) and the pair " + Left(outXml) + " beside " + Left(residue) + " (" + (refused ?? "published") + ")");
+                }
+                finally { Clear(); }
+            }
+            if (faultProblems.Count != 0)
+                failures.Add("CLI_PAIR_STAGE_FAULT: " + string.Join("; and ", faultProblems));
+
+            // WITNESS: a writable earlier pair is replaced whole.
+            try
+            {
+                exit = Run(false, false, false, out text);
+                if (exit != 0 || Left(outXml) == "'" + EarlierXml + "'" || Left(residue) == "'" + EarlierResidue + "'")
+                    failures.Add("CLI_PAIR_WITNESS: a writable earlier pair was not replaced whole (exit " + exit + "): " + Short(text));
+            }
+            finally { Clear(); }
+        }
+
         private static int Composite(string confDirectory, string imgDirectory, string outPng)
         {
             if (!Directory.Exists(confDirectory)) { Console.Error.WriteLine("No such conf directory: " + confDirectory); return 2; }
@@ -902,9 +1155,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             ConversionResult r = BundleConverter.ConvertBundle(bundleDir, skinName, out error);
             if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }
 
-            File.WriteAllText(outXml, r.EmittedXml, new UTF8Encoding(false));
             string residuePath = outXml + ".residue.txt";
-            File.WriteAllText(residuePath, r.Residue.ToText(skinName), new UTF8Encoding(false));
+            string unpublished = PublishPair(outXml, r.EmittedXml, residuePath, r.Residue.ToText(skinName));
+            if (unpublished != null) { Console.Error.WriteLine("Write failed: " + unpublished); return 1; }
 
             int animCount = r.Root != null && r.Root.Animations != null && r.Root.Animations.Animation != null
                 ? r.Root.Animations.Animation.Length : 0;
@@ -943,9 +1196,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             ConversionResult r = ShimejiEngine.ConvertSkin(bundled ? "" : confDirectory, imgDirectory, skinName, out error);
             if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }
 
-            File.WriteAllText(outXml, r.EmittedXml, new UTF8Encoding(false));
             string residuePath = outXml + ".residue.txt";
-            File.WriteAllText(residuePath, r.Residue.ToText(skinName), new UTF8Encoding(false));
+            string unpublished = PublishPair(outXml, r.EmittedXml, residuePath, r.Residue.ToText(skinName));
+            if (unpublished != null) { Console.Error.WriteLine("Write failed: " + unpublished); return 1; }
 
             int animCount = r.Root != null && r.Root.Animations != null && r.Root.Animations.Animation != null
                 ? r.Root.Animations.Animation.Length : 0;
@@ -959,6 +1212,138 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             PrintConversionError(r);
             return r.Accepted ? 0 : 1;
         }
+
+        /// <summary>
+        /// F-A22 (phase F audit, 2026-12-01): a conversion's XML and its residue report are one result, so convert and
+        /// convertbundle publish them together or not at all. Both are staged beside their destinations first, then each is
+        /// moved over its destination in one rename, which refuses a directory or a read-only file there as File.WriteAllText
+        /// did. The residue goes first: a residue that cannot be written now leaves the earlier out.xml as it was, where the
+        /// verbs used to replace out.xml and then throw out of Main on the residue with no diagnostic, leaving the new XML
+        /// beside the old residue. If the XML then fails, the residue is put back from the bytes read before it was replaced
+        /// (or removed when there was none), so the pair on disk is the earlier one or this one, never one of each.
+        ///
+        /// The pair is OWNED for the whole publish, rollback included (Codex A's review of the first cut: a second publisher
+        /// between this one's two renames left A's XML beside B's residue, and this one's rollback overwrote B's residue):
+        /// <see cref="PairOwnershipSuffix"/> beside out.xml is CREATED exclusively before the first stage is written and closed,
+        /// and so deleted, only after the rollback. A second call naming the same out.xml meanwhile is refused by name and
+        /// touches nothing. Only a file this call created is ever deleted (Codex A's review of dc4019cd: opening with
+        /// OpenOrCreate took deletion ownership of a caller's own file of that name, on success and on failure alike), so a
+        /// file already there refuses the publish and is left byte for byte (<see cref="OwnershipRefusal"/>). Returns null,
+        /// or the reason, naming the destination that failed.
+        /// </summary>
+        internal static string PublishPair(string xmlPath, string xml, string residuePath, string residue)
+        {
+            string ownership = xmlPath + PairOwnershipSuffix;
+            FileStream owned;
+            try
+            {
+                owned = new FileStream(ownership, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return xmlPath + ": " + OwnershipRefusal(ownership, e) + "; " + xmlPath + " and " + residuePath + " were left as they were";
+            }
+            var encoding = new UTF8Encoding(false);
+            // Short stage names that do not grow with the destination's (Codex A's review of 51b53d8e: the residue's leaf plus a
+            // 41-character suffix passed the 255-character name limit at a 203-character out.xml, which 7e4d430d accepted).
+            // Each is created exclusively, so a stage never replaces a file, and removed only when this call created it.
+            string unique = Guid.NewGuid().ToString("N").Substring(0, 16);
+            string xmlStage = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(xmlPath)), PairStagePrefix + unique + ".x"), residueStage = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(residuePath)), PairStagePrefix + unique + ".r");
+            bool xmlStaged = false, residueStaged = false;
+            string failed = residuePath;
+            byte[] earlierResidue = null;
+            bool residuePublished = false;
+            try
+            {
+                WriteNew(residueStage, residue, encoding, ref residueStaged);
+                failed = xmlPath;
+                WriteNew(xmlStage, xml, encoding, ref xmlStaged);
+                failed = residuePath;
+                if (File.Exists(residuePath)) earlierResidue = File.ReadAllBytes(residuePath);
+                File.Move(residueStage, residuePath, true);
+                residuePublished = true;
+                failed = xmlPath;
+                if (BeforeXmlMoveForSelfTest != null) BeforeXmlMoveForSelfTest();
+                File.Move(xmlStage, xmlPath, true);
+                return null;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                string why = failed + ": " + e.Message;
+                if (!residuePublished) return why + " (" + xmlPath + " and " + residuePath + " were left as they were)";
+                if (BeforeRollbackForSelfTest != null) BeforeRollbackForSelfTest();
+                try
+                {
+                    if (earlierResidue != null) File.WriteAllBytes(residuePath, earlierResidue);
+                    else File.Delete(residuePath);
+                    return why + " (" + xmlPath + " was left as it was and " + residuePath + " was put back)";
+                }
+                catch (Exception undo) when (undo is IOException || undo is UnauthorizedAccessException)
+                {
+                    return why + "; " + residuePath + " now describes this conversion and could not be put back: " + undo.Message;
+                }
+            }
+            finally
+            {
+                // A stage left behind is litter, not a wrong result: the pair was decided above. Only this call's own.
+                foreach (string stage in new[] { residueStaged ? residueStage : null, xmlStaged ? xmlStage : null })
+                    try { if (stage != null && File.Exists(stage)) File.Delete(stage); }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+                // Released, and so deleted, only now: after the rollback, never between the two renames.
+                owned.Dispose();
+            }
+        }
+
+        /// <summary>The ownership file's suffix on out.xml (<see cref="PublishPair"/>).</summary>
+        internal const string PairOwnershipSuffix = ".publishing";
+
+        /// <summary>The prefix of PublishPair's two stage files, beside their destinations.</summary>
+        internal const string PairStagePrefix = ".convert-";
+
+        /// <summary>Write a new file, refusing one that is already there (FileMode.CreateNew). <paramref name="created"/> is set
+        /// the moment the file exists and is this call's, BEFORE anything is written (Codex A's review of 8e01c269: set by the
+        /// caller after the write, a write or close that threw left the new stage unowned, and nothing removed it).</summary>
+        private static void WriteNew(string path, string text, Encoding encoding, ref bool created)
+        {
+            byte[] bytes = encoding.GetBytes(text);
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                if (StageCreatedForSelfTest != null) StageCreatedForSelfTest(path);
+                stream.Write(bytes, 0, bytes.Length);
+            }
+        }
+
+        /// <summary>F-A22: null except in the cli-roundtrip self-test's write-fault leg, which throws from it to play a write
+        /// that fails after its stage file was created.</summary>
+        internal static Action<string> StageCreatedForSelfTest;
+
+        /// <summary>Why the ownership file could not be created, as far as the file itself says: one another conversion
+        /// holds (it was created with no sharing, so a read of it fails); one nothing holds, which is a leftover or the
+        /// caller's own file and is the user's to remove (it is only read, never deleted or truncated); or neither, when it
+        /// could not be created at all or was gone again by the time it was looked at.</summary>
+        internal static string OwnershipRefusal(string ownership, Exception failure)
+        {
+            if (Directory.Exists(ownership))
+                return ownership + " is a directory; remove it, since a conversion publishing this pair creates a file there";
+            if (!File.Exists(ownership))
+                return "the ownership file " + ownership + " could not be created (" + failure.Message + "); if another conversion"
+                    + " was publishing this pair it has finished, so try again";
+            try
+            {
+                using (new FileStream(ownership, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { }
+            }
+            catch (Exception held) when (held is IOException || held is UnauthorizedAccessException)
+            {
+                return "another conversion is publishing this pair (" + ownership + " is held: " + held.Message + ")";
+            }
+            return ownership + " already exists and no conversion holds it: a leftover or another program's file, left as it is;"
+                + " remove it if no conversion is running";
+        }
+
+        /// <summary>F-A22: null except in the cli-roundtrip self-test's ownership legs, which use them to play a second
+        /// publisher of the same pair between this one's renames, and between a failed XML rename and the rollback.</summary>
+        internal static Action BeforeXmlMoveForSelfTest, BeforeRollbackForSelfTest;
 
         /// <summary>
         /// Write a migrated animations.xml back, PRESERVING the byte-level encoding of the file it

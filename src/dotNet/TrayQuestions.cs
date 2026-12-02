@@ -416,6 +416,16 @@ namespace DesktopAICompanion
                 if (!counting) continue;
                 TimeSpan charge = gap;
                 if (gap > SleepGap && !e.RunsWhileHeld) charge = TimeSpan.FromSeconds(1);
+                // Never more than the question has been counting (marathon 2026-12-01, F-A34). The gap runs from the previous
+                // tick and was charged whole: after a 60 s stall with another question pending, a 15 s RunsWhileHeld question
+                // asked 1 ms before the next tick ended Expired on that tick at -45.001 s; and an ordinary question that reached
+                // the card 1 ms before a tick was charged the 4 s it had waited, held (Codex A). A RunsWhileHeld question counts
+                // from when it was asked; an ordinary one only while it is on the card, from ShownUtc (ShowCard sets it at each
+                // show). A clock that stepped back behind that moment charges nothing.
+                DateTimeOffset countingSince = e.RunsWhileHeld ? e.AskedUtc : e.ShownUtc;
+                TimeSpan counted = now - countingSince;
+                if (counted < TimeSpan.Zero) counted = TimeSpan.Zero;
+                if (charge > counted) charge = counted;
                 e.Remaining -= charge;
                 if (e.Remaining <= TimeSpan.Zero)
                     End(e, e.Visible ? TrayQuestionOutcome.TimedOut : TrayQuestionOutcome.Expired, e.TimeoutChoiceId);

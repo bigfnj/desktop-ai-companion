@@ -46,6 +46,13 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         // Source configuration constants are substituted as strings in behavior selection before parsing.
         private static readonly Func<string, bool> SelectionScope = name => false;
 
+        /// <summary>F-A23: null except while the tick-emitter self-test's concurrent-output-claim case runs, which uses it to
+        /// play a second writer publishing the output after this one passed its TICK_OUTPUT_EXISTS check.</summary>
+        internal static Action<string> AfterOutputCheckForSelfTest;
+
+        /// <summary>F-A23: the prefix of the private sibling a pack is staged in before its one rename onto the output.</summary>
+        internal const string PackStagePrefix = ".tickpack-";
+
         /// <summary>Convert every immediate img/member directory. Returns the emitted animations.xml paths.
         /// The output is separate from the source pack; every member also gets a parity-map.json.
         /// <paramref name="recoverMissingNext"/> is decision 64's call-scoped choice, false unless the caller selects it:
@@ -66,11 +73,16 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         {
             packRoot = Path.GetFullPath(packRoot ?? throw new ArgumentNullException("packRoot"));
             outDir = Path.GetFullPath(outDir ?? throw new ArgumentNullException("outDir"));
+            // F-A23 (Codex A's review of the draft): GetFullPath keeps a trailing separator, and "out\" + ".partial-..." is a
+            // folder INSIDE the output, so the staged pack was created there and its rename onto the output always refused.
+            // The root-aware trim leaves "C:\" whole, which the existence check below refuses anyway.
+            outDir = Path.TrimEndingDirectorySeparator(outDir);
             SafeEntry(packRoot);
             if (Inside(packRoot, outDir)) throw new InvalidDataException("Tick output must be outside its source pack.");
             SafeEntry(outDir);
             if (Directory.Exists(outDir) || File.Exists(outDir))
                 throw new InvalidDataException("TICK_OUTPUT_EXISTS: choose a new output directory.");
+            if (AfterOutputCheckForSelfTest != null) AfterOutputCheckForSelfTest(outDir);
             List<PreparedMember> found = PrepareMembers(packRoot, false, recoverMissingNext);
             if (mainMember != null && found.Any(m => m.Skipped && m.Name == mainMember))
                 throw new InvalidDataException("TICK_PACK_MAIN_SKIPPED: the main image set '" + mainMember
@@ -117,18 +129,47 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     throw new InvalidDataException("TICK_OUTPUT_INVALID: image set '" + member.Name + "': the host's validator refuses the emitted document: " + invalid);
             }
             // Prepare every member before writing, so an unsupported input does not leave half a pack.
+            //
+            // F-A23 (phase F audit, 2026-12-01): the check above runs before member preparation, so two writers naming one
+            // new output both passed it, and the second's CreateDirectory and WriteAllText replaced the first's members while
+            // both reported success. Now the whole pack is written into a private sibling and renamed onto the output, which
+            // fails when the output exists by then: one writer publishes, the other is refused TICK_OUTPUT_EXISTS and its
+            // sibling is removed, so a refused writer changes nothing.
+            //
+            // The sibling's name is short and does not grow with the output's (Codex A's review of 1e80a225: the output's leaf
+            // plus a 41-character suffix passed the 255-character name limit at a 215-character leaf, which 7e4d430d
+            // accepted). It is created only if nothing is there, and only a sibling this call created is ever removed.
+            string staging = Path.Combine(Path.GetDirectoryName(outDir), PackStagePrefix + Guid.NewGuid().ToString("N").Substring(0, 16));
+            SafeEntry(staging);
+            if (Directory.Exists(staging) || File.Exists(staging))
+                throw new IOException("Tick output staging name " + staging + " is already taken; run the conversion again.");
+            bool staged = false;
             var paths = new List<string>();
-            foreach (PreparedMember member in prepared)
+            try
             {
-                string directory = Path.Combine(outDir, member.Name);
-                SafeEntry(directory);
-                Directory.CreateDirectory(directory);
-                string xml = Path.Combine(directory, "animations.xml"), map = Path.Combine(directory, "parity-map.json");
-                SafeEntry(xml);
-                SafeEntry(map);
-                File.WriteAllText(xml, member.Xml, new UTF8Encoding(false));
-                File.WriteAllText(map, member.Map, new UTF8Encoding(false));
-                paths.Add(xml);
+                Directory.CreateDirectory(staging);
+                staged = true;
+                foreach (PreparedMember member in prepared)
+                {
+                    string directory = Path.Combine(staging, member.Name);
+                    SafeEntry(directory);
+                    Directory.CreateDirectory(directory);
+                    string xml = Path.Combine(directory, "animations.xml"), map = Path.Combine(directory, "parity-map.json");
+                    SafeEntry(xml);
+                    SafeEntry(map);
+                    File.WriteAllText(xml, member.Xml, new UTF8Encoding(false));
+                    File.WriteAllText(map, member.Map, new UTF8Encoding(false));
+                    paths.Add(Path.Combine(outDir, member.Name, "animations.xml"));
+                }
+                try { Directory.Move(staging, outDir); }
+                catch (IOException) when (Directory.Exists(outDir) || File.Exists(outDir))
+                {
+                    throw new InvalidDataException("TICK_OUTPUT_EXISTS: another writer published this output first; choose a new output directory.");
+                }
+            }
+            finally
+            {
+                if (staged && Directory.Exists(staging)) Directory.Delete(staging, true);
             }
             warnings = found.SelectMany(member => member.Warnings.Select(warning => "Image set '" + member.Name + "': " + warning))
                 .Concat(found.SelectMany(member => member.Dropped.Select(item => "Image set '" + member.Name + "': " + PreparedMember.DroppedWarning(item))))

@@ -53,6 +53,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "right-only-refusal", Run = (Action)RightOnlyRefusal },
                 new { Name = "right-path-refusal", Run = (Action)RightPathRefusal },
                 new { Name = "existing-output-refusal", Run = (Action)ExistingOutputRefusal },
+                new { Name = "concurrent-output-claim", Run = (Action)ConcurrentOutputClaim },
+                new { Name = "trailing-separator-output", Run = (Action)TrailingSeparatorOutput },
+                new { Name = "long-output-leaf", Run = (Action)LongOutputLeaf },
                 new { Name = "private-action-reference-refusal", Run = (Action)PrivateReferenceRefusal },
                 new { Name = "private-behavior-action-refusal", Run = (Action)PrivateBehaviorRefusal },
                 new { Name = "composite-cycle-refusal", Run = (Action)CompositeCycleRefusal },
@@ -1177,6 +1180,101 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 Refusal(fixture, "TICK_OUTPUT_EXISTS");
                 Require(File.ReadAllText(fixture.XmlPath) == "owner xml" && File.ReadAllText(fixture.MapPath) == "owner map",
                     "existing output changed during refusal");
+            }
+        }
+
+        /// <summary>F-A23 (Codex A's review of the draft): a new output named with a trailing separator, either one, publishes
+        /// its member and map as the plain name does, with no staging folder left inside the output or beside it.</summary>
+        private static void TrailingSeparatorOutput()
+        {
+            foreach (char separator in new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar })
+                using (var fixture = new Fixture())
+                {
+                    string spelled = fixture.Output + separator;
+                    string failure = null;
+                    try { TickPackEmitter.ConvertPack(fixture.Pack, spelled); }
+                    catch (InvalidDataException error) { failure = error.Message; }
+                    string[] staged = StrayEntries(fixture);
+                    Require(failure == null && File.Exists(fixture.XmlPath) && File.Exists(fixture.MapPath) && staged.Length == 0,
+                        "trailing separator: output '" + spelled + "' did not publish its member and map ("
+                        + (failure ?? "no refusal") + "; " + staged.Length + " staging folder(s) left)");
+                }
+        }
+
+        /// <summary>Whatever the fixture holds besides its source pack, its output and the output's member folder, removed
+        /// before the caller's verdict so the fixture's own disposal cannot replace that failure with its own. Found by
+        /// position, not by name, so a staging folder of any name is found.</summary>
+        private static string[] StrayEntries(Fixture fixture)
+        {
+            var stray = new List<string>();
+            foreach (string entry in Directory.GetFileSystemEntries(fixture.Root))
+                if (!string.Equals(entry, fixture.Pack, StringComparison.OrdinalIgnoreCase) && !string.Equals(entry, fixture.Output, StringComparison.OrdinalIgnoreCase))
+                    stray.Add(entry);
+            if (Directory.Exists(fixture.Output))
+                foreach (string entry in Directory.GetFileSystemEntries(fixture.Output))
+                    if (!string.Equals(entry, Path.GetDirectoryName(fixture.XmlPath), StringComparison.OrdinalIgnoreCase)) stray.Add(entry);
+            foreach (string entry in stray)
+                if (Directory.Exists(entry)) Directory.Delete(entry, true); else if (File.Exists(entry)) File.Delete(entry);
+            return stray.ToArray();
+        }
+
+        /// <summary>F-A23 (Codex A's review of 1e80a225): an output whose folder name is 215 characters publishes as it did at
+        /// 7e4d430d. The staging sibling's name must not grow with the output's: the leaf plus a 41-character suffix passed
+        /// the 255-character limit. No staging folder is left beside it.</summary>
+        private static void LongOutputLeaf()
+        {
+            using (var fixture = new Fixture())
+            {
+                string output = Path.Combine(fixture.Root, new string('o', 215));
+                string failure = null;
+                try
+                {
+                    try { TickPackEmitter.ConvertPack(fixture.Pack, output); }
+                    catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { failure = error.GetType().Name + ": " + error.Message; }
+                    bool published = File.Exists(Path.Combine(output, "A", "animations.xml")) && File.Exists(Path.Combine(output, "A", "parity-map.json"));
+                    var stray = new List<string>();
+                    foreach (string entry in Directory.GetFileSystemEntries(fixture.Root))
+                        if (!string.Equals(entry, fixture.Pack, StringComparison.OrdinalIgnoreCase) && !string.Equals(entry, output, StringComparison.OrdinalIgnoreCase))
+                            stray.Add(entry);
+                    foreach (string entry in stray) if (Directory.Exists(entry)) Directory.Delete(entry, true);
+                    Require(failure == null && published && stray.Count == 0,
+                        "long output leaf: a 215-character output folder name did not publish its member and map ("
+                        + (failure ?? "no failure") + "; " + stray.Count + " staging folder(s) left)");
+                }
+                finally
+                {
+                    if (Directory.Exists(output)) Directory.Delete(output, true);
+                }
+            }
+        }
+
+        /// <summary>F-A23: a second writer publishes the output after this conversion passed its TICK_OUTPUT_EXISTS check
+        /// and before it writes (the window two simultaneous paritypack runs on one new directory both fell into). This one
+        /// is refused, the other writer's member is left exactly as it published it, and no staging sibling remains.
+        /// WITNESS: the same conversion with no second writer publishes its member.</summary>
+        private static void ConcurrentOutputClaim()
+        {
+            using (var fixture = new Fixture())
+            {
+                TickPackEmitter.AfterOutputCheckForSelfTest = delegate (string outDir)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(fixture.XmlPath));
+                    File.WriteAllText(fixture.XmlPath, "first writer xml", new UTF8Encoding(false));
+                    File.WriteAllText(fixture.MapPath, "first writer map", new UTF8Encoding(false));
+                };
+                try { Refusal(fixture, "TICK_OUTPUT_EXISTS"); }
+                finally { TickPackEmitter.AfterOutputCheckForSelfTest = null; }
+                Require(File.ReadAllText(fixture.XmlPath) == "first writer xml" && File.ReadAllText(fixture.MapPath) == "first writer map",
+                    "concurrent output: the refused writer replaced the first writer's published member");
+                string[] staged = StrayEntries(fixture);
+                Require(staged.Length == 0 && Directory.GetFileSystemEntries(fixture.Root).Length == 2,
+                    "concurrent output: the refused writer left its staging directory beside the output");
+            }
+            using (var fixture = new Fixture())
+            {
+                XDocument document = fixture.Convert();
+                Require(document.Root.Name.Namespace == Ns && Directory.GetFileSystemEntries(fixture.Root).Length == 2,
+                    "concurrent output: WITNESS a lone writer did not publish its member, or left its staging directory");
             }
         }
 

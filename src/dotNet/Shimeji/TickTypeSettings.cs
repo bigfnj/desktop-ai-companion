@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Xml;
 
 namespace DesktopAICompanion.Shimeji
 {
@@ -106,6 +108,45 @@ namespace DesktopAICompanion.Shimeji
         /// <summary>The classes that breed when their Characteristics name Breed (ComplexMove.java:71-77,
         /// ComplexJump.java:80-86).</summary>
         private static readonly string[] ComplexClasses = { "ComplexMove", "ComplexJump" };
+
+        /// <summary>
+        /// F-A27 (phase F audit): whether a companion document's header declares the tick clock, read AS XML, so a CDATA
+        /// section, a character reference or a space inside the tag reads as the full parse reads it. The Pets pane asks this
+        /// before it parses and compiles a document (TickPaneRows.ForPetXml); a raw-text pattern there hid every switch of a
+        /// valid tick companion that spelled its clock another way. It stops at the end of the header, so a classic companion
+        /// costs its first few elements rather than its sprite sheet. Lenient on purpose (the value trimmed, any namespace):
+        /// the full parse and IsTickMode decide, and this may never say no to a document they would call tick.
+        /// </summary>
+        public static bool DeclaresTickClock(string xml)
+        {
+            if (string.IsNullOrEmpty(xml)) return false;
+            // As CompanionXmlValidator.TryParse does (Codex B's review of c70966ef): exactly one leading U+FEFF goes, the one a
+            // file saved with a byte-order mark beside its encoding preamble keeps after decoding. The parse accepts that
+            // document as tick; an XmlReader over the string meets the character as text before the root and refused it.
+            if (xml[0] == '\uFEFF') xml = xml.Substring(1);
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true, IgnoreProcessingInstructions = true,
+            };
+            try
+            {
+                using (var text = new StringReader(xml))
+                using (XmlReader reader = XmlReader.Create(text, settings))
+                {
+                    while (reader.Read())
+                    {
+                        if (reader.NodeType == XmlNodeType.EndElement && reader.LocalName == "header") return false;
+                        if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "clock")
+                            return string.Equals(reader.ReadElementContentAsString().Trim(), "tick", StringComparison.Ordinal);
+                    }
+                }
+            }
+            catch (XmlException)
+            {
+                // Not a document the full parse would accept either.
+            }
+            return false;
+        }
 
         public static List<TickSettingRow> For(TickType type)
         {

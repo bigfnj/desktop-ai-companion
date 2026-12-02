@@ -48,6 +48,8 @@ namespace DesktopAICompanion
             public readonly TrayRecordingCard Card = new TrayRecordingCard();
             public readonly List<string> Log = new List<string>();
             public int FirstShown;
+            /// <summary>The entry the last Ask queued, so a check can read its Remaining countdown (F-A34).</summary>
+            public QuestionEntry Last;
             public readonly TrayQuestionArbiter Arbiter;
 
             public TrayRig()
@@ -79,6 +81,7 @@ namespace DesktopAICompanion
                     throw new InvalidOperationException("The fixture question was refused: " + reason);
                 entry.ModuleId = module;
                 entry.Completion = TrayQuestionRules.NewAnswer();
+                Last = entry;
                 Arbiter.Ask(entry, CancellationToken.None);
                 return entry.Completion.Task;
             }
@@ -152,6 +155,87 @@ namespace DesktopAICompanion
             AssertEqual("Expired/skip shown=false", TrayAnswerText(urgent),
                 "A RunsWhileHeld question whose card could not be shown did not end Expired, unseen.");
             AssertEqual(0, held.FirstShown, "The first-shown hook fired for a RunsWhileHeld card that was never shown.");
+        }
+
+        /// <summary>F-A34. A question is charged only for time after it was asked. One elapsed interval, from the previous tick,
+        /// was charged to every counting question: with another question keeping the timer running, a 60 s stall (a resume,
+        /// a busy UI thread), then a 15 s RunsWhileHeld question asked 1 ms before the next tick, ended that question on the
+        /// tick at -45.001 s, with its module's timeout choice and no chance to answer. Under a presenting hold (Expired,
+        /// unseen) and without one (TimedOut, on the card). WITNESS: it still ends after its own 15 s.</summary>
+        private static void TestTrayQuestionChargeSinceAsked()
+        {
+            foreach (bool held in new[] { true, false })
+            {
+                string where = held ? "presenting hold" : "no hold";
+                var rig = new TrayRig { Hold = held ? QuestionHold.Presenting : QuestionHold.None };
+                rig.Ask("calendar.reminder", 120, false, null);
+                rig.Now = rig.Now.AddSeconds(60);
+                Task<TrayAnswer> urgent = rig.Ask("remembrance.limit", 15, true, null, "remembrance");
+                rig.Now = rig.Now.AddMilliseconds(1);
+                rig.Arbiter.Tick();
+                AssertEqual("unanswered", TrayAnswerText(urgent),
+                    "A 15 s RunsWhileHeld question asked after a 60 s gap ended on the next tick, 1 ms after it was asked (" + where + ").");
+                rig.Ticks(13);
+                AssertEqual("unanswered", TrayAnswerText(urgent), "WITNESS: the question ended before its own 15 s (" + where + ").");
+                rig.Ticks(2);
+                AssertTrue(urgent.IsCompleted, "WITNESS: the question did not end after its own 15 s (" + where + ").");
+            }
+        }
+
+        /// <summary>F-A34, Codex A's case. An ordinary question counts only while it is on the card. Queued through a presenting
+        /// hold, ticked, 4 s later the hold lifts and it is shown, and 1 ms after that a tick charged it the whole 4.001 s gap
+        /// since the previous tick (remaining 10.999 s). It must be charged the 1 ms it has been on the card. WITNESS controls
+        /// that must not move: a question visible from the start is charged 1 ms for 1 ms, an ordinary question's 60 s sleep
+        /// is capped at 1 s, and a counted (RunsWhileHeld) question pending through a 60 s sleep expires.</summary>
+        private static void TestTrayQuestionChargeSinceShown()
+        {
+            var held = new TrayRig { Hold = QuestionHold.Presenting };
+            held.Ask("calendar.reminder", 15, false, null);
+            QuestionEntry ordinary = held.Last;
+            held.Arbiter.Tick();
+            held.Now = held.Now.AddSeconds(4);
+            held.Hold = QuestionHold.None;
+            held.Arbiter.Reevaluate();
+            AssertTrue(held.Card.Shown != null && held.Card.Shown.Key == "calendar.reminder",
+                "WITNESS: the ordinary question did not reach the card when the hold lifted.");
+            held.Now = held.Now.AddMilliseconds(1);
+            held.Arbiter.Tick();
+            AssertEqual(14999.0, ordinary.Remaining.TotalMilliseconds,
+                "An ordinary question 1 ms on the card was charged the time it waited, held, before it was shown (remaining in ms).");
+
+            var plain = new TrayRig();
+            plain.Ask("calendar.reminder", 15, false, null);
+            QuestionEntry visible = plain.Last;
+            plain.Now = plain.Now.AddMilliseconds(1);
+            plain.Arbiter.Tick();
+            AssertEqual(14999.0, visible.Remaining.TotalMilliseconds, "WITNESS: a question visible from the start was not charged 1 ms for 1 ms.");
+            plain.Now = plain.Now.AddSeconds(60);
+            plain.Arbiter.Tick();
+            AssertEqual(13999.0, visible.Remaining.TotalMilliseconds, "WITNESS: an ordinary question's 60 s sleep was not capped at 1 s.");
+
+            var counted = new TrayRig { Hold = QuestionHold.Presenting };
+            Task<TrayAnswer> urgent = counted.Ask("remembrance.limit", 15, true, null, "remembrance");
+            counted.Now = counted.Now.AddSeconds(60);
+            counted.Arbiter.Tick();
+            AssertEqual("Expired/skip shown=false", TrayAnswerText(urgent), "WITNESS: a counted question pending through a 60 s sleep did not expire.");
+        }
+
+        /// <summary>F-A34, the clock stepping back. A RunsWhileHeld question asked (and shown) after the previous tick, then a
+        /// clock that steps back to between that tick and the ask: the tick's gap is positive but the question has counted for
+        /// less than nothing, and it must be charged nothing, never credited time back.</summary>
+        private static void TestTrayQuestionBackwardClock()
+        {
+            var rig = new TrayRig();
+            rig.Ask("calendar.reminder", 120, false, null);
+            rig.Arbiter.Tick();
+            rig.Now = rig.Now.AddSeconds(1);
+            rig.Ask("remembrance.limit", 15, true, null, "remembrance");
+            QuestionEntry urgent = rig.Last;
+            AssertTrue(rig.Card.Shown != null && rig.Card.Shown.Key == "remembrance.limit", "WITNESS: the urgent question did not take the card.");
+            rig.Now = rig.Now.AddMilliseconds(-500);
+            rig.Arbiter.Tick();
+            AssertEqual(15000.0, urgent.Remaining.TotalMilliseconds,
+                "A clock that stepped back behind the ask changed the question's countdown (remaining in ms; above 15000 is time credited back).");
         }
 
         /// <summary>F-B16. The tray's Answer row (ShowNow) lets the ONE question the user chose through a hold. An urgent
