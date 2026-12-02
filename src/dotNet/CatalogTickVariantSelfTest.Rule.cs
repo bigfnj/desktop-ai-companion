@@ -929,6 +929,62 @@ namespace DesktopAICompanion
                   lists(goneHelper.Left, EntryId + "\\animations.xml", CatalogLeftReason.InUse) &&
                   !goneHelper.Left.Exists(l => l.Path.StartsWith(HelperId + "\\", StringComparison.OrdinalIgnoreCase)));
 
+            // ---- round four: what a download says after a set-aside, and the plain delete's admission --------------------
+            // A set-aside that did not happen but left its copy (in use when it was to be removed): the download's answer
+            // names it and never says nothing was changed; one whose copy was removed still says nothing was changed.
+            TickInstallOutcome leftCopy = undoWith(null, delegate (string entry) { File.WriteAllText(packFile, "{ newer }"); openCopy(entry); });
+            string leftCopyText = CatalogTickInstall.RefusalText("Tick pet", leftCopy);
+            TickInstallOutcome noCopy = undoWith(delegate (string entry) { File.WriteAllText(packFile, "{ newer }"); }, null);
+            string noCopyText = CatalogTickInstall.RefusalText("Tick pet", noCopy);
+            check("catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed (" + leftCopyText + ")",
+                  leftCopy.SetAsideLeft == copyShown && !leftCopyText.StartsWith("Nothing was changed", StringComparison.Ordinal) &&
+                  leftCopyText.IndexOf("still there as " + copyShown, StringComparison.Ordinal) >= 0 &&
+                  noCopy.SetAsideLeft == null && noCopyText.StartsWith("Nothing was changed", StringComparison.Ordinal) && !File.Exists(copyFile));
+
+            // A set-aside, then a plan that changed before Execute (the main file edited while the replace question was open,
+            // Codex B's case): with Ask's outcome carried, Execute keeps the edit, refuses, and still says where the record
+            // was set aside.
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+            TickInstallPlan carried = plan(f.Variant);
+            var carriedAsk = new TickInstallOutcome();
+            CatalogConsent carriedConsent = CatalogTickInstall.Ask(ref carried, delegate { return plan(f.Variant); }, library, "Tick pet",
+                delegate (string q)
+                {
+                    if (!q.StartsWith("The record", StringComparison.Ordinal)) File.WriteAllBytes(mainFile, f.Edited);
+                    return true;
+                }, carriedAsk);
+            TickInstallOutcome carriedRun = carriedConsent == null ? null :
+                CatalogTickInstall.Execute(carried, f.Bytes, carriedConsent, library, f.Bundled, null, carriedAsk);
+            string carriedText = carriedRun == null ? "no consent: " + (carriedAsk.Refusal ?? "") : CatalogTickInstall.RefusalText("Tick pet", carriedRun);
+            check("catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside (" + carriedText + ")",
+                  carriedRun != null && !carriedRun.Complete && carriedRun.Refusal != null && carriedAsk.SetAsideAs != null &&
+                  carriedRun.SetAsideAs == carriedAsk.SetAsideAs &&
+                  carriedText.StartsWith("The damaged record of “Tick pet” was set aside as " + carriedAsk.SetAsideAs, StringComparison.Ordinal) &&
+                  File.Exists(recordFile + ".damaged") && sha(mainFile) == shaOf(f.Edited));
+
+            // The plain delete calls its before-delete step (the pane's: companions off the screen) only once admitted: not
+            // when busy, not for a pack member, and for a plain folder while the folder is still there.
+            clear();
+            place("dp-plain-screen", f.Main);
+            var screened = new List<string>();
+            Action<string> screen = delegate (string id) { screened.Add(id + (Directory.Exists(Path.Combine(library, id)) ? ":present" : ":gone")); };
+            System.Diagnostics.Process screenHolder = HoldLease(library, 2000);
+            string screenBusy = CompanionManagerBridge.DeletePlainFolder("dp-plain-screen", library, screen);
+            int screenedWhileBusy = screened.Count;
+            if (screenHolder != null) { screenHolder.WaitForExit(15000); screenHolder.Dispose(); }
+            reset();
+            string screenMember = CompanionManagerBridge.DeletePlainFolder(HelperId, library, screen);
+            int screenedForMember = screened.Count;
+            place("dp-plain-screen", f.Main);
+            string screenDone = CompanionManagerBridge.DeletePlainFolder("dp-plain-screen", library, screen);
+            check("catalog install: R4 the plain delete takes companions off the screen only once it is admitted, before the folder goes (" +
+                  string.Join(", ", screened.ToArray()) + ")",
+                  screenHolder != null && screenBusy == CatalogTickInstall.BusyText && screenedWhileBusy == 0 &&
+                  screenMember != null && screenedForMember == 0 && File.Exists(helperFile) &&
+                  screenDone == null && screened.Count == 1 && screened[0] == "dp-plain-screen:present" &&
+                  !Directory.Exists(Path.Combine(library, "dp-plain-screen")));
+
             // The one plain-folder delete (the pane's uninstall and the module API's): under the library's lease, and only
             // while the folder is still not a catalog install. A peer holding the lease makes it busy; a pack member is refused.
             clear();

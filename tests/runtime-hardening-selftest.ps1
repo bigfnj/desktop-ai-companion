@@ -2744,8 +2744,9 @@ Assert-True (
 ) 'a Companion Studio install forgets the cached name and reloads the on-screen copies, and its uninstall forgets too'
 Assert-True (
     # Re-pointed in marathon-1201's tick round three: the folder goes through the one locked plain-folder delete.
-    $uninstallPetBody.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory)') -ge 0 -and
-    $uninstallPetBody.IndexOf('CompanionCatalog.Forget(id)') -gt $uninstallPetBody.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory)') -and
+    # Re-pointed in round four: the pane hands RemoveFromScreen to that delete.
+    $uninstallPetBody.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen)') -ge 0 -and
+    $uninstallPetBody.IndexOf('CompanionCatalog.Forget(id)') -gt $uninstallPetBody.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen)') -and
     $companionsPaneCodeHost -cmatch 'CompanionCatalog\.Forgotten \+= ForgetStats;'
 ) "the pane's uninstall forgets the deleted pet's caches, and the pane's own caches follow the catalog's Forget"
 
@@ -7208,13 +7209,24 @@ Assert-True ($w10Remove -cmatch '^public bool RemoveOnePet\(string id\)\s*\{\s*r
 $w11Uninstall = Get-MethodBody $companionsPaneCodeHost 'private void UninstallPet(string id, string name)' @("`n        private ", "`n        internal ", "`n        public ")
 $w11Every = Get-MethodBody $startUpCodeHost 'internal int RemoveEveryPetOfType(string id)' @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($w11Uninstall.Length -gt 0 -and $w11Every.Length -gt 0 -and $w2Chosen.Length -gt 0) 'w11-options-ui-1: UninstallPet, RemoveEveryPetOfType and RemoveOneChosenPet were located'
-$w11Removal = $w11Uninstall.IndexOf('Program.Mainthread.RemoveEveryPetOfType(id);', [StringComparison]::Ordinal)
-# Re-pointed in marathon-1201's tick round three: the delete is the one locked plain-folder delete.
-$w11Delete = $w11Uninstall.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory);', [StringComparison]::Ordinal)
+# Re-pointed in marathon-1201's tick round four (Codex B's review of d489e9b7: the pane took the companions off the screen
+# before the delete could refuse): the pane hands RemoveFromScreen to the one locked plain-folder delete, which calls it
+# only once the delete is admitted, after the folder is classified again under the library's lease, and before the folder
+# goes. ORDER in DeletePlainFolder: the refusal's return, the removal, the delete. ABSENCE: the pane itself calls neither
+# RemoveEveryPetOfType nor RemoveFromScreen.
+$w11Screen = Get-MethodBody $companionsPaneCodeHost 'private static void RemoveFromScreen(string id)' @("`n        private ", "`n        internal ", "`n        public ")
+$w11HostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw)
+$w11Plain = Get-MethodBody $w11HostCode 'internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete)' @("`n        public ", "`n        private ", "`n        internal ", "`n        ///")
+$w11Delete = $w11Uninstall.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);', [StringComparison]::Ordinal)
+$w11Refused = $w11Plain.IndexOf('if (refusal != null) return refusal;', [StringComparison]::Ordinal)
+$w11Removal = $w11Plain.IndexOf('if (beforeDelete != null) beforeDelete(typeId);', [StringComparison]::Ordinal)
+$w11FolderGone = $w11Plain.IndexOf('Directory.Delete(directory, true);', [StringComparison]::Ordinal)
 $w11OldLoop = '                for (int i = 0; i < onScreen; i++)'
-Assert-True ($w11Removal -ge 0 -and $w11Delete -gt $w11Removal -and
+Assert-True ($w11Delete -ge 0 -and $w11Screen -cmatch 'Program\.Mainthread\.RemoveEveryPetOfType\(id\);' -and
+    $w11Refused -ge 0 -and $w11Removal -gt $w11Refused -and $w11FolderGone -gt $w11Removal -and
+    $w11Uninstall -cnotmatch 'RemoveEveryPetOfType\(|RemoveFromScreen\(' -and
     $w11Uninstall -cnotmatch 'RemoveOnePet\(' -and $w11Uninstall -cnotmatch 'i < onScreen' -and $w11OldLoop -cmatch 'i < onScreen') (
-    "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete, with no counted RemoveOnePet loop (WITNESS: the old loop matches; removal at $w11Removal, delete at $w11Delete)")
+    "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete, and only once the delete is admitted, with no counted RemoveOnePet loop (WITNESS: the old loop matches; delete call at $w11Delete, refusal at $w11Refused, removal at $w11Removal, folder deleted at $w11FolderGone)")
 Assert-True ($w11Every -cmatch 'foreach \(FormCompanion pet in PetsOfInstalledType\(sheeps, iSheeps, petEntries, id\)\)\s*if \(RemovePetInstance\(pet\)\) removed\+\+;' -and
     $w11Every -cnotmatch 'bornPets' -and $w2Chosen -cmatch 'bornPets\.Contains\(pet\)') (
     'w11-options-ui-1: RemoveEveryPetOfType removes every window the selection takes, with no born test of its own (WITNESS: RemoveOneChosenPet''s born test matches)')
@@ -8732,9 +8744,13 @@ $blcAsk = & $blcAt $blcFetch 'CatalogConsent consent = CatalogTickInstall.Ask(re
 $blcExecute = & $blcAt $blcFetch 'installed = CatalogTickInstall.Execute(plan, memberBytes, consent, libraryRoot, bundledRoot,'
 $blcOrdered = $blcChoose -ge 0 -and $blcCheck -gt $blcChoose -and (& $blcReturnsBetween $blcFetch $blcRefusal $blcClassicBranch) -and
     $blcPlan -gt $blcClassicBranch -and $blcAsk -gt $blcPlan -and $blcExecute -gt $blcAsk
-Assert-True $blcOrdered (
-    "bl/c: the catalog download checks every member, plans, asks through Ask, and only then executes " +
-    "(choose $blcChoose, check $blcCheck, plan $blcPlan, ask $blcAsk, execute $blcExecute)")
+# Round four (Codex B's review of d489e9b7): Execute is given Ask's outcome, so a record Ask set aside is still reported
+# when Execute stops.
+$blcCarried = $blcExecute -ge 0 -and $blcFetch.Substring($blcExecute) -cmatch (
+    '^installed = CatalogTickInstall\.Execute\(plan, memberBytes, consent, libraryRoot, bundledRoot,\s*new CatalogSeams \{ BeforeTypeRemoved = RemoveFromScreen \}, installed\);')
+Assert-True ($blcOrdered -and $blcCarried) (
+    "bl/c: the catalog download checks every member, plans, asks through Ask, and only then executes, with Ask's outcome " +
+    "(choose $blcChoose, check $blcCheck, plan $blcPlan, ask $blcAsk, execute $blcExecute, carried $blcCarried)")
 $blcQuestion = 'MessageBox\.Show\('
 $blcOwnWrite = 'WriteAllBytesAtomic\(|WriteStamp\(|File\.WriteAll'
 $blcOldWrite = 'SecureDownload.WriteAllBytesAtomic(Path.Combine(directory, "animations.xml"), bytes);'
@@ -8746,7 +8762,7 @@ $blcKind1 = & $blcAt $blcUninstall $blcKind
 $blcBranch = & $blcAt $blcUninstall 'UninstallCatalogPet(id, name);'
 $blcShow = & $blcAt $blcUninstall 'MessageBox.Show('
 $blcKind2 = if ($blcKind1 -ge 0) { $blcUninstall.IndexOf($blcKind, $blcKind1 + 1, [StringComparison]::Ordinal) } else { -1 }
-$blcDelete = & $blcAt $blcUninstall 'CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory);'
+$blcDelete = & $blcAt $blcUninstall 'CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);'
 $blcBranchReturns = $blcBranch -ge 0 -and $blcShow -gt $blcBranch -and $blcUninstall.Substring($blcBranch, $blcShow - $blcBranch) -cmatch '(?s)^UninstallCatalogPet\(id, name\);\s*return;'
 Assert-True ($blcKind1 -ge 0 -and $blcBranch -gt $blcKind1 -and $blcBranchReturns -and $blcKind2 -gt $blcShow -and
     (& $blcReturnsBetween $blcUninstall $blcKind2 $blcDelete) -and $blcDelete -gt $blcKind2) (
@@ -8754,7 +8770,7 @@ Assert-True ($blcKind1 -ge 0 -and $blcBranch -gt $blcKind1 -and $blcBranchReturn
     "(kind $blcKind1, branch $blcBranch, question $blcShow, kind again $blcKind2, delete $blcDelete)")
 $blcOwnDelete = 'Directory\.Delete\(|File\.Delete\('
 $blcHostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw)
-$blcDeletePlain = Get-MethodBody $blcHostCode 'internal static string DeletePlainFolder(string typeId, string libraryRoot)' @("`n        public ", "`n        private ", "`n        internal ", "`n        ///")
+$blcDeletePlain = Get-MethodBody $blcHostCode 'internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete)' @("`n        public ", "`n        private ", "`n        internal ", "`n        ///")
 Assert-True ($blcCatalogUninstall -cnotmatch $blcOwnDelete -and ([regex]::Matches($blcCatalogUninstall, 'CatalogTickInstall\.Uninstall\(')).Count -eq 1 -and
     $blcUnfinished -cnotmatch $blcOwnDelete -and ([regex]::Matches($blcUnfinished, 'CatalogTickInstall\.Cancel\(')).Count -eq 1 -and
     $blcUnfinished -cnotmatch '_lastCatalog|RemoteCatalogClient' -and
@@ -8795,7 +8811,7 @@ $blc4Delete = '\bFile\.Delete\('
 $blc4Recursive = 'Directory\.Delete\([^;]*,\s*(?:recursive:\s*)?true\s*\)'
 $blc4HostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw)
 # Re-pointed in marathon-1201's tick round three: UninstallType's recursive delete is now DeletePlainFolder's.
-$blc4Uninstall = Get-MethodBody $blc4HostCode 'internal static string DeletePlainFolder(string typeId, string libraryRoot)' @("`n        public ", "`n        private ", "`n        internal ", "`n        ///")
+$blc4Uninstall = Get-MethodBody $blc4HostCode 'internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete)' @("`n        public ", "`n        private ", "`n        internal ", "`n        ///")
 $blc4OldLine = 'if (File.Exists(path)) File.Delete(path);'
 Assert-True ($blc4Uninstall.Length -gt 0 -and $blc4Uninstall -cmatch $blc4Recursive -and
              $blc4OldLine -cmatch $blc4Exists -and $blc4OldLine -cmatch $blc4Delete) (

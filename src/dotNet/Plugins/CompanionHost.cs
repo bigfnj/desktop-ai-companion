@@ -1989,6 +1989,14 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static string DeletePlainFolder(string typeId, string libraryRoot)
         {
+            return DeletePlainFolder(typeId, libraryRoot, null);
+        }
+
+        /// <summary>The same, with <paramref name="beforeDelete"/> (the pane's: take the type's companions off the screen)
+        /// called with the id under the lease, only once the folder is classified again and admitted, immediately before it
+        /// is deleted: a busy or refused delete calls nothing (Codex B's review of d489e9b7).</summary>
+        internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete)
+        {
             string directory = CompanionProvenance.SafeLibraryDirectory(typeId, libraryRoot);
             IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);
             if (lease == null) return CatalogTickInstall.BusyText;
@@ -1996,6 +2004,7 @@ namespace DesktopAICompanion.Plugins
             {
                 string refusal = CatalogRefusal(typeId, libraryRoot);
                 if (refusal != null) return refusal;
+                if (beforeDelete != null) beforeDelete(typeId);
                 if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 return null;
             }

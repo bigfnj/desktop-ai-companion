@@ -24,7 +24,7 @@ namespace DesktopAICompanion
             bool ok = true;
             string library = AppPaths.LibraryPetsDirectory;
             const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
-            const string partial = "dp-wpf-cat-partial";
+            const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain";
             var created = new List<string>();
             var informed = new List<string>();
             Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
@@ -113,6 +113,52 @@ namespace DesktopAICompanion
                     partialSaid.IndexOf(partial + "\\my-notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
                     partialSaid.IndexOf(partial + "\\animations.xml (in use by another program", StringComparison.Ordinal) >= 0);
 
+                // Round four (Codex B's review of d489e9b7): an answer the status line clips is offered in full; a short one is
+                // not.
+                MethodInfo reportUnfinished = paneType.GetMethod("ReportUnfinished", BindingFlags.Instance | BindingFlags.NonPublic);
+                var status = (TextBlock)paneType.GetField("_status", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+                var clipped = new TickInstallOutcome
+                {
+                    Refusal = "the unreleased build's record changed while it was being set aside (Changed: catalog.pack.json holds other bytes " +
+                        "than the app expected), so nothing was set aside, but the copy it made is still there as dp-wpf-cat-clip\\catalog.pack.json.damaged " +
+                        "(InUse: catalog.pack.json.damaged is in use by another program; try again when it is closed)",
+                    SetAsideLeft = "dp-wpf-cat-clip\\catalog.pack.json.damaged",
+                };
+                string clippedFull = CatalogTickInstall.RefusalText("Clip", clipped);
+                informed.Clear();
+                reportUnfinished.Invoke(pane, new object[] { clipped, "Clip", false });
+                string clipSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                string clipStatus = status.Text;
+                informed.Clear();
+                reportUnfinished.Invoke(pane, new object[] { new TickInstallOutcome { Refusal = "you kept it" }, "Clip", false });
+                int shortInformed = informed.Count;
+                ok &= Check(sb, "catalog uninstall (pane): R4 a download's answer the status line clips is offered in full (" +
+                    clipStatus.Length + " of " + clippedFull.Length + " on the line; " + (clipSaid.Length == 0 ? "not offered" : "offered") + ")",
+                    clippedFull.Length > 200 && clipStatus.EndsWith("…", StringComparison.Ordinal) && clipStatus.Length < clippedFull.Length &&
+                    clipSaid == clippedFull && shortInformed == 0);
+
+                // A plain folder's uninstall refused because another instance holds the library's lease leaves the type's
+                // companions on the screen; admitted, it takes them off before the folder goes.
+                string plainDir = Path.Combine(library, plain);
+                Directory.CreateDirectory(plainDir);
+                created.Add(plainDir);
+                File.WriteAllBytes(Path.Combine(plainDir, "animations.xml"), bytes);
+                var screened = new List<string>();
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate (string id)
+                { screened.Add(id + (Directory.Exists(Path.Combine(library, id)) ? ":present" : ":gone")); };
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question) { return true; };
+                bool plainKind = CatalogTickInstall.KindOf(plain, library).Kind == CatalogKind.NotCatalog;
+                using (IDisposable held = CatalogTickInstall.AcquireLease(library))
+                    if (plainKind && held != null) uninstall.Invoke(pane, new object[] { plain, "Plain" });
+                int screenedWhileBusy = screened.Count;
+                string busyStatus = status.Text;
+                bool keptWhileBusy = Directory.Exists(plainDir);
+                if (plainKind) uninstall.Invoke(pane, new object[] { plain, "Plain" });
+                ok &= Check(sb, "catalog uninstall (pane): R4 a plain uninstall refused as busy leaves the companions on the screen; admitted, it takes them off before the folder goes (" +
+                    busyStatus + "; " + string.Join(", ", screened.ToArray()) + ")",
+                    plainKind && screenedWhileBusy == 0 && keptWhileBusy && busyStatus.IndexOf("Nothing was removed", StringComparison.Ordinal) == 0 &&
+                    screened.Count == 1 && screened[0] == plain + ":present" && !Directory.Exists(plainDir));
+
                 // Item 10 through the pane: removing an unfinished download whose record is damaged removes nothing and says so.
                 string damagedDir = Path.Combine(library, damaged);
                 Directory.CreateDirectory(damagedDir);
@@ -157,6 +203,7 @@ namespace DesktopAICompanion
             {
                 DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = null;
                 DesktopAICompanion.Wpf.CompanionsPaneControl.InformSeam = null;
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = null;
                 CatalogTickInstall.ResetForSelfTest();
                 foreach (string dir in created) { try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch (Exception) { } }
                 bool gone = true;

@@ -6319,20 +6319,21 @@ CASES = (
     (
         "bd-w11-options-ui-1: Uninstall removes one chosen pet through RemoveOnePet again (N-bd-w10-host-1-01)",
         PETSPANE,
-        b'                try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }\n',
-        b'                try { if (Program.Mainthread != null) Program.Mainthread.RemoveOnePet(id); } catch { }\n',
+        # Re-pointed in marathon-1201's tick round four: the removal is RemoveFromScreen's, which the delete calls.
+        b'            try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }\n',
+        b'            try { if (Program.Mainthread != null) Program.Mainthread.RemoveOnePet(id); } catch { }\n',
         "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
     ),
     (
         "bd-w11-options-ui-1: Uninstall deletes the folder before it removes the companions (N-bd-w10-host-1-01)",
-        PETSPANE,
+        COMPANION_HOST_CS,
         # Re-pointed in marathon-1201's tick round three: the delete is the one locked plain-folder delete; the defect is
-        # still the delete before the companions go.
-        b'                try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }\n'
-        b'                // The folder goes through the one locked delete',
-        b'                string earlyDelete = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory);\n'
-        b'                try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }\n'
-        b'                // The folder goes through the one locked delete',
+        # still the delete before the companions go. Re-pointed again in round four: the removal is the delete's own
+        # admitted step, called before the folder goes.
+        b'                if (beforeDelete != null) beforeDelete(typeId);\n'
+        b'                if (Directory.Exists(directory)) Directory.Delete(directory, true);\n',
+        b'                if (Directory.Exists(directory)) Directory.Delete(directory, true);\n'
+        b'                if (beforeDelete != null) beforeDelete(typeId);\n',
         "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
     ),
     (
@@ -7455,6 +7456,23 @@ CASES = (
         b'                    outcome = ReloadOnScreen(pet.Id, display);\n',
         b'',
         'replacing a pet file reloads any copies of it that are on screen',
+    ),
+    # ---- lane bl/c r12 (hardening) ----
+    # Codex B's review of d489e9b7 and REVIEW-tick-round3-c45.md (marathon-1201 tick round four). "bl/c r12" for one --only.
+    (
+        'bl/c r12: the pane takes the companions off the screen before the delete is admitted',
+        PETSPANE,
+        b'                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);\n',
+        b'                RemoveFromScreen(id);\n'
+        b'                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);\n',
+        "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
+    ),
+    (
+        "bl/c r12: the pane does not give Execute Ask's outcome",
+        PETSPANE,
+        b'                        new CatalogSeams { BeforeTypeRemoved = RemoveFromScreen }, installed);\n',
+        b'                        new CatalogSeams { BeforeTypeRemoved = RemoveFromScreen });\n',
+        'bl/c: the catalog download checks every member, plans, asks through Ask, and only then executes',
     ),
     # ---- lane bl/c r5 ----
     # The proven-files rule's pane wiring and ownership (design 4.3 H2, H3, H5, H7; marathon-1201 tick lane, round two).

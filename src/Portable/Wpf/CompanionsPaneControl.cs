@@ -1178,9 +1178,11 @@ namespace DesktopAICompanion.Wpf
                 var installed = new TickInstallOutcome();
                 CatalogConsent consent = CatalogTickInstall.Ask(ref plan, replan, libraryRoot, display,
                     Ask(isUpdate ? "Update companion" : "Download companion"), installed);
+                // Ask's outcome goes in, so a record it set aside is still reported when Execute stops (Codex B's review of
+                // d489e9b7).
                 if (consent != null)
                     installed = CatalogTickInstall.Execute(plan, memberBytes, consent, libraryRoot, bundledRoot,
-                        new CatalogSeams { BeforeTypeRemoved = RemoveFromScreen });
+                        new CatalogSeams { BeforeTypeRemoved = RemoveFromScreen }, installed);
                 // The file on disk is now a DIFFERENT pet (or none), so every per-id cache keyed off it is wrong.
                 // Both are process-lifetime and neither expires, so this is the one place that can know.
                 // ONE call each: Forget raises Forgotten, and this pane's static constructor subscribes ForgetStats
@@ -1256,10 +1258,23 @@ namespace DesktopAICompanion.Wpf
         /// recorded in the entry's open record, which the next attempt finishes (CatalogTickInstall.Install).</summary>
         private void ReportUnfinished(TickInstallOutcome installed, string display, bool isUpdate)
         {
-            _status.Text = installed.Refusal != null
-                ? PaneText.Short(CatalogTickInstall.RefusalText(display, installed))
-                : "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": " + PaneText.Short(installed.Error) +
-                  ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
+            string full, shown;
+            if (installed.Refusal != null)
+            {
+                full = CatalogTickInstall.RefusalText(display, installed);
+                shown = PaneText.Short(full);
+            }
+            else
+            {
+                string head = "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";
+                string tail = ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
+                full = head + installed.Error + tail;
+                shown = head + PaneText.Short(installed.Error) + tail;
+            }
+            _status.Text = shown;
+            // The status line clips a long answer; the whole of it is offered in the result dialog (Codex B's review of
+            // d489e9b7: the copy a set-aside left was named past the clip).
+            if (!string.Equals(shown, full, StringComparison.Ordinal)) Inform(isUpdate ? "Update companion" : "Download companion", full);
             Reload();
             RenderAvailable(DiffNew());
         }
@@ -1276,7 +1291,7 @@ namespace DesktopAICompanion.Wpf
         }
 
         /// <summary>--wpf-options-selftest only, null in the product: answers the plan's and the uninstall's questions
-        /// (title, question) in place of a message box. Master's own uninstall question is not routed here.</summary>
+        /// (title, question) in place of a message box, master's own uninstall question included.</summary>
         internal static Func<string, string, bool> AskSeam;
 
         /// <summary>--wpf-options-selftest only, null in the product: receives (title, text) in place of the result
@@ -1286,8 +1301,14 @@ namespace DesktopAICompanion.Wpf
         /// <summary>Take every companion of a type off the screen before its folder goes, as an uninstall does.</summary>
         private static void RemoveFromScreen(string id)
         {
+            Action<string> seam = RemoveFromScreenSeam;
+            if (seam != null) { seam(id); return; }
             try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }
         }
+
+        /// <summary>--wpf-options-selftest only, null in the product: receives the id in place of taking the type's
+        /// companions off the screen (a self-test has no desktop).</summary>
+        internal static Action<string> RemoveFromScreenSeam;
 
         /// <summary>Swap a pack member's copies on screen onto its new file, saying nothing: a failure here costs only
         /// the next spawn, as for the companion itself.</summary>
@@ -1619,9 +1640,10 @@ namespace DesktopAICompanion.Wpf
                 UninstallCatalogPet(id, name);
                 return;
             }
-            if (MessageBox.Show(
-                    "Uninstall “" + name + "”? This deletes it from your companion library.",
-                    "Uninstall companion", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            string plainQuestion = "Uninstall “" + name + "”? This deletes it from your companion library.";
+            Func<string, string, bool> plainSeam = AskSeam;
+            if (plainSeam != null ? !plainSeam("Uninstall companion", plainQuestion) :
+                MessageBox.Show(plainQuestion, "Uninstall companion", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
                 return;
             // The question took time: a folder that became a catalog install meanwhile (a record appeared, a download
             // finished) is never deleted whole. It is looked at again and left for the next Uninstall.
@@ -1648,11 +1670,13 @@ namespace DesktopAICompanion.Wpf
                 // (N-bd-w10-host-1-01). This called RemoveOnePet once per pet the card counted, and that count is
                 // OnScreenMix's, which leaves born companions out, so a hatchling of the type kept running from the
                 // deleted folder until exit; a count taken when the card was built also missed a pet added from the
-                // tray since. StartUp selects by the windows' own registry entries instead.
-                try { if (Program.Mainthread != null) Program.Mainthread.RemoveEveryPetOfType(id); } catch { }
+                // tray since. StartUp selects by the windows' own registry entries instead. And only once the delete is
+                // admitted (Codex B's review of d489e9b7): DeletePlainFolder calls RemoveFromScreen under the library's lease,
+                // after the folder is classified again and before anything is deleted, so a busy or refused delete leaves the
+                // companions running and their registry entry in place.
                 // The folder goes through the one locked delete (Codex B's round-two review): decided again under the
                 // library's lease, so a catalog install another instance is writing is never deleted whole.
-                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory);
+                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);
                 if (notDeleted != null)
                 {
                     _status.Text = "Nothing was removed: " + notDeleted + ".";

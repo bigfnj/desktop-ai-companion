@@ -339,6 +339,9 @@ namespace DesktopAICompanion
         public string Error;
         /// <summary>A damaged record was set aside during this operation: where its copy was kept ("id\\name").</summary>
         public string SetAsideAs;
+        /// <summary>A set-aside that did not happen but left the copy it made (not confirmed removed): "id\\name" as it was
+        /// created. A refusal with one never says nothing was changed (Codex B's review of d489e9b7).</summary>
+        public string SetAsideLeft;
     }
 
     /// <summary>The seams of an operation. Product callers set BeforeTypeRemoved and leave the rest null; the self-test
@@ -1248,11 +1251,14 @@ namespace DesktopAICompanion
         }
 
         /// <summary>What a download or update that did not run says: the refusal, and the set-aside when one happened
-        /// first (Codex B's round-two review: "Nothing was changed" after the record was set aside was false).</summary>
+        /// first (Codex B's round-two review: "Nothing was changed" after the record was set aside was false), or the copy
+        /// a set-aside that did not happen left (review of d489e9b7: never "Nothing was changed" then either).</summary>
         internal static string RefusalText(string display, TickInstallOutcome outcome)
         {
             if (outcome.SetAsideAs != null)
                 return "The damaged record of “" + display + "” was set aside as " + outcome.SetAsideAs + "; nothing else was changed: " + outcome.Refusal + ".";
+            if (outcome.SetAsideLeft != null)
+                return "The damaged record of “" + display + "” was not set aside: " + outcome.Refusal + ".";
             return "Nothing was changed: " + outcome.Refusal + ".";
         }
 
@@ -1629,6 +1635,9 @@ namespace DesktopAICompanion
                 if (refused != null)
                 {
                     outcome.Refusal = refused;
+                    // A copy SetAside made and could not confirm gone is the app's doing, and is said (Codex B's review of
+                    // d489e9b7: the pane said nothing was changed).
+                    if (kept != null) outcome.SetAsideLeft = plan.Entry + "\\" + kept;
                     return null;
                 }
                 outcome.SetAsideAs = plan.Entry + "\\" + kept;
@@ -1851,6 +1860,17 @@ namespace DesktopAICompanion
                 reason = gone.ToString();
             }
             return "the copy it made is still there as " + shown + " (" + reason + ")";
+        }
+
+        /// <summary>Execute after Ask, with what Ask did: a record Ask set aside is reported with Execute's outcome whatever
+        /// Execute does, its refusal of a plan that changed included (Codex B's review of d489e9b7: the pane put Execute's
+        /// fresh outcome over Ask's and said nothing was changed beside the copy).</summary>
+        internal static TickInstallOutcome Execute(TickInstallPlan plan, IDictionary<string, byte[]> bytesByKey, CatalogConsent consent,
+            string libraryRoot, string bundledRoot, CatalogSeams seams, TickInstallOutcome asked)
+        {
+            TickInstallOutcome done = Execute(plan, bytesByKey, consent, libraryRoot, bundledRoot, seams);
+            if (asked != null && done.SetAsideAs == null) done.SetAsideAs = asked.SetAsideAs;
+            return done;
         }
 
         /// <summary>Whether the plan may run with <paramref name="consent"/>: no damaged record, nothing unreadable, and
