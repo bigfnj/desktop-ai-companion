@@ -552,9 +552,9 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
     // is wakeable"; lane elevwake, DESIGN-REGISTER N-broker-elevated-caller-01): a same-user ELEVATED VS Code Codex engine
     // and its chat are supported. Such a chat is never identified here (one engine hosts many chats); its call is verified
     // for itself by its _meta.threadId (WindowsCodexEnrollmentEvidence.Check, which now admits the elevated bridge and engine
-    // only through the holder-engine checks), and discovery may wake it (CodexEngineImage). Its mail is wake-capable only on a
-    // request whose own call identity was so verified, otherwise mailbox-only (WindowsCodexEnrollmentEvidence
-    // .ElevatedSenderAllowed). Kept: only verified senders' mail wakes, peer text never becomes owner or privileged input, and
+    // only through the holder-engine checks), and discovery may wake it (CodexEngineImage). Its mail is wake-capable only
+    // through AgentBroker's own bridge on a request whose own call identity was so verified, otherwise mailbox-only; an
+    // elevated direct caller is always mailbox-only (WindowsCodexEnrollmentEvidence.IdentifyLocalSender). Kept: only verified senders' mail wakes, peer text never becomes owner or privileged input, and
     // this chain walk still answers caller_elevated for every other elevated caller (an elevated Claude Code session, for
     // example) and for another user's process.
     public (BrokerSession? Session, string Code) WhoAmI(System.Net.IPAddress client, int clientPort, int serverPort)

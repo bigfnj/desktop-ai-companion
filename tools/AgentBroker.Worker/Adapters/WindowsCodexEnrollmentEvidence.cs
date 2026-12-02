@@ -18,7 +18,7 @@ internal sealed record EnrollmentProcesses(
 {
     // The permitting open (R5 c). It admits nothing by itself: enrollment confines an elevated caller to the thread's
     // writer-lock holder (CheckRoute, then VerifyEngine), and sender identification admits an elevated caller only on a
-    // request whose own Codex call identity was verified that way (ElevatedSenderAllowed).
+    // request whose own Codex call identity was verified that way AND only through our bridge (ElevatedSenderAllowed).
     internal static readonly EnrollmentProcesses Windows = new(LoopbackConnectionOwner.Resolve,
         KernelProcessImage.OpenAllowingElevated, WindowsCallerProcessResolver.ParentOf,
         WindowsCodexEnrollmentEvidence.CheckBridge, () => WindowsCodexEnrollmentEvidence.WorkerImageReference);
@@ -88,12 +88,14 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
             bool hasOrigin = request.Request.Headers.TryGetValue(CodexStdinOrigin.HeaderName, out var header);
             // Lane elevwake (R5 c, Codex A's review): holder-bound evidence is this request's own Codex call identity, verified
             // before the tool ran (McpActivityFilters.CallTool -> Check) against the thread's writer-lock holder, its route
-            // and its signed engine image. A basename is not evidence. Without it an elevated caller stays mailbox-only.
+            // and its signed engine image. A basename is not evidence. Only the bridge branch below consults it, where the
+            // verified route is necessarily the bridge route (the bridge is never the holder engine itself).
             bool holderBound = request.Items[CodexQueueAdapter.CallIdentityKey] is CodexCallIdentity { Verified: true };
             bool StableSocket() => !peer.HasExited && os.Owner(client, server) == pid;
+            // Lead decision on the R5 c boundary (2026-12-01): an ELEVATED direct caller is never wake-capable, not even the
+            // engine on its own verified direct route. Elevated sender evidence comes only through our bridge, below.
             if (!bridge)
-                return ElevatedSenderAllowed(peer.Elevated, false, holderBound)
-                    ? LocalAccountPrincipal(peer, !hasOrigin && StableSocket(), false) : SenderPrincipal.Unverified;
+                return peer.Elevated ? SenderPrincipal.Unverified : LocalAccountPrincipal(peer, !hasOrigin && StableSocket(), false);
 
             if (os.WorkerImage() is not { } image || os.CheckBridge(peer, image) != "ok") return SenderPrincipal.Unverified;
             int parent = os.ParentOf(pid);
@@ -116,10 +118,11 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
         parent > 4 && parentCreated != 0 && parentCreated <= bridgeCreated &&
         (hasOrigin ? observation is not null && observation.Pid == parent && observation.CreationFileTime == parentCreated : observation is null);
 
-    // Lane elevwake (R5 c, owner 2026-12-01; reworked after Codex A's review). An elevated caller (the peer or the bridge's
-    // stdin origin) is a wake-capable sender only on a request whose own Codex call identity was verified against the
-    // thread's writer-lock holder. Without that evidence its mail stays mailbox-only and wakes nothing. Unelevated callers
-    // are unchanged.
+    // Lane elevwake (R5 c, owner 2026-12-01; reworked after Codex A's review and the lead's boundary ruling). For the bridge
+    // branch only: an elevated bridge or stdin origin is a wake-capable sender only on a request whose own Codex call
+    // identity was verified against the thread's writer-lock holder. Without that evidence its mail stays mailbox-only and
+    // wakes nothing. An elevated direct caller never reaches this (IdentifyLocalSender refuses it). Unelevated callers are
+    // unchanged.
     internal static bool ElevatedSenderAllowed(bool peerElevated, bool originElevated, bool holderBound) =>
         !(peerElevated || originElevated) || holderBound;
 

@@ -2912,8 +2912,14 @@ WITNESSES += tuple(
          "ElevatedSenderAllowed(peer.Elevated, origin.Elevated, holderBound)", "ElevatedSenderAllowed(peer.Elevated, false, holderBound)",
          "R5C_SENDER_ELEVATED_ORIGIN_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge under an elevated origin stays mailbox-only without a verified identity"),
         ("sender-direct-ignored", ELEV_EVIDENCE, ELEV_GROUP,
-         "return ElevatedSenderAllowed(peer.Elevated, false, holderBound)", "return ElevatedSenderAllowed(false, false, holderBound)",
+         "return peer.Elevated ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "return false ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
          "R3_SENDER_ELEVATED_DIRECT_UNBOUND (WindowsCodexEnrollmentEvidence.cs): an elevated direct caller without a verified identity stays mailbox-only"),
+        # Lead's boundary ruling: the directly verified engine route must not grant an elevated caller wake authority.
+        ("sender-direct-route-admitted", ELEV_EVIDENCE, ELEV_GROUP,
+         "return peer.Elevated ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "return peer.Elevated && !holderBound ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "R5C_SENDER_ELEVATED_DIRECT_ROUTE_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an elevated engine calling directly stays mailbox-only even with a verified direct-route identity"),
         ("enroll-wiring-refuses", ELEV_EVIDENCE, ELEV_GROUP,
          "KernelProcessImage.OpenAllowingElevated, WindowsCallerProcessResolver.ParentOf,",
          "pid => new KernelProcessImage(pid), WindowsCallerProcessResolver.ParentOf,",
@@ -2967,7 +2973,7 @@ WITNESSES += tuple(
          "STDIO_INITIALIZE_REFUSAL_NO_FREE_TEXT (McpStdioBridge.cs): an exception message that is not a fixed code never reaches the client"),
     )
 )
-EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 31  # rework after Codex A's review: 23 -> 29 (R5c/R3) -> 31 (R2), measured
+EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 32  # rework after Codex A's review: 23 -> 29 (R5c/R3) -> 31 (R2) -> 32 (bridge-only), measured
 
 # Each control changes one synthetic observation or makes the empty-journal rule more restrictive.
 # The real Worker entry points and every installed connection keep their normal admission policy.

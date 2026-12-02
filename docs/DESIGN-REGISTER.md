@@ -7300,10 +7300,13 @@ wake capability if it is wakeable". A same-user ELEVATED VS Code Codex engine an
 targets under the existing switch and per-chat Stop, with every other check kept (current user, creation time, kernel image
 path, Code.exe parent started first, OpenAI signature on the held file, writer-lock holder identity, caps and rate limits).
 The elevated chat's own calls are verified by its `_meta.threadId` like any other (`WindowsCodexEnrollmentEvidence.Check`,
-bound to the thread's writer-lock holder by its route and engine verification). After Codex A's review (REWORK, 2026-12-01):
-an elevated caller's mail is wake-capable only on a request whose own Codex call identity was so verified
-(`ElevatedSenderAllowed`, holder-bound); without it the mail stays mailbox-only and wakes nothing. With the wake switch off
-no call identity is verified, so an elevated chat's mail is then mailbox-only. `KernelProcessImage.OpenAllowingElevated` is
+bound to the thread's writer-lock holder by its route and engine verification). After Codex A's review (REWORK, 2026-12-01)
+and the lead's boundary ruling: for an ELEVATED caller, wake-capable sender evidence comes only through AgentBroker's own
+stdio bridge running under a verified Codex origin, bound per call to the thread's writer-lock holder (that request's own
+call identity, verified on the bridge route; `IdentifyLocalSender`, `ElevatedSenderAllowed`). An elevated direct caller,
+including the engine on its own verified direct route, stays mailbox-only, as does an elevated bridge without that
+identity; such mail wakes nothing. Unelevated callers are unchanged. With the wake switch off, whoami still verifies its
+caller, but ordinary sending verifies no call identity, so an elevated chat's mail is then mailbox-only. `KernelProcessImage.OpenAllowingElevated` is
 used by exactly two production factories, `CodexEngineImage.OpenProcess` (engine and parent) and
 `EnrollmentProcesses.Windows` (the call's peer, the sender's peer and stdin origin), each confined as above; Claude discovery
 and the native peer connection still refuse (`ProcessElevationException`, still error 5). Class 44 needs `PROCESS_QUERY_INFORMATION`, which a Medium worker never gets on a High process (measured: 0x0400

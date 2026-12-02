@@ -238,6 +238,9 @@ internal static class ElevatedCodexWakeChecks
             "R5C_SENDER_ELEVATED_ORIGIN_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge under an elevated origin stays mailbox-only without a verified identity");
         check(WindowsCodexEnrollmentEvidence.IdentifyLocalSender(Request(null, null), Os(elevated, HolderPid)) == SenderPrincipal.Unverified,
             "R3_SENDER_ELEVATED_DIRECT_UNBOUND (WindowsCodexEnrollmentEvidence.cs): an elevated direct caller without a verified identity stays mailbox-only");
+        var direct = new CodexCallIdentity(thread, CodexEnrollmentRoute.DirectHttp, "ok", "home", target, address);
+        check(WindowsCodexEnrollmentEvidence.IdentifyLocalSender(Request(null, direct), Os(elevated, HolderPid)) == SenderPrincipal.Unverified,
+            "R5C_SENDER_ELEVATED_DIRECT_ROUTE_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an elevated engine calling directly stays mailbox-only even with a verified direct-route identity");
         check(WindowsCodexEnrollmentEvidence.IdentifyLocalSender(Request(HolderPid, verified), Os(elevated, BridgePid)) == SenderPrincipal.StdioOrigin,
             "R5C_SENDER_ELEVATED_HOLDER_BOUND (WindowsCodexEnrollmentEvidence.cs): an elevated bridge on a request whose call identity was verified is a verified sender");
     }
