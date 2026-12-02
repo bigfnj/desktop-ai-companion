@@ -283,8 +283,17 @@ jobs:
             -c Release -p:Platform=x64 --nologo -v:minimal
           if ($LASTEXITCODE -ne 0) { $failures += "CoreTests did not build (exit $LASTEXITCODE)" }
           else {
-            & '.\tests\DesktopAICompanion.CoreTests\bin\Release\DesktopAICompanion.CoreTests.exe'
-            if ($LASTEXITCODE -ne 0) { $failures += "Core tests failed (exit $LASTEXITCODE)" }
+            $coreOutput = @(& '.\tests\DesktopAICompanion.CoreTests\bin\Release\DesktopAICompanion.CoreTests.exe')
+            $coreExit = $LASTEXITCODE
+            $coreOutput | ForEach-Object { Write-Host $_ }
+            if ($coreExit -ne 0) { $failures += "Core tests failed (exit $coreExit)" }
+            else {
+              # The same 149-group floor build.yml and tests\run-gate.ps1 apply: a CoreTests that lost a Run(...) registration
+              # still exits 0, and this step is the test a tag gets when its build.yml was red or never ran (codexA F-A6).
+              . .\tests\HarnessOutput.ps1
+              try { $null = Assert-CoreRegressionSummary $coreOutput }
+              catch { $failures += "Core tests summary refused: $($_.Exception.Message)" }
+            }
           }
           $output = @()
           $runnerAborted = $false
@@ -377,11 +386,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = '${{ steps.tag.outputs.tag }}'
           $signedWord = if ([string]::IsNullOrWhiteSpace($env:SIGNING_THUMBPRINT)) { 'Unsigned' } else { 'Signed' }
+          $notesLine = "$signedWord x64 build for $tag. Verify downloads against SHA256SUMS.txt."
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -ne 0) {
+          $existed = $LASTEXITCODE -eq 0
+          if (-not $existed) {
             gh release create $tag --repo $env:GITHUB_REPOSITORY `
               --title "Desktop AI Companion $tag" `
               --notes "$signedWord x64 build for $tag. Verify downloads against SHA256SUMS.txt."
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE)" }
           }
           $assets = @(
             'dist/${{ steps.tag.outputs.portable }}',
@@ -390,6 +402,33 @@ jobs:
           ) + @(Get-ChildItem -LiteralPath 'dist/nuget' -Filter '*.nupkg' |
                 Where-Object { $_.Name -notlike '*.snupkg' } | ForEach-Object { "dist/nuget/$($_.Name)" })
           gh release upload $tag --repo $env:GITHUB_REPOSITORY --clobber @assets
+          # The notes are refreshed below only after a SUCCESSFUL upload. --clobber deletes an existing asset before it
+          # uploads the replacement, so a failed upload can leave a partial asset set: the run fails here, with the notes
+          # untouched, and needs a rerun to finish the upload.
+          if ($LASTEXITCODE -ne 0) {
+            throw ("gh release upload failed (exit $LASTEXITCODE). The release notes were not changed, but --clobber may " +
+                   'have deleted assets it did not replace: rerun this workflow for the tag to finish the upload.')
+          }
+          # A RERUN REPLACES THE ASSETS, SO IT REFRESHES THE SIGNING LINE (codexA F-A10). The notes were written only
+          # when the release was created, so a rerun after the signing secret was added (or removed) uploaded signed
+          # (or unsigned) assets under notes that still said the opposite. THE MANAGED LINE IS THE NOTES' FIRST LINE, and
+          # nothing else in the body is touched: a maintainer's paragraph, or a fenced example quoting an earlier
+          # release's line, survives as written (Codex A's review of b08e90d6). When the first line is not the managed
+          # line, the current one is put on top of the notes as they are.
+          if ($existed) {
+            $body = (@(gh release view $tag --repo $env:GITHUB_REPOSITORY --json body --jq .body) -join "`n")
+            if ($LASTEXITCODE -ne 0) { throw "gh release view failed reading the notes (exit $LASTEXITCODE)" }
+            $managedLine = '\A(?:Signed|Unsigned) x64 build for ' + [regex]::Escape($tag) + '\. Verify downloads against SHA256SUMS\.txt\.\z'
+            $head = [regex]::Match($body, '\A(?<first>[^\r\n]*)(?<rest>[\s\S]*)\z')
+            $firstIsManaged = $head.Groups['first'].Value -cmatch $managedLine
+            $refreshed = if ($firstIsManaged) { $notesLine + $head.Groups['rest'].Value }
+                         elseif ([string]::IsNullOrWhiteSpace($body)) { $notesLine }
+                         else { $notesLine + "`n`n" + $body }
+            if ($refreshed -cne $body) {
+              gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes $refreshed
+              if ($LASTEXITCODE -ne 0) { throw "gh release edit failed refreshing the notes (exit $LASTEXITCODE)" }
+            }
+          }
 
       # Keep the Releases page to the three most recent builds. The git TAGS are retained (no --cleanup-tag),
       # so any pruned release can be rebuilt from its tag via this workflow's workflow_dispatch, and trimming

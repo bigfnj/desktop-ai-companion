@@ -152,8 +152,13 @@ namespace DesktopAICompanion.PetStudioModule
         ///
         /// Preference order is sequence, border, gravity, child, and it is not arbitrary: a sequence edge is
         /// the one the pet takes with no help from the world, so if one exists that is the honest answer. Among
-        /// edges of one kind, a usable (non-zero) weight wins over a zero-weight one that is written down but
-        /// can never be taken.
+        /// edges of one kind, the heaviest wins.
+        ///
+        /// A zero-weight edge is written down but never taken (the engine never picks one, Animations.cs, and the
+        /// surface walk in AnimCapability skips it), so it counts for nothing here, across kinds as well as within
+        /// one. It used to win on kind order alone: a zero-weight sequence edge beside a live border edge to the same
+        /// target read "natural: plays next on its own (weight 0)" in the connector's tooltip and drew the live stroke
+        /// (codexA F-A4). A pair joined only by zero-weight edges is forced, because nothing will take it.
         /// </summary>
         internal static ChainJoin Classify(AnimNode from, int toId)
         {
@@ -163,7 +168,7 @@ namespace DesktopAICompanion.PetStudioModule
                 AnimEdge best = null;
                 foreach (AnimEdge e in from.Edges)
                 {
-                    if (e == null || e.To != toId || e.Kind != kind) continue;
+                    if (e == null || e.To != toId || e.Kind != kind || e.Probability <= 0) continue;
                     if (best == null || e.Probability > best.Probability) best = e;
                 }
                 if (best == null) continue;

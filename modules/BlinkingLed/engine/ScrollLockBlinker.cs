@@ -454,9 +454,26 @@ namespace DesktopAICompanion.BlinkingLed
             inputs[1].U.ki.dwFlags = KEYEVENTF_KEYUP;
 
             uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
-            win32Error = sent == 0 ? Marshal.GetLastWin32Error() : 0;
-            return sent != 0;
+            return DeliveryAccepted(sent, (uint)inputs.Length, Marshal.GetLastWin32Error, out win32Error);
         }
+
+        /// <summary>The verdict on one SendInput call that asked for <paramref name="requested"/> events: accepted only when
+        /// Windows inserted EVERY one. SendInput returns the number it inserted, so one of the pair (the key down without its
+        /// key up) is a partial delivery, not a press. It used to read any nonzero count as a whole blink, clear the error,
+        /// count the press and move the phase (codexA F-A8). A partial delivery is refused with the Win32 error Windows set,
+        /// or <see cref="PartialDeliveryWin32Error"/> when it set none. <paramref name="lastError"/> is read at once, before
+        /// anything else can overwrite the thread's last error; the self-test passes a fake and sends nothing.</summary>
+        internal static bool DeliveryAccepted(uint sent, uint requested, Func<int> lastError, out int win32Error)
+        {
+            if (requested > 0 && sent == requested) { win32Error = 0; return true; }
+            int error = lastError();
+            win32Error = sent == 0 || error != 0 ? error : PartialDeliveryWin32Error;
+            return false;
+        }
+
+        /// <summary>The Win32 error a PARTIAL delivery reports when Windows set none: -3, beside -1 for "threw" and
+        /// <see cref="WithheldWin32Error"/> (-2). Windows never returns it.</summary>
+        internal const int PartialDeliveryWin32Error = -3;
 
         internal static bool IsCapsLockOn() { return Control.IsKeyLocked(Keys.CapsLock); }
         internal static bool IsScrollLockOn() { return Control.IsKeyLocked(Keys.Scroll); }

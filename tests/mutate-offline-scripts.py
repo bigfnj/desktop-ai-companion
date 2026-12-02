@@ -122,6 +122,102 @@ CASES = (
         os.path.join(TESTS, "Test-InstallerNativeCheckTimeout.ps1"), "desktop",
         "Test-InstallerNativeCheckTimeout.ps1: fake: actual wrapper refuses successful markers from a timed-out checker",
     ),
+    # ---- lane 1201-fa ---- the codexA source review (marathon-1201). Named "1201-fa: F-A<n>: ..." for one --only.
+    # F-A5: the manual publish's catalog guard reads the ZIP alone again, so a metadata-only modules.json edit goes on to
+    # the catalog uncommitted (the 84f82dc2 guard put back).
+    (
+        "1201-fa: F-A5: the catalog guard ignores an uncommitted modules.json again",
+        os.path.join(REPO, "packaging", "New-ModulePublish.ps1"),
+        b"    return @(Invoke-Git @('-C', $Repository, 'status', '--porcelain', '--', $ZipRelativePath, 'modules-dist/modules.json') 'git status payload')\n",
+        b"    return @(Invoke-Git @('-C', $Repository, 'status', '--porcelain', '--', $ZipRelativePath) 'git status payload')\n",
+        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "desktop",
+        "MODULE_COMMIT_GUARD_MANIFEST",
+    ),
+    # F-A5 rework (Codex A's review of 1e8527b1): the publisher's guard assignment loses its @(...) again, so none or one
+    # uncommitted path reaches $status.Count as $null or a lone string and throws under StrictMode Latest. Both editions.
+    (
+        "1201-fa: F-A5: the publisher's guard result is unwrapped again (Windows PowerShell)",
+        os.path.join(REPO, "packaging", "New-ModulePublish.ps1"),
+        b"    $status = @(Get-UncommittedPayloadPaths $repoRoot $zipRelPath)\n",
+        b"    $status = Get-UncommittedPayloadPaths $repoRoot $zipRelPath\n",
+        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "desktop",
+        "MODULE_COMMIT_CALLER_GUARD",
+    ),
+    (
+        "1201-fa: F-A5: the publisher's guard result is unwrapped again (PowerShell 7)",
+        os.path.join(REPO, "packaging", "New-ModulePublish.ps1"),
+        b"    $status = @(Get-UncommittedPayloadPaths $repoRoot $zipRelPath)\n",
+        b"    $status = Get-UncommittedPayloadPaths $repoRoot $zipRelPath\n",
+        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "pwsh",
+        "MODULE_COMMIT_CALLER_GUARD",
+    ),
+    # F-A6: release.yml grades CoreTests by its exit code alone again, so a run that lost groups and exited 0 publishes.
+    (
+        "1201-fa: F-A6: release.yml stops applying the CoreTests group floor",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"              try { $null = Assert-CoreRegressionSummary $coreOutput }\n",
+        b"              try { }\n",
+        os.path.join(TESTS, "Test-HarnessOutputContracts.ps1"), "desktop",
+        "CORE_RELEASE_ACTUAL_CALLER_REFUSES_148_UNDER_EXIT_0",
+    ),
+    # F-A9: build.ps1 stays in the caller's directory again, so the muxer reads the CALLER's global.json for --version,
+    # restore and build. The mutant keeps the try/finally balanced and pushes the location it already had.
+    (
+        "1201-fa: F-A9: build.ps1 runs dotnet from the caller's directory again (Windows PowerShell)",
+        os.path.join(REPO, "build.ps1"),
+        b"Push-Location -LiteralPath $repoRoot\ntry {\n$dotnet = Resolve-DotnetCli\n",
+        b"Push-Location -LiteralPath (Get-Location).Path\ntry {\n$dotnet = Resolve-DotnetCli\n",
+        os.path.join(TESTS, "Test-BuildSdkPin.ps1"), "desktop",
+        "BUILD_SDK_PIN_CALLER_CWD",
+    ),
+    (
+        "1201-fa: F-A9: build.ps1 runs dotnet from the caller's directory again (PowerShell 7)",
+        os.path.join(REPO, "build.ps1"),
+        b"Push-Location -LiteralPath $repoRoot\ntry {\n$dotnet = Resolve-DotnetCli\n",
+        b"Push-Location -LiteralPath (Get-Location).Path\ntry {\n$dotnet = Resolve-DotnetCli\n",
+        os.path.join(TESTS, "Test-BuildSdkPin.ps1"), "pwsh",
+        "BUILD_SDK_PIN_CALLER_CWD",
+    ),
+    # F-A10: a rerun of an existing release replaces the assets and leaves the notes alone again, so "Unsigned" stays over
+    # signed assets (or "Signed" over unsigned ones).
+    (
+        "1201-fa: F-A10: a rerun leaves the old signing line over the new assets again",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"          if ($existed) {\n",
+        b"          if ($false) {\n",
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "pwsh",
+        "RELEASE_NOTES_RERUN_REFRESHED",
+    ),
+    # F-A10: a failed upload no longer stops the step before the refresh, so the notes are rewritten for assets that were
+    # never replaced (the reviewer's "leaves the prior notes truthful" control).
+    (
+        "1201-fa: F-A10: a failed upload goes on to rewrite the notes",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"          if ($LASTEXITCODE -ne 0) {\n            throw (\"gh release upload failed (exit $LASTEXITCODE).",
+        b"          if ($false) {\n            throw (\"gh release upload failed (exit $LASTEXITCODE).",
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "desktop",
+        "RELEASE_NOTES_UPLOAD_FAILURE_KEEPS_NOTES",
+    ),
+    # F-A10 rework (Codex A's review of b08e90d6): the refresh rewrites a quoted copy of the old line in the rest of the notes
+    # again, so a maintainer's fenced example of an earlier release changes with the managed first line.
+    (
+        "1201-fa: F-A10: the refresh rewrites a quoted earlier line again",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"            $refreshed = if ($firstIsManaged) { $notesLine + $head.Groups['rest'].Value }\n",
+        b"            $refreshed = if ($firstIsManaged) { $notesLine + $head.Groups['rest'].Value.Replace($head.Groups['first'].Value, $notesLine) }\n",
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "pwsh",
+        "RELEASE_NOTES_HISTORICAL_EXAMPLE_KEPT",
+    ),
+    # F-A10 rework: the managed line is looked for on every line again, so notes whose only signing text is a quoted example
+    # are treated as carrying the managed line: their first line is overwritten and no release-level line is added.
+    (
+        "1201-fa: F-A10: a quoted example counts as the managed line again",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"            $firstIsManaged = $head.Groups['first'].Value -cmatch $managedLine\n",
+        b"            $firstIsManaged = @($body -split '\\r?\\n' | Where-Object { $_ -cmatch $managedLine }).Count -gt 0\n",
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "desktop",
+        "RELEASE_NOTES_ONLY_EXAMPLE_PREPENDED",
+    ),
 )
 
 

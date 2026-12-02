@@ -244,13 +244,15 @@ namespace DesktopAICompanion.RemembranceModule
             }
         }
 
-        /// <summary>A meeting's name for a question: cut to WatchTuning.NameInQuestion with an ellipsis, never empty.</summary>
+        /// <summary>A meeting's name for a question: cut to WatchTuning.NameInQuestion with an ellipsis, never empty. The cut
+        /// backs off a code unit rather than split a surrogate pair, which left the card half an emoji (codexA F-A2).</summary>
         internal static string NameFor(string name)
         {
             string n = (name ?? "").Trim();
             if (n.Length == 0) return "the meeting";
             if (n.Length <= WatchTuning.NameInQuestion) return n;
-            return n.Substring(0, WatchTuning.NameInQuestion - 1).TrimEnd() + "…";
+            return DesktopAICompanion.ModuleKit.UnicodeTextProgress.TruncateAtCodePointBoundary(n, WatchTuning.NameInQuestion - 1)
+                .TrimEnd() + "…";
         }
 
         internal static TrayQuestion Build(string key, string text, TimeSpan timeout, string timeoutChoice, bool runsWhileHeld,

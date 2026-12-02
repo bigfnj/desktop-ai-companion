@@ -834,10 +834,13 @@ CASES = (
     # Re-pointed 2026-10-01 (lane burn/host-shell): fb167fc wrapped the final marker rewrite in a try/catch
     # that logs a failed write (RA-296), so the bare two-line pattern matched zero times. Same defect, same
     # place: the marker rewritten EMPTY whatever happened, so a locked folder's uninstall is forgotten.
+    # Re-pointed 2026-12-01 (marathon-1201, merge of lane fb1): 2db5d73b..e13dc5fd moved the final marker rewrite
+    # into a try block, so the one-line try/catch pattern matched zero times. Same defect, same place: the marker
+    # rewritten EMPTY instead of with the unfinished lines.
     ("a pending removal that could not finish is forgotten again",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
-     b"            try { WriteIds(markerPath, unfinishedLines); }\n",
-     b"            try { WriteIds(markerPath, new List<string>()); }\n",
+     b"                WriteIds(markerPath, unfinishedLines);\n",
+     b"                WriteIds(markerPath, new List<string>());\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt", "the locked module stays marked"),
 
@@ -32015,9 +32018,11 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "removal: an uninstalled module's data and grant go only under the identity its removal proved"),
+    # Re-pointed 2026-12-01 (marathon-1201, merge of lane fb1): the marker line is now built in `entry` before it is
+    # added, so the old marked.Add pattern matched zero times. Same defect: the line ADDED as the folder alone.
     ("lane bl/d rw2 point 3: the removal is written without its identity (N-audit-1106-241)",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
-     b'            marked.Add(id == null ? f : f + "\\t" + id);\n',
+     b'            marked.Add(entry);\n',
      b'            marked.Add(f);\n',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
@@ -33851,6 +33856,75 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "tray presence: a final inconclusive check is said as inconclusive"),
+)
+
+# ---- lane 1201-fa ---- the codexA source review's findings (marathon-1201). Named "1201-fa: F-A<n>: ..." so one
+# --only=1201-fa runs the lane and --only="1201-fa: F-A<n>:" runs one finding. Each mutant is the shipped defect put back.
+CASES += (
+    # F-A1: a feed object with no usable "events" array landed as a healthy empty calendar again.
+    ("1201-fa: F-A1: a local feed with no events array is a healthy empty calendar again",
+     os.path.join(REPO, "modules", "Reminder", "LocalJsonSource.cs"),
+     b"                        empty.Error = \"Reminder file has no \\\"events\\\" array, so the last good feed is kept.\";\n"
+     b"                        return empty;\n",
+     b"                        return new CalendarSnapshot { Events = new List<CalendarEvent>(), Error = null };\n",
+     REMINDER_CSPROJ, REMINDER_DLL,
+     "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
+     "a feed object with no events array (absent, null or one object) is an error that keeps the last good events and fired ids"),
+    # F-A2: a meeting name cut by UTF-16 code units again, and the card's sanitiser passing a lone surrogate half again.
+    ("1201-fa: F-A2: a long meeting name is cut inside a surrogate pair again",
+     os.path.join(REPO, "modules", "Remembrance", "RecordingWatch.cs"),
+     b"            return DesktopAICompanion.ModuleKit.UnicodeTextProgress.TruncateAtCodePointBoundary(n, WatchTuning.NameInQuestion - 1)\n",
+     b"            return n.Substring(0, WatchTuning.NameInQuestion - 1)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "watch: a long meeting name is cut on a character boundary, never inside a surrogate pair"),
+    ("1201-fa: F-A2: the tray card's sanitiser passes a lone surrogate half again",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"                if (char.IsSurrogate(ch) && !pair) continue;\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL,
+     "--trayquestions-selftest", "dp-trayquestions-selftest.txt",
+     "rules: a lone surrogate half is dropped and a whole surrogate pair is kept"),
+    # F-A3: the composite's cloud-probe record is last-to-finish-wins again, so an older probe landing late overwrites it.
+    # Its own leaf is the completion-order check; the separated entry-order leaf (Codex A's schedule) passes under it. A
+    # documented two-label owner: the reviewer's first entry-order schedule, kept as extra coverage, fails under it too.
+    ("1201-fa: F-A3: an older cloud probe landing late overwrites the newer one's answer again",
+     os.path.join(REPO, "modules", "AiBrain", "engine", "FallbackBackend.cs"),
+     b"                        if (generation < _primaryProbeLanded) return;\n",
+     b"",
+     AIBRAIN_CSPROJ, AIBRAIN_DLL,
+     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
+     ("aibrain 1201-fa: the newest-started cloud probe's answer stands when an older one lands after it, for routing and listing",
+      "aibrain 1201-fa: an older call held in its local leg, whose answer lands after a newer call has recorded, cannot overwrite that answer")),
+    # F-A3 rework (the reviewer's entry-order cases): the generation is taken when the answer is RECORDED again, as at
+    # 01b8b5a0, so a call held in its local leg numbers itself after a later call. Its own leaf is the separated entry-order
+    # check; the completion-order check passes under it. The same documented second label as the case above.
+    ("1201-fa: F-A3: a probe is numbered when its answer is recorded again",
+     os.path.join(REPO, "modules", "AiBrain", "engine", "FallbackBackend.cs"),
+     b"        private void RememberPrimaryProbe(Task<bool> probe, int generation)\n        {\n",
+     b"        private void RememberPrimaryProbe(Task<bool> probe, int generation)\n        {\n"
+     b"            generation = Interlocked.Increment(ref _primaryProbeStarted);\n",
+     AIBRAIN_CSPROJ, AIBRAIN_DLL,
+     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
+     ("aibrain 1201-fa: a cloud probe is numbered when its call starts: an older call held in its local leg, answering first, does not outrank a newer call that answers after it",
+      "aibrain 1201-fa: an older call held in its local leg, whose answer lands after a newer call has recorded, cannot overwrite that answer")),
+    # F-A4: a zero-weight edge counts again, so kind order lets it beat a live edge of another kind in the timeline's display.
+    ("1201-fa: F-A4: a zero-weight sequence edge beats a live border edge in the timeline again",
+     BEHAVIOUR_CHAIN,
+     b"                    if (e == null || e.To != toId || e.Kind != kind || e.Probability <= 0) continue;\n",
+     b"                    if (e == null || e.To != toId || e.Kind != kind) continue;\n",
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "a zero-weight edge never wins the display: a live border edge beside it is natural on contact, and zero-weight edges alone are forced"),
+    # F-A8: any nonzero SendInput count reads as a whole blink again, so 1 of the pair is counted and its error cleared. The
+    # check feeds fake counts to the pure verdict; nothing is sent, so this case runs with real input withheld.
+    ("1201-fa: F-A8: a partial SendInput delivery counts as a whole blink again",
+     SCROLLLOCK_BLINKER,
+     b"            if (requested > 0 && sent == requested) { win32Error = 0; return true; }\n",
+     b"            if (sent != 0) { win32Error = 0; return true; }\n",
+     BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
+     "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
+     "a SendInput that inserted 1 of the 2 events is refused as a partial delivery, never a whole blink (0, 1 and 2 of 2)"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

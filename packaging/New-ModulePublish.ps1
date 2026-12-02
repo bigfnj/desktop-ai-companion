@@ -87,6 +87,14 @@ function Invoke-ModulePayloadCommit([string]$Repository, [string]$ZipRelativePat
     $null = Invoke-Git (@('-C', $Repository, 'commit', '--only', '-q', '-m', $Subject, '-m', $Body, '--') + $paths) 'git commit payload'
     return $true
 }
+# THE PATHS THE CATALOG IS BUILT FROM, NOT THE ZIP ALONE (codexA F-A5). New-ContentCatalog.ps1 reads the WORKING-TREE
+# modules.json and copies its name and desc into catalog.json, so a manual publish that changed only -Description or
+# -Name (an unchanged ZIP, a -SkipBuild re-run) left the ZIP clean and the manifest dirty. The guard read the ZIP alone,
+# went on to the catalog, and told the publisher to commit catalog.json: HEAD then held the new text in the catalog and
+# the old text in the manifest. Staged and unstaged edits both count; an unrelated staged path does not.
+function Get-UncommittedPayloadPaths([string]$Repository, [string]$ZipRelativePath) {
+    return @(Invoke-Git @('-C', $Repository, 'status', '--porcelain', '--', $ZipRelativePath, 'modules-dist/modules.json') 'git status payload')
+}
 $moduleId = $ModuleId.ToLowerInvariant()
 # Refuse before parser builds, ZIP writes, catalog changes or Git mutations.
 if ($moduleId -ceq 'agentbroker') {
@@ -478,12 +486,18 @@ try {
         Write-Host $(if ($committed) { '  committed.' } else { '  payload already committed; continuing to the catalog.' })
     }
 
-    # Whether or not we committed, the catalog may only be generated from a committed, up-to-date blob.
-    $status = Invoke-Git @('status', '--porcelain', '--', $zipRelPath) 'git status'
-    if ($status) {
+    # Whether or not we committed, the catalog may only be generated from a committed, up-to-date blob, and from a
+    # committed manifest: it copies modules.json's name and description (Get-UncommittedPayloadPaths says why).
+    # @(...) AT THE CALL, not only inside the function: PowerShell unrolls a function's output, so none or one path came
+    # back as $null or a lone string, and $status.Count threw under this script's StrictMode Latest on every clean
+    # publish (Codex A's review of 1e8527b1). tests\Test-ModulePublishCommit.ps1 drives this caller with 0, 1 and 2 paths.
+    $status = @(Get-UncommittedPayloadPaths $repoRoot $zipRelPath)
+    if ($status.Count -gt 0) {
         Write-Host ''
         Write-Host 'STOPPING BEFORE THE CATALOG.' -ForegroundColor Yellow
-        Write-Host ("  {0} is not committed, and catalog.json records the hash of the COMMITTED blob." -f $zipRelPath)
+        Write-Host ("  Not committed: {0}. catalog.json records the hash of the COMMITTED blob and copies the committed" -f
+                    (($status | ForEach-Object { "$_".Trim() }) -join ', '))
+        Write-Host '  manifest''s name and description, so both must be committed first.'
         Write-Host '  Commit it, then regenerate the catalog:' -ForegroundColor Yellow
         Write-Host ("    git add {0} modules-dist/modules.json" -f $zipRelPath)
         Write-Host ("    git commit -m ""chore(modules): publish {0} {1}""" -f $moduleId, $version)
