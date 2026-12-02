@@ -50,6 +50,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         /// play a second writer publishing the output after this one passed its TICK_OUTPUT_EXISTS check.</summary>
         internal static Action<string> AfterOutputCheckForSelfTest;
 
+        /// <summary>F-A23: the prefix of the private sibling a pack is staged in before its one rename onto the output.</summary>
+        internal const string PackStagePrefix = ".tickpack-";
+
         /// <summary>Convert every immediate img/member directory. Returns the emitted animations.xml paths.
         /// The output is separate from the source pack; every member also gets a parity-map.json.
         /// <paramref name="recoverMissingNext"/> is decision 64's call-scoped choice, false unless the caller selects it:
@@ -132,11 +135,20 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             // both reported success. Now the whole pack is written into a private sibling and renamed onto the output, which
             // fails when the output exists by then: one writer publishes, the other is refused TICK_OUTPUT_EXISTS and its
             // sibling is removed, so a refused writer changes nothing.
-            string staging = outDir + ".partial-" + Guid.NewGuid().ToString("N");
+            //
+            // The sibling's name is short and does not grow with the output's (Codex A's review of 1e80a225: the output's leaf
+            // plus a 41-character suffix passed the 255-character name limit at a 215-character leaf, which 7e4d430d
+            // accepted). It is created only if nothing is there, and only a sibling this call created is ever removed.
+            string staging = Path.Combine(Path.GetDirectoryName(outDir), PackStagePrefix + Guid.NewGuid().ToString("N").Substring(0, 16));
             SafeEntry(staging);
+            if (Directory.Exists(staging) || File.Exists(staging))
+                throw new IOException("Tick output staging name " + staging + " is already taken; run the conversion again.");
+            bool staged = false;
             var paths = new List<string>();
             try
             {
+                Directory.CreateDirectory(staging);
+                staged = true;
                 foreach (PreparedMember member in prepared)
                 {
                     string directory = Path.Combine(staging, member.Name);
@@ -157,7 +169,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             }
             finally
             {
-                if (Directory.Exists(staging)) Directory.Delete(staging, true);
+                if (staged && Directory.Exists(staging)) Directory.Delete(staging, true);
             }
             warnings = found.SelectMany(member => member.Warnings.Select(warning => "Image set '" + member.Name + "': " + warning))
                 .Concat(found.SelectMany(member => member.Dropped.Select(item => "Image set '" + member.Name + "': " + PreparedMember.DroppedWarning(item))))

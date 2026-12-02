@@ -33197,8 +33197,8 @@ CASES += (
     # A refused writer's staging sibling is left beside the output.
     ("pfshim F-A23: a refused paritypack writer leaves its staging directory",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
-     b'                if (Directory.Exists(staging)) Directory.Delete(staging, true);\n',
-     b'',
+     b'                if (staged && Directory.Exists(staging)) Directory.Delete(staging, true);\n',
+     b'                if (staged && !Directory.Exists(staging)) Directory.Delete(staging, true);\n',
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/concurrent-output-claim",
      "the refused writer left its staging directory beside the output"),
     # Codex A's review of the draft: without the root-aware trim, "out\" and "out/" staged INSIDE the output and every such
@@ -33240,6 +33240,17 @@ CASES += (
      b'residueStage = residuePath + "." + Guid.NewGuid().ToString("N") + ".partial";\n',
      SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
      "CLI_PAIR_LONG_LEAF"),
+)
+
+# F-A23 rework (Codex A's review of 1e80a225): the pack's staging folder name is short and does not grow with the output's,
+# so a 215-character output folder name publishes as it did at 7e4d430d.
+CASES += (
+    ("pfshim F-A23: the pack is staged under the output's name plus a long suffix again",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'            string staging = Path.Combine(Path.GetDirectoryName(outDir), PackStagePrefix + Guid.NewGuid().ToString("N").Substring(0, 16));\n',
+     b'            string staging = outDir + ".partial-" + Guid.NewGuid().ToString("N");\n',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/long-output-leaf",
+     "long output leaf:"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
