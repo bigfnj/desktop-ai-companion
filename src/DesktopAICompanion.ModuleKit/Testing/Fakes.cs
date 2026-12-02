@@ -116,10 +116,13 @@ namespace DesktopAICompanion.ModuleKit.Testing
     /// the app's older handle keeps what settings.json held when it was made. A self-test here cannot catch a module that
     /// relies on that staleness, or one that is hurt by it.
     ///
-    /// Save() puts this handle's unsaved values into the store and saves the store whole, as the host replaces
-    /// settings.json whole: counted on the store's SaveCount, and failing under its FailSaves, where the store goes back to
-    /// what its last successful Save() left (see FakeModuleSettings.FailSaves). Either way this handle holds nothing
-    /// unsaved afterwards and reads the store again, so after a failed Save() it shows the disk, as the store always has.
+    /// Save() puts only this handle's unsaved values into the store and then saves the store. The host's handle writes
+    /// settings.json whole from its own copy: what the file held when the handle was made, plus its own Set() values. So in
+    /// the app, an older handle's Save() puts back the old value of a key that a newer handle saved in the meantime. Here
+    /// that key keeps the newer value, and a self-test cannot catch a module that loses a setting that way (F-R1). The
+    /// save is counted on the store's SaveCount and fails under its FailSaves, where the store goes back to what its last
+    /// successful Save() left (see FakeModuleSettings.FailSaves). Either way this handle holds nothing unsaved afterwards
+    /// and reads the store again, so after a failed Save() it shows the disk, as the store always has.
     /// </summary>
     internal sealed class FakeModuleSettingsHandle : IModuleSettings
     {

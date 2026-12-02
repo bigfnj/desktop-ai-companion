@@ -356,9 +356,9 @@ namespace DesktopAICompanion.ModuleKit.Testing
         /// handle has saved it; until 2026-12-01 this returned the store itself, so a module that took a second handle
         /// and counted on an unsaved Set() from the first passed its self-test and lost the value in the app. A key a
         /// handle holds no unsaved value for is read from the store on every Get (read-through), so a test that seeds
-        /// through SettingsFor after Init still reaches the handle the module took at Init. Save() puts the handle's
-        /// values into the store and saves it whole, counted on the store's SaveCount and failing under its FailSaves.
-        /// FakeModuleSettingsHandle (Fakes.cs) says where it differs from the host's handle and why.
+        /// through SettingsFor after Init still reaches the handle the module took at Init. What Save() writes, and how
+        /// that differs from the host's handle, which writes settings.json whole from its own copy, is in
+        /// FakeModuleSettingsHandle's summary (Fakes.cs), with where else it differs and why.
         /// </summary>
         public IModuleSettings GetSettings(string moduleId) { return new FakeModuleSettingsHandle(SettingsFor(moduleId)); }
 

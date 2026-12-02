@@ -2690,7 +2690,8 @@ namespace DesktopAICompanion.Wpf
         }
 
         /// <summary>Typed text as an integer: the user's culture first (its own minus sign, sv-SE's U+2212 for one), then
-        /// the invariant culture (the ASCII hyphen a keyboard types, which the ar-*, he, fa and ur cultures reject).</summary>
+        /// the invariant culture (the ASCII hyphen a keyboard types, which the ar-*, he, fa, ur, ckb, ks, lrc and mzn cultures
+        /// reject).</summary>
         internal static bool TryParseTypedInt(string text, out int value)
         {
             string typed = (text ?? "").Trim();

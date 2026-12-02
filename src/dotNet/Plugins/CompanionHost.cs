@@ -1546,9 +1546,9 @@ namespace DesktopAICompanion.Plugins
             // Parsed with the invariant culture (F-A18, host 1.14.0), as ModuleKit's MemoryModuleSettings and FakeModuleSettings
             // do. The in-tree writers store integers in it: the options pane for every Int field (PaneView.ClampIfBounded,
             // from 1.14.0; before that it stored some typed text raw, sv-SE's own U+2212 minus in a field with no range, and
-            // an ASCII hyphen the current culture rejected in ar-*, he, fa and ur), ModuleKit's SpeechStyleSettings and
-            // AgentBroker's BrokerSettings. A module may write its own integers in any form; the two parses differ only in
-            // their sign symbols. The current culture rejected the ASCII "-7" in ar-EG, fa-IR and he-IL.
+            // an ASCII hyphen the current culture rejected in ar-*, he, fa, ur, ckb, ks, lrc and mzn), ModuleKit's
+            // SpeechStyleSettings and AgentBroker's BrokerSettings. A module may write its own integers in any form; the two
+            // parses differ only in their sign symbols. The current culture rejected the ASCII "-7" in ar-EG, fa-IR and he-IL.
             // --hardening-selftest reads one back under five cultures.
             public int GetInt(string key, int fallback)
             {
