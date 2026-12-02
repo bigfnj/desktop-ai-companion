@@ -54,6 +54,7 @@ namespace DesktopAICompanion
                 Run("Settings UTF-8 byte-order mark", TestSettingsUtf8ByteOrderMark);
                 Run("Settings merged random-drop pair", TestSettingsMergedRandomDropPair);
                 Run("Settings held primary is not corruption", TestSettingsHeldPrimaryIsNotCorruption);
+                Run("Settings list merge across instances", TestSettingsListMergeAcrossInstances);
                 Run("Tray questions: a press at or after the absolute deadline answers TimedOut", TestTrayQuestionDeadlinePress);
                 Run("Tray questions: a card that could not be shown is not reported as shown", TestTrayQuestionFailedShow);
                 Run("Tray questions: the Answer row's override admits only the question it chose", TestTrayQuestionPresentingOverrideScope);
@@ -1205,6 +1206,88 @@ namespace DesktopAICompanion
                     AssertEqual(0, reload.DurableWrites,
                         "The next load had to correct the merged random-drop pair with a write of its own (" + order + ").");
                 }
+        }
+
+        /// <summary>F-A37 (marathon 2026-12-01). Two instances share one settings.json, each with its own store and baseline.
+        /// Every list-valued setting is a set of per-key choices, and SaveMerged copied the caller's WHOLE list over the
+        /// latest document whenever it differed from that caller's baseline: A muted alpha, B muted bravo, both saves answered
+        /// true and only bravo stayed muted. Each of the seven lists below gets one edit per instance on a different key, plus
+        /// a removal, and a fresh load must hold all of them. WITNESS: two scalar edits through two stores both survive, and
+        /// an edit to the SAME key by both is the later writer's.</summary>
+        private static void TestSettingsListMergeAcrossInstances()
+        {
+            string directory = NewDirectory("settings-list-merge");
+            string path = Path.Combine(directory, "settings.json");
+            var seedStore = new AppSettingsStore(path, new string[0]);
+            AppSettingsDocument seed = seedStore.Load();
+            seed.MutedPets = new List<string> { "charlie" };
+            seed.EggArrivalOff = new List<string> { "charlie" };
+            seed.Pets = new List<CompanionCountEntry> { new CompanionCountEntry { Id = "charlie", Count = 1 } };
+            seed.PetSizes = new List<CompanionSizeEntry> { new CompanionSizeEntry { Id = "charlie", Level = 2 } };
+            seed.PetMonitors = new List<CompanionMonitorEntry> { new CompanionMonitorEntry { Id = "charlie", Display = 1 } };
+            seed.TriggerSpeech = new List<TriggerSpeechEntry> { new TriggerSpeechEntry { Id = "charlie", Module = "fortunes" } };
+            seed.CompanionSwitches = new List<CompanionSwitchEntry> { new CompanionSwitchEntry { Id = "charlie", Key = "Breeding", On = false } };
+            AssertTrue(seedStore.Save(seed), "WITNESS: the seed could not be saved.");
+
+            var storeA = new AppSettingsStore(path, new string[0]);
+            var storeB = new AppSettingsStore(path, new string[0]);
+            AppSettingsDocument a = storeA.Load();
+            AppSettingsDocument b = storeB.Load();
+
+            // A adds alpha everywhere; B adds bravo everywhere and removes charlie everywhere.
+            a.MutedPets.Add("alpha");
+            a.EggArrivalOff.Add("alpha");
+            a.Pets.Add(new CompanionCountEntry { Id = "alpha", Count = 2 });
+            a.PetSizes.Add(new CompanionSizeEntry { Id = "alpha", Level = 3 });
+            a.PetMonitors.Add(new CompanionMonitorEntry { Id = "alpha", Display = 2 });
+            a.TriggerSpeech.Add(new TriggerSpeechEntry { Id = "alpha", Module = "aibrain" });
+            a.CompanionSwitches.Add(new CompanionSwitchEntry { Id = "alpha", Key = "Breeding", On = true });
+            a.Volume = 0.65;
+            b.MutedPets = new List<string> { "bravo" };
+            b.EggArrivalOff = new List<string> { "bravo" };
+            b.Pets = new List<CompanionCountEntry> { new CompanionCountEntry { Id = "bravo", Count = 3 } };
+            b.PetSizes = new List<CompanionSizeEntry> { new CompanionSizeEntry { Id = "bravo", Level = 1 } };
+            b.PetMonitors = new List<CompanionMonitorEntry> { new CompanionMonitorEntry { Id = "bravo", Display = 0 } };
+            b.TriggerSpeech = new List<TriggerSpeechEntry> { new TriggerSpeechEntry { Id = "bravo", Module = "reminder" } };
+            b.CompanionSwitches = new List<CompanionSwitchEntry> { new CompanionSwitchEntry { Id = "bravo", Key = "Transients", On = true } };
+            b.MultiScreen = !b.MultiScreen;
+            bool expectedMulti = b.MultiScreen;
+            AssertTrue(storeA.Save(a), "WITNESS: A's save failed.");
+            AssertTrue(storeB.Save(b), "WITNESS: B's save failed.");
+
+            AppSettingsDocument merged = new AppSettingsStore(path, new string[0]).Load();
+            AssertEqual(0.65, merged.Volume, "WITNESS: A's scalar edit (volume) was lost across B's save.");
+            AssertEqual(expectedMulti, merged.MultiScreen, "WITNESS: B's scalar edit (multi-screen) was lost.");
+
+            Func<IEnumerable<string>, string> join = delegate (IEnumerable<string> keys)
+            {
+                var sorted = new List<string>(keys);
+                sorted.Sort(StringComparer.OrdinalIgnoreCase);
+                return string.Join(",", sorted.ToArray());
+            };
+            var muted = new List<string>(merged.MutedPets);
+            var eggs = new List<string>(merged.EggArrivalOff);
+            var pets = merged.Pets.ConvertAll(e => e.Id + "=" + e.Count);
+            var sizes = merged.PetSizes.ConvertAll(e => e.Id + "=" + e.Level);
+            var monitors = merged.PetMonitors.ConvertAll(e => e.Id + "=" + e.Display);
+            var speech = merged.TriggerSpeech.ConvertAll(e => e.Id + "=" + e.Module);
+            var switches = merged.CompanionSwitches.ConvertAll(e => e.Id + "." + e.Key + "=" + (e.On ? "on" : "off"));
+            AssertEqual("alpha,bravo", join(muted), "Muted pets: one instance's edit undid the other's (A muted alpha, B muted bravo and unmuted charlie).");
+            AssertEqual("alpha,bravo", join(eggs), "Egg-arrival exceptions: one instance's edit undid the other's.");
+            AssertEqual("alpha=2,bravo=3", join(pets), "Pet mix: one instance's edit undid the other's.");
+            AssertEqual("alpha=3,bravo=1", join(sizes), "Per-pet sizes: one instance's edit undid the other's.");
+            AssertEqual("alpha=2,bravo=0", join(monitors), "Per-pet monitor pins: one instance's edit undid the other's.");
+            AssertEqual("alpha=aibrain,bravo=reminder", join(speech), "Trigger speech: one instance's edit undid the other's.");
+            AssertEqual("alpha.Breeding=on,bravo.Transients=on", join(switches), "Companion switches: one instance's edit undid the other's.");
+
+            // WITNESS: the same key edited by both is the later writer's, as a scalar is.
+            AppSettingsDocument c = storeA.Load();
+            AppSettingsDocument d = storeB.Load();
+            c.PetSizes.Find(e => e.Id == "alpha").Level = 1;
+            d.PetSizes.Find(e => e.Id == "alpha").Level = 2;
+            AssertTrue(storeA.Save(c) && storeB.Save(d), "WITNESS: the same-key saves failed.");
+            AssertEqual(2, new AppSettingsStore(path, new string[0]).Load().PetSizes.Find(e => e.Id == "alpha").Level,
+                "WITNESS: the same key edited by both instances is not the later writer's.");
         }
 
         /// <summary>F-A32 (marathon 2026-12-01). Another program holding settings.json open for WRITE (a sync or backup client,

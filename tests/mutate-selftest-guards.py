@@ -21145,10 +21145,12 @@ CASES = (
     # back runs through a fake record. Generated from the real source text, each old text asserted to occur once.
     ('shimeji-settings: a save does not merge the switch list',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
-     b'            if (all || !AppSettingsDocument.CompanionSwitchesEqual(current.CompanionSwitches, baseline.CompanionSwitches))\n                target.CompanionSwitches = AppSettingsDocument.CloneCompanionSwitches(current.CompanionSwitches);\n',
-     b'',
+     b'            if (all || !AppSettingsDocument.CompanionSwitchesEqual(current.CompanionSwitches, baseline.CompanionSwitches))\n',
+     b'            if (all && !all)\n',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, 'Tick settings store: a per-type choice survives a restart, a merge and a save that could not read the file'),
+     # A declared two-label owner since F-A37 (lane 1201-pfhost): the two-instance list merge group reads the switch list too.
+     CORETESTS, None, ('Tick settings store: a per-type choice survives a restart, a merge and a save that could not read the file',
+                       'Settings list merge across instances: Companion switches')),
     ('shimeji-settings: the document clone drops the switch list',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
      b'                CompanionSwitches = AppSettingsDocument.CloneCompanionSwitches(source.CompanionSwitches),\n',
@@ -21473,10 +21475,12 @@ CASES = (
      CORETESTS, None, 'Tick packs settings: Arrive as an egg defaults on and a turned-off one survives saves'),
     ('shimeji-packs: a merged save drops the egg-arrival change',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
-     b'target.EggArrivalOff = current.EggArrivalOff == null ? null : new List<string>(current.EggArrivalOff);',
-     b'target.EggArrivalOff = baseline == null ? current.EggArrivalOff : target.EggArrivalOff;',
+     b'            if (all || !StringListEquals(current.EggArrivalOff, baseline.EggArrivalOff))\n',
+     b'            if (all)\n',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, 'Tick packs settings: Arrive as an egg defaults on and a turned-off one survives saves'),
+     # A declared two-label owner since F-A37 (lane 1201-pfhost): the two-instance list merge group reads the egg list too.
+     CORETESTS, None, ('Tick packs settings: Arrive as an egg defaults on and a turned-off one survives saves',
+                       'Settings list merge across instances: Egg-arrival exceptions')),
     ('shimeji-packs: a recovery save drops the egg-arrival list',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
      b'EggArrivalOff = source.EggArrivalOff == null ? null : new List<string>(source.EggArrivalOff),',
@@ -33961,6 +33965,20 @@ CASES += (
      b"            {\n",
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Settings held primary is not corruption"),
+    # F-A37: a list-valued setting is copied whole over the latest document again, so one instance's mute (or switch) undoes
+    # another's. Two cases, the first and the last list the check reads, so every assertion between them is reachable.
+    ("pfhost: F-A37 one instance's muted-pets save undoes another's again",
+     APPSETTINGS_STORE,
+     b"                target.MutedPets = all || StringListEquals(target.MutedPets, baseline.MutedPets)\n",
+     b"                target.MutedPets = true || StringListEquals(target.MutedPets, baseline.MutedPets)\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings list merge across instances: Muted pets"),
+    ("pfhost: F-A37 one instance's companion-switch save undoes another's again",
+     APPSETTINGS_STORE,
+     b"                target.CompanionSwitches = all || AppSettingsDocument.CompanionSwitchesEqual(target.CompanionSwitches, baseline.CompanionSwitches)\n",
+     b"                target.CompanionSwitches = true || AppSettingsDocument.CompanionSwitchesEqual(target.CompanionSwitches, baseline.CompanionSwitches)\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings list merge across instances: Companion switches"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

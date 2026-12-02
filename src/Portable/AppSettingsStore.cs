@@ -1408,20 +1408,40 @@ namespace DesktopAICompanion
                 target.Icon = current.Icon;
             if (all || !string.Equals(current.XmlSource, baseline.XmlSource, StringComparison.Ordinal))
                 target.XmlSource = current.XmlSource;
+            // The list-valued settings merge PER KEY when another instance has moved the same list since this caller loaded
+            // (marathon 2026-12-01, F-A37); see MergeKeyedList.
             if (all || !AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets))
-                target.Pets = AppSettingsDocument.ClonePetMix(current.Pets);
+                target.Pets = all || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)
+                    ? AppSettingsDocument.ClonePetMix(current.Pets)
+                    : MergeKeyedList(current.Pets, baseline.Pets, target.Pets,
+                        e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Count == y.Count,
+                        e => new CompanionCountEntry { Id = e.Id, Count = e.Count });
             if (all || !AppSettingsDocument.PetSizesEqual(current.PetSizes, baseline.PetSizes))
-                target.PetSizes = AppSettingsDocument.ClonePetSizes(current.PetSizes);
+                target.PetSizes = all || AppSettingsDocument.PetSizesEqual(target.PetSizes, baseline.PetSizes)
+                    ? AppSettingsDocument.ClonePetSizes(current.PetSizes)
+                    : MergeKeyedList(current.PetSizes, baseline.PetSizes, target.PetSizes,
+                        e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Level == y.Level && x.Percent == y.Percent,
+                        e => new CompanionSizeEntry { Id = e.Id, Level = e.Level, Percent = e.Percent });
             if (all || !AppSettingsDocument.PetMonitorsEqual(current.PetMonitors, baseline.PetMonitors))
-                target.PetMonitors = AppSettingsDocument.ClonePetMonitors(current.PetMonitors);
+                target.PetMonitors = all || AppSettingsDocument.PetMonitorsEqual(target.PetMonitors, baseline.PetMonitors)
+                    ? AppSettingsDocument.ClonePetMonitors(current.PetMonitors)
+                    : MergeKeyedList(current.PetMonitors, baseline.PetMonitors, target.PetMonitors,
+                        e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Display == y.Display,
+                        e => new CompanionMonitorEntry { Id = e.Id, Display = e.Display });
             if (all || !string.Equals(current.ThemeMode, baseline.ThemeMode, StringComparison.Ordinal))
                 target.ThemeMode = current.ThemeMode;
             if (all || !string.Equals(current.AudioDeviceId, baseline.AudioDeviceId, StringComparison.Ordinal))
                 target.AudioDeviceId = current.AudioDeviceId;
             if (all || !StringListEquals(current.MutedPets, baseline.MutedPets))
-                target.MutedPets = current.MutedPets == null ? null : new List<string>(current.MutedPets);
+                target.MutedPets = all || StringListEquals(target.MutedPets, baseline.MutedPets)
+                    ? (current.MutedPets == null ? null : new List<string>(current.MutedPets))
+                    : MergeKeyedList(current.MutedPets, baseline.MutedPets, target.MutedPets,
+                        id => id.ToUpperInvariant(), (x, y) => true, id => id);
             if (all || !StringListEquals(current.EggArrivalOff, baseline.EggArrivalOff))
-                target.EggArrivalOff = current.EggArrivalOff == null ? null : new List<string>(current.EggArrivalOff);
+                target.EggArrivalOff = all || StringListEquals(target.EggArrivalOff, baseline.EggArrivalOff)
+                    ? (current.EggArrivalOff == null ? null : new List<string>(current.EggArrivalOff))
+                    : MergeKeyedList(current.EggArrivalOff, baseline.EggArrivalOff, target.EggArrivalOff,
+                        id => id.ToUpperInvariant(), (x, y) => true, id => id);
             if (all || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.Ordinal))
                 target.ActivePetId = current.ActivePetId;
             if (all || current.SuppressRepeats != baseline.SuppressRepeats)
@@ -1471,9 +1491,75 @@ namespace DesktopAICompanion
             if (all || !string.Equals(current.DiagnosticLogMutedModules, baseline.DiagnosticLogMutedModules, StringComparison.Ordinal))
                 target.DiagnosticLogMutedModules = current.DiagnosticLogMutedModules;
             if (all || !AppSettingsDocument.TriggerSpeechEqual(current.TriggerSpeech, baseline.TriggerSpeech))
-                target.TriggerSpeech = AppSettingsDocument.CloneTriggerSpeech(current.TriggerSpeech);
+                target.TriggerSpeech = all || AppSettingsDocument.TriggerSpeechEqual(target.TriggerSpeech, baseline.TriggerSpeech)
+                    ? AppSettingsDocument.CloneTriggerSpeech(current.TriggerSpeech)
+                    : MergeKeyedList(current.TriggerSpeech, baseline.TriggerSpeech, target.TriggerSpeech,
+                        e => (e.Id ?? "").ToUpperInvariant(),
+                        (x, y) => string.Equals(x.Module ?? "", y.Module ?? "", StringComparison.OrdinalIgnoreCase),
+                        e => new TriggerSpeechEntry { Id = e.Id, Module = e.Module });
             if (all || !AppSettingsDocument.CompanionSwitchesEqual(current.CompanionSwitches, baseline.CompanionSwitches))
-                target.CompanionSwitches = AppSettingsDocument.CloneCompanionSwitches(current.CompanionSwitches);
+                target.CompanionSwitches = all || AppSettingsDocument.CompanionSwitchesEqual(target.CompanionSwitches, baseline.CompanionSwitches)
+                    ? AppSettingsDocument.CloneCompanionSwitches(current.CompanionSwitches)
+                    : MergeKeyedList(current.CompanionSwitches, baseline.CompanionSwitches, target.CompanionSwitches,
+                        e => (e.Id ?? "").ToUpperInvariant() + "\n" + (e.Key ?? ""), (x, y) => x.On == y.On,
+                        e => new CompanionSwitchEntry { Id = e.Id, Key = e.Key, On = e.On });
+        }
+
+        /// <summary>
+        /// A three-way merge of one list-valued setting, keyed (marathon 2026-12-01, F-A37). Each of these lists is a set of
+        /// per-key choices (a pet's mute, size, monitor pin or egg arrival, a poke voice, a type's switch, a mix entry), and
+        /// the merge used to copy this caller's WHOLE list over the latest document whenever it differed from the caller's
+        /// baseline, so every key another instance changed since this caller loaded was undone: A muted alpha, B muted
+        /// bravo, both saves answered true, and only bravo stayed muted. Called only when the latest document's list has
+        /// itself moved off this caller's baseline; otherwise the caller's list is taken whole, exactly as before.
+        ///
+        /// Each key this caller added, removed or changed against its baseline is applied to the latest list: a changed or
+        /// re-added key takes the caller's value in the latest list's position, a removed key is left out, an added key is
+        /// appended in the caller's order. Every other key keeps the latest list's value and order, including a key the
+        /// other instance removed. A key both changed is the caller's, the later writer's, as a scalar field is.
+        /// </summary>
+        internal static List<T> MergeKeyedList<T>(
+            List<T> current, List<T> baseline, List<T> latest,
+            Func<T, string> keyOf, Func<T, T, bool> sameValue, Func<T, T> clone) where T : class
+        {
+            Dictionary<string, T> mine = IndexByKey(current, keyOf);
+            Dictionary<string, T> before = IndexByKey(baseline, keyOf);
+            var result = new List<T>();
+            var placed = new HashSet<string>(StringComparer.Ordinal);
+            if (latest != null)
+                foreach (T entry in latest)
+                {
+                    if (entry == null) continue;
+                    string key = keyOf(entry);
+                    if (!placed.Add(key)) continue;
+                    T now, was;
+                    bool inMine = mine.TryGetValue(key, out now);
+                    bool inBefore = before.TryGetValue(key, out was);
+                    bool untouched = inMine == inBefore && (!inMine || sameValue(now, was));
+                    if (untouched) result.Add(clone(entry));
+                    else if (inMine) result.Add(clone(now));
+                }
+            if (current != null)
+                foreach (T entry in current)
+                {
+                    if (entry == null) continue;
+                    string key = keyOf(entry);
+                    if (placed.Contains(key)) continue;
+                    T was;
+                    if (before.TryGetValue(key, out was) && sameValue(entry, was)) continue;   // the other instance removed it
+                    placed.Add(key);
+                    result.Add(clone(entry));
+                }
+            return result;
+        }
+
+        private static Dictionary<string, T> IndexByKey<T>(List<T> list, Func<T, string> keyOf) where T : class
+        {
+            var index = new Dictionary<string, T>(StringComparer.Ordinal);
+            if (list != null)
+                foreach (T entry in list)
+                    if (entry != null) index[keyOf(entry)] = entry;   // last wins, the normalizers' own rule
+            return index;
         }
 
         internal static bool StringListEquals(List<string> a, List<string> b)
