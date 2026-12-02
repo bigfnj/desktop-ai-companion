@@ -33322,6 +33322,1456 @@ CASES += (
      b"is TeamsCaptionSource teams && !teams.HasLayoutProfile)", b"is TeamsCaptionSource teams && true)",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "a supported layout keeps the ready wording in both idle switch states"),
+    # ---- lane bl/c ----
+    # A catalog companion's tick variant (N-shipped-shimeji-tick-01), after Codex's reviews (messages 0b68db70 and
+    # 49871561): consent bound to observations and rechecked, only proven files removed, the record validated whole,
+    # progress carried across operations, a local cancel. Graded by --catalog-selftest, rebuilding the host. Generated
+    # from the live source bytes (lanes/c/rework2/gen_cases2.py).
+    ('bl/c: a variant floor with a build suffix is read permissively',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b"                if (c != '.' && (c < '0' || c > '9')) return false;\n",
+     b"                if (c == '\\0') return false;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'tick variant: a floor with a build suffix (1.13.0-beta) is refused alone'),
+    ("bl/c: a host below the variant's floor installs the variant",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            return MeetsFloor(hostVersion, pet.Tick.MinHostVersion) ? pet.Tick : null;\n',
+     b'            return pet.Tick;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'tick variant: a host below the floor, or one whose version cannot be read, installs the classic file',
+        'tick variant: a classic install is an update on a host that reads the variant, and current on one below its floor',
+        'tick variant: an installed variant is current at its floor, and an update back to the classic file below it',
+    )),
+    ('bl/c: a refused variant refuses its entry',
+     REMOTE_CATALOG,
+     b'                    if (variantRule != null)\n                        catalog.VariantsRefused.Add(new CatalogRejection\n',
+     b'                    if (variantRule != null) { Refuse(catalog, CatalogRejection.Companion, index, named, "tick variant " + variantRule, pet.Name, "", CatalogRefusalReason.Other); continue; }\n                    if (variantRule != null)\n                        catalog.VariantsRefused.Add(new CatalogRejection\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'tick variant: a variant that is not an object is refused alone',
+        'tick variant: a variant with no floor is refused alone',
+        'tick variant: a floor with a build suffix (1.13.0-beta) is refused alone',
+        'tick variant: a floor of five parts is refused alone',
+        'tick variant: an empty pack id is refused alone',
+        'tick variant: no members list is refused alone',
+        'tick variant: an empty members list is refused alone',
+        'tick variant: a member key with a slash is refused alone',
+        'tick variant: a member listed twice is refused alone',
+        'tick variant: a member with a malformed sha256 is refused alone',
+        'tick variant: a member with no byte count is refused alone',
+        "tick variant: a member hosted under another companion's folder is refused alone",
+        'tick variant: a member that is the classic file is refused alone',
+        'tick variant: a member file that is not a safe name is refused alone',
+        'tick variant: two members in one file is refused alone',
+        'tick variant: a main that is not a member is refused alone',
+        'tick variant: a negative animation count is refused alone',
+    )),
+    ("bl/c: a file listed under another member's key is installed",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (!string.Equals(pack.Member, member.Key, StringComparison.Ordinal))\n',
+     b'                if (!string.Equals(pack.Member, pack.Member, StringComparison.Ordinal))\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "tick variant: a file listed under another member's key is refused"),
+    ('bl/c: the main member is written first',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                foreach (TickWrite w in plan.Writes) if (!string.Equals(w.Id, plan.Entry, StringComparison.OrdinalIgnoreCase)) order.Add(w);\n'
+     b'                foreach (TickWrite w in plan.Writes) if (string.Equals(w.Id, plan.Entry, StringComparison.OrdinalIgnoreCase) && w.Name == FileName) order.Add(w);\n',
+     b'                foreach (TickWrite w in plan.Writes) if (string.Equals(w.Id, plan.Entry, StringComparison.OrdinalIgnoreCase) && w.Name == FileName) order.Add(w);\n'
+     b'                foreach (TickWrite w in plan.Writes) if (!string.Equals(w.Id, plan.Entry, StringComparison.OrdinalIgnoreCase)) order.Add(w);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 5-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'tick variant: the other members are written first and the main member last',
+        'tick variant: a failure on the last write leaves the install open, and a retry writes the same ids and finishes',
+        'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
+        "catalog install: 2 an interruption before the first write adopts nothing: a cancel keeps and lists the planned helper's exact bytes; WITNESS after the helper's row it removes it",
+        'catalog install: 10 an offline cancel over a damaged or set-aside record removes nothing and says so',
+     )),
+    ("bl/c: a pack member's state no longer counts toward the entry's freshness",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                worst = Worse(worst, state);\n',
+     b'                worst = Worse(worst, CompanionFreshness.UpToDate);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'tick variant: a pack member the catalog moved on, edited or missing makes the entry stale'),
+    ('bl/c: a yes is bound to the folder, not to the bytes seen in it (re-review 1)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'        public string Signature { get { return File.ToLowerInvariant() + "|" + (Observed == null ? "" : Observed.State + "|" + Observed.Hash); } }\n',
+     b'        public string Signature { get { return File.ToLowerInvariant(); } }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured again (marathon-1201 tick round four, r4b-blc, the regrade with items 1-4): a 3-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'tick variant: an edit between the question and the write stops the update and keeps the newest bytes',
+        'tick variant: a yes covers the bytes it was given for, so a later plan over other bytes is refused',
+        'catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside',
+     )),
+    # bl/c: a write no longer observes its target again first (re-review 1): RETIRED (CLOSED-VERIFIED), marathon-1201 tick round two: the re-observation before a write is now the primitive's own (CatalogFolder.WriteIfUnchanged's last check, case 'bl/c r4: 4w', and its check at the replace, case 'bl/c r5: 4w at the replace'); the engine no longer has a copy of it. Its label, 'tick variant: an edit between the question and the write stops the update and keeps the newest bytes', stays as a leg.
+    ("bl/c: a removal deletes the member's whole folder (re-review 2)",
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    CatalogAct emptied = CatalogFiles.RemoveFolderIfEmpty(libraryRoot, id);\n',
+     b'                    Directory.Delete(CompanionProvenance.SafeLibraryDirectory(id, libraryRoot), true); CatalogAct emptied = CatalogFiles.Act(CatalogActResult.Done, null, "");\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        "tick variant: removing a dropped member deletes only the catalog's files, so a sidecar and its folder stay",
+        'catalog install: R3 Execute compares the files to keep: a note new in a dropped folder stops the update, and the retry lists it',
+        'catalog install: S3 a dropped edited member is listed and kept, never asked about or removed, and stays a member of its entry',
+     )),
+    ('bl/c: an unreadable file reads as absent (re-review 2)',
+     # Re-pointed by marathon-1201's tick lane (commit 2): files are looked at by CatalogFiles' real open, whose
+     # sharing-violation answer is the "unreadable, in use" this case turns into absent; a documented two-label owner,
+     # the bl/c plan leg and the primitive's own leg.
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                        return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = InUseReason, InUse = true };\n',
+     b'                        return new CatalogFileObservation { State = CatalogFileState.Absent, Reason = InUseReason, InUse = true };\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'tick variant: an unreadable file stops the plan with its reason',
+        'catalog install: Observe reads a file another program holds as in use, never absent',
+        'catalog install: displaced bytes that cannot be verified at settlement make the replace a conflict, named unverified',
+     )),
+    # bl/c: a removal no longer observes its folder again first (re-review 2): RETIRED (CLOSED-VERIFIED), marathon-1201 tick round two: a removal now proves the bytes through the handle that removes them (case 'bl/c r4: 4r') and the plan's proof is ProvenSha against the observation (case 'bl/c r5: S3'). Its label's leg was replaced by 'catalog install: 4 a member edited just before its removal is kept and listed as changed'.
+    ('bl/c: a damaged record reads as no record (re-review 3)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (record == null) { read.Status = CatalogRecordStatus.Invalid; read.Reason = reason; return read; }\n',
+     b'            if (record == null) { read.Status = CatalogRecordStatus.Absent; return read; }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 5-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two): a 6-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two): a 8-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'tick variant: a damaged record is a repair state that changes nothing until it is set aside, then names what it can no longer prove',
+        'tick variant: a row without its hash makes the record damaged, for an update and an uninstall',
+        'tick variant: a record naming another entry is damaged',
+        'catalog install: 7 a record repaired or changed during a question forces a new plan: nothing set aside, nothing written',
+        'catalog install: 8 a set-aside renames only the record its question was about: changed then yes renames nothing, no renames nothing; WITNESS yes renames it',
+        "catalog install: 8 a set-aside waits for the entry's other operation: while one is under way nothing is set aside",
+        'catalog install: R3 a set-aside answered while a peer process holds the library sets nothing aside',
+        'catalog install: R3 SetAside sets aside only the bytes it was asked about, read through the handle that keeps them',
+     )),
+    ("bl/c: a row's missing hash is accepted (re-review 3)",
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (!IsSha(row.Sha256)) { reason = where + " has no valid sha256"; return null; }\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'tick variant: a row without its hash makes the record damaged, for an update and an uninstall'),
+    ('bl/c: a record naming another entry is accepted (re-review 3)',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (!string.Equals(Text(root["entry"]), entryId, StringComparison.OrdinalIgnoreCase))\n',
+     b'            if (string.Equals(Text(root["entry"]), "\\0", StringComparison.OrdinalIgnoreCase))\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'tick variant: a record naming another entry is damaged'),
+    ('bl/c: identical bytes adopt a folder (re-review 3)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine). Also design 4.1 item 3's mutant (Plan marks Keep on equal hash without proof).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    if (w.Proven && string.Equals(w.Observed.Hash, w.NewSha, StringComparison.OrdinalIgnoreCase)) w.Step = TickStep.Keep;\n',
+     b'                    if (string.Equals(w.Observed.Hash, w.NewSha, StringComparison.OrdinalIgnoreCase)) w.Step = TickStep.Keep;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured again (marathon-1201 tick round four, r4b-blc, the regrade with items 1-4): a 4-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'tick variant: a damaged record is a repair state that changes nothing until it is set aside, then names what it can no longer prove',
+        'catalog install: 3 identical bytes the app cannot show it wrote adopt nothing: the install asks, writes nothing without a yes, the folder stays NotCatalog, an identical helper elsewhere is untouched',
+        'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
+        'catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside',
+     )),
+    ('bl/c: an operation opened over an interrupted one forgets its writes (re-review 4)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine). Also design 4.1 item 5's mutant (the operation's record starts its rows from the plan).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                record.Pending = pending;\n'
+     b'                Step(seams, "open");\n',
+     b'                record.Written.Clear();\n'
+     b'                record.Pending = pending;\n'
+     b'                Step(seams, "open");\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 7-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'tick variant: the same release over a complete install keeps every member and removes none',
+        'tick variant: a failure on the last write leaves the install open, and a retry writes the same ids and finishes',
+        "tick variant: an interrupted update then an uninstall removes the update's own member",
+        'tick variant: an operation opened over an interrupted one keeps every hash the catalog wrote',
+        'tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it',
+        "catalog install: 5 a migration interrupted after the helper's row resumes asking nothing and finishes with exactly the rows it wrote",
+        'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
+     )),
+    ('bl/c: an unfinished first install is not listed (re-review 4)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    else if (read.Record.Pending != null) found.Add(new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Pending, Reason = read.Record.Pending.Operation });\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured again (marathon-1201 tick round three, r3k-blc, the regrade on e5971aba with the commit-4 fixup): a
+     # 4-label owner; the legs added since also fail with this mutant.
+     (
+        'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
+        'tick variant: an uninstall removes only the members the record names, and one that fails part way is finished by the next',
+        'catalog install: R3 a set-aside records the operation it was for: an update of an installed companion, an install of an interrupted download',
+        'catalog install: R3 a first install interrupted at its commit stays an install through a set-aside',
+     )),
+    ('bl/c: a cancel leaves its emptied folder behind (re-review 4)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-pointed again in round three: the act moved into ActRemoval (one indent less).
+     b'                CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 5-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
+        "tick variant: an interrupted update then an uninstall removes the update's own member",
+        'tick variant: an uninstall removes only the members the record names, and one that fails part way is finished by the next',
+        "catalog install: A1 a member card's uninstall routes to its main entry and uninstalls the pack under the rule",
+        "catalog install: A6 Clear removes the tombstone only when every folder it names is gone, the entry's own record family aside",
+     )),
+    ('bl/c: a same-pack folder this entry did not install is no longer a conflict (review 1, 4)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine). A same-pack folder is now reported (Shadowed), never planned.
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (plan.Pack.Length > 0)\n'
+     b'                foreach (PackIndexEntry holder in LibraryMembersOf(plan.Pack, libraryRoot))\n',
+     b'            if (plan.Pack.Length < 0)\n'
+     b'                foreach (PackIndexEntry holder in LibraryMembersOf(plan.Pack, libraryRoot))\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'tick variant: an update beside an unrelated duplicate of a member keeps it, names it, and reads as shadowed'),
+    ('bl/c: the record is opened only after the writes (review 3)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                Step(seams, "open");\n'
+     b'                stop = guard.Write(record, seams, outcome.Left);\n'
+     b'                if (stop != null) { outcome.Error = stop; return outcome; }\n',
+     b'                Step(seams, "open");\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two).
+     "catalog install: 2 an interruption before the first write adopts nothing: a cancel keeps and lists the planned helper's exact bytes; WITNESS after the helper's row it removes it"),
+    ('bl/c: freshness ignores an open record (review 3)',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (record != null && record.Pending != null) worst = Worse(worst, CompanionFreshness.Incomplete);\n',
+     b'            if (record != null && record.Pending != null) worst = Worse(worst, CompanionFreshness.UpToDate);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'tick variant: a failure on the last write leaves the install open, and a retry writes the same ids and finishes',
+        'tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it',
+    )),
+    ('bl/c: a retry forgets the ids its open record gave (review 3)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (record.Pending != null) lists.Add(record.Pending.Planned);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured again (marathon-1201 tick round three, r3k-blc, the regrade on e5971aba with the commit-4 fixup): a
+     # 4-label owner; the legs added since also fail with this mutant.
+     (
+        'tick variant: a failure on the last write leaves the install open, and a retry writes the same ids and finishes',
+        'tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it',
+        "catalog install: 5 a migration interrupted after the helper's row resumes asking nothing and finishes with exactly the rows it wrote",
+        'catalog install: R3 a retried first install interrupted at its commit is still an install',
+     )),
+    ('bl/c: removals ignore what the record says this entry installed (review 2, 3, 4)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                foreach (string id in candidates)\n',
+     b'                foreach (string id in new List<string>())\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 5-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two): a 6-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'tick variant: a release that drops a member is an update, and it removes the member this entry installed',
+        "tick variant: removing a dropped member deletes only the catalog's files, so a sidecar and its folder stay",
+        'tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it',
+        'tick variant: going back to the classic file removes the members the record names, and keeps the record of the classic file',
+        'catalog install: R3 Execute compares the files to keep: a note new in a dropped folder stops the update, and the retry lists it',
+        'catalog install: S3 a dropped edited member is listed and kept, never asked about or removed, and stays a member of its entry',
+     )),
+    ('bl/c: an update removes the members it is writing (review 4)',
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    if (string.Equals(id, plan.Entry, StringComparison.OrdinalIgnoreCase) || plan.WritesId(id) || plan.DropIds.Contains(id)) continue;\n',
+     b'                    if (string.Equals(id, plan.Entry, StringComparison.OrdinalIgnoreCase) || plan.DropIds.Contains(id)) continue;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 8-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'tick variant: an installed variant is current at its floor, and an update back to the classic file below it',
+        'tick variant: the same release over a complete install keeps every member and removes none',
+        'tick variant: an unreadable file stops the plan with its reason',
+        'tick variant: a failure on the last write leaves the install open, and a retry writes the same ids and finishes',
+        "tick variant: an interrupted update then an uninstall removes the update's own member",
+        'tick variant: an operation opened over an interrupted one keeps every hash the catalog wrote',
+        'tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it',
+        "catalog install: 5 a migration interrupted after the helper's row resumes asking nothing and finishes with exactly the rows it wrote",
+     )),
+    # ---- lane bl/c r4 ----
+    # The catalog install's file primitives (N-shipped-shimeji-tick-01, design 1.3 and 4.1 items 4 and 9; amendments A3
+    # and A7): each mutant takes away one proof CatalogFiles makes before it acts, graded by --catalog-selftest's
+    # "catalog install:" legs, rebuilding the host. "bl/c r4:" for one --only.
+    ('bl/c r4: 4r RemoveIfUnchanged removes without comparing the bytes its handle read',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                if (!string.Equals(now.Hash, expectedSha, StringComparison.OrdinalIgnoreCase))\n'
+     b'                    return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");\n'
+     b'                int error = CatalogFiles.MarkForDeletion(handle);\n',
+     b'                if (now == null)\n'
+     b'                    return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");\n'
+     b'                int error = CatalogFiles.MarkForDeletion(handle);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # A documented two-label owner (measured: FIRED-IN-GROUP with exactly the second label): a replace's backup is
+     # verified BY RemoveIfUnchanged, so without its compare the race leg's kept copy is removed as well.
+     # Measured (marathon-1201 tick round two): a 4-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured again (marathon-1201 tick round three, r3k-r4, the regrade on e5971aba with the commit-4 fixup): a
+     # 7-label owner; the legs added since also fail with this mutant.
+     # Measured again (marathon-1201 tick round four, r4b-r4, the regrade with items 1-4): a 8-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: 4 a member edited just before its removal is kept and listed as changed',
+        "catalog install: R3 an unreleased build's record changed before its removal undoes the set-aside",
+        'catalog install: R3 a set-aside it cannot take back keeps its copy and says so',
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified',
+        'catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed',
+        'catalog install: RemoveIfUnchanged keeps a file whose bytes are not the ones it was given',
+        'catalog install: a file edited after the last check is kept as animations.xml.kept-1 when the replace displaces it',
+     )),
+    ('bl/c r4: 4w WriteIfUnchanged drops its last check before the write',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'            if (!before.SameAs(expected))\n',
+     b'            if (before == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: WriteIfUnchanged writes nothing over a file that changed since it was looked at'),
+    ('bl/c r4: 4w2 the backup of a replaced file is removed without being verified',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                CatalogAct removed = RemoveIfUnchanged(backupName, expected.Hash);\n',
+     b'                CatalogAct removed = RemoveIfUnchanged(backupName, Observe(backupName).Hash);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: a file edited after the last check is kept as animations.xml.kept-1'),
+    ('bl/c r4: 9 Observe asks File.Exists first, so a folder reads as absent',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'        internal static CatalogFileObservation Observe(string path)\n        {\n            byte[] ignored;\n',
+     b'        internal static CatalogFileObservation Observe(string path)\n        {\n            byte[] ignored;\n'
+     b'            if (!File.Exists(path)) return new CatalogFileObservation { State = CatalogFileState.Absent };\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'catalog install: 9 a folder named catalog.sha256 is not a stamp, and not nothing',
+        'catalog install: Observe reads a folder where a file was expected as not a file, never absent',
+     )),
+    # ---- lane bl/c r4 fix ----
+    # Codex B's REWORK of ca5f094e (marathon-1201 lanes/broker/REVIEW-tick-round1.md): the replaced file is verified
+    # before its backup is settled, a missing backup is a conflict, and every operation goes through the held folder's
+    # final path, bound again at the replace itself. Graded by --catalog-selftest, rebuilding the host.
+    # "bl/c r4 fix:" for one --only.
+    ('bl/c r4 fix: 1 a target that does not read back as written lets the backup be settled (and removed) anyway',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                    CatalogDisplaced held = KeepDisplaced(backupName, name);\n',
+     b'                    CatalogDisplaced held = SettleBackup(backupName, name, expected, oldProven);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: a replaced file that does not read back as written keeps the bytes it displaced and says conflict'),
+    ('bl/c r4 fix: 2 a backup that cannot be found counts as settled',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                if (settled.Missing)\n',
+     b'                if (settled == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: a replace whose displaced bytes cannot be found says conflict, never done'),
+    ('bl/c r4 fix: 3a the folder is not bound again at the replace itself',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                    string unbound = Bind();\n                    if (unbound == null) unbound = CatalogFiles.SameFileAt(',
+     b'                    string unbound = null;\n                    if (unbound == null) unbound = CatalogFiles.SameFileAt(',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: a replace is refused when the folder its names reach is no longer the held one at the replace'),
+    ("bl/c r4 fix: 3b names are built from the caller's spelling of the folder again",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'            return System.IO.Path.Combine(FinalPath, name);\n',
+     b'            return System.IO.Path.Combine(Path, name);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: a folder opened through a linked library root is written at its held final path, never through the link'),
+    ('bl/c r4 fix: 3c a held folder is opened for attributes only, which no share check sees, so it can be renamed',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'            SafeFileHandle handle = CreateFile(path, FileListDirectory | FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,\n',
+     b'            SafeFileHandle handle = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: a held folder cannot be renamed during a callback, and the write lands in it'),
+    # Codex B's review of 6b9dfbf8 (lanes/broker/REVIEW-tick-correction.md): a kept copy is named only where its rename
+    # proved it, and an unaccounted-for backup is never a success. "bl/c r4 fix2:" for one --only.
+    ('bl/c r4 fix2: K1 displaced bytes gone at the rename are reported under the backup name again',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                if (renamed.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true };\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: a kept copy is named only when its rename proved it: absent at the rename is missing, changed is unresolved'),
+    ('bl/c r4 fix2: K2 an unresolved backup still lets the replace say done',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                if (settled.Unresolved)\n',
+     b'                if (settled == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: displaced bytes that cannot be verified at settlement make the replace a conflict, named unverified'),
+    # ---- lane bl/c r6 ----
+    # Codex B's review of 1318355b (marathon-1201 tick round three): the library's cross-process lease at every site that
+    # changes files, the durable set-aside, the damage binding and the revalidation under the lease. The two-process legs
+    # start this same build as the peer, so a mutant runs in both processes. "bl/c r6:" for one --only.
+    ('bl/c r6: lease removed from Cancel and Uninstall',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            IDisposable lease = AcquireLease(libraryRoot);\n'
+     b'            if (lease == null) { outcome.Refusal = BusyText; return outcome; }\n'
+     b'            try\n'
+     b'            {\n'
+     b'                RemovalSurvey survey',
+     b'            IDisposable lease = new System.IO.MemoryStream();\n'
+     b'            if (lease == null) { outcome.Refusal = BusyText; return outcome; }\n'
+     b'            try\n'
+     b'            {\n'
+     b'                RemovalSurvey survey',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 a peer process's cancel during an install is refused by the library's lease"),
+    ('bl/c r6: lease not taken again after the uninstall question',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    lease = AcquireLease(libraryRoot);\n'
+     b'                    if (lease == null) { outcome.Error = BusyText; return outcome; }\n',
+     b'                    lease = new System.IO.MemoryStream();\n'
+     b'                    if (lease == null) { outcome.Error = BusyText; return outcome; }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 an uninstall answered while a peer process holds the library removes nothing'),
+    ('bl/c r6: lease removed from Execute',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            IDisposable lease = AcquireLease(libraryRoot);\n'
+     b'            if (lease == null) { outcome.Refusal = BusyText; return outcome; }\n'
+     b'            try\n'
+     b'            {\n'
+     b'                // Under the lease the plan',
+     b'            IDisposable lease = new System.IO.MemoryStream();\n'
+     b'            if (lease == null) { outcome.Refusal = BusyText; return outcome; }\n'
+     b'            try\n'
+     b'            {\n'
+     b'                // Under the lease the plan',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        "catalog install: R3 a peer process's cancel during an install is refused by the library's lease, and the install completes, recorded",
+        "catalog install: R3 a peer process's planning during a record replace is busy and leaves the writer's intent alone",
+     )),
+    ('bl/c r6: lease removed from planning with recovery',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            IDisposable lease = AcquireLease(libraryRoot);\n'
+     b'            if (lease == null)\n'
+     b'            {\n'
+     b'                TickInstallPlan busy',
+     b'            IDisposable lease = new System.IO.MemoryStream();\n'
+     b'            if (lease == null)\n'
+     b'            {\n'
+     b'                TickInstallPlan busy',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 a peer process's planning during a record replace is busy and leaves the writer's intent alone"),
+    ('bl/c r6: lease removed from the set-aside',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                IDisposable lease = AcquireLease(libraryRoot);\n'
+     b'                if (lease == null) { outcome.Refusal = BusyText; return null; }\n'
+     b'                using (lease)\n',
+     b'                IDisposable lease = new System.IO.MemoryStream();\n'
+     b'                if (lease == null) { outcome.Refusal = BusyText; return null; }\n'
+     b'                using (lease)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R3 a set-aside answered while a peer process holds the library sets nothing aside',
+        "catalog install: 8 a set-aside waits for the entry's other operation",
+     )),
+    ("bl/c r6: the set-aside's reservation is not persisted",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            fresh.Released.AddRange(reservation);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R3 a set-aside then a declined replace keeps an edited helper a member',
+        'catalog install: A7 a set-aside to a pack without an edited surviving helper keeps it a member of the entry',
+     )),
+    ('bl/c r6: a repaired record is set aside anyway',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    if (now.RecordProblem == null)\n',
+     b'                    if (now.RecordProblem == "\\0")\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 a set-aside's yes rechecks the damage: a record repaired while asked is not set aside"),
+    # bl/c r6: the set-aside's yes is not bound to the damage it was asked about: RETIRED (CLOSED-VERIFIED), round three's second fixup: Ask's own comparison of the damage was subsumed by SetAside's, which reads the damage again while holding it still, right before the change; its case is 'bl/c r7: SetAside does not read the damage again before it retires the record', which grades this leg too.
+    ('bl/c r6: Execute does not plan again under the lease',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (!string.Equals(now.Signature, plan.Signature, StringComparison.Ordinal))\n',
+     b'                if (now == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured again (marathon-1201 tick round four, r4b-r6, the regrade with items 1-4): a 4-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'tick variant: an edit between the question and the write stops the update and keeps the newest bytes',
+        'catalog install: R3 Execute compares the files to keep: a note new in a dropped folder stops the update, and the retry lists it',
+        'catalog install: R3 Execute plans again under the lease and writes nothing when the library changed since the plan',
+        'catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside',
+     )),
+    ('bl/c r6: the uninstall does not look again after its question',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    if (again == null || !string.Equals(again.Signature, survey.Signature, StringComparison.Ordinal))\n',
+     b'                    if (again == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: 1 an uninstall keeps the main file edited during its question'),
+    # ---- lane bl/c r15 ----
+    # Codex B's review of b12744db (marathon-1201 tick round six): an unreached row is observed through its member folder
+    # held as the library's own. "bl/c r15:" for one --only.
+    ('bl/c r15: a member folder that became a link is looked through',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (open.Result == CatalogActResult.NotAFile) return new CatalogLeft { Path = path, Reason = CatalogLeftReason.Link };\n',
+     b'                if (open.Result == CatalogActResult.NotAFile) return Observed(path, r, CatalogFiles.Observe(MemberPath(libraryRoot, r.Id, r.Name)));\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R6 a stop does not look through a member folder that became a link to elsewhere'),
+    ('bl/c r15: a member folder that cannot be opened is looked past',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                return new CatalogLeft { Path = path, Reason = CatalogLeftReason.Unreadable, Detail = open.Reason };\n',
+     b'                return Observed(path, r, CatalogFiles.Observe(MemberPath(libraryRoot, r.Id, r.Name)));\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R6 a stop whose member folder cannot be opened claims none of its files'),
+    ('bl/c r15: a member folder that is gone is reported',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (open.Result == CatalogActResult.AlreadyAbsent) return null;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R4 a stop does not list the files of a member folder that was already gone'),
+    # ---- lane bl/c r14 pane ----
+    # Codex B's review of 087f2d88 (marathon-1201 tick round five): the pane's error branch says what the set-aside did.
+    # "bl/c r14 pane:" for one --only.
+    ('bl/c r14 pane: the error branch says nothing of the set-aside',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'                string head = setAside + "Couldn\'t finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";\n',
+     b'                string head = "Couldn\'t finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): R5 a download stopped by an error after a set-aside says where the record was set aside'),
+    ('bl/c r14 pane: a set-aside is said where none happened',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (outcome.SetAsideAs == null) return "";\n',
+     b'            if (outcome.SetAsideAs == "x") return "";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): R5 a download stopped by an error after a set-aside says where the record was set aside'),
+    # ---- lane bl/c r13 ----
+    # Codex B's review of e7e08e36 (marathon-1201 tick round five): a stop reports each unreached row as it is on disk
+    # now, and the app's own rows left for the retry apart from the files for the user. "bl/c r13:" for one --only.
+    ('bl/c r13: an unreached row is reported from the plan, not from the disk',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    CatalogLeft now = Unreached(libraryRoot, r);\n',
+     b'                    CatalogLeft now = new CatalogLeft { Path = r.Id + "\\\\" + r.Name, Reason = CatalogLeftReason.NotYetRemoved };\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round five, r5a-r13): a 3-label owner; the stop's report is observed now
+     # (Unreached), so these are the legs this mutant fails.
+     # Measured again (round five, r5a2-r13, with the AlreadyAbsent note removed): a 4-label owner.
+     # Measured again (round six, r6-r13, the report observed through the member folder): a 6-label owner.
+     (
+        'catalog install: R4 a stop does not list the files of a member folder that was already gone',
+        "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
+        "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
+        'catalog install: R5 a stop reports an unreached file it cannot read, or that became a folder, as such',
+        'catalog install: R6 a stop does not look through a member folder that became a link to elsewhere',
+        'catalog install: R6 a stop whose member folder cannot be opened claims none of its files',
+     )),
+    ("bl/c r13: a changed row is reported as the app's for the retry",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    Reason = string.Equals(now.Hash, r.Sha256, StringComparison.OrdinalIgnoreCase) ? CatalogLeftReason.NotYetRemoved : CatalogLeftReason.Changed,\n',
+     b'                    Reason = CatalogLeftReason.NotYetRemoved,\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
+        "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
+     )),
+    ('bl/c r13: a row gone since the plan is still listed',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (now.State == CatalogFileState.Absent) return null;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (round five, r5a2-r13, with the AlreadyAbsent note removed): a 3-label owner.
+     # Measured again (round six, r6-r13, the report observed through the member folder): a 2-label owner.
+     (
+        "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
+        "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
+     )),
+    ('bl/c r13: a row that became a folder is not reported as one',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (now.State == CatalogFileState.NotAFile) return new CatalogLeft { Path = path, Reason = CatalogLeftReason.Link };\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R5 a stop reports an unreached file it cannot read, or that became a folder, as such'),
+    ('bl/c r13: a row in use is not reported in use',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                ? new CatalogLeft { Path = path, Reason = CatalogLeftReason.InUse }\n'
+     b'                : new CatalogLeft { Path = path, Reason = CatalogLeftReason.Unreadable, Detail = now.Reason };\n',
+     b'                ? new CatalogLeft { Path = path, Reason = CatalogLeftReason.Unreadable, Detail = now.Reason }\n'
+     b'                : new CatalogLeft { Path = path, Reason = CatalogLeftReason.Unreadable, Detail = now.Reason };\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R5 a stop reports an unreached file it cannot read, or that became a folder, as such'),
+    ("bl/c r13: the app's own rows are listed among the files for the user to remove",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            List<CatalogLeft> yours = left.FindAll(l => l.Reason != CatalogLeftReason.NotYetRemoved);\n',
+     b'            List<CatalogLeft> yours = left;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
+        "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
+     )),
+    # ---- lane bl/c r12 ----
+    # Codex B's review of d489e9b7 and REVIEW-tick-round3-c45.md (marathon-1201 tick round four): what a download says
+    # after a set-aside (a copy left, a set-aside carried through Execute), the whole answer when the status line clips it,
+    # and the plain delete taking companions off the screen only once admitted. "bl/c r12" for one --only.
+    ('bl/c r12: a set-aside that left its copy is said to have changed nothing',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (outcome.SetAsideLeft != null)\n'
+     b'                return "The damaged record of \xe2\x80\x9c" + display + "\xe2\x80\x9d was not set aside: " + outcome.Refusal + ".";\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed'),
+    ('bl/c r12: Ask does not say what a failed set-aside left',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    if (kept != null) outcome.SetAsideLeft = plan.Entry + "\\\\" + kept;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed'),
+    ('bl/c r12: Execute does not carry what Ask set aside',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (asked != null && done.SetAsideAs == null) done.SetAsideAs = asked.SetAsideAs;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside'),
+    ('bl/c r12: the plain delete takes companions off the screen before it is admitted',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+     b'            string directory = CompanionProvenance.SafeLibraryDirectory(typeId, libraryRoot);\n'
+     b'            IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);\n',
+     b'            string directory = CompanionProvenance.SafeLibraryDirectory(typeId, libraryRoot);\n'
+     b'            if (beforeDelete != null) beforeDelete(typeId);\n'
+     b'            IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R4 the plain delete takes companions off the screen only once it is admitted, before the folder goes'),
+    ('bl/c r12 pane: a clipped answer is not offered in full',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            if (!string.Equals(shown, full, StringComparison.Ordinal)) Inform(isUpdate ? "Update companion" : "Download companion", full);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): R4 a download's answer the status line clips is offered in full"),
+    ('bl/c r12 pane: the pane takes the companions off the screen before the delete is admitted',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);\n',
+     b'                RemoveFromScreen(id);\n'
+     b'                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): R4 a plain uninstall refused as busy leaves the companions on the screen; admitted, it takes them off before the folder goes'),
+    # ---- lane bl/c r11 ----
+    # Codex B's review of d489e9b7 (marathon-1201 tick round four): a stopped uninstall or cancel lists every planned
+    # removal it never reached, as the app's own file left for the retry. "bl/c r11:" for one --only.
+    ('bl/c r11: a stop does not list what it never reached',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-pointed in round five: the unreached rows are observed and added one by one.
+     b'                    if (now != null) outcome.Left.Add(now);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round five, r5a-r11): a 7-label owner; the stop's report is observed now
+     # (Unreached), so these are the legs this mutant fails.
+     # Measured again (round six, r6-r11, the report observed through the member folder): a 9-label owner.
+     (
+        'catalog install: R4 an uninstall that stops lists the files it never reached as left for the retry, and the retry removes them',
+        'catalog install: R4 a cancel that stops lists the files it never reached as left for the retry',
+        "catalog install: R4 a stop after earlier removals lists only what it never reached, apart from the user's files",
+        'catalog install: R4 an uninstall stopped by a failure part way lists the files it never reached',
+        "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
+        "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
+        'catalog install: R5 a stop reports an unreached file it cannot read, or that became a folder, as such',
+        'catalog install: R6 a stop does not look through a member folder that became a link to elsewhere',
+        'catalog install: R6 a stop whose member folder cannot be opened claims none of its files',
+     )),
+    ('bl/c r11: a removal reached is not noted',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    Step(seams, "remove:" + id);\n'
+     b'                    if (attempted != null) attempted.Add(r.File);\n',
+     b'                    Step(seams, "remove:" + id);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round five, r5a-r11): a 2-label owner; the stop's report is observed now
+     # (Unreached), so these are the legs this mutant fails.
+     (
+        'catalog install: R4 an uninstall that stops lists the files it never reached as left for the retry, and the retry removes them',
+        'catalog install: R4 a cancel that stops lists the files it never reached as left for the retry',
+     )),
+    # bl/c r11: a member folder already gone is not noted: RETIRED (CLOSED-VERIFIED), round five: the note it removed is gone too, subsumed by Unreached, which observes each unreached row and lists nothing for a file that is absent; its leg is graded by 'bl/c r13: a row gone since the plan is still listed'.
+    ('bl/c r11: a failure part way is not caught',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                catch (Exception ex) { stop = ex.Message; }\n',
+     b'                catch (Exception ex) { stop = ex.Message; throw; }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R4 an uninstall stopped by a failure part way lists the files it never reached'),
+    ('bl/c r11: the reason left for a retry is worded otherwise',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                case CatalogLeftReason.NotYetRemoved: return "written by the app and still as it wrote it, not removed yet because the removal stopped first; running it again removes it if it is still unchanged";\n',
+     b'                case CatalogLeftReason.NotYetRemoved: return "not removed";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: S4 each reason in the closed set is worded as the design says'),
+    # ---- lane bl/c r10 ----
+    # Codex B's review of feddb663 (marathon-1201 tick round three): a copy whose folder cannot be opened is neither
+    # verified nor removed, and the answer says so without claiming where it is. "bl/c r10:" for one --only.
+    ('bl/c r10: a copy whose folder is gone is said to be still there',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (open.Folder == null) return "the app could not verify or remove the copy created as " + shown + " (" + open.Reason + ")";\n',
+     b'            if (open.Folder == null) return "the copy it made is still there as " + shown + " (" + entryId + " " + open.Reason + ")";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside whose folder was moved after the copy says the copy could not be verified or removed'),
+    # ---- lane bl/c r9 ----
+    # Codex B's review of ee875b4f (marathon-1201 tick round three): an undone set-aside claims a complete undo only when
+    # its copy is confirmed gone, names a copy left (in use) or edited (unverified), at each of the three places a
+    # set-aside is undone. "bl/c r9:" for one --only.
+    ('bl/c r9: a copy that was not removed is taken as gone',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (gone.Succeeded) return null;\n',
+     b'                if (gone != null) return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r9, the regrade with items 1-4): a 5-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified',
+        'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside that cannot hold its damage still, with its copy open, says the copy is still there',
+        'catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed',
+     )),
+    ('bl/c r9: an edited copy is not named unverified',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (gone.Result == CatalogActResult.Changed) return "the copy it made, " + shown + ", was changed since it was made, so it was left there, unverified";\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified'),
+    ('bl/c r9: a copy still there is not named',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            return "the copy it made is still there as " + shown + " (" + reason + ")";\n',
+     b'            return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r9, the regrade with items 1-4): a 4-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside that cannot hold its damage still, with its copy open, says the copy is still there',
+        'catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed',
+     )),
+    ("bl/c r9: a failed retirement's undo claims a complete undo",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                        return Undo(entryId, libraryRoot, ref kept, consentSha, why);\n',
+     b'                        DropCopy(entryId, libraryRoot, kept, consentSha);\n'
+     b'                        kept = null;\n'
+     b'                        return why + ", so nothing was set aside and nothing was written";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r9, the regrade with items 1-4): a 3-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified',
+        'catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed',
+     )),
+    ("bl/c r9: a changed damage's undo claims a complete undo",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    return Undo(entryId, libraryRoot, ref kept, consentSha, "the record was repaired or changed while you were deciding");\n',
+     b'                    DropCopy(entryId, libraryRoot, kept, consentSha);\n'
+     b'                    return "the record was repaired or changed while you were deciding, so nothing was set aside and nothing was written";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r9, the regrade with items 1-4): a 3-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside whose folder was moved after the copy says the copy could not be verified or removed',
+        'catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed',
+     )),
+    ("bl/c r9: a failed hold's undo claims a complete undo",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                        return Undo(entryId, libraryRoot, ref kept, consentSha, "the record\'s conflict state could not be held still (" + ex.Message + ")");\n',
+     b'                        DropCopy(entryId, libraryRoot, kept, consentSha);\n'
+     b'                        return "the record\'s conflict state could not be held still (" + ex.Message + "), so nothing was set aside and nothing was written";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside that cannot hold its damage still, with its copy open, says the copy is still there'),
+    # ---- lane bl/c r8 ----
+    # Codex B's review of 536c5d35 (marathon-1201 tick round three): a valid record's pending operation read first, the
+    # selected unreleased-build record held through the replacement and its removal checked (undone, or said so), and
+    # the peer's confinement covering the lease's own folder. "bl/c r8:" for one --only.
+    ('bl/c r8: a damaged plan does not read the pending operation first',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (HasPendingOperation(read)) return read.Record.Pending.Operation;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a first install interrupted at its commit stays an install through a set-aside'),
+    ('bl/c r8: a retried plan does not read the pending operation first',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            plan.Operation = HasPendingOperation(plan.Record) ? plan.Record.Record.Pending.Operation : hadInstall ? "update" : "install";\n',
+     b'            plan.Operation = hadInstall ? "update" : "install";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a retried first install interrupted at its commit is still an install'),
+    ("bl/c r8: the unreleased build's record is not held through the replacement",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (!string.Equals(file, RecordFileName, StringComparison.OrdinalIgnoreCase) && !names.Contains(file)) names.Add(file);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        "catalog install: R3 an unreleased build's record is held still while it is set aside",
+        'catalog install: R3 a set-aside that cannot hold its damage still, with its copy open, says the copy is still there',
+     )),
+    ("bl/c r8: the unreleased build's record's removal is not checked",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    if (!retired.Succeeded)\n',
+     b'                    if (retired == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r8, the regrade with items 1-4): a 5-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        "catalog install: R3 an unreleased build's record changed before its removal undoes the set-aside",
+        'catalog install: R3 a set-aside it cannot take back keeps its copy and says so',
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified',
+        'catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed',
+     )),
+    ('bl/c r8: a set-aside it could not take back says nothing was set aside',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                        if (undone != null)\n'
+     b'                            return why + ", and the fresh record could not be taken back (" + undone + "); its copy is kept as " + kept;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside it cannot take back keeps its copy and says so'),
+    ('bl/c r8: the peer does not check the lease folder',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickVariantSelfTest.Rule.cs"),
+     b'            return string.Equals(realLocks, wantLocks, StringComparison.OrdinalIgnoreCase);\n',
+     b'            return realLocks != null || wantLocks != null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 the peer's confinement covers the library's lease folder"),
+    # ---- lane bl/c r7 ----
+    # Codex B's review of 80ca4d63 (marathon-1201 tick round three): the set-aside bound to its damage through the change,
+    # the files to keep in the plan's comparison, the operation before a damaged plan returns, and the peer confined to
+    # this run's fixture by real path. "bl/c r7:" for one --only.
+    ('bl/c r7: SetAside does not read the damage again before it retires the record',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (!string.Equals(DamageSignature(entryId, libraryRoot), damageSeen, StringComparison.Ordinal))\n'
+     b'                {\n'
+     b'                    return Undo',
+     b'                if (damageSeen == null)\n'
+     b'                {\n'
+     b'                    return Undo',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R3 a conflict repaired just before SetAside keeps the healthy installed record',
+        "catalog install: R3 a set-aside's yes is bound to the damage it was asked about",
+        'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside whose folder was moved after the copy says the copy could not be verified or removed',
+     )),
+    ('bl/c r7: the damage evidence is not held still through the retirement',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    try { held.Add(new FileStream(MemberPath(libraryRoot, entryId, name), FileMode.Open, FileAccess.Read, FileShare.Read)); }\n',
+     b'                    try { held.Add(new FileStream(MemberPath(libraryRoot, entryId, name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)); }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R3 the damage that authorized a set-aside is held still while the record is retired',
+        "catalog install: R3 an unreleased build's record is held still while it is set aside",
+     )),
+    ("bl/c r7: the plan's comparison leaves out the files to keep",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                foreach (CatalogLeft l in Left) sb.Append("\\nL ").Append(l.Path.ToLowerInvariant()).Append(\'|\').Append(l.Reason).Append(\'|\').Append(l.Detail);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 Execute compares the files to keep'),
+    ('bl/c r7: the operation is decided only after a damaged plan returns',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            plan.Operation = OperationOf(plan.Record, libraryRoot, plan.Entry);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside records the operation it was for'),
+    ('bl/c r7: the peer trusts the lexical path',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickVariantSelfTest.Rule.cs"),
+     b'            if (!string.Equals(realFixture, realTemp.TrimEnd(\'\\\\\') + "\\\\" + Path.GetFileName(fixture), StringComparison.OrdinalIgnoreCase) ||\n'
+     b'                !string.Equals(realLibrary, realFixture + "\\\\library", StringComparison.OrdinalIgnoreCase))\n',
+     b'            if (realFixture == null || realLibrary == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 the peer acts only inside this run's fixture by real path"),
+    ('bl/c r7: the peer writes over an existing result',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickVariantSelfTest.Rule.cs"),
+     b'                using (var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None)) file.Write(bytes, 0, bytes.Length);\n',
+     b'                using (var file = new FileStream(output, FileMode.Create, FileAccess.Write, FileShare.None)) file.Write(bytes, 0, bytes.Length);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: R3 the peer acts only inside this run's fixture by real path"),
+    # ---- lane bl/c r6 pane ----
+    # Codex B's review of 70a14189 (marathon-1201 tick round three): partial results shown in full, the set-aside's
+    # refusal text, and the one locked plain-folder delete. "bl/c r6 pane:" for one --only.
+    ("bl/c r6 pane: an incomplete uninstall's result has no list",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-pointed in round five: the list is AppendLeft's.
+     b'            AppendLeft(sb, outcome.Left, libraryRoot);\n',
+     b'            if (outcome.Complete) AppendLeft(sb, outcome.Left, libraryRoot);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r6p, the regrade with items 1-4): a 2-label owner; the legs
+     # added since also fail with this mutant.
+     # Measured again (marathon-1201 tick round five, r5a-r6p): a 3-label owner; the stop's report is observed now
+     # (Unreached), so these are the legs this mutant fails.
+     (
+        'catalog install: R3 an uninstall that stops part way says why once and lists every file it left, the sidecar included',
+        'catalog install: R4 an uninstall that stops lists the files it never reached as left for the retry, and the retry removes them',
+        "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
+     )),
+    ('bl/c r6 pane: the stopped uninstall repeats its retry sentence',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            outcome.Error = why;\n',
+     b'            outcome.Error = why + ". Nothing more was removed; Uninstall again to finish";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 an uninstall that stops part way says why once and lists every file it left'),
+    ('bl/c r6 pane: a stopped cancel lists nothing',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-pointed in round five: the list is AppendLeft's.
+     b'                AppendLeft(stopped, outcome.Left, libraryRoot);\n',
+     b'                if (outcome.Left.Count < 0) AppendLeft(stopped, outcome.Left, libraryRoot);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r6p, the regrade with items 1-4): a 2-label owner; the legs
+     # added since also fail with this mutant.
+     # Measured again (marathon-1201 tick round five, r5a-r6p): a 3-label owner; the stop's report is observed now
+     # (Unreached), so these are the legs this mutant fails.
+     (
+        'catalog install: R3 a cancel that stops part way lists every file it left',
+        'catalog install: R4 a cancel that stops lists the files it never reached as left for the retry',
+        "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
+     )),
+    ('bl/c r6 pane: a stopped download says nothing was changed after a set-aside',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (outcome.SetAsideAs != null)\n',
+     b'            if (outcome.SetAsideAs == "\\0")\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r6p, the regrade with items 1-4): a 2-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: R3 a download that stops after a set-aside says the record was set aside',
+        'catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside',
+     )),
+    ('bl/c r6 pane: the plain-folder delete takes no lease',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+     b'            IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);\n'
+     b'            if (lease == null) return CatalogTickInstall.BusyText;\n',
+     b'            IDisposable lease = new System.IO.MemoryStream();\n'
+     b'            if (lease == null) return CatalogTickInstall.BusyText;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r6p, the regrade with items 1-4): a 2-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: R4 the plain delete takes companions off the screen only once it is admitted, before the folder goes',
+        "catalog install: R3 a plain folder is deleted only under the library's lease, and never once it is a catalog install",
+     )),
+    ('bl/c r6 pane: the plain-folder delete does not classify the folder again',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+     b'                string refusal = CatalogRefusal(typeId, libraryRoot);\n'
+     b'                if (refusal != null) return refusal;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round four, r4b-r6p, the regrade with items 1-4): a 2-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: R4 the plain delete takes companions off the screen only once it is admitted, before the folder goes',
+        "catalog install: R3 a plain folder is deleted only under the library's lease, and never once it is a catalog install",
+     )),
+    ('bl/c r6 pane: an incomplete uninstall is not shown',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            if (outcome.Damaged || outcome.Left.Count > 0 || outcome.StillInstalled || (!outcome.Complete && outcome.Error != null))\n',
+     b'            if (outcome.Damaged || (outcome.Complete && (outcome.Left.Count > 0 || outcome.StillInstalled)))\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left'),
+    # ---- lane bl/c r5 pane ----
+    # The pane's catalog uninstall (design 4.1 items 1 and 10, A5, A6) graded by --wpf-options-selftest, and the module
+    # API's refusal (design 2.5) graded by --catalog-selftest. Neither flag loads a module. "bl/c r5 pane:" for one --only.
+    ('bl/c r5 pane: 2.5 the module API refuses nothing',
+     os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+     b'            if (kind.Kind == CatalogKind.NotCatalog) return null;\n',
+     b'            if (kind != null) return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round three, r3k-r5p, the regrade on e5971aba with the commit-4 fixup): a
+     # 2-label owner; the legs added since also fail with this mutant.
+     # Measured again (marathon-1201 tick round four, r4b-r5p, the regrade with items 1-4): a 3-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: R4 the plain delete takes companions off the screen only once it is admitted, before the folder goes',
+        "catalog install: R3 a plain folder is deleted only under the library's lease, and never once it is a catalog install",
+        'catalog install: 2.5 the module API refuses to uninstall a catalog install, a pack member included, and leaves a plain folder to its own uninstall',
+     )),
+    ('bl/c r5 pane: 1 the catalog uninstall also deletes the folder recursively',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            foreach (string removed in outcome.Removed) CompanionCatalog.Forget(removed);\n            _status.Text = CatalogTickInstall.StatusText(name, outcome);\n',
+     b'            foreach (string removed in outcome.Removed) CompanionCatalog.Forget(removed);\n            if (Directory.Exists(CompanionProvenance.SafeLibraryDirectory(id))) Directory.Delete(CompanionProvenance.SafeLibraryDirectory(id), true);\n            _status.Text = CatalogTickInstall.StatusText(name, outcome);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     # Measured (runs/c4-pane): a 2-label owner; the recursive delete also takes the tombstone entry's folder, so its
+     # card is gone as well.
+     # Measured again (marathon-1201 tick round three, r3k-pane1, the regrade on e5971aba with the commit-4 fixup): a
+     # 3-label owner; the legs added since also fail with this mutant.
+     (
+        "catalog uninstall (pane): 1 the pane's uninstall keeps the main file edited during its question, a sidecar and a set-aside record, and says so",
+        'catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left, the sidecar included',
+        'catalog uninstall (pane): A6 a kept file leaves a tombstone card with Clear and Show what was kept',
+     )),
+    ('bl/c r5 pane: A5 the result dialog has no Copy list',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            buttons.Children.Add(copy);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): A5 the result lists every file left'),
+    ('bl/c r5 pane: 10 a damaged cancel says nothing',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            if (outcome.Damaged || outcome.Left.Count > 0) Inform("Remove unfinished download", said);\n',
+     b'            if (!outcome.Damaged && outcome.Left.Count > 0) Inform("Remove unfinished download", said);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): 10 removing an unfinished download over a damaged record'),
+    ('bl/c r5 pane: A6 the tombstone card cannot show what was kept',
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b'            if (unfinished.State == CatalogUnfinishedState.Tombstone)\n            {\n                var show = ',
+     b'            if (unfinished.State == (CatalogUnfinishedState)99)\n            {\n                var show = ',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): A6 a kept file leaves a tombstone card'),
+    # ---- lane bl/c r5 ----
+    # The proven-files removal rule's engine (design 4.1 items 1-10, scope S1-S5, amendments A1, A2, A6, A7 and the
+    # adopted set-aside reservation; marathon-1201 tick lane, round two). Each mutant takes away one proof or one keeping
+    # step; graded by --catalog-selftest's "catalog install:" legs, rebuilding the host. "bl/c r5:" for one --only.
+    ('bl/c r5: 1b an emptied member folder is removed recursively',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-pointed in round three: the act moved into ActRemoval.
+     b'            foreach (string h in survey.Helpers) CatalogFiles.RemoveFolderIfEmpty(libraryRoot, h);\n',
+     b'            foreach (string h in survey.Helpers) if (Directory.Exists(CompanionProvenance.SafeLibraryDirectory(h, libraryRoot))) Directory.Delete(CompanionProvenance.SafeLibraryDirectory(h, libraryRoot), true);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 6-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two): a 7-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured again (marathon-1201 tick round four, r4b-r5, the regrade with items 1-4): a 8-label owner; the legs
+     # added since also fail with this mutant.
+     (
+        'catalog install: 1 an uninstall keeps the main file edited during its question, a sidecar in a member folder and a set-aside record, and lists each',
+        "catalog install: 2 an interruption before the first write adopts nothing: a cancel keeps and lists the planned helper's exact bytes; WITNESS after the helper's row it removes it",
+        'catalog install: 4 a member edited just before its removal is kept and listed as changed',
+        'catalog install: R3 a set-aside then a declined replace keeps an edited helper a member, after a restart and a later retry',
+        'catalog install: R4 an uninstall that stops lists the files it never reached as left for the retry, and the retry removes them',
+        "catalog install: A6 a pack uninstall with an edited helper leaves a tombstone naming it, and a fresh engine routes the helper's own uninstall to it, removing nothing",
+        "catalog install: A6 Clear removes the tombstone only when every folder it names is gone, the entry's own record family aside",
+        'catalog install: A7 a set-aside to a pack without an edited surviving helper keeps it a member of the entry, never removed',
+     )),
+    ("bl/c r5: 1c the listing treats every record-family name in the entry folder as the app's own",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (isEntry && topFile && string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase)) continue;\n',
+     b'                if (isEntry && topFile && IsRecordFamily(name)) continue;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: 1 an uninstall keeps the main file edited during its question, a sidecar in a member folder and a set-aside record'),
+    ('bl/c r5: 2 ProvenSha also reads the planned ids',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            foreach (CatalogWrittenRow row in record.Written)\n'
+     b'                if (string.Equals(row.File, file, StringComparison.OrdinalIgnoreCase)) return row.Sha256;\n'
+     b'            return null;\n',
+     b'            foreach (CatalogWrittenRow row in record.Written)\n'
+     b'                if (string.Equals(row.File, file, StringComparison.OrdinalIgnoreCase)) return row.Sha256;\n'
+     b'            if (record.Pending != null) foreach (CatalogPackFile p in record.Pending.Planned) if (string.Equals(p.Id + "/" + FileName, file, StringComparison.OrdinalIgnoreCase)) return p.Sha256;\n'
+     b'            return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        "catalog install: 2 an interruption before the first write adopts nothing: a cancel keeps and lists the planned helper's exact bytes; WITNESS after the helper's row it removes it",
+        'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
+        "catalog install: A7 a member replace whose file changed before reconciliation keeps the backup and drops that file's row",
+     )),
+    ("bl/c r5: 4 a raced replace's kept copy is not listed",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (act.Kept != null)\n'
+     b'                outcome.Left.Add(new CatalogLeft\n',
+     b'            if (act.Kept == "never")\n'
+     b'                outcome.Left.Add(new CatalogLeft\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'catalog install: 4 a replace raced after its last check keeps the displaced copy as .kept-1 and lists it',
+        'catalog install: A7 an approved replacement keeps the old bytes as .kept-1 and lists them',
+     )),
+    ('bl/c r5: 4w at the replace the check after the intent callback is gone',
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'                    CatalogFileObservation last = Observe(name);\n'
+     b'                    if (!last.SameAs(expected))\n',
+     b'                    CatalogFileObservation last = Observe(name);\n'
+     b'                    if (last == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: WriteIfUnchanged writes nothing over a file changed in its intent callback'),
+    ('bl/c r5: 5 a written row is persisted before its crash point',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File));\n'
+     b'                string persisted = guard.Write(record, seams, outcome.Left);\n',
+     b'                string persisted = guard.Write(record, seams, outcome.Left);\n'
+     b'                Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File));\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: 5 a crash between a write and its row leaves that file unproven'),
+    ('bl/c r5: 5 the migrated stamp rows are dropped when the record opens',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (plan.ValidRecord == null) foreach (CatalogWrittenRow r in plan.LegacyRows) record.Written.Add(r.Clone());\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        "catalog install: 5 a migration interrupted after the helper's row resumes asking nothing and finishes with exactly the rows it wrote",
+        'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
+     )),
+    ('bl/c r5: 6 the record is checked only at the start of a removal',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    stop = guard.Check();\n'
+     b'                    if (stop != null) { stop += "; nothing more was removed"; break; }\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: 6 a record rewritten in a callback stops the very action it precedes'),
+    ("bl/c r5: 7 RecordGuard compares the record's status, not its bytes",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (now.SameAs(Expected)) return null;\n',
+     b'            if (now.State == Expected.State) return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (runs/c3-r5): a status-only compare is seen only where Check is the sole guard, before a removal (leg
+     # 6). Leg 7's change is refused a second time by the record write's own byte check (WriteIfUnchanged), so leg 7
+     # holds under this mutant; leg 7 part A's own guard is case 8.
+     'catalog install: 6 a record rewritten in a callback stops the very action it precedes'),
+    ('bl/c r5: 8 a set-aside renames whatever the record holds now',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-pointed in round three: SetAside reads the bytes through the handle that keeps them and compares them with
+     # the ones asked about; graded by the leg that changes the record after the checks under the lease.
+     b'                if (seen.State != CatalogFileState.Hashed || !string.Equals(seen.Hash, consentSha, StringComparison.OrdinalIgnoreCase))\n',
+     b'                if (seen.State != CatalogFileState.Hashed)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round three, r3k-r5, the regrade on e5971aba with the commit-4 fixup): a
+     # 2-label owner; the legs added since also fail with this mutant.
+     (
+        'catalog install: 8 a set-aside renames only the record its question was about: changed then yes renames nothing, no renames nothing; WITNESS yes renames it',
+        'catalog install: R3 SetAside sets aside only the bytes it was asked about, read through the handle that keeps them',
+     )),
+    # bl/c r5: 8 a set-aside runs while another operation holds the entry: RETIRED (CLOSED-VERIFIED), round three: the in-process busy set is replaced by the library's cross-process lease; its mutant is 'bl/c r6: lease removed from the set-aside', which grades both this leg and the two-process one.
+    ('bl/c r5: 9 an unreadable stamp reads as no stamp',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "its catalog stamp " + stamp };\n',
+     b'            return new CatalogEntryKind { Kind = CatalogKind.NotCatalog, Entry = id };\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: 9 a folder named catalog.sha256 is not a stamp, and not nothing'),
+    ("bl/c r5: 10 unfinished entries are recognised only by the record's name",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (family.Count == 0) continue;\n'
+     b'                bool setAside = false;\n',
+     b'                if (family.Count >= 0) continue;\n'
+     b'                bool setAside = false;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: 10 an offline cancel over a damaged or set-aside record removes nothing and says so'),
+    ('bl/c r5: S1 LegacyRecord ignores the stamp',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (family == null || family.Count > 0) return rows;\n'
+     b'            byte[] stamp;\n',
+     b'            if (family == null || family.Count >= 0) return rows;\n'
+     b'            byte[] stamp;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 8-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'tick variant: a classic install is an update on a host that reads the variant, and current on one below its floor',
+        'tick variant: the other members are written first and the main member last',
+        'tick variant: each member is written byte for byte, the stamp only beside the main member, and the record holds what was written',
+        "tick variant: the host's pack index resolves every member to the ids this install wrote",
+        'tick variant: an installed variant is current at its floor, and an update back to the classic file below it',
+        "catalog install: 5 a migration interrupted after the helper's row resumes asking nothing and finishes with exactly the rows it wrote",
+        'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
+        'catalog install: S1 a classic catalog install from before records follows the rule: its file and stamp go, a sidecar stays',
+     )),
+    ('bl/c r5: S1b a stamp proves its file without comparing the hash',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (main.State != CatalogFileState.Hashed || !string.Equals(main.Hash, text, StringComparison.Ordinal)) return rows;\n',
+     b'            if (main.State != CatalogFileState.Hashed) return rows;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: S1b a stamp that does not match its file proves nothing'),
+    ('bl/c r5: S2 record-family leftovers are ignored',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (family.Count > 0)\n'
+     b'                return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "its folder holds "',
+     b'            if (family.Count < 0)\n'
+     b'                return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "its folder holds "',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        'catalog install: 10 an offline cancel over a damaged or set-aside record removes nothing and says so',
+        'catalog install: S2 WITNESS a plain folder is NotCatalog, and one holding only a set-aside record is not',
+     )),
+    ('bl/c r5: S3 a drop removes a file that changed since the app wrote it',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                bool provenNow = now.State == CatalogFileState.Hashed && string.Equals(now.Hash, provenSha, StringComparison.OrdinalIgnoreCase);\n',
+     b'                bool provenNow = now.State == CatalogFileState.Hashed;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 4-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured (marathon-1201 tick round two): a 6-label owner; every label below fails with this mutant and no
+     # other.
+     # Measured again (marathon-1201 tick round three, r3k-r5, the regrade on e5971aba with the commit-4 fixup): a
+     # 7-label owner; the legs added since also fail with this mutant.
+     (
+        'catalog install: 1 an uninstall keeps the main file edited during its question, a sidecar in a member folder and a set-aside record, and lists each',
+        'catalog install: R3 a set-aside then a declined replace keeps an edited helper a member, after a restart and a later retry',
+        'catalog install: R3 a download that stops after a set-aside says the record was set aside',
+        'catalog install: S3 a dropped edited member is listed and kept, never asked about or removed, and stays a member of its entry',
+        "catalog install: A6 a pack uninstall with an edited helper leaves a tombstone naming it, and a fresh engine routes the helper's own uninstall to it, removing nothing",
+        "catalog install: A6 Clear removes the tombstone only when every folder it names is gone, the entry's own record family aside",
+        'catalog install: A7 a set-aside to a pack without an edited surviving helper keeps it a member of the entry, never removed',
+     )),
+    ('bl/c r5: S4 one reason is worded otherwise',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                case CatalogLeftReason.NotWritten: return "not written by the app";\n',
+     b'                case CatalogLeftReason.NotWritten: return "not written by this app";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured again (marathon-1201 tick round three, r3k-r5, the regrade on e5971aba with the commit-4 fixup): a
+     # 3-label owner; the legs added since also fail with this mutant.
+     (
+        'catalog install: R3 an uninstall that stops part way says why once and lists every file it left, the sidecar included',
+        'catalog install: R3 a cancel that stops part way lists every file it left',
+        'catalog install: S4 each reason in the closed set is worded as the design says',
+     )),
+    ('bl/c r5: S5 another copy of the pack is planned for removal again',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                        { plan.Shadowed.Add(w.Key + ": " + holder.TypeId); break; }\n',
+     b'                        { plan.Shadowed.Add(w.Key + ": " + holder.TypeId); plan.DropIds.Add(holder.TypeId); break; }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: S5 an install beside a Studio copy of the pack removes nothing there'),
+    ('bl/c r5: A1 a member card is uninstalled as its own entry',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            string entry = kind.Kind == CatalogKind.Member ? kind.Entry : id;\n',
+     b'            string entry = id;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        "catalog install: A1 a member card's uninstall routes to its main entry and uninstalls the pack under the rule",
+        "catalog install: A6 a pack uninstall with an edited helper leaves a tombstone naming it, and a fresh engine routes the helper's own uninstall to it, removing nothing",
+     )),
+    ('bl/c r5: A1 orphans are not looked for',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (facts != null && !string.IsNullOrEmpty(facts.PackId))\n',
+     b'            if (facts != null && facts == null)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: A1 an orphan under a damaged or absent main record, and a schema-2 folder, are Damaged'),
+    ('bl/c r5: A1 a schema-2 record family is not recognised as one',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (name.StartsWith(UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase) || name.StartsWith("." + UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))\n',
+     b'                if (name == "\\0")\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: A1 an orphan under a damaged or absent main record, and a schema-2 folder, are Damaged'),
+    ("bl/c r5: A2 a member's unresolved replace is not a conflict",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (record.Pending != null && record.Pending.Replacing.Count > 0) read.Conflict = true;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: A2 a crash right after a member's replace leaves a fresh engine in conflict"),
+    ("bl/c r5: A2 the record's intent file is not a conflict",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            read.Conflict = CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent ||\n'
+     b'                            CatalogFiles.Observe(Path.Combine(folder, IntentFileName)).State != CatalogFileState.Absent;\n',
+     b'            read.Conflict = CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        "catalog install: A2 a crash right after the record's replace is settled by a fresh engine, removing only the app's own earlier record",
+        "catalog install: A7 a record replace that displaced another writer's record stays in conflict for every fresh engine until a set-aside, after which the old rows prove nothing",
+     )),
+    ('bl/c r5: A7g reconciliation removes an approved backup that equals the old bytes',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    if (match && row.OldProof == "row")\n',
+     b'                    if (match)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: A2 a crash right after a member's replace leaves a fresh engine in conflict"),
+    ('bl/c r5: A6 the record is removed whatever survives',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-pointed in round three: the act moved into ActRemoval.
+     b'            if (survivors.Count > 0 || entryHoldsMore)\n',
+     b'            if (entryHoldsMore)\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (marathon-1201 tick round two): a 3-label owner; every label below fails with this mutant and no
+     # other.
+     (
+        "catalog install: A6 a pack uninstall with an edited helper leaves a tombstone naming it, and a fresh engine routes the helper's own uninstall to it, removing nothing",
+        "catalog install: A6 Clear removes the tombstone only when every folder it names is gone, the entry's own record family aside",
+        'catalog install: A7 a set-aside to a pack without an edited surviving helper keeps it a member of the entry, never removed',
+     )),
+    ('bl/c r5: A6 Clear ignores what else the entry folder holds',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-pointed in round three: the act moved into ActRemoval.
+     b"                if (name.Length == 0 || name.IndexOf('\\\\') >= 0 || !IsRecordFamily(name)) { entryHoldsMore = true; break; }\n",
+     b'                if (name.Length < 0) { entryHoldsMore = true; break; }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: A6 Clear removes the tombstone only when every folder it names is gone'),
+    ("bl/c r5: A7f an approved file's old bytes are treated as the app's own",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    act = folder.WriteIfUnchanged(w.Name, bytes, w.Observed, w.Proven, hooks);\n',
+     b'                    act = folder.WriteIfUnchanged(w.Name, bytes, w.Observed, true, hooks);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: A7 an approved replacement keeps the old bytes as .kept-1 and lists them'),
+    ('bl/c r5: A7h the stale member row is kept',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                        if (!match) record.Written.RemoveAll(w => string.Equals(w.File, row.File, StringComparison.OrdinalIgnoreCase));\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: A7 a member replace whose file changed before reconciliation keeps the backup and drops that file's row"),
+    ('bl/c r5: A7h the intent is cleared instead of becoming the conflict marker',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                        MarkConflict(folder, intentSeen.Hash);\n'
+     b'                        return null;\n',
+     b'                        folder.RemoveIfUnchanged(IntentFileName, intentSeen.Hash);\n'
+     b'                        return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: A7 a record replace that displaced another writer's record stays in conflict for every fresh engine"),
+    # bl/c r5: A7 the set-aside reservation is dropped: RETIRED (CLOSED-VERIFIED), round three: the reservation is no longer carried in memory but written into the fresh record by SetAside; its mutant is 'bl/c r6: the set-aside's reservation is not persisted', which grades both legs.
 )
 
 # ---- marathon-1201 lane sdraw: script-draw provenance, the converter's map/4 (CONTRACT v1.5 12.2) ----

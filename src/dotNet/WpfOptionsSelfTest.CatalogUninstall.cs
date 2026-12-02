@@ -1,0 +1,276 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace DesktopAICompanion
+{
+    internal static partial class WpfOptionsSelfTest
+    {
+        /// <summary>
+        /// The Companions pane's catalog uninstall under the proven-files rule (N-shipped-shimeji-tick-01, design 4.1 items
+        /// 1 and 10, amendments A5 and A6; marathon-1201 tick lane, round two): the pane's own UninstallPet and
+        /// RemoveUnfinished on a library inside this run's private data root, with CompanionsPaneControl.AskSeam answering
+        /// the question and InformSeam receiving the result dialog's text. Refused outright when the data root is not
+        /// overridden, because these legs write into the companion library.
+        /// </summary>
+        private static bool CatalogUninstallLegs(StringBuilder sb)
+        {
+            if (!AppPaths.IsDataRootOverridden)
+                return Check(sb, "catalog uninstall (pane): not run, because the data root is not overridden and the library would be the user's", false);
+            bool ok = true;
+            string library = AppPaths.LibraryPetsDirectory;
+            const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
+            const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
+            var created = new List<string>();
+            var informed = new List<string>();
+            Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
+            MethodInfo uninstall = paneType.GetMethod("UninstallPet", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo removeUnfinished = paneType.GetMethod("RemoveUnfinished", BindingFlags.Instance | BindingFlags.NonPublic);
+            byte[] bytes = new UTF8Encoding(false).GetBytes(Properties.Resources.animations);
+            byte[] edited = new UTF8Encoding(false).GetBytes(Properties.Resources.animations + "\n<!-- edited -->");
+            // Master's uninstall asks through a real message box, which would hang a headless run: the pane is driven only
+            // for an id KindOf calls a catalog install, and the leg fails instead of invoking it otherwise.
+            Func<string, bool> catalogKind = delegate (string id) { return CatalogTickInstall.KindOf(id, library).Kind != CatalogKind.NotCatalog; };
+            Func<string, string> install = delegate (string id)
+            {
+                var pet = new CatalogCompanion { Id = id, Name = id, Sha256 = CompanionProvenance.HashBytes(bytes) };
+                TickInstallPlan plan = CatalogTickInstall.PlanInstall(pet, null, library, null, true);
+                TickInstallOutcome done = CatalogTickInstall.Execute(plan, new Dictionary<string, byte[]> { { "", bytes } },
+                    CatalogConsent.To(plan), library, null, null);
+                created.Add(Path.Combine(library, id));
+                return done.Complete ? null : (done.Error ?? done.Refusal ?? "not complete");
+            };
+            try
+            {
+                Directory.CreateDirectory(library);
+                DesktopAICompanion.Wpf.CompanionsPaneControl.InformSeam = delegate (string title, string text) { informed.Add(text); };
+                var pane = new DesktopAICompanion.Wpf.CompanionsPaneControl();
+                ok &= Check(sb, "catalog uninstall (pane): UninstallPet and RemoveUnfinished are reachable", uninstall != null && removeUnfinished != null);
+                if (uninstall == null || removeUnfinished == null) return ok;
+
+                // Item 1 through the pane: the main file edited while the question is up, a sidecar and a set-aside record.
+                string recordedDir = Path.Combine(library, recorded);
+                string installedOne = install(recorded);
+                File.WriteAllText(Path.Combine(recordedDir, "notes.txt"), "mine");
+                File.WriteAllText(Path.Combine(recordedDir, CatalogTickInstall.RecordFileName + ".damaged"), "{ an earlier record");
+                // The main file edited before the question (an edit DURING it stops the uninstall under the lease, the
+                // engine's leg 1).
+                File.WriteAllBytes(Path.Combine(recordedDir, "animations.xml"), edited);
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question) { return true; };
+                informed.Clear();
+                if (catalogKind(recorded)) uninstall.Invoke(pane, new object[] { recorded, "WPF pet" });
+                string said = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                ok &= Check(sb, "catalog uninstall (pane): 1 the pane's uninstall keeps the main file edited during its question, a sidecar and a set-aside record, and says so (" +
+                    (installedOne ?? "installed") + "; " + said.Split('\n')[0] + ")",
+                    installedOne == null &&
+                    CompanionProvenance.HashFile(Path.Combine(recordedDir, "animations.xml")) == CompanionProvenance.HashBytes(edited) &&
+                    File.Exists(Path.Combine(recordedDir, "notes.txt")) && File.Exists(Path.Combine(recordedDir, CatalogTickInstall.RecordFileName + ".damaged")) &&
+                    said.IndexOf("is still installed", StringComparison.Ordinal) >= 0 &&
+                    said.IndexOf(recorded + "\\notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
+                    said.IndexOf(recorded + "\\" + CatalogTickInstall.RecordFileName + ".damaged (a damaged record the app set aside)", StringComparison.Ordinal) >= 0);
+
+                // A5: every file is listed (22 here, past bl/c's cap of 20), and the dialog scrolls and copies the whole text.
+                string manyDir = Path.Combine(library, many);
+                string installedMany = install(many);
+                for (int i = 1; i <= 22; i++) File.WriteAllText(Path.Combine(manyDir, "sidecar-" + i.ToString("00") + ".txt"), "mine");
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question) { return true; };
+                informed.Clear();
+                if (catalogKind(many)) uninstall.Invoke(pane, new object[] { many, "Many" });
+                string listed = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                int sidecars = 0;
+                for (int i = 1; i <= 22; i++)
+                    if (listed.IndexOf(many + "\\sidecar-" + i.ToString("00") + ".txt (not written by the app)", StringComparison.Ordinal) >= 0) sidecars++;
+                Window dialog = DesktopAICompanion.Wpf.CompanionsPaneControl.BuildLeftDialog("Uninstall companion", listed);
+                List<string> buttons = ButtonsIn(dialog.Content as DependencyObject);
+                TextBox box = FirstTextBox(dialog.Content as DependencyObject);
+                ok &= Check(sb, "catalog uninstall (pane): A5 the result lists every file left, 22 of 22, in a dialog that scrolls and offers Copy list (" +
+                    (installedMany ?? "installed") + "; " + sidecars + " listed; buttons " + string.Join(", ", buttons.ToArray()) + ")",
+                    installedMany == null && sidecars == 22 && box != null && box.Text == listed && box.IsReadOnly &&
+                    box.VerticalScrollBarVisibility == ScrollBarVisibility.Auto && buttons.Contains("Copy list") && buttons.Contains("OK"));
+                dialog.Close();
+
+                // Round three: an uninstall that stops part way (the main file held by another program that lets it be read)
+                // shows every file it left, the sidecar included, with the reason (Codex B's partial-uninstall fixture).
+                string partialDir = Path.Combine(library, partial);
+                string installedPartial = install(partial);
+                File.WriteAllText(Path.Combine(partialDir, "my-notes.txt"), "mine");
+                informed.Clear();
+                string partialThrew = null;
+                using (new FileStream(Path.Combine(partialDir, "animations.xml"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                    if (catalogKind(partial))
+                    {
+                        try { uninstall.Invoke(pane, new object[] { partial, "Partial" }); }
+                        catch (TargetInvocationException ex) { partialThrew = "threw " + (ex.InnerException ?? ex).GetType().Name; }
+                    }
+                string partialSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                ok &= Check(sb, "catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left, the sidecar included (" +
+                    (installedPartial ?? "installed") + "; " + (partialThrew ?? partialSaid.Split('\n')[0]) + ")",
+                    installedPartial == null && partialThrew == null && partialSaid.IndexOf("Couldn't finish uninstalling “Partial”", StringComparison.Ordinal) == 0 &&
+                    partialSaid.IndexOf(partial + "\\my-notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
+                    partialSaid.IndexOf(partial + "\\animations.xml (in use by another program", StringComparison.Ordinal) >= 0);
+
+                // Round four (Codex B's review of d489e9b7): an answer the status line clips is offered in full; a short one is
+                // not.
+                MethodInfo reportUnfinished = paneType.GetMethod("ReportUnfinished", BindingFlags.Instance | BindingFlags.NonPublic);
+                var status = (TextBlock)paneType.GetField("_status", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+                var clipped = new TickInstallOutcome
+                {
+                    Refusal = "the unreleased build's record changed while it was being set aside (Changed: catalog.pack.json holds other bytes " +
+                        "than the app expected), so nothing was set aside, but the copy it made is still there as dp-wpf-cat-clip\\catalog.pack.json.damaged " +
+                        "(InUse: catalog.pack.json.damaged is in use by another program; try again when it is closed)",
+                    SetAsideLeft = "dp-wpf-cat-clip\\catalog.pack.json.damaged",
+                };
+                string clippedFull = CatalogTickInstall.RefusalText("Clip", clipped);
+                informed.Clear();
+                reportUnfinished.Invoke(pane, new object[] { clipped, "Clip", false });
+                string clipSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                string clipStatus = status.Text;
+                informed.Clear();
+                reportUnfinished.Invoke(pane, new object[] { new TickInstallOutcome { Refusal = "you kept it" }, "Clip", false });
+                int shortInformed = informed.Count;
+                ok &= Check(sb, "catalog uninstall (pane): R4 a download's answer the status line clips is offered in full (" +
+                    clipStatus.Length + " of " + clippedFull.Length + " on the line; " + (clipSaid.Length == 0 ? "not offered" : "offered") + ")",
+                    clippedFull.Length > 200 && clipStatus.EndsWith("…", StringComparison.Ordinal) && clipStatus.Length < clippedFull.Length &&
+                    clipSaid == clippedFull && shortInformed == 0);
+
+                // Round five (Codex B's review of 087f2d88): a download that set the damaged record aside and was approved, then
+                // stopped on an error (the main file held by another program at the replace), says where the record was set
+                // aside, through the real ReportUnfinished; an error with no set-aside says nothing of one.
+                string setErrorDir = Path.Combine(library, setError);
+                string installedSetError = install(setError);
+                File.WriteAllText(Path.Combine(setErrorDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+                File.WriteAllBytes(Path.Combine(setErrorDir, "animations.xml"), edited);
+                var setErrorPet = new CatalogCompanion { Id = setError, Name = setError, Sha256 = CompanionProvenance.HashBytes(bytes) };
+                Func<TickInstallPlan> setErrorReplan = delegate { return CatalogTickInstall.PlanInstall(setErrorPet, null, library, null, true); };
+                TickInstallPlan setErrorPlan = setErrorReplan();
+                var setErrorAsked = new TickInstallOutcome();
+                CatalogConsent setErrorConsent = CatalogTickInstall.Ask(ref setErrorPlan, setErrorReplan, library, "Set aside",
+                    delegate (string question) { return true; }, setErrorAsked);
+                TickInstallOutcome setErrorRun = null;
+                if (setErrorConsent != null)
+                    using (new FileStream(Path.Combine(setErrorDir, "animations.xml"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                        setErrorRun = CatalogTickInstall.Execute(setErrorPlan, new Dictionary<string, byte[]> { { "", bytes } }, setErrorConsent,
+                            library, null, null, setErrorAsked);
+                informed.Clear();
+                if (setErrorRun != null) reportUnfinished.Invoke(pane, new object[] { setErrorRun, "Set aside", false });
+                string setErrorStatus = status.Text;
+                string setErrorSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                reportUnfinished.Invoke(pane, new object[] { new TickInstallOutcome { Error = "a plain failure" }, "Plain error", false });
+                string plainErrorStatus = status.Text;
+                ok &= Check(sb, "catalog uninstall (pane): R5 a download stopped by an error after a set-aside says where the record was set aside (" +
+                    setErrorStatus + "; " + plainErrorStatus + ")",
+                    installedSetError == null && setErrorRun != null && setErrorRun.Refusal == null && setErrorRun.Error != null &&
+                    setErrorAsked.SetAsideAs != null && File.Exists(Path.Combine(library, setErrorAsked.SetAsideAs)) &&
+                    setErrorStatus.IndexOf("was set aside as " + setErrorAsked.SetAsideAs, StringComparison.Ordinal) >= 0 &&
+                    (setErrorSaid.Length == 0 || setErrorSaid.IndexOf("was set aside as " + setErrorAsked.SetAsideAs, StringComparison.Ordinal) >= 0) &&
+                    plainErrorStatus.StartsWith("Couldn't finish downloading Plain error", StringComparison.Ordinal));
+
+                // A plain folder's uninstall refused because another instance holds the library's lease leaves the type's
+                // companions on the screen; admitted, it takes them off before the folder goes.
+                string plainDir = Path.Combine(library, plain);
+                Directory.CreateDirectory(plainDir);
+                created.Add(plainDir);
+                File.WriteAllBytes(Path.Combine(plainDir, "animations.xml"), bytes);
+                var screened = new List<string>();
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate (string id)
+                { screened.Add(id + (Directory.Exists(Path.Combine(library, id)) ? ":present" : ":gone")); };
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question) { return true; };
+                bool plainKind = CatalogTickInstall.KindOf(plain, library).Kind == CatalogKind.NotCatalog;
+                using (IDisposable held = CatalogTickInstall.AcquireLease(library))
+                    if (plainKind && held != null) uninstall.Invoke(pane, new object[] { plain, "Plain" });
+                int screenedWhileBusy = screened.Count;
+                string busyStatus = status.Text;
+                bool keptWhileBusy = Directory.Exists(plainDir);
+                if (plainKind) uninstall.Invoke(pane, new object[] { plain, "Plain" });
+                ok &= Check(sb, "catalog uninstall (pane): R4 a plain uninstall refused as busy leaves the companions on the screen; admitted, it takes them off before the folder goes (" +
+                    busyStatus + "; " + string.Join(", ", screened.ToArray()) + ")",
+                    plainKind && screenedWhileBusy == 0 && keptWhileBusy && busyStatus.IndexOf("Nothing was removed", StringComparison.Ordinal) == 0 &&
+                    screened.Count == 1 && screened[0] == plain + ":present" && !Directory.Exists(plainDir));
+
+                // Item 10 through the pane: removing an unfinished download whose record is damaged removes nothing and says so.
+                string damagedDir = Path.Combine(library, damaged);
+                Directory.CreateDirectory(damagedDir);
+                created.Add(damagedDir);
+                File.WriteAllText(Path.Combine(damagedDir, CatalogTickInstall.RecordFileName), "{ damaged");
+                File.WriteAllText(Path.Combine(damagedDir, "left.txt"), "a file it may have written");
+                informed.Clear();
+                removeUnfinished.Invoke(pane, new object[] { damaged });
+                string tenSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                ok &= Check(sb, "catalog uninstall (pane): 10 removing an unfinished download over a damaged record removes nothing, says why, and keeps its card (" +
+                    tenSaid.Split('\n')[0] + ")",
+                    tenSaid.IndexOf("is damaged", StringComparison.Ordinal) >= 0 && tenSaid.IndexOf("cannot be identified", StringComparison.Ordinal) >= 0 &&
+                    File.Exists(Path.Combine(damagedDir, "left.txt")) && File.ReadAllText(Path.Combine(damagedDir, CatalogTickInstall.RecordFileName)) == "{ damaged" &&
+                    CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == damaged && u.State == CatalogUnfinishedState.Damaged));
+
+                // A6: an uninstall that keeps a file leaves a tombstone, and the pane lists it with Clear and Show what was kept.
+                string tombDir = Path.Combine(library, tomb);
+                string installedTomb = install(tomb);
+                File.WriteAllText(Path.Combine(tombDir, "notes.txt"), "mine");
+                informed.Clear();
+                if (catalogKind(tomb)) uninstall.Invoke(pane, new object[] { tomb, "Tomb" });
+                paneType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(pane, null);
+                var grid = (Panel)paneType.GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+                FrameworkElement tombCard = null;
+                foreach (UIElement child in grid.Children)
+                {
+                    List<string> text = TextOf(child);
+                    if (text.Exists(t => t.IndexOf("“" + tomb + "” was uninstalled; some of its files were kept", StringComparison.Ordinal) >= 0))
+                        tombCard = child as FrameworkElement;
+                }
+                List<string> tombButtons = ButtonsIn(tombCard);
+                ok &= Check(sb, "catalog uninstall (pane): A6 a kept file leaves a tombstone card with Clear and Show what was kept (" +
+                    (installedTomb ?? "installed") + "; " + (tombCard == null ? "no card" : string.Join(", ", tombButtons.ToArray())) + ")",
+                    installedTomb == null && tombCard != null && tombButtons.Contains("Clear") && tombButtons.Contains("Show what was kept") &&
+                    File.Exists(Path.Combine(tombDir, "notes.txt")) && !File.Exists(Path.Combine(tombDir, "animations.xml")));
+            }
+            catch (Exception ex)
+            {
+                ok &= Check(sb, "catalog uninstall (pane): the legs threw " + ex.GetType().Name + ": " + (ex.InnerException ?? ex).Message, false);
+            }
+            finally
+            {
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = null;
+                DesktopAICompanion.Wpf.CompanionsPaneControl.InformSeam = null;
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = null;
+                CatalogTickInstall.ResetForSelfTest();
+                foreach (string dir in created) { try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch (Exception) { } }
+                bool gone = true;
+                foreach (string dir in created) if (Directory.Exists(dir)) gone = false;
+                ok &= Check(sb, "catalog uninstall (pane): the legs' library folders were removed", gone);
+            }
+            return ok;
+        }
+
+        /// <summary>The text of every Button under <paramref name="root"/>, by the logical tree (headless: no template).</summary>
+        private static List<string> ButtonsIn(DependencyObject root)
+        {
+            var found = new List<string>();
+            if (root == null) return found;
+            var button = root as Button;
+            if (button != null && button.Content is string) found.Add((string)button.Content);
+            foreach (object child in LogicalTreeHelper.GetChildren(root))
+            {
+                var d = child as DependencyObject;
+                if (d != null) found.AddRange(ButtonsIn(d));
+            }
+            return found;
+        }
+
+        private static TextBox FirstTextBox(DependencyObject root)
+        {
+            if (root == null) return null;
+            var box = root as TextBox;
+            if (box != null) return box;
+            foreach (object child in LogicalTreeHelper.GetChildren(root))
+            {
+                TextBox found = FirstTextBox(child as DependencyObject);
+                if (found != null) return found;
+            }
+            return null;
+        }
+    }
+}

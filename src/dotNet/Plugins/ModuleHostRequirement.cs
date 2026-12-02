@@ -74,7 +74,7 @@ namespace DesktopAICompanion.Plugins
         /// makes the comparison one of numbers, which is what a version requirement means. Anything else (an empty
         /// part, more than four, a part too large for an int) is still not a version.
         /// </summary>
-        private static bool TryParseVersion(string text, out Version version)
+        internal static bool TryParseVersion(string text, out Version version)
         {
             version = null;
             string prefix = NumericPrefix(text);

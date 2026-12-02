@@ -49,6 +49,8 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 }
 . (Join-Path $PSScriptRoot 'ContentCatalogAssets.ps1')
 . (Join-Path $PSScriptRoot 'AppCatalogParser.ps1')
+# A companion's tick variant as the repository lays it out: the generator reads it with the same helper.
+. (Join-Path $PSScriptRoot 'CompanionTickVariant.ps1')
 
 # EXECUTE THE TIMEOUT PATH, once, before anything depends on it.
 #
@@ -183,6 +185,14 @@ function Get-RelativePathFromUrl([string]$Url) {
 $checked = 0
 $problems = New-Object 'System.Collections.Generic.List[string]'
 
+# One field of a catalog object, or $null when it has none: strict mode makes a missing property a terminating error.
+function Get-CatalogField($Object, [string]$Name) {
+    if ($null -eq $Object) { return $null }
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
+}
+
 # try/finally from the FIRST cached child to the end of the loop: Get-CatalogAsset keeps one
 # `git cat-file --batch` child open across every asset (F208), and a throw anywhere while it is open
 # must not leave it holding the pack files for the rest of the gate. The two probe children above are
@@ -208,8 +218,26 @@ try {
     }
     $catalog = Get-Content -LiteralPath $catalogPath -Raw | ConvertFrom-Json
 
+    # Every member a companion's tick variant offers (N-shipped-shimeji-tick-01) is an asset like the classic file, held
+    # to its committed blob by the same loop, named "<companion id>/<member key>". Read through Get-CatalogField, because
+    # this file runs under Set-StrictMode and a malformed variant must come out as a problem, not as a crash.
+    $tickAssets = @(foreach ($pet in @($catalog.companions)) {
+        $tick = Get-CatalogField $pet 'tick'
+        if ($null -eq $tick) { continue }
+        foreach ($member in @(Get-CatalogField $tick 'members')) {
+            if ($null -eq $member) { continue }
+            [pscustomobject]@{
+                id     = [string](Get-CatalogField $pet 'id') + '/' + [string](Get-CatalogField $member 'key')
+                url    = [string](Get-CatalogField $member 'url')
+                sha256 = [string](Get-CatalogField $member 'sha256')
+                bytes  = Get-CatalogField $member 'bytes'
+            }
+        }
+    })
+
 foreach ($group in @(
         @{ Name = 'companion'; Items = @($catalog.companions) },
+        @{ Name = 'companion tick member'; Items = $tickAssets },
         @{ Name = 'pack';      Items = @($catalog.packs) },
         @{ Name = 'module';    Items = @($catalog.modules) })) {
     foreach ($item in $group.Items) {
@@ -305,6 +333,84 @@ if (@($controlOutcomes[1024].Lines | Where-Object { $_ -like "refused: module ""
 Write-Host ("  ok   the app-parser check can fail: a 1025-character description on '$controlId' is refused by name " +
             "and rule, and 1024 is not")
 
+# THE VARIANT CHECK MUST BE ABLE TO FAIL TOO (N-shipped-shimeji-tick-01). A refused tick variant keeps its entry, with the
+# classic file, so a parser that stopped reading variants would pass a broken one above in silence and the upgrade would
+# never arrive. Two copies of this catalog, its first companion carrying a synthetic one-member variant: with a malformed
+# member sha256 it must be refused naming the companion and the rule; with a well-formed one it must come out as the real
+# catalog did, with one more variant counted (or the same count, when that companion already had one).
+$tickControlPets = @(@($catalog.companions) | Where-Object { $null -ne $_ })
+if ($tickControlPets.Count -lt 1) {
+    throw "catalog.json lists no companion, so the app-parser check's tick-variant control cannot be built."
+}
+$tickControlId = [string]$tickControlPets[0].id
+$tickControlHad = $null -ne (Get-CatalogField $tickControlPets[0] 'tick')
+$tickControlDirectory = Join-Path ([IO.Path]::GetTempPath()) ('dp-catctl-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+New-Item -ItemType Directory -Path $tickControlDirectory -Force | Out-Null
+try {
+    $tickOutcomes = @{}
+    foreach ($tickSha in @('zz', ('0' * 64))) {
+        $copy = Get-Content -LiteralPath $catalogPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $variant = [pscustomobject]@{
+            minHostVersion = '1.13.0'
+            pack           = 'control-pack'
+            main           = 'Control'
+            members        = @([pscustomobject]@{
+                key = 'Control'; url = ($rawPrefix + "Companions/$tickControlId/tick/control.xml"); sha256 = $tickSha; bytes = 1 })
+        }
+        @($copy.companions)[0] | Add-Member -NotePropertyName 'tick' -NotePropertyValue $variant -Force
+        $copyPath = Join-Path $tickControlDirectory "catalog-tick-$($tickSha.Length).json"
+        [IO.File]::WriteAllText($copyPath, ($copy | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding($false)))
+        $tickOutcomes[$tickSha.Length] = Invoke-AppCatalogParse -RepoRoot $RepoRoot -CatalogPath $copyPath
+    }
+}
+finally { try { [IO.Directory]::Delete($tickControlDirectory, $true) } catch { } }
+$refusedTick = "refused: companion ""$tickControlId"": tick variant member 1 ""Control"" sha256 is not 64 hex characters, so the classic file is offered"
+if ($tickOutcomes[2].Passed -or @($tickOutcomes[2].Lines | Where-Object { $_ -eq $refusedTick }).Count -ne 1) {
+    throw ("The app-parser check cannot see a refused tick variant: a copy of catalog.json whose companion '$tickControlId' " +
+           "carries one with a malformed member sha256 was not refused naming it and the rule. It said: " + ($tickOutcomes[2].Lines -join ' | '))
+}
+$tickCountOf = { param($lines) $found = [regex]::Match([string]@($lines)[0], ' tick=(\d+)'); if ($found.Success) { [int]$found.Groups[1].Value } else { -1 } }
+$realTicks = & $tickCountOf $appParse.Lines
+$controlTicks = & $tickCountOf $tickOutcomes[64].Lines
+$expectedTicks = $realTicks + $(if ($tickControlHad) { 0 } else { 1 })
+if (@($tickOutcomes[64].Lines | Where-Object { $_ -like "refused: companion ""$tickControlId"": tick variant*" }).Count -ne 0 -or
+    $tickOutcomes[64].Passed -ne $appParse.Passed -or $realTicks -lt 0 -or $controlTicks -ne $expectedTicks) {
+    throw ("The app-parser check does not read a well-formed tick variant as the app does: a copy of catalog.json whose " +
+           "companion '$tickControlId' carries one did not come out as the real catalog did with $expectedTicks variant(s) " +
+           "counted (the real catalog counted $realTicks). It said: " + ($tickOutcomes[64].Lines -join ' | '))
+}
+Write-Host ("  ok   the app-parser check can fail on a tick variant: a malformed member sha256 on '$tickControlId' is refused by " +
+            "name and rule, and a well-formed one is read ($controlTicks variant(s) counted)")
+
+# THE LAYOUT'S HEADER READER READS EQUIVALENT HEADERS ALIKE (N-shipped-shimeji-tick-01, Codex's review). The header's
+# elements come in any order and with any whitespace (src/Resources/animations.xsd), and the first reader skipped a <pack>
+# written straight after another element's end tag, so the generator's answer depended on pretty-printing. Three spellings
+# of one header (compact with <pack> right after <features>, the same indented, and <pack> first) must give the same facts.
+$headerControlDirectory = Join-Path ([IO.Path]::GetTempPath()) ('dp-hdrctl-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+New-Item -ItemType Directory -Path $headerControlDirectory -Force | Out-Null
+$headerSpellings = [ordered]@{
+    compact  = '<?xml version="1.0" encoding="utf-8"?><animations xmlns="https://esheep.petrucci.ch/"><header><title>t</title><features>tick packs</features><pack id="control-pack" member="Control Key" role="main" hidden="false" /><clock>tick</clock></header></animations>'
+    indented = "<?xml version=""1.0"" encoding=""utf-8""?>`n<animations xmlns=""https://esheep.petrucci.ch/"">`n  <header>`n    <title>t</title>`n    <features>tick packs</features>`n    <pack id=""control-pack"" member=""Control Key"" role=""main"" hidden=""false"" />`n    <clock>tick</clock>`n  </header>`n</animations>`n"
+    first    = '<?xml version="1.0" encoding="utf-8"?><animations xmlns="https://esheep.petrucci.ch/"><header><pack id="control-pack" member="Control Key" role="main" hidden="false" /><title>t</title><features>tick packs</features></header></animations>'
+}
+$headerReads = @{}
+try {
+    foreach ($spelling in $headerSpellings.Keys) {
+        $headerPath = Join-Path $headerControlDirectory "$spelling.xml"
+        [IO.File]::WriteAllText($headerPath, $headerSpellings[$spelling], (New-Object Text.UTF8Encoding($false)))
+        try { $read = Read-CompanionTickHeader $headerPath; $headerReads[$spelling] = "$($read.PackId)|$($read.Member)|$($read.Role)" }
+        catch { $headerReads[$spelling] = 'refused: ' + $_.Exception.Message }
+    }
+}
+finally { try { [IO.Directory]::Delete($headerControlDirectory, $true) } catch { } }
+$headerWanted = 'control-pack|Control Key|main'
+$headerWrong = @($headerSpellings.Keys | Where-Object { $headerReads[$_] -cne $headerWanted })
+if ($headerWrong.Count -gt 0) {
+    throw ("The tick layout's header reader reads equivalent headers differently: " +
+           (($headerSpellings.Keys | ForEach-Object { "$_ -> $($headerReads[$_])" }) -join '; ') + ". Expected '$headerWanted' for each.")
+}
+Write-Host ("  ok   the tick layout's header reader reads a compact, an indented and a reordered header alike ($headerWanted)")
+
 # ---- membership, both directions --------------------------------------------------------------
 # A catalogued asset that no longer exists is caught above. This is the other half: an asset that
 # exists and is NOT catalogued, which is invisible to every user and fails nothing.
@@ -319,6 +425,41 @@ if ($missingCompanions.Count -gt 0) {
         "$($missingCompanions.Count) companion(s) exist under Companions\ but are absent from " +
         "catalog.json, so no user is offered them: " + (($missingCompanions | Sort-Object) -join ', ') +
         ". Re-run packaging\New-ContentCatalog.ps1.")
+}
+
+# TICK VARIANTS, both directions (N-shipped-shimeji-tick-01). A member document under Companions\<id>\tick that the
+# catalog does not offer is an upgrade nobody receives, and a variant whose floor, pack, main member or member set differs
+# from its layout is a catalog generated from something else. The layout is read by the generator's own helper
+# (CompanionTickVariant.ps1), and a layout it refuses is a problem here too. A catalogued member whose file is gone is
+# caught by the asset loop above.
+$tickLayouts = 0
+foreach ($companionDirectory in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'Companions') -Directory | Sort-Object Name)) {
+    $layout = $null
+    try { $layout = Get-CompanionTickLayout $companionDirectory.FullName }
+    catch { $problems.Add($_.Exception.Message); continue }
+    if ($null -eq $layout) { continue }
+    $tickLayouts++
+    $entry = @(@($catalog.companions) | Where-Object { $null -ne $_ -and ([string]$_.id) -ieq $layout.Id }) | Select-Object -First 1
+    if ($null -eq $entry) { continue }   # a companion absent from the catalog is reported by the membership check above
+    $tick = Get-CatalogField $entry 'tick'
+    if ($null -eq $tick) {
+        $problems.Add("Companions\$($layout.Id)\tick holds a tick variant that catalog.json does not offer. Re-run packaging\New-ContentCatalog.ps1.")
+        continue
+    }
+    $said = @()
+    if ([string](Get-CatalogField $tick 'minHostVersion') -cne $layout.Floor) { $said += "minHostVersion '$(Get-CatalogField $tick 'minHostVersion')' where variant.json says '$($layout.Floor)'" }
+    if ([string](Get-CatalogField $tick 'pack') -cne $layout.PackId) { $said += "pack '$(Get-CatalogField $tick 'pack')' where the members declare '$($layout.PackId)'" }
+    if ([string](Get-CatalogField $tick 'main') -cne $layout.Main) { $said += "main '$(Get-CatalogField $tick 'main')' where the main member is '$($layout.Main)'" }
+    $catalogMembers = @(@(Get-CatalogField $tick 'members') | Where-Object { $null -ne $_ } |
+        ForEach-Object { [string](Get-CatalogField $_ 'key') + ' -> ' + ([string](Get-CatalogField $_ 'url') -replace '^.*/', '') })
+    $layoutMembers = @($layout.Members | ForEach-Object { $_.Member + ' -> ' + $_.File })
+    if (($catalogMembers -join '|') -cne ($layoutMembers -join '|')) {
+        $said += "members [" + ($catalogMembers -join ', ') + "] where the layout holds [" + ($layoutMembers -join ', ') + "]"
+    }
+    if ($said.Count -gt 0) {
+        $problems.Add("companion '$($layout.Id)': the catalog's tick variant is not Companions\$($layout.Id)\tick: " +
+                      ($said -join '; ') + ". Re-run packaging\New-ContentCatalog.ps1.")
+    }
 }
 
 $diskPacks = @(
@@ -364,5 +505,5 @@ if ($problems.Count -gt 0) {
 }
 
 Write-Host ("Catalog integrity OK: $checked asset(s) hash to their catalog entry, " +
-            "$($diskCompanions.Count) companions and $($diskPacks.Count) packs all catalogued.") `
+            "$($diskCompanions.Count) companions ($tickLayouts with a tick variant) and $($diskPacks.Count) packs all catalogued.") `
     -ForegroundColor DarkGray

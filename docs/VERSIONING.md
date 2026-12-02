@@ -126,6 +126,23 @@ no stamp cannot be told apart from an edited one and is **not** assumed safe, so
 > and rejected: it would assert the file is unmodified, which is exactly the thing the stamp exists to not
 > guess at.
 
+A companion installed from the catalog now also keeps **`catalog.install.json`** in its folder: the record of every
+file the app wrote for it, each with the hash it read back after writing it (N-shipped-shimeji-tick-01). That record
+is what **Uninstall** goes by for a catalog-installed companion, a pack's hidden members included: it removes only the
+files the app can show it wrote and that are unchanged, and lists everything else (a file you edited, a file you
+added, a copy an update kept for you) with its reason, every one of them, with a Copy list button, also when the
+uninstall could not finish (a file in use by another program) and has to be run again: then each file of its own it
+did not get to is looked at again, and those that still hold what the app wrote are listed apart as not removed yet;
+the next Uninstall removes them if they are still unchanged, and a file you changed in the meantime is listed as yours
+and kept. Two instances of the app never change
+the companion library at the same moment through a catalog download, update, uninstall or cancel, or the deletion of a
+companion's folder: the second waits a moment and then says it is busy. (Companion Studio can still publish a
+companion meanwhile.) When something
+stays, the record stays too, as an "uninstalled; some files were kept" card with Clear, so the app still knows those
+folders belonged to the companion. A companion installed before records keeps its proof in `catalog.sha256`: the pair
+is removed only while the stamp matches the file. Companions made in Companion Studio or placed by hand carry neither
+and keep the uninstall they always had.
+
 `<header><version>` inside a companion's XML is a CONVERTER format marker: `0.1` (flat hub weights) up to the
 emitter's current `ConvertedFormatVersion`. The rungs, and the migration verb that moves a pet off each, are
 `FormatLadder` in [`PetEmitter.cs`](../tools/ShimejiConvert.Engine/Emit/PetEmitter.cs), with a comment on

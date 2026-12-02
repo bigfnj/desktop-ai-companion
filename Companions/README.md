@@ -37,6 +37,16 @@ There is no separate validator executable. The previous instructions here built 
 against a `.\Pets\` directory; neither has existed since the rename, and validation now lives in the app
 itself. To convert a Shimeji skin instead of authoring by hand, use `tools/ShimejiConvert`.
 
+## A tick variant beside the classic file
+
+A companion directory may also hold `tick/`: one document per member of a tick-runtime pack (breeding, opt-in window
+actions, interactions) and `tick/variant.json`, `{ "minHostVersion": "..." }`, the first app version that may install
+it. The catalog builder writes it under the entry's `tick` key and leaves `url`, `sha256` and `bytes` on the classic
+`animations.xml`, which an app below the floor, or one released before the variant existed, installs as it always did.
+Each member's pack id, member key and role come from the document's own header; its file name is only an address (a
+safe id). `packaging/CompanionTickVariant.ps1` reads the layout for both the builder and
+`packaging/Test-ContentCatalogIntegrity.ps1`; the design is under `bl/c` in `docs/DESIGN-REGISTER.md`.
+
 ## Contribution and rights requirements
 
 A proposed directory should have a unique, filesystem-safe name and contain:

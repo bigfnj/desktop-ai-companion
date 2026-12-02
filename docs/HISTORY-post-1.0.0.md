@@ -1960,6 +1960,24 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: AgentBroker 1.10.13 (2026-12-02)
+
+Over a direct local connection without a token, AgentBroker now delivers mail automatically only from a sender it can verify under your Windows account: a running Claude Code program signed by Anthropic, or a publisher-signed Codex engine installed with VS Code or Codex Desktop. Mail from an unverified direct caller without a token waits in the recipient's inbox for a manual read and wakes nothing. AgentBroker applies the existing rules for authenticated token callers and paired brokers before it checks a local sender's program (`56f647cf`, `0d1c7f6a`, `cac8409c`).
+
+A local sender can now get a waiting advisory when its message to a Codex chat has sat in the chat's wake queue for five minutes without the recipient's acknowledgement, while that chat stays eligible for wake (`8826cdb3`, `72dd2314`).
+
+For mail from a paired broker, this PC accepts a creation time up to ten minutes ahead of its own clock and refuses an otherwise valid message dated farther ahead with `sender_clock_ahead`. The receiving PC needs 1.10.13 for the ten-minute allowance, and the sending PC needs it to show that refusal by name (`6fbea782`).
+
+The new local inspect_codex_thread tool shows whether this PC lists a particular Codex chat and whether it is eligible to receive mail and whether it is eligible for wake when idle. An unlisted chat's capabilities read as unknown. The tool reads no mail and grants no wake permission, and whoami's no_native_session, caller_unresolved and caller_elevated errors now point to it (`07a2f2ee`).
+
+Seven AgentBroker test programs passed 4,846 assertions. Worker passed 2,740 and Network passed 382 in both ordinary and elevated runs. New minimums in `f0b0ee1c` are Core 782, Network 382 and Worker 2,740: removing the queued-wake advisory check, one private-address boundary row or the sender image checks dropped each harness below its minimum (781, 381 and 2,728). The 44.8-minute source gate on version commit `e780b606` failed its freshness check because the published payload and catalog still offered 1.10.12 and six other modules were waiting for their next republish. Three offline script checks also failed for reasons outside this release: two mutation patterns that master has since re-pointed, and a dispatch test that fails when PowerShell wraps a long message at the console width.
+
+Two separate builds of `e780b606`, one of them by Codex, produced byte-identical 357-file ZIPs of 51,802,287 bytes (SHA-256 prefix `4d861e4c`). In a private portable host the packaged module passed 824 assertions and all nine host checks.
+
+The payload commit `ddf9fa7f` published the ZIP and `2eeb9d43` advertised it in the catalog. Merge `ba19c07c` carried both onto master after a check confirmed that none of master's twelve newer commits touched AgentBroker's sources or the publish scripts. At 5:15 a.m. Pacific on December 2 the public catalog listed 1.10.13 and the ZIP at its address matched the qualified archive byte for byte.
+
+CI on `ba19c07c` failed twice. The first attempt stopped at the module self-tests on an intermittent Remembrance captions check that found its transcript file in use. On the second attempt, the x64 job ran for 44 minutes 33 seconds. The Release build, regression tests, AgentBroker harnesses, product and module self-tests, and companion checks passed. The only failure was payload freshness. AgentBroker's ZIP and stamps passed, but six other modules still needed the planned 1.10.14 republish. CI then skipped the catalog check, template build, MSI build, package creation and artifact upload. The catalog integrity check, run by hand on `ba19c07c`, passed for 220 assets. [GitHub Actions run 46886708028](https://github.com/bigfnj/desktop-ai-companion/actions/runs/46886708028)
+
 ## 🚢 Released: Remembrance 2.12.0 (2026-11-30)
 
 Reading Teams captions ships off. This release has no Teams layout profile, so turning the switch on cannot read captions from a live meeting. Recordings follow their usual transcription settings. Before a recording, the Captions row explains the limitation with the switch on or off (`f008fbe3`, `0f009a9a`). Live caption support remains open until the owner and lead collect the layout on the work PC and verify the resulting profile in a real meeting. The structure-only probe runs once for each caption placement in use, and its output is reviewed on that PC before sharing. [Teams layout probe](../tools/remembrance/Describe-TeamsCaptions.ps1)
