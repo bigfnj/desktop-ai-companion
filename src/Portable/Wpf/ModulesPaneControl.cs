@@ -1099,7 +1099,10 @@ namespace DesktopAICompanion.Wpf
         /// are two facts, which are equal for every module the pane installed itself (F-A35).</summary>
         private async Task<string> StageUpdateAsync(CatalogModule module, string folder, CancellationToken token)
         {
-            string installDir = SafeModuleDir(folder);   // validates the folder name, and where it will land
+            // The PHYSICAL folder, validated as one (a direct child of the modules root, any name the loader accepts, spaces
+            // included), not through SafeModuleDir's catalog-id rule, which refused a module loaded from "My Module" with
+            // "Unsafe module id" (F-A35 rework, Codex A). Catalog ids keep their strict check where they name a download.
+            string installDir = DesktopAICompanion.Plugins.ModuleUpdateDirectories.Child(ModulesRoot(), folder, string.Empty);
             if (!Directory.Exists(installDir))
                 throw new InvalidDataException(module.Name + " is not installed.");
 

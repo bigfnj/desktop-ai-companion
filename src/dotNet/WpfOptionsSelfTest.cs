@@ -2110,6 +2110,50 @@ namespace DesktopAICompanion
                     ", beta.staged " + stagedInBeta(all) + ", marked " + string.Join(",", all.MarkedIds()) + ")",
                     updateAll != null && all.Downloads.Contains("alpha") && !all.Downloads.Contains("beta") &&
                     stagedInBeta(all) == "alpha 2.0.0" && all.StagedHolds("gamma", "Gamma", "1.1.0") && all.MarkedAre("beta", "gamma"));
+
+                // F-A35 rework (Codex A): the folder is a PHYSICAL name the loader accepts, spaces included, and is validated
+                // as one; "My Module" was refused before the download with "Unsafe module id" by the catalog-id rule.
+                Func<bool, ModulesPaneProbe> alphaInMyModule = delegate (bool withGamma)
+                {
+                    var probe = new ModulesPaneProbe(root, withGamma ? "spaced-all" : "spaced-row");
+                    string spaced = Path.Combine(probe.ModulesRoot, "My Module");
+                    Directory.CreateDirectory(spaced);
+                    File.WriteAllText(Path.Combine(spaced, "Alpha.dll"), "alpha 1.0.0");
+                    probe.Loaded["My Module"] = new ModuleInfo { Id = "alpha", Name = "Alpha", Version = "1.0.0" };
+                    probe.Available("alpha", "Alpha", "2.0.0");
+                    if (withGamma) probe.Offer("gamma", "Gamma", "1.0.0", "1.1.0");
+                    probe.Answer = delegate { return false; };
+                    probe.Build();
+                    return probe;
+                };
+                Func<ModulesPaneProbe, string> stagedInMyModule = delegate (ModulesPaneProbe probe)
+                {
+                    string file = Path.Combine(probe.StagingRoot, "My Module.staged", "Alpha.dll");
+                    return File.Exists(file) ? File.ReadAllText(file) : "-";
+                };
+                var spacedRow = alphaInMyModule(false);
+                System.Windows.Controls.Button spacedUpdate = ModulesPaneProbe.Find(spacedRow.Buttons(), "Update to v2.0.0");
+                if (spacedUpdate != null)
+                {
+                    ModulesPaneProbe.Press(spacedUpdate);
+                    PumpUntil(delegate { return !spacedRow.Pane.IsBusy && (spacedRow.MarkedIds().Length > 0 || spacedRow.Pane.StatusText.StartsWith("Couldn't", StringComparison.Ordinal)); }, 20000);
+                }
+                ok &= Check(sb, "alias-folder: the row stages alpha into a folder named with a space ('My Module') and marks it (" +
+                    "offered " + (spacedUpdate != null) + ", downloads " + string.Join(",", spacedRow.Downloads.ToArray()) + ", staged " +
+                    stagedInMyModule(spacedRow) + ", marked " + string.Join(",", spacedRow.MarkedIds()) + "; " + spacedRow.Pane.StatusText + ")",
+                    spacedUpdate != null && stagedInMyModule(spacedRow) == "alpha 2.0.0" && spacedRow.MarkedAre("My Module"));
+                var spacedAll = alphaInMyModule(true);
+                System.Windows.Controls.Button spacedUpdateAll = ModulesPaneProbe.UpdateAll(spacedAll.Buttons());
+                if (spacedUpdateAll != null)
+                {
+                    ModulesPaneProbe.Press(spacedUpdateAll);
+                    PumpUntil(delegate { return !spacedAll.Pane.IsBusy && spacedAll.MarkedIds().Length > 0; }, 20000);
+                    PumpUntil(delegate { return !spacedAll.Pane.IsBusy; }, 20000);
+                }
+                ok &= Check(sb, "alias-folder: Update all stages alpha into a folder named with a space ('My Module') too (" +
+                    "button " + (spacedUpdateAll == null ? "absent" : spacedUpdateAll.Content as string) + ", staged " + stagedInMyModule(spacedAll) +
+                    ", marked " + string.Join(",", spacedAll.MarkedIds()) + ")",
+                    spacedUpdateAll != null && stagedInMyModule(spacedAll) == "alpha 2.0.0" && spacedAll.MarkedAre("My Module", "gamma"));
             }
             catch (Exception ex)
             {

@@ -1274,6 +1274,13 @@ CASES = [
      "                                string folder = offers[toFetch[n]].Folder;   // where it lands, not the catalog id (F-A35)\n",
      "                                string folder = module.Id;\n",
      "wpf", "alias-folder: Update all stages alpha's payload into the folder it was loaded from"),
+    # F-A35 rework (Codex A): the physical folder is validated by the catalog-id rule again, so a folder named with a space
+    # is refused before the download. Row and Update all share StageUpdateAsync by design, so this one mutant carries the
+    # declared pair (the row case and the Update all witness): run alone, it fails both and nothing else.
+    ("pfhost: F-A35 spaced: the physical folder is validated as a catalog id again", MODULESPANE,
+     "            string installDir = DesktopAICompanion.Plugins.ModuleUpdateDirectories.Child(ModulesRoot(), folder, string.Empty);\n",
+     "            string installDir = SafeModuleDir(folder);\n",
+     "wpf", "alias-folder: the row stages alpha into a folder named with a space"),
     # A loaded module's own id is listed as a new install again.
     ("pfhost: F-A35 new: a loaded module's own id is offered as a new install again", MODULESPANE,
      "                if (info != null && !string.IsNullOrWhiteSpace(info.Id)) local.Add(info.Id.Trim());\n",
