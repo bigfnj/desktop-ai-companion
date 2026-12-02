@@ -33358,6 +33358,12 @@ CASES += (
      b'            if (double.IsNaN(dpiScale))\n',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Parity scenario: a dpiScale that is not finite is refused, 1e400 included"),
+    ("pfshim F-A28: no starter sid is read as another's child",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityScenarioRules.cs"),
+     b'            return Generated.IsMatch(sid.Substring(parent.Length));\n',
+     b'            return Generated.IsMatch(sid.Substring(parent.Length)) && sid.Length < 0;\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Parity scenario: a start companion inside another's birth namespace is refused"),
 )
 
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
