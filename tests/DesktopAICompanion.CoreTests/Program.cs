@@ -53,6 +53,7 @@ namespace DesktopAICompanion
                 Run("Settings lock-failure fallback", TestSettingsLockFailureFallback);
                 Run("Settings UTF-8 byte-order mark", TestSettingsUtf8ByteOrderMark);
                 Run("Settings merged random-drop pair", TestSettingsMergedRandomDropPair);
+                Run("Settings held primary is not corruption", TestSettingsHeldPrimaryIsNotCorruption);
                 Run("Tray questions: a press at or after the absolute deadline answers TimedOut", TestTrayQuestionDeadlinePress);
                 Run("Tray questions: a card that could not be shown is not reported as shown", TestTrayQuestionFailedShow);
                 Run("Tray questions: the Answer row's override admits only the question it chose", TestTrayQuestionPresentingOverrideScope);
@@ -1204,6 +1205,73 @@ namespace DesktopAICompanion
                     AssertEqual(0, reload.DurableWrites,
                         "The next load had to correct the merged random-drop pair with a write of its own (" + order + ").");
                 }
+        }
+
+        /// <summary>F-A32 (marathon 2026-12-01). Another program holding settings.json open for WRITE (a sync or backup client,
+        /// an editor) made the read fail with a sharing violation, and the store treated that exactly as malformed JSON: it
+        /// kept a "corrupt" copy, deleted the valid primary, restored the older backup into it and told the user the file
+        /// could not be read. Each holder below writes nothing. The settings must stay as they are on disk, the session must
+        /// not run on the backup, and nothing may be called corrupt; a reader that shares reading is the control.</summary>
+        private static void TestSettingsHeldPrimaryIsNotCorruption()
+        {
+            var holders = new[]
+            {
+                new { Name = "write, sharing read/write/delete", Access = FileAccess.Write, Share = FileShare.ReadWrite | FileShare.Delete },
+                new { Name = "read/write, sharing read/write", Access = FileAccess.ReadWrite, Share = FileShare.ReadWrite },
+            };
+            foreach (var holder in holders)
+            {
+                string directory = NewDirectory("settings-held-primary", holder.Access.ToString());
+                string path = Path.Combine(directory, "settings.json");
+                var writer = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument doc = writer.Load();
+                doc.Volume = 0.55;
+                AssertTrue(writer.Save(doc), "WITNESS: could not save the first value.");
+                doc.Volume = 0.8;
+                AssertTrue(writer.Save(doc), "WITNESS: could not save the second value.");
+                AssertEqual(0.55, (double)JsonNode.Parse(File.ReadAllText(writer.BackupPath, Encoding.UTF8))["volume"],
+                    "WITNESS: the backup does not hold the older 0.55, so a restore could not be told from a clean read.");
+                byte[] before = File.ReadAllBytes(path);
+
+                var held = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument whileHeld;
+                bool savedWhileHeld;
+                using (new FileStream(path, FileMode.Open, holder.Access, holder.Share))
+                {
+                    whileHeld = held.Load();
+                    savedWhileHeld = held.Save(whileHeld);
+                }
+                AssertTrue(whileHeld.Volume != 0.55,
+                    "A primary held open by another program (" + holder.Name + ") was treated as corrupt and the older backup (0.55) restored over it.");
+                AssertTrue(string.IsNullOrEmpty(held.LastRecoveryNotice),
+                    "A primary held open by another program (" + holder.Name + ") produced a recovery notice: " + held.LastRecoveryNotice);
+                AssertEqual(0, Directory.GetFiles(directory, "settings.corrupt-*").Length,
+                    "A primary held open by another program (" + holder.Name + ") was kept aside as a corrupt file.");
+                AssertTrue(held.IsReadOnlyFallback && !string.IsNullOrWhiteSpace(held.LastLoadWarning),
+                    "A primary held open by another program (" + holder.Name + ") did not leave the session in the read-only fallback with a warning.");
+                AssertFalse(savedWhileHeld, "The read-only session saved while the primary was held (" + holder.Name + ").");
+                AssertTrue(Convert.ToBase64String(before) == Convert.ToBase64String(File.ReadAllBytes(path)),
+                    "The held primary's bytes changed (" + holder.Name + ").");
+                AssertEqual(0.8, new AppSettingsStore(path, new string[0]).Load().Volume,
+                    "Once released, the primary no longer loads its own 0.8 (" + holder.Name + ").");
+            }
+
+            // WITNESS: a reader that shares reading does not stop the load, so the case above is the writer's handle and
+            // nothing else.
+            {
+                string directory = NewDirectory("settings-held-primary", "reader");
+                string path = Path.Combine(directory, "settings.json");
+                var writer = new AppSettingsStore(path, new string[0]);
+                AppSettingsDocument doc = writer.Load();
+                doc.Volume = 0.8;
+                AssertTrue(writer.Save(doc), "WITNESS: could not save the reader fixture.");
+                var read = new AppSettingsStore(path, new string[0]);
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    AssertEqual(0.8, read.Load().Volume, "WITNESS: a shared reader stopped the settings load.");
+                    AssertFalse(read.IsReadOnlyFallback, "WITNESS: a shared reader left the session read-only.");
+                }
+            }
         }
 
         private static void TestSettingsRandomDrop()

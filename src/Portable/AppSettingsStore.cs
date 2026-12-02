@@ -1023,8 +1023,17 @@ namespace DesktopAICompanion
             Missing,
             Loaded,
             Unreadable,
-            FutureSchema
+            FutureSchema,
+            // The file is there but could not be OPENED or read (marathon 2026-12-01, F-A32): another program holding it
+            // open for writing, a denied ACL, a device error. That says nothing about its content, so it is never treated
+            // as Unreadable, which keeps a "corrupt" copy, deletes the primary and restores the older backup over it.
+            Inaccessible
         }
+
+        // A sync or backup client usually holds settings.json for milliseconds, so the launch read is tried a few times
+        // before the session falls back to read-only (F-A32). About half a second in all, only when the open is refused.
+        private const int InaccessibleReadAttempts = 5;
+        private const int InaccessibleReadRetryMilliseconds = 100;
 
         private static readonly object ProcessLock = new object();
 
@@ -1145,6 +1154,17 @@ namespace DesktopAICompanion
             bool changed;
 
             ReadResult primaryResult = TryRead(_filePath, out loaded, out changed);
+            for (int attempt = 1; primaryResult == ReadResult.Inaccessible && attempt < InaccessibleReadAttempts; attempt++)
+            {
+                System.Threading.Thread.Sleep(InaccessibleReadRetryMilliseconds);
+                primaryResult = TryRead(_filePath, out loaded, out changed);
+            }
+            // Still held: the file is left exactly as it is and Load takes its read-only fallback, which says that changes
+            // may not be saved this session (F-A32). Nothing is called corrupt and the backup is not written over it.
+            if (primaryResult == ReadResult.Inaccessible)
+                throw new IOException(
+                    "The settings file could not be opened for reading (another program may be holding it open), " +
+                    "so it was left untouched: " + _filePath);
             if (primaryResult == ReadResult.Loaded)
             {
                 if (changed)
@@ -1254,6 +1274,9 @@ namespace DesktopAICompanion
                 _writesBlockedByFutureSchema = true;
                 return false;
             }
+            // A file that could not be opened cannot be merged with, and writing this caller's document whole over it
+            // would drop every field another instance saved (F-A32). The save fails and says so.
+            if (result == ReadResult.Inaccessible) return false;
 
             settings.Normalize();
             AppSettingsDocument target =
@@ -1297,6 +1320,23 @@ namespace DesktopAICompanion
                 }
                 changed = settings.Normalize();
                 return ReadResult.Loaded;
+            }
+            catch (FileNotFoundException)
+            {
+                settings = null;
+                return ReadResult.Missing;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                settings = null;
+                return ReadResult.Missing;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                // The open or the read failed, not the content (F-A32). The size limit and the strict decoder throw
+                // InvalidDataException and DecoderFallbackException, which are not IOExceptions, so they stay Unreadable.
+                settings = null;
+                return ReadResult.Inaccessible;
             }
             catch
             {

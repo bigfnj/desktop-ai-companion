@@ -33948,6 +33948,21 @@ CASES += (
      "a SendInput that inserted 1 of the 2 events is refused as a partial delivery, never a whole blink (0, 1 and 2 of 2)"),
 )
 
+# ---- lane 1201-pfhost ---- Codex A's phase F host slice 2 (F-A32..F-A45, marathon-1201). Named "pfhost: F-A<n> ..." so one
+# --only=pfhost runs the lane and --only="pfhost: F-A<n> " runs one finding. Each mutant puts the shipped defect back.
+CASES += (
+    # F-A32: a sharing violation on settings.json reads as malformed JSON again, so a held primary is kept aside as corrupt
+    # and the older backup restored over it.
+    ("pfhost: F-A32 a settings file another program holds open is called corrupt again",
+     APPSETTINGS_STORE,
+     b"            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)\n"
+     b"            {\n",
+     b"            catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && false)\n"
+     b"            {\n",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings held primary is not corruption"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
