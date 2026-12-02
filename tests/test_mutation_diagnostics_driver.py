@@ -178,6 +178,50 @@ class DiagnosticsDriverTests(unittest.TestCase):
             self.assertEqual(Path(folder, "Guarded.ps1").read_bytes(), b"guarded\n")
         return code, output.getvalue()
 
+    def score_wpf(self, expect, mutant_output,
+                  baseline=(True, "PASS: REMOVAL_PANE_MISSING_INSTALL_GUIDANCE\nRESULT=PASS\n")):
+        """One pane case: the unmutated run returns `baseline`, and the mutant's run fails printing `mutant_output`."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "Pane.cs").write_bytes(b"guarded\n")
+            cases = [("synthetic pane case", "Pane.cs", "guarded", "unguarded", "wpf", expect)]
+            output = io.StringIO()
+            with patch.object(self.harness, "ROOT", folder), \
+                 patch.object(self.harness, "RUN_TEMP", folder), \
+                 patch.object(self.harness, "EXE", os.path.join(folder, "absent.exe")), \
+                 patch.object(self.harness, "CASES", cases), \
+                 patch.object(self.harness, "run_gate", side_effect=AssertionError("no gate run")), \
+                 patch.object(self.harness, "run_wpf", side_effect=[baseline, (False, mutant_output)]), \
+                 patch.object(self.harness, "build_host", return_value=(True, "")), \
+                 contextlib.redirect_stdout(output):
+                code = self.harness.score(self.harness.parse_arguments([]))
+            # WITNESS: the target is restored whatever the verdict.
+            self.assertEqual(Path(folder, "Pane.cs").read_bytes(), b"guarded\n")
+        return code, output.getvalue()
+
+    def test_a_pass_line_naming_missing_is_not_another_failure(self):
+        # F-A48 (marathon 2026-12-01): the grader counted any column-0 line containing MISSING, and the pane self-test
+        # has printed "PASS: REMOVAL_PANE_MISSING_INSTALL_GUIDANCE" since e13dc5fd, so every pane case that fired alone
+        # read "(+1 other failures)". Found re-pointing F-A47's case, whose hand-run marker holds one FAIL line.
+        mutant = ("PASS: REMOVAL_PANE_MISSING_INSTALL_GUIDANCE\n"
+                  "FAIL: label one (captions)\n"
+                  "RESULT=FAIL\n")
+        code, console = self.score_wpf("label one", mutant)
+        self.assertRegex(console, r"FIRED\s+synthetic pane case\n\s+FAIL: label one \(captions\)\n",
+                         "diagnostics driver: a PASS line that names MISSING is not another failure")
+        self.assertNotIn("other failures", console)
+        self.assertEqual(code, 0)
+        # WITNESS: a genuine second failure is still counted.
+        code, console = self.score_wpf("label one", mutant.replace("RESULT=FAIL", "FAIL: label two\nRESULT=FAIL"))
+        self.assertIn("(+1 other failures)", console)
+        self.assertEqual(code, 0)
+        # WITNESS: a red baseline is refused and lists its failure, not a PASS line naming MISSING.
+        code, console = self.score_wpf(
+            "label one", mutant, baseline=(False, "PASS: X_MISSING_Y\nFAIL: red before\nRESULT=FAIL\n"))
+        self.assertIn("BASELINE NOT GREEN for 'wpf'", console)
+        self.assertIn("FAIL: red before", console)
+        self.assertNotIn("X_MISSING_Y", console)
+        self.assertEqual(code, 2)
+
     def test_a_word_wrapped_gate_failure_fires(self):
         # N-bd-w9-tests-harness-1-03: a gate case was matched one physical line at a time, so a fragment straddling
         # the console's word wrap of the thrown message read WRONG whatever the mutation did. Reproduced with the real

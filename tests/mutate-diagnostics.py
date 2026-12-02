@@ -1681,6 +1681,25 @@ def main():
             shutil.rmtree(RUN_TEMP, ignore_errors=True)
 
 
+def failure_line(ln):
+    """Whether one line of a check's output is a failing assertion: the baseline filter and the grader both ask this.
+
+    Column 0 only. PowerShell renders a thrown error over several lines and the wrapped CategoryInfo tail can itself end
+    in "failed.", which would otherwise be miscounted as a second assertion and hide the fact that exactly one fired.
+    The pane self-test's own summary line reads RESULT=FAIL, which is a restatement of the verdict rather than an
+    assertion; counting it would make every case look like it broke two things and hide a genuine second failure.
+    A PASS line is never a failure (F-A48, marathon 2026-12-01): "PASS: REMOVAL_PANE_MISSING_INSTALL_GUIDANCE" (since
+    e13dc5fd) contains MISSING, so every pane case read "(+1 other failures)" and a red baseline listed a passing check.
+    EXC: as well. A caught exception writes 'EXC: <type>: <message>' plus RESULT=FAIL and no FAIL line, so a case whose
+    fragment is not in the EXC text reads WRONG with the exception named, instead of WRONG with an empty 'got:' list.
+    """
+    if not ln or ln[:1].isspace() or ln.startswith("+"):
+        return False
+    if ln.startswith("RESULT=") or ln.startswith("PASS:"):
+        return False
+    return "FAIL" in ln or "EXC:" in ln or "MISSING" in ln or ln.rstrip().endswith("failed.")
+
+
 def score(args):
     fast = args.fast
     only = args.only
@@ -1731,10 +1750,7 @@ def score(args):
             # The gate's lines as thrown (unwrapped_lines), so a wrapped failure is listed whole and not as its tail.
             # Not the pane marker's: nothing wraps a file, and a FAIL line ending in a space must stay its own.
             failing = [ln.strip() for ln in (unwrapped_lines(text) if checker == "gate" else text.splitlines())
-                       if ln[:1] and not ln[:1].isspace() and not ln.startswith("+")
-                       and not ln.startswith("RESULT=")
-                       and ("FAIL" in ln or "EXC:" in ln or "MISSING" in ln
-                            or ln.rstrip().endswith("failed."))]
+                       if failure_line(ln)]
             # ...with ONE tolerated exception, added 2026-09-17. The doc-count invariants in
             # runtime-hardening-selftest.ps1 compare that file's own assertion count against the
             # number written in SMOKETEST.md, so a branch that ADDS an invariant has a legitimately
@@ -1805,21 +1821,7 @@ def score(args):
                 continue
             # The two checks report failure differently: the gate THROWS ("<name> failed."), so it stops
             # at the first one; the pane self-test prints "FAIL: <name>" for each and runs to the end.
-            def is_failure(ln):
-                # Column 0 only. PowerShell renders a thrown error over several lines and the wrapped
-                # CategoryInfo tail can itself end in "failed.", which would otherwise be miscounted as a
-                # second assertion and hide the fact that exactly one fired.
-                if not ln or ln[:1].isspace() or ln.startswith("+"):
-                    return False
-                # The pane self-test's own summary line reads RESULT=FAIL, which is a restatement of the
-                # verdict rather than an assertion; counting it would make every case look like it broke
-                # two things and hide a genuine second failure.
-                if ln.startswith("RESULT="):
-                    return False
-                # EXC: as well. A caught exception writes 'EXC: <type>: <message>' plus RESULT=FAIL
-                # and no FAIL line, so a case whose fragment is not in the EXC text reads WRONG with
-                # the exception named, instead of WRONG with an empty 'got:' list.
-                return "FAIL" in ln or "EXC:" in ln or "MISSING" in ln or ln.rstrip().endswith("failed.")
+            is_failure = failure_line
             if checker == "gate":
                 # A GATE case is graded the way mutate-hardening-guards.py grades the same script (RA-355):
                 # the fragment on ANY line that is not a PASS, with the non-zero exit (ok is False here) as
