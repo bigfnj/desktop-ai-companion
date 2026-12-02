@@ -114,7 +114,8 @@ WITNESSES = (
             "            var identity = binding.Identity;",
             "kernel path change before held-path verification at reinspection refuses by name before the auth frame"),
     Witness("kernel-elevation-admission", "tools/AgentBroker.ClaudeAdapter/KernelProcessImage.cs",
-            "            if (operations.IsElevated(process)) throw new Win32Exception(5);\n",
+            # Lane elevwake: the default open's refusal (OpenAllowingElevated is the only way past it).
+            "            if (elevated && !allowElevated) throw new ProcessElevationException(unknown: false);\n",
             "",
             "limited-query open success with an elevated token is counted and skipped by actual discovery before image trust (tolerant=False)",
             family="worker-kernel"),

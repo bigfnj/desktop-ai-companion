@@ -116,6 +116,12 @@ if (args.SequenceEqual(["--stdio-bridge-restart-only"]))
     try { await StdioBridgeRestartChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+// Lane elevwake (owner decision 2026-12-01): an elevated VS Code Codex engine is a wake target; every other caller still refuses.
+if (args.SequenceEqual(["--elevated-codex-only"]))
+{
+    try { await ElevatedCodexWakeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.SequenceEqual(["--stdio-initialize-only"]))
 {
     try { await StdioInitializeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
@@ -626,6 +632,7 @@ try
         await NativeStageEventChecks.RunAsync(Check);
         await StdioBridgeRestartChecks.RunAsync(Check);
         await StdioInitializeChecks.RunAsync(Check);
+        await ElevatedCodexWakeChecks.RunAsync(Check);
         await RuntimeLifecycleChecks.NativeEligibilityAsync(Check);
         await HttpRestartChecks.RunAsync(Check);
         await AdapterDiagnosticChecks.RunAsync(Check);

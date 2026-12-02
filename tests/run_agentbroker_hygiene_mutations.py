@@ -3049,7 +3049,108 @@ WITNESSES += tuple(
 WITNESSES += (Witness("stdio-startup-drop-control", STDIO_STARTUP_SOURCE, "worker", STDIO_STARTUP_GROUP,
                       (("catch (IOException error) when (initializing)", "catch (IOException error) when (!initializing)", 1),),
                       "STDIO_INITIALIZE_DROPPED_CONTROL: a worker exit during discovery retries and returns the next worker's refusal"),)
-EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 5
+EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 11  # lane elevwake R6: 5 -> 9 -> 11 (reviewed vocabulary), measured
+
+# Lane elevwake (owner decision 2026-12-01): a same-user ELEVATED VS Code Codex engine is a wake target, every other
+# KernelProcessImage caller keeps the refusal (R3), and a -32003 bridge refusal names its substage (R6). Measured 23 checks.
+ELEV_GROUP = ("--elevated-codex-only",)
+ELEV_ENGINE = "tools/AgentBroker.Worker/Adapters/CodexEngineImage.cs"
+ELEV_FILE = "tools/AgentBroker.Worker/Adapters/CodexImageFile.cs"
+ELEV_EVIDENCE = "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs"
+WITNESSES += tuple(
+    Witness("elevwake-" + case, source, "worker", group, ((old, new, 1),), label)
+    for case, source, group, old, new, label in (
+        ("codex-open-refuses", ELEV_ENGINE, ELEV_GROUP,
+         "try { return KernelProcessImage.OpenAllowingElevated(pid); }", "try { return new KernelProcessImage(pid); }",
+         "R3_CODEX_ENGINE_OPEN_ADMITS_ELEVATED (CodexEngineImage.cs): the Codex engine and parent open admits an elevated process and says so"),
+        ("claude-discovery-admits", "tools/AgentBroker.Worker/Adapters/ClaudeDiscoverySource.cs", ELEV_GROUP,
+         "this(processId => new KernelProcessImage(processId))", "this(processId => KernelProcessImage.OpenAllowingElevated(processId))",
+         "R3_CLAUDE_DISCOVERY_REFUSES_ELEVATED (ClaudeDiscoverySource.cs): Claude discovery still refuses an elevated process"),
+        ("native-peer-admits", "tools/AgentBroker.ClaudeAdapter/WindowsNativePeerConnection.cs", ELEV_GROUP,
+         "pid => new KernelProcessImage(pid)", "pid => KernelProcessImage.OpenAllowingElevated(pid)",
+         "R3_NATIVE_PEER_REFUSES_ELEVATED (WindowsNativePeerConnection.cs): the Claude native peer connection still refuses an elevated process"),
+        # Reworked after Codex A's review: an elevated sender needs this request's verified call identity (holder-bound).
+        ("sender-unbound-admits", ELEV_EVIDENCE, ELEV_GROUP,
+         "!(peerElevated || originElevated) || holderBound;", "true;",
+         "R5C_SENDER_ELEVATED_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an elevated bridge without a verified call identity stays mailbox-only"),
+        ("sender-identity-unverified-admits", ELEV_EVIDENCE, ELEV_GROUP,
+         "is CodexCallIdentity { Verified: true };", "is CodexCallIdentity;",
+         "R5C_SENDER_UNVERIFIED_IDENTITY_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): a call identity that failed verification gives an elevated sender nothing"),
+        ("sender-origin-ignored", ELEV_EVIDENCE, ELEV_GROUP,
+         "ElevatedSenderAllowed(peer.Elevated, origin.Elevated, holderBound)", "ElevatedSenderAllowed(peer.Elevated, false, holderBound)",
+         "R5C_SENDER_ELEVATED_ORIGIN_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge under an elevated origin stays mailbox-only without a verified identity"),
+        ("sender-direct-ignored", ELEV_EVIDENCE, ELEV_GROUP,
+         "return peer.Elevated ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "return false ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "R3_SENDER_ELEVATED_DIRECT_UNBOUND (WindowsCodexEnrollmentEvidence.cs): an elevated direct caller without a verified identity stays mailbox-only"),
+        # Lead's boundary ruling: the directly verified engine route must not grant an elevated caller wake authority.
+        ("sender-direct-route-admitted", ELEV_EVIDENCE, ELEV_GROUP,
+         "return peer.Elevated ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "return peer.Elevated && !holderBound ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "R5C_SENDER_ELEVATED_DIRECT_ROUTE_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an elevated engine calling directly stays mailbox-only even with a verified direct-route identity"),
+        ("enroll-wiring-refuses", ELEV_EVIDENCE, ELEV_GROUP,
+         "KernelProcessImage.OpenAllowingElevated, WindowsCallerProcessResolver.ParentOf,",
+         "pid => new KernelProcessImage(pid), WindowsCallerProcessResolver.ParentOf,",
+         "R3_ENROLLMENT_WIRING_OPENS_ELEVATED (WindowsCodexEnrollmentEvidence.cs): the production enrollment wiring observes an elevated caller instead of failing the open"),
+        ("enroll-route-skipped", ELEV_EVIDENCE, ELEV_GROUP,
+         "if (route.Route == CodexEnrollmentRoute.None) return route;", "_ = route.Route;",
+         "R3_ENROLLMENT_ELEVATED_OTHER_ORIGIN_REFUSED (WindowsCodexEnrollmentEvidence.cs): an elevated bridge whose stdin origin is not the holder is refused before engine verification"),
+        ("limited-any-denial", ELEV_ENGINE, ELEV_GROUP,
+         "if (limited && (error != CodexImageFile.ErrorAccessDenied || !engine.Elevated))",
+         "if (limited && error != CodexImageFile.ErrorAccessDenied)",
+         "FULL_DENIED_UNELEVATED_STAYS_OPEN_FAILED (CodexEngineImage.cs): a denied full query of an unelevated engine is still a process open failure"),
+        ("engine-unknown-code", ELEV_ENGINE, ELEV_GROUP,
+         "processes.Open((int)target.Engine.Pid, EngineElevationUnknown)",
+         'processes.Open((int)target.Engine.Pid, "image_process_open_failed")',
+         "ENGINE_ELEVATION_UNKNOWN_NAMED (CodexEngineImage.cs): an engine whose elevation cannot be read is named as that"),
+        ("pane-words", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", ELEV_GROUP,
+         'CodexEngineImage.EngineElevationUnknown => "administrator status unknown",',
+         'CodexEngineImage.EngineElevationUnknown => "process open failed",',
+         "ENGINE_ELEVATION_UNKNOWN_NAMED (CodexEngineImage.cs): an engine whose elevation cannot be read is named as that"),
+        ("write-time-ignored", ELEV_FILE, ELEV_GROUP,
+         'return written == 0 || written > created ? "image_changed_after_start" : "ok";',
+         'return written == 0 ? "image_changed_after_start" : "ok";',
+         "LIMITED_COMPARE_WRITE_TIME (CodexImageFile.cs): a file written after the process started is refused"),
+        ("section-ignored", ELEV_FILE, ELEV_GROUP,
+         'if (readFile(file) is not { } held || held != running) return "image_section_mismatch";',
+         'if (readFile(file) is not { } held) return "image_section_mismatch";',
+         "LIMITED_COMPARE_LIVE_MISMATCH (CodexImageFile.cs): a different program file is refused as a section mismatch"),
+        ("section-status-ignored", ELEV_FILE, ELEV_GROUP,
+         'if (query(process, 37, buffer, 64, out int returned) != 0 || returned != 64) return "image_section_unavailable";',
+         'if (query(process, 37, buffer, 64, out int returned) == int.MinValue) return "image_section_unavailable";',
+         "LIMITED_COMPARE_SECTION_UNAVAILABLE_REFUSED (CodexImageFile.cs): a running image whose class 37 cannot be read is refused"),
+        ("write-time-unreadable-accepted", ELEV_FILE, ELEV_GROUP,
+         'return written == 0 || written > created ? "image_changed_after_start" : "ok";',
+         'return written > created ? "image_changed_after_start" : "ok";',
+         "LIMITED_COMPARE_UNREADABLE_WRITE_TIME_REFUSED (CodexImageFile.cs): a held file whose write time cannot be read is refused"),
+        ("bridge-any-denial", ELEV_EVIDENCE, ELEV_GROUP,
+         'if (limited && (error != CodexImageFile.ErrorAccessDenied || !elevated)) return "bridge_unverified";',
+         'if (limited && error != CodexImageFile.ErrorAccessDenied) return "bridge_unverified";',
+         "R5C_UNELEVATED_BRIDGE_DENIED_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge denied the full query stays unverified"),
+        ("stdio-pipe-open-stage", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         "catch (UnauthorizedAccessException error) { throw new UnauthorizedAccessException(\"control_pipe_open_denied\", error); }",
+         "catch (UnauthorizedAccessException error) when (error is null) { throw new UnauthorizedAccessException(\"control_pipe_open_denied\", error); }",
+         "STDIO_INITIALIZE_REFUSAL_STAGE_PIPE_OPEN (McpStdioBridge.cs): a control pipe this user may not open is named as that substage"),
+        ("stdio-http-stage", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         'HttpRequestException { StatusCode: { } status } => "stage: http; reason: status_"',
+         'HttpRequestException { StatusCode: { } status } => "stage: unknown; reason: status_"',
+         "STDIO_INITIALIZE_REFUSAL_STAGE_HTTP (McpStdioBridge.cs): an HTTP 4xx refusal names stage http and its status"),
+        ("stdio-free-text", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         "UnauthorizedAccessException { Message: var reason } when RefusalReasons.Contains(reason) =>",
+         "UnauthorizedAccessException { Message: var reason } =>",
+         "STDIO_INITIALIZE_REFUSAL_NO_FREE_TEXT (McpStdioBridge.cs): an exception message that is not a fixed code never reaches the client"),
+        # Codex A's R6 review: shape-matching restored, for the reason and for the worker's response suffix.
+        ("stdio-shape-restored", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         "UnauthorizedAccessException { Message: var reason } when RefusalReasons.Contains(reason) =>",
+         "UnauthorizedAccessException { Message: var reason } when reason.Length is > 0 and <= 80 && reason.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or ':') =>",
+         "STDIO_INITIALIZE_REFUSAL_UNKNOWN_CODE_FIXED (McpStdioBridge.cs): an unknown code of any shape renders as the fixed unclassified text"),
+        ("stdio-suffix-shape-restored", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         '(code is not null && WorkerRefusalCodes.Contains(code) ? code : "other")',
+         '(code ?? "other")',
+         "STDIO_INITIALIZE_REFUSAL_UNKNOWN_SUFFIX_FIXED (McpStdioBridge.cs): a worker refusal code outside the reviewed set renders as other"),
+    )
+)
+EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 32  # rework after Codex A's review: 23 -> 29 (R5c/R3) -> 31 (R2) -> 32 (bridge-only), measured
 
 # Each control changes one synthetic observation or makes the empty-journal rule more restrictive.
 # The real Worker entry points and every installed connection keep their normal admission policy.
@@ -3083,9 +3184,10 @@ WITNESSES += tuple(
          "!hasOrigin && peer.IsCurrentUser;",
          "ADMISSION_DIRECT_CLIENT: only a verified direct client qualifies and the real test socket stays mailbox-only"),
         # The positive OS path requires an unelevated Windows runner (ADMISSION_OS_TOKEN: elevated=false).
+        # Integration 1201-ab1114: elevwake's direct-caller ternary now carries the admitted-client condition.
         ("sender-direct-client-denied", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
-         "return LocalAccountPrincipal(peer, StableSocket(), false);",
-         "return SenderPrincipal.Unverified;",
+         "LocalAccountPrincipal(peer, AdmitDirectClient(peer, hasOrigin, verify) && StableSocket(), false);",
+         "SenderPrincipal.Unverified;",
          "ADMISSION_OS_LOOPBACK: a verified image on this real same-account socket qualifies for automatic delivery"),
         ("sender-verifier-codex-name", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
          'name.Equals("codex.exe", StringComparison.OrdinalIgnoreCase)', 'name.Equals("unused-test-name", StringComparison.OrdinalIgnoreCase)',

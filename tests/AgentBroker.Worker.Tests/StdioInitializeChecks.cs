@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.IO.Pipelines;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -14,6 +17,7 @@ internal static class StdioInitializeChecks
 {
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        RefusalDetailContracts(check);
         using var scratch = OwnedScratch.Create("stdio-initialize");
         Guid brokerId;
         using (var store = new BrokerStore(Path.Combine(scratch.Root, "store"))) brokerId = store.BrokerId;
@@ -60,6 +64,9 @@ internal static class StdioInitializeChecks
             var refused = await ReplyAsync();
             check(HasId(refused, 303) && HasError(refused, -32003, "initialization was refused"),
                 "STDIO_INITIALIZE_REFUSED: an explicit control refusal is final and distinct from an outage");
+            // Lane elevwake (R6): the refusal names its substage; the fixture's "refused" is no reviewed worker code, so "other".
+            check(HasError(refused, -32003, "(stage: control_pipe; reason: control_refused:other)"),
+                "STDIO_INITIALIZE_REFUSAL_STAGE_CONTROL (McpStdioBridge.cs): a control refusal names stage control_pipe, and an unreviewed worker code as other");
 
             Task staleDiscovery = ReplyToDiscoveryAsync(unavailable, stop.Token);
             await SendAsync(304, "tools/call");
@@ -86,6 +93,20 @@ internal static class StdioInitializeChecks
             catch (OperationCanceledException) { /* The check below owns the missing retry's label. */ }
             check(HasId(afterExit, 305) && HasError(afterExit, -32003, "initialization was refused"),
                 "STDIO_INITIALIZE_DROPPED_CONTROL: a worker exit during discovery retries and returns the next worker's refusal");
+
+            // Lane elevwake (R6): a control pipe whose descriptor does not admit this user (the shape a bridge running as
+            // another account meets) is refused at open, and the refusal says so.
+            var denying = new PipeSecurity();
+            denying.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                PipeAccessRights.FullControl, AccessControlType.Allow));
+            await using (var closed = NamedPipeServerStreamAcl.Create(ControlProtocol.PipeName(scratch.Root), PipeDirection.InOut, 1,
+                PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous, 4096, 4096, denying))
+            {
+                await SendAsync(306, "initialize");
+                var denied = await ReplyAsync();
+                check(HasId(denied, 306) && HasError(denied, -32003, "(stage: control_pipe; reason: control_pipe_open_denied)"),
+                    "STDIO_INITIALIZE_REFUSAL_STAGE_PIPE_OPEN (McpStdioBridge.cs): a control pipe this user may not open is named as that substage");
+            }
         }
         finally
         {
@@ -130,6 +151,25 @@ internal static class StdioInitializeChecks
             }
             catch (TimeoutException) { return default; }
         }
+    }
+
+    // Lane elevwake (R6): the pure mapping, for the shapes a live check cannot produce here.
+    internal static void RefusalDetailContracts(Action<bool, string> check)
+    {
+        check(McpStdioBridge.RefusalDetail(new HttpRequestException("x", null, HttpStatusCode.Unauthorized)) == "stage: http; reason: status_401",
+            "STDIO_INITIALIZE_REFUSAL_STAGE_HTTP (McpStdioBridge.cs): an HTTP 4xx refusal names stage http and its status");
+        check(McpStdioBridge.RefusalDetail(new UnauthorizedAccessException(@"Access to the path 'C:\Users\someone' is denied.")) ==
+            "stage: unknown; reason: unclassified",
+            "STDIO_INITIALIZE_REFUSAL_NO_FREE_TEXT (McpStdioBridge.cs): an exception message that is not a fixed code never reaches the client");
+        // Codex A's review: placeholders with a code's shape must not pass through either.
+        check(new[] { "gardenlantern", "garden_lantern", "control_refused:gardenlantern", "control_refused:refused" }
+                .All(code => McpStdioBridge.RefusalDetail(new UnauthorizedAccessException(code)) == "stage: unknown; reason: unclassified"),
+            "STDIO_INITIALIZE_REFUSAL_UNKNOWN_CODE_FIXED (McpStdioBridge.cs): an unknown code of any shape renders as the fixed unclassified text");
+        check(McpStdioBridge.ControlRefusal("gardenlantern") == "control_refused:other" && McpStdioBridge.ControlRefusal(null) == "control_refused:other" &&
+            McpStdioBridge.ControlRefusal("control_response_limit") == "control_refused:control_response_limit" &&
+            McpStdioBridge.RefusalDetail(new UnauthorizedAccessException(McpStdioBridge.ControlRefusal("garden_lantern"))) ==
+                "stage: control_pipe; reason: control_refused:other",
+            "STDIO_INITIALIZE_REFUSAL_UNKNOWN_SUFFIX_FIXED (McpStdioBridge.cs): a worker refusal code outside the reviewed set renders as other");
     }
 
     private static bool HasId(JsonElement reply, int id) =>

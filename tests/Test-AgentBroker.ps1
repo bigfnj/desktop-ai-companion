@@ -309,7 +309,13 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # Release of 2026-12-01 (marathon-1201, AgentBroker 1.10.13): the broker lane (sender image admission, queued Codex wake
 # advisories, paired clock lead, inspect_codex_thread) and the tests-only lanes merged before it, measured on 80ce50f7:
 # Core 782, Network 382, Worker 2740. Each floor is the measured count, so removing one new check or group fails its floor.
-$assertionFloors = @{ Core = 782; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 382; Worker = 2740 }
+# Lane elevwake (2026-12-01, on 84f82dc2): the elevated Codex wake group (23) and four R6 bridge-refusal checks measured Worker 2742
+# (2715 + 27); the floor is the measured count, so dropping either group fails it. After Codex A's review rework the
+# measured Worker run is 2750 (2742 + 6 sender and enrollment checks + 2 fail-closed checks); after its second pass, 2753
+# (+1 bridge-only sender check, +2 bridge refusal vocabulary checks).
+# Integration 1201-ab1114 (modkit, fbbroker, elevwake onto 1.10.13): per harness the higher of the two sides' floors
+# (1.10.13's Core 782 and Network 382, elevwake's Worker 2753); the 1.10.14 release re-measures and sets the final floors.
+$assertionFloors = @{ Core = 782; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 382; Worker = 2753 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')

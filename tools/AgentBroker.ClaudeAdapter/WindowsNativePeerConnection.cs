@@ -33,6 +33,10 @@ public sealed class WindowsNativePeerConnectionFactory : INativePeerConnectionFa
         this.stageObserver = stageObserver;
     }
 
+    // Synthetic checks only (lane elevwake R3): the production process open, so a check can show it still refuses an
+    // elevated Claude process.
+    internal INativeImageProcess OpenProcessForChecks(int processId) => openProcess(processId);
+
     public async Task<INativePeerConnection> ConnectAsync(string pipeName, CancellationToken cancellation)
     {
         stageObserver?.Invoke("pipe_create");

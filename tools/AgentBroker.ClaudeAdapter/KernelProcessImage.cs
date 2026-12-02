@@ -19,6 +19,13 @@ internal interface IKernelProcessOperations
     bool IsElevated(SafeProcessHandle process);
 }
 
+/// <summary>An elevation refusal from <see cref="KernelProcessImage"/>. It is still ERROR_ACCESS_DENIED (5), so every caller
+/// that counts and skips error 5 behaves as before; <see cref="Unknown"/> separates "elevated" from "could not tell".</summary>
+public sealed class ProcessElevationException(bool unknown) : Win32Exception(5)
+{
+    public bool Unknown { get; } = unknown;
+}
+
 /// <summary>One retained, limited-query process handle. Image paths come from the kernel, never its module list.</summary>
 public sealed class KernelProcessImage : IDisposable, INativeImageProcess
 {
@@ -27,8 +34,28 @@ public sealed class KernelProcessImage : IDisposable, INativeImageProcess
     private readonly IKernelProcessOperations operations;
     private readonly ImagePathQuery query;
     public int ProcessId { get; }
+    /// <summary>True only for a process opened with <see cref="OpenAllowingElevated"/> whose token is elevated.</summary>
+    public bool Elevated { get; }
 
-    public KernelProcessImage(int processId) : this(processId, WindowsKernelProcessOperations.Instance) { }
+    // Synthetic checks only, null in production: replaces the Windows operations for the current async flow, so a check can
+    // drive each production call site's own factory (Claude discovery, the native peer connection, the Codex engine open)
+    // with an elevated fake and see which of them admits it.
+    internal static readonly AsyncLocal<IKernelProcessOperations?> OperationsOverride = new();
+    private static IKernelProcessOperations Operations => OperationsOverride.Value ?? WindowsKernelProcessOperations.Instance;
+
+    /// <summary>Refuses an elevated process (error 5) and one whose elevation cannot be read. Every caller but the Codex
+    /// engine and its VS Code parent uses this.</summary>
+    public KernelProcessImage(int processId) : this(processId, Operations) { }
+
+    /// <summary>Owner decision 2026-12-01 (lane elevwake): a same-user ELEVATED VS Code Codex engine and its Code.exe parent
+    /// are wake targets. Exactly two production factories use this, and each confines what it admits:
+    /// CodexEngineImage.OpenProcess (the engine and parent, bound to the thread's writer-lock holder) and
+    /// EnrollmentProcesses.Windows (a Codex call's peer, bound to that holder by CheckRoute and VerifyEngine; a sender's
+    /// peer and stdin origin, wake-capable only as AgentBroker's own bridge on a request whose own call identity was so
+    /// verified; an elevated direct caller stays mailbox-only). Everything else uses
+    /// the refusing constructor. An elevation that cannot be read is still refused, as
+    /// <see cref="ProcessElevationException"/> with Unknown set, so the pane can name it.</summary>
+    public static KernelProcessImage OpenAllowingElevated(int processId) => new(processId, Operations, allowElevated: true);
 
     /// <summary>Reads elevation from the current process's primary token. Unavailable evidence throws.</summary>
     public static bool IsCurrentProcessElevated()
@@ -39,7 +66,7 @@ public sealed class KernelProcessImage : IDisposable, INativeImageProcess
         return operations.IsElevated(current);
     }
 
-    internal KernelProcessImage(int processId, IKernelProcessOperations operations)
+    internal KernelProcessImage(int processId, IKernelProcessOperations operations, bool allowElevated = false)
     {
         ArgumentNullException.ThrowIfNull(operations);
         ProcessId = processId;
@@ -48,8 +75,13 @@ public sealed class KernelProcessImage : IDisposable, INativeImageProcess
         try
         {
             if (process.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-            // A limited open can succeed for an elevated same-user process. Refuse before any metadata gains authority.
-            if (operations.IsElevated(process)) throw new Win32Exception(5);
+            // A limited open can succeed for an elevated same-user process. Refuse before any metadata gains authority,
+            // unless this open is one of the two the owner allowed (OpenAllowingElevated). Unknown elevation always refuses.
+            bool elevated;
+            try { elevated = operations.IsElevated(process); }
+            catch (Win32Exception error) when (error.NativeErrorCode == 5) { throw new ProcessElevationException(unknown: true); }
+            if (elevated && !allowElevated) throw new ProcessElevationException(unknown: false);
+            Elevated = elevated;
             query = operations.QueryImagePath;
         }
         catch { process.Dispose(); throw; }
