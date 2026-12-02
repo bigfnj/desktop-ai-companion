@@ -1810,13 +1810,15 @@ namespace DesktopAICompanion
 
         /// <summary>Remove the set-aside copy this call made, through the handle that proves it holds the copied bytes. Null
         /// when it is gone (removed, or found absent); otherwise what is left, by name: a copy that changed since it was made
-        /// is unverified, one that could not be removed (in use, or its folder not opened) is still there.</summary>
+        /// is unverified, one that could not be removed (in use) is still there, and one whose folder could not be opened
+        /// (moved, renamed, or refused) is neither verified nor removed, and nothing is said of where it is now (Codex B's
+        /// review of feddb663).</summary>
         private static string DropCopy(string entryId, string libraryRoot, string copy, string sha)
         {
             string shown = entryId + "\\" + copy;
             string reason;
             CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entryId);
-            if (open.Folder == null) reason = entryId + " " + open.Reason;
+            if (open.Folder == null) return "the app could not verify or remove the copy created as " + shown + " (" + open.Reason + ")";
             else
             {
                 CatalogAct gone;

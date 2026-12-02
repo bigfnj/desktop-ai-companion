@@ -33583,6 +33583,16 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: 1 an uninstall keeps the main file edited during its question'),
+    # ---- lane bl/c r10 ----
+    # Codex B's review of feddb663 (marathon-1201 tick round three): a copy whose folder cannot be opened is neither
+    # verified nor removed, and the answer says so without claiming where it is. "bl/c r10:" for one --only.
+    ('bl/c r10: a copy whose folder is gone is said to be still there',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            if (open.Folder == null) return "the app could not verify or remove the copy created as " + shown + " (" + open.Reason + ")";\n',
+     b'            if (open.Folder == null) return "the copy it made is still there as " + shown + " (" + entryId + " " + open.Reason + ")";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside whose folder was moved after the copy says the copy could not be verified or removed'),
     # ---- lane bl/c r9 ----
     # Codex B's review of ee875b4f (marathon-1201 tick round three): an undone set-aside claims a complete undo only when
     # its copy is confirmed gone, names a copy left (in use) or edited (unverified), at each of the three places a
@@ -33636,7 +33646,10 @@ CASES += (
      b'                    return "the record was repaired or changed while you were deciding, so nothing was set aside and nothing was written";\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there'),
+     (
+        'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside whose folder was moved after the copy says the copy could not be verified or removed',
+     )),
     ("bl/c r9: a failed hold's undo claims a complete undo",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                        return Undo(entryId, libraryRoot, ref kept, consentSha, "the record\'s conflict state could not be held still (" + ex.Message + ")");\n',
@@ -33718,6 +33731,7 @@ CASES += (
         'catalog install: R3 a conflict repaired just before SetAside keeps the healthy installed record',
         "catalog install: R3 a set-aside's yes is bound to the damage it was asked about",
         'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside whose folder was moved after the copy says the copy could not be verified or removed',
      )),
     ('bl/c r7: the damage evidence is not held still through the retirement',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),

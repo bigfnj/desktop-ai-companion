@@ -757,6 +757,21 @@ namespace DesktopAICompanion
                   unheldOpen.Refusal.IndexOf("still there as " + copyShown, StringComparison.Ordinal) >= 0 &&
                   textAt(copyFile) == "{ \"schema\": 2 }" && !File.Exists(recordFile));
 
+            // ---- round three, Codex B's review of feddb663 ---------------------------------------------------------------
+            // The entry folder renamed just after the copy is made: the copy is neither verified nor removed, and the answer
+            // says so by the name it was created under, the entry named once, with no claim of an undo; the moved copy and
+            // the moved record stay intact, and no record is written.
+            string movedDir = mainDir + "-moved";
+            TickInstallOutcome movedAway = undoWith(delegate (string entry) { Directory.Move(mainDir, movedDir); }, null);
+            check("catalog install: R3 a set-aside whose folder was moved after the copy says the copy could not be verified or removed (" +
+                  refusalOf(movedAway) + ")",
+                  notComplete(movedAway) &&
+                  movedAway.Refusal.IndexOf("the app could not verify or remove the copy created as " + copyShown + " (" + EntryId + " is not there)", StringComparison.Ordinal) >= 0 &&
+                  movedAway.Refusal.IndexOf("still there", StringComparison.Ordinal) < 0 &&
+                  textAt(Path.Combine(movedDir, CatalogTickInstall.UnreleasedRecordFileName + ".damaged")) == "{ \"schema\": 2 }" &&
+                  textAt(Path.Combine(movedDir, CatalogTickInstall.UnreleasedRecordFileName)) == "{ \"schema\": 2 }" &&
+                  !File.Exists(Path.Combine(movedDir, CatalogTickInstall.RecordFileName)) && !Directory.Exists(mainDir));
+
             // Execute compares the files the operation would leave with the approved plan's: a note that appears in a dropped
             // helper's folder while the replace question is open stops the update before any write; on the retry the note is
             // in the result.
