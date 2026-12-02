@@ -34087,6 +34087,23 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "pet names: a header that could not be read is not cached, by path or by id"),
+    # F-A44: an incomplete weekly check says everything (or every pet) is current again.
+    ("pfhost: F-A44 module: a check with a refused entry says everything is current again",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            if (refused > 0) return "[module] update check: no update among the module entries that could be read";\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "update checks: a module check with a refused entry never says everything is current"),
+    ("pfhost: F-A44 pets: a check with a refused entry says every pet is current again",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"                : refused == 0\n"
+     b'                    ? "[pets] update check: every installed pet is current"\n',
+     b"                : refused >= 0\n"
+     b'                    ? "[pets] update check: every installed pet is current"\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "update checks: a pet check with a refused entry never says every pet is current"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

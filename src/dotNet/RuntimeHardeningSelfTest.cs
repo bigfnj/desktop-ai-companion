@@ -2695,6 +2695,23 @@ namespace DesktopAICompanion
                     }
                 }
 
+                // F-A44 (marathon 2026-12-01): a weekly check that refused a catalog entry is incomplete, and it logged that
+                // everything (or every pet) was current all the same.
+                {
+                    string moduleRefused = StartUp.ModuleCheckQuietLine(0, 1) ?? "(none)";
+                    Check("update checks: a module check with a refused entry never says everything is current ('" + moduleRefused + "')",
+                        moduleRefused.IndexOf("everything is current", StringComparison.Ordinal) < 0 && moduleRefused != "(none)");
+                    string petRefused = StartUp.PetCheckLine(0, 1);
+                    Check("update checks: a pet check with a refused entry never says every pet is current ('" + petRefused + "')",
+                        petRefused.IndexOf("every installed pet is current", StringComparison.Ordinal) < 0 &&
+                        petRefused.IndexOf("1 companion entry was refused", StringComparison.Ordinal) >= 0);
+                    Check("update checks: WITNESS a complete check says everything is current, and found pets are counted",
+                        StartUp.ModuleCheckQuietLine(0, 0) == "[module] update check: everything is current" &&
+                        StartUp.ModuleCheckQuietLine(1, 0) == null &&
+                        StartUp.PetCheckLine(0, 0) == "[pets] update check: every installed pet is current" &&
+                        StartUp.PetCheckLine(2, 0) == "[pets] update check: 2 pet(s) have a newer version");
+                }
+
                 // F-B22 (marathon 2026-12-01): the tray presence schedule's last line. A positive repair count won before the
                 // final reading was asked whether it was known, so an INCONCLUSIVE last reading after one or three re-adds was
                 // logged "recovered", which told the operator the icon was back when nothing said so. The verdict is given the

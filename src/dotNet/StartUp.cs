@@ -2640,6 +2640,34 @@ namespace DesktopAICompanion
             };
         }
 
+        /// <summary>
+        /// The weekly pet check's log line (marathon 2026-12-01, F-A44). A check that refused a companion entry is not
+        /// complete, so it never opens "every installed pet is current": it says no newer version was found among the
+        /// entries that could be read, then why it was not stamped. Pure, for --hardening-selftest.
+        /// </summary>
+        internal static string PetCheckLine(int stale, int refused)
+        {
+            string verdict = stale > 0
+                ? "[pets] update check: " + stale + " pet(s) have a newer version"
+                : refused == 0
+                    ? "[pets] update check: every installed pet is current"
+                    : "[pets] update check: no newer version among the companion entries that could be read";
+            return verdict + (refused == 0 ? "" : "; not stamped, because " + refused +
+                " companion entr" + (refused == 1 ? "y was" : "ies were") + " refused, so the next launch checks again");
+        }
+
+        /// <summary>
+        /// The weekly module check's line when it found nothing to announce, or null when the "too old" line already said
+        /// what there is (F-A44). "everything is current" only for a complete check: with a refused module entry, which
+        /// the "not stamped" line has already counted, the refused entry may be the very update the check is for.
+        /// </summary>
+        internal static string ModuleCheckQuietLine(int needsNewerApp, int refused)
+        {
+            if (needsNewerApp > 0) return null;
+            if (refused > 0) return "[module] update check: no update among the module entries that could be read";
+            return "[module] update check: everything is current";
+        }
+
         private async System.Threading.Tasks.Task RunPetUpdateCheckAsync()
         {
             try
@@ -2662,11 +2690,7 @@ namespace DesktopAICompanion
                 // checks again, as it does after a catalog that could not be read at all.
                 int refusedPets = catalog.RefusedCount(CatalogRejection.Companion);
                 if (refusedPets == 0) data.SetPetUpdateResult(DateTimeOffset.UtcNow);
-                AddDebugInfo(DEBUG_TYPE.info, (stale.Count == 0
-                    ? "[pets] update check: every installed pet is current"
-                    : "[pets] update check: " + stale.Count + " pet(s) have a newer version") +
-                    (refusedPets == 0 ? "" : "; not stamped, because " + refusedPets +
-                        " companion entr" + (refusedPets == 1 ? "y was" : "ies were") + " refused, so the next launch checks again"));
+                AddDebugInfo(DEBUG_TYPE.info, PetCheckLine(stale.Count, refusedPets));
                 // THE USER IS TOLD (N-bd-w6-docs-1-04, owner decision). The switch says "tells you; never installs on its own",
                 // and the answer reached only the diagnostics log, so this was an unprompted request whose result nobody saw.
                 // One balloon per check that found newer versions, with the count, as the module check announces its offers;
@@ -2773,7 +2797,8 @@ namespace DesktopAICompanion
                         " module entr" + (refusedModules == 1 ? "y was" : "ies were") + " refused; the next tick checks again");
                 if (offers.Count == 0)
                 {
-                    if (needsNewerApp.Count == 0) AddDebugInfo(DEBUG_TYPE.info, "[module] update check: everything is current");
+                    string quiet = ModuleCheckQuietLine(needsNewerApp.Count, refusedModules);
+                    if (quiet != null) AddDebugInfo(DEBUG_TYPE.info, quiet);
                     return;
                 }
                 string summary = DesktopAICompanion.Plugins.ModuleUpdateScan.Describe(offers);
