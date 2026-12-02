@@ -8747,10 +8747,12 @@ Decisions a later reader could take for defects:
   Legacy. Only what none of that touches is NotCatalog: Studio-created and hand-placed pets, which keep master's yes/no
   and recursive delete byte for byte. The module API's UninstallType refuses anything else (CatalogRefusal).
 - REMOVAL TAKES NO CONSENT AND DELETES ONLY PROVEN FILES: each row's file is removed through the handle that proves it
-  still holds the row's hash (CatalogFiles.RemoveIfUnchanged), everything else is listed with one of eleven reasons
+  still holds the row's hash (CatalogFiles.RemoveIfUnchanged), everything else is listed with one of twelve reasons
   (`CatalogTickInstall.LeftText`), and folders go only when empty. A file edited after the plan is kept, its folder
   released. Every file left is shown with its reason in the scrollable dialog with Copy list, for an uninstall or a
-  cancel that stopped part way as well as for one that finished. The record outlives every folder it names: when anything survives it stays as a TOMBSTONE (installed and
+  cancel that stopped part way as well as for one that finished; one that stopped lists the app's own files it never
+  reached as not removed yet (the twelfth reason), which the next attempt removes, apart from the user's files. The
+  record outlives every folder it names: when anything survives it stays as a TOMBSTONE (installed and
   pending null, no rows, the surviving ids released), shown as its own card with Show what was kept and Clear. If the
   user deletes the tombstone or its folder by hand while a kept helper survives, nothing on disk names that helper and
   it becomes NotCatalog: the app cannot tell it from a hand-placed pet, because the user removed the evidence.
@@ -8766,7 +8768,10 @@ Decisions a later reader could take for defects:
   and the answer says so), and nothing is reported as done. Wherever a set-aside is undone, the answer says nothing was
   written only when the copy it made is confirmed gone; a copy still there (in use by another program) or edited since
   (unverified) is named, and one whose folder can no longer be opened (moved or renamed) is named by the path it was
-  created under as neither verified nor removed. The set-aside records the operation it was for: the
+  created under as neither verified nor removed. A download or update that stops after Ask says what the set-aside
+  did: where the record was set aside, Execute's refusal of a plan that changed included (Execute is given Ask's
+  outcome), or the copy a set-aside that did not happen left, never "Nothing was changed" then; and an answer the
+  status line clips is offered whole in the result dialog. The set-aside records the operation it was for: the
   record's own unfinished install or update first, then an update when something is installed or the main file is
   there, else an install. The set-aside is durable before anything is retired: the damaged bytes are kept as
   `<file>.damaged`, then the record is replaced in place (with its intent) by a fresh record that already carries the
@@ -8784,14 +8789,17 @@ Decisions a later reader could take for defects:
   file lease at `<library>.locks\library.lock`, outside the library), held from an operation's first look at the files
   to its last change: recovery and planning, the set-aside, Execute, each phase of an uninstall or a cancel, and the
   plain-folder delete (`CompanionManagerBridge.DeletePlainFolder`, which the pane's uninstall of a Studio or hand-placed
-  companion and the module API's UninstallType both use). Library-wide, not per entry, because what a folder is is
+  companion and the module API's UninstallType both use; the pane's takes the type's companions off the screen only
+  once that delete is admitted, under the lease, after the folder is classified again and before it goes). Library-wide, not per entry, because what a folder is is
   decided across the library and a helper's owner is not known until the records are read. Another instance waits
   250 ms and then says it is busy, changing nothing; a planner that is busy recovers nothing, so it never takes a live
   writer's intent for an interrupted one. The lease is never held across a modal question: Execute plans again under it
   and refuses a plan that changed (its writes and their observations, drops, removals, and the files it would leave with
   their reasons; what recovery kept is reported apart and not compared), an uninstall surveys again and removes nothing if anything shown changed, a set-aside
-  checks the damage again. It coordinates the app's own instances; another program can still write, which the handles
-  and the read-back catch (a change at the very moment of a replace is kept as `.kept-<n>`).
+  checks the damage again. It coordinates those operations across the app's instances, and only those: other writes
+  to the library do not take it (Companion Studio publishing a companion through CompanionManagerBridge.CreateTypeFile,
+  another program), and for those the handles and the read-back are what catch a change (a change at the very moment
+  of a replace is kept as `.kept-<n>`).
 - Ids: the MAIN member installs under the catalog id. Another member keeps the id the record gives its key; a new one
   gets Companion Studio's slug of "<catalog id> <member key>", unique against every library folder, bundled companion
   and id the record names. Studio's PriorInstall reuse of whatever folder carries the key is deliberately NOT used.
