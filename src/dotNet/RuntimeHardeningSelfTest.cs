@@ -319,6 +319,41 @@ namespace DesktopAICompanion
                     aGoku.AnimationFall == 5);
                 aGoku.Dispose(); xGoku.Dispose();
 
+                // F-A30 (Codex B's review of 0af340b2): the app's own wiring (StartUp.WirePreviewRecords) over a real registry.
+                // 64 preview packs each stage a member (recorded in the tick-entry table under its type name, as the pack
+                // binding records one), are closed while it is held, then let it go: the table is back at its baseline and no
+                // preview record is left. A birth queued for the last of them, whose mapping is gone, still finds its disposed
+                // entry through its type's owner, so OpenBornTickPet refuses it.
+                {
+                    var previewRegistry = new CompanionTypeRegistry();
+                    var previews = new Shimeji.TickPreviewPacks();
+                    var table = new System.Collections.Generic.Dictionary<string, CompanionTypeRegistry.Entry>(StringComparer.Ordinal);
+                    var xInstalled = new Xml(1);
+                    CompanionTypeRegistry.Entry installedEntry = previewRegistry.Add("sp-installed", xInstalled, new Animations(xInstalled));
+                    previewRegistry.Increment(installedEntry);
+                    table["sp-installed"] = installedEntry;
+                    StartUp.WirePreviewRecords(previewRegistry, previews, table);
+                    CompanionTypeRegistry.Entry lastMember = null;
+                    for (int i = 0; i < 64; i++)
+                    {
+                        string previewId = "preview:selftest-" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        var xMember = new Xml(1);
+                        CompanionTypeRegistry.Entry member = previewRegistry.Add(previewId + "/0", xMember, new Animations(xMember), true);
+                        table["Ball-" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)] = member;
+                        previewRegistry.Increment(member);
+                        previews.Retire(previewId);
+                        previewRegistry.Decrement(member);
+                        lastMember = member;
+                    }
+                    Check("F-A30: 64 preview packs staged, closed and let go leave the tick-entry table at its baseline ("
+                        + table.Count + " mapping(s), " + previews.RetiredCount + " preview record(s))",
+                        table.Count == 1 && ReferenceEquals(table["sp-installed"], installedEntry) && previews.RetiredCount == 0);
+                    CompanionTypeRegistry.Entry born = StartUp.EntryForBirth(table, "Ball-63", lastMember);
+                    Check("F-A30: a birth queued for a preview whose mapping is gone finds its disposed entry and is refused",
+                        born != null && ReferenceEquals(born, lastMember) && born.Animations == null);
+                    previewRegistry.DisposeAll();
+                }
+
                 if (ok) sb.AppendLine("PASS: CompanionTypeRegistry lifetime self-test.");
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }

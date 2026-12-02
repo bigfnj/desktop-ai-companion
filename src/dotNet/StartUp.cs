@@ -196,9 +196,8 @@ namespace DesktopAICompanion
         public StartUp(ProcessIcon processIcon)
         {
             pi = processIcon ?? throw new ArgumentNullException("processIcon");
-            // F-A30: a closed or retired preview's record goes once the registry holds no entry of it.
-            previewPacks.LiveEntryIds = delegate { return registry.Ids; };
-            registry.EntryDisposed = previewPacks.EntryDisposed;
+            // F-A30: a disposed entry leaves the tick-entry table and, once its preview has none left, the preview's record.
+            WirePreviewRecords(registry, previewPacks, tickEntries);
             uiContext = SynchronizationContext.Current;
             uiThreadId = Thread.CurrentThread.ManagedThreadId;
 
@@ -813,8 +812,7 @@ namespace DesktopAICompanion
         private FormCompanion OpenBornTickPet(Shimeji.TickHostType type)
         {
             if (disposed || shuttingDown || iSheeps >= MAX_SHEEPS) return null;
-            CompanionTypeRegistry.Entry entry;
-            tickEntries.TryGetValue(type.Type.Name, out entry);
+            CompanionTypeRegistry.Entry entry = EntryForBirth(tickEntries, type.Type.Name, type.Owner);
             if (entry != null && entry.Animations == null) return null;
             if (RefusePreviewBirth(entry, PreviewCapRefusal())) return null;
             // A birth of a whole-pack preview whose handle was removed while the birth was queued: no window, so the host
@@ -1869,6 +1867,47 @@ namespace DesktopAICompanion
         {
             return entry != null && !entry.IsTransient && !string.IsNullOrEmpty(typeId)
                 && string.Equals(entry.Id, typeId, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// F-A30: what the registry's disposal of an entry releases. The entry leaves the tick-entry table by identity (a
+        /// name now mapped to a newer entry keeps it), and its preview's record is offered for release
+        /// (TickPreviewPacks.EntryDisposed). Codex B's review of 0af340b2: the table kept one disposed entry per preview
+        /// member ever staged (StartUp.Packs.cs records a staged member, SpawnTickPet a spawned type) for the life of the
+        /// process. Static and shared, so --pettyperegistry-selftest drives this wiring and not a copy of it.
+        /// </summary>
+        internal static void WirePreviewRecords(CompanionTypeRegistry registry, Shimeji.TickPreviewPacks previews,
+            IDictionary<string, CompanionTypeRegistry.Entry> entries)
+        {
+            previews.LiveEntryIds = delegate { return registry.Ids; };
+            registry.EntryDisposed = delegate (CompanionTypeRegistry.Entry gone)
+            {
+                ForgetTickEntries(entries, gone);
+                previews.EntryDisposed(gone);
+            };
+        }
+
+        /// <summary>Remove every name the table maps to <paramref name="gone"/> itself. The count removed.</summary>
+        internal static int ForgetTickEntries(IDictionary<string, CompanionTypeRegistry.Entry> entries, CompanionTypeRegistry.Entry gone)
+        {
+            if (entries == null || gone == null) return 0;
+            var names = new List<string>();
+            foreach (KeyValuePair<string, CompanionTypeRegistry.Entry> mapping in entries)
+                if (ReferenceEquals(mapping.Value, gone)) names.Add(mapping.Key);
+            foreach (string name in names) entries.Remove(name);
+            return names.Count;
+        }
+
+        /// <summary>The registry entry a born companion's window would hold: the table's, or, once the table let it go, the
+        /// entry its tick type was staged from (TickHostType.Owner). A birth queued for a preview whose entries were disposed
+        /// then still finds a disposed entry (Animations null) and OpenBornTickPet refuses it, where a missing mapping used
+        /// to skip that refusal.</summary>
+        internal static CompanionTypeRegistry.Entry EntryForBirth(IDictionary<string, CompanionTypeRegistry.Entry> entries,
+            string typeName, object owner)
+        {
+            CompanionTypeRegistry.Entry entry;
+            if (entries != null && typeName != null && entries.TryGetValue(typeName, out entry)) return entry;
+            return owner as CompanionTypeRegistry.Entry;
         }
 
         /// <summary>

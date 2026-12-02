@@ -7490,7 +7490,7 @@ CASES = (
      "lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed"),
     ("pfshim: F-A30: the app never hands the registry's disposals to the preview record",
      os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
-     b"            registry.EntryDisposed = previewPacks.EntryDisposed;\n",
+     b"            WirePreviewRecords(registry, previewPacks, tickEntries);\n",
      b"",
      "lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed"),
     # ---- lane pfshim F-A27 ---- the Pets pane's first test reads the clock as XML (DeclaresTickClock), not as text.

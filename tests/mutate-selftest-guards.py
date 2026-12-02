@@ -33320,6 +33320,26 @@ CASES += (
      "Tick pane rows: a clock spelled with CDATA, a character reference or a space in its tag is the tick clock"),
 )
 
+# F-A30 rework (Codex B's review of 0af340b2): the registry's disposal also forgets the tick-entry mappings of the disposed
+# entry, and a birth whose mapping is gone resolves through its type's owner. Each case runs --pettyperegistry-selftest
+# (windowless), which drives StartUp.WirePreviewRecords over a real registry for 64 preview packs.
+CASES += (
+    ("pfshim F-A30: a disposed entry's tick-entry mappings are kept",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            foreach (string name in names) entries.Remove(name);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--pettyperegistry-selftest", "dp-pettyperegistry-selftest.txt",
+     "F-A30: 64 preview packs staged, closed and let go leave the tick-entry table at its baseline"),
+    ("pfshim F-A30: a birth whose mapping is gone resolves to no entry",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'            return owner as CompanionTypeRegistry.Entry;\n',
+     b'            return owner == null ? null : (CompanionTypeRegistry.Entry)null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--pettyperegistry-selftest", "dp-pettyperegistry-selftest.txt",
+     "F-A30: a birth queued for a preview whose mapping is gone finds its disposed entry and is refused"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (

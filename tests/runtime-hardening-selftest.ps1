@@ -5740,7 +5740,8 @@ Assert-True ($hpaBorn -cmatch 'if \(!previewPacks\.MayOpenWindow\(entry\)\) retu
     $hpaBorn.IndexOf('previewPacks.MayOpenWindow(entry)') -lt $hpaBorn.IndexOf('CreateAndInitializeOwnedPet(')) (
     "host-pack-abi: a closed pack preview's pending birth gets no window")
 $birthCode = $hpaBorn -creplace '(?s)/\*.*?\*/', ''
-$birthLookup = $birthCode.IndexOf('tickEntries.TryGetValue(type.Type.Name, out entry);')
+# F-A30 (lane pfshim): the lookup is StartUp.EntryForBirth now, the table's entry or the type's owner once the table let it go.
+$birthLookup = $birthCode.IndexOf('CompanionTypeRegistry.Entry entry = EntryForBirth(tickEntries, type.Type.Name, type.Owner);')
 $birthGuard = [regex]::Match($birthCode, '(?m)^[ \t]*if \(RefusePreviewBirth\(entry, PreviewCapRefusal\(\)\)\) return null;[ \t]*\r?$')
 $birthWindow = $birthCode.IndexOf('CreateAndInitializeOwnedPet(')
 Assert-True ($birthLookup -ge 0 -and $birthGuard.Success -and $birthGuard.Index -gt $birthLookup -and $birthWindow -gt $birthGuard.Index) (
@@ -7282,10 +7283,12 @@ Assert-True ($w11Reg.Length -gt 0 -and $w11RegFinally -ge 0 -and $w11RegKeep -gt
 # --shimeji-window-selftest drives StartUp.RemovePendingBirthsOfInstalledType through the real tick host and registry;
 # StartUp's live desktop is out of a self-test's reach, so the wiring is pinned here: the drop is RemoveEveryPetOfType's
 # first statement, unconditional, with the app's tick host, the uninstalled id and the map OpenBornTickPet looks a born
-# window's entry up in. WITNESS: OpenBornTickPet's lookup is in tickEntries by the type's name.
+# window's entry up in. WITNESS: OpenBornTickPet's lookup is in tickEntries by the type's name (through StartUp.EntryForBirth
+# since F-A30, lane pfshim, which falls back to the type's owner only when the table has no entry for that name).
 $w12Every = Get-MethodBody $startUpCodeHost 'internal int RemoveEveryPetOfType(string id)' @("`n        private ", "`n        internal ", "`n        public ")
 $w12Born = Get-MethodBody $startUpCodeHost 'private FormCompanion OpenBornTickPet(Shimeji.TickHostType type)' @("`n        private ", "`n        internal ", "`n        public ")
-Assert-True ($w12Every.Length -gt 0 -and $w12Born.Length -gt 0 -and $w12Born -cmatch 'tickEntries\.TryGetValue\(type\.Type\.Name, out entry\);') (
+Assert-True ($w12Every.Length -gt 0 -and $w12Born.Length -gt 0 -and $w12Born -cmatch 'CompanionTypeRegistry\.Entry entry = EntryForBirth\(tickEntries, type\.Type\.Name, type\.Owner\);' -and
+    $startUpCodeHost -cmatch 'if \(entries != null && typeName != null && entries\.TryGetValue\(typeName, out entry\)\) return entry;') (
     'w12-host-1: WITNESS RemoveEveryPetOfType and OpenBornTickPet were located, and OpenBornTickPet looks a born window''s entry up in tickEntries by type name')
 Assert-True ($w12Every -cmatch '^internal int RemoveEveryPetOfType\(string id\)\s*\{\s*RemovePendingBirthsOfInstalledType\(tickHost, tickEntries, id\);\s*int removed = 0;') (
     'w12-host-1: an uninstall first drops the births of the type still queued in the app''s tick host, through the entries OpenBornTickPet reads')
@@ -8730,9 +8733,11 @@ $pfsXmlNull = $pfsDispose.IndexOf('entry.Xml = null;', [StringComparison]::Ordin
 $pfsTold = $pfsDispose.IndexOf('EntryDisposed(entry);', [StringComparison]::Ordinal)
 $pfsStart = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\StartUp.cs') -Raw)
 $pfsCtor = Get-MethodBody $pfsStart 'public StartUp(ProcessIcon processIcon)' @("`n        }`n")
+$pfsWire = Get-MethodBody $pfsStart 'internal static void WirePreviewRecords(' @("`n        }`n")
 Assert-True ($pfsAnimNull -gt 0 -and $pfsXmlNull -gt 0 -and $pfsTold -gt $pfsAnimNull -and $pfsTold -gt $pfsXmlNull -and
-    $pfsCtor -cmatch 'previewPacks\.LiveEntryIds = delegate \{ return registry\.Ids; \};' -and
-    $pfsCtor -cmatch 'registry\.EntryDisposed = previewPacks\.EntryDisposed;') (
+    $pfsCtor -cmatch 'WirePreviewRecords\(registry, previewPacks, tickEntries\);' -and
+    $pfsWire -cmatch 'previews\.LiveEntryIds = delegate \{ return registry\.Ids; \};' -and
+    $pfsWire -cmatch 'ForgetTickEntries\(entries, gone\);' -and $pfsWire -cmatch 'previews\.EntryDisposed\(gone\);') (
     'lane pfshim: F-A30 the registry reports a disposed entry only after its pair is disposed, and the app wires both preview-record hooks' +
     ' -- Animations null at ' + $pfsAnimNull + ', Xml null at ' + $pfsXmlNull + ', told at ' + $pfsTold)
 
