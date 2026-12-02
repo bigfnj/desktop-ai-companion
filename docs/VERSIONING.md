@@ -130,7 +130,9 @@ A companion installed from the catalog now also keeps **`catalog.install.json`**
 file the app wrote for it, each with the hash it read back after writing it (N-shipped-shimeji-tick-01). That record
 is what **Uninstall** goes by for a catalog-installed companion, a pack's hidden members included: it removes only the
 files the app can show it wrote and that are unchanged, and lists everything else (a file you edited, a file you
-added, a copy an update kept for you) with its reason, every one of them, with a Copy list button. When something
+added, a copy an update kept for you) with its reason, every one of them, with a Copy list button, also when the
+uninstall could not finish (a file in use by another program) and has to be run again. Two instances of the app never
+change the companion library at once: the second waits a moment and then says it is busy. When something
 stays, the record stays too, as an "uninstalled; some files were kept" card with Clear, so the app still knows those
 folders belonged to the companion. A companion installed before records keeps its proof in `catalog.sha256`: the pair
 is removed only while the stamp matches the file. Companions made in Companion Studio or placed by hand carry neither

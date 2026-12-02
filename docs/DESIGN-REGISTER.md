@@ -8749,23 +8749,49 @@ Decisions a later reader could take for defects:
 - REMOVAL TAKES NO CONSENT AND DELETES ONLY PROVEN FILES: each row's file is removed through the handle that proves it
   still holds the row's hash (CatalogFiles.RemoveIfUnchanged), everything else is listed with one of eleven reasons
   (`CatalogTickInstall.LeftText`), and folders go only when empty. A file edited after the plan is kept, its folder
-  released. The record outlives every folder it names: when anything survives it stays as a TOMBSTONE (installed and
+  released. Every file left is shown with its reason in the scrollable dialog with Copy list, for an uninstall or a
+  cancel that stopped part way as well as for one that finished. The record outlives every folder it names: when anything survives it stays as a TOMBSTONE (installed and
   pending null, no rows, the surviving ids released), shown as its own card with Show what was kept and Clear. If the
   user deletes the tombstone or its folder by hand while a kept helper survives, nothing on disk names that helper and
   it becomes NotCatalog: the app cannot tell it from a hand-placed pet, because the user removed the evidence.
 - QUESTIONS REMAIN FOR TWO THINGS ONLY: replacing a file the app cannot show it wrote (one question naming every such
   file with what was observed in it; the yes is bound to those observations and the old bytes are kept as
   `<name>.kept-<n>`), and setting a damaged record aside (bound to the record's bytes; a record that is unreadable is
-  never offered for it). The set-aside carries the old record's named ids into the new record's released[], so an
-  edited helper the new pack omits stays a member with no delete authority.
+  never offered for it). The set-aside's yes is bound to the damage as it was seen (the record's status and bytes, the
+  unresolved replace, the conflict marker, bl/c's record): under the lease a record repaired meanwhile, or damaged
+  differently, is not set aside, and that damage is read once more and held still (the intent, the marker, and bl/c's
+  record when it is the file set aside, open against writes and deletes) through the record's replacement itself. A
+  bl/c record that changes after that, before it is removed, undoes the set-aside (the fresh record and the copy go, each
+  through the handle that proves it is the set-aside's own; a fresh record another writer changed stays, with the copy,
+  and the answer says so), and nothing is reported as done. Wherever a set-aside is undone, the answer says nothing was
+  written only when the copy it made is confirmed gone; a copy still there (in use by another program) or edited since
+  (unverified) is named, and one whose folder can no longer be opened (moved or renamed) is named by the path it was
+  created under as neither verified nor removed. The set-aside records the operation it was for: the
+  record's own unfinished install or update first, then an update when something is installed or the main file is
+  there, else an install. The set-aside is durable before anything is retired: the damaged bytes are kept as
+  `<file>.damaged`, then the record is replaced in place (with its intent) by a fresh record that already carries the
+  old record's named ids in released[], then bl/c's file or the conflict marker goes aside. So an edited helper the new
+  pack omits stays a member with no delete authority whatever the user answers next, and after a restart. A record
+  that does not parse names nothing, so nothing can be reserved from it; its other folders stay unidentified, as the
+  damaged card says.
 - EVERY ACT IS CHECKED AT THE ACT: the record's bytes are compared with what the operation last saw or wrote after every
   callback and before every write, removal, set-aside and commit (RecordGuard). A replace persists its intent first;
   after a crash a fresh engine reconciles: only the app's own verified old bytes may go, an approved file's old bytes
   are always kept, a member mismatch drops that file's row, and a record replace that displaced another writer's record
   leaves the durable `catalog.install.json.conflict` marker, after which nothing is removed until a set-aside.
-- Busy lock: one in-process per-entry set held by Execute, Uninstall, Cancel and Ask's set-aside. The cross-session
-  lease of the design is not implemented; two sessions are kept apart by the handles (a set-aside renames only the
-  bytes asked about) and by the record's create-new write, which refuses every writer after the first.
+- ONE LEASE PER LIBRARY, ACROSS PROCESSES (Codex B's round-two review: two app processes on one entry produced outcomes
+  no sequence of them can). `CatalogTickInstall.AcquireLease` is CrossSessionLock (a current-user Global mutex and a
+  file lease at `<library>.locks\library.lock`, outside the library), held from an operation's first look at the files
+  to its last change: recovery and planning, the set-aside, Execute, each phase of an uninstall or a cancel, and the
+  plain-folder delete (`CompanionManagerBridge.DeletePlainFolder`, which the pane's uninstall of a Studio or hand-placed
+  companion and the module API's UninstallType both use). Library-wide, not per entry, because what a folder is is
+  decided across the library and a helper's owner is not known until the records are read. Another instance waits
+  250 ms and then says it is busy, changing nothing; a planner that is busy recovers nothing, so it never takes a live
+  writer's intent for an interrupted one. The lease is never held across a modal question: Execute plans again under it
+  and refuses a plan that changed (its writes and their observations, drops, removals, and the files it would leave with
+  their reasons; what recovery kept is reported apart and not compared), an uninstall surveys again and removes nothing if anything shown changed, a set-aside
+  checks the damage again. It coordinates the app's own instances; another program can still write, which the handles
+  and the read-back catch (a change at the very moment of a replace is kept as `.kept-<n>`).
 - Ids: the MAIN member installs under the catalog id. Another member keeps the id the record gives its key; a new one
   gets Companion Studio's slug of "<catalog id> <member key>", unique against every library folder, bundled companion
   and id the record names. Studio's PriorInstall reuse of whatever folder carries the key is deliberately NOT used.
