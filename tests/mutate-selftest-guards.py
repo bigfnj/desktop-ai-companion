@@ -33253,6 +33253,25 @@ CASES += (
      "long output leaf:"),
 )
 
+# F-A22 rework (Codex A's review of 8e01c269): a stage is this call's from the moment CreateNew succeeds, so a write fault
+# after it still removes it. The mutant records ownership after the write, as 8e01c269 did.
+CASES += (
+    ("pfshim F-A22: a stage is owned only after its bytes are written",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'            {\n'
+     b'                created = true;\n'
+     b'                if (StageCreatedForSelfTest != null) StageCreatedForSelfTest(path);\n'
+     b'                stream.Write(bytes, 0, bytes.Length);\n'
+     b'            }\n',
+     b'            {\n'
+     b'                if (StageCreatedForSelfTest != null) StageCreatedForSelfTest(path);\n'
+     b'                stream.Write(bytes, 0, bytes.Length);\n'
+     b'            }\n'
+     b'            created = true;\n',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     "CLI_PAIR_STAGE_FAULT"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (

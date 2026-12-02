@@ -1019,6 +1019,37 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
                 Clear();
             }
 
+            // A write that fails after its stage file was created (Codex A's review of 8e01c269): the stage is this call's from
+            // the moment it exists, so the failure removes it, for the residue's stage and for the XML's, and the earlier pair
+            // stays. The seam throws from inside WriteNew, after CreateNew and before the bytes are written, at the first
+            // stage created (the residue's) or the second (the XML's), counted rather than named so the leg does not depend
+            // on what the stages are called.
+            var faultProblems = new List<string>();
+            foreach (int faulted in new[] { 1, 2 })
+            {
+                try
+                {
+                    File.WriteAllText(outXml, EarlierXml, encoding); File.WriteAllText(residue, EarlierResidue, encoding);
+                    int created = 0;
+                    StageCreatedForSelfTest = delegate (string stage)
+                    {
+                        if (++created == faulted) throw new IOException("simulated write fault");
+                    };
+                    string refused;
+                    try { refused = PublishPair(outXml, "A-XML", residue, "A-RESIDUE"); }
+                    finally { StageCreatedForSelfTest = null; }
+                    string[] left = Directory.GetFiles(folder, PairStagePrefix + "*");
+                    foreach (string stage in left) File.Delete(stage);
+                    if (refused == null || !refused.Contains("simulated write fault") || left.Length != 0
+                        || Left(outXml) != "'" + EarlierXml + "'" || Left(residue) != "'" + EarlierResidue + "'")
+                        faultProblems.Add("the " + (faulted == 1 ? "residue" : "XML") + " stage's fault left " + left.Length
+                            + " stage(s) and the pair " + Left(outXml) + " beside " + Left(residue) + " (" + (refused ?? "published") + ")");
+                }
+                finally { Clear(); }
+            }
+            if (faultProblems.Count != 0)
+                failures.Add("CLI_PAIR_STAGE_FAULT: " + string.Join("; and ", faultProblems));
+
             // WITNESS: a writable earlier pair is replaced whole.
             try
             {
@@ -1224,11 +1255,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             bool residuePublished = false;
             try
             {
-                WriteNew(residueStage, residue, encoding);
-                residueStaged = true;
+                WriteNew(residueStage, residue, encoding, ref residueStaged);
                 failed = xmlPath;
-                WriteNew(xmlStage, xml, encoding);
-                xmlStaged = true;
+                WriteNew(xmlStage, xml, encoding, ref xmlStaged);
                 failed = residuePath;
                 if (File.Exists(residuePath)) earlierResidue = File.ReadAllBytes(residuePath);
                 File.Move(residueStage, residuePath, true);
@@ -1271,13 +1300,23 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
         /// <summary>The prefix of PublishPair's two stage files, beside their destinations.</summary>
         internal const string PairStagePrefix = ".convert-";
 
-        /// <summary>Write a new file, refusing one that is already there (FileMode.CreateNew).</summary>
-        private static void WriteNew(string path, string text, Encoding encoding)
+        /// <summary>Write a new file, refusing one that is already there (FileMode.CreateNew). <paramref name="created"/> is set
+        /// the moment the file exists and is this call's, BEFORE anything is written (Codex A's review of 8e01c269: set by the
+        /// caller after the write, a write or close that threw left the new stage unowned, and nothing removed it).</summary>
+        private static void WriteNew(string path, string text, Encoding encoding, ref bool created)
         {
             byte[] bytes = encoding.GetBytes(text);
             using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                if (StageCreatedForSelfTest != null) StageCreatedForSelfTest(path);
                 stream.Write(bytes, 0, bytes.Length);
+            }
         }
+
+        /// <summary>F-A22: null except in the cli-roundtrip self-test's write-fault leg, which throws from it to play a write
+        /// that fails after its stage file was created.</summary>
+        internal static Action<string> StageCreatedForSelfTest;
 
         /// <summary>Why the ownership file could not be created, as far as the file itself says: one another conversion
         /// holds (it was created with no sharing, so a read of it fails); one nothing holds, which is a leftover or the
