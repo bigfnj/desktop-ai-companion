@@ -3455,7 +3455,21 @@ CASES = (
         CODEXLIMIT,
         "                if (ReachedNow(reading, now)) part += ",
         "                if (reading.Reached) part += ",
-        "(F-A14) a reached limit is not said once every window it could refer to has reset",
+        "(F-A14) rate_limit_reached is not said once every window it could refer to has reset",
+    ),
+    (
+        "lane 1201-afaudit F-A14 follow-up: rate_limit_reached ignores the primary window's reset",
+        CODEXLIMIT,
+        "            foreach (string slot in new[] { \"primary\", \"secondary\" })\n",
+        "            foreach (string slot in new[] { \"secondary\" })\n",
+        "(F-A14) rate_limit_reached is not said once every window it could refer to has reset",
+    ),
+    (
+        "lane 1201-afaudit F-A14 follow-up: a window reset ends every reached type, credits and workspace limits too",
+        CODEXLIMIT,
+        "            if (reached.ValueKind != JsonValueKind.String\n                || !string.Equals(reached.GetString(), WindowLimitReached, StringComparison.Ordinal)) return null;\n",
+        "            if (reached.ValueKind != JsonValueKind.String) return null;\n",
+        "(F-A14) a credits-depleted or workspace usage limit is still said after a window resets",
     ),
 )
 

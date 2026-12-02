@@ -50,7 +50,7 @@ namespace DesktopAICompanion.AgentFlow
                 both != null && both.Session != null && Math.Abs(both.Session.Percent - 92) < 0.01 && both.Session.ResetsAt == sessionReset
                 && both.Weekly != null && Math.Abs(both.Weekly.Percent - 40.5) < 0.01 && both.Plan == "Plus");
             CodexLimitReading odd = CodexLimitsFromJson("{\"primary\":{\"used_percent\":50,\"window_minutes\":60,\"resets_at\":" + ss + "},"
-                + "\"plan_type\":\"quantum\",\"rate_limit_reached_type\":\"primary\"}", now);
+                + "\"plan_type\":\"quantum\",\"rate_limit_reached_type\":\"rate_limit_reached\"}", now);
             probe.Check("codex limits: a window of another length is filed as neither, and an unlisted plan names nothing",
                 odd != null && odd.Session == null && odd.Weekly == null && odd.Plan == null);
             probe.Check("codex limits: rate_limit_reached_type set reads as a limit reached",
@@ -131,27 +131,37 @@ namespace DesktopAICompanion.AgentFlow
             probe.Check("codex limits: a window whose reset has passed is over, and not shown",
                 CodexLimits.Describe(new List<CodexSessionLimit> { over }, 1, now, TimeZoneInfo.Utc, false, 88)
                     .StartsWith("1 session in " + AgentHosts.CodexDesktop + " on Pro: no usage window reported.", StringComparison.Ordinal));
-            // F-A14: the reached flag was kept without its window, so it outlived the reset that ended it. The finding's input:
-            // one five-hour window at 100 %, reached, resetting a minute after the reading; rendered two minutes after it.
+            // F-A14: the reached flag was kept without its window, so it outlived the reset that ended it. The reached types are
+            // Codex's own (CodexLimits.WindowLimitReached says where they were read): only rate_limit_reached is a window's limit,
+            // which a window's reset ends; credits that ran out and a workspace's usage limit are not ended by one. The finding's
+            // input, one five-hour window at 100 %, reached, resetting a minute after the reading, rendered two minutes after it,
+            // for each of the five values.
             string oneMinute = now.AddMinutes(1).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-            CodexLimitReading reachedSoon = CodexLimitsFromJson("{\"primary\":{\"used_percent\":100,\"window_minutes\":300,\"resets_at\":"
-                + oneMinute + "},\"secondary\":null,\"plan_type\":\"plus\",\"rate_limit_reached_type\":\"primary\"}", now);
-            var reachedRow = new List<CodexSessionLimit> { new CodexSessionLimit { SessionId = "g", App = AgentHosts.CodexDesktop, Reading = reachedSoon } };
-            string afterReset = CodexLimits.Describe(reachedRow, 1, now.AddMinutes(2), TimeZoneInfo.Utc, false, 88);
-            probe.Check("codex limits: (F-A14) a reached limit is not said once every window it could refer to has reset ("
+            Func<string, CodexLimitReading> reachedAs = type => CodexLimitsFromJson("{\"primary\":{\"used_percent\":100,\"window_minutes\":300,"
+                + "\"resets_at\":" + oneMinute + "},\"secondary\":null,\"plan_type\":\"plus\",\"rate_limit_reached_type\":\"" + type + "\"}", now);
+            Func<CodexLimitReading, DateTimeOffset, string> rowAt = (reading, at) => CodexLimits.Describe(
+                new List<CodexSessionLimit> { new CodexSessionLimit { SessionId = "h", App = AgentHosts.CodexDesktop, Reading = reading } },
+                1, at, TimeZoneInfo.Utc, false, 88);
+            string afterReset = rowAt(reachedAs("rate_limit_reached"), now.AddMinutes(2));
+            probe.Check("codex limits: (F-A14) rate_limit_reached is not said once every window it could refer to has reset ("
                         + afterReset + ")",
                 afterReset.StartsWith("1 session in " + AgentHosts.CodexDesktop + " on Plus: no usage window reported.", StringComparison.Ordinal)
                 && afterReset.IndexOf("a limit is reached", StringComparison.Ordinal) < 0);
+            var notWindowBound = new List<string>();
+            foreach (string type in new[] { "workspace_owner_credits_depleted", "workspace_member_credits_depleted",
+                                            "workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached" })
+                if (rowAt(reachedAs(type), now.AddMinutes(2)).IndexOf("no usage window reported · a limit is reached.", StringComparison.Ordinal) < 0)
+                    notWindowBound.Add(type);
+            probe.Check("codex limits: (F-A14) a credits-depleted or workspace usage limit is still said after a window resets, which "
+                        + "does not end it (" + (notWindowBound.Count == 0 ? "all four said" : "dropped: " + string.Join(", ", notWindowBound.ToArray())) + ")",
+                notWindowBound.Count == 0);
             CodexLimitReading businessReached = CodexLimitsFromJson("{\"primary\":null,\"secondary\":null,\"plan_type\":\"business\","
-                + "\"rate_limit_reached_type\":\"primary\"}", now);
+                + "\"rate_limit_reached_type\":\"rate_limit_reached\"}", now);
             CodexLimitReading noReset = CodexLimitsFromJson("{\"primary\":{\"used_percent\":100,\"window_minutes\":300},"
-                + "\"plan_type\":\"plus\",\"rate_limit_reached_type\":\"primary\"}", now);
-            Func<CodexLimitReading, DateTimeOffset, string> rowAt = (reading, at) => CodexLimits.Describe(
-                new List<CodexSessionLimit> { new CodexSessionLimit { SessionId = "h", App = AgentHosts.CodexVsCode, Reading = reading } },
-                1, at, TimeZoneInfo.Utc, false, 88);
-            probe.Check("codex limits: WITNESS (F-A14) before that reset the limit is said, a Business account that sends no window keeps "
-                        + "the flag a day later, and so does a window with no reset",
-                CodexLimits.Describe(reachedRow, 1, now, TimeZoneInfo.Utc, false, 88).IndexOf(" · a limit is reached", StringComparison.Ordinal) > 0
+                + "\"plan_type\":\"plus\",\"rate_limit_reached_type\":\"rate_limit_reached\"}", now);
+            probe.Check("codex limits: WITNESS (F-A14) before that reset rate_limit_reached is said, a Business account that sends no "
+                        + "window keeps it a day later, and so does a window with no reset",
+                rowAt(reachedAs("rate_limit_reached"), now).IndexOf(" · a limit is reached", StringComparison.Ordinal) > 0
                 && rowAt(businessReached, now.AddDays(1)).IndexOf("no usage window reported · a limit is reached.", StringComparison.Ordinal) > 0
                 && rowAt(noReset, now.AddDays(1)).IndexOf(" · a limit is reached", StringComparison.Ordinal) > 0);
             probe.Check("codex limits: sessions with nothing reported yet are counted, not left out",
