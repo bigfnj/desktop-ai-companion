@@ -34037,6 +34037,14 @@ CASES += (
      b"",
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Tray questions: a clock that steps back charges nothing"),
+    # F-A39: a pet folder's id is marked seen before its animations.xml is checked again.
+    ("pfhost: F-A39 an empty bundled pet folder hides the library's complete copy again",
+     os.path.join(REPO, "src", "dotNet", "CompanionCatalog.cs"),
+     b"                if (!SecureDownload.IsSafeId(folder) || seen.Contains(folder)) continue;\n",
+     b"                if (!SecureDownload.IsSafeId(folder) || !seen.Add(folder)) continue;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "pet catalog: an incomplete bundled folder does not hide the library's complete copy of the same id"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

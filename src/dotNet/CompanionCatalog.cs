@@ -406,9 +406,13 @@ namespace DesktopAICompanion
             {
                 if (list.Count > maxPets) break;
                 string folder = Path.GetFileName(directory);
-                if (!SecureDownload.IsSafeId(folder) || !seen.Add(folder)) continue;
+                if (!SecureDownload.IsSafeId(folder) || seen.Contains(folder)) continue;
                 string xmlPath = Path.Combine(directory, "animations.xml");
                 if (!File.Exists(xmlPath)) continue;
+                // Seen only once its folder holds the pet document (marathon 2026-12-01, F-A39): marked before the check, an
+                // empty or damaged bundled folder hid the library's complete copy of the same id from every list, while
+                // TryReadPetXml still read that copy by id. Two complete copies: the bundled one still wins, as before.
+                seen.Add(folder);
                 list.Add(new CompanionInfo
                 {
                     Id = folder,

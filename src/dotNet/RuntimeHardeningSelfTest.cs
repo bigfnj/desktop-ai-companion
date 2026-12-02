@@ -2591,6 +2591,27 @@ namespace DesktopAICompanion
                         linkOf(hint) == null && Wpf.OptionsWindow.StampText(hint) == AppUpdateCheck.FooterText("2.0", ""));
                 }
 
+                // F-A39 (marathon 2026-12-01): the pet catalog marked a folder's id seen before checking for its animations.xml,
+                // so an empty bundled folder hid the library's complete copy of the same id. Scratch roots under TEMP.
+                {
+                    string catalogRoots = Path.Combine(Path.GetTempPath(), "dp-fa39-selftest-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        string bundled = Path.Combine(catalogRoots, "bundled"), library = Path.Combine(catalogRoots, "library");
+                        Directory.CreateDirectory(Path.Combine(bundled, "alpha"));
+                        Directory.CreateDirectory(Path.Combine(library, "alpha"));
+                        Directory.CreateDirectory(Path.Combine(bundled, "bravo"));
+                        File.WriteAllText(Path.Combine(library, "alpha", "animations.xml"),
+                            "<?xml version=\"1.0\"?><animations><header><petname>Alpha</petname></header></animations>");
+                        var ids = CompanionCatalog.EnumerateIdsFrom(bundled, library);
+                        Check("pet catalog: an incomplete bundled folder does not hide the library's complete copy of the same id ([" +
+                              string.Join(",", ids.ToArray()) + "])", ids.Contains("alpha"));
+                        Check("pet catalog: WITNESS a folder with no animations.xml in either root is still not listed",
+                            !ids.Contains("bravo"));
+                    }
+                    finally { try { Directory.Delete(catalogRoots, true); } catch { } }
+                }
+
                 // F-B22 (marathon 2026-12-01): the tray presence schedule's last line. A positive repair count won before the
                 // final reading was asked whether it was known, so an INCONCLUSIVE last reading after one or three re-adds was
                 // logged "recovered", which told the operator the icon was back when nothing said so. The verdict is given the
