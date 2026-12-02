@@ -13,8 +13,9 @@ namespace DesktopAICompanion.Shimeji
     {
         // One or more generated child segments: ".b" and a successful-birth ordinal, which the runtime writes as a decimal
         // integer from 1 with no leading zero (TickRuntime: parent.Sid + ".b" + (Births + 1); CONTRACT section 4's
-        // <parentSid>.b<ordinal>, a provisional sid included).
-        private static readonly Regex Generated = new Regex(@"^(\.b[1-9][0-9]*)+$", RegexOptions.CultureInvariant);
+        // <parentSid>.b<ordinal>, a provisional sid included). Anchored with \A and \z, never ^ and $: '$' also matches
+        // before a final newline, which refused the valid starter 'left.b1' plus a newline (Codex B's review of 14a6782a).
+        private static readonly Regex Generated = new Regex(@"\A(\.b[1-9][0-9]*)+\z", RegexOptions.CultureInvariant);
 
         /// <summary>
         /// F-A28 (phase F audit): a start companion whose sid lies in another start companion's birth namespace, or null.
