@@ -33373,6 +33373,17 @@ CASES += (
      "Parity scenario: a start companion inside another's birth namespace is refused"),
 )
 
+# F-A28 fixup (Codex B's review of 14a6782a): the birth-namespace pattern is anchored with \A and \z, so a starter sid
+# with a final newline is not read as a generated child.
+CASES += (
+    ("pfshim F-A28: the birth-namespace pattern ends at $ again",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityScenarioRules.cs"),
+     b'@"\\A(\\.b[1-9][0-9]*)+\\z"',
+     b'@"\\A(\\.b[1-9][0-9]*)+$"',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Parity scenario: a start companion inside another's birth namespace is refused"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (

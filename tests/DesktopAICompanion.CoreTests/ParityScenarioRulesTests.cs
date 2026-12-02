@@ -24,7 +24,8 @@ namespace DesktopAICompanion
                 foreach (string[] clash in new[] { new[] { "a", "a.b1" }, new[] { "a.b1", "a" }, new[] { "m1", "m2", "m1.b12.b3" }, new[] { "x", "x.b9" } })
                     AssertTrue(ParityScenarioRules.StarterNamespaceRefusal(clash) != null, "Admitted starters " + string.Join(", ", clash) + ".");
                 foreach (string[] fine in new[] { new[] { "a", "z" }, new[] { "a", "a.b0" }, new[] { "a", "a.b01" }, new[] { "a", "ab1" },
-                    new[] { "m1", "m10.b1" }, new[] { "a", "a.b1x" }, new[] { "a.b", "a" } })
+                    new[] { "m1", "m10.b1" }, new[] { "a", "a.b1x" }, new[] { "a.b", "a" },
+                    new[] { "left", "left.b1\n" }, new[] { "left", "left.b1\r\n" } })
                     AssertEqual<string>(null, ParityScenarioRules.StarterNamespaceRefusal(fine), "Refused starters " + string.Join(", ", fine) + ".");
             });
         }
