@@ -99,6 +99,24 @@ try {
                    ($stale -join ' | '))
         }
         $checks++
+        # THE MANAGED LINE IS THE FIRST LINE, AND ONLY IT (Codex A's review of b08e90d6). A fenced example quoting an earlier
+        # release's line must survive a refresh as written, and notes whose ONLY signing text is such a quote get the managed
+        # line on top. b08e90d6 rewrote every matching line, quotes included, and in the second case added none. Both are
+        # judged before either throws, so each failing label is reported by itself and both appear when both fail.
+        $quote = "Excerpt from the previous release:`n`n" + '```text' + "`n" + (& $line 'Unsigned') + "`n" + '```'
+        $historical = Invoke-PublishCase $true ((& $line 'Unsigned') + "`n`n" + $quote) 'Unsigned' 'Signed' $false
+        $onlyExample = Invoke-PublishCase $true $quote 'Unsigned' 'Signed' $false
+        $exampleFailures = @()
+        if ($historical.Failure -or $historical.Body -cne ((& $line 'Signed') + "`n`n" + $quote)) {
+            $exampleFailures += ('RELEASE_NOTES_HISTORICAL_EXAMPLE_KEPT: the first line was to be refreshed and a quoted earlier line kept: ' +
+                                 $historical.Body.Replace("`n", ' / '))
+        }
+        if ($onlyExample.Failure -or $onlyExample.Body -cne ((& $line 'Signed') + "`n`n" + $quote)) {
+            $exampleFailures += ('RELEASE_NOTES_ONLY_EXAMPLE_PREPENDED: notes whose only signing text is a quoted example were to get the managed line on top: ' +
+                                 $onlyExample.Body.Replace("`n", ' / '))
+        }
+        if ($exampleFailures.Count -ne 0) { throw ($exampleFailures -join ' || ') }
+        $checks += 2
         $failed = Invoke-PublishCase $true ((& $line 'Unsigned') + "`n`n" + $operator) 'Unsigned' 'Signed' $true
         if (-not $failed.Failure -or $failed.Assets -cne 'Unsigned' -or $failed.Body -cne ((& $line 'Unsigned') + "`n`n" + $operator) -or
             $failed.Calls -contains 'edit') {

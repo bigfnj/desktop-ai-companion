@@ -402,17 +402,26 @@ jobs:
           ) + @(Get-ChildItem -LiteralPath 'dist/nuget' -Filter '*.nupkg' |
                 Where-Object { $_.Name -notlike '*.snupkg' } | ForEach-Object { "dist/nuget/$($_.Name)" })
           gh release upload $tag --repo $env:GITHUB_REPOSITORY --clobber @assets
-          # A failed upload leaves the notes as they were: they still describe the assets the release kept.
-          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed (exit $LASTEXITCODE); the release notes were not changed" }
+          # The notes are refreshed below only after a SUCCESSFUL upload. --clobber deletes an existing asset before it
+          # uploads the replacement, so a failed upload can leave a partial asset set: the run fails here, with the notes
+          # untouched, and needs a rerun to finish the upload.
+          if ($LASTEXITCODE -ne 0) {
+            throw ("gh release upload failed (exit $LASTEXITCODE). The release notes were not changed, but --clobber may " +
+                   'have deleted assets it did not replace: rerun this workflow for the tag to finish the upload.')
+          }
           # A RERUN REPLACES THE ASSETS, SO IT REFRESHES THE SIGNING LINE (codexA F-A10). The notes were written only
           # when the release was created, so a rerun after the signing secret was added (or removed) uploaded signed
-          # (or unsigned) assets under notes that still said the opposite. Only the generated line is replaced, so a
-          # paragraph a maintainer added survives; notes that lost the line get it back at the top.
+          # (or unsigned) assets under notes that still said the opposite. THE MANAGED LINE IS THE NOTES' FIRST LINE, and
+          # nothing else in the body is touched: a maintainer's paragraph, or a fenced example quoting an earlier
+          # release's line, survives as written (Codex A's review of b08e90d6). When the first line is not the managed
+          # line, the current one is put on top of the notes as they are.
           if ($existed) {
             $body = (@(gh release view $tag --repo $env:GITHUB_REPOSITORY --json body --jq .body) -join "`n")
             if ($LASTEXITCODE -ne 0) { throw "gh release view failed reading the notes (exit $LASTEXITCODE)" }
-            $generatedLine = '(?m)^(?:Signed|Unsigned) x64 build for ' + [regex]::Escape($tag) + '\. Verify downloads against SHA256SUMS\.txt\.(?=\r?$)'
-            $refreshed = if ($body -cmatch $generatedLine) { [regex]::Replace($body, $generatedLine, $notesLine.Replace('$', '$$')) }
+            $managedLine = '\A(?:Signed|Unsigned) x64 build for ' + [regex]::Escape($tag) + '\. Verify downloads against SHA256SUMS\.txt\.\z'
+            $head = [regex]::Match($body, '\A(?<first>[^\r\n]*)(?<rest>[\s\S]*)\z')
+            $firstIsManaged = $head.Groups['first'].Value -cmatch $managedLine
+            $refreshed = if ($firstIsManaged) { $notesLine + $head.Groups['rest'].Value }
                          elseif ([string]::IsNullOrWhiteSpace($body)) { $notesLine }
                          else { $notesLine + "`n`n" + $body }
             if ($refreshed -cne $body) {

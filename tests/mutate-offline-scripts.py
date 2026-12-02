@@ -186,10 +186,30 @@ CASES = (
     (
         "1201-fa: F-A10: a failed upload goes on to rewrite the notes",
         os.path.join(REPO, ".github", "workflows", "release.yml"),
-        b"          if ($LASTEXITCODE -ne 0) { throw \"gh release upload failed (exit $LASTEXITCODE); the release notes were not changed\" }\n",
-        b"",
+        b"          if ($LASTEXITCODE -ne 0) {\n            throw (\"gh release upload failed (exit $LASTEXITCODE).",
+        b"          if ($false) {\n            throw (\"gh release upload failed (exit $LASTEXITCODE).",
         os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "desktop",
         "RELEASE_NOTES_UPLOAD_FAILURE_KEEPS_NOTES",
+    ),
+    # F-A10 rework (Codex A's review of b08e90d6): the refresh rewrites a quoted copy of the old line in the rest of the notes
+    # again, so a maintainer's fenced example of an earlier release changes with the managed first line.
+    (
+        "1201-fa: F-A10: the refresh rewrites a quoted earlier line again",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"            $refreshed = if ($firstIsManaged) { $notesLine + $head.Groups['rest'].Value }\n",
+        b"            $refreshed = if ($firstIsManaged) { $notesLine + $head.Groups['rest'].Value.Replace($head.Groups['first'].Value, $notesLine) }\n",
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "pwsh",
+        "RELEASE_NOTES_HISTORICAL_EXAMPLE_KEPT",
+    ),
+    # F-A10 rework: the managed line is looked for on every line again, so notes whose only signing text is a quoted example
+    # are treated as carrying the managed line: their first line is overwritten and no release-level line is added.
+    (
+        "1201-fa: F-A10: a quoted example counts as the managed line again",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"            $firstIsManaged = $head.Groups['first'].Value -cmatch $managedLine\n",
+        b"            $firstIsManaged = @($body -split '\\r?\\n' | Where-Object { $_ -cmatch $managedLine }).Count -gt 0\n",
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "desktop",
+        "RELEASE_NOTES_ONLY_EXAMPLE_PREPENDED",
     ),
 )
 
