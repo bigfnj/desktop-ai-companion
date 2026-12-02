@@ -8750,8 +8750,10 @@ Decisions a later reader could take for defects:
   still holds the row's hash (CatalogFiles.RemoveIfUnchanged), everything else is listed with one of twelve reasons
   (`CatalogTickInstall.LeftText`), and folders go only when empty. A file edited after the plan is kept, its folder
   released. Every file left is shown with its reason in the scrollable dialog with Copy list, for an uninstall or a
-  cancel that stopped part way as well as for one that finished; one that stopped lists the app's own files it never
-  reached as not removed yet (the twelfth reason), which the next attempt removes, apart from the user's files. The
+  cancel that stopped part way as well as for one that finished. One that stopped looks again at each file it never
+  reached: a file gone is not listed, one the user changed since is listed as the user's, and one still holding what
+  the app wrote is listed as not removed yet (the twelfth reason) under its own heading, apart from the files for the
+  user to remove; the next attempt removes those only if they are still unchanged then. The
   record outlives every folder it names: when anything survives it stays as a TOMBSTONE (installed and
   pending null, no rows, the surviving ids released), shown as its own card with Show what was kept and Clear. If the
   user deletes the tombstone or its folder by hand while a kept helper survives, nothing on disk names that helper and
@@ -8769,9 +8771,10 @@ Decisions a later reader could take for defects:
   written only when the copy it made is confirmed gone; a copy still there (in use by another program) or edited since
   (unverified) is named, and one whose folder can no longer be opened (moved or renamed) is named by the path it was
   created under as neither verified nor removed. A download or update that stops after Ask says what the set-aside
-  did: where the record was set aside, Execute's refusal of a plan that changed included (Execute is given Ask's
-  outcome), or the copy a set-aside that did not happen left, never "Nothing was changed" then; and an answer the
-  status line clips is offered whole in the result dialog. The set-aside records the operation it was for: the
+  did, whether it stopped on a refusal or on an error: where the record was set aside (Execute is given Ask's outcome,
+  so its refusal of a plan that changed and an error such as a file in use both carry it), or the copy a set-aside that
+  did not happen left, never "Nothing was changed" then; and an answer the status line clips is offered whole in the
+  result dialog. The set-aside records the operation it was for: the
   record's own unfinished install or update first, then an update when something is installed or the main file is
   there, else an install. The set-aside is durable before anything is retired: the damaged bytes are kept as
   `<file>.damaged`, then the record is replaced in place (with its intent) by a fresh record that already carries the
