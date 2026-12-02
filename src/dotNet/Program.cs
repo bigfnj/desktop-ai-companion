@@ -172,6 +172,13 @@ namespace DesktopAICompanion
             {
                 Environment.Exit(DesktopAICompanion.RemoteCatalogClient.SelfTest() ? 0 : 1);
             }
+            // The second process of --catalog-selftest's two-process legs (marathon-1201 tick lane, round three): one catalog
+            // operation on a scratch library under this process's TEMP, its result written to a file, then exit. Before any
+            // startup: no window, no module, no settings.
+            if (args != null && Array.IndexOf(args, DesktopAICompanion.CatalogTickVariantSelfTest.PeerFlag) >= 0)
+            {
+                Environment.Exit(DesktopAICompanion.CatalogTickVariantSelfTest.Peer(args));
+            }
             if (args != null && Array.IndexOf(args, "--online-selftest") >= 0)
             {
                 Environment.Exit(DesktopAICompanion.RemoteCatalogClient.OnlineSelfTest() ? 0 : 1);
@@ -221,17 +228,24 @@ namespace DesktopAICompanion
                             " packs=" + parsedCatalog.Packs.Count +
                             " modules=" + parsedCatalog.Modules.Count +
                             " app=" + (appVersion.Length > 0 ? appVersion : "(none)");
-                        if (parsedCatalog.Rejected.Count == 0)
+                        // A refused tick variant fails too, although its entry is kept with the classic file: it is a
+                        // publishing mistake, and a variant nobody can install is an upgrade that silently never
+                        // arrives (N-shipped-shimeji-tick-01). It is counted apart so the line says which kind it is.
+                        int refusedCount = parsedCatalog.Rejected.Count + parsedCatalog.VariantsRefused.Count;
+                        counts += " tick=" + parsedCatalog.TickVariantCount;
+                        if (refusedCount == 0)
                         {
                             catalogPassed = true;
                             catalogLines.Add("catalog_parse=PASS " + counts);
                         }
                         else
                         {
-                            catalogLines.Add("catalog_parse=FAIL " + parsedCatalog.Rejected.Count +
-                                (parsedCatalog.Rejected.Count == 1 ? " entry" : " entries") +
+                            catalogLines.Add("catalog_parse=FAIL " + refusedCount +
+                                (refusedCount == 1 ? " entry" : " entries") +
                                 " refused by this app's parser (" + counts + " accepted)");
                             foreach (DesktopAICompanion.CatalogRejection refused in parsedCatalog.Rejected)
+                                catalogLines.Add("refused: " + refused);
+                            foreach (DesktopAICompanion.CatalogRejection refused in parsedCatalog.VariantsRefused)
                                 catalogLines.Add("refused: " + refused);
                         }
                     }
@@ -479,7 +493,7 @@ namespace DesktopAICompanion
                 "--module-host-selftest", "--fortunes-selftest", "--fortunes-engine-selftest",
                 "--fortunes-smart-progress-selftest", "--aibrain-selftest", "--petstudio-selftest",
                 "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
-                "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest",
+                "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest", "--catalog-peer",
                 "--online-selftest", "--security-selftest", "--resource-churn-selftest",
                 Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag
             };

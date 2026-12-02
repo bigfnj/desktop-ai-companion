@@ -1757,6 +1757,8 @@ namespace DesktopAICompanion
                 ok &= ExitClosesTheAboutWindow(sb);
                 // ---- lane 1129-studio ----
                 ok &= SharedCardNames(sb);
+                // ---- marathon-1201 tick lane (N-shipped-shimeji-tick-01) ----
+                ok &= CatalogUninstallLegs(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 

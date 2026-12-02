@@ -22,6 +22,19 @@ namespace DesktopAICompanion
         /// hand, installed by a build older than the provenance stamp, or authored in Companion Studio. Cannot be
         /// told apart from LocallyModified, so it is treated the same way rather than assumed safe.</summary>
         UnknownProvenance,
+        /// <summary>An install, update or removal of this catalog entry's tick pack did not finish: its record
+        /// (CatalogTickInstall.RecordFileName) is still open. Nothing was lost, and updating finishes it
+        /// (N-shipped-shimeji-tick-01).</summary>
+        Incomplete,
+        /// <summary>A library copy of this entry's pack that the catalog did not install (Companion Studio's, or a hand
+        /// copy) holds one of its members, so the app may run that copy instead. Updating asks before replacing it.</summary>
+        Shadowed,
+        /// <summary>The record of what the catalog installed for this entry is damaged or cannot be read, so the app cannot
+        /// tell which files it wrote and changes nothing until the user sets the record aside (Codex's re-review, 2026-11-27).
+        /// Never read as "no record".</summary>
+        RecordDamaged,
+        /// <summary>One of the entry's files could not be read (locked, denied), so whether it is current is unknown.</summary>
+        Unreadable,
     }
 
     /// <summary>
@@ -114,7 +127,11 @@ namespace DesktopAICompanion
         {
             return freshness == CompanionFreshness.UpdateAvailable ||
                    freshness == CompanionFreshness.LocallyModified ||
-                   freshness == CompanionFreshness.UnknownProvenance;
+                   freshness == CompanionFreshness.UnknownProvenance ||
+                   freshness == CompanionFreshness.Incomplete ||
+                   freshness == CompanionFreshness.Shadowed ||
+                   freshness == CompanionFreshness.RecordDamaged ||
+                   freshness == CompanionFreshness.Unreadable;
         }
 
         /// <summary>One line explaining the state, so the pane and the tests read the same wording.</summary>
@@ -125,6 +142,14 @@ namespace DesktopAICompanion
                 case CompanionFreshness.UpToDate: return "Up to date.";
                 case CompanionFreshness.NotInstalled: return "Not installed.";
                 case CompanionFreshness.UpdateAvailable: return "A newer version is available.";
+                case CompanionFreshness.Incomplete:
+                    return "An earlier install or update of this companion did not finish. Updating finishes it, and asks before replacing anything you changed.";
+                case CompanionFreshness.Shadowed:
+                    return "Another copy of this companion's pack, installed outside the catalog, may run instead of this one. Updating asks before replacing it.";
+                case CompanionFreshness.RecordDamaged:
+                    return "The record of what the catalog installed for this companion is damaged, so nothing is changed until it is set aside. Updating asks first.";
+                case CompanionFreshness.Unreadable:
+                    return "One of this companion's files could not be read, so whether it is current is unknown. Updating says which file and why.";
                 case CompanionFreshness.LocallyModified:
                     return "A newer version is available, but this pet has been edited since you installed it — updating replaces your changes.";
                 default:
@@ -154,6 +179,32 @@ namespace DesktopAICompanion
         }
 
         /// <summary>
+        /// How the installed copy of a catalog entry compares with what THIS host would install for it now: the tick
+        /// variant when the host is at or above its floor (every member, CatalogTickInstall.Freshness), the classic file
+        /// otherwise (N-shipped-shimeji-tick-01). So a classic install on a host that reads the variant is an update,
+        /// which is how the upgrade reaches someone who already has the companion, and a host below the floor goes on
+        /// comparing the classic file exactly as before.
+        /// </summary>
+        internal static CompanionFreshness FreshnessOfInstalled(CatalogCompanion pet, string hostVersion, string libraryRoot)
+        {
+            if (pet == null || string.IsNullOrEmpty(pet.Id)) return CompanionFreshness.NotInstalled;
+            // Through the install's own plan, so freshness and the install read ownership one way: the entry's record
+            // (CatalogTickInstall.RecordFileName). With no record and the classic file this is the classification it
+            // always was: the main file's hash against the catalog's and its stamp.
+            CatalogTickVariant variant = CatalogTickInstall.Choose(pet, hostVersion);
+            TickInstallPlan plan = variant != null
+                ? CatalogTickInstall.PlanVariant(pet, variant, libraryRoot, null)
+                : CatalogTickInstall.PlanClassic(pet, libraryRoot, null);
+            return CatalogTickInstall.Freshness(plan, libraryRoot);
+        }
+
+        /// <summary>As above, for this app against its own library.</summary>
+        internal static CompanionFreshness FreshnessOfInstalled(CatalogCompanion pet)
+        {
+            return FreshnessOfInstalled(pet, CatalogTickInstall.RunningHostVersion, AppPaths.LibraryPetsDirectory);
+        }
+
+        /// <summary>
         /// The one containment check for a write into the pet library: the id must be safe and the resulting
         /// directory must stay under <see cref="AppPaths.LibraryPetsDirectory"/>. CompanionHost (module installs)
         /// and the Companions pane (downloads) each carried a copy, already apart in their message text (F337),
@@ -161,8 +212,16 @@ namespace DesktopAICompanion
         /// </summary>
         internal static string SafeLibraryDirectory(string id)
         {
+            return SafeLibraryDirectory(id, AppPaths.LibraryPetsDirectory);
+        }
+
+        /// <summary>The same containment under a given library root: the catalog tick install takes its root as an
+        /// argument so --catalog-selftest drives it on a scratch library, and it must not carry its own copy.</summary>
+        internal static string SafeLibraryDirectory(string id, string libraryRoot)
+        {
             if (!SecureDownload.IsSafeId(id)) throw new InvalidDataException("Unsafe companion id.");
-            string root = Path.GetFullPath(AppPaths.LibraryPetsDirectory)
+            if (string.IsNullOrEmpty(libraryRoot)) throw new InvalidDataException("No companion library.");
+            string root = Path.GetFullPath(libraryRoot)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
                 Path.DirectorySeparatorChar;
             string directory = Path.GetFullPath(Path.Combine(root, id));
@@ -219,13 +278,20 @@ namespace DesktopAICompanion
         /// </summary>
         internal static Dictionary<string, CompanionFreshness> StaleInstalled(RemoteCatalog catalog)
         {
+            return StaleInstalled(catalog, CatalogTickInstall.RunningHostVersion, AppPaths.LibraryPetsDirectory);
+        }
+
+        /// <summary>As above for a given host version and library, so --catalog-selftest can ask what a host below and
+        /// at a variant's floor each see. Each entry is compared with what that host would install (FreshnessOfInstalled).</summary>
+        internal static Dictionary<string, CompanionFreshness> StaleInstalled(RemoteCatalog catalog, string hostVersion, string libraryRoot)
+        {
             var stale = new Dictionary<string, CompanionFreshness>(StringComparer.OrdinalIgnoreCase);
             if (catalog == null || catalog.Pets == null) return stale;
             foreach (CatalogCompanion pet in catalog.Pets)
             {
                 if (pet == null || string.IsNullOrEmpty(pet.Id)) continue;
-                if (!IsInLibrary(pet.Id)) continue;
-                CompanionFreshness freshness = FreshnessOfInstalled(pet.Id, pet.Sha256);
+                if (!File.Exists(Path.Combine(libraryRoot ?? "", pet.Id, "animations.xml"))) continue;
+                CompanionFreshness freshness = FreshnessOfInstalled(pet, hostVersion, libraryRoot);
                 if (IsStale(freshness)) stale[pet.Id] = freshness;
             }
             return stale;

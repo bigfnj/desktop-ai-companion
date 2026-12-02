@@ -40,7 +40,10 @@ $AppCatalogParserSources = @(
     'src\dotNet\Ai\FortunePackLoadPolicy.cs',
     'src\dotNet\CompanionXmlValidator.cs',
     'src\dotNet\Program.cs',
-    'src\DesktopAICompanion.Contracts\PluginApi.cs'
+    'src\DesktopAICompanion.Contracts\PluginApi.cs',
+    'src\dotNet\CatalogTickInstall.cs',
+    'src\dotNet\Plugins\ModuleHostRequirement.cs',
+    'src\dotNet\ShimejiFormatValidator.cs'
 )
 
 function Get-AppCatalogParserExecutable([string]$RepoRoot) {

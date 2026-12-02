@@ -1980,6 +1980,46 @@ namespace DesktopAICompanion.Plugins
             }
         }
 
+        /// <summary>Why the module API refuses to uninstall <paramref name="typeId"/>: it was installed from the catalog
+        /// (CatalogTickInstall.KindOf is anything but NotCatalog), so only the Companions pane's uninstall, which removes
+        /// only the files the app can show it wrote, may remove it. Null for a Studio-created or hand-placed companion.</summary>
+        internal static string CatalogRefusal(string typeId, string libraryRoot)
+        {
+            CatalogEntryKind kind = CatalogTickInstall.KindOf(typeId, libraryRoot);
+            if (kind.Kind == CatalogKind.NotCatalog) return null;
+            return "“" + typeId + "” was installed from the catalog; uninstall it in Options, Companions, which removes only the files the app can show it wrote.";
+        }
+
+        /// <summary>
+        /// The ONE delete of a whole companion folder (Codex B's round-two review): for a Studio-created or hand-placed
+        /// companion only, decided and done under the companion library's lease (CatalogTickInstall.AcquireLease), so no
+        /// install of another instance can be writing a catalog record that names the folder between the check and the
+        /// delete. Null when the folder is gone (or was never there), otherwise why nothing was deleted: busy, or the folder
+        /// is (now) a catalog install. The Companions pane's uninstall and the module API's UninstallType both use it.
+        /// </summary>
+        internal static string DeletePlainFolder(string typeId, string libraryRoot)
+        {
+            return DeletePlainFolder(typeId, libraryRoot, null);
+        }
+
+        /// <summary>The same, with <paramref name="beforeDelete"/> (the pane's: take the type's companions off the screen)
+        /// called with the id under the lease, only once the folder is classified again and admitted, immediately before it
+        /// is deleted: a busy or refused delete calls nothing (Codex B's review of d489e9b7).</summary>
+        internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete)
+        {
+            string directory = CompanionProvenance.SafeLibraryDirectory(typeId, libraryRoot);
+            IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);
+            if (lease == null) return CatalogTickInstall.BusyText;
+            using (lease)
+            {
+                string refusal = CatalogRefusal(typeId, libraryRoot);
+                if (refusal != null) return refusal;
+                if (beforeDelete != null) beforeDelete(typeId);
+                if (Directory.Exists(directory)) Directory.Delete(directory, true);
+                return null;
+            }
+        }
+
         public bool UninstallType(string typeId, out string error)
         {
             error = null;
@@ -1987,8 +2027,11 @@ namespace DesktopAICompanion.Plugins
             {
                 if (string.IsNullOrWhiteSpace(typeId) || !SecureDownload.IsSafeId(typeId))
                 { error = "Unsafe pet id."; return false; }
-                string directory = CompanionProvenance.SafeLibraryDirectory(typeId);
-                if (Directory.Exists(directory)) Directory.Delete(directory, true);
+                // A catalog-installed companion (a pack member included) is uninstalled only by the proven-files rule,
+                // in the Companions pane (N-shipped-shimeji-tick-01, design 2.5); this deletes Studio's and hand-placed ones,
+                // through the one locked, re-classifying delete the pane's uninstall uses too.
+                string refusal = DeletePlainFolder(typeId, AppPaths.LibraryPetsDirectory);
+                if (refusal != null) { error = refusal; return false; }
                 CompanionCatalog.Forget(typeId);   // the caches hold a pet that no longer exists (F249)
                 return true;
             }
