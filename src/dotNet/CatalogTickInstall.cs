@@ -2410,13 +2410,30 @@ namespace DesktopAICompanion
                 }
         }
 
-        /// <summary>A planned removal a stop never reached, observed now: nothing when it is gone; the app's own file left for
-        /// the next attempt only while it holds exactly what the app wrote; a file that holds other bytes is the user's
-        /// (changed since the app wrote it); otherwise why it cannot be looked at.</summary>
+        /// <summary>A planned removal a stop never reached, observed now, through its member folder opened and held as the
+        /// library's own (Codex B's review of b12744db: a path-only look followed a member folder that had become a link):
+        /// nothing when the folder or the file is gone; a folder that became a link, or one that cannot be opened, claims none
+        /// of its files (a link; could not be read), and nothing outside it is read; otherwise see <see cref="Observed"/>.</summary>
         private static CatalogLeft Unreached(string libraryRoot, TickRemoval r)
         {
             string path = r.Id + "\\" + r.Name;
-            CatalogFileObservation now = CatalogFiles.Observe(MemberPath(libraryRoot, r.Id, r.Name));
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, r.Id);
+            if (open.Folder == null)
+            {
+                if (open.Result == CatalogActResult.AlreadyAbsent) return null;
+                if (open.Result == CatalogActResult.NotAFile) return new CatalogLeft { Path = path, Reason = CatalogLeftReason.Link };
+                return new CatalogLeft { Path = path, Reason = CatalogLeftReason.Unreadable, Detail = open.Reason };
+            }
+            CatalogFileObservation now;
+            using (CatalogFolder folder = open.Folder) now = folder.Observe(r.Name);
+            return Observed(path, r, now);
+        }
+
+        /// <summary>An unreached row's file as observed in its held folder: nothing when it is gone; the app's own file left
+        /// for the next attempt only while it holds exactly what the app wrote; a file that holds other bytes is the user's
+        /// (changed since the app wrote it); otherwise why it cannot be looked at.</summary>
+        private static CatalogLeft Observed(string path, TickRemoval r, CatalogFileObservation now)
+        {
             if (now.State == CatalogFileState.Absent) return null;
             if (now.State == CatalogFileState.Hashed)
                 return new CatalogLeft

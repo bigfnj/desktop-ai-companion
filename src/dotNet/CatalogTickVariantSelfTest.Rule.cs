@@ -1019,6 +1019,82 @@ namespace DesktopAICompanion
                   lists(oddStop.Left, EntryId + "\\catalog.sha256", CatalogLeftReason.InUse) &&
                   lists(oddStop.Left, EntryId + "\\animations.xml", CatalogLeftReason.NotYetRemoved));
 
+            // ---- round six, Codex B's review of b12744db: the report trusts the member folder, not its path --------------
+            // At the first helper's removal step the second helper's folder is moved outside the library and a link left in
+            // its place: the stop reports that member's file as a link, never reading the file outside or calling it the
+            // app's or the user's.
+            string outsideC = Path.Combine(Path.GetDirectoryName(library), "dp-outside-helper-c");
+            bool linkedC = false;
+            clear();
+            CatalogTickInstall.Execute(CatalogTickInstall.PlanInstall(f.Pet, f.TwoHelpers, library, f.Bundled, true), f.TwoHelperBytes,
+                CatalogConsent.None, library, f.Bundled, null);
+            var linking = new CatalogSeams
+            {
+                BeforeTypeRemoved = delegate (string id)
+                {
+                    if (!string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) || linkedC) return;
+                    Directory.Move(helperCDir, outsideC);
+                    linkedC = MakeJunction(helperCDir, outsideC);
+                },
+            };
+            TickInstallOutcome linkStop;
+            using (new FileStream(helperFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                linkStop = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, linking);
+            bool outsideKept = File.Exists(Path.Combine(outsideC, "animations.xml"));
+            try { if (linkedC) Directory.Delete(helperCDir, false); } catch (Exception) { }
+            try { if (Directory.Exists(outsideC)) Directory.Delete(outsideC, true); } catch (Exception) { }
+            check("catalog install: R6 a stop does not look through a member folder that became a link to elsewhere (" + said(linkStop.Left) + ")",
+                  linkedC && !linkStop.Complete && outsideKept &&
+                  lists(linkStop.Left, "dp-tickpet-helper-c\\animations.xml", CatalogLeftReason.Link) &&
+                  !lists(linkStop.Left, "dp-tickpet-helper-c\\animations.xml", CatalogLeftReason.NotYetRemoved) &&
+                  !lists(linkStop.Left, "dp-tickpet-helper-c\\animations.xml", CatalogLeftReason.Changed) && !Directory.Exists(outsideC));
+
+            // ...and when the second helper's folder cannot be opened (listing it denied to this user at that step), the stop
+            // claims none of its files: the file is reported as unreadable, never as the app's or the user's.
+            var listDeny = new System.Security.AccessControl.FileSystemAccessRule(
+                System.Security.Principal.WindowsIdentity.GetCurrent().User,
+                System.Security.AccessControl.FileSystemRights.ListDirectory,
+                System.Security.AccessControl.InheritanceFlags.None,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Deny);
+            bool deniedC = false;
+            clear();
+            CatalogTickInstall.Execute(CatalogTickInstall.PlanInstall(f.Pet, f.TwoHelpers, library, f.Bundled, true), f.TwoHelperBytes,
+                CatalogConsent.None, library, f.Bundled, null);
+            var denying = new CatalogSeams
+            {
+                BeforeTypeRemoved = delegate (string id)
+                {
+                    if (!string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) || deniedC) return;
+                    var info = new DirectoryInfo(helperCDir);
+                    System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(info);
+                    acl.AddAccessRule(listDeny);
+                    FileSystemAclExtensions.SetAccessControl(info, acl);
+                    deniedC = true;
+                },
+            };
+            TickInstallOutcome deniedStop;
+            try
+            {
+                using (new FileStream(helperFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    deniedStop = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, denying);
+            }
+            finally
+            {
+                if (deniedC)
+                {
+                    var info = new DirectoryInfo(helperCDir);
+                    System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(info);
+                    acl.RemoveAccessRule(listDeny);
+                    FileSystemAclExtensions.SetAccessControl(info, acl);
+                }
+            }
+            check("catalog install: R6 a stop whose member folder cannot be opened claims none of its files (" + said(deniedStop.Left) + ")",
+                  deniedC && !deniedStop.Complete &&
+                  lists(deniedStop.Left, "dp-tickpet-helper-c\\animations.xml", CatalogLeftReason.Unreadable) &&
+                  !lists(deniedStop.Left, "dp-tickpet-helper-c\\animations.xml", CatalogLeftReason.NotYetRemoved) &&
+                  !lists(deniedStop.Left, "dp-tickpet-helper-c\\animations.xml", CatalogLeftReason.Changed));
+
             // ---- round four: what a download says after a set-aside, and the plain delete's admission --------------------
             // A set-aside that did not happen but left its copy (in use when it was to be removed): the download's answer
             // names it and never says nothing was changed; one whose copy was removed still says nothing was changed.

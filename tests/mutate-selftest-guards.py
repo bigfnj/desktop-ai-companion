@@ -33607,6 +33607,30 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: 1 an uninstall keeps the main file edited during its question'),
+    # ---- lane bl/c r15 ----
+    # Codex B's review of b12744db (marathon-1201 tick round six): an unreached row is observed through its member folder
+    # held as the library's own. "bl/c r15:" for one --only.
+    ('bl/c r15: a member folder that became a link is looked through',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (open.Result == CatalogActResult.NotAFile) return new CatalogLeft { Path = path, Reason = CatalogLeftReason.Link };\n',
+     b'                if (open.Result == CatalogActResult.NotAFile) return Observed(path, r, CatalogFiles.Observe(MemberPath(libraryRoot, r.Id, r.Name)));\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R6 a stop does not look through a member folder that became a link to elsewhere'),
+    ('bl/c r15: a member folder that cannot be opened is looked past',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                return new CatalogLeft { Path = path, Reason = CatalogLeftReason.Unreadable, Detail = open.Reason };\n',
+     b'                return Observed(path, r, CatalogFiles.Observe(MemberPath(libraryRoot, r.Id, r.Name)));\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R6 a stop whose member folder cannot be opened claims none of its files'),
+    ('bl/c r15: a member folder that is gone is reported',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (open.Result == CatalogActResult.AlreadyAbsent) return null;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R4 a stop does not list the files of a member folder that was already gone'),
     # ---- lane bl/c r14 pane ----
     # Codex B's review of 087f2d88 (marathon-1201 tick round five): the pane's error branch says what the set-aside did.
     # "bl/c r14 pane:" for one --only.
@@ -33636,11 +33660,14 @@ CASES += (
      # Measured again (marathon-1201 tick round five, r5a-r13): a 3-label owner; the stop's report is observed now
      # (Unreached), so these are the legs this mutant fails.
      # Measured again (round five, r5a2-r13, with the AlreadyAbsent note removed): a 4-label owner.
+     # Measured again (round six, r6-r13, the report observed through the member folder): a 6-label owner.
      (
         'catalog install: R4 a stop does not list the files of a member folder that was already gone',
         "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
         "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
         'catalog install: R5 a stop reports an unreached file it cannot read, or that became a folder, as such',
+        'catalog install: R6 a stop does not look through a member folder that became a link to elsewhere',
+        'catalog install: R6 a stop whose member folder cannot be opened claims none of its files',
      )),
     ("bl/c r13: a changed row is reported as the app's for the retry",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -33659,8 +33686,8 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured again (round five, r5a2-r13, with the AlreadyAbsent note removed): a 3-label owner.
+     # Measured again (round six, r6-r13, the report observed through the member folder): a 2-label owner.
      (
-        'catalog install: R4 a stop does not list the files of a member folder that was already gone',
         "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
         "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
      )),
@@ -33753,6 +33780,7 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured again (marathon-1201 tick round five, r5a-r11): a 7-label owner; the stop's report is observed now
      # (Unreached), so these are the legs this mutant fails.
+     # Measured again (round six, r6-r11, the report observed through the member folder): a 9-label owner.
      (
         'catalog install: R4 an uninstall that stops lists the files it never reached as left for the retry, and the retry removes them',
         'catalog install: R4 a cancel that stops lists the files it never reached as left for the retry',
@@ -33761,6 +33789,8 @@ CASES += (
         "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
         "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
         'catalog install: R5 a stop reports an unreached file it cannot read, or that became a folder, as such',
+        'catalog install: R6 a stop does not look through a member folder that became a link to elsewhere',
+        'catalog install: R6 a stop whose member folder cannot be opened claims none of its files',
      )),
     ('bl/c r11: a removal reached is not noted',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
