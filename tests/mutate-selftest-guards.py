@@ -33292,6 +33292,17 @@ CASES += (
      "Tick retired previews: a preview's record goes once no entry of it is left, and only then"),
 )
 
+# F-A25: Companion Studio decodes the primary sheet again when its whole base64 changed, not only its key (SameSprite).
+CASES += (
+    ("pfshim F-A25: Studio compares the primary sheet by its key alone again",
+     PETSTUDIO_WINDOW,
+     b'                && string.Equals(report.SpritePngBase64 ?? "", decodedPrimary ?? "", StringComparison.Ordinal)\n',
+     b'',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
+     "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
+     "a primary sheet edited in place, same encoded length and ends, is decoded again"),
+)
+
 # Both harmless methods compile into the real reader. Each has one outside declaring type, including when C# infers
 # the disposable behind a using declaration. Only the corresponding compiled-reference check should fail.
 CASES += (

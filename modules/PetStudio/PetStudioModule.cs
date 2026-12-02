@@ -1022,6 +1022,20 @@ namespace DesktopAICompanion.PetStudioModule
                     green.Length == other.Length && green != other && !PetStudioWindow.SamePages(decodedFrom, edited));
                 probe.Check("WITNESS the same pages read again keep the decoded sheet",
                     PetStudioWindow.SamePages(decodedFrom, same));
+
+                // F-A25 (phase F audit): the primary sheet is compared whole too. A palette recolour of an indexed sheet keeps
+                // its encoded length and its first and last 32 base64 characters, which is all the key reads.
+                string head = new string('A', 40), tail = new string('B', 40);
+                var red = new PetReport { SpritePngBase64 = head + "red" + tail, TilesX = 4, TilesY = 2 };
+                var blue = new PetReport { SpritePngBase64 = head + "blu" + tail, TilesX = 4, TilesY = 2 };
+                var again = new PetReport { SpritePngBase64 = new string((head + "red" + tail).ToCharArray()), TilesX = 4, TilesY = 2 };
+                var none = new List<string>();
+                string redKey = PetStudioWindow.SpriteKey(red);
+                probe.Check("a primary sheet edited in place, same encoded length and ends, is decoded again (key "
+                    + (redKey == PetStudioWindow.SpriteKey(blue) ? "unchanged" : "changed") + ")",
+                    redKey == PetStudioWindow.SpriteKey(blue) && !PetStudioWindow.SameSprite(redKey, red.SpritePngBase64, none, blue));
+                probe.Check("WITNESS the same primary sheet read again keeps the decoded sheet",
+                    PetStudioWindow.SameSprite(redKey, red.SpritePngBase64, none, again));
             }
             catch (System.Exception e)
             {

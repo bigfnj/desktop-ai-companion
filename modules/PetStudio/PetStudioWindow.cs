@@ -167,6 +167,8 @@ namespace DesktopAICompanion.PetStudioModule
         private string _openedPath;
         private PetSprite _sprite;
         private string _spriteKey;
+        // F-A25: the primary sheet's whole base64 the current sprite was decoded from, compared exactly (SameSprite).
+        private string _spritePrimary;
         // The further pages' base64 text the current sprite was decoded from, compared exactly at the next analysis
         // (SamePages): a key of their lengths missed an edit that kept a page's encoded length.
         private readonly List<string> _spritePages = new List<string>();
@@ -2022,10 +2024,11 @@ namespace DesktopAICompanion.PetStudioModule
             // and the sheet decode is by far the window's largest allocation, so re-decoding it on every
             // keystroke-settle would spike memory continuously for an image the edit never touched.
             string key = SpriteKey(report);
-            if (!string.Equals(key, _spriteKey, StringComparison.Ordinal) || !SamePages(_spritePages, report.SpritePages))
+            if (!SameSprite(_spriteKey, _spritePrimary, _spritePages, report))
             {
                 _sprite = PetSprite.TryDecode(report.SpritePngBase64, report.TilesX, report.TilesY, report.TransparencyColor, report.SpritePages);
                 _spriteKey = key;
+                _spritePrimary = report.SpritePngBase64 ?? "";
                 _spritePages.Clear();
                 foreach (PetReport.SpritePage p in report.SpritePages) _spritePages.Add(p.PngBase64 ?? "");
             }
@@ -2063,7 +2066,7 @@ namespace DesktopAICompanion.PetStudioModule
 
         /// <summary>A cheap fingerprint of the sprite inputs — tiles, transparency, and the base64 length plus
         /// its head/tail — so a re-analyze can tell whether the sheet changed without comparing megabytes.</summary>
-        private static string SpriteKey(PetReport r)
+        internal static string SpriteKey(PetReport r)
         {
             string b = r.SpritePngBase64 ?? "";
             string ends = b.Length > 64 ? b.Substring(0, 32) + b.Substring(b.Length - 32) : b;
@@ -2073,6 +2076,17 @@ namespace DesktopAICompanion.PetStudioModule
             foreach (PetReport.SpritePage p in r.SpritePages)
                 pages.Append('|').Append(p.TilesX).Append('x').Append(p.TilesY);
             return r.TilesX + "x" + r.TilesY + "|" + r.TransparencyColor + "|" + b.Length + "|" + ends + pages;
+        }
+
+        /// <summary>F-A25 (phase F audit): whether a report's sheet is the one the current sprite was decoded from. The key
+        /// (tiles, transparency, length and both ends) and an ORDINAL comparison of the whole primary base64, as SamePages
+        /// compares the pages: a palette recolour or a tRNS edit of an indexed sheet keeps its encoded length and both ends,
+        /// so the key alone kept the previous sheet on screen. Comparing two strings costs no more than hashing one.</summary>
+        internal static bool SameSprite(string decodedKey, string decodedPrimary, IList<string> decodedPages, PetReport report)
+        {
+            return decodedKey != null && string.Equals(SpriteKey(report), decodedKey, StringComparison.Ordinal)
+                && string.Equals(report.SpritePngBase64 ?? "", decodedPrimary ?? "", StringComparison.Ordinal)
+                && SamePages(decodedPages, report.SpritePages);
         }
 
         /// <summary>Whether the further pages hold exactly the text the current sprite was decoded from: an ordinal
