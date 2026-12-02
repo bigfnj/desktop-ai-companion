@@ -24,6 +24,11 @@ PARENT_ERR = b"PARENT_STDERR|"
 LATE_OUT = b"LATE_STDOUT|"
 LATE_ERR = b"LATE_STDERR|"
 PYTHON_FLAGS = ("-I", "-S", "-X", "utf8")
+# The Windows venv redirector starts a second process. Capture kills and reaps only its direct
+# child on timeout, so use the actual interpreter for these stdlib-only fixtures.
+FIXTURE_PYTHON = sys.executable
+if os.name == "nt":
+    FIXTURE_PYTHON = getattr(sys, "_base_executable", None) or sys.executable
 # The spawn-late tests' budget (N-bd-int-w3-23). The direct child is an interpreter that starts a second one, the late
 # writer, and returns only once that writer says it is ready, so the bound covers two interpreter startups. At 3 s it
 # failed in 3 of 6 runs during step 11 verification, each time beside another heavy job, with no code fault. It must
@@ -44,6 +49,9 @@ def _wait_for_file(path, timeout=5.0):
 
 def _fixture(mode, arguments):
     """Fixed self-exiting fixtures, selected only by this test program."""
+    if mode == "parent-pid":
+        print(os.getppid())
+        return 0
     if mode == "streams":
         os.write(1, arguments[0].encode("ascii"))
         os.write(2, arguments[1].encode("ascii"))
@@ -125,8 +133,12 @@ class MutationCaptureTests(unittest.TestCase):
         self.directory.cleanup()
 
     def command(self, mode, *arguments):
-        return [sys.executable, *PYTHON_FLAGS, str(Path(__file__).resolve()), "--fixture", mode,
+        return [FIXTURE_PYTHON, *PYTHON_FLAGS, str(Path(__file__).resolve()), "--fixture", mode,
                 *[str(argument) for argument in arguments]]
+
+    def test_fixture_runs_in_the_direct_child(self):
+        result = subprocess.run(self.command("parent-pid"), stdout=subprocess.PIPE, check=True, timeout=SPAWN_BUDGET)
+        self.assertEqual(int(result.stdout), os.getpid(), "the fixture must own the process handle used for timeout cleanup")
 
     def release_writer(self):
         (self.root / "release.txt").write_text("release", encoding="ascii")

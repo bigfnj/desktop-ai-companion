@@ -84,6 +84,18 @@ $count = 0
 try {
     [void][IO.Directory]::CreateDirectory((Join-Path $scratch 'tests'))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-OfflineScriptChecks.ps1') -Destination (Join-Path $scratch 'tests/Invoke-OfflineScriptChecks.ps1')
+    # Capture the thrown message before either shell's error view wraps it at the console width.
+    $fixtureRunner = Join-Path $scratch 'tests/Run-DispatchFixture.ps1'
+    [IO.File]::WriteAllText($fixtureRunner, @'
+param([string]$PythonExecutable)
+try {
+    & (Join-Path $PSScriptRoot 'Invoke-OfflineScriptChecks.ps1') -PythonExecutable $PythonExecutable
+    if (-not $?) { exit $LASTEXITCODE }
+} catch {
+    Write-Output ('DISPATCH-FAILURE:' + $_.Exception.Message)
+    exit 1
+}
+'@, $utf8)
     foreach ($check in $checks) {
         $path = Join-Path $scratch $check.Relative
         # Round 5, D15: only the Python stub compares its arguments with a row's Args; the .ps1 and .mjs stubs check -SelfTest
@@ -170,7 +182,7 @@ if ([Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process') 
         $savedPreference = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $output = @(& $runnerShell -NoProfile -File (Join-Path $scratch 'tests/Invoke-OfflineScriptChecks.ps1') -PythonExecutable $PythonExecutable 2>&1)
+            $output = @(& $runnerShell -NoProfile -File $fixtureRunner -PythonExecutable $PythonExecutable 2>&1)
             $code = $LASTEXITCODE
         }
         finally { $ErrorActionPreference = $savedPreference }
@@ -187,7 +199,12 @@ if ([Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process') 
         }
         else {
             $target = if ($scenario.Silent) { $scenario.Silent } else { $scenario.Failure }
-            if ($code -eq 0 -or -not $text.Contains("1 of $($checks.Count) offline script check(s) failed: " + $target)) {
+            $failurePrefix = "DISPATCH-FAILURE:1 of $($checks.Count) offline script check(s) failed: " + $target
+            $namedFailures = @($output | Where-Object {
+                ([string]$_).StartsWith($failurePrefix + ': ', [StringComparison]::Ordinal) -or
+                    ([string]$_).StartsWith($failurePrefix + ' (exit ', [StringComparison]::Ordinal)
+            })
+            if ($code -eq 0 -or $namedFailures.Count -ne 1) {
                 throw ('Dispatch failure did not name exactly its one check: ' + $target)
             }
             if ($scenario.Silent) {

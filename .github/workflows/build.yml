@@ -278,6 +278,8 @@ jobs:
           .\packaging\Test-ModulePublishFreshness.ps1
 
       - name: Check catalog.json still describes the committed content
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # A stale published module already fails the job. Keep collecting the independent checks and artifacts after a successful build.
         # The step above is about module VERSIONS. This one hashes every asset the catalog offers
         # against the COMMITTED blob, which is what raw.githubusercontent.com serves. Without it,
         # a companion or fortune pack edited without regenerating the catalog leaves a recorded
@@ -287,6 +289,7 @@ jobs:
         run: .\packaging\Test-ContentCatalogIntegrity.ps1
 
       - name: Check the module template still scaffolds a module that builds
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # Nothing else builds templates\desktop-ai-companion-module, so a rename in the ABI or ModuleKit would leave it
         # broken and nobody would find out until someone tried to start a module. Scaffolds a throwaway
         # module, asserts every placeholder was substituted and that ModuleKit ships beside it while
@@ -295,6 +298,7 @@ jobs:
         run: .\packaging\Test-ModuleTemplate.ps1
 
       - name: Install WiX and build the MSI
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           .\packaging\Install-LockedWixToolchain.ps1 `
@@ -314,8 +318,10 @@ jobs:
         run: |
           .\tests\Test-NuGetPackagePrivacyRules.ps1
           .\packaging\New-NuGetPackages.ps1 -OutputDirectory dist\nuget
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
 
       - name: Upload the ZIP, MSI and author packages
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         with:
           name: DesktopAICompanion-x64

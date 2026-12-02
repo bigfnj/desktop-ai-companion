@@ -2506,6 +2506,22 @@ CASES = (
         b"        id: module_selftests\n        shell: pwsh\n",
         "runs whenever the build step succeeded",
     ),
+    # F-A50: drop one condition at a time. The Actions runner would apply the default success()
+    # and skip that step after a stale module, hiding its own outcome.
+    *((f"F-A50: freshness hides {name}", BUILD_YML,
+       re.compile(rb"(?ms)(^      - name: " + re.escape(name.encode()) + rb"\n(?:(?!^      - ).)*?)"
+                  rb"^        if: \$\{\{ !cancelled\(\) && steps\.build\.outcome == 'success' \}\}\n"),
+       rb"\1", f"runs '{name}' after a published-module freshness failure")
+      for name in ("Check catalog.json still describes the committed content",
+                   "Check the module template still scaffolds a module that builds",
+                   "Install WiX and build the MSI", "Pack the module-author NuGet packages",
+                   "Upload the ZIP, MSI and author packages")),
+    (
+        "F-A50: a published-module freshness failure is ignored", BUILD_YML,
+        b"      - name: Check published module payloads are current\n",
+        b"      - name: Check published module payloads are current\n        continue-on-error: true\n",
+        "keeps a published-module freshness failure as a job failure",
+    ),
     # RA-190: target the pack command INSIDE the two-command run block, not its old inline form.
     (
         "build.yml: the NuGet pack step no longer packs",

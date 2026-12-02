@@ -3754,8 +3754,11 @@ function Test-NuGetBuildWorkflow([string]$WorkflowText) {
     $raUpload = @($raSteps | Where-Object { $_.Groups['name'].Value -ceq 'Upload the ZIP, MSI and author packages' })
     if ($raMsi.Count -ne 1 -or $raPack.Count -ne 1 -or $raUpload.Count -ne 1) { return $false }
     if ($raMsi[0].Index -ge $raPack[0].Index -or $raPack[0].Index -ge $raUpload[0].Index) { return $false }
-    $raPackBody = $raPack[0].Groups['body'].Value
-    $raUploadBody = $raUpload[0].Groups['body'].Value
+    # The build's packaging steps also collect results after an earlier check fails. Remove one
+    # exact build-success condition. The closed mappings below still reject any other or duplicate if.
+    $afterBuild = [regex]'(?m)^        if: \$\{\{ !cancelled\(\) && steps\.build\.outcome == ''success'' \}\}[ \t]*\r?\n'
+    $raPackBody = $afterBuild.Replace($raPack[0].Groups['body'].Value, '', 1)
+    $raUploadBody = $afterBuild.Replace($raUpload[0].Groups['body'].Value, '', 1)
     if (-not (Test-NuGetPackBody $raPackBody $true) -or
         -not (Test-NuGetMappingLayout $raUploadBody @('uses', 'with') @('uses', 'with') 8)) { return $false }
     return ($raUploadBody -cmatch '(?m)^        uses: actions/upload-artifact@[0-9a-f]{40}(?:[ \t]+#.*)?[ \t]*$' -and
@@ -3789,6 +3792,19 @@ function Test-NuGetReleasePackFailure([string]$WorkflowText) {
 }
 Assert-True (Test-NuGetReleasePackFailure $releaseWorkflowText) (
     'release.yml propagates the module-author NuGet pack failure (RA-190)')
+
+# F-A50: an unpublished module leaves freshness red. The remaining evidence still belongs to this build.
+$freshnessStep = @($buildWorkflowSteps | Where-Object { $_ -cmatch '\A Check published module payloads are current\r?\n' })
+Assert-True ($freshnessStep.Count -eq 1 -and $freshnessStep[0] -cnotmatch '(?m)^        continue-on-error\s*:') (
+    'build.yml keeps a published-module freshness failure as a job failure')
+foreach ($name in @('Check catalog.json still describes the committed content',
+                    'Check the module template still scaffolds a module that builds',
+                    'Install WiX and build the MSI', 'Pack the module-author NuGet packages',
+                    'Upload the ZIP, MSI and author packages')) {
+    $step = @($buildWorkflowSteps | Where-Object { $_ -cmatch ('\A ' + [regex]::Escape($name) + '\r?\n') })
+    Assert-True ($step.Count -eq 1 -and $step[0] -cmatch ('(?m)^' + [regex]::Escape($moduleSelfTestCondition) + '[ \t]*\r?$')) (
+        "build.yml runs '$name' after a published-module freshness failure")
+}
 # Recorded lexical cases for this closed source policy, not a complete multiline or YAML class proof.
 # Opaque block data stays opaque; unsupported flow, quoted continuations and comment boundaries are
 # judged by the samples below. They are data, not executable workflow commands or Build arguments.
