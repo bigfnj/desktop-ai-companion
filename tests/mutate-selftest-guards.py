@@ -33583,6 +33583,68 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: 1 an uninstall keeps the main file edited during its question'),
+    # ---- lane bl/c r9 ----
+    # Codex B's review of ee875b4f (marathon-1201 tick round three): an undone set-aside claims a complete undo only when
+    # its copy is confirmed gone, names a copy left (in use) or edited (unverified), at each of the three places a
+    # set-aside is undone. "bl/c r9:" for one --only.
+    ('bl/c r9: a copy that was not removed is taken as gone',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (gone.Succeeded) return null;\n',
+     b'                if (gone != null) return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified',
+        'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside that cannot hold its damage still, with its copy open, says the copy is still there',
+     )),
+    ('bl/c r9: an edited copy is not named unverified',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                if (gone.Result == CatalogActResult.Changed) return "the copy it made, " + shown + ", was changed since it was made, so it was left there, unverified";\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified'),
+    ('bl/c r9: a copy still there is not named',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            return "the copy it made is still there as " + shown + " (" + reason + ")";\n',
+     b'            return null;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside that cannot hold its damage still, with its copy open, says the copy is still there',
+     )),
+    ("bl/c r9: a failed retirement's undo claims a complete undo",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                        return Undo(entryId, libraryRoot, ref kept, consentSha, why);\n',
+     b'                        DropCopy(entryId, libraryRoot, kept, consentSha);\n'
+     b'                        kept = null;\n'
+     b'                        return why + ", so nothing was set aside and nothing was written";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified',
+     )),
+    ("bl/c r9: a changed damage's undo claims a complete undo",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                    return Undo(entryId, libraryRoot, ref kept, consentSha, "the record was repaired or changed while you were deciding");\n',
+     b'                    DropCopy(entryId, libraryRoot, kept, consentSha);\n'
+     b'                    return "the record was repaired or changed while you were deciding, so nothing was set aside and nothing was written";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there'),
+    ("bl/c r9: a failed hold's undo claims a complete undo",
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'                        return Undo(entryId, libraryRoot, ref kept, consentSha, "the record\'s conflict state could not be held still (" + ex.Message + ")");\n',
+     b'                        DropCopy(entryId, libraryRoot, kept, consentSha);\n'
+     b'                        return "the record\'s conflict state could not be held still (" + ex.Message + "), so nothing was set aside and nothing was written";\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--catalog-selftest", "dp-catalog-selftest.txt",
+     'catalog install: R3 a set-aside that cannot hold its damage still, with its copy open, says the copy is still there'),
     # ---- lane bl/c r8 ----
     # Codex B's review of 536c5d35 (marathon-1201 tick round three): a valid record's pending operation read first, the
     # selected unreleased-build record held through the replacement and its removal checked (undone, or said so), and
@@ -33607,7 +33669,10 @@ CASES += (
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: R3 an unreleased build's record is held still while it is set aside"),
+     (
+        "catalog install: R3 an unreleased build's record is held still while it is set aside",
+        'catalog install: R3 a set-aside that cannot hold its damage still, with its copy open, says the copy is still there',
+     )),
     ("bl/c r8: the unreleased build's record's removal is not checked",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                    if (!retired.Succeeded)\n',
@@ -33617,11 +33682,13 @@ CASES += (
      (
         "catalog install: R3 an unreleased build's record changed before its removal undoes the set-aside",
         'catalog install: R3 a set-aside it cannot take back keeps its copy and says so',
+        'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
+        'catalog install: R3 a set-aside undone with its copy edited names the copy as unverified',
      )),
     ('bl/c r8: a set-aside it could not take back says nothing was set aside',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                        if (undone != null)\n'
-     b'                            return "the unreleased build\'s record changed while it was being set aside (" + retired + "), and the fresh record could not be taken back (" + undone + "); its copy is kept as " + kept;\n',
+     b'                            return why + ", and the fresh record could not be taken back (" + undone + "); its copy is kept as " + kept;\n',
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
@@ -33641,15 +33708,16 @@ CASES += (
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                if (!string.Equals(DamageSignature(entryId, libraryRoot), damageSeen, StringComparison.Ordinal))\n'
      b'                {\n'
-     b'                    DropCopy',
+     b'                    return Undo',
      b'                if (damageSeen == null)\n'
      b'                {\n'
-     b'                    DropCopy',
+     b'                    return Undo',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      (
         'catalog install: R3 a conflict repaired just before SetAside keeps the healthy installed record',
         "catalog install: R3 a set-aside's yes is bound to the damage it was asked about",
+        'catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there',
      )),
     ('bl/c r7: the damage evidence is not held still through the retirement',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),

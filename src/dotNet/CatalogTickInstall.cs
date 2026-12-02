@@ -1008,6 +1008,10 @@ namespace DesktopAICompanion
         /// immediately before a selected unreleased-build record is removed.</summary>
         internal static Action<string> SetAsideRetireSeam;
 
+        /// <summary>Self-test only, null in the product: called inside SetAside once the damaged bytes are copied aside,
+        /// before the damage is held still and read once more.</summary>
+        internal static Action<string> SetAsideCopiedSeam;
+
         /// <summary>Self-test only: a FRESH engine, as after a restart (amendments A2, A6, A7). The engine keeps no state
         /// in memory between operations (the lease replaced round two's in-process busy set), so there is nothing to drop;
         /// the call marks the legs that mean a restart.</summary>
@@ -1715,6 +1719,8 @@ namespace DesktopAICompanion
                 }
                 if (kept == null) return "no free name to keep the damaged record aside under";
             }
+            Action<string> afterCopy = SetAsideCopiedSeam;
+            if (afterCopy != null) afterCopy(entryId);
             var fresh = new CatalogInstallRecord { Entry = entryId, Pending = new CatalogPending { Operation = operation == "update" ? "update" : "install" } };
             fresh.Released.AddRange(reservation);
             // Bound through the change (Codex B's review of 80ca4d63): the damage that authorized this set-aside is held
@@ -1734,14 +1740,12 @@ namespace DesktopAICompanion
                     catch (Exception ex)
                     {
                         if (!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw;
-                        DropCopy(entryId, libraryRoot, kept, consentSha);
-                        return "the record's conflict state could not be held still (" + ex.Message + "), so nothing was set aside and nothing was written";
+                        return Undo(entryId, libraryRoot, ref kept, consentSha, "the record's conflict state could not be held still (" + ex.Message + ")");
                     }
                 }
                 if (!string.Equals(DamageSignature(entryId, libraryRoot), damageSeen, StringComparison.Ordinal))
                 {
-                    DropCopy(entryId, libraryRoot, kept, consentSha);
-                    return "the record was repaired or changed while you were deciding, so nothing was set aside and nothing was written";
+                    return Undo(entryId, libraryRoot, ref kept, consentSha, "the record was repaired or changed while you were deciding");
                 }
                 Action<string> whileHeld = SetAsideHeldSeam;
                 if (whileHeld != null) whileHeld(entryId);
@@ -1766,12 +1770,11 @@ namespace DesktopAICompanion
                         // undone, the fresh record and then the copy each through the handle that proves it is this call's,
                         // and nothing is reported as done. A fresh record another writer changed in the meantime stays, and
                         // so does the copy, and the answer says so.
+                        string why = "the unreleased build's record changed while it was being set aside (" + retired + ")";
                         string undone = guard.RemoveIfMine();
                         if (undone != null)
-                            return "the unreleased build's record changed while it was being set aside (" + retired + "), and the fresh record could not be taken back (" + undone + "); its copy is kept as " + kept;
-                        DropCopy(entryId, libraryRoot, kept, consentSha);
-                        kept = null;
-                        return "the unreleased build's record changed while it was being set aside (" + retired + "), so nothing was set aside and nothing was written";
+                            return why + ", and the fresh record could not be taken back (" + undone + "); its copy is kept as " + kept;
+                        return Undo(entryId, libraryRoot, ref kept, consentSha, why);
                     }
                 }
                 CatalogFileObservation marker = folder.Observe(ConflictFileName);
@@ -1794,12 +1797,35 @@ namespace DesktopAICompanion
             return names;
         }
 
-        /// <summary>Remove the set-aside copy this call made, through the handle that proves it holds the copied bytes.</summary>
-        private static void DropCopy(string entryId, string libraryRoot, string copy, string sha)
+        /// <summary>The answer of a set-aside undone before its change, <paramref name="why"/> first. It says nothing was set
+        /// aside and nothing was written only when the copy this call made is confirmed gone (removed, or found absent), and
+        /// only then forgets its name; otherwise it names the copy left (Codex B's review of ee875b4f).</summary>
+        private static string Undo(string entryId, string libraryRoot, ref string kept, string sha, string why)
         {
+            string left = DropCopy(entryId, libraryRoot, kept, sha);
+            if (left != null) return why + ", so nothing was set aside, but " + left;
+            kept = null;
+            return why + ", so nothing was set aside and nothing was written";
+        }
+
+        /// <summary>Remove the set-aside copy this call made, through the handle that proves it holds the copied bytes. Null
+        /// when it is gone (removed, or found absent); otherwise what is left, by name: a copy that changed since it was made
+        /// is unverified, one that could not be removed (in use, or its folder not opened) is still there.</summary>
+        private static string DropCopy(string entryId, string libraryRoot, string copy, string sha)
+        {
+            string shown = entryId + "\\" + copy;
+            string reason;
             CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entryId);
-            if (open.Folder == null) return;
-            using (CatalogFolder folder = open.Folder) folder.RemoveIfUnchanged(copy, sha);
+            if (open.Folder == null) reason = entryId + " " + open.Reason;
+            else
+            {
+                CatalogAct gone;
+                using (CatalogFolder folder = open.Folder) gone = folder.RemoveIfUnchanged(copy, sha);
+                if (gone.Succeeded) return null;
+                if (gone.Result == CatalogActResult.Changed) return "the copy it made, " + shown + ", was changed since it was made, so it was left there, unverified";
+                reason = gone.ToString();
+            }
+            return "the copy it made is still there as " + shown + " (" + reason + ")";
         }
 
         /// <summary>Whether the plan may run with <paramref name="consent"/>: no damaged record, nothing unreadable, and

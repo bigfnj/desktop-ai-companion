@@ -700,6 +700,63 @@ namespace DesktopAICompanion
             check("catalog install: R3 the peer's confinement covers the library's lease folder: a link there is refused (" + locksPeer + ")",
                   locksLinked && locksPeer == "exit 3" && locksClean && !Directory.Exists(locksProbe));
 
+            // ---- round three, Codex B's review of ee875b4f ---------------------------------------------------------------
+            // An undone set-aside says nothing was set aside and nothing was written only when its copy is confirmed gone: a
+            // copy another program has open is named as still there and an edited one as unverified, at each of the three
+            // places a set-aside is undone (its removal failing, the damage changed, the damage not held still).
+            string copyFile = packFile + ".damaged";
+            string copyShown = EntryId + "\\" + CatalogTickInstall.UnreleasedRecordFileName + ".damaged";
+            var copyHandles = new List<FileStream>();
+            Action<string> openCopy = delegate (string entry) { copyHandles.Add(new FileStream(copyFile, FileMode.Open, FileAccess.Read, FileShare.Read)); };
+            Func<Action<string>, Action<string>, TickInstallOutcome> undoWith = delegate (Action<string> afterCopy, Action<string> beforeRetire)
+            {
+                clear();
+                place(EntryId, f.Main);
+                File.WriteAllText(packFile, "{ \"schema\": 2 }");
+                TickInstallPlan p = plan(f.Variant);
+                var o = new TickInstallOutcome();
+                CatalogTickInstall.SetAsideCopiedSeam = afterCopy;
+                CatalogTickInstall.SetAsideRetireSeam = beforeRetire;
+                try { CatalogTickInstall.Ask(ref p, delegate { return plan(f.Variant); }, library, "Tick pet", yes, o); }
+                finally
+                {
+                    CatalogTickInstall.SetAsideCopiedSeam = null;
+                    CatalogTickInstall.SetAsideRetireSeam = null;
+                    foreach (FileStream h in copyHandles) h.Dispose();
+                    copyHandles.Clear();
+                }
+                return o;
+            };
+            Func<TickInstallOutcome, string> refusalOf = delegate (TickInstallOutcome o) { return o.Refusal ?? "no refusal"; };
+            Func<TickInstallOutcome, bool> notComplete = delegate (TickInstallOutcome o)
+            { return o.SetAsideAs == null && o.Refusal != null && o.Refusal.IndexOf("nothing was written", StringComparison.Ordinal) < 0; };
+
+            TickInstallOutcome undoneOpen = undoWith(null, delegate (string entry) { File.WriteAllText(packFile, "{ newer }"); openCopy(entry); });
+            check("catalog install: R3 a set-aside undone with its copy open says the copy is still there (" + refusalOf(undoneOpen) + ")",
+                  notComplete(undoneOpen) && undoneOpen.Refusal.IndexOf("still there as " + copyShown, StringComparison.Ordinal) >= 0 &&
+                  textAt(copyFile) == "{ \"schema\": 2 }" && !File.Exists(recordFile) && textAt(packFile) == "{ newer }");
+
+            TickInstallOutcome undoneEdited = undoWith(null, delegate (string entry) { File.WriteAllText(packFile, "{ newer }"); File.WriteAllText(copyFile, "{ edited }"); });
+            check("catalog install: R3 a set-aside undone with its copy edited names the copy as unverified (" + refusalOf(undoneEdited) + ")",
+                  notComplete(undoneEdited) && undoneEdited.Refusal.IndexOf(copyShown + ", was changed since it was made", StringComparison.Ordinal) >= 0 &&
+                  undoneEdited.Refusal.IndexOf("unverified", StringComparison.Ordinal) >= 0 && textAt(copyFile) == "{ edited }" && !File.Exists(recordFile));
+
+            TickInstallOutcome changedOpen = undoWith(delegate (string entry) { File.WriteAllText(packFile, "{ newer }"); openCopy(entry); }, null);
+            check("catalog install: R3 a set-aside refused on a changed damage with its copy open says the copy is still there (" + refusalOf(changedOpen) + ")",
+                  notComplete(changedOpen) && changedOpen.Refusal.StartsWith("the record was repaired or changed while you were deciding", StringComparison.Ordinal) &&
+                  changedOpen.Refusal.IndexOf("still there as " + copyShown, StringComparison.Ordinal) >= 0 &&
+                  textAt(copyFile) == "{ \"schema\": 2 }" && !File.Exists(recordFile));
+
+            TickInstallOutcome unheldOpen = undoWith(delegate (string entry)
+            {
+                copyHandles.Add(new FileStream(packFile, FileMode.Open, FileAccess.Read, FileShare.None));
+                openCopy(entry);
+            }, null);
+            check("catalog install: R3 a set-aside that cannot hold its damage still, with its copy open, says the copy is still there (" + refusalOf(unheldOpen) + ")",
+                  notComplete(unheldOpen) && unheldOpen.Refusal.StartsWith("the record's conflict state could not be held still", StringComparison.Ordinal) &&
+                  unheldOpen.Refusal.IndexOf("still there as " + copyShown, StringComparison.Ordinal) >= 0 &&
+                  textAt(copyFile) == "{ \"schema\": 2 }" && !File.Exists(recordFile));
+
             // Execute compares the files the operation would leave with the approved plan's: a note that appears in a dropped
             // helper's folder while the replace question is open stops the update before any write; on the retry the note is
             // in the result.
