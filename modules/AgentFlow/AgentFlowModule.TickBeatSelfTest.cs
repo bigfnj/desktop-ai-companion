@@ -339,6 +339,94 @@ namespace DesktopAICompanion.AgentFlow
             return true;
         }
 
+        /// <summary>
+        /// F-A12, end to end: a prompt left standing longer than the active window. Claude Code writes nothing while it waits,
+        /// so its transcript leaves the fifteen-minute window, and the sessions row returned "None active" before it read the
+        /// screen count the same tick had taken, against the owner's rule that the screen is authoritative for what it reads
+        /// (N-audit-1106-108). One OnTick INLINE, as SelfCheckTickBeat runs it, against a fake VS Code (FakeCdpServer, which
+        /// registers its endpoint with the CDP guard) whose one Claude panel shows a Bash prompt; argv.json and cdpPort name
+        /// its port; Mode Notify, so the prompt is read and nothing is pressed; both transcript roots and the rules home are
+        /// an empty temporary folder. Nothing real is read.
+        /// </summary>
+        private static bool SelfCheckPromptPastTheWindow(SelfTestProbe probe)
+        {
+            string root = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "dp-agentflow-pastwindow-" + Guid.NewGuid().ToString("N").Substring(0, 10));
+            string empty = System.IO.Path.Combine(root, "none");
+            string homeWas = Environment.GetEnvironmentVariable(RuleLoader.HomeVariable);
+            string claudeWas = Environment.GetEnvironmentVariable(TranscriptReader.ClaudeRootVariable);
+            string codexWas = Environment.GetEnvironmentVariable(TranscriptReader.CodexRootVariable);
+            AgentFlowModule module = null;
+            try
+            {
+                System.IO.Directory.CreateDirectory(empty);
+                Environment.SetEnvironmentVariable(RuleLoader.HomeVariable, empty);
+                Environment.SetEnvironmentVariable(TranscriptReader.ClaudeRootVariable, empty);
+                Environment.SetEnvironmentVariable(TranscriptReader.CodexRootVariable, empty);
+                // The Claude Bash card SelfCheckMultiPress reads, with its own element id.
+                const string ClaudeCard = "{\"tool\":\"Bash\",\"header\":\"ls\",\"ext\":\"\",\"fp\":\"0badf00d\",\"card\":\"fa120001\","
+                                          + "\"fresh\":false,\"options\":[\"Yes\",\"No\"],\"disabled\":[false,false]}";
+                var panel = new FakeCdpServer.Target
+                {
+                    Id = "claude-1", Url = "vscode-webview://x/index.html?" + CdpApprover.ClaudeTargetMarker,
+                    EvaluateResult = ClaudeCard, ClickResult = "clicked",
+                };
+                using (var editor = new FakeCdpServer(new[] { panel }))
+                {
+                    string port = editor.Port.ToString(CultureInfo.InvariantCulture);
+                    string argv = System.IO.Path.Combine(root, "argv.json");
+                    System.IO.File.WriteAllText(argv, "{\n\t\"" + VsCodeSetup.PortKey + "\": \"" + port + "\"\n}\n");
+                    var host = new DesktopAICompanion.ModuleKit.Testing.RecordingHost();
+                    using (var storage = new DesktopAICompanion.ModuleKit.Testing.TempModuleStorage("agentflow"))
+                    {
+                        host.UseStorage("agentflow", storage);
+                        var seeded = host.SettingsFor("agentflow");
+                        seeded.Set(SettingMode, AgentMode.Notify);
+                        seeded.Set(SettingWatchClaude, "true");
+                        seeded.Set(SettingWatchCodex, "true");
+                        seeded.Set(SettingArgvPath, argv);
+                        seeded.Set(SettingCdpPort, port);
+                        module = new AgentFlowModule();
+                        module.Init(host);   // no UI context, so Init starts no tick of its own (RA-036)
+                        module.TickClockForSelfTest = () => 0;
+                        module.RunTickInlineForSelfTest = true;
+
+                        module.OnTick(null, EventArgs.Empty);
+
+                        var values = new Dictionary<string, string>();
+                        module.AddStatusValues(values);
+                        string row = values["aboutStatusSessions"];
+                        probe.Check("WITNESS (F-A12) the inline tick read the fake panel's prompt, pressed nothing, and found no transcript "
+                                    + "in the window (" + (module._screenPrompts.HasValue ? module._screenPrompts.Value.ToString(CultureInfo.InvariantCulture) : "null")
+                                    + " on screen, " + module._lastSessions.ToString(CultureInfo.InvariantCulture) + " sessions, "
+                                    + panel.Clicks.ToString(CultureInfo.InvariantCulture) + " clicks)",
+                            module.TicksEnteredForSelfTest == 1 && module._scanning == 0 && module._portAnswering && module._panelReadable
+                            && module._screenPrompts == 1 && module._lastSessions == 0 && panel.Clicks == 0);
+                        probe.Check("(F-A12) a tick that reads a prompt off the screen with no transcript in the window puts it on the Status "
+                                    + "card's sessions row (" + row + ")",
+                            row == "None active in the last 15 minutes. 1 waiting on a prompt.");
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                probe.Check("(F-A12) the inline tick ran (" + exception.GetType().Name + ": " + exception.Message + ")", false);
+            }
+            finally
+            {
+                if (module != null)
+                {
+                    module.RunTickInlineForSelfTest = false;
+                    module.Shutdown();
+                }
+                Environment.SetEnvironmentVariable(RuleLoader.HomeVariable, homeWas);
+                Environment.SetEnvironmentVariable(TranscriptReader.ClaudeRootVariable, claudeWas);
+                Environment.SetEnvironmentVariable(TranscriptReader.CodexRootVariable, codexWas);
+                try { System.IO.Directory.Delete(root, true); } catch { }
+            }
+            return true;
+        }
+
         /// <summary>A SynchronizationContext that HOLDS every posted callback until the test runs them, so a test can act
         /// between a worker's Post and the UI half it posted, as the user can on a real message loop.</summary>
         private sealed class QueueingSyncContext : System.Threading.SynchronizationContext

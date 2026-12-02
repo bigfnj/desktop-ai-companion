@@ -3404,6 +3404,24 @@ CASES = (
         'internal const int DefaultThreshold = 90;',
         "session limit: the switch is OFF until the user turns it on, at 88 %",
     ),
+    # ---- lane 1201-afaudit ---- the confirmed AgentFlow findings of codexA-findings-2 (F-A11 to F-A14, F-A20) and
+    # codexA-F-A21 (marathon-1201). Each killing mutation puts back the defect, so a FIRED case is also the proof that its
+    # check fails on af0c561c.
+    (
+        "lane 1201-afaudit F-A12: the sessions row returns None active before it reads the screen count",
+        STATUS,
+        "                return waiting > 0 ? none + \" \" + WaitingClause(waiting, 0, true) : none;\n",
+        "                return none;\n",
+        ("(F-A12) a prompt read on screen is counted as waiting when no transcript is in the window",
+         "(F-A12) a tick that reads a prompt off the screen with no transcript in the window puts it on the Status"),
+    ),
+    (
+        "lane 1201-afaudit F-A12: Apply builds the sessions row without the screen count",
+        MODULE,
+        "            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, _screenPrompts);\n",
+        "            _sessionsLine = SessionsLine(results, scannedClaude, scannedCodex, null);\n",
+        "(F-A12) a tick that reads a prompt off the screen with no transcript in the window puts it on the Status",
+    ),
 )
 
 

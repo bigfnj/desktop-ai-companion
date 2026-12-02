@@ -4154,6 +4154,7 @@ namespace DesktopAICompanion.AgentFlow
                         SelfCheckTickBeat,
                         SelfCheckLimitWhenPortGone,
                         SelfCheckWatchToggledMidScan,
+                        SelfCheckPromptPastTheWindow,
                         SelfCheckPendingEditsSurvivePetChange,
                         SelfCheckCacheBound,
                     };
