@@ -2793,6 +2793,101 @@ namespace DesktopAICompanion
                     finally { try { Directory.Delete(commentRoot, true); } catch { } }
                 }
 
+                // F-A36 (marathon 2026-12-01): a catalog request that began before a refresh (or a plain invalidation) and
+                // answered after it published its older bytes with a fresh stamp, so the next pane read them warm. Codex A's
+                // four no-network cases, on fake transports that answer when told; bytes compared by reference, nothing parsed.
+                {
+                    var pending = new System.Collections.Generic.List<System.Threading.Tasks.TaskCompletionSource<byte[]>>();
+                    Func<bool, System.Threading.CancellationToken, System.Threading.Tasks.Task<byte[]>> transport =
+                        delegate (bool proxy, System.Threading.CancellationToken token)
+                        {
+                            var request = new System.Threading.Tasks.TaskCompletionSource<byte[]>();
+                            pending.Add(request);
+                            return request.Task;
+                        };
+                    Func<System.Threading.Tasks.Task<byte[]>> fetch = delegate
+                    {
+                        return RemoteCatalogClient.FetchSharedBytesAsync(false, System.Threading.CancellationToken.None, transport);
+                    };
+                    byte[] v1 = { 1 }, v2 = { 2 }, v3 = { 3 }, v4 = { 4 };
+                    Func<System.Threading.Tasks.Task<byte[]>, string> said = delegate (System.Threading.Tasks.Task<byte[]> t)
+                    {
+                        if (!t.IsCompleted) return "pending";
+                        if (t.IsFaulted) return "failed";
+                        byte[] b = t.Result;
+                        return ReferenceEquals(b, v1) ? "v1" : ReferenceEquals(b, v2) ? "v2" : ReferenceEquals(b, v3) ? "v3" : ReferenceEquals(b, v4) ? "v4" : "?";
+                    };
+                    // Answer request i and wait for the fetch that made it to finish (its continuation may run on the pool).
+                    Action<int, byte[], System.Threading.Tasks.Task<byte[]>> answer = delegate (int i, byte[] value, System.Threading.Tasks.Task<byte[]> waiter)
+                    {
+                        pending[i].SetResult(value);
+                        try { waiter.Wait(5000); } catch (AggregateException) { }
+                    };
+                    Action<int, System.Threading.Tasks.Task<byte[]>> fail = delegate (int i, System.Threading.Tasks.Task<byte[]> waiter)
+                    {
+                        pending[i].SetException(new IOException("offline (hardening self-test fixture, F-A36)"));
+                        try { waiter.Wait(5000); } catch (AggregateException) { }
+                    };
+                    try
+                    {
+                        // Control: an answer within its own generation is published, and the next read is warm.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var plainFetch = fetch(); answer(0, v1, plainFetch);
+                        var plainNext = fetch();
+                        string control = said(plainFetch) + "/" + said(plainNext) + "/" + pending.Count;
+
+                        // 1: one refresh, then the old answer.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var old1 = fetch();
+                        RemoteCatalogClient.InvalidateShared(); var refresh1 = fetch();
+                        answer(1, v2, refresh1); answer(0, v1, old1);
+                        var next1 = fetch();
+                        string one = "next " + said(next1) + ", requests " + pending.Count;
+                        control += "; " + said(old1) + "/" + said(refresh1);
+
+                        // 2: two refreshes, then the old answer.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var old2 = fetch();
+                        RemoteCatalogClient.InvalidateShared(); var refresh2a = fetch(); answer(1, v2, refresh2a);
+                        RemoteCatalogClient.InvalidateShared(); var refresh2b = fetch(); answer(2, v3, refresh2b);
+                        answer(0, v1, old2);
+                        var next2 = fetch();
+                        string two = "next " + said(next2) + ", requests " + pending.Count;
+
+                        // 3: a plain invalidation, then the old answer.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var old3 = fetch();
+                        RemoteCatalogClient.InvalidateShared();
+                        answer(0, v1, old3);
+                        var next3 = fetch();
+                        if (pending.Count > 1) answer(1, v4, next3);
+                        string three = "next " + said(next3) + ", requests " + pending.Count;
+
+                        // 4: a refresh that fails, then the old answer.
+                        RemoteCatalogClient.InvalidateShared(); pending.Clear();
+                        var old4 = fetch();
+                        RemoteCatalogClient.InvalidateShared(); var refresh4 = fetch();
+                        fail(1, refresh4);
+                        answer(0, v1, old4);
+                        var next4 = fetch();
+                        if (pending.Count > 2) answer(2, v4, next4);
+                        string four = "next " + said(next4) + ", requests " + pending.Count + ", refresh " + said(refresh4);
+
+                        Check("catalog cache: a late old answer after one refresh does not replace the refreshed copy (" + one + ")",
+                            one == "next v2, requests 2");
+                        Check("catalog cache: a late old answer after two refreshes does not replace the newest copy (" + two + ")",
+                            two == "next v3, requests 3");
+                        Check("catalog cache: a late old answer after a plain invalidation is not served warm (" + three + ")",
+                            three == "next v4, requests 2");
+                        Check("catalog cache: a late old answer after a failed refresh is not served warm (" + four + ")",
+                            four == "next v4, requests 3, refresh failed");
+                        Check("catalog cache: WITNESS an answer in its own generation is published and read warm, and every caller gets its own answer (" +
+                              control + ")",
+                            control == "v1/v1/1; v1/v2");
+                    }
+                    finally { RemoteCatalogClient.InvalidateShared(); }
+                }
+
                 // F-A41 (marathon 2026-12-01): a header read that failed (a transient hold) was cached as "no name", by path
                 // under the file's unchanged length and write time, and by id until Forget or a restart. Scratch root under
                 // TEMP; the id is Forgotten afterwards.

@@ -34139,6 +34139,28 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "pet names: from disk, a long comment right after </petname> does not lose the petname to the title"),
+    # F-A36: a catalog fetch publishes into whatever generation it finishes in again (the guard removed: the base
+    # behaviour). ONE guard covers Codex A's four scenarios, so that mutant is a declared four-label owner (the lead's
+    # ruling), the warm-cache WITNESS staying green; each of the four checks names its own scenario and fails on it.
+    ("pfhost: F-A36 a fetch publishes its bytes whatever generation it began in again",
+     os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
+     b"                if (generation == sharedGeneration)\n",
+     b"                if (generation <= sharedGeneration)\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     ("catalog cache: a late old answer after one refresh does not replace the refreshed copy",
+      "catalog cache: a late old answer after two refreshes does not replace the newest copy",
+      "catalog cache: a late old answer after a plain invalidation is not served warm",
+      "catalog cache: a late old answer after a failed refresh is not served warm")),
+    # Codex A's one-change mutant for the two-refresh case: a generation that only toggles between two states, so the
+    # second invalidation brings back the generation the old request began in.
+    ("pfhost: F-A36 the cache generation only toggles between two states",
+     os.path.join(REPO, "src", "dotNet", "RemoteCatalog.cs"),
+     b" sharedFetchedUtc = DateTimeOffset.MinValue; sharedGeneration++; }\n",
+     b" sharedFetchedUtc = DateTimeOffset.MinValue; sharedGeneration = 1 - sharedGeneration; }\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "catalog cache: a late old answer after two refreshes does not replace the newest copy"),
     # F-A44: an incomplete weekly check says everything (or every pet) is current again.
     ("pfhost: F-A44 module: a check with a refused entry says everything is current again",
      os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
