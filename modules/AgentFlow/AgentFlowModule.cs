@@ -4123,6 +4123,7 @@ namespace DesktopAICompanion.AgentFlow
                         SelfCheckTeardown,
                         SelfCheckFoldEquivalence,
                         SelfCheckCursorResets,
+                        SelfCheckUnfinishedTail,
                         SelfCheckScanEquivalence,
                         SelfCheckWatchSection,
                         SelfCheckScreenPrompt,
@@ -9475,6 +9476,55 @@ namespace DesktopAICompanion.AgentFlow
                     quiet.Outstanding.Count == 1 && quiet.Outstanding[0].Id == "e1");
             }
             catch (Exception ex) { probe.Check("cursor resets: " + ex.Message, false); }
+            finally { try { System.IO.File.Delete(path); } catch { } }
+            return true;
+        }
+
+        /// <summary>
+        /// F-A20: a transcript whose last record is unfinished. The offset only ever stops at a newline, and "grew" was
+        /// length past the offset, so every poll reopened the file and read the same tail again for as long as it sat in
+        /// the active window, with nothing new to fold. Measured by the bytes the cursor's reads return
+        /// (BytesReadForSelfTest): three quiet polls over a 64 KiB unfinished tail must read nothing, and the record must
+        /// still be folded once its newline arrives.
+        /// </summary>
+        private static bool SelfCheckUnfinishedTail(SelfTestProbe probe)
+        {
+            var utf8 = new System.Text.UTF8Encoding(false);
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "dp-agentflow-tail-" + Guid.NewGuid().ToString("N").Substring(0, 10) + ".jsonl");
+            try
+            {
+                string whole = "{\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\"}]}}\n";
+                string unfinished = "{\"pad\":\"" + new string('p', 64 * 1024)
+                                    + "\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Read\"}]";
+                System.IO.File.WriteAllBytes(path, utf8.GetBytes(whole + unfinished));
+                var cursor = new TranscriptCursor(path, TranscriptReader.AgentClaude);
+                string reason;
+                AgentSession first = cursor.Advance(out reason);
+                long afterFirst = cursor.BytesReadForSelfTest;
+                probe.Check("WITNESS (F-A20) the first read folds the whole record, reads the unfinished one, and commits only to "
+                            + "the newline",
+                    reason == null && first.Outstanding.Count == 1 && first.Outstanding[0].Id == "t1"
+                    && cursor.Offset == utf8.GetByteCount(whole)
+                    && afterFirst == utf8.GetByteCount(whole + unfinished));
+
+                for (int poll = 0; poll < 3; poll++) cursor.Advance(out reason);
+                long quiet = cursor.BytesReadForSelfTest - afterFirst;
+                probe.Check("(F-A20) three polls that find an unfinished last record unchanged do not read it again ("
+                            + quiet.ToString(CultureInfo.InvariantCulture) + " bytes read)",
+                    quiet == 0 && reason == null);
+
+                using (var append = new System.IO.FileStream(path, System.IO.FileMode.Append, System.IO.FileAccess.Write))
+                {
+                    byte[] end = utf8.GetBytes("}}\n");
+                    append.Write(end, 0, end.Length);
+                }
+                AgentSession finished = cursor.Advance(out reason);
+                probe.Check("WITNESS (F-A20) ...and once its newline arrives the record is read and folded",
+                    reason == null && finished.Outstanding.Count == 2
+                    && cursor.Offset == new System.IO.FileInfo(path).Length);
+            }
+            catch (Exception ex) { probe.Check("(F-A20) unfinished tail: " + ex.GetType().Name + ": " + ex.Message, false); }
             finally { try { System.IO.File.Delete(path); } catch { } }
             return true;
         }

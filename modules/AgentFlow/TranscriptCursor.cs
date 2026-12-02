@@ -208,6 +208,21 @@ namespace DesktopAICompanion.AgentFlow
         /// </summary>
         private long _tallyFloor;
 
+        /// <summary>
+        /// How far the last read got: the committed offset plus the unfinished line after it, or the offset alone when the
+        /// file ended on a newline (F-A20). The offset only ever stops at a newline, so a transcript whose last record is
+        /// unfinished stays longer than the offset on every poll, and "length past the offset" alone reopened the file and
+        /// read that tail again every ten seconds for as long as the file sat in the window: a 64 KiB tail was 64 KiB of
+        /// reads per poll, and a runaway line up to 16 MiB. A poll now reads when the file's length differs from where the
+        /// last read stopped (or it was written without changing length), so an unchanged tail costs the stat alone, like
+        /// any quiet tick, and the tail is read again only once the file changes.
+        /// </summary>
+        private long _readTo;
+
+        /// <summary>Test seam (F-A20): the bytes this cursor's reads have returned past the head, summed.</summary>
+        private long _bytesRead;
+        internal long BytesReadForSelfTest { get { return _bytesRead; } }
+
         internal TranscriptCursor(string path, string agent)
         {
             _path = path;
@@ -289,18 +304,21 @@ namespace DesktopAICompanion.AgentFlow
             {
                 _state.Reset();
                 _offset = 0;
+                _readTo = 0;
                 _head = null;
                 _tallyFloor = 0;
             }
             _createdUtc = createdUtc;
             _seenOnce = true;
 
-            // Grew: read the new bytes, and verify identity on the way past.
+            // Grew: read the new bytes, and verify identity on the way past. Measured against where the last read
+            // STOPPED, not the committed offset, so an unfinished last record is not read again on every poll (F-A20);
+            // a length that differs from it either way (longer, or a tail cut back) is read again from the offset.
             // Same length but TOUCHED: nothing to read, yet the file may have been swapped for a
             // same-sized one. Verify identity alone, which is the only way that case is ever seen.
-            bool grew = length > _offset;
+            bool grew = length > _offset && length != _readTo;
             bool touchedWithoutGrowing =
-                !grew && _offset > 0 && resetReason == null && writtenUtc != _writtenUtc;
+                !grew && _readTo > 0 && resetReason == null && writtenUtc != _writtenUtc;
             if (grew || touchedWithoutGrowing)
             {
                 string swapped = Consume(length);
@@ -350,6 +368,7 @@ namespace DesktopAICompanion.AgentFlow
             // one, the keys were pruned, and the resumed cursor handed the same completions out again: the approvals count
             // and the approvals card repeated them.
             long consumed = 0;
+            long pendingBytes = 0;             // bytes of the unfinished line after `consumed`, not yet committed
             try
             {
                 // ReadWrite share for the same reason the whole-file reader needs it: the agent
@@ -382,7 +401,6 @@ namespace DesktopAICompanion.AgentFlow
                     MemoryStream line = _line;
                     line.SetLength(0);
                     line.Position = 0;
-                    long pendingBytes = 0;             // bytes buffered into `line`, not yet committed
                     long remaining = length - _offset;
 
                     while (remaining > 0)
@@ -391,13 +409,15 @@ namespace DesktopAICompanion.AgentFlow
                         int got = stream.Read(chunk, 0, want);
                         if (got <= 0) break;
                         remaining -= got;
+                        _bytesRead += got;
 
                         for (int i = 0; i < got; i++)
                         {
                             if (chunk[i] != (byte)'\n')
                             {
-                                // A line this long is not a record. Drop it rather than buffer it,
-                                // and let the offset move past it so we do not re-read it for ever.
+                                // A line this long is not a record. Drop it rather than buffer it. The offset moves
+                                // past it only once its newline arrives; until then the bytes after the offset are
+                                // read again when the file changes, not on every poll (_readTo, F-A20).
                                 if (pendingBytes < MaxLineBytes) line.WriteByte(chunk[i]);
                                 pendingBytes++;
                                 continue;
@@ -422,6 +442,9 @@ namespace DesktopAICompanion.AgentFlow
                 // newline is not, so the next read starts at its first byte, and the completion stamps set above were
                 // absolute (offset at entry + consumed), so they agree with the offset committed here.
                 _offset += consumed;
+                // ...and where this read stopped, so a poll that finds the same length does not read that tail again
+                // (F-A20). A read that failed stops short of the length, so the next poll still retries it.
+                _readTo = _offset + pendingBytes;
             }
             return swapped;
         }

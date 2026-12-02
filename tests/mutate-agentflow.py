@@ -3429,6 +3429,13 @@ CASES = (
         "            catch (IOException) { consumed = 0; }\n",
         "(F-A21) a session retired before a cut read was retried counts only its new call",
     ),
+    (
+        "lane 1201-afaudit F-A20: an unfinished last record is read again on every poll",
+        CURSOR,
+        "            bool grew = length > _offset && length != _readTo;\n",
+        "            bool grew = length > _offset;\n",
+        "(F-A20) three polls that find an unfinished last record unchanged do not read it again",
+    ),
 )
 
 
