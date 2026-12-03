@@ -607,7 +607,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     using (var brush = new SolidBrush(colour))
                         g.FillRectangle(brush, 4, 4, SpriteW - 8, height - 8);
                 }
-                bmp.Save(path, ImageFormat.Png);
+                using (var output = File.Create(path))
+                    bmp.Save(output, ImageFormat.Png);
             }
         }
     }

@@ -109,8 +109,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 if (!path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Sprite '" + image + "' resolves outside the skin's img folder, so it is not read");
                 if (!File.Exists(path)) throw new FileNotFoundException("Sprite not found: " + path);
-                using (var raw = new Bitmap(path))
-                    return new Bitmap(raw); // detach from the file handle
+                // GDI+ rejects valid long Windows filenames. Let FileStream open the validated path.
+                using (var input = File.OpenRead(path))
+                using (var raw = new Bitmap(input))
+                    return new Bitmap(raw); // detach before disposing the decoder and stream
             };
         }
 
