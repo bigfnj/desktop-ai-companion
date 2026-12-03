@@ -441,8 +441,7 @@ function Invoke-IndexedBlobProcess([Diagnostics.ProcessStartInfo]$Start, [string
         [ValidateRange(1, 60000)][int]$TimeoutMilliseconds = 60000) {
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $Start
-    $deadline = [Threading.CancellationTokenSource]::new($TimeoutMilliseconds)
-    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $deadline = [Threading.CancellationTokenSource]::new()
     $started = $false
     $matched = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     try {
@@ -452,12 +451,18 @@ function Invoke-IndexedBlobProcess([Diagnostics.ProcessStartInfo]$Start, [string
         foreach ($blob in $Blobs) {
             # One request, then one response: stdin cannot fill while stdout waits to be drained.
             $request = [Text.Encoding]::ASCII.GetBytes($blob + "`n")
+            $deadline.CancelAfter($TimeoutMilliseconds)
             [void]$process.StandardInput.BaseStream.WriteAsync($request, 0, $request.Length, $deadline.Token).GetAwaiter().GetResult()
             [void]$process.StandardInput.BaseStream.FlushAsync($deadline.Token).GetAwaiter().GetResult()
             $text = Read-IndexedBlobText $process.StandardOutput.BaseStream $blob $deadline.Token
+            # Git has delivered the complete frame. Matching it can be CPU-bound on a busy host.
+            $deadline.CancelAfter([Threading.Timeout]::Infinite)
             if (Test-PrivacyText $text $Needles) { [void]$matched.Add($blob) }
             $text = $null
         }
+        # EOF, the exit status and the stderr drain share one fresh shutdown deadline.
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $deadline.CancelAfter($TimeoutMilliseconds)
         $process.StandardInput.Close()
         $extra = [byte[]]::new(1)
         if ($process.StandardOutput.BaseStream.ReadAsync($extra, 0, 1, $deadline.Token).GetAwaiter().GetResult() -ne 0) {
@@ -466,7 +471,7 @@ function Invoke-IndexedBlobProcess([Diagnostics.ProcessStartInfo]$Start, [string
         if (-not $process.WaitForExit([int][Math]::Max(1, $TimeoutMilliseconds - $timer.ElapsedMilliseconds))) {
             throw 'The privacy check exceeded its 60-second git bound.'
         }
-        [void]$stderr.GetAwaiter().GetResult()
+        $stderr.Wait($deadline.Token)
         if ($process.ExitCode -ne 0) { throw 'Could not read the indexed text files. No matching contents were printed.' }
     }
     catch {
@@ -1376,6 +1381,28 @@ public sealed class PrivacyChunkedStream : MemoryStream {
         if ($childAlive) { throw 'Public privacy process self-test failed: its timed-out child remained alive.' }
         $count++
         Write-Host 'PASS: privacy failed child, unexpected output, and blocked-child timeout with process cleanup'
+        $quickBatch = @'
+foreach ($body in 'Contoso', 'plain') {
+    $id = [Console]::ReadLine()
+    [Console]::Write($id + ' blob ' + $body.Length + [char]10 + $body + [char]10)
+    [Console]::Out.Flush()
+}
+'@
+        $realMatcher = ${function:Test-PrivacyText}
+        & {
+            # Only this synthetic run slows the real matcher. Git has already supplied the first frame.
+            function Test-PrivacyText([string]$Text, [psobject]$Needles) {
+                if ($Text -ceq 'Contoso') { Start-Sleep -Milliseconds 5500 }
+                & $realMatcher $Text $Needles
+            }
+            try { $hits = Invoke-IndexedBlobProcess (Child-Start $quickBatch) @('first', 'second') $needles 5000 }
+            catch { throw ('Public privacy slow matcher self-test failed: ' + $_.Exception.Message) }
+            if ($hits.Count -ne 1 -or -not $hits.Contains('first')) {
+                throw 'Public privacy slow matcher self-test failed: expected only the first blob to match.'
+            }
+        }
+        $count++
+        Write-Host 'PASS: local text matching may outlast a Git request deadline without losing the next response'
         function Step([string[]]$Arguments, [string]$Repository = $synthetic) {
             $done = Invoke-IndexedGit $Arguments $Repository
             if ($done.ExitCode -ne 0) { throw ('Synthetic repository step failed: git ' + ($Arguments -join ' ')) }
