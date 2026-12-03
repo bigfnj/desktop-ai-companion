@@ -1403,6 +1403,84 @@ foreach ($body in 'Contoso', 'plain') {
         }
         $count++
         Write-Host 'PASS: local text matching may outlast a Git request deadline without losing the next response'
+        function Assert-BatchTimeout([string]$Name, [string]$Command, [string[]]$Requests, [int]$MaximumMs) {
+            $marker = Join-Path $fixtureRoot ($Name + '.ready')
+            $start = Child-Start $Command
+            $start.Environment['PRIVACY_TEST_MARKER'] = $marker
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $refusal = ''
+            try { [void](Invoke-IndexedBlobProcess $start $Requests $needles 5000) }
+            catch { $refusal = $_.Exception.Message }
+            finally { [IO.File]::WriteAllText($marker + '.release', 'done') }
+            if (-not [IO.File]::Exists($marker) -or $refusal -cne 'The privacy check exceeded its 60-second git bound.' -or
+                $timer.ElapsedMilliseconds -gt $MaximumMs) {
+                throw "Public privacy process self-test failed: $Name did not reach its bounded refusal."
+            }
+            Write-Host "PASS: $Name"
+        }
+        $firstFrame = @'
+$id = [Console]::ReadLine()
+[Console]::Write($id + ' blob 7' + [char]10 + 'Contoso' + [char]10)
+[Console]::Out.Flush()
+'@
+        # After a complete frame, this read observes EOF at shutdown or the next request in a two-blob batch.
+        $stall = @'
+[void][Console]::ReadLine()
+[IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER, 'ready')
+Start-Sleep -Seconds 18
+'@
+        Assert-BatchTimeout 'GIT_SHUTDOWN_STDOUT_BOUND' ($firstFrame + [Environment]::NewLine + $stall) @('first') 12000
+        $count++
+        & {
+            function Test-PrivacyText([string]$Text, [psobject]$Needles) {
+                if ($Text -ceq 'Contoso') { Start-Sleep -Milliseconds 5500 }
+                & $realMatcher $Text $Needles
+            }
+            Assert-BatchTimeout 'GIT_REQUEST_AFTER_SLOW_MATCH_BOUND' ($firstFrame + [Environment]::NewLine + $stall) @('first','second') 16500
+        }
+        $count++
+        # The direct child exits. Its helper inherits stderr and has private stdin and stdout.
+        $holdStderr = @'
+if ($IsWindows) {
+    # Redirecting the helper's stdout gives it a new standard handle. Explicitly clear
+    # inheritance on the old pipe as well so the parent's EOF arrives before stderr closes.
+    Add-Type -Namespace PrivacyFixture -Name StdoutHandle -MemberDefinition '
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        public static extern System.IntPtr GetStdHandle(int id);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        public static extern bool SetHandleInformation(System.IntPtr handle, uint mask, uint flags);'
+    if (-not [PrivacyFixture.StdoutHandle]::SetHandleInformation([PrivacyFixture.StdoutHandle]::GetStdHandle(-11), 1, 0)) {
+        throw 'Could not isolate the synthetic stdout pipe.'
+    }
+}
+$helper = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+$helper.UseShellExecute = $false
+$helper.CreateNoWindow = $true
+$helper.RedirectStandardInput = $true
+$helper.RedirectStandardOutput = $true
+$helperCommand = {
+    [IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER, 'ready')
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [IO.File]::Exists($env:PRIVACY_TEST_MARKER + '.release') -and $timer.Elapsed.TotalSeconds -lt 18) {
+        Start-Sleep -Milliseconds 50
+    }
+    [IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER + '.done', 'done')
+}.ToString()
+foreach ($arg in '-NoProfile','-NonInteractive','-Command',$helperCommand) { $helper.ArgumentList.Add($arg) }
+[Diagnostics.Process]::Start($helper).Dispose()
+'@
+        try {
+            Assert-BatchTimeout 'GIT_STDERR_AFTER_EXIT_BOUND' ($firstFrame + [Environment]::NewLine + $holdStderr) @('first') 12000
+        } finally {
+            $helperMarker = Join-Path $fixtureRoot 'GIT_STDERR_AFTER_EXIT_BOUND.ready'
+            if ([IO.File]::Exists($helperMarker)) {
+                $helperDone = $helperMarker + '.done'
+                $join = [Diagnostics.Stopwatch]::StartNew()
+                while (-not [IO.File]::Exists($helperDone) -and $join.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 50 }
+                if (-not [IO.File]::Exists($helperDone)) { throw 'Public privacy stderr fixture did not finish.' }
+            }
+        }
+        $count++
         function Step([string[]]$Arguments, [string]$Repository = $synthetic) {
             $done = Invoke-IndexedGit $Arguments $Repository
             if ($done.ExitCode -ne 0) { throw ('Synthetic repository step failed: git ' + ($Arguments -join ' ')) }
