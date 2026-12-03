@@ -10,13 +10,12 @@ To cut a release:
    `.\packaging\New-ContentCatalog.ps1`. This is the step that tells existing users the release exists.
 
    ⚠ **This step used to say "in the same commit as the bump", and that is now wrong.** Corrected
-   2026-09-25 after following it produced a no-op. `New-ContentCatalog.ps1` resolves `app.version`
-   from the newest reachable `v*` tag, NOT from `ProductVersion.props` (see its `$appVersionParsed`
-   block), and it refuses outright to write a catalog when no tag is reachable. Run before the tag
-   exists it correctly declines to advertise an unreleased version and rewrites the OLD number,
-   printing `app.version 1.2.4 (newest release); ProductVersion.props is ahead at 1.2.5, not released
-   yet`. So the working order is: bump the props, push, tag, let `release.yml` publish, THEN
-   regenerate and push the catalog.
+   2026-09-25 after following it produced a no-op. `New-ContentCatalog.ps1` calls
+   `Get-NewestPublishedRelease` in `packaging/ReleaseVersions.ps1` for `app.version`. It reads every
+   page of GitHub Releases with `gh` and selects the highest published `v<version>`, excluding drafts
+   and prereleases. Until the new release publishes, a successful GitHub lookup still returns the
+   previous release. Bump the props, push the version commit and tag, let `release.yml` publish,
+   then regenerate and push the catalog.
 
    The concern the old wording existed to address -- leaving `master` red between the bump and the
    tag -- does not arise, because the freshness gate compares `app.version` against the newest
@@ -37,12 +36,11 @@ To cut a release:
    rather than after the tag", directly contradicting the correction above it.** It was the old
    instruction, left behind when the ⚠ block was written on 2026-09-25, so this file told you to do
    the thing it had just finished explaining does not work. Removed 2026-09-27; the order above is the
-   one to follow. What made removing it safe still holds: the `$catalogTags` block of
-   `New-ContentCatalog.ps1` takes `app.version` from the highest of ALL local `v*` tags (`git tag --list`
-   does not ask whether a tag is reachable from HEAD), THROWS when there is none, and THROWS when that tag
-   is above `ProductVersion.props`, so running it before the tag exists cannot advertise the new version.
-   This cited a line range and said "reachable" tags until N-audit-1106-187; the range had drifted onto the
-   module `minHostVersion` block.
+   one to follow. `Get-NewestPublishedRelease` refuses a partially read list and a complete list
+   with no published app release. If `gh` is unavailable or cannot read the first page, CI fails.
+   A local run in that situation prints a `DEGRADED` warning and uses the highest parseable local
+   `v*` tag. This fallback can select a tag whose release failed to publish. Catalog generation
+   also refuses a selected version above the version in `ProductVersion.props`.
 
    The worry that paragraph existed to address — `master` left red between the bump and the tag — does
    not arise, and the ⚠ block above says why: the freshness gate compares `app.version` against the
