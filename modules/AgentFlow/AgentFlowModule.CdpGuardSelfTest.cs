@@ -45,6 +45,8 @@ namespace DesktopAICompanion.AgentFlow
             sound &= probe.Check("listener table: an incomplete last row or an oversized unsigned count is refused",
                 !WindowsListenerOwnership.TryGetRowCount(52, 51, 24, () => 2, out _)
                 && !WindowsListenerOwnership.TryGetRowCount(116, 115, 56, () => 2, out _)
+                && !WindowsListenerOwnership.TryGetRowCount(52, 52, 24, () => 0x0AAAAAABu, out _)
+                && !WindowsListenerOwnership.TryGetRowCount(116, 116, 56, () => 0x04924925u, out _)
                 && !WindowsListenerOwnership.TryGetRowCount(int.MaxValue, int.MaxValue, 24, () => uint.MaxValue, out _));
 
             // ---- the variable, read as the host's runners read it --------------------------------------------------------
