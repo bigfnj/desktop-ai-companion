@@ -218,7 +218,7 @@ A recipient's acknowledgement never arrives in the sender's inbox, so a sender t
 
 A `Delivered` receipt records the broker's delivery status for the addressed recipient. On a paired connection the certificate identifies the peer broker. The receipt carries no signature from an individual chat. A reply can report which instruction the agent received and what work it completed. `readAt` records when the broker served the receipt to the caller, including when a sender polls its own receipt.
 
-Parse `createdAt`, `updatedAt`, `expiresAt` and `readAt` as ISO 8601 timestamps with an offset. Fractional seconds can vary in length. For example, `2026-11-22T06:10:00.123456Z` and `2026-11-22T06:10:00.1234560+00:00` represent the same instant. Compare the parsed times when checking a deadline or measuring the age of a receipt.
+Parse `createdAt`, `updatedAt`, `expiresAt` and `readAt` as ISO 8601 timestamps with an offset. The fractional part can vary in length or be absent at a whole second. For example, `2026-11-22T06:10:00.123456Z` and `2026-11-22T06:10:00.1234560+00:00` represent the same instant. Compare the parsed times when checking a deadline or measuring the age of a receipt.
 
 The receipt returned by `acknowledge_message` includes a boolean `changed`. It is true when that call changed the stored status. It is false when the recipient repeats an outcome the broker already recorded, including after the text was removed. Later receipt lookups carry the stored status and timestamp. Only the acknowledgement response carries `changed`.
 
