@@ -3230,6 +3230,73 @@ namespace DesktopAICompanion
                             heldUpdateLines.IndexOf("could not be read", StringComparison.Ordinal) < 0 &&
                             heldRemovalLines.IndexOf("could not be read", StringComparison.Ordinal) < 0 &&
                             heldAlphaNow == "alpha v2" && !Directory.Exists(heldAlpha));
+
+                        // The Modules pane's queries, which stay outside the lease (the lead's follow-up to Codex A): IsMarked and
+                        // IsStaged read through the same shared open, checked in both orders. While a leased writer holds the marker
+                        // open they still answer from it, and a leased writer's write and delete go ahead while their handle is open
+                        // (the seam runs the writer after the read, before the handle closes). 58cdd7ed read both with ReadAllLines.
+                        string queryRemovals = Path.Combine(leaseRoot, "query-removals.txt");
+                        string queryRemovalsLast = Path.Combine(leaseRoot, "query-removals-last.txt");
+                        File.WriteAllLines(queryRemovals, new[] { "alpha" });
+                        File.WriteAllLines(queryRemovalsLast, new[] { "alpha" });
+                        bool markedWhileHeld = false, otherWhileHeld = true;
+                        whileWriterHolds(queryRemovals, "ModuleRemovalMarker", delegate
+                        {
+                            markedWhileHeld = Plugins.PendingModuleRemovals.IsMarked("alpha", queryRemovals);
+                            otherWhileHeld = Plugins.PendingModuleRemovals.IsMarked("bravo", queryRemovals);
+                        });
+                        string markUnderIsMarked = "(not run)", deleteUnderIsMarked = "(not run)";
+                        bool markedAroundMark = Plugins.PendingModuleRemovals.IsMarked("alpha", queryRemovals, delegate
+                        {
+                            markUnderIsMarked = refusal(delegate { Plugins.PendingModuleRemovals.MarkForRemoval("bravo", "bravo", queryRemovals); });
+                        });
+                        bool bravoMarkedAfter = Plugins.PendingModuleRemovals.IsMarked("bravo", queryRemovals);
+                        bool markedAroundDelete = Plugins.PendingModuleRemovals.IsMarked("alpha", queryRemovalsLast, delegate
+                        {
+                            deleteUnderIsMarked = refusal(delegate { Plugins.PendingModuleRemovals.Unmark("alpha", queryRemovalsLast); });
+                        });
+                        Check("module markers: IsMarked answers while a leased writer holds the removal marker open, and a leased writer's write and delete succeed while IsMarked's handle is open (" +
+                              "held: alpha " + markedWhileHeld + ", bravo " + otherWhileHeld + "; under IsMarked: " + markUnderIsMarked +
+                              ", bravo marked after " + bravoMarkedAfter + "; " + deleteUnderIsMarked + ", marker " + lines(queryRemovalsLast) + ")",
+                            markedWhileHeld && !otherWhileHeld && markedAroundMark && markUnderIsMarked == "(written)" && bravoMarkedAfter &&
+                            markedAroundDelete && deleteUnderIsMarked == "(written)" && lines(queryRemovalsLast) == "(none)");
+
+                        string queryModules = Path.Combine(leaseRoot, "query-modules"), queryStaging = Path.Combine(leaseRoot, "query-staging");
+                        string queryAlpha = Path.Combine(queryModules, "alpha");
+                        Directory.CreateDirectory(queryAlpha);
+                        File.WriteAllText(Path.Combine(queryAlpha, "Module.dll"), "alpha v1");
+                        string queryStagedAlpha = Plugins.PendingModuleUpdates.PrepareStagingDirectory("alpha", queryStaging);
+                        File.WriteAllText(Path.Combine(queryStagedAlpha, "Module.dll"), "alpha v2");
+                        string queryUpdates = Path.Combine(leaseRoot, "query-updates.txt");
+                        string queryUpdatesLast = Path.Combine(leaseRoot, "query-updates-last.txt");
+                        File.WriteAllLines(queryUpdates, new[] { "alpha" });
+                        File.WriteAllLines(queryUpdatesLast, new[] { "alpha" });
+                        bool stagedWhileHeld = false;
+                        whileWriterHolds(queryUpdates, "ModuleUpdateMarker", delegate
+                        {
+                            stagedWhileHeld = Plugins.PendingModuleUpdates.IsStaged("alpha", queryUpdates, queryStaging);
+                        });
+                        string writeUnderIsStaged = "(not run)";
+                        bool stagedAroundWrite = Plugins.PendingModuleUpdates.IsStaged("alpha", queryUpdates, queryStaging, delegate
+                        {
+                            writeUnderIsStaged = refusal(delegate { Plugins.PendingModuleUpdates.MarkForUpdate("bravo", queryUpdates); });
+                        });
+                        // The update marker's leased delete is the launch's, once every marked swap is done. Its IsStaged answer is
+                        // not asserted: the seam runs after the read and before the payload check, and the launch it runs has just
+                        // swapped the payload away.
+                        var launchUnderIsStaged = new System.Collections.Generic.List<string>();
+                        Plugins.PendingModuleUpdates.IsStaged("alpha", queryUpdatesLast, queryStaging, delegate
+                        {
+                            Plugins.PendingModuleUpdates.ProcessPending(queryModules, queryStaging, queryUpdatesLast,
+                                delegate (string line) { launchUnderIsStaged.Add(line); });
+                        });
+                        string queryAlphaNow = File.ReadAllText(Path.Combine(queryAlpha, "Module.dll"));
+                        Check("module markers: IsStaged answers while a leased writer holds the update marker open, and a leased writer's write and delete succeed while IsStaged's handle is open (" +
+                              "held: " + stagedWhileHeld + "; under IsStaged: " + writeUnderIsStaged + ", queue " + lines(queryUpdates) +
+                              "; launch: " + string.Join(" | ", launchUnderIsStaged.ToArray()) + ", marker " + lines(queryUpdatesLast) +
+                              ", alpha '" + queryAlphaNow + "')",
+                            stagedWhileHeld && stagedAroundWrite && writeUnderIsStaged == "(written)" && lines(queryUpdates) == "alpha,bravo" &&
+                            launchUnderIsStaged.Count > 0 && lines(queryUpdatesLast) == "(none)" && queryAlphaNow == "alpha v2");
                     }
                     finally
                     {

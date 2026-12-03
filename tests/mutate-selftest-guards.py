@@ -35948,9 +35948,28 @@ CASES += (
      b"                return new FileStream(markerPath, FileMode.Open, FileAccess.Read, FileShare.Read);\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
-     # Declared, measured two-label set: one guard, the probe's share mode, covers both orders Codex A replayed.
+     # Declared, measured four-label set: one guard, the shared open's share mode, covers both orders Codex A replayed for
+     # the launch probe, and both orders for the Modules pane's IsMarked and IsStaged, which read through the same open.
      ("module markers: a leased writer's write and delete succeed while the readability probe's handle is open",
-      "module markers: the readability probe and both launches read a marker while a leased writer holds an open handle on it")),
+      "module markers: the readability probe and both launches read a marker while a leased writer holds an open handle on it",
+      "module markers: IsMarked answers while a leased writer holds the removal marker open",
+      "module markers: IsStaged answers while a leased writer holds the update marker open")),
+    # The Modules pane's queries outside the lease, each put back to ReadIds' read that shares reading only (58cdd7ed's
+    # shape), one case each, run alone.
+    ("pfhost: F-A57 IsMarked: IsMarked reads the removal marker sharing reading only again",
+     PENDING_REMOVALS,
+     b"            List<string> marked = PendingModuleUpdates.ReadMarkerShared(markerPath, whileOpen);\n",
+     b"            List<string> marked = ReadIds(markerPath);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: IsMarked answers while a leased writer holds the removal marker open"),
+    ("pfhost: F-A57 IsStaged: IsStaged reads the update marker sharing reading only again",
+     PENDING_UPDATES,
+     b"            List<string> ids = ReadMarkerShared(markerPath, whileOpen);\n",
+     b"            List<string> ids = ReadIds(markerPath);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: IsStaged answers while a leased writer holds the update marker open"),
     # F-A57 rework: each new branch put back to "proceed without a lease" (a1ce48dd's shape), one case each, run alone.
     ("pfhost: F-A57 rework: an update mark proceeds without a lease again",
      PENDING_UPDATES,

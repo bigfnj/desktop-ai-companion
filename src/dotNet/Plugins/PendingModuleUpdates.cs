@@ -170,6 +170,38 @@ namespace DesktopAICompanion.Plugins
             catch (DirectoryNotFoundException) { return null; }
         }
 
+        /// <summary>
+        /// A marker's lines for a query made OUTSIDE the lease (the Modules pane's IsStaged and IsMarked; F-A57, Codex A's
+        /// sharing finding): read through the readability probe's open, which shares read, write and delete, so a query never
+        /// refuses a leased writer's WriteAllLines or Delete, and a marker a leased writer holds open still reads. An empty
+        /// list for no marker (a missing file or folder), NULL for one that exists and cannot be read, as ReadIds answers.
+        /// <paramref name="whileOpen"/> runs with the handle still open, after the read: the self-test's seam, null otherwise.
+        /// </summary>
+        internal static List<string> ReadMarkerShared(string markerPath, Action whileOpen)
+        {
+            FileStream shared;
+            try { shared = OpenMarkerProbe(markerPath); }
+            catch (Exception) { return null; }
+            using (shared)
+            {
+                var lines = new List<string>();
+                if (shared != null)
+                {
+                    try
+                    {
+                        using (var reader = new StreamReader(shared, Encoding.UTF8, true, 1024, true))
+                        {
+                            string line;
+                            while ((line = reader.ReadLine()) != null) lines.Add(line);
+                        }
+                    }
+                    catch (Exception) { return null; }
+                }
+                if (whileOpen != null) whileOpen();
+                return lines;
+            }
+        }
+
         private static void MarkForUpdateLocked(string moduleId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(moduleId)) return;
@@ -199,8 +231,16 @@ namespace DesktopAICompanion.Plugins
 
         internal static bool IsStaged(string moduleId, string markerPath, string stagingRoot)
         {
+            return IsStaged(moduleId, markerPath, stagingRoot, null);
+        }
+
+        /// <summary>IsStaged with the self-test's seam: <paramref name="whileOpen"/> runs while the marker's shared handle
+        /// is open. A query outside the lease, so it reads through <see cref="ReadMarkerShared"/>, never ReadIds' read that
+        /// shares reading only and refused a leased writer (F-A57, Codex A).</summary>
+        internal static bool IsStaged(string moduleId, string markerPath, string stagingRoot, Action whileOpen)
+        {
             if (!ModuleUpdateDirectories.IsValidName(moduleId)) return false;
-            List<string> ids = ReadIds(markerPath);
+            List<string> ids = ReadMarkerShared(markerPath, whileOpen);
             if (ids == null) return false;
             bool marked = false;
             foreach (string id in ids)

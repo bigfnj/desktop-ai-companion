@@ -184,8 +184,17 @@ namespace DesktopAICompanion.Plugins
 
         internal static bool IsMarked(string moduleId, string markerPath)
         {
+            return IsMarked(moduleId, markerPath, null);
+        }
+
+        /// <summary>IsMarked with the self-test's seam: <paramref name="whileOpen"/> runs while the marker's shared handle
+        /// is open. A query outside the lease, so it reads through PendingModuleUpdates.ReadMarkerShared, never ReadIds' read
+        /// that shares reading only and refused a leased writer (F-A57, Codex A); missing and unreadable stay distinct there,
+        /// and both answer false here as before.</summary>
+        internal static bool IsMarked(string moduleId, string markerPath, Action whileOpen)
+        {
             if (string.IsNullOrWhiteSpace(moduleId)) return false;
-            List<string> marked = ReadIds(markerPath);
+            List<string> marked = PendingModuleUpdates.ReadMarkerShared(markerPath, whileOpen);
             if (marked == null) return false;
             string wanted = moduleId.Trim();
             foreach (string line in marked)
