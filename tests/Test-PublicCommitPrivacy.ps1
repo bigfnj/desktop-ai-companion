@@ -867,7 +867,7 @@ if ($SelfTest) {
     # Exercise the script binder itself. The invalid revision stops a mutant before Git reads anything.
     foreach ($case in @(
         @{ Arguments = @{ Identifier = @('ExampleAlpha,ExampleBeta') }; Tail = @(); Diagnostic = 'Comma in -Identifier. Pass the distinctive part without the comma.*'; Label = 'a collapsed identifier list' },
-        @{ Arguments = @{ Identifier = @('ExampleAlpha', 'ExampleBeta,ExampleGamma') }; Tail = @(); Diagnostic = 'Comma in -Identifier. Pass the distinctive part without the comma.*'; Label = 'a comma inside an identifier array' },
+        @{ Arguments = @{ Identifier = @('ExampleAlpha', 'ExampleBeta,ExampleGamma', 'ExampleDelta') }; Tail = @(); Diagnostic = 'Comma in -Identifier. Pass the distinctive part without the comma.*'; Label = 'a comma inside an identifier array' },
         @{ Arguments = @{ EmployerName = 'ExampleAlpha,ExampleBeta' }; Tail = @(); Diagnostic = 'Comma in -EmployerName. Pass the distinctive part without the comma.*'; Label = 'a collapsed employer list' },
         @{ Arguments = @{ Identifier = @('ExampleAlpha') }; Tail = @('ExampleExtra'); Diagnostic = 'Unexpected privacy-check argument.*'; Label = 'an unbound argument' }
     )) {
