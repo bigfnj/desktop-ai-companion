@@ -87,7 +87,11 @@ namespace DesktopAICompanion.RemembranceModule
         {
             Id = Id,
             Name = "Remembrance",
-            Version = "2.12.0",  // 2.12.0: Reading Teams captions is off by default. This version has no Teams layout
+            Version = "2.12.1",  // 2.12.1: The next-meeting and recording-offer questions shorten long meeting names
+                                 //        without splitting a UTF-16 surrogate pair (F-A2). Building a WAV from samples
+                                 //        refuses a buffer that ends partway through a frame (F-A16, in the shared
+                                 //        ModuleKit) (the backlog marathon of 2026-12-01).
+                                 // 2.12.0: Reading Teams captions is off by default. This version has no Teams layout
                                  //        profile, so turning it on cannot read captions from a live meeting. Before recording,
                                  //        the Captions row explains this with the switch on or off. Recordings use the existing
                                  //        transcription settings. Once a Teams layout is supported, the transcript will use

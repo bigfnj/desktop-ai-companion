@@ -31,6 +31,14 @@ if (args.Contains("--whoami-resolver-child", StringComparer.Ordinal))
     return FirstContactChecks.ResolverChild(args[1] == "IPV6", resolverPort);
 }
 
+// Integration 1201-ab1114: the child half of WORKER_IMAGE_ACQUIRED_AT_CONSTRUCTION in ElevatedCodexWakeChecks. A fresh
+// process in which nothing has read the worker image reference before the production factory runs.
+if (args.Contains("--worker-image-construction-child", StringComparer.Ordinal))
+{
+    if (!args.SequenceEqual(["--worker-image-construction-child"])) { Console.WriteLine("WORKER_IMAGE_CONSTRUCTION_MODE_REFUSED"); return 2; }
+    return ElevatedCodexWakeChecks.WorkerImageConstructionChild();
+}
+
 using var scratchAudit = new ScratchAudit();
 Console.WriteLine("WITNESS: POSTPUSH_WORKER_EXECUTED");
 Console.WriteLine("WORKER_PRODUCT_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerRuntime).Assembly.Location))));
@@ -115,6 +123,12 @@ if (args.SequenceEqual(["--stdio-bridge-restart-only"]))
 {
     try { await StdioBridgeRestartChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
+// Lane elevwake (owner decision 2026-12-01): an elevated VS Code Codex engine is a wake target; every other caller still refuses.
+if (args.SequenceEqual(["--elevated-codex-only"]))
+{
+    try { await ElevatedCodexWakeChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
 if (args.SequenceEqual(["--stdio-initialize-only"]))
 {
@@ -637,6 +651,7 @@ try
         await NativeStageEventChecks.RunAsync(Check);
         await StdioBridgeRestartChecks.RunAsync(Check);
         await StdioInitializeChecks.RunAsync(Check);
+        await ElevatedCodexWakeChecks.RunAsync(Check);
         await RuntimeLifecycleChecks.NativeEligibilityAsync(Check);
         await HttpRestartChecks.RunAsync(Check);
         await AdapterDiagnosticChecks.RunAsync(Check);

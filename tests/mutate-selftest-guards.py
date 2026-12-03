@@ -30701,6 +30701,49 @@ CASES = (
      b"                try { ((Action<string>)subscriber)(key); }\n",
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "A throwing ContextChanged subscriber escaped into the publisher."),
+    # N-bd-coordinator-01: RecordingHost.GetSettings hands every call the module's one store again, so a Set() without
+    # Save() on one handle shows through the next GetSettings, which CompanionHost's fresh read of settings.json never
+    # does; and the per-call handle's other two halves, reading the store for a key it holds nothing unsaved for, and
+    # Save() putting its values into the store. CoreTests, TestModuleKitRecordingHost, whose first three settings legs
+    # these are, so each mutant fails its own leg first and the group stops there. "bd-coordinator:" for one --only.
+    ("bd-coordinator: RecordingHost.GetSettings hands out the module's shared store again (N-bd-coordinator-01)",
+     MODULEKIT_RECORDING_HOST,
+     b"        public IModuleSettings GetSettings(string moduleId) { return new FakeModuleSettingsHandle(SettingsFor(moduleId)); }\n",
+     b"        public IModuleSettings GetSettings(string moduleId) { return SettingsFor(moduleId); }\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "A Set() without Save() on one settings handle was seen through the next GetSettings"),
+    ("bd-coordinator: a settings handle stops reading through to the store for a key it holds nothing unsaved for (N-bd-coordinator-01)",
+     MODULEKIT_FAKES,
+     b"            if (key != null && _unsaved.TryGetValue(key, out value)) return value;\n"
+     b"            return _store.Get(key, fallback);\n",
+     b"            if (key != null && _unsaved.TryGetValue(key, out value)) return value;\n"
+     b"            return fallback;\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "A held settings handle did not read a value seeded into the store after it was taken (read-through)."),
+    ("bd-coordinator: a settings handle's Save() stops putting its values into the store (N-bd-coordinator-01)",
+     MODULEKIT_FAKES,
+     b"            foreach (KeyValuePair<string, string> kv in _unsaved) _store.Set(kv.Key, kv.Value);\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "WITNESS: a value saved on one settings handle was not seen through the next GetSettings."),
+    # The handle parses integers on its own, with the invariant culture like the store (F-A18). CoreTests' settings
+    # doubles group reads a stored -7 back through a handle under sv-SE, fi-FI, ar-EG, fa-IR and he-IL.
+    ("bd-coordinator: the per-call settings handle parses integers with the current culture (N-bd-coordinator-01, F-A18)",
+     MODULEKIT_FAKES,
+     b"        /// <summary>Parsed with the invariant culture, as the store's GetInt is (F-A18).</summary>\n"
+     b"        public int GetInt(string key, int fallback)\n"
+     b"        {\n"
+     b"            int parsed;\n"
+     b"            string value = Get(key, null);\n"
+     b"            return value != null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)\n",
+     b"        /// <summary>Parsed with the invariant culture, as the store's GetInt is (F-A18).</summary>\n"
+     b"        public int GetInt(string key, int fallback)\n"
+     b"        {\n"
+     b"            int parsed;\n"
+     b"            string value = Get(key, null);\n"
+     b"            return value != null && int.TryParse(value, out parsed)\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "RecordingHost's settings handle did not read the invariant -7 back under"),
     # ---- burndown/integration-step8 ----
     # Plan step 8 item 1, graded through --shimeji-window-selftest. "bd-int-step8:" for one --only.
     # Codex Q3: the three K5 consumers in ShimejiWindowSelfTest.Parity.cs (not JSON, a scenario file that does not exist,
@@ -33142,6 +33185,102 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "captions in the module: a trimmed save that fails twice says which earlier file may still hold words from after the cut, to delete whole"),
+    # ---- marathon-1201 lane modkit: Codex A's second audit, ModuleKit and Contracts (F-A15 to F-A19) ----
+    # "kit-audit-1201:" for one --only. Each finding is its own commit; its cases are graded through CoreTests.
+    # F-A15: CrossSessionLock leaves the WindowsIdentity it reads the user from to the finalizer again, one site per case
+    # (each mutant is the base's code at that site). CoreTests' handle-count group counts each site in its own phase.
+    ("kit-audit-1201: F-A15 BuildGlobalMutexName leaves its WindowsIdentity undisposed again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "CrossSessionLock.cs"),
+     b"                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())\n"
+     b"                {\n"
+     b"                    SecurityIdentifier user = identity.User;\n"
+     b"                    return user == null ? \"\" : user.Value;\n"
+     b"                }\n",
+     b"                SecurityIdentifier user = WindowsIdentity.GetCurrent().User;\n"
+     b"                return user == null ? \"\" : user.Value;\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "64 CrossSessionLock.BuildGlobalMutexName calls left"),
+    ("kit-audit-1201: F-A15 TryAcquire's mutex ACL leaves its WindowsIdentity undisposed again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "CrossSessionLock.cs"),
+     b"            using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) user = identity.User;\n",
+     b"            user = WindowsIdentity.GetCurrent().User;\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "64 CrossSessionLock.TryAcquire and Dispose cycles left"),
+    # F-A16: WavAudio accepts a partial stereo frame again (the base had no Length % channels check). The float overload
+    # delegates to the 16-bit one, so this one check covers both; CoreTests' wav audio group asks the 16-bit one first.
+    ("kit-audit-1201: F-A16 WavAudio accepts a partial stereo frame again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "WavAudio.cs"),
+     b"            if (interleaved.Length % channels != 0) return null;\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "16-bit samples (a partial frame) did not answer null."),
+    # F-A18 (ModuleKit side): a reader of integer settings parses with the current culture again, one implementation per
+    # case; every writer formats with the invariant culture. CoreTests' settings doubles group reads a stored -7 under
+    # sv-SE, fi-FI, ar-EG, fa-IR and he-IL; the current culture rejects it in the last three.
+    ("kit-audit-1201: F-A18 FakeModuleSettings parses integers with the current culture again",
+     MODULEKIT_FAKES,
+     b"        /// he-IL.</summary>\n"
+     b"        public int GetInt(string key, int fallback)\n"
+     b"        {\n"
+     b"            int parsed;\n"
+     b"            string value = Get(key, null);\n"
+     b"            return value != null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)\n",
+     b"        /// he-IL.</summary>\n"
+     b"        public int GetInt(string key, int fallback)\n"
+     b"        {\n"
+     b"            int parsed;\n"
+     b"            string value = Get(key, null);\n"
+     b"            return value != null && int.TryParse(value, out parsed)\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "FakeModuleSettings did not read the invariant -7 back under"),
+    ("kit-audit-1201: F-A18 MemoryModuleSettings parses integers with the current culture",
+     MODULEKIT_MEMORY_SETTINGS,
+     b"            if (raw != null && int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))\n",
+     b"            if (raw != null && int.TryParse(raw, out parsed))\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "MemoryModuleSettings did not read the invariant -7 back under"),
+    # F-A18 (host side, host 1.14.0): CompanionHost.ModuleSettings.GetInt parses with the current culture again (the base's
+    # code). Graded through --hardening-selftest, which loads no module: RuntimeHardeningSelfTest reads a stored -7 back
+    # through a real ModuleSettings under sv-SE, fi-FI, ar-EG, fa-IR and he-IL.
+    ("kit-audit-1201: F-A18 host ModuleSettings.GetInt parses integers with the current culture again",
+     COMPANION_HOST,
+     b"                return (_d.TryGetValue(key, out v) && int.TryParse(v, System.Globalization.NumberStyles.Integer,\n"
+     b"                    System.Globalization.CultureInfo.InvariantCulture, out n)) ? n : fallback;\n",
+     b"                return (_d.TryGetValue(key, out v) && int.TryParse(v, out n)) ? n : fallback;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt", "settings: the host's GetInt reads back the invariant -7 the in-tree writers store"),
+    # F-A19: SpeechStyleSettings.Fields hands out its static option arrays again (the base's code), one menu per case.
+    # CoreTests' speech style group changes both menus through one set and reads them through three others.
+    ("kit-audit-1201: F-A19 SpeechStyleSettings shares its font menu again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "SpeechStyleSettings.cs"),
+     b"Options = (string[])Fonts.Clone(), Group = group },\n",
+     b"Options = Fonts, Group = group },\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "Changing a font option through one returned field set changed it"),
+    ("kit-audit-1201: F-A19 SpeechStyleSettings shares its colour menu again",
+     os.path.join(REPO, "src", "DesktopAICompanion.ModuleKit", "SpeechStyleSettings.cs"),
+     b"Options = (string[])Colors.Clone(), Group = group },\n",
+     b"Options = Colors, Group = group },\n",
+     CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
+     CORETESTS, None, "Changing a colour option through one returned field set changed it"),
+    # F-A18 rework (host side, host 1.14.0): the options pane stores an Int field's typed text in the invariant culture.
+    # Graded through --wpf-options-selftest, which loads no module. One case per half: ClampIfBounded reads typed text in
+    # the current culture alone again (under ar-EG a typed ASCII -7 goes through raw and unclamped), and a field with no
+    # range goes through raw again (under sv-SE a typed U+2212 -7 is stored as typed and reads as the fallback).
+    ("kit-audit-1201: F-A18 pane reads typed text in the current culture alone again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+     b"            return int.TryParse(typed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.CurrentCulture, out value)\n"
+     b"                || int.TryParse(typed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);\n",
+     b"            return int.TryParse(typed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.CurrentCulture, out value);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt", "bounds: under ar-EG a typed ASCII -7 below Min is clamped up, not stored raw"),
+    ("kit-audit-1201: F-A18 pane passes a field with no range through raw again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+     b"            if (!TryParseTypedInt(text, out value)) return text;\n",
+     b"            if (f.Min == f.Max) return text;\n"
+     b"            if (!TryParseTypedInt(text, out value)) return text;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt", "bounds: under sv-SE a typed U+2212 -7 in a field with no range is stored invariant"),
 )
 
 # ---- lane pfshim (marathon-1201 phase F, Codex A findings F-A22 to F-A31) ----

@@ -155,7 +155,8 @@ public sealed class LocalControlServer : IAsyncDisposable
     public BrokerSnapshot Snapshot()
     {
         var runtime = worker.Runtime;
-        string? lanEndpoint = worker.Options.EnableLan ? runtime.Federation.LocalAdvertisement.Endpoint : null;
+        var local = worker.Options.EnableLan ? runtime.Federation.LocalAdvertisement : null;
+        string? lanEndpoint = local?.Endpoint;
         var directory = runtime.Store.Directory();
         var mcp = worker.McpStatus;
         // Attributions travel only for generic inboxes still in the directory, so the snapshot stays bounded
@@ -166,6 +167,16 @@ public sealed class LocalControlServer : IAsyncDisposable
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (runtime.Store.SenderVerificationDiagnostic is { } senderIssue) errors["sender_verification"] = senderIssue;
         foreach (var error in runtime.AdapterErrors) errors.TryAdd(error.Key, error.Value);
+        var notes = new Dictionary<string, string>(runtime.AdapterNotes, StringComparer.Ordinal);
+        var discovery = runtime.Federation.DiscoveryStatus;
+        string? discoveryText = discovery switch
+        {
+            "discovery_waiting_for_private_lan" => "Automatic broker discovery is waiting for a private LAN.",
+            "discovery_unavailable_manual_pairing_available" => "Automatic broker discovery is unavailable. AgentBroker will retry. You can still pair by invitation.",
+            "manual_pairing_available" => "Use an invitation to pair brokers while automatic discovery is off.",
+            _ => null
+        };
+        if (discoveryText is not null) notes[ControlProtocol.PeerDiscoveryNoteKey] = discovery + ": " + discoveryText;
         return new(runtime.Store.BrokerId, worker.Options.Name, LoopbackEndpoint(), lanEndpoint,
             runtime.Federation.Discovered.Take(32).Select(Peer).ToArray(),
             runtime.Store.Peers().Select(p => new PeerView(p.BrokerId, p.Name, p.Endpoint, p.CertificateSha256)).ToArray(),
@@ -176,9 +187,9 @@ public sealed class LocalControlServer : IAsyncDisposable
                 s.Capabilities.HasFlag(SessionCapabilities.WakeIdle), s.IsPrivate, runtime.IsMuted(s.Address.SessionId),
                 runtime.EngineBindingOf(s) is { } engine ? new EngineBindingView(engine.Bound, engine.Reason) : null)).ToArray(),
             errors,
-            worker.Options.EnableLan ? runtime.Federation.LocalAdvertisement.CertificateSha256 : null, mcp, LanProfile(lanEndpoint),
+            local?.CertificateSha256, mcp, LanProfile(lanEndpoint),
             DroppedNotices(runtime.Store.DroppedNotices()),
-            runtime.AdapterNotes.Count == 0 ? null : new Dictionary<string, string>(runtime.AdapterNotes, StringComparer.Ordinal),
+            notes.Count == 0 ? null : notes,
             runtime.Federation.ClockObservations is { Count: > 0 } clocks ? clocks.Take(32).ToArray() : null,
             runtime.ApprovalObservationView is { } approval ? new ApprovalPromptView(approval.State, approval.VisiblePromptCount, approval.ObservedAtUtc) : null,
             AttachmentsSnapshot(runtime), runtime.CodexQueue?.View());

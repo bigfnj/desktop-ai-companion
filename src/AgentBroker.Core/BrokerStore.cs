@@ -1014,6 +1014,12 @@ public sealed partial class BrokerStore : IDisposable
             }
             if (messages[index].Message.Recipient != recipient) Fail("recipient_mismatch");
             var previous = messages[index];
+            if (previous.Status == MessageStatus.Held && previous.Message.ExpiresAt <= Now)
+            {
+                // Use the same expiry, retention and sender-notice path as a receipt read.
+                Commit(state with { Messages = Expire(messages) });
+                Fail(Stored(messageId, null, out _) is null ? "recipient_mismatch" : "receipt_final");
+            }
             if (previous.Status == outcome) return previous;
             if (previous.Status is MessageStatus.Delivered or MessageStatus.Refused or MessageStatus.Expired) Fail("receipt_final");
             if (previous.Status == MessageStatus.Accepted && previous.Message.ExpiresAt <= Now) Fail("message_expired");
@@ -1345,8 +1351,16 @@ public sealed partial class BrokerStore : IDisposable
 
     // B1 scope (DECISIONS 15 condition 1): an Uncertain source whose reason a native adapter gave. Restart, deadline, peer and
     // runtime causes keep their immediate advisory (DESIGN-REGISTER 1.10.0: restart-interrupted submissions stay included).
+    // 1.10.14 (lane 1201-wakeadv): a Codex queue wake's Uncertain reasons join the same grace (WakeOnly).
     private static bool InGrace(MessageReceipt source) =>
-        source.Status == MessageStatus.Uncertain && source.Reason is { } reason && reason.StartsWith("native_", StringComparison.Ordinal);
+        source.Status == MessageStatus.Uncertain && source.Reason is { } reason &&
+        (reason.StartsWith("native_", StringComparison.Ordinal) || WakeOnly(reason));
+
+    // An Uncertain reason from the Codex queue wake (CodexQueueAdapter: codex_wake_exit_nonzero, _timeout, _indeterminate,
+    // _unconfirmed and the _already_attempted guard; Submitted codex_wake_queued is not Uncertain and keeps its five-minute
+    // waiting advisory). The queue call carries only the fixed inbox reminder (CodexNoticeProcess.Notice), never the message,
+    // so what is in doubt is the reminder alone. The adapter's own outstanding rule matches the same prefix.
+    private static bool WakeOnly(string? reason) => reason is not null && reason.StartsWith("codex_wake_", StringComparison.Ordinal);
 
     // The one due decision, shared by WithSenderNotices and OwedReady (X1d N-D1): elapsed monotonic time since the advisory
     // became owed in this process. A timer found missing is seeded now and is not due in this call.
@@ -1531,6 +1545,14 @@ public sealed partial class BrokerStore : IDisposable
     private string NoticeText(MessageReceipt ended)
     {
         var m = ended.Message;
+        // A wake-only uncertainty states what the receipt guarantees and nothing about the recipient's activity: the reminder
+        // was not confirmed, the reminder carries no message, and pending mail stays retrievable until its deadline
+        // (NeedsRecipientReceipt). It does not say the message is still pending: the source may settle or expire first.
+        if (ended.Status == MessageStatus.Uncertain && WakeOnly(ended.Reason))
+            return $"AgentBroker delivery advisory: At {ended.UpdatedAt:u}, AgentBroker could not confirm that Codex queued the wake " +
+                $"notice for message {m.Id} (conversation {m.ConversationId}) to {m.Recipient.BrokerId}/{m.Recipient.SessionId}/" +
+                $"{m.Recipient.Incarnation} ({ended.Reason}). The wake carries only an inbox reminder. The recipient can retrieve " +
+                "pending mail directly before its deadline. Check get_message_receipt for the current status. Do not resend automatically.";
         if (ended.Status == MessageStatus.Uncertain)
             return $"AgentBroker delivery advisory: your message {m.Id} (conversation {m.ConversationId}) to exact address " +
                 $"{m.Recipient.BrokerId}/{m.Recipient.SessionId}/{m.Recipient.Incarnation} became Uncertain at {ended.UpdatedAt:u} " +

@@ -548,6 +548,15 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
     // bridged: verifying, waking or injecting into a process above the broker's integrity would let any Medium process
     // drive an elevated one. The caller is told what it can do instead (a mailbox, or run unelevated); caller_unresolved
     // keeps meaning that no owner was found at all.
+    // OVERRIDDEN IN PART by the owner, 2026-12-01 11:27 and 11:47 am ("there is no reason to block the wake capability if it
+    // is wakeable"; lane elevwake, DESIGN-REGISTER N-broker-elevated-caller-01): a same-user ELEVATED VS Code Codex engine
+    // and its chat are supported. Such a chat is never identified here (one engine hosts many chats); its call is verified
+    // for itself by its _meta.threadId (WindowsCodexEnrollmentEvidence.Check, which now admits the elevated bridge and engine
+    // only through the holder-engine checks), and discovery may wake it (CodexEngineImage). Its mail is wake-capable only
+    // through AgentBroker's own bridge on a request whose own call identity was so verified, otherwise mailbox-only; an
+    // elevated direct caller is always mailbox-only (WindowsCodexEnrollmentEvidence.IdentifyLocalSender). Kept: only verified senders' mail wakes, peer text never becomes owner or privileged input, and
+    // this chain walk still answers caller_elevated for every other elevated caller (an elevated Claude Code session, for
+    // example) and for another user's process.
     public (BrokerSession? Session, string Code) WhoAmI(System.Net.IPAddress client, int clientPort, int serverPort)
     {
         var resolver = callerProcesses ?? WindowsCallerProcessResolver.Instance;

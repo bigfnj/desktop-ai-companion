@@ -68,6 +68,13 @@ internal static class CodexLaneVReasons
         "image_comparison_failed" => "file comparison failed",
         "image_signature_check_failed" => "signature check failed",
         "image_check_failed" => "unexpected check failure",
+        // Lane elevwake (R4): an elevated engine is a wake target now; only elevation that cannot be read is a cause, and it
+        // is named as that, never as "process open failed".
+        CodexEngineImage.EngineElevationUnknown => "administrator status unknown",
+        CodexEngineImage.ParentElevationUnknown => "VS Code administrator status unknown",
+        "image_section_unavailable" => "running program details unavailable",
+        "image_section_mismatch" => "running program differs from its file",
+        "image_changed_after_start" => "program file changed after start",
         _ => null
     };
 }
@@ -119,13 +126,15 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     private sealed record HomeState(IReadOnlyList<string> Homes, IReadOnlySet<int> Unverified);
     private volatile HomeState homeState = new([], new HashSet<int>());
     private readonly Dictionary<Guid, DateTimeOffset> lastObserved = [];
+    private CodexLockListing? pendingPage;
+    private bool startPageWithKnown;
     // DESIGN 1.5.1: the discovery-time image check, reused while the engine's PID, creation time and image path are unchanged
     // (the DiscoveryReuse shape). A refusal is never reused; a refusal at gate 7 forgets the success.
     // R4: V's AcquireAsync also verifies the target home, so a success is reused only for the same canonical home.
     private readonly record struct ImageKey(uint Pid, ulong Created, string Image, string Home);
     private readonly Dictionary<ImageKey, bool> imageReuse = [];
     private readonly object imageGate = new();
-    private int unreachedLastPass;
+    private volatile bool discoveryCensusComplete;
     private IReadOnlyList<AdapterDiscoveryDiagnostic> diagnostics = [];
     private volatile IReadOnlyList<DiscoveryTraceRow>? lastTrace;
 
@@ -143,7 +152,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     }
 
     public string Id => "codex-native";
-    public bool DiscoveryCensusComplete => unreachedLastPass == 0;
+    public bool DiscoveryCensusComplete => discoveryCensusComplete;
     public IReadOnlyList<AdapterDiscoveryDiagnostic> DiscoveryDiagnostics => diagnostics;
     public IReadOnlyList<DiscoveryTraceRow>? LastDiscoveryTrace => lastTrace;
     internal ICodexWakeGrants Grants => grants;
@@ -214,12 +223,20 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            var listing = locks.List(token);
+            discoveryCensusComplete = false;
+            var listing = pendingPage ?? locks.List(token);
             if (listing.Failure is { } listFailure) throw new AdapterDiscoveryException(DescribeFailure(listFailure));
             // Oldest observation first, never-observed first of all, so a pass cut short reaches the others next time.
-            var order = listing.Threads.OrderBy(thread => lastObserved.TryGetValue(thread, out var at) ? at : DateTimeOffset.MinValue).ToArray();
+            var order = listing.IsPartialPage ? PageQueryOrder(listing.Threads) :
+                listing.Threads.OrderBy(thread => lastObserved.TryGetValue(thread, out var at) ? at : DateTimeOffset.MinValue).ToArray();
+            if (listing.IsPartialPage) pendingPage = listing;
             var query = locks.Query(order, token);
             if (query.Failure == "codex_lock_query_failed") throw new AdapterDiscoveryException(DescribeFailure(query.Failure));
+            if (listing.IsPartialPage)
+            {
+                var remaining = listing.Threads.Where(thread => !query.Holdings.ContainsKey(thread)).ToArray();
+                pendingPage = remaining.Length == 0 ? null : listing with { Threads = remaining };
+            }
             homeState = new(query.Homes.ToArray(), query.UnverifiedHomes ?? new HashSet<int>());
             var previousRows = rows;
             var now = clock.GetUtcNow();
@@ -229,6 +246,7 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             var trace = new List<DiscoveryTraceRow>();
             var causes = new Dictionary<string, int>(StringComparer.Ordinal);
             int unreached = 0;
+            bool locksConclusive = true;
             foreach (var thread in order)
             {
                 if (!query.Holdings.TryGetValue(thread, out var holding))
@@ -248,6 +266,8 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
                 lastObserved[thread] = now;
                 if (!holding.Bound || holding.HomeIndex >= query.Homes.Count)
                 {
+                    // Only a verified absence of an engine holder can end an earlier busy observation.
+                    locksConclusive &= !holding.Bound && holding.Reason is ("lock_missing" or "no_holder" or "foreign_holder");
                     trace.Add(new(SessionIdOf(thread), null, holding.Reason));
                     continue;
                 }
@@ -273,12 +293,31 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
             // proves no exit, and an unreadable process keeps only its own entries (CodexWakeGrants.PruneExited).
             if (query.LiveEngines is { } live) grants.PruneExited(live, query.Unreadable ?? new HashSet<uint>());
             rows = next;
-            unreachedLastPass = unreached;
             diagnostics = Diagnostics(listing, query, causes, unreached);
             lastTrace = trace.OrderBy(row => row.SessionId, StringComparer.Ordinal).ToArray();
+            discoveryCensusComplete = locksConclusive && unreached == 0 && !token.IsCancellationRequested && listing.Truncated == 0 && !listing.IsPartialPage &&
+                query.Failure is null && query.LiveEngines is not null;
             return sessions;
         }
         finally { gate.Release(); }
+    }
+
+    // A large directory can contain mostly stale names. Keep refreshing recent live rows while advancing through
+    // the page. Alternate who goes first so even a deadline that permits just one query serves both groups.
+    private Guid[] PageQueryOrder(IReadOnlyList<Guid> page)
+    {
+        var known = rows.Values.OrderBy(row => row.ObservedAt).Select(row => row.Thread).ToArray();
+        var fresh = page.Except(known).ToArray();
+        var order = new List<Guid>(CodexLockNames.MaximumThreads);
+        startPageWithKnown = !startPageWithKnown;
+        var first = startPageWithKnown ? known : fresh;
+        var second = startPageWithKnown ? fresh : known;
+        for (int i = 0; i < Math.Max(first.Length, second.Length); i++)
+        {
+            if (i < first.Length && order.Count < CodexLockNames.MaximumThreads) order.Add(first[i]);
+            if (i < second.Length && order.Count < CodexLockNames.MaximumThreads) order.Add(second[i]);
+        }
+        return order.ToArray();
     }
 
     private BrokerSession Session(QueueRow row) => new(row.Address,
@@ -810,7 +849,8 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
         if (query.Failure == "codex_engine_snapshot_failed") result.Add(DescribeFailure("codex_engine_snapshot_failed"));
         if (unreached > 0) result.Add(new("codex_lock_query_unreached", unreached + " Codex chat" + (unreached == 1 ? " was" : "s were") +
             " not checked this pass. A previously resolved chat keeps its row on the first consecutive miss."));
-        if (listing.Truncated > 0) result.Add(new("codex_lock_bound", listing.Truncated + " more Codex chats were left out at the 256-chat bound.") { Note = true });
+        if (listing.IsPartialPage) result.Add(new("codex_lock_bound", "Codex lock names are being checked across multiple discovery passes.") { Note = true });
+        else if (listing.Truncated > 0) result.Add(new("codex_lock_bound", listing.Truncated + " more Codex chats were left out at the 256-chat bound.") { Note = true });
         if (grants is CodexWakeGrantStore { RevocationUnsaved: true })
             result.Add(new("codex_wake_grants_unsaved", "A Stop waking change could not be saved, so no Codex chat is woken now. Once AgentBroker's data folder can be written, choose the chat marked stop not saved and press Stop waking this chat again; a restart before that lets it be woken again.") { Note = true });
         else if (grants is CodexWakeGrantStore { MigrationUnsaved: true })
@@ -891,7 +931,14 @@ internal sealed class CodexQueueAdapter : ILocalAgentAdapter
     public async ValueTask DisposeAsync()
     {
         await gate.WaitAsync();
-        try { disposed = true; rows = new Dictionary<SessionAddress, QueueRow>(); }
+        try
+        {
+            if (disposed) return;
+            disposed = true;
+            pendingPage = null;
+            rows = new Dictionary<SessionAddress, QueueRow>();
+            (locks as IDisposable)?.Dispose();
+        }
         finally { gate.Release(); }
     }
 }

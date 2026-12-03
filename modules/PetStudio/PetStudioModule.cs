@@ -26,7 +26,16 @@ namespace DesktopAICompanion.PetStudioModule
         {
             Id = "petstudio",
             Name = "Companion Studio",
-            Version = "1.6.1",   // 1.6.1: needs host 1.13.0. The skin folder picker belongs to the Studio window, so
+            Version = "1.6.2",   // 1.6.2: The timeline no longer shows a zero-weight edge as the natural next step: the
+                                 //        engine never takes one, so a pair joined only by zero-weight edges reads
+                                 //        forced (F-A4). Studio decodes the primary sprite sheet again whenever its
+                                 //        text changed, so an edit that keeps the sheet's encoded length and both ends,
+                                 //        such as a palette recolour, no longer leaves the previous frames in the frame
+                                 //        strip (F-A25). The converter Studio builds in writes parity map version 4
+                                 //        when a conversion asks for maps; Studio's imports ask for none, so this map
+                                 //        change leaves the packs Studio writes unchanged (the backlog marathon of
+                                 //        2026-12-01).
+                                 // 1.6.1: needs host 1.13.0. The skin folder picker belongs to the Studio window, so
                                  //        Studio is disabled while it is open and a second press cannot open a second picker.
                                  //        A pack member other than the main one that another member names as a BornMascot or
                                  //        TransformMascot target, whose behaviours are all hidden and whose sequences all end in

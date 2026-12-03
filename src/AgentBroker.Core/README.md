@@ -59,8 +59,9 @@ to the sink; it reads the clock and calls the sink, neither of which takes the g
 a null line and writes nothing after `Dispose`. The sink refuses, and counts like a failed write, a line whose
 `event` is not 1 to 48 characters of `a-z`, `0-9` and `_` starting with a letter, or one over
 `BrokerEventLog.MaximumLineBytes` (64 KiB) once encoded. An advisory for a native-cause
-`Uncertain` source (`native_` reason) is admitted only `UncertainAdvisoryGrace` (120 s) after it became
-owed, on monotonic time in this process.
+`Uncertain` source (`native_` reason), and since 1.10.14 for a Codex queue wake's (`codex_wake_` reason,
+`WakeOnly`), is admitted only `UncertainAdvisoryGrace` (120 s) after it became owed, on monotonic time in
+this process.
 In-flight and uncertain records count toward per-recipient queue bounds. Session leases, current receive
 capability, privacy changes, idle state, and wake capability are rechecked before a local claim. Unknown
 activity permits a claim only with explicit `NativeIdleGuard` plus receive/wake capabilities; the

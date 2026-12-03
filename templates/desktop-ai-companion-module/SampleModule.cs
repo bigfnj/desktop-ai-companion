@@ -273,8 +273,13 @@ namespace DesktopAICompanion.SampleModule
                     probe.Check("a failed Save() is reported as a failure",
                         !pane.Save(new Dictionary<string, string> { { "greeting", "later" }, { "enabled", "true" } }));
                     probe.Check("a failed Save() leaves the last persisted value in place", pane.Load()["greeting"] == "hi");
+                    // The handle the module fetched again after the failed Save() (the Load() above): whatever object
+                    // the host hands out, and RecordingHost hands out a new one per GetSettings since ModuleKit 078634a5,
+                    // as the app's host does, it is not the unwritable one and it reads the host's store, which still
+                    // holds the last saved value. A module that kept the unwritable handle reads its unsaved "later".
                     probe.Check("WITNESS: after a failed Save() the module reads the host's settings again",
-                        ReferenceEquals(module._settings, fake));
+                        module._settings != null && !(module._settings is UnwritableSettings) &&
+                        module._settings.Get("greeting", null) == "hi");
 
                     // Behaviour: the third poke speaks.
                     host.RaiseCompanionPoked(new PokeInfo());

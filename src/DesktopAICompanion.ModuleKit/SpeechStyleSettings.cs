@@ -57,14 +57,17 @@ namespace DesktopAICompanion.ModuleKit
         public static SettingField[] Fields(string group, string idPrefix)
         {
             string p = idPrefix ?? "";
+            // Each field set gets its OWN copy of the two option menus (F-A19). SettingField.Options is a settable string[],
+            // and handing out the static arrays meant a module that changed one option in place changed it in every field
+            // set this ModuleKit copy had built or would build, prefixed or not; readonly guards the reference only.
             return new[]
             {
-                new SettingField { Id = p + FontKey, Label = "Speech font", Kind = SettingKind.Enum, Options = Fonts, Group = group },
+                new SettingField { Id = p + FontKey, Label = "Speech font", Kind = SettingKind.Enum, Options = (string[])Fonts.Clone(), Group = group },
                 new SettingField { Id = p + SizeKey, Label = "Speech size (pt)", Kind = SettingKind.Int, Min = MinSize, Max = MaxSize, Group = group },
                 new SettingField { Id = p + BoldKey, Label = "Bold", Kind = SettingKind.Bool, Group = group },
                 new SettingField { Id = p + ItalicKey, Label = "Italic", Kind = SettingKind.Bool, Group = group },
                 new SettingField { Id = p + UnderlineKey, Label = "Underline", Kind = SettingKind.Bool, Group = group },
-                new SettingField { Id = p + ColorKey, Label = "Text colour", Kind = SettingKind.Enum, Options = Colors, Group = group },
+                new SettingField { Id = p + ColorKey, Label = "Text colour", Kind = SettingKind.Enum, Options = (string[])Colors.Clone(), Group = group },
             };
         }
 

@@ -666,6 +666,90 @@ internal static class UncertainNoticeChecks
                 Structured(current) && Structured(rotated),
                 "UNCERTAIN_NOTICE_EVENTS_NO_TEXT: neither the current nor the rotated events file holds message text, while both name their messages");
         }
+        // 1.10.14 lane 1201-wakeadv (Codex B review): a Codex queue wake's Uncertain reasons (codex_wake_*) take the same grace, and
+        // their advisory states only what the receipt guarantees. Last in Grace, so every older mutant still reports first.
+        (Clock Clock, BrokerStore Store, BrokerSession Sender, BrokerSession Recipient, BrokerMessage Message) OpenWake(string name, TimeSpan? lifetime = null)
+        {
+            var clock = new Clock();
+            var store = new BrokerStore(Path.Combine(root, "notice-grace-wake-" + name), clock: clock);
+            var sender = Mailbox(store, clock, "sender");
+            var recipient = new BrokerSession(new(store.BrokerId, "codex:" + Guid.NewGuid().ToString("D"), Guid.NewGuid()), "codex chat",
+                "codex-native", SessionCapabilities.Receive | SessionCapabilities.WakeIdle | SessionCapabilities.Reply, SessionActivity.Idle,
+                clock.GetUtcNow().AddMinutes(1));
+            store.Register(sender); store.Register(recipient);
+            var message = Message(sender, recipient, clock);
+            if (lifetime is { } span) message = message with { ExpiresAt = clock.GetUtcNow() + span };
+            store.Accept(message, store.BrokerId);
+            return (clock, store, sender, recipient, message);
+        }
+        // The recipient's own pending-inbox read: it never acknowledges (PendingInbox.ReadPendingInbox).
+        bool Pending(Clock clock, BrokerStore store, BrokerSession recipient, BrokerMessage message)
+        {
+            store.Register(Renew(recipient, clock));
+            return store.ReadPendingInbox(recipient.Address).Entries.Any(entry => entry.Receipt.Message.Id == message.Id);
+        }
+        {
+            var (clock, store, sender, recipient, message) = OpenWake("settle-before"); using var owned = store;
+            Uncertain(store, message, "codex_wake_exit_nonzero"); Pass(clock, store, sender, recipient);
+            clock.Advance(grace - second); Pass(clock, store, sender, recipient);
+            int inside = Notices(store, sender.Address).Count;
+            Settle(clock, store, recipient, message);
+            clock.Advance(second * 10); Pass(clock, store, sender, recipient);
+            Check(inside == 0 && Notices(store, sender.Address).Count == 0 && store.FindReceipt(message.Id)?.Status == MessageStatus.Delivered &&
+                EventLines("wake-settle-before").Any(line => line.Contains("\"advisory_withheld\"", StringComparison.Ordinal) &&
+                    line.Contains("\"codex_wake_exit_nonzero\"", StringComparison.Ordinal)),
+                "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_SETTLE_BEFORE: a codex_wake_exit_nonzero source the recipient acknowledges at 119 s sends no advisory and records advisory_withheld");
+        }
+        {
+            var (clock, store, sender, recipient, message) = OpenWake("unsettled"); using var owned = store;
+            Uncertain(store, message, "codex_wake_exit_nonzero"); Pass(clock, store, sender, recipient);
+            clock.Advance(grace - second); Pass(clock, store, sender, recipient);
+            int before = Notices(store, sender.Address).Count;
+            clock.Advance(second); Pass(clock, store, sender, recipient);
+            Check(before == 0 && Notices(store, sender.Address).Count == 1 &&
+                store.FindReceipt(message.Id) is { Status: MessageStatus.Uncertain, Reason: "codex_wake_exit_nonzero" },
+                "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_UNSETTLED: an unsettled codex_wake_exit_nonzero advisory is admitted at exactly 120 s, not a second before");
+        }
+        {
+            var (clock, store, sender, recipient, message) = OpenWake("read-no-ack"); using var owned = store;
+            Uncertain(store, message, "codex_wake_exit_nonzero"); Pass(clock, store, sender, recipient);
+            clock.Advance(TimeSpan.FromSeconds(30));
+            bool listed = Pending(clock, store, recipient, message);
+            clock.Advance(grace - TimeSpan.FromSeconds(30) - second); Pass(clock, store, sender, recipient);
+            int before = Notices(store, sender.Address).Count;
+            clock.Advance(second); Pass(clock, store, sender, recipient);
+            Check(listed && before == 0 && Notices(store, sender.Address).Count == 1 && store.FindReceipt(message.Id)?.Status == MessageStatus.Uncertain,
+                "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_READ_NOT_SETTLED: a pending-inbox read without acknowledgement inside the grace leaves the advisory due at 120 s");
+        }
+        {
+            // A non-exit reason, and a deadline inside the grace: the deadline ends retrieval but settles nothing.
+            var (clock, store, sender, recipient, message) = OpenWake("short-lived", TimeSpan.FromSeconds(60)); using var owned = store;
+            Uncertain(store, message, "codex_wake_timeout"); Pass(clock, store, sender, recipient);
+            int atStart = Notices(store, sender.Address).Count;
+            bool beforeDeadline = Pending(clock, store, recipient, message);
+            clock.Advance(TimeSpan.FromSeconds(61));
+            bool afterDeadline = Pending(clock, store, recipient, message);
+            clock.Advance(grace - TimeSpan.FromSeconds(61) - second); Pass(clock, store, sender, recipient);
+            int atEnd = Notices(store, sender.Address).Count;
+            clock.Advance(second); Pass(clock, store, sender, recipient);
+            Check(atStart == 0 && beforeDeadline && !afterDeadline && atEnd == 0 && Notices(store, sender.Address).Count == 1 &&
+                store.FindReceipt(message.Id) is { Status: MessageStatus.Uncertain, Reason: "codex_wake_timeout" },
+                "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_SHORT_LIVED: a codex_wake_timeout source whose deadline passes inside the grace leaves the pending inbox at its deadline and is advised at 120 s, neither before nor never");
+        }
+        {
+            var (clock, store, sender, recipient, message) = OpenWake("text"); using var owned = store;
+            Uncertain(store, message, "codex_wake_indeterminate");
+            var uncertain = store.FindReceipt(message.Id)!;
+            clock.Advance(grace); Pass(clock, store, sender, recipient);
+            var notices = Notices(store, sender.Address);
+            var to = recipient.Address;
+            string expected = $"AgentBroker delivery advisory: At {uncertain.UpdatedAt:u}, AgentBroker could not confirm that Codex queued " +
+                $"the wake notice for message {message.Id} (conversation {message.ConversationId}) to {to.BrokerId}/{to.SessionId}/{to.Incarnation} " +
+                "(codex_wake_indeterminate). The wake carries only an inbox reminder. The recipient can retrieve pending mail directly before " +
+                "its deadline. Check get_message_receipt for the current status. Do not resend automatically.";
+            Check(notices.Count == 1 && notices[0].Message.Text == expected && !notices[0].Message.Text.Contains(message.Text, StringComparison.Ordinal),
+                "UNCERTAIN_NOTICE_CODEX_WAKE_TEXT: a codex_wake_* advisory names its exact source, address, time and reason, says the wake carries only an inbox reminder and that pending mail is retrievable before its deadline, and holds no payload");
+        }
         return passed;
     }
 

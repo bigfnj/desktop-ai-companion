@@ -21,6 +21,7 @@ using DesktopAICompanion.Modules;
 // asserts the assembly it landed in, so the next same-named type cannot rebind them in silence.
 using KitAtomicFile = DesktopAICompanion.ModuleKit.AtomicFile;
 using KitUnicode = DesktopAICompanion.ModuleKit.UnicodeTextProgress;
+using KitCrossSessionLock = DesktopAICompanion.ModuleKit.CrossSessionLock;
 
 namespace DesktopAICompanion
 {
@@ -386,6 +387,132 @@ namespace DesktopAICompanion
             AssertTrue(WavAudio.FromPcm((short[])null, 8000, 1) == null && WavAudio.FromPcm(new short[1], 100, 1) == null
                        && WavAudio.FromPcm(new short[1], 8000, 3) == null && WavAudio.FromPcm(new short[0], 8000, 1) == null,
                 "Bad input (null, an absurd rate, three channels, no samples) did not answer null.");
+            // A partial frame is bad input too (F-A16): an odd-length stereo buffer ends mid-frame, and its data chunk was
+            // written as a size no 4-byte block divides. The float overload delegates to the 16-bit one, so both refuse it.
+            foreach (int partial in new[] { 1, 3, 5 })
+            {
+                AssertTrue(WavAudio.FromPcm(new short[partial], 16000, 2) == null,
+                    "A stereo buffer of " + partial + " 16-bit samples (a partial frame) did not answer null.");
+                AssertTrue(WavAudio.FromPcm(new float[partial], 16000, 2) == null,
+                    "A stereo buffer of " + partial + " float samples (a partial frame) did not answer null.");
+            }
+            byte[] whole = WavAudio.FromPcm(new short[6], 16000, 2);
+            AssertTrue(whole != null && BitConverter.ToInt32(whole, 40) == 12 && BitConverter.ToInt16(whole, 32) == 4,
+                "WITNESS: three whole stereo frames were refused, or did not write a 12-byte data chunk of 4-byte blocks.");
+        }
+
+        /// <summary>
+        /// SpeechStyleSettings hands every field set its own copy of the font and colour menus (F-A19). SettingField.Options
+        /// is a settable string[], and Fields handed out the two static arrays, so changing one option through one returned
+        /// set changed it in every set this ModuleKit copy had built or would build, prefixed or not. The menus are changed
+        /// through one prefixed set; a second prefixed set, the unprefixed set and a set built afterwards must all still
+        /// show the original first option. The originals are put back in a finally, so a failing run leaves the static
+        /// arrays as it found them.
+        /// </summary>
+        private static void TestModuleKitSpeechStyleOptions()
+        {
+            AssertEqual(ModuleKitAssemblyName, typeof(SpeechStyleSettings).Assembly.GetName().Name,
+                "SpeechStyleSettings bound to a type outside ModuleKit.dll.");
+            Func<SettingField[], string, string, SettingField> field = delegate(SettingField[] set, string prefix, string key)
+            {
+                foreach (SettingField f in set) if (f.Id == prefix + key) return f;
+                return null;
+            };
+            SettingField[] first = SpeechStyleSettings.Fields("style", "first.");
+            SettingField[] second = SpeechStyleSettings.Fields("style", "second.");
+            SettingField[] plain = SpeechStyleSettings.Fields("style");
+            SettingField firstFont = field(first, "first.", SpeechStyleSettings.FontKey);
+            SettingField firstColour = field(first, "first.", SpeechStyleSettings.ColorKey);
+            AssertTrue(firstFont != null && firstFont.Kind == SettingKind.Enum && firstFont.Options != null && firstFont.Options.Length > 1
+                       && firstColour != null && firstColour.Kind == SettingKind.Enum && firstColour.Options != null && firstColour.Options.Length > 1,
+                "WITNESS: the font and colour fields are not menus with options, so nothing below reads a real array.");
+            string font = firstFont.Options[0];
+            string colour = firstColour.Options[0];
+            try
+            {
+                firstFont.Options[0] = "Changed on one pane";
+                firstColour.Options[0] = "Changed on one pane";
+                SettingField[] later = SpeechStyleSettings.Fields("style", "later.");
+                AssertTrue(field(second, "second.", SpeechStyleSettings.FontKey).Options[0] == font
+                           && field(plain, "", SpeechStyleSettings.FontKey).Options[0] == font
+                           && field(later, "later.", SpeechStyleSettings.FontKey).Options[0] == font,
+                    "Changing a font option through one returned field set changed it in another set, the unprefixed set or a later one.");
+                AssertTrue(field(second, "second.", SpeechStyleSettings.ColorKey).Options[0] == colour
+                           && field(plain, "", SpeechStyleSettings.ColorKey).Options[0] == colour
+                           && field(later, "later.", SpeechStyleSettings.ColorKey).Options[0] == colour,
+                    "Changing a colour option through one returned field set changed it in another set, the unprefixed set or a later one.");
+            }
+            finally
+            {
+                firstFont.Options[0] = font;
+                firstColour.Options[0] = colour;
+            }
+        }
+
+        /// <summary>
+        /// CrossSessionLock disposes the WindowsIdentity it opens to read the current user (F-A15). GetCurrent() opens the
+        /// process token, and an identity left undisposed held that handle until its finalizer ran: two per lock taken by
+        /// name, one in BuildGlobalMutexName and one in TryAcquire. Counted inside a no-GC region, so no finalizer can hand a
+        /// handle back during a phase; each phase is 64 calls and may grow the process's handle count by fewer than 16.
+        /// WITNESS first: 64 identities opened and NOT disposed in the same region must grow it by at least 48, or the count
+        /// cannot see a token handle and the two legs after it could not fail.
+        /// </summary>
+        private static void TestModuleKitCrossSessionLockHandles()
+        {
+            AssertEqual(ModuleKitAssemblyName, typeof(KitCrossSessionLock).Assembly.GetName().Name,
+                "CrossSessionLock bound to a type outside ModuleKit.dll.");
+            const int Calls = 64;
+            string data = Path.Combine(NewDirectory("modulekit-lock-handles"), "probe.json");
+            string name = KitCrossSessionLock.BuildGlobalMutexName("coretests", data);
+            // Every path once before counting, so a first call's one-off handles (the hash provider, the ACL types) are not
+            // counted against the loop.
+            for (int i = 0; i < 8; i++)
+            {
+                KitCrossSessionLock.BuildGlobalMutexName("coretests", data);
+                using (KitCrossSessionLock.TryAcquire(name, data, 1000)) { }
+                using (System.Security.Principal.WindowsIdentity.GetCurrent()) { }
+            }
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var opened = new List<System.Security.Principal.WindowsIdentity>(Calls);
+            using (System.Diagnostics.Process self = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                Func<int> handles = delegate { self.Refresh(); return self.HandleCount; };
+                handles();
+                AssertTrue(GC.TryStartNoGCRegion(32L * 1024 * 1024),
+                    "No no-GC region could be opened, so no handle count here would mean anything.");
+                int collections = GC.CollectionCount(0);
+                int witness, built, acquired;
+                try
+                {
+                    int start = handles();
+                    for (int i = 0; i < Calls; i++) opened.Add(System.Security.Principal.WindowsIdentity.GetCurrent());
+                    int afterWitness = handles();
+                    for (int i = 0; i < Calls; i++) KitCrossSessionLock.BuildGlobalMutexName("coretests", data);
+                    int afterBuild = handles();
+                    for (int i = 0; i < Calls; i++) using (KitCrossSessionLock.TryAcquire(name, data, 1000)) { }
+                    int afterAcquire = handles();
+                    witness = afterWitness - start;
+                    built = afterBuild - afterWitness;
+                    acquired = afterAcquire - afterBuild;
+                }
+                finally
+                {
+                    if (System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion) GC.EndNoGCRegion();
+                    foreach (System.Security.Principal.WindowsIdentity identity in opened) identity.Dispose();
+                }
+                Console.WriteLine("  NOTE: handle count growth over " + Calls + " calls each: undisposed identities +" + witness +
+                    ", BuildGlobalMutexName +" + built + ", TryAcquire and Dispose +" + acquired + ".");
+                AssertEqual(collections, GC.CollectionCount(0),
+                    "A collection ran inside the no-GC region, so a finalizer could have handed handles back mid-count.");
+                AssertTrue(witness >= 48, "WITNESS: 64 undisposed WindowsIdentity objects grew the handle count by only " +
+                    witness + ", so this count cannot see a token handle.");
+                AssertTrue(built < 16, "64 CrossSessionLock.BuildGlobalMutexName calls left " + built +
+                    " handles open until finalization; it must dispose the WindowsIdentity it reads the user from.");
+                AssertTrue(acquired < 16, "64 CrossSessionLock.TryAcquire and Dispose cycles left " + acquired +
+                    " handles open until finalization; it must dispose the WindowsIdentity its mutex ACL reads the user from.");
+            }
         }
 
         /// <summary>
@@ -600,6 +727,51 @@ namespace DesktopAICompanion
             AssertEqual("", fake.Get("cleared", "fallback"), "FakeModuleSettings stored a null instead of \"\".");
             AssertTrue(fake.Save(), "A plain Save on the fake failed.");
             AssertEqual("", fake.Get("cleared", "fallback"), "The cleared key did not survive Save as \"\".");
+
+            // A negative integer round-trips in every culture (F-A18). The in-tree writers store integers in the invariant
+            // culture (the host's options pane for every Int field from host 1.14.0, SpeechStyleSettings, BrokerSettings),
+            // so every reader parses with it: MemoryModuleSettings always did, while FakeModuleSettings (and the host, until
+            // 1.14.0) parsed with the current culture, which in ar-EG, fa-IR and he-IL rejects the ASCII -7. WITNESS first:
+            // the current-culture parse rejects it in at least one of the five, so the culture axis is live. The failure
+            // text formats what was read with the invariant culture, so it does not print -7 in the culture under test.
+            string stored = (-7).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            System.Globalization.CultureInfo startCulture = System.Globalization.CultureInfo.CurrentCulture;
+            string[] cultures = { "sv-SE", "fi-FI", "ar-EG", "fa-IR", "he-IL" };
+            try
+            {
+                var rejecting = new List<string>();
+                foreach (string name in cultures)
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
+                    int current;
+                    if (!int.TryParse(stored, out current) || current != -7) rejecting.Add(name);
+                }
+                Console.WriteLine("  NOTE: the current culture rejects the invariant -7 in " +
+                    (rejecting.Count == 0 ? "none" : string.Join(", ", rejecting)) + " of " + string.Join(", ", cultures) + ".");
+                AssertTrue(rejecting.Count > 0, "WITNESS: the current culture parsed the invariant -7 in every one of " +
+                    string.Join(", ", cultures) + ", so no culture here tells an invariant reader from a current-culture one.");
+                foreach (string name in cultures)
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
+                    var memoryNegative = new MemoryModuleSettings();
+                    memoryNegative.Set("n", stored);
+                    int memoryRead = memoryNegative.GetInt("n", 999);
+                    AssertTrue(memoryRead == -7, "MemoryModuleSettings did not read the invariant -7 back under " + name +
+                        "; it read " + memoryRead.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
+                    var fakeNegative = new FakeModuleSettings();
+                    fakeNegative.Set("n", stored);
+                    int fakeRead = fakeNegative.GetInt("n", 999);
+                    AssertTrue(fakeRead == -7, "FakeModuleSettings did not read the invariant -7 back under " + name +
+                        "; it read " + fakeRead.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
+                    // The handle RecordingHost.GetSettings hands a module (N-bd-coordinator-01) parses on its own.
+                    IModuleSettings handleNegative = new RecordingHost().GetSettings("n");
+                    handleNegative.Set("n", stored);
+                    int handleRead = handleNegative.GetInt("n", 999);
+                    AssertTrue(handleRead == -7, "RecordingHost's settings handle did not read the invariant -7 back under " + name +
+                        "; it read " + handleRead.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
+                }
+            }
+            finally { System.Globalization.CultureInfo.CurrentCulture = startCulture; }
         }
 
         private static void TestModuleKitRecordingHost()
@@ -852,7 +1024,25 @@ namespace DesktopAICompanion
             AssertEqual("pet-aware", tiedOrder[0], "Equal priorities did not keep registration order.");
             AssertEqual(2, tiedOrder.Count, "The tied chain did not run both responders in order.");
 
-            // Settings are shared per module id, so a test can assert what a pane persisted.
+            // ONE HANDLE PER CALL (N-bd-coordinator-01). CompanionHost builds a fresh ModuleSettings from settings.json on
+            // every GetSettings, so a Set() without Save() on one handle never reaches the next one. RecordingHost handed
+            // every call the module's one store until 2026-12-01, so a module that counted on such a value passed here and
+            // lost it in the app. A held handle still reads, for a key it holds nothing unsaved for, what a test seeds into
+            // the store after it was taken (read-through): the module self-tests that seed after Init stand on that. Its
+            // own module id, so the store starts empty, and ahead of the legs below, so each of these three is the first
+            // assertion its mutant breaks.
+            IModuleSettings held = host.GetSettings("handles");
+            host.SettingsFor("handles").Set("seeded", "yes");
+            AssertEqual("yes", held.Get("seeded", null),
+                "A held settings handle did not read a value seeded into the store after it was taken (read-through).");
+            held.Set("k", "unsaved");
+            AssertEqual("fallback", host.GetSettings("handles").Get("k", "fallback"),
+                "A Set() without Save() on one settings handle was seen through the next GetSettings; the host's next handle reads settings.json, which that value never reached.");
+            held.Save();
+            AssertEqual("unsaved", host.GetSettings("handles").Get("k", null),
+                "WITNESS: a value saved on one settings handle was not seen through the next GetSettings.");
+
+            // Settings land in the module's store, one per module id, so a test can assert what a pane persisted.
             IModuleSettings settings = host.GetSettings("probe");
             settings.Set("k", "v");
             settings.Save();

@@ -187,8 +187,10 @@ namespace DesktopAICompanion.ModuleKit.Testing
             _storage[moduleId] = storage;
         }
 
-        /// <summary>The settings this module has been reading and writing, for assertions: one shared instance per
-        /// module, which every <see cref="GetSettings"/> returns (see there for the known limit, N-audit-1106-379).</summary>
+        /// <summary>The module's settings store, the stand-in for its settings.json: one instance per module id, for a test
+        /// to seed and to assert what was saved. Every <see cref="GetSettings"/> hands out a new handle over it, and a
+        /// module's Set() reaches it only when that handle saves (N-bd-coordinator-01); a Set() here is seen at once
+        /// through every handle that holds no unsaved value for the key.</summary>
         public FakeModuleSettings SettingsFor(string moduleId)
         {
             FakeModuleSettings settings;
@@ -348,19 +350,17 @@ namespace DesktopAICompanion.ModuleKit.Testing
         }
 
         /// <summary>
-        /// The module's ONE shared <see cref="FakeModuleSettings"/> (<see cref="SettingsFor"/>), on every call.
-        ///
-        /// KNOWN LIMIT (N-audit-1106-379, residue N-bd-coordinator-01). CompanionHost builds a fresh ModuleSettings from
-        /// settings.json on every GetSettings, so in the app a Set() on one handle is not seen through a later
-        /// GetSettings until it is saved; here it is, and a module that takes a second handle and counts on an unsaved
-        /// Set() from the first passes its self-test. A per-call handle (starting from the store, its Save() writing the
-        /// store whole, as the host replaces the file whole) was built and measured with tests/Test-ModuleSelfTests.ps1
-        /// on 2026-11-14 and reverted: it failed 52 assertions in the AgentFlow, Reminder and Remembrance self-tests, and
-        /// the failures examined (in each of the three) come from tests that seed settings through SettingsFor after
-        /// Init while the module reads the handle it took at Init. That test style is right about the app, where a
-        /// module's settings change only through its own handle, so the fake keeps the shared instance and says so here.
+        /// A NEW handle on every call over the module's store (<see cref="SettingsFor"/>), as CompanionHost builds a fresh
+        /// ModuleSettings from settings.json on every GetSettings (N-bd-coordinator-01). A handle keeps its own unsaved
+        /// Set() values to itself, so a Set() is seen through another handle, or through SettingsFor, only once its
+        /// handle has saved it; until 2026-12-01 this returned the store itself, so a module that took a second handle
+        /// and counted on an unsaved Set() from the first passed its self-test and lost the value in the app. A key a
+        /// handle holds no unsaved value for is read from the store on every Get (read-through), so a test that seeds
+        /// through SettingsFor after Init still reaches the handle the module took at Init. What Save() writes, and how
+        /// that differs from the host's handle, which writes settings.json whole from its own copy, is in
+        /// FakeModuleSettingsHandle's summary (Fakes.cs), with where else it differs and why.
         /// </summary>
-        public IModuleSettings GetSettings(string moduleId) { return SettingsFor(moduleId); }
+        public IModuleSettings GetSettings(string moduleId) { return new FakeModuleSettingsHandle(SettingsFor(moduleId)); }
 
         // The legacy pair is wrapped as `pet => f()` into the same chain as the pet-aware pair, exactly as
         // CompanionHost does, so one priority order governs both styles.

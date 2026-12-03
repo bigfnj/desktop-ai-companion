@@ -185,7 +185,13 @@ namespace DesktopAICompanion.AiBrainModule
         {
             Id = "aibrain",
             Name = "AI Brain",
-            Version = "1.8.0",   // 1.8.0: needs host 1.13.0. The Triggers card says whether the Ask hotkey registered
+            Version = "1.8.1",   // 1.8.1: When local availability returns first, a cloud check can still be running.
+                                 //        Once a newer cloud check has reported, an older result can no longer
+                                 //        overwrite it and change where the next remark goes (F-A3). The settings
+                                 //        file's cross-session lock releases the Windows identity it opens to read the
+                                 //        current user (F-A15, in the shared ModuleKit) (the backlog marathon of
+                                 //        2026-12-01).
+                                 // 1.8.0: needs host 1.13.0. The Triggers card says whether the Ask hotkey registered
                                  //        and, when Windows refused it, why (IHotkeyRegistration, N-audit-1106-013).
                                  //        "Allow cloud data sharing" moves, under the same setting key, to the AI
                                  //        brain card, which no engine choice greys, and every refusal that needs it

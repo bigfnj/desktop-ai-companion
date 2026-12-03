@@ -19,6 +19,7 @@ public interface IMailboxOnlyPeerFederation
 
 public interface IPeerFederation : IAsyncDisposable
 {
+    string? DiscoveryStatus => null;
     IReadOnlyList<PeerClockView> ClockObservations => [];
     IReadOnlyList<BrokerAdvertisement> Discovered { get; }
     IReadOnlyList<PairingOffer> PairingOffers { get; }

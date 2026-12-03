@@ -77,9 +77,12 @@ internal static class ObservationPruningChecks
             runtime.Start(default);
             await UntilAsync(() => adapter.Address is not null && store.Directory().Any(row => row.Address == adapter.Address));
             var sender = runtime.RegisterPollingAgent(Guid.NewGuid(), Guid.NewGuid(), "Synthetic episode sender", false);
-            var sent = store.Send(sender.Address, adapter.Address!, Guid.NewGuid(), "Synthetic typed busy episode.", null, 0,
+            var messageId = Guid.NewGuid();
+            var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            runtime.DeliverySettled = (id, _) => { if (id == messageId) settled.TrySetResult(); };
+            var sent = store.Send(sender.Address, adapter.Address!, messageId, "Synthetic typed busy episode.", null, 0,
                 store.BrokerId);
-            await UntilAsync(() => store.FindReceipt(sent.Message.Id)?.Reason == "native_recipient_busy");
+            await settled.Task.WaitAsync(TimeSpan.FromSeconds(4));
             DateTimeOffset? BusySince() => runtime.View(store.FindReceipt(sent.Message.Id)!).BusySince;
             check(BusySince() is not null, "BUSY_CENSUS_RUNTIME_TYPED: actual native deferral starts the receipt's busy observation");
             adapter.Mode = 1;

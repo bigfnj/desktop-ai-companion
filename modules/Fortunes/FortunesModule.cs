@@ -129,7 +129,11 @@ namespace DesktopAICompanion.FortunesModule
         {
             Id = "fortunes",
             Name = "Fortunes",
-            Version = "1.2.3",   // 1.2.3: a pack on disk that the loader refused is offered in Available online as a
+            Version = "1.2.4",   // 1.2.4: Fortunes' cross-session file lock now releases the Windows identity it opens
+                                 //        to read the current user, so taking the lock no longer leaves a token handle
+                                 //        open until the runtime cleans it up (F-A15, in the shared ModuleKit) (the
+                                 //        backlog marathon of 2026-12-01).
+                                 // 1.2.3: a pack on disk that the loader refused is offered in Available online as a
                                  //        repair, and Download selected replaces it only while it is still the file
                                  //        that was shown: the refused file is held under a private name and hashed
                                  //        against the digest shown at the press, the new pack is published without

@@ -7,22 +7,34 @@ public sealed class DiscoveryCache(TimeProvider? timeProvider = null)
 {
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly object gate = new();
-    private readonly Dictionary<Guid, (BrokerAdvertisement Peer, DateTimeOffset Until)> peers = new();
-    public IReadOnlyList<BrokerAdvertisement> Entries { get { lock (gate) { Trim(); return peers.Values.Select(p => p.Peer).ToArray(); } } }
+    private sealed record Entry(BrokerAdvertisement Peer, long Received, TimeSpan Ttl);
+    private readonly Dictionary<Guid, Entry> peers = new();
+    public IReadOnlyList<BrokerAdvertisement> Entries
+    {
+        get { lock (gate) { Trim(clock.GetTimestamp()); return peers.Values.Select(p => p.Peer).ToArray(); } }
+    }
     public void Observe(byte[] packet, IPAddress source, Guid self)
     {
         lock (gate)
         {
-            Trim(); foreach (var item in DnsSdCodec.Parse(packet, source, clock.GetUtcNow()))
+            long received = clock.GetTimestamp();
+            Trim(received);
+            foreach (var item in DnsSdCodec.Parse(packet, source, clock.GetUtcNow()))
             {
                 if (item.Broker.BrokerId == self) continue;
                 if (item.Ttl == 0) { peers.Remove(item.Broker.BrokerId); continue; }
-                if (!peers.ContainsKey(item.Broker.BrokerId) && peers.Count >= 32) peers.Remove(peers.MinBy(p => p.Value.Until).Key);
-                peers[item.Broker.BrokerId] = (item.Broker, clock.GetUtcNow().AddSeconds(item.Ttl));
+                if (!peers.ContainsKey(item.Broker.BrokerId) && peers.Count >= 32)
+                    peers.Remove(peers.MinBy(p => Remaining(p.Value, received)).Key);
+                peers[item.Broker.BrokerId] = new(item.Broker, received, TimeSpan.FromSeconds(item.Ttl));
             }
         }
     }
-    private void Trim() { foreach (var p in peers.Where(p => p.Value.Until <= clock.GetUtcNow()).ToArray()) peers.Remove(p.Key); }
+    private TimeSpan Remaining(Entry entry, long now) => entry.Ttl - clock.GetElapsedTime(entry.Received, now);
+
+    private void Trim(long now)
+    {
+        foreach (var p in peers.Where(p => Remaining(p.Value, now) <= TimeSpan.Zero).ToArray()) peers.Remove(p.Key);
+    }
 }
 
 public sealed class MdnsDiscovery : IAsyncDisposable
@@ -42,10 +54,14 @@ public sealed class MdnsDiscovery : IAsyncDisposable
     private Task? disposal;
     private Task? supervisor;
     public IReadOnlyList<BrokerAdvertisement> Entries => cache.Entries;
-    public string Status { get; private set; } = "manual_pairing_available";
+    private volatile string status = "manual_pairing_available";
+    public string Status { get => status; private set => status = value; }
 
     public MdnsDiscovery(BrokerAdvertisement own, TimeProvider clock)
-        : this(own, clock, Federation.PeerFederation.PrivateAddresses, addresses => new UdpMdnsTransport(addresses),
+        : this(own, clock, Federation.PeerFederation.PrivateAddresses) { }
+
+    internal MdnsDiscovery(BrokerAdvertisement own, TimeProvider clock, Func<IReadOnlyList<IPAddress>> addressSource)
+        : this(own, clock, addressSource, addresses => new UdpMdnsTransport(addresses),
             TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(45)) { }
 
     internal MdnsDiscovery(BrokerAdvertisement own, TimeProvider clock,
@@ -91,6 +107,7 @@ public sealed class MdnsDiscovery : IAsyncDisposable
             while (!token.IsCancellationRequested)
             {
                 IPAddress[] current;
+                string offlineStatus = "discovery_waiting_for_private_lan";
                 try
                 {
                     current = addressSource().Select(Security.NetworkPolicy.Normalize)
@@ -98,12 +115,12 @@ public sealed class MdnsDiscovery : IAsyncDisposable
                         .OrderBy(a => a.ToString(), StringComparer.Ordinal).Take(4).ToArray();
                 }
                 catch (System.Net.NetworkInformation.NetworkInformationException)
-                { current = []; Status = "discovery_unavailable_manual_pairing_available"; }
+                { current = []; offlineStatus = "discovery_unavailable_manual_pairing_available"; }
                 if (session is not null && (session.Run.IsCompleted || !session.Addresses.SequenceEqual(current)))
                 { var retired = session; session = null; await RetireAsync(retired); }
                 if (session is null)
                 {
-                    if (current.Length == 0) Status = "discovery_waiting_for_private_lan";
+                    if (current.Length == 0) Status = offlineStatus;
                     else
                     {
                         IMdnsTransport? transport = null;

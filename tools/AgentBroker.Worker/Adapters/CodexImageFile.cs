@@ -38,6 +38,88 @@ internal static class CodexImageFile
         throw new CodexImageObservationException("image_process_open_failed");
     }
 
+    internal const uint ProcessQueryLimited = 0x1000;
+    internal const int ErrorAccessDenied = 5;
+
+    /// <summary>An open that reports its Win32 error instead of throwing, so the caller can tell "denied" (5) from the rest.</summary>
+    internal static (SafeProcessHandle? Process, int Error) TryOpenProcess(uint access, uint pid)
+    {
+        var handle = OpenProcess(access, false, pid);
+        int error = Marshal.GetLastPInvokeError();
+        if (!handle.IsInvalid) return (handle, 0);
+        handle.Dispose();
+        return (null, error);
+    }
+
+    // Lane elevwake (R2). An elevated engine denies a Medium worker PROCESS_QUERY_INFORMATION (measured 2026-12-01: 0x0400
+    // error 5, 0x1000 opens), and class 44 needs 0x0400 even for an unelevated target (0xC0000022 on a 0x1000 handle).
+    // What class 44 guaranteed: the kernel's image section of THAT process is backed by exactly the file object we hold, so
+    // the signature we verify is the code that runs, whatever happened to the path. What this replacement still guarantees,
+    // with only the limited handle: the kernel's creation-time image path equals the held file's final path (CodexEngineImage
+    // and VerifyHeldPath); the held file cannot be written, renamed or deleted while held (no write or delete sharing); its
+    // Authenticode signature is verified on that held handle; the process creation time matches; the running image's
+    // SECTION_IMAGE_INFORMATION (class 37, readable with limited access) agrees with the held file on its full size, PE
+    // checksum and machine; and the held file was last written no later than the process started. That is attribute
+    // agreement, weaker than class 44's file-object binding. What it gives up: a different file put at the same path after
+    // the engine started, with the same size, checksum and machine and an older write time, would pass. Nothing here assumes
+    // the program directory is protected: the engine's token says nothing about who may change that directory, and a
+    // same-user unelevated process may be able to (Codex A's review, 2026-12-01). It fails closed wherever the running
+    // image's attributes or the held file's cannot be read: class 37 unavailable or short, a held file that is no PE image,
+    // a write time that cannot be read, or any exception, each refuses. ChangeTime would catch a rename but is deliberately
+    // NOT compared: an inherited-ACL propagation (the Codex sandbox setup writes ACEs) also moves it, which would refuse a
+    // genuine engine.
+    internal delegate int QuerySection(SafeProcessHandle process, int informationClass, IntPtr buffer, int bytes, out int returned);
+    private static readonly Lazy<QuerySection?> Section = new(BindSection);
+
+    private static QuerySection? BindSection()
+    {
+        IntPtr module = GetModuleHandleW("ntdll.dll");
+        return module != IntPtr.Zero && NativeLibrary.TryGetExport(module, "NtQueryInformationProcess", out var symbol)
+            ? Marshal.GetDelegateForFunctionPointer<QuerySection>(symbol) : null;
+    }
+
+    internal readonly record struct ImageFacts(ulong FileSize, uint CheckSum, ushort Machine);
+
+    internal static string CompareLimited(SafeProcessHandle process, SafeFileHandle file, ulong created) =>
+        CompareLimited(process, file, created, Section.Value, ReadFileFacts, LastWriteTime);
+
+    internal static string CompareLimited(SafeProcessHandle process, SafeFileHandle file, ulong created, QuerySection? query,
+        Func<SafeFileHandle, ImageFacts?> readFile, Func<SafeFileHandle, ulong> lastWrite)
+    {
+        if (query is null) return "image_section_unavailable";
+        // SECTION_IMAGE_INFORMATION is 64 bytes on x64: Machine at 0x30, ImageFileSize at 0x38, CheckSum at 0x3C.
+        IntPtr buffer = Marshal.AllocHGlobal(64);
+        ImageFacts running;
+        try
+        {
+            if (query(process, 37, buffer, 64, out int returned) != 0 || returned != 64) return "image_section_unavailable";
+            running = new((uint)Marshal.ReadInt32(buffer, 0x38), (uint)Marshal.ReadInt32(buffer, 0x3C), (ushort)Marshal.ReadInt16(buffer, 0x30));
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+        if (readFile(file) is not { } held || held != running) return "image_section_mismatch";
+        ulong written = lastWrite(file);
+        return written == 0 || written > created ? "image_changed_after_start" : "ok";
+    }
+
+    // Size, PE checksum and machine of the held file, read through the held handle only. Null when it is no PE image.
+    internal static ImageFacts? ReadFileFacts(SafeFileHandle file)
+    {
+        long length = RandomAccess.GetLength(file);
+        var header = new byte[4096];
+        int read = RandomAccess.Read(file, header, 0);
+        if (read < 0x40 || header[0] != (byte)'M' || header[1] != (byte)'Z') return null;
+        int pe = BitConverter.ToInt32(header, 0x3C);
+        if (pe < 0x40 || pe > read - 24 - 68 || BitConverter.ToUInt32(header, pe) != 0x00004550) return null;
+        return new((ulong)length, BitConverter.ToUInt32(header, pe + 24 + 64), BitConverter.ToUInt16(header, pe + 4));
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicInfo { internal long Creation, LastAccess, LastWrite, Change; internal uint Attributes; }
+
+    internal static ulong LastWriteTime(SafeFileHandle file) =>
+        GetFileInformationByHandleEx(file, 0, out BasicInfo info, (uint)Marshal.SizeOf<BasicInfo>()) && info.LastWrite > 0
+            ? (ulong)info.LastWrite : 0;
+
     internal static SafeFileHandle OpenImage(string path, FileShare share)
     {
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
@@ -180,6 +262,8 @@ internal static class CodexImageFile
     private static extern bool CreateDirectoryW(string path, IntPtr security);
     [DllImport("kernel32.dll")] private static extern bool GetFileInformationByHandleEx(SafeFileHandle file,
         int infoClass, out FileId data, uint size);
+    [DllImport("kernel32.dll")] private static extern bool GetFileInformationByHandleEx(SafeFileHandle file,
+        int infoClass, out BasicInfo data, uint size);
     [DllImport("kernel32.dll")] private static extern bool SetFileInformationByHandle(SafeFileHandle file,
         int infoClass, ref byte data, uint size);
 }

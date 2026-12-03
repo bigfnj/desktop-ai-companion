@@ -905,6 +905,12 @@ ATTACHMENT_GROUP = ("--attachments-only",)
 ATTACHMENT_LIFECYCLE_GROUP = ("--attachment-lifecycle-only",)
 ATTACHMENT_FINISH_GROUP = ("--attachment-finish-only",)
 ATTACHMENT_LIFECYCLE_WITNESSES = (
+    Witness("attachment-shutdown-skips-pull-join", "tools/AgentBroker.Worker/Federation/PeerFederation.cs", "network", ATTACHMENT_FINISH_GROUP,
+            (("finally { await pullsStopped; }", "finally { _ = pullsStopped; }", 1),),
+            "ATTACHMENT_SHUTDOWN_CURRENT: federation disposal waits for an active inbound pull to finish"),
+    Witness("attachment-shutdown-forgets-retired", ATTACHMENT_FED, "network", ATTACHMENT_FINISH_GROUP,
+            (("pending = pullLifetimes.Select(pull => pull.Task).ToArray();", "pending = pulls.Values.Select(pull => pull.Task).ToArray();", 1),),
+            "ATTACHMENT_SHUTDOWN_RETIRED: federation disposal waits for a retired inbound pull to finish"),
     Witness("attachment-abandon-disposed-source", ATTACHMENT_FED, "network", ATTACHMENT_LIFECYCLE_GROUP,
             (("            try { cancel.Cancel(); }\n            catch (ObjectDisposedException) { }\n",
               "            cancel.Cancel();\n", 1),),
@@ -1613,7 +1619,8 @@ NATIVE_R1_GRACE_WITNESSES = (
               "            messages[index] = next; messages.RemoveAll(r => r.Message.Id == SenderNoticeId(previous)); Commit(state with { Messages = messages }); return Stored(messageId, null, out _)!;\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_SETTLE_AFTER: an advisory admitted at the grace stays historical when the recipient settles a second later"),
     Witness("native-r1-grace-scope-widened", STORE, "core", NOTICE_GROUP,
-            (("        source.Status == MessageStatus.Uncertain && source.Reason is { } reason && reason.StartsWith(\"native_\", StringComparison.Ordinal);\n",
+            (("        source.Status == MessageStatus.Uncertain && source.Reason is { } reason &&\n"
+              "        (reason.StartsWith(\"native_\", StringComparison.Ordinal) || WakeOnly(reason));\n",
               "        source.Status == MessageStatus.Uncertain;\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_RESTART_CAUSE_IMMEDIATE: a restart_during_submission advisory is admitted at once, outside the grace"),
     Witness("native-r1-grace-wall-clock", STORE, "core", NOTICE_GROUP,
@@ -1719,9 +1726,16 @@ NATIVE_R2_TRACE_WITNESSES = (
               'new DiscoveryTraceRow(pair.Key, pair.Value, "renewed")', 1),),
             'CLAUDE_TRACE_CENSUS: a Claude session renewed last pass and not this pass reads absent once, then leaves the census'),
     Witness('native-r2-claude-absent-sticky', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
-            (('            renewedLastPass = renewed;',
-              '            foreach (var pair in renewed) renewedLastPass[pair.Key] = pair.Value;', 1),),
+            (('                lastCompleteCensus = renewed;',
+              '                foreach (var pair in renewed) lastCompleteCensus[pair.Key] = pair.Value;', 1),),
             'CLAUDE_TRACE_CENSUS: a Claude session renewed last pass and not this pass reads absent once, then leaves the census'),
+    Witness('claude-trace-partial-claims-absence', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
+            (('lastCompleteCensus.Where(pair => complete && !renewed.ContainsKey(pair.Key))',
+              'lastCompleteCensus.Where(pair => !renewed.ContainsKey(pair.Key))', 1),),
+            'CLAUDE_TRACE_PARTIAL_RENEWALS: a partial scan reports its observed session without declaring the omitted one absent'),
+    Witness('claude-trace-partial-replaces-census', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
+            (('            if (complete)\n                lastCompleteCensus = renewed;', '            lastCompleteCensus = renewed;', 1),),
+            'CLAUDE_TRACE_CONFIRMED_ABSENCE: the first complete scan after an omission reports the last confirmed incarnation absent'),
     Witness('native-r2-append-removed', 'tools/AgentBroker.Worker/BrokerRuntime.DiscoveryTrace.cs', "worker", NATIVE_R2_TRACE_GROUP,
             (('        store.AppendEvent(PassLine(adapterId, failure, census, diagnostics, changed, dropped));',
               '        _ = PassLine(adapterId, failure, census, diagnostics, changed, dropped);', 1),),
@@ -1839,6 +1853,15 @@ NATIVE_R2_OUTAGE_WITNESSES = (
 )
 
 WITNESSES = (
+    Witness("held-deadline-receipt-race", STORE, "core", ("--hygiene-only",),
+            (("""            if (previous.Status == MessageStatus.Held && previous.Message.ExpiresAt <= Now)
+            {
+                // Use the same expiry, retention and sender-notice path as a receipt read.
+                Commit(state with { Messages = Expire(messages) });
+                Fail(Stored(messageId, null, out _) is null ? "recipient_mismatch" : "receipt_final");
+            }
+""", "", 1),),
+            "HELD_DEADLINE_RECEIPT_ORDER: a timely Held expires at its deadline whether the recipient acknowledges or the sender reads first"),
     Witness("hygiene-late-held-allowed", STORE, "core", ("--hygiene-only",), ((X1_GUARD, "", 1),),
             "LATE_HELD_REFUSED: a local Held after the deadline is refused message_expired and the record stays Uncertain"),
     Witness("hygiene-late-held-widened", STORE, "core", ("--hygiene-only",),
@@ -2191,7 +2214,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    # L2 measured45: E/lanes/D2/checks/l2-a10-r2/workerdirectoryshape.stdout.log.
                    ("worker", ("--directory-shape-only",)): 45,
                    ("worker", ("--benchmark-validation-only",)): 12,
-                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 13, ("core", ("--peer-receipt-only",)): 22,
+                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 15, ("core", ("--peer-receipt-only",)): 22,
                    ("core", ("--commit-timing-only",)): 9, ("worker", ("--receipt-wait-only",)): 24,
                    # A10 re-pinned 11/23/37: E/lanes/D2/r2/checks focused scope/instructions/pagination receipts; 10/23/36 is historical.
                    ("worker", ("--list-sessions-scope-only",)): 11, ("worker", ("--pagination-only",)): 37,
@@ -2204,7 +2227,8 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    # 1.10.1: 80 at e398eba2 plus UNCERTAIN_NOTICE_REOPEN_PAST_RETENTION (measured 81 on the fixed source).
                    # 1.10.6 lane N round 1: 81 plus the 18 Grace checks (17 graded labels and the clean-reopen witness),
                    # derived from the added Check() calls, to be measured by the round's healthy baseline.
-                   ("core", ("--uncertain-notices-only",)): 100,
+                   # 1.10.14 lane 1201-wakeadv: 100 plus the five codex_wake_* checks, measured 105 (runs\core-notices-1).
+                   ("core", ("--uncertain-notices-only",)): 105,
                    # 1.10.1 LocalOutputFile v2.1: the new group, measured 36 on its first healthy focused runs (2026-11-09).
                    # 36 -> 41 (review round 1, measured): CASE_SENSITIVE_ANCESTOR, HANDOFF_CLI_CLEANUP, MCP_CLI_CLEANUP,
                    # POST_CREATE_CHAIN and POST_CREATE_CASE.
@@ -2223,11 +2247,11 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    # by the rebase campaign's baseline.
                    ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 99,
                    ("network", ("--attachments-only",)): 84,
-                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 20, ("network", ATTACHMENT_FINISH_GROUP): 15}
+                   ("network", ATTACHMENT_LIFECYCLE_GROUP): 22, ("network", ATTACHMENT_FINISH_GROUP): 17}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
-EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 18, ("worker", ("--native-stage-events-only",)): 9,
+EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 20, ("worker", ("--native-stage-events-only",)): 9,
                         ("worker", ("--advisory-kinds-only",)): 7, ("worker", ("--stdio-bridge-restart-only",)): 3})
 # ---- lane 1108-n ----
 # AdapterSafetyChecks (CodexIsolationChecks with it): measured 64 on the lane's healthy focused run at 6b371cd8 (2026-11-28).
@@ -2563,6 +2587,40 @@ Q1109_ADAPTER = "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs"
 Q1109_GRANTS = "tools/AgentBroker.Worker/Adapters/CodexWakeGrants.cs"
 Q1109_GROUP = ("--codex-engine-queue-only",)
 LANE_1109_Q_WITNESSES = (
+    Witness("codex-census-forgets-earlier-lock", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("locksConclusive &=", "locksConclusive =", 1),),
+            "CODEX_CENSUS_MIXED_LOCKS: one indeterminate result keeps a whole pass partial in either query order"),
+    Witness("codex-census-trusts-failed-lock", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('holding.Reason is ("lock_missing" or "no_holder" or "foreign_holder")',
+              'holding.Reason is ("query_failed" or "lock_missing" or "no_holder" or "foreign_holder")', 1),),
+            "CODEX_CENSUS_LOCK_READ_FAILED: one unreadable lock cannot clear busy evidence even when its engine was found"),
+    Witness("codex-census-rejects-unheld-lock", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (('holding.Reason is ("lock_missing" or "no_holder" or "foreign_holder")',
+              'holding.Reason is ("lock_missing" or "foreign_holder")', 1),),
+            "CODEX_CENSUS_CONCLUSIVE_LOCK: missing, unheld or solely foreign-held locks can establish absence"),
+    Witness("codex-lock-page-cancel-rewinds", "tools/AgentBroker.CodexDesktopAdapter/CodexLockDirectory.cs", "worker", Q1109_GROUP,
+            (("if (token.IsCancellationRequested)\n                return new([], homes, null) { IsPartialPage = true };",
+              "if (token.IsCancellationRequested) { ResetCursor(); return new([], homes, null) { IsPartialPage = true }; }", 1),),
+            "CODEX_LOCK_PAGE_CANCELED: a discovery deadline preserves progress for the next healthy listing"),
+    Witness("codex-lock-page-restarts", "tools/AgentBroker.CodexDesktopAdapter/CodexLockDirectory.cs", "worker", Q1109_GROUP,
+            (("bool continuation = cursor is not null;", "ResetCursor(); bool continuation = false;", 1),),
+            "CODEX_LOCK_PAGES_ADVANCE: bounded passes reach every stable lock name and the later home"),
+    Witness("codex-lock-page-drops-remainder", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("pendingPage = remaining.Length == 0 ? null : listing with { Threads = remaining };", "pendingPage = null;", 1),),
+            "CODEX_LOCK_PAGE_DEADLINE: an unfinished page reaches its remaining names before the next listing"),
+    Witness("codex-lock-page-forgets-live", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            (("var known = rows.Values.OrderBy(row => row.ObservedAt).Select(row => row.Thread).ToArray();",
+              "var known = Array.Empty<Guid>();", 1),),
+            "CODEX_LOCK_PAGE_LIVE: a previously bound chat is freshly queried while other pages pass"),
+    Witness("codex-lock-page-claims-census", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((" && !listing.IsPartialPage &&", " &&", 1),),
+            "CODEX_LOCK_PAGE_CENSUS: a fully queried partial page still reports a partial directory"),
+    Witness("codex-census-ignores-truncation", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((" && listing.Truncated == 0 &&", " &&", 1),),
+            "CODEX_CENSUS_TRUNCATED: an omitted lock name cannot establish the absence of a busy recipient"),
+    Witness("codex-census-ignores-snapshot", Q1109_ADAPTER, "worker", Q1109_GROUP,
+            ((" &&\n                query.Failure is null && query.LiveEngines is not null;", ";", 1),),
+            "CODEX_CENSUS_SNAPSHOT_FAILED: unbound results from a failed process snapshot cannot establish absence"),
     Witness("q1109-incarnation-no-home", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (('            "|" + HomeKey(home)));', '            ""));', 1),),
             "CODEX_WAKE_INCARNATION: the hash takes engine PID, creation time, thread and the case-insensitive home (A5)"),
@@ -2630,7 +2688,9 @@ LANE_1109_Q_WITNESSES = (
             "CODEX_WAKE_RECEIVE_ONLY_ADVISORY: a send to a Codex row without WakeIdle says the chat cannot be woken; wakeable rows and mailboxes do not"),
 )
 WITNESSES = WITNESSES + LANE_1109_Q_WITNESSES
-EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 131})
+# Integration 1201-ab1114: 123 at 84f82dc2, +8 on master (131 at ba19c07c: thread report, one-pass lease) and +16 on
+# lane/1201-fbbroker (139 at 8beb1d99: census completeness, lock-directory pages), so 147 merged.
+EXPECTED_COUNTS.update({("worker", Q1109_GROUP): 147})
 WITNESSES += (
     Witness("thread-report-enrolls", "tools/AgentBroker.Worker/McpActivityTracker.cs", "worker", Q1109_GROUP,
             (("        else if (runtime?.CodexQueue is { } queue && LocalContext(context) is { } callContext &&",
@@ -2849,9 +2909,11 @@ LANE_1109_Q_ROUND2D_WITNESSES = (
             (("        if (query.UnverifiedHomes?.Contains(holding.HomeIndex) == true) return null;\n", "", 1),),
             "CODEX_WAKE_HOME_UNVERIFIED_AT_LAUNCH: a home that stops being verified after the pass or after the preflight launches nothing (R6) "
             "before-gate-6:codex_wake_queued:1,before-gate-8:codex_wake_queued:1"),
+    # F-A53 (integration 1201-ab1114): dropping the whole unsaved-stop row also emptied the retry-row count, so since
+    # 0bf9eab6 the mutant failed CODEX_WAKE_RETRY_ROWS_ONLY_FOR_REAL_STOPS first. Narrowed: the row stays listed as not
+    # saved but loses the id the owner retries it by, which only the R7 check reads.
     Witness("q1109-r7-unsaved-not-listed", Q1109_ADAPTER, "worker", Q1109_GROUP,
-            (('            // R7: listed until a save succeeds, so the owner can retry the stop by the same id.\n'
-              '            .Concat(saved.UnsavedRevocations.Select(pair => new AgentBroker.Protocol.CodexWakeGrantView(pair.Thread, IndexOf(pair.Home), "revocation_not_saved", null, GrantIdOf(pair.Thread, pair.Home))))\n', "", 1),),
+            (('"revocation_not_saved", null, GrantIdOf(pair.Thread, pair.Home))))', '"revocation_not_saved", null, Guid.Empty)))', 1),),
             "CODEX_WAKE_UNSAVED_REVOKE_RETRY: a stop that could not be saved stays listed, is retried by its id, and after the retry and a restart the grant stays gone (R7)"),
     Witness("q1109-f1-capped-entry", Q1109_ADAPTER, "worker", Q1109_GROUP,
             (("            if (globalLaunches.Count >= GlobalHourly) return null; // before any per-thread entry exists (F1)\n", "", 1),),
@@ -2945,6 +3007,32 @@ LANE_1129_WAKE_WITNESSES = (
 )
 WITNESSES = WITNESSES + LANE_1129_WAKE_WITNESSES
 
+DISCOVERY_STATUS_GROUP = ("--discovery-only",)
+LOCAL_STATUS_GROUP = ("--local-snapshot-mapping-only",)
+WITNESSES += (
+    Witness("discovery-response-breaks-previous-client", "tools/AgentBroker.Worker/ControlProtocol.cs", "worker", LOCAL_STATUS_GROUP,
+            (("CodexWakeView? CodexWake = null);", 'CodexWakeView? CodexWake = null, string DiscoveryState = "active");', 1),),
+            "LOCAL_CONTROL_PREVIOUS_CLIENT: the pre-change client reads both discovery states over the private control pipe"),
+    Witness("discovery-interface-error-overwritten", "tools/AgentBroker.Worker/Discovery/MdnsDiscovery.cs", "network", DISCOVERY_STATUS_GROUP,
+            (('offlineStatus = "discovery_unavailable_manual_pairing_available";', 'offlineStatus = "discovery_waiting_for_private_lan";', 1),),
+            "DISCOVERY_INTERFACE_ERROR: a failed interface read stays unavailable while manual pairing remains available"),
+    Witness("discovery-status-drops-note", "tools/AgentBroker.Worker/LocalControlServer.cs", "worker", LOCAL_STATUS_GROUP,
+            (("notes[ControlProtocol.PeerDiscoveryNoteKey] = discovery +", 'notes["discarded-discovery"] = discovery +', 1),),
+            "LOCAL_CONTROL_DISCOVERY_STATUS: the status request survives an interface failure and reports discovery as unavailable"),
+)
+EXPECTED_COUNTS.update({("network", DISCOVERY_STATUS_GROUP): 20, ("worker", LOCAL_STATUS_GROUP): 7})
+
+DNS_CACHE_GROUP = ("--dns-contract-only",)
+WITNESSES += (
+    Witness("discovery-ttl-uses-wall-time", "tools/AgentBroker.Worker/Discovery/MdnsDiscovery.cs", "network", DNS_CACHE_GROUP,
+            (("entry.Ttl - clock.GetElapsedTime(entry.Received, now)", "entry.Ttl - (clock.GetUtcNow() - entry.Peer.SeenAt)", 1),),
+            "DISCOVERY_TTL_FORWARD: advancing wall time leaves a one-second-old advertisement available"),
+    Witness("discovery-ttl-evicts-by-original-lifetime", "tools/AgentBroker.Worker/Discovery/MdnsDiscovery.cs", "network", DNS_CACHE_GROUP,
+            (("peers.MinBy(p => Remaining(p.Value, received))", "peers.MinBy(p => p.Value.Ttl)", 1),),
+            "DISCOVERY_TTL_CAPACITY: a full cache evicts the advertisement with the shortest remaining lifetime"),
+)
+EXPECTED_COUNTS[("network", DNS_CACHE_GROUP)] = 7
+
 # 1.10.10 MCP startup. The group exercises real stdio, owner-validated control pipes and a token-required worker.
 STDIO_STARTUP_GROUP = ("--stdio-initialize-only",)
 STDIO_STARTUP_SOURCE = "tools/AgentBroker.Worker/McpStdioBridge.cs"
@@ -2967,7 +3055,112 @@ WITNESSES += tuple(
 WITNESSES += (Witness("stdio-startup-drop-control", STDIO_STARTUP_SOURCE, "worker", STDIO_STARTUP_GROUP,
                       (("catch (IOException error) when (initializing)", "catch (IOException error) when (!initializing)", 1),),
                       "STDIO_INITIALIZE_DROPPED_CONTROL: a worker exit during discovery retries and returns the next worker's refusal"),)
-EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 5
+EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 11  # lane elevwake R6: 5 -> 9 -> 11 (reviewed vocabulary), measured
+
+# Lane elevwake (owner decision 2026-12-01): a same-user ELEVATED VS Code Codex engine is a wake target, every other
+# KernelProcessImage caller keeps the refusal (R3), and a -32003 bridge refusal names its substage (R6). Measured 23 checks.
+ELEV_GROUP = ("--elevated-codex-only",)
+ELEV_ENGINE = "tools/AgentBroker.Worker/Adapters/CodexEngineImage.cs"
+ELEV_FILE = "tools/AgentBroker.Worker/Adapters/CodexImageFile.cs"
+ELEV_EVIDENCE = "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs"
+WITNESSES += tuple(
+    Witness("elevwake-" + case, source, "worker", group, ((old, new, 1),), label)
+    for case, source, group, old, new, label in (
+        ("codex-open-refuses", ELEV_ENGINE, ELEV_GROUP,
+         "try { return KernelProcessImage.OpenAllowingElevated(pid); }", "try { return new KernelProcessImage(pid); }",
+         "R3_CODEX_ENGINE_OPEN_ADMITS_ELEVATED (CodexEngineImage.cs): the Codex engine and parent open admits an elevated process and says so"),
+        ("claude-discovery-admits", "tools/AgentBroker.Worker/Adapters/ClaudeDiscoverySource.cs", ELEV_GROUP,
+         "this(processId => new KernelProcessImage(processId))", "this(processId => KernelProcessImage.OpenAllowingElevated(processId))",
+         "R3_CLAUDE_DISCOVERY_REFUSES_ELEVATED (ClaudeDiscoverySource.cs): Claude discovery still refuses an elevated process"),
+        ("native-peer-admits", "tools/AgentBroker.ClaudeAdapter/WindowsNativePeerConnection.cs", ELEV_GROUP,
+         "pid => new KernelProcessImage(pid)", "pid => KernelProcessImage.OpenAllowingElevated(pid)",
+         "R3_NATIVE_PEER_REFUSES_ELEVATED (WindowsNativePeerConnection.cs): the Claude native peer connection still refuses an elevated process"),
+        # Reworked after Codex A's review: an elevated sender needs this request's verified call identity (holder-bound).
+        ("sender-unbound-admits", ELEV_EVIDENCE, ELEV_GROUP,
+         "!(peerElevated || originElevated) || holderBound;", "true;",
+         "R5C_SENDER_ELEVATED_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an elevated bridge without a verified call identity stays mailbox-only"),
+        ("sender-identity-unverified-admits", ELEV_EVIDENCE, ELEV_GROUP,
+         "is CodexCallIdentity { Verified: true };", "is CodexCallIdentity;",
+         "R5C_SENDER_UNVERIFIED_IDENTITY_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): a call identity that failed verification gives an elevated sender nothing"),
+        ("sender-origin-ignored", ELEV_EVIDENCE, ELEV_GROUP,
+         "ElevatedSenderAllowed(peer.Elevated, origin.Elevated, holderBound)", "ElevatedSenderAllowed(peer.Elevated, false, holderBound)",
+         "R5C_SENDER_ELEVATED_ORIGIN_UNBOUND_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge under an elevated origin stays mailbox-only without a verified identity"),
+        ("sender-direct-ignored", ELEV_EVIDENCE, ELEV_GROUP,
+         "return peer.Elevated ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "return false ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "R3_SENDER_ELEVATED_DIRECT_UNBOUND (WindowsCodexEnrollmentEvidence.cs): an elevated direct caller without a verified identity stays mailbox-only"),
+        # Lead's boundary ruling: the directly verified engine route must not grant an elevated caller wake authority.
+        ("sender-direct-route-admitted", ELEV_EVIDENCE, ELEV_GROUP,
+         "return peer.Elevated ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "return peer.Elevated && !holderBound ? SenderPrincipal.Unverified : LocalAccountPrincipal(",
+         "R5C_SENDER_ELEVATED_DIRECT_ROUTE_MAILBOX_ONLY (WindowsCodexEnrollmentEvidence.cs): an elevated engine calling directly stays mailbox-only even with a verified direct-route identity"),
+        ("enroll-wiring-refuses", ELEV_EVIDENCE, ELEV_GROUP,
+         "KernelProcessImage.OpenAllowingElevated, WindowsCallerProcessResolver.ParentOf,",
+         "pid => new KernelProcessImage(pid), WindowsCallerProcessResolver.ParentOf,",
+         "R3_ENROLLMENT_WIRING_OPENS_ELEVATED (WindowsCodexEnrollmentEvidence.cs): the production enrollment wiring observes an elevated caller instead of failing the open"),
+        ("enroll-route-skipped", ELEV_EVIDENCE, ELEV_GROUP,
+         "if (route.Route == CodexEnrollmentRoute.None) return route;", "_ = route.Route;",
+         "R3_ENROLLMENT_ELEVATED_OTHER_ORIGIN_REFUSED (WindowsCodexEnrollmentEvidence.cs): an elevated bridge whose stdin origin is not the holder is refused before engine verification"),
+        ("limited-any-denial", ELEV_ENGINE, ELEV_GROUP,
+         "if (limited && (error != CodexImageFile.ErrorAccessDenied || !engine.Elevated))",
+         "if (limited && error != CodexImageFile.ErrorAccessDenied)",
+         "FULL_DENIED_UNELEVATED_STAYS_OPEN_FAILED (CodexEngineImage.cs): a denied full query of an unelevated engine is still a process open failure"),
+        ("engine-unknown-code", ELEV_ENGINE, ELEV_GROUP,
+         "processes.Open((int)target.Engine.Pid, EngineElevationUnknown)",
+         'processes.Open((int)target.Engine.Pid, "image_process_open_failed")',
+         "ENGINE_ELEVATION_UNKNOWN_NAMED (CodexEngineImage.cs): an engine whose elevation cannot be read is named as that"),
+        ("pane-words", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", ELEV_GROUP,
+         'CodexEngineImage.EngineElevationUnknown => "administrator status unknown",',
+         'CodexEngineImage.EngineElevationUnknown => "process open failed",',
+         "ENGINE_ELEVATION_UNKNOWN_NAMED (CodexEngineImage.cs): an engine whose elevation cannot be read is named as that"),
+        ("write-time-ignored", ELEV_FILE, ELEV_GROUP,
+         'return written == 0 || written > created ? "image_changed_after_start" : "ok";',
+         'return written == 0 ? "image_changed_after_start" : "ok";',
+         "LIMITED_COMPARE_WRITE_TIME (CodexImageFile.cs): a file written after the process started is refused"),
+        ("section-ignored", ELEV_FILE, ELEV_GROUP,
+         'if (readFile(file) is not { } held || held != running) return "image_section_mismatch";',
+         'if (readFile(file) is not { } held) return "image_section_mismatch";',
+         "LIMITED_COMPARE_LIVE_MISMATCH (CodexImageFile.cs): a different program file is refused as a section mismatch"),
+        ("section-status-ignored", ELEV_FILE, ELEV_GROUP,
+         'if (query(process, 37, buffer, 64, out int returned) != 0 || returned != 64) return "image_section_unavailable";',
+         'if (query(process, 37, buffer, 64, out int returned) == int.MinValue) return "image_section_unavailable";',
+         "LIMITED_COMPARE_SECTION_UNAVAILABLE_REFUSED (CodexImageFile.cs): a running image whose class 37 cannot be read is refused"),
+        ("write-time-unreadable-accepted", ELEV_FILE, ELEV_GROUP,
+         'return written == 0 || written > created ? "image_changed_after_start" : "ok";',
+         'return written > created ? "image_changed_after_start" : "ok";',
+         "LIMITED_COMPARE_UNREADABLE_WRITE_TIME_REFUSED (CodexImageFile.cs): a held file whose write time cannot be read is refused"),
+        ("bridge-any-denial", ELEV_EVIDENCE, ELEV_GROUP,
+         'if (limited && (error != CodexImageFile.ErrorAccessDenied || !elevated)) return "bridge_unverified";',
+         'if (limited && error != CodexImageFile.ErrorAccessDenied) return "bridge_unverified";',
+         "R5C_UNELEVATED_BRIDGE_DENIED_UNVERIFIED (WindowsCodexEnrollmentEvidence.cs): an unelevated bridge denied the full query stays unverified"),
+        # Integration 1201-ab1114 (Codex B's review of d0fbb78d): deferring the worker image reference past construction.
+        ("worker-image-deferred", ELEV_EVIDENCE, ELEV_GROUP,
+         "public WindowsCodexEnrollmentEvidence() => _ = WorkerImage.Value;", "public WindowsCodexEnrollmentEvidence() { }",
+         "WORKER_IMAGE_ACQUIRED_AT_CONSTRUCTION (WindowsCodexEnrollmentEvidence.cs): in a fresh process the production evidence factory takes the worker image reference as it constructs the evidence"),
+        ("stdio-pipe-open-stage", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         "catch (UnauthorizedAccessException error) { throw new UnauthorizedAccessException(\"control_pipe_open_denied\", error); }",
+         "catch (UnauthorizedAccessException error) when (error is null) { throw new UnauthorizedAccessException(\"control_pipe_open_denied\", error); }",
+         "STDIO_INITIALIZE_REFUSAL_STAGE_PIPE_OPEN (McpStdioBridge.cs): a control pipe this user may not open is named as that substage"),
+        ("stdio-http-stage", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         'HttpRequestException { StatusCode: { } status } => "stage: http; reason: status_"',
+         'HttpRequestException { StatusCode: { } status } => "stage: unknown; reason: status_"',
+         "STDIO_INITIALIZE_REFUSAL_STAGE_HTTP (McpStdioBridge.cs): an HTTP 4xx refusal names stage http and its status"),
+        ("stdio-free-text", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         "UnauthorizedAccessException { Message: var reason } when RefusalReasons.Contains(reason) =>",
+         "UnauthorizedAccessException { Message: var reason } =>",
+         "STDIO_INITIALIZE_REFUSAL_NO_FREE_TEXT (McpStdioBridge.cs): an exception message that is not a fixed code never reaches the client"),
+        # Codex A's R6 review: shape-matching restored, for the reason and for the worker's response suffix.
+        ("stdio-shape-restored", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         "UnauthorizedAccessException { Message: var reason } when RefusalReasons.Contains(reason) =>",
+         "UnauthorizedAccessException { Message: var reason } when reason.Length is > 0 and <= 80 && reason.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or ':') =>",
+         "STDIO_INITIALIZE_REFUSAL_UNKNOWN_CODE_FIXED (McpStdioBridge.cs): an unknown code of any shape renders as the fixed unclassified text"),
+        ("stdio-suffix-shape-restored", STDIO_STARTUP_SOURCE, STDIO_STARTUP_GROUP,
+         '(code is not null && WorkerRefusalCodes.Contains(code) ? code : "other")',
+         '(code ?? "other")',
+         "STDIO_INITIALIZE_REFUSAL_UNKNOWN_SUFFIX_FIXED (McpStdioBridge.cs): a worker refusal code outside the reviewed set renders as other"),
+    )
+)
+EXPECTED_COUNTS[("worker", ELEV_GROUP)] = 33  # rework after Codex A's review: 23 -> 29 (R5c/R3) -> 31 (R2) -> 32 (bridge-only), measured; 33 with WORKER_IMAGE_ACQUIRED_AT_CONSTRUCTION (integration 1201-ab1114)
 
 # Each control changes one synthetic observation or makes the empty-journal rule more restrictive.
 # The real Worker entry points and every installed connection keep their normal admission policy.
@@ -3001,9 +3194,10 @@ WITNESSES += tuple(
          "!hasOrigin && peer.IsCurrentUser;",
          "ADMISSION_DIRECT_CLIENT: only a verified direct client qualifies and the real test socket stays mailbox-only"),
         # The positive OS path requires an unelevated Windows runner (ADMISSION_OS_TOKEN: elevated=false).
+        # Integration 1201-ab1114: elevwake's direct-caller ternary now carries the admitted-client condition.
         ("sender-direct-client-denied", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
-         "return LocalAccountPrincipal(peer, StableSocket(), false);",
-         "return SenderPrincipal.Unverified;",
+         "LocalAccountPrincipal(peer, AdmitDirectClient(peer, hasOrigin, verify) && StableSocket(), false);",
+         "SenderPrincipal.Unverified;",
          "ADMISSION_OS_LOOPBACK: a verified image on this real same-account socket qualifies for automatic delivery"),
         ("sender-verifier-codex-name", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
          'name.Equals("codex.exe", StringComparison.OrdinalIgnoreCase)', 'name.Equals("unused-test-name", StringComparison.OrdinalIgnoreCase)',
@@ -3291,6 +3485,41 @@ WITNESSES += (
             "the actual control server, connected within the shared budget, is verified by User SID and kernel server PID"),
 )
 EXPECTED_COUNTS[("worker", ("--pipe-security-only",))] = 20
+
+# ---- 1.10.14 lane 1201-wakeadv (Codex B review): Codex queue wake uncertainty joins the 1.10.6 advisory grace, with its own
+# advisory wording. The checks sit last in UncertainNoticeChecks.Grace, so every older grace mutant still reports first.
+WAKEADV_INGRACE = "        (reason.StartsWith(\"native_\", StringComparison.Ordinal) || WakeOnly(reason));\n"
+WAKEADV_WAKEONLY = "    private static bool WakeOnly(string? reason) => reason is not null && reason.StartsWith(\"codex_wake_\", StringComparison.Ordinal);\n"
+WAKEADV_DUE = "            if (InGrace(source) && !Due(timers ??= new(advisoryEligible), id, source, stamp)) continue;\n"
+WITNESSES += (
+    # Removes only the codex eligibility: the native_ grace and the advisory wording stay.
+    Witness("wakeadv-grace-codex-eligibility-removed", STORE, "core", NOTICE_GROUP,
+            ((WAKEADV_INGRACE, "        reason.StartsWith(\"native_\", StringComparison.Ordinal);\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_SETTLE_BEFORE: a codex_wake_exit_nonzero source the recipient acknowledges at 119 s sends no advisory and records advisory_withheld"),
+    # The over-fix: a codex_wake_* advisory that never comes due is silently dropped.
+    Witness("wakeadv-grace-codex-never-due", STORE, "core", NOTICE_GROUP,
+            ((WAKEADV_DUE, "            if (InGrace(source) && (!Due(timers ??= new(advisoryEligible), id, source, stamp) || WakeOnly(source.Reason))) continue;\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_UNSETTLED: an unsettled codex_wake_exit_nonzero advisory is admitted at exactly 120 s, not a second before"),
+    # A page read treated as a settlement.
+    Witness("wakeadv-inbox-read-settles", "src/AgentBroker.Core/PendingInbox.cs", "core", NOTICE_GROUP,
+            (("            evidence.CheckAvailability();\n            var messages = Expire(state.Messages);\n",
+              "            evidence.CheckAvailability();\n            var messages = Expire(state.Messages).Select(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Uncertain\n"
+              "                ? r with { Status = MessageStatus.Delivered, Reason = \"recipient_receipt\", UpdatedAt = Now } : r).ToList();\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_READ_NOT_SETTLED: a pending-inbox read without acknowledgement inside the grace leaves the advisory due at 120 s"),
+    # A non-exit codex_wake_ reason (codex_wake_timeout) left outside the grace.
+    Witness("wakeadv-grace-exit-reason-only", STORE, "core", NOTICE_GROUP,
+            ((WAKEADV_WAKEONLY, "    private static bool WakeOnly(string? reason) => reason == \"codex_wake_exit_nonzero\";\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_SHORT_LIVED: a codex_wake_timeout source whose deadline passes inside the grace leaves the pending inbox at its deadline and is advised at 120 s, neither before nor never"),
+    # The deadline passing inside the grace treated as a settlement.
+    Witness("wakeadv-grace-deadline-cancels", STORE, "core", NOTICE_GROUP,
+            ((WAKEADV_DUE, "            if (InGrace(source) && (!Due(timers ??= new(advisoryEligible), id, source, stamp) || WakeOnly(source.Reason) && source.Message.ExpiresAt <= Now)) continue;\n", 1),),
+            "UNCERTAIN_NOTICE_GRACE_CODEX_WAKE_SHORT_LIVED: a codex_wake_timeout source whose deadline passes inside the grace leaves the pending inbox at its deadline and is advised at 120 s, neither before nor never"),
+    # The codex_wake_* wording never reached: the generic "may have reached the recipient" advisory instead.
+    Witness("wakeadv-text-generic", STORE, "core", NOTICE_GROUP,
+            (("        if (ended.Status == MessageStatus.Uncertain && WakeOnly(ended.Reason))\n",
+              "        if (ended.Status == MessageStatus.Expired && WakeOnly(ended.Reason))\n", 1),),
+            "UNCERTAIN_NOTICE_CODEX_WAKE_TEXT: a codex_wake_* advisory names its exact source, address, time and reason, says the wake carries only an inbox reminder and that pending mail is retrievable before its deadline, and holds no payload"),
+)
 
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
