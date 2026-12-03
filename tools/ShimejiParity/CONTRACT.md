@@ -76,8 +76,9 @@ element or rectangle rule. It does not reorder the CLI's existing source-pack pr
   ordinal uses ASCII decimal digits, starts at 1 and has no leading zero. Thus `a` conflicts
   with `a.b1.b2` in either order. A starter named `a.b01` can coexist with `a`.
   `dpiScale` must be a JSON number that converts to a finite binary64 value. Either violation is
-  `scenario-invalid`. The Java oracle still executes only unit scale. These rules apply at the
-  existing scenario-validation step, with the existing scenario and trace schemas.
+  `scenario-invalid`. The v1 Java runner applies the admitted scale to the source's
+  `Scaling` property. The separate shared-pack feasibility probe requires `dpiScale` equal
+  to 1. These rules use the existing scenario-validation step and scenario and trace schemas.
 - `ticks` is N, the number of manager steps of 40 ms. A trace has the startup snapshot at tick 0 and one snapshot
   after each step, ticks 1 to N.
 - `settings` applies to every image set. `typeSettings` overrides it per image set, as the source keys its settings

@@ -3123,8 +3123,7 @@ namespace DesktopAICompanion.Shimeji
                     return "start companion '" + m.GetProperty("sid").GetString() + "' names no behavior (a directed start runs no selection draw)";
             // F-A28 (phase F audit): unique sids are not enough when one starter's sid is another's child name ('a' and
             // 'a.b1'): a birth of the first took the second's sid, and the run ended in error with the duplicate in its trace.
-            // Refused here, before anything runs (ParityScenarioRules). The comparer's validate_scenario does not state this
-            // rule; it is the host's own admission, as the screens rule below follows the oracle.
+            // The host, comparer and oracle all reject overlapping starter namespaces during scenario validation.
             var starterSids = new List<string>();
             foreach (JsonElement m in mascots.EnumerateArray()) starterSids.Add(m.GetProperty("sid").GetString());
             string clash = ParityScenarioRules.StarterNamespaceRefusal(starterSids);
