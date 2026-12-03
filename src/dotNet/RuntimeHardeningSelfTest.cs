@@ -3069,6 +3069,87 @@ namespace DesktopAICompanion
                     }
                 }
 
+                // F-A57 rework (Codex A's control; the lead's ruling "no lease, no mutation"): markers in a writable folder whose
+                // lease files are read-only. Each writer refuses with its could-not-be-locked message and leaves the marker as it
+                // was; each launch consumer defers, says so naming the lease file, and changes nothing on disk. a1ce48dd wrote
+                // and swapped without a lease here.
+                {
+                    string leaseRoot = Path.Combine(Path.GetTempPath(), "dp-fa57-selftest-" + Guid.NewGuid().ToString("N"));
+                    var readOnlyLeases = new System.Collections.Generic.List<string>();
+                    Func<string, string> readOnlyLease = delegate (string marker)
+                    {
+                        string lease = marker + ".lock";
+                        File.WriteAllText(lease, "");
+                        File.SetAttributes(lease, FileAttributes.ReadOnly);
+                        readOnlyLeases.Add(lease);
+                        return lease;
+                    };
+                    Func<Action, string> refusal = delegate (Action write)
+                    {
+                        try { write(); return "(written)"; }
+                        catch (IOException ex) { return ex.Message; }
+                    };
+                    Func<string, string> lines = delegate (string marker)
+                    {
+                        return File.Exists(marker) ? string.Join(",", File.ReadAllLines(marker)) : "(none)";
+                    };
+                    try
+                    {
+                        string modules = Path.Combine(leaseRoot, "modules"), staging = Path.Combine(leaseRoot, "staging");
+                        string data = Path.Combine(leaseRoot, "data");
+                        Directory.CreateDirectory(data);
+                        string alphaDir = Path.Combine(modules, "alpha");
+                        Directory.CreateDirectory(alphaDir);
+                        File.WriteAllText(Path.Combine(alphaDir, "Module.dll"), "alpha v1");
+                        string stagedAlpha = Plugins.PendingModuleUpdates.PrepareStagingDirectory("alpha", staging);
+                        File.WriteAllText(Path.Combine(stagedAlpha, "Module.dll"), "alpha v2");
+                        string updates = Path.Combine(leaseRoot, "pending-module-updates.txt");
+                        string removals = Path.Combine(leaseRoot, "pending-module-removals.txt");
+                        File.WriteAllLines(updates, new[] { "alpha" });
+                        File.WriteAllLines(removals, new[] { "alpha" });
+                        string updateLease = readOnlyLease(updates), removalLease = readOnlyLease(removals);
+
+                        string markRefusal = refusal(delegate { Plugins.PendingModuleUpdates.MarkForUpdate("bravo", updates); });
+                        Check("module markers: an update mark with no lease to be had refuses and leaves the queue as it was (" + markRefusal +
+                              "; queue " + lines(updates) + ")",
+                            markRefusal.IndexOf("could not be locked", StringComparison.Ordinal) >= 0 &&
+                            markRefusal.IndexOf(updateLease, StringComparison.OrdinalIgnoreCase) >= 0 && lines(updates) == "alpha");
+
+                        string removalRefusal = refusal(delegate { Plugins.PendingModuleRemovals.MarkForRemoval("bravo", "bravo", removals); });
+                        string unmarkRefusal = refusal(delegate { Plugins.PendingModuleRemovals.Unmark("alpha", removals); });
+                        Check("module markers: a removal mark or an Unmark with no lease to be had refuses and leaves the marker as it was (" +
+                              removalRefusal + "; " + unmarkRefusal + "; marker " + lines(removals) + ")",
+                            removalRefusal.IndexOf("could not be locked", StringComparison.Ordinal) >= 0 &&
+                            unmarkRefusal.IndexOf("could not be locked", StringComparison.Ordinal) >= 0 &&
+                            removalRefusal.IndexOf(removalLease, StringComparison.OrdinalIgnoreCase) >= 0 && lines(removals) == "alpha");
+
+                        string queueBefore = lines(updates);
+                        var updateLaunch = new System.Collections.Generic.List<string>();
+                        Plugins.PendingModuleUpdates.ProcessPending(modules, staging, updates, delegate (string line) { updateLaunch.Add(line); });
+                        string alphaNow = File.ReadAllText(Path.Combine(alphaDir, "Module.dll"));
+                        Check("module markers: a launch whose update-marker lease cannot be had defers the swap and names the lease file (" +
+                              string.Join(" | ", updateLaunch.ToArray()) + "; alpha '" + alphaNow + "')",
+                            updateLaunch.Count == 1 && updateLaunch[0].IndexOf("lock could not be taken", StringComparison.Ordinal) >= 0 &&
+                            updateLaunch[0].IndexOf(updateLease, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            alphaNow == "alpha v1" && Directory.Exists(stagedAlpha) && lines(updates) == queueBefore);
+
+                        string removalsBefore = lines(removals);
+                        var removalLaunch = new System.Collections.Generic.List<string>();
+                        Plugins.PendingModuleRemovals.ProcessPending(modules, removals, data, staging, delegate (string line) { removalLaunch.Add(line); },
+                            new System.Collections.Generic.List<string>());
+                        Check("module markers: a launch whose removal-marker lease cannot be had defers the removal and names the lease file (" +
+                              string.Join(" | ", removalLaunch.ToArray()) + "; alpha " + (Directory.Exists(alphaDir) ? "present" : "gone") + ")",
+                            removalLaunch.Count == 1 && removalLaunch[0].IndexOf("lock could not be taken", StringComparison.Ordinal) >= 0 &&
+                            removalLaunch[0].IndexOf(removalLease, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            Directory.Exists(alphaDir) && lines(removals) == removalsBefore);
+                    }
+                    finally
+                    {
+                        foreach (string lease in readOnlyLeases) { try { File.SetAttributes(lease, FileAttributes.Normal); } catch { } }
+                        try { Directory.Delete(leaseRoot, true); } catch { }
+                    }
+                }
+
                 // F-A41 (marathon 2026-12-01): a header read that failed (a transient hold) was cached as "no name", by path
                 // under the file's unchanged length and write time, and by id until Forget or a restart. Scratch root under
                 // TEMP; the id is Forgotten afterwards.

@@ -106,15 +106,28 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         private static IDisposable Locked(string markerPath, string consequence)
         {
-            IDisposable held = DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
-                DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleRemovalMarker", markerPath),
-                markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds);
-            if (held == null && PendingModuleUpdates.LockHeldElsewhere(markerPath))
+            // No lease, no write (F-A57 rework, the lead's ruling): a lease another copy holds and one that cannot be had at
+            // all each refuse with their own message.
+            MarkerLeaseCause cause;
+            string reason;
+            IDisposable held = MarkerLock(markerPath, out cause, out reason);
+            if (held == null && cause == MarkerLeaseCause.Contended)
                 throw new IOException("Another copy of the app is working on the list of uninstalls waiting for the next start, so " +
                     consequence + ". Try again in a moment.");
-            // Null when the lock is not to be had here but nobody holds it (F-A57): the write goes on as before F-A33, and a
-            // marker this account cannot read still refuses inside, with its own message.
+            if (held == null)
+                throw new IOException("The list of uninstalls waiting for the next start could not be locked (" + reason + "), so " +
+                    consequence + ".");
             return held;
+        }
+
+        /// <summary>The consumer's one line for a marker this account cannot read: nothing is removed.</summary>
+        private const string UnreadableMarkerLine =
+            "the removal marker could not be read; nothing is removed this launch, and it is tried again at the next";
+
+        private static IDisposable MarkerLock(string markerPath, out MarkerLeaseCause cause, out string reason)
+        {
+            return MarkerLease.TryAcquire("ModuleRemovalMarker", markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds,
+                out cause, out reason);
         }
 
         private static void MarkForRemovalLocked(string folder, string admittedId, string markerPath, Action beforeReRead)
@@ -287,22 +300,27 @@ namespace DesktopAICompanion.Plugins
         {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33): a mark or an Unmark made meanwhile by a
             // sibling waits and lands after the rewrite, so it is neither erased nor undone by it.
-            IDisposable held = DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
-                DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleRemovalMarker", markerPath),
-                markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds);
-            if (held == null && PendingModuleUpdates.LockHeldElsewhere(markerPath))
+            // A marker this account cannot read first, read-only (F-A57 rework): its single "could not be read" line, and nothing
+            // else is tried, the lease included.
+            if (ReadIds(markerPath) == null)
+            {
+                if (log != null) log(UnreadableMarkerLine);
+                return new List<string>();
+            }
+            // No lease, no removal (the lead's ruling): the cause comes from the acquisition itself, and either way nothing is
+            // removed this launch.
+            MarkerLeaseCause cause;
+            string reason;
+            IDisposable held = MarkerLock(markerPath, out cause, out reason);
+            if (held == null && cause == MarkerLeaseCause.Contended)
             {
                 if (log != null) log("another copy of the app holds the removal marker; nothing is removed this launch, and it is tried again at the next");
                 return new List<string>();
             }
             if (held == null)
             {
-                // Not held by anyone, just not to be had here (F-A57, the marker in a folder that refuses this account): this
-                // launch goes on without the lock, as before F-A33, and says so; an unreadable marker keeps its own outcome,
-                // the single "could not be read" line, with nothing removed.
-                if (ReadIds(markerPath) != null && log != null)
-                    log("the removal marker's lock could not be taken, though no other copy holds it; this launch goes on without it");
-                return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);
+                if (log != null) log("the removal marker's lock could not be taken (" + reason + "); nothing is removed this launch, and it is tried again at the next");
+                return new List<string>();
             }
             using (held) return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);
         }

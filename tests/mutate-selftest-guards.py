@@ -35875,16 +35875,18 @@ CASES += (
     # Not taken at all: acquiring and then dropping it would still wait for the consumer, which is the serialization itself.
     ("pfhost: F-A33 an update mark is written without the marker lock again",
      PENDING_UPDATES,
-     b"            IDisposable held = MarkerLock(markerPath);\n"
-     b"            if (held == null && LockHeldElsewhere(markerPath))\n"
+     b"            IDisposable held = MarkerLock(markerPath, out cause, out reason);\n"
+     b"            if (held == null && cause == MarkerLeaseCause.Contended)\n"
      b"                throw new IOException(\"Another copy of the app is working on the list of updates waiting for the next \" +\n",
-     b"            IDisposable held = new MemoryStream();\n"
-     b"            if (held == null && LockHeldElsewhere(markerPath))\n"
+     b"            IDisposable held = new MemoryStream(); cause = MarkerLeaseCause.None; reason = \"\";\n"
+     b"            if (held == null && cause == MarkerLeaseCause.Contended)\n"
      b"                throw new IOException(\"Another copy of the app is working on the list of updates waiting for the next \" +\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
+     # Since the F-A57 rework a writer with no lease at all also breaks "no lease, no write": measured, the third label.
      ("module updates: the same module queued again while its first swap finishes is applied at the next launch",
-      "module updates: another module queued while a swap runs is applied at the next launch")),
+      "module updates: another module queued while a swap runs is applied at the next launch",
+      "module markers: an update mark with no lease to be had refuses and leaves the queue as it was")),
     ("pfhost: F-A33 the removal consumer lets the marker lock go before its snapshot again",
      PENDING_REMOVALS,
      b"            using (held) return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);\n",
@@ -35901,38 +35903,78 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      ("module removals: an uninstall queued while another completes runs at the next launch",
-      "module removals: a new uninstall of the same folder queued while the old one completes runs at the next launch")),
+      "module removals: a new uninstall of the same folder queued while the old one completes runs at the next launch",
+      "module markers: a removal mark or an Unmark with no lease to be had refuses and leaves the marker as it was")),
     ("pfhost: F-A33 an Unmark is written without the marker lock again",
      PENDING_REMOVALS,
      b'            using (Locked(markerPath, "an uninstall of this module may still run at the next start")) UnmarkLocked(moduleId, markerPath, beforeReRead);\n',
      b'            UnmarkLocked(moduleId, markerPath, beforeReRead);\n',
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
-     "module removals: an Unmark made while the consumer runs is not undone by its rewrite"),
+     ("module removals: an Unmark made while the consumer runs is not undone by its rewrite",
+      "module markers: a removal mark or an Unmark with no lease to be had refuses and leaves the marker as it was")),
     # F-A57 (F-A33's regression on master CI): a marker lock that could not be had is reported as held by another copy again,
     # so a marker this account cannot probe says "another copy holds it" instead of "could not be read".
+    # Re-pointed by the F-A57 rework: the wrong attribution now comes from skipping the read-only readability check, so a
+    # marker that cannot be probed reaches the lease and is reported by it instead of as "could not be read".
     ("pfhost: F-A57 removal: an unusable removal-marker lock is called another copy's again",
      PENDING_REMOVALS,
-     b"            if (held == null && PendingModuleUpdates.LockHeldElsewhere(markerPath))\n"
+     b"            if (ReadIds(markerPath) == null)\n"
      b"            {\n"
-     b"                if (log != null) log(\"another copy of the app holds the removal marker;",
-     b"            if (held == null)\n"
-     b"            {\n"
-     b"                if (log != null) log(\"another copy of the app holds the removal marker;",
+     b"                if (log != null) log(UnreadableMarkerLine);\n"
+     b"                return new List<string>();\n"
+     b"            }\n",
+     b"",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "removal: a launch whose removal marker cannot be probed says it could not be read and removes nothing"),
     ("pfhost: F-A57 update: an unusable update-marker lock is called another copy's again",
      PENDING_UPDATES,
-     b"            if (held == null && LockHeldElsewhere(markerPath))\n"
+     b"            if (ReadIds(markerPath) == null)\n"
      b"            {\n"
-     b"                if (log != null) log(\"another copy of the app holds the update marker;",
-     b"            if (held == null)\n"
-     b"            {\n"
-     b"                if (log != null) log(\"another copy of the app holds the update marker;",
+     b"                if (log != null) log(UnreadableMarkerLine);\n"
+     b"                return;\n"
+     b"            }\n",
+     b"",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "update: a launch whose update marker cannot be probed sweeps nothing"),
+    # F-A57 rework: each new branch put back to "proceed without a lease" (a1ce48dd's shape), one case each, run alone.
+    ("pfhost: F-A57 rework: an update mark proceeds without a lease again",
+     PENDING_UPDATES,
+     b"            if (held == null)\n"
+     b"                throw new IOException(\"The list of updates waiting for the next start could not be locked (\" + reason +\n"
+     b"                    \"), so this one was not queued.\");\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: an update mark with no lease to be had refuses and leaves the queue as it was"),
+    ("pfhost: F-A57 rework: a removal mark or an Unmark proceeds without a lease again",
+     PENDING_REMOVALS,
+     b"            if (held == null)\n"
+     b"                throw new IOException(\"The list of uninstalls waiting for the next start could not be locked (\" + reason + \"), so \" +\n"
+     b"                    consequence + \".\");\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: a removal mark or an Unmark with no lease to be had refuses and leaves the marker as it was"),
+    ("pfhost: F-A57 rework: the update launch swaps without a lease again",
+     PENDING_UPDATES,
+     b"                if (log != null) log(\"the update marker's lock could not be taken (\" + reason + \"); nothing is swapped or swept this launch\");\n"
+     b"                return;\n",
+     b"                ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);\n"
+     b"                return;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: a launch whose update-marker lease cannot be had defers the swap and names the lease file"),
+    ("pfhost: F-A57 rework: the removal launch removes without a lease again",
+     PENDING_REMOVALS,
+     b"                if (log != null) log(\"the removal marker's lock could not be taken (\" + reason + \"); nothing is removed this launch, and it is tried again at the next\");\n"
+     b"                return new List<string>();\n",
+     b"                return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: a launch whose removal-marker lease cannot be had defers the removal and names the lease file"),
     # F-A44: an incomplete weekly check says everything (or every pet) is current again.
     ("pfhost: F-A44 module: a check with a refused entry says everything is current again",
      os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
