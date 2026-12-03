@@ -3233,6 +3233,7 @@ WITNESSES += tuple(
         ("sender-refusal-cache-state", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
          'cache = SenderPublisherCache.Hit;', 'cache = SenderPublisherCache.Miss;',
          "SENDER_REFUSAL_CACHE_STATE: each original refusal records its coarse route and cache outcome once, including a cache hit"),
+        # Fail closed before the composed verifier can observe the live image.
         ("sender-wiring-process-binding", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
          'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
          'return observeCache is null && verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
