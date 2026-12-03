@@ -18,6 +18,24 @@ namespace DesktopAICompanion
 
         private static int Main()
         {
+            Run("AppPaths CoreTests data root isolation", TestCurrentDataRootIsolation);
+            if (Failures.Count == 0)
+                RunRegressionGroups();
+            return ReportResult();
+        }
+
+        private static void TestCurrentDataRootIsolation()
+        {
+            string installedRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesktopAICompanion");
+            string dataRoot = AppPaths.DataRoot;
+            AssertFalse(string.Equals(dataRoot, installedRoot, StringComparison.OrdinalIgnoreCase) ||
+                dataRoot.StartsWith(installedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
+                "CoreTests cannot run in the installed application's data directory.");
+        }
+
+        private static void RunRegressionGroups()
+        {
             _testRoot = Path.Combine(
                 Path.GetTempPath(),
                 "DesktopAICompanion.CoreTests-" + Guid.NewGuid().ToString("N"));
@@ -255,7 +273,10 @@ namespace DesktopAICompanion
                 try { Directory.Delete(_testRoot, true); }
                 catch { }
             }
+        }
 
+        private static int ReportResult()
+        {
             if (Failures.Count == 0)
             {
                 Console.WriteLine(

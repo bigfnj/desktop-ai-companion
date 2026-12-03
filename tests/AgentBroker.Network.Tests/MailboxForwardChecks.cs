@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentBroker.Core;
 using AgentBroker.Worker;
+using AgentBroker.Worker.Attachments;
 using AgentBroker.Worker.Security;
 
 internal static class MailboxForwardChecks
@@ -112,7 +113,7 @@ internal static class MailboxForwardChecks
         var file = Path.Combine(scratch, "mailbox-fixture.txt");
         File.WriteAllText(file, "Synthetic mailbox attachment");
         Guid id = Guid.NewGuid();
-        string envelope = a.Attachments!.Stage(id, "Fixture attachment", [file], out _);
+        string envelope = StageFixture(a.Attachments!, id, file, scratch, Console.WriteLine);
         a.Store.Send(sender.Address, reader.Address, id, envelope, null, 0, a.Store.BrokerId, SenderPrincipal.Unverified);
         check(a.Store.BeginDeliveryClaim() is null && a.Store.FindReceipt(id)?.Reason == SenderAdmission.PeerSupportRequired,
             "MAILBOX_NEW_BATCH_PROBES: a new batch cannot reuse capability evidence from a completed message");
@@ -128,6 +129,63 @@ internal static class MailboxForwardChecks
             File.ReadAllText(Path.Combine(b.Attachments.InboxFolder(a.Store.BrokerId, id), "0-mailbox-fixture.txt")) == "Synthetic mailbox attachment",
             "MAILBOX_ATTACHMENT_MANUAL: a staged synthetic file reaches the approved receiver and its envelope remains manual");
         await LegacyForwardAsync(scratch, identity, b, check);
+    }
+
+    // Stage intentionally replaces low-level IO errors at its public boundary. Keep the synchronous
+    // call's original exception sites for a failed fixture; emit no observations on success.
+    private static string StageFixture(AttachmentStore store, Guid id, string source, string scratch, Action<string> write)
+    {
+        int caller = Environment.CurrentManagedThreadId;
+        var storageErrors = new List<Exception>();
+        void OnThrow(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args)
+        {
+            if (Environment.CurrentManagedThreadId == caller &&
+                args.Exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                storageErrors.Add(args.Exception);
+        }
+
+        try
+        {
+            AppDomain.CurrentDomain.FirstChanceException += OnThrow;
+            try { return store.Stage(id, "Fixture attachment", [source], out _); }
+            finally { AppDomain.CurrentDomain.FirstChanceException -= OnThrow; }
+        }
+        catch (Exception error)
+        {
+            ScratchStorageDiagnostics.Report(write, "STAGE_PROBE", scratch, store.OutboxFolder(id),
+                () => string.Join(",", storageErrors.Where(ReachedStage).Append(error).Select(ScratchStorageDiagnostics.Site).Distinct()));
+            throw;
+        }
+
+        // Optional source metadata may be absent and handled inside its reader. Keep the errors
+        // that actually unwound to Stage, where the public storage exception replaced them.
+        static bool ReachedStage(Exception observed) => new System.Diagnostics.StackTrace(observed).GetFrames().Any(frame =>
+            frame.GetMethod() is { } method && method.DeclaringType == typeof(AttachmentStore) && method.Name == nameof(AttachmentStore.Stage));
+    }
+
+    internal static void CheckStageDiagnostics(string scratch, Action<bool, string> check)
+    {
+        string directory = Path.Combine(scratch, "stage-diagnostic-store");
+        using var store = new BrokerStore(directory);
+        var attachments = new AttachmentStore(directory, store, true);
+        string source = Path.Combine(scratch, "stage-diagnostic-fixture.txt");
+        File.WriteAllText(source, "Synthetic diagnostic control");
+        var output = new List<string>();
+        StageFixture(attachments, Guid.NewGuid(), source, scratch, output.Add);
+        check(output.Count == 0, "STORAGE_STAGE_QUIET: successful staging emits no storage diagnostic");
+
+        // This ordinary file occupies a fresh synthetic directory name. Stage wraps the storage exception.
+        Guid blocked = Guid.NewGuid();
+        string occupied = attachments.OutboxFolder(blocked);
+        using (new FileStream(occupied, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+        bool refused = false;
+        try { StageFixture(attachments, blocked, source, scratch, output.Add); }
+        catch (BrokerException error) when (error.Code == AttachmentCodes.StorageUnavailable) { refused = true; }
+        finally { File.Delete(occupied); }
+        check(refused && output.Count == 1 && ScratchStorageDiagnostics.IsFixtureReport(output[0], "STAGE_PROBE", scratch) &&
+            !output[0].Contains("AttachmentSource.ZoneOf/", StringComparison.Ordinal) &&
+            (output[0].Contains("IOException@", StringComparison.Ordinal) || output[0].Contains("InvalidDataException@", StringComparison.Ordinal)),
+            "STORAGE_STAGE_FAILURE: a wrapped synthetic staging refusal identifies the underlying storage failure");
     }
 
     // Keep the first positive observation fresh throughout the real TLS exchanges so only a new batch can invalidate it.

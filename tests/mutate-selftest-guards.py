@@ -707,6 +707,16 @@ CASES = (
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "AppPaths current-directory independence"),
 
+    # Only the guard sees the installed location. The effective AppPaths and the test's IO stay isolated.
+    ("CoreTests data root isolation: the current root resolves to the installed app's directory",
+     CORETESTS_PROGRAM, b"            string dataRoot = AppPaths.DataRoot;",
+     b"            string dataRoot = installedRoot;",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "AppPaths CoreTests data root isolation"),
+    ("CoreTests data root isolation: the resolved directory lies inside the installed data root",
+     CORETESTS_PROGRAM, b"            string dataRoot = AppPaths.DataRoot;",
+     b'            string dataRoot = Path.Combine(installedRoot, "nested");',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "AppPaths CoreTests data root isolation"),
+
     # Reminder: the parser's 'at' branch had no case while the detail line claimed it did (F194), and
     # the "not read on the caller's thread" check passed an inline read (F205).
     ("the reminder parser loses its 'at' branch",
@@ -34144,6 +34154,71 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: 1 an uninstall keeps the main file edited during its question'),
+    # ---- F-A56 ----
+    # CI runs --wpf-options-selftest without DESKTOP_AI_COMPANION_DATA_ROOT, and the catalog-uninstall pane legs refused to
+    # run there. They run on their own scratch library now; each case puts them back on the data root's. "F-A56:".
+    ("F-A56: the pane legs use the data root's library again",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     # Re-pointed (Codex B on 365a3407): the library is the owned root's.
+     b'                    string library = Path.Combine(ownedRoot, "companions");\n',
+     b'                    string library = AppPaths.LibraryPetsDirectory;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): the legs run on a private scratch library, not under the data root'),
+    ("F-A56: the library ignores the self-test's scratch library",
+     APPPATHS,
+     b'        public static string LibraryPetsDirectory { get { return LibraryOverrideForSelfTest ?? Path.Combine(DataRoot, "companions"); } }\n',
+     b'        public static string LibraryPetsDirectory { get { return Path.Combine(DataRoot, "companions"); } }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): the legs run on a private scratch library, not under the data root'),
+    ("F-A56: the cleanup removes the scratch root's parent",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'                    try { Directory.Delete(ownedRoot, true); } catch (Exception) { }\n',
+     b'                    try { Directory.Delete(Path.GetDirectoryName(ownedRoot), true); } catch (Exception) { }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a scratch directory beside the legs' own survives them"),
+    ('F-A56: the preflight finds any two folders apart',
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'            return !fa.StartsWith(fb, StringComparison.OrdinalIgnoreCase) && !fb.StartsWith(fa, StringComparison.OrdinalIgnoreCase);\n',
+     b'            return fa.Length > 0 || fb.Length > 0;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     (
+        'catalog uninstall (pane): TEMP and the data root are apart before any scratch is made',
+        'catalog uninstall (pane): the legs run on a private scratch library, not under the data root',
+     )),
+    ("F-A56: the neighbour's mark is written before its removal scope",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'            try\n'
+     b'            {\n'
+     b'                mark(marker);\n'
+     b'                beside();\n',
+     b'            mark(marker);\n'
+     b'            try\n'
+     b'            {\n'
+     b'                beside();\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): a neighbour whose mark cannot be written is still removed'),
+    ('F-A56: the neighbour is not removed after the legs',
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'                    if (Directory.Exists(path)) Directory.Delete(path, true);\n',
+     b'                    if (Directory.Exists(path) && path.Length < 0) Directory.Delete(path, true);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     (
+        'catalog uninstall (pane): a neighbour whose mark cannot be written is still removed',
+        'catalog uninstall (pane): the neighbouring scratch directory is removed after them',
+     )),
+    ("F-A56: the library is not the owned root's direct child",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'                    string library = Path.Combine(ownedRoot, "companions");\n',
+     b'                    string library = Path.Combine(ownedRoot, "companions", "nested");\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): the legs run on a private scratch library, not under the data root'),
     # ---- lane bl/c r15 ----
     # Codex B's review of b12744db (marathon-1201 tick round six): an unreached row is observed through its member folder
     # held as the library's own. "bl/c r15:" for one --only.
@@ -36014,16 +36089,18 @@ CASES += (
     # Not taken at all: acquiring and then dropping it would still wait for the consumer, which is the serialization itself.
     ("pfhost: F-A33 an update mark is written without the marker lock again",
      PENDING_UPDATES,
-     b"            IDisposable held = MarkerLock(markerPath);\n"
-     b"            if (held == null)\n"
+     b"            IDisposable held = MarkerLock(markerPath, out cause, out reason);\n"
+     b"            if (held == null && cause == MarkerLeaseCause.Contended)\n"
      b"                throw new IOException(\"Another copy of the app is working on the list of updates waiting for the next \" +\n",
-     b"            IDisposable held = new MemoryStream();\n"
-     b"            if (held == null)\n"
+     b"            IDisposable held = new MemoryStream(); cause = MarkerLeaseCause.None; reason = \"\";\n"
+     b"            if (held == null && cause == MarkerLeaseCause.Contended)\n"
      b"                throw new IOException(\"Another copy of the app is working on the list of updates waiting for the next \" +\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
+     # Since the F-A57 rework a writer with no lease at all also breaks "no lease, no write": measured, the third label.
      ("module updates: the same module queued again while its first swap finishes is applied at the next launch",
-      "module updates: another module queued while a swap runs is applied at the next launch")),
+      "module updates: another module queued while a swap runs is applied at the next launch",
+      "module markers: an update mark with no lease to be had refuses and leaves the queue as it was")),
     ("pfhost: F-A33 the removal consumer lets the marker lock go before its snapshot again",
      PENDING_REMOVALS,
      b"            using (held) return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);\n",
@@ -36040,14 +36117,109 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      ("module removals: an uninstall queued while another completes runs at the next launch",
-      "module removals: a new uninstall of the same folder queued while the old one completes runs at the next launch")),
+      "module removals: a new uninstall of the same folder queued while the old one completes runs at the next launch",
+      "module markers: a removal mark or an Unmark with no lease to be had refuses and leaves the marker as it was")),
     ("pfhost: F-A33 an Unmark is written without the marker lock again",
      PENDING_REMOVALS,
      b'            using (Locked(markerPath, "an uninstall of this module may still run at the next start")) UnmarkLocked(moduleId, markerPath, beforeReRead);\n',
      b'            UnmarkLocked(moduleId, markerPath, beforeReRead);\n',
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
-     "module removals: an Unmark made while the consumer runs is not undone by its rewrite"),
+     ("module removals: an Unmark made while the consumer runs is not undone by its rewrite",
+      "module markers: a removal mark or an Unmark with no lease to be had refuses and leaves the marker as it was")),
+    # F-A57 (F-A33's regression on master CI): a marker lock that could not be had is reported as held by another copy again,
+    # so a marker this account cannot probe says "another copy holds it" instead of "could not be read".
+    # Re-pointed by the F-A57 rework: the wrong attribution now comes from skipping the read-only readability check, so a
+    # marker that cannot be probed reaches the lease and is reported by it instead of as "could not be read".
+    ("pfhost: F-A57 removal: an unusable removal-marker lock is called another copy's again",
+     PENDING_REMOVALS,
+     b"            if (!PendingModuleUpdates.MarkerReadable(markerPath))\n"
+     b"            {\n"
+     b"                if (log != null) log(UnreadableMarkerLine);\n"
+     b"                return new List<string>();\n"
+     b"            }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "removal: a launch whose removal marker cannot be probed says it could not be read and removes nothing"),
+    ("pfhost: F-A57 update: an unusable update-marker lock is called another copy's again",
+     PENDING_UPDATES,
+     b"            if (!MarkerReadable(markerPath))\n"
+     b"            {\n"
+     b"                if (log != null) log(UnreadableMarkerLine);\n"
+     b"                return;\n"
+     b"            }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update: a launch whose update marker cannot be probed sweeps nothing"),
+    # F-A57 rework, Codex A's sharing finding: the pre-lease readability probe shares reading only again (58cdd7ed's ReadIds),
+    # so a writer holding the lease is refused its write and delete while the probe's handle is open, and a marker a leased
+    # writer holds open is called unreadable on both launch paths.
+    ("pfhost: F-A57 probe: the readability probe shares reading only again",
+     PENDING_UPDATES,
+     b"                return new FileStream(markerPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);\n",
+     b"                return new FileStream(markerPath, FileMode.Open, FileAccess.Read, FileShare.Read);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     # Declared, measured four-label set: one guard, the shared open's share mode, covers both orders Codex A replayed for
+     # the launch probe, and both orders for the Modules pane's IsMarked and IsStaged, which read through the same open.
+     ("module markers: a leased writer's write and delete succeed while the readability probe's handle is open",
+      "module markers: the readability probe and both launches read a marker while a leased writer holds an open handle on it",
+      "module markers: IsMarked answers while a leased writer holds the removal marker open",
+      "module markers: IsStaged answers while a leased writer holds the update marker open")),
+    # The Modules pane's queries outside the lease, each put back to ReadIds' read that shares reading only (58cdd7ed's
+    # shape), one case each, run alone.
+    ("pfhost: F-A57 IsMarked: IsMarked reads the removal marker sharing reading only again",
+     PENDING_REMOVALS,
+     b"            List<string> marked = PendingModuleUpdates.ReadMarkerShared(markerPath, whileOpen);\n",
+     b"            List<string> marked = ReadIds(markerPath);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: IsMarked answers while a leased writer holds the removal marker open"),
+    ("pfhost: F-A57 IsStaged: IsStaged reads the update marker sharing reading only again",
+     PENDING_UPDATES,
+     b"            List<string> ids = ReadMarkerShared(markerPath, whileOpen);\n",
+     b"            List<string> ids = ReadIds(markerPath);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: IsStaged answers while a leased writer holds the update marker open"),
+    # F-A57 rework: each new branch put back to "proceed without a lease" (a1ce48dd's shape), one case each, run alone.
+    ("pfhost: F-A57 rework: an update mark proceeds without a lease again",
+     PENDING_UPDATES,
+     b"            if (held == null)\n"
+     b"                throw new IOException(\"The list of updates waiting for the next start could not be locked (\" + reason +\n"
+     b"                    \"), so this one was not queued.\");\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: an update mark with no lease to be had refuses and leaves the queue as it was"),
+    ("pfhost: F-A57 rework: a removal mark or an Unmark proceeds without a lease again",
+     PENDING_REMOVALS,
+     b"            if (held == null)\n"
+     b"                throw new IOException(\"The list of uninstalls waiting for the next start could not be locked (\" + reason + \"), so \" +\n"
+     b"                    consequence + \".\");\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: a removal mark or an Unmark with no lease to be had refuses and leaves the marker as it was"),
+    ("pfhost: F-A57 rework: the update launch swaps without a lease again",
+     PENDING_UPDATES,
+     b"                if (log != null) log(\"the update marker's lock could not be taken (\" + reason + \"); nothing is swapped or swept this launch\");\n"
+     b"                return;\n",
+     b"                ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);\n"
+     b"                return;\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: a launch whose update-marker lease cannot be had defers the swap and names the lease file"),
+    ("pfhost: F-A57 rework: the removal launch removes without a lease again",
+     PENDING_REMOVALS,
+     b"                if (log != null) log(\"the removal marker's lock could not be taken (\" + reason + \"); nothing is removed this launch, and it is tried again at the next\");\n"
+     b"                return new List<string>();\n",
+     b"                return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     "module markers: a launch whose removal-marker lease cannot be had defers the removal and names the lease file"),
     # F-A44: an incomplete weekly check says everything (or every pet) is current again.
     ("pfhost: F-A44 module: a check with a refused entry says everything is current again",
      os.path.join(REPO, "src", "dotNet", "StartUp.cs"),

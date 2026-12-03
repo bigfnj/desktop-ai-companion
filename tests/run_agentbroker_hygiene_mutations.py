@@ -60,6 +60,8 @@ class Witness:
             return "AgentBroker.CodexDesktopAdapter.dll"
         if self.source.startswith("tests/AgentBroker.Core.Tests/"):
             return "AgentBroker.Core.Tests.dll"
+        if self.source.startswith("tests/AgentBroker.Network.Tests/"):
+            return "AgentBroker.Network.Tests.dll"
         return "AgentBroker.Worker.Tests.dll" if self.source.startswith("tests/AgentBroker.Worker.Tests/") else "AgentBroker.Core.dll" if self.source.startswith("src/AgentBroker.Core/") else "AgentBroker.Worker.dll"
 
 
@@ -3295,6 +3297,26 @@ WITNESSES += (
             "MAILBOX_HOLD_EXPIRES: the original deadline ends an unsupported hold without forwarding or restarting its lifetime"),
 )
 EXPECTED_COUNTS[("network", MAILBOX_NETWORK_GROUP)] = 19
+
+# The two capture controls use synthetic filesystem fixtures and start no listener.
+STORAGE_DIAGNOSTIC_GROUP = ("--storage-diagnostics-only",)
+EXPECTED_COUNTS[("network", STORAGE_DIAGNOSTIC_GROUP)] = 2
+EXPECTED_COUNTS[("worker", STORAGE_DIAGNOSTIC_GROUP)] = 2
+WITNESSES += (
+    Witness("storage-diagnostic-stage-suppressed", "tests/AgentBroker.Network.Tests/MailboxForwardChecks.cs",
+            "network", STORAGE_DIAGNOSTIC_GROUP,
+            (('ScratchStorageDiagnostics.Report(write, "STAGE_PROBE"', 'ScratchStorageDiagnostics.Report(_ => { }, "STAGE_PROBE"', 1),),
+            "STORAGE_STAGE_FAILURE: a wrapped synthetic staging refusal identifies the underlying storage failure"),
+    Witness("storage-diagnostic-stage-handled-lookup", "tests/AgentBroker.Network.Tests/MailboxForwardChecks.cs",
+            "network", STORAGE_DIAGNOSTIC_GROUP,
+            (("method.DeclaringType == typeof(AttachmentStore) && method.Name == nameof(AttachmentStore.Stage)",
+              "method.DeclaringType is not null", 1),),
+            "STORAGE_STAGE_FAILURE: a wrapped synthetic staging refusal identifies the underlying storage failure"),
+    Witness("storage-diagnostic-held-suppressed", "tests/AgentBroker.Worker.Tests/LocalOutputFileChecks.cs",
+            "worker", STORAGE_DIAGNOSTIC_GROUP,
+            (('ScratchStorageDiagnostics.Report(diagnostic, "HELD_PROBE"', 'ScratchStorageDiagnostics.Report(_ => { }, "HELD_PROBE"', 1),),
+            "STORAGE_HELD_FAILURE: an unavailable synthetic directory identifies the failed held-path check"),
+)
 
 ATTACHMENT_ROOT_GROUP = ("--attachment-root-policy-only",)
 WITNESSES += (Witness("attachment-root-ordinary-create", ATTACHMENT_STORE, "worker", ATTACHMENT_ROOT_GROUP,

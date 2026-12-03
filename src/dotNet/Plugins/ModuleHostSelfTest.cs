@@ -770,6 +770,11 @@ namespace DesktopAICompanion.Plugins
                 string updateMarker = Path.Combine(denied, "pending-module-updates.txt");
                 File.WriteAllLines(removalMarker, new[] { "first", "second" });
                 File.WriteAllLines(updateMarker, new[] { "marked" });
+                // Each marker's lock lease file is there too, as after any earlier launch (CrossSessionLock leaves it): under
+                // the deny it cannot be opened, so each lock is unusable without being held by anyone (F-A57). Without them
+                // a lock taken here would CREATE its lease file, which the deny does not stop, and the case would not arise.
+                File.WriteAllText(removalMarker + ".lock", "");
+                File.WriteAllText(updateMarker + ".lock", "");
                 // A module the removal marker names, and an installed module whose verified update the update marker names,
                 // staged longer ago than the age limit: what an "empty" update marker lets the strand sweep delete.
                 string firstModule = Path.Combine(modulesRoot, "first");

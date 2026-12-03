@@ -59,18 +59,7 @@ internal static class LocalOutputFileChecks
 
         // ---- The held directory (step 2) ----
         string plain = Case(root, "held-plain");
-        string canonRoot = "";
-        bool heldPlain = Safe("HELD_PLAIN", () =>
-        {
-            using (var held = LocalOutputFile.OpenHeldDirectory(plain, null, out string canon, out string volume))
-                if (held.IsInvalid || !string.Equals(canon, plain, StringComparison.OrdinalIgnoreCase) ||
-                    !volume.StartsWith(@"\\?\Volume{", StringComparison.Ordinal)) return false;
-            using (var held = LocalOutputFile.OpenHeldDirectory(root, null, out canonRoot, out _))
-            {
-                Console.WriteLine("NOTE: LOCAL_OUTPUT_ROOT_SPELLING=" + (string.Equals(canonRoot, root, StringComparison.Ordinal) ? "exact" : "case-variant"));
-                return !held.IsInvalid && string.Equals(canonRoot, root, StringComparison.OrdinalIgnoreCase);
-            }
-        });
+        bool heldPlain = HeldPlain(root, plain, Console.WriteLine, out string canonRoot, Console.WriteLine);
         check(heldPlain, "LOCAL_OUTPUT_HELD_PLAIN: an owned plain directory opens as the held directory, proves local and pins its own path");
 
         string reparseCase = Case(root, "held-reparse"), reparseTarget = Sub(reparseCase, "target");
@@ -516,6 +505,57 @@ internal static class LocalOutputFileChecks
                 (error.InnerException is { } inner ? " inner " + inner.GetType().Name + ": " + inner.Message : ""));
             return null;
         }
+    }
+
+    // Preserve the named assertion and observe only an already-refused test operation.
+    private static bool HeldPlain(string root, string plain, Action<string> diagnostic, out string canonRoot, Action<string>? note = null)
+    {
+        canonRoot = "";
+        string directory = plain;
+        string predicate = "";
+        bool accepted;
+        Exception? refusal = null;
+        try
+        {
+            using (var held = LocalOutputFile.OpenHeldDirectory(plain, null, out string canon, out string volume))
+            {
+                if (held.IsInvalid) predicate = "invalid-plain-handle";
+                else if (!string.Equals(canon, plain, StringComparison.OrdinalIgnoreCase)) predicate = "plain-canonical-mismatch";
+                else if (!volume.StartsWith(@"\\?\Volume{", StringComparison.Ordinal)) predicate = "volume-form-mismatch";
+            }
+            accepted = predicate.Length == 0;
+            if (accepted)
+            {
+                directory = root;
+                using var held = LocalOutputFile.OpenHeldDirectory(root, null, out canonRoot, out _);
+                note?.Invoke("NOTE: LOCAL_OUTPUT_ROOT_SPELLING=" + (string.Equals(canonRoot, root, StringComparison.Ordinal) ? "exact" : "case-variant"));
+                if (held.IsInvalid) predicate = "invalid-root-handle";
+                else if (!string.Equals(canonRoot, root, StringComparison.OrdinalIgnoreCase)) predicate = "root-canonical-mismatch";
+                accepted = predicate.Length == 0;
+            }
+        }
+        catch (Exception error)
+        {
+            accepted = false;
+            refusal = error;
+            note?.Invoke("NOTE: HELD_PLAIN read threw " + error.GetType().Name + ": " + error.Message);
+        }
+        if (!accepted)
+            ScratchStorageDiagnostics.Report(diagnostic, "HELD_PROBE", root, directory,
+                () => refusal is null ? predicate : ScratchStorageDiagnostics.Site(refusal));
+        return accepted;
+    }
+
+    internal static void CheckHeldDiagnostics(string root, Action<bool, string> check)
+    {
+        string present = Case(root, "held-diagnostic-control");
+        var output = new List<string>();
+        bool healthy = HeldPlain(root, present, output.Add, out _);
+        check(healthy && output.Count == 0, "STORAGE_HELD_QUIET: an ordinary held directory emits no storage diagnostic");
+        bool rejected = !HeldPlain(root, Path.Combine(present, "absent"), output.Add, out _);
+        check(rejected && output.Count == 1 && ScratchStorageDiagnostics.IsFixtureReport(output[0], "HELD_PROBE", root) &&
+            output[0].Contains("LocalOutputFile.OpenHeldDirectory/", StringComparison.Ordinal),
+            "STORAGE_HELD_FAILURE: an unavailable synthetic directory identifies the failed held-path check");
     }
 
     // Every read inside a check is wrapped, so an unexpected exception makes the check false instead of escaping unnamed.

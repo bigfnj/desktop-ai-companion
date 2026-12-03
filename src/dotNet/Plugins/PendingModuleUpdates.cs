@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 
@@ -99,11 +102,18 @@ namespace DesktopAICompanion.Plugins
         internal static void MarkForUpdate(string moduleId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(moduleId)) return;
-            // The marker's writers and its launch consumer take turns, across instances (marathon 2026-12-01, F-A33).
-            IDisposable held = MarkerLock(markerPath);
-            if (held == null)
+            // The marker's writers and its launch consumer take turns, across instances (marathon 2026-12-01, F-A33). No
+            // lease, no write (F-A57 rework, the lead's ruling): a lease another copy holds and one that cannot be had at all
+            // each refuse with their own message, and nothing is written without it.
+            MarkerLeaseCause cause;
+            string reason;
+            IDisposable held = MarkerLock(markerPath, out cause, out reason);
+            if (held == null && cause == MarkerLeaseCause.Contended)
                 throw new IOException("Another copy of the app is working on the list of updates waiting for the next " +
                     "start, so this one was not queued. Try the update again in a moment.");
+            if (held == null)
+                throw new IOException("The list of updates waiting for the next start could not be locked (" + reason +
+                    "), so this one was not queued.");
             using (held) MarkForUpdateLocked(moduleId, markerPath, beforeReRead);
         }
 
@@ -113,16 +123,84 @@ namespace DesktopAICompanion.Plugins
         /// while the consumer was swapping (another module, or the same module again once its first swap had landed) saw
         /// its line erased when the consumer rewrote or deleted the marker from its old snapshot: the next launch applied
         /// nothing and the payload was stranded. Codex A's alpha-twice case: an id-only reconciliation cannot tell the second
-        /// alpha request from the first, so the writes are serialized instead. Null when it could not be had in time.
+        /// alpha request from the first, so the writes are serialized instead. Null when it could not be had in time, with
+        /// <paramref name="cause"/> and <paramref name="reason"/> saying why (F-A57 rework).
         /// </summary>
-        internal static IDisposable MarkerLock(string markerPath)
+        internal static IDisposable MarkerLock(string markerPath, out MarkerLeaseCause cause, out string reason)
         {
-            return DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
-                DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleUpdateMarker", markerPath),
-                markerPath, MarkerLockTimeoutMilliseconds);
+            return MarkerLease.TryAcquire("ModuleUpdateMarker", markerPath, MarkerLockTimeoutMilliseconds, out cause, out reason);
         }
 
         internal const int MarkerLockTimeoutMilliseconds = 10000;
+
+        /// <summary>The consumer's one line for a marker this account cannot read: nothing is swapped or swept.</summary>
+        internal const string UnreadableMarkerLine = "the update marker could not be read; nothing is swapped or swept this launch";
+
+        /// <summary>
+        /// Whether a pending-module marker can be read, asked before its lease is taken (F-A57 rework, Codex A). The probe opens
+        /// it for reading while sharing read, write and delete, and closes it at once, so neither it nor a writer that holds the
+        /// lease refuses the other. ReadIds' ReadAllLines shares reading only: called outside the lease it denied a leased
+        /// writer's WriteAllLines or Delete, and it called a marker the writer held open unreadable. A missing file or folder is
+        /// readable (nothing is pending), as ReadIds treats it. Shared by the update and removal consumers; the queue itself is
+        /// read again under the lease.
+        /// </summary>
+        internal static bool MarkerReadable(string markerPath)
+        {
+            try
+            {
+                using (FileStream probe = OpenMarkerProbe(markerPath))
+                    if (probe != null) probe.ReadByte();
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>The readability probe's handle, or null when the marker or its folder is missing. Separate so the self-test
+        /// can hold it open across a leased writer's write and delete.</summary>
+        internal static FileStream OpenMarkerProbe(string markerPath)
+        {
+            try
+            {
+                return new FileStream(markerPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+
+        /// <summary>
+        /// A marker's lines for a query made OUTSIDE the lease (the Modules pane's IsStaged and IsMarked; F-A57, Codex A's
+        /// sharing finding): read through the readability probe's open, which shares read, write and delete, so a query never
+        /// refuses a leased writer's WriteAllLines or Delete, and a marker a leased writer holds open still reads. An empty
+        /// list for no marker (a missing file or folder), NULL for one that exists and cannot be read, as ReadIds answers.
+        /// <paramref name="whileOpen"/> runs with the handle still open, after the read: the self-test's seam, null otherwise.
+        /// </summary>
+        internal static List<string> ReadMarkerShared(string markerPath, Action whileOpen)
+        {
+            FileStream shared;
+            try { shared = OpenMarkerProbe(markerPath); }
+            catch (Exception) { return null; }
+            using (shared)
+            {
+                var lines = new List<string>();
+                if (shared != null)
+                {
+                    try
+                    {
+                        using (var reader = new StreamReader(shared, Encoding.UTF8, true, 1024, true))
+                        {
+                            string line;
+                            while ((line = reader.ReadLine()) != null) lines.Add(line);
+                        }
+                    }
+                    catch (Exception) { return null; }
+                }
+                if (whileOpen != null) whileOpen();
+                return lines;
+            }
+        }
 
         private static void MarkForUpdateLocked(string moduleId, string markerPath, Action beforeReRead)
         {
@@ -153,8 +231,16 @@ namespace DesktopAICompanion.Plugins
 
         internal static bool IsStaged(string moduleId, string markerPath, string stagingRoot)
         {
+            return IsStaged(moduleId, markerPath, stagingRoot, null);
+        }
+
+        /// <summary>IsStaged with the self-test's seam: <paramref name="whileOpen"/> runs while the marker's shared handle
+        /// is open. A query outside the lease, so it reads through <see cref="ReadMarkerShared"/>, never ReadIds' read that
+        /// shares reading only and refused a leased writer (F-A57, Codex A).</summary>
+        internal static bool IsStaged(string moduleId, string markerPath, string stagingRoot, Action whileOpen)
+        {
             if (!ModuleUpdateDirectories.IsValidName(moduleId)) return false;
-            List<string> ids = ReadIds(markerPath);
+            List<string> ids = ReadMarkerShared(markerPath, whileOpen);
             if (ids == null) return false;
             bool marked = false;
             foreach (string id in ids)
@@ -193,10 +279,25 @@ namespace DesktopAICompanion.Plugins
         {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33), so a sibling's update queued meanwhile
             // waits and lands after the rewrite, for the next launch, instead of being erased by it.
-            IDisposable held = MarkerLock(markerPath);
-            if (held == null)
+            // A marker this account cannot read first, through the sharing probe (F-A57 rework): its single "could not be read"
+            // line, and nothing else is tried, the lease included. The queue itself is read again under the lease.
+            if (!MarkerReadable(markerPath))
+            {
+                if (log != null) log(UnreadableMarkerLine);
+                return;
+            }
+            // No lease, no swap or sweep (the lead's ruling): the cause comes from the acquisition itself.
+            MarkerLeaseCause cause;
+            string reason;
+            IDisposable held = MarkerLock(markerPath, out cause, out reason);
+            if (held == null && cause == MarkerLeaseCause.Contended)
             {
                 if (log != null) log("another copy of the app holds the update marker; nothing is swapped or swept this launch");
+                return;
+            }
+            if (held == null)
+            {
+                if (log != null) log("the update marker's lock could not be taken (" + reason + "); nothing is swapped or swept this launch");
                 return;
             }
             using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);
@@ -423,6 +524,135 @@ namespace DesktopAICompanion.Plugins
             catch { return null; }
             // Keep each record exactly as written. A blank or padded record cannot authorize an update.
             return new List<string>(lines);
+        }
+    }
+
+    /// <summary>Why a pending-module marker's lease could not be had (F-A57 rework).</summary>
+    internal enum MarkerLeaseCause
+    {
+        /// <summary>The lease was taken.</summary>
+        None,
+        /// <summary>Another process holds it: the Global mutex timed out, or the lease file stayed in use (a sharing
+        /// violation) until the timeout.</summary>
+        Contended,
+        /// <summary>It cannot be had at all: the lease file could not be created or opened for any other reason.</summary>
+        Unavailable,
+    }
+
+    /// <summary>
+    /// The pending-module markers' lease, with the CAUSE of a failure (marathon 2026-12-01, F-A57 rework). The algorithm is
+    /// ModuleKit's CrossSessionLock, unchanged: a Global mutex with a current-user ACL when the Global namespace allows one,
+    /// then the same-directory lease file, held FileShare.None for the whole operation. CrossSessionLock answers null for a
+    /// timed-out mutex and for a lease file it could not open alike, and the probe 1201-pfhost first added to tell them apart
+    /// opened the file a second time and held nothing (Codex A). It is HOST-ONLY on purpose: CrossSessionLock.cs compiles
+    /// into ModuleKit, which ships in every module's zip, so a change there would stale them all; its other callers keep it.
+    /// </summary>
+    internal static class MarkerLease
+    {
+        private const int RetryMilliseconds = 25;
+        private const int SharingViolation = 32;   // ERROR_SHARING_VIOLATION; no byte-range lock is taken on a lease file
+
+        internal static IDisposable TryAcquire(string category, string markerPath, int timeoutMilliseconds,
+            out MarkerLeaseCause cause, out string reason)
+        {
+            cause = MarkerLeaseCause.None;
+            reason = null;
+            string lockPath = markerPath + ".lock";
+            Stopwatch stopwatch = Stopwatch.StartNew();
+            IDisposable mutexLease = null;
+            Mutex mutex = null;
+            try
+            {
+                string name = DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName(category, markerPath);
+                bool created;
+                try { mutex = MutexAcl.Create(false, name, out created, CurrentUserMutexSecurity()); }
+                catch (UnauthorizedAccessException) { mutex = MutexAcl.OpenExisting(name, MutexRights.Synchronize | MutexRights.Modify); }
+                bool acquired;
+                try { acquired = mutex.WaitOne(timeoutMilliseconds); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired)
+                {
+                    mutex.Dispose();
+                    cause = MarkerLeaseCause.Contended;
+                    reason = "another copy holds its lock";
+                    return null;
+                }
+                mutexLease = new MutexLease(mutex);
+            }
+            catch (Exception ex) when (!(ex is OutOfMemoryException))
+            {
+                // The Global namespace refused a mutex: the lease file alone is the cross-session fail-safe, as in
+                // CrossSessionLock.
+                if (mutex != null && mutexLease == null) mutex.Dispose();
+                mutexLease = null;
+            }
+
+            while (true)
+            {
+                try
+                {
+                    string directory = Path.GetDirectoryName(Path.GetFullPath(lockPath));
+                    if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                    var file = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
+                    return new CompositeLease(file, mutexLease);
+                }
+                catch (IOException ex) when ((ex.HResult & 0xFFFF) == SharingViolation)
+                {
+                    if (stopwatch.ElapsedMilliseconds >= timeoutMilliseconds)
+                    {
+                        if (mutexLease != null) mutexLease.Dispose();
+                        cause = MarkerLeaseCause.Contended;
+                        reason = "another copy holds " + lockPath;
+                        return null;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    if (mutexLease != null) mutexLease.Dispose();
+                    cause = MarkerLeaseCause.Unavailable;
+                    reason = lockPath + ": " + ex.Message;
+                    return null;
+                }
+                long left = timeoutMilliseconds - stopwatch.ElapsedMilliseconds;
+                Thread.Sleep((int)Math.Max(1, Math.Min(RetryMilliseconds, left)));
+            }
+        }
+
+        private static MutexSecurity CurrentUserMutexSecurity()
+        {
+            SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
+            if (user == null)
+                throw new UnauthorizedAccessException("The current Windows user has no security identifier.");
+            var security = new MutexSecurity();
+            security.AddAccessRule(new MutexAccessRule(user, MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
+            return security;
+        }
+
+        private sealed class MutexLease : IDisposable
+        {
+            private Mutex _mutex;
+            public MutexLease(Mutex mutex) { _mutex = mutex; }
+            public void Dispose()
+            {
+                Mutex mutex = Interlocked.Exchange(ref _mutex, null);
+                if (mutex == null) return;
+                try { mutex.ReleaseMutex(); }
+                finally { mutex.Dispose(); }
+            }
+        }
+
+        private sealed class CompositeLease : IDisposable
+        {
+            private IDisposable _file;
+            private IDisposable _mutex;
+            public CompositeLease(IDisposable file, IDisposable mutex) { _file = file; _mutex = mutex; }
+            public void Dispose()
+            {
+                IDisposable file = Interlocked.Exchange(ref _file, null);
+                IDisposable mutex = Interlocked.Exchange(ref _mutex, null);
+                try { if (file != null) file.Dispose(); }
+                finally { if (mutex != null) mutex.Dispose(); }
+            }
         }
     }
 }

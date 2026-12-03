@@ -3805,6 +3805,16 @@ foreach ($name in @('Check catalog.json still describes the committed content',
     Assert-True ($step.Count -eq 1 -and $step[0] -cmatch ('(?m)^' + [regex]::Escape($moduleSelfTestCondition) + '[ \t]*\r?$')) (
         "build.yml runs '$name' after a published-module freshness failure")
 }
+
+# F-A55: these checks can run after a prior failure, and their own failures must still count.
+# The NuGet pack and upload steps already reject suppression in Test-NuGetBuildWorkflow.
+foreach ($name in @('Check catalog.json still describes the committed content',
+                    'Check the module template still scaffolds a module that builds',
+                    'Install WiX and build the MSI')) {
+    $step = @($buildWorkflowSteps | Where-Object { $_ -cmatch ('\A ' + [regex]::Escape($name) + '\r?\n') })
+    Assert-True ($step.Count -eq 1 -and $step[0] -notmatch '(?m)^        (?:continue-on-error|"continue-on-error"|''continue-on-error'')[ \t]*:') (
+        "build.yml keeps a failure of '$name' as a job failure")
+}
 # Recorded lexical cases for this closed source policy, not a complete multiline or YAML class proof.
 # Opaque block data stays opaque; unsupported flow, quoted continuations and comment boundaries are
 # judged by the samples below. They are data, not executable workflow commands or Build arguments.
@@ -5994,6 +6004,14 @@ Assert-True (("Invoke-Git @('commit', '-q', '-m'" -cmatch "Invoke-Git @\('commit
 # and is not what this catches.
 $w2CoreSource = (@(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests\DesktopAICompanion.CoreTests') -Filter '*.cs' -File |
     Sort-Object Name | ForEach-Object { Remove-LineComments (Get-Content -LiteralPath $_.FullName -Raw) })) -join "`n"
+# F-R1: an isolation failure still makes the executable exit 1 if the other groups run afterwards.
+# Check Main's order and the condition on the call, including its return after either outcome.
+$coreMain = Get-MethodBody $w2CoreSource 'private static int Main()'
+$coreIsolationOrder = '\Aprivate static int Main\(\)\s*\{\s*' +
+    'Run\("AppPaths CoreTests data root isolation",\s*TestCurrentDataRootIsolation\);\s*' +
+    'if\s*\(\s*Failures\.Count\s*==\s*0\s*\)\s*(?:RunRegressionGroups\(\);|\{\s*RunRegressionGroups\(\);\s*\})\s*' +
+    'return\s+ReportResult\(\);\s*\}\s*\z'
+Assert-True ($coreMain -cmatch $coreIsolationOrder) 'F-R1: CoreTests runs regression groups only after the isolation guard succeeds'
 $w2CoreGroups = @([regex]::Matches($w2CoreSource, '(?m)^\s*(?:private |internal |public )?static void (Test\w+)\(\)') |
     ForEach-Object { $_.Groups[1].Value })
 $w2CoreRegistered = @([regex]::Matches($w2CoreSource, '(?m)^\s*Run\("[^"\r\n]+", (Test\w+)\);') | ForEach-Object { $_.Groups[1].Value })
