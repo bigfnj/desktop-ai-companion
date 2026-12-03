@@ -5,7 +5,7 @@ using AgentBroker.Worker;
 
 internal static class BuildIdentityChecks
 {
-    internal static void CheckMetadata(Action<bool, string> check)
+    internal static void RunMetadata(Action<bool, string> check)
     {
         const string digest = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
         const string parent = "0123456789abcdef0123456789abcdef01234567";
