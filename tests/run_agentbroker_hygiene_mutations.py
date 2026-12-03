@@ -3237,6 +3237,12 @@ WITNESSES += tuple(
          'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
          'return observeCache is null && verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
          "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
+        # DECISIONS 93: the permissive form of the same wiring, restored from before d60e069b and re-pointed for observeCache.
+        # Trusting this process's stale-lifetime image without verifying it must fail the binding check.
+        ("sender-wiring-stale-image-trusted", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
+         'return verify is not null && ((peer.ProcessId == Environment.ProcessId && peer.StartFileTime == 1) || VerifyRunningSenderImage(peer, verify, publishers, observeCache));',
+         "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
         # A lifetime mismatch ends before the cache. The refusal must report that boundary accurately.
         ("sender-refusal-stale-cache", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
          'if (created == 0 || CodexImageFile.Created(process) != created) return false;',
