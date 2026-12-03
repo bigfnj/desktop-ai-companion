@@ -1315,7 +1315,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         {
             // Java's numeric reader strips only U+0000 through U+0020. Each of these
             // larger separators makes the padded spelling a string. ASCII space is the numeric control.
-            var paddingCases = new[] { " ", "\u0085", "\u00a0", "\u2007", "\u3000", "\u2028" };
+            var paddingCases = new[] { " ", "\u0085", "\u00a0", "\u2007", "\u3000", "\u2028", "\u2029" };
             CheckRawLiterals(paddingCases.SelectMany(padding => new[] { padding + "0x1p4", "0x1p4" + padding,
                 padding + "0x1p4" + padding }), true);
         }
@@ -1385,8 +1385,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 XDocument actions = BuildActions();
                 actions.Root.Element("ActionList").Add(S("Action", A("Name", "0x1p4"), A("Type", "Stay"),
                     A("Duration", "${'0x1p4'}"), S("Animation", Pose("/p.png", 1))));
+                actions.Descendants("Action").First().Add(S("ActionReference", A("Name", "0x1p4")));
                 fixture.Actions(actions);
                 XDocument output = fixture.Convert();
+                Require(NamedNode(output, "Composite").Descendants(Ns + "child").Any(child => (string)child.Attribute("animation") == "0x1p4"),
+                    "the exclusion fixture must emit the hex-looking action name as a child reference");
                 XElement script = NamedNode(output, "0x1p4").Element(Ns + "act").Element(Ns + "param");
                 Require((string)script.Attribute("cache") == "action" && ((string)script.Attribute("value")).Contains("0x1p4")
                     && HexTokenCount(output) == 0, "a name or script string acquired the literal feature");
