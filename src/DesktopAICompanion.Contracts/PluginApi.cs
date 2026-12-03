@@ -1405,6 +1405,24 @@ namespace DesktopAICompanion.Modules
         System.Threading.Tasks.Task<CatalogListing> FetchCatalogListingAsync(string kind);
     }
 
+    /// <summary>Optional catalog operations for a button a module contributes during Init. The host starts
+    /// the bound operation only when dispatching that module's action. A module can keep InvokeAsync
+    /// for older hosts. A listing includes refused entries, as for ICatalogListing.</summary>
+    public interface IPaneCatalogActions
+    {
+        void BindListing(PaneAction action, string kind,
+            Func<System.Threading.Tasks.Task<CatalogListing>, System.Threading.Tasks.Task<string>> show);
+
+        /// <summary>The host snapshots the checked IDs on the action's list card before starting.
+        /// Each receive gets verified bytes or a failure, in order, on the UI context. The host
+        /// calls finish once for every started batch, including a partial batch on cancellation
+        /// or receipt failure, then disposes it even if finish throws.</summary>
+        void BindSelectedDownloads<TBatch>(PaneAction action, string kind,
+            Func<IReadOnlyList<string>, TBatch> begin,
+            Func<TBatch, string, byte[], Exception, System.Threading.Tasks.Task> receive,
+            Func<TBatch, System.Threading.Tasks.Task<string>> finish) where TBatch : class, IDisposable;
+    }
+
     /// <summary>One read of the catalog for one kind: what is offered, and what was refused.</summary>
     public sealed class CatalogListing
     {

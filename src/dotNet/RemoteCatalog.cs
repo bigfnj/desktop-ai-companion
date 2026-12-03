@@ -240,7 +240,7 @@ namespace DesktopAICompanion
     {
         internal ProxySignInWithheldException(System.Net.Http.HttpRequestException inner)
             : base("A proxy on this network asks for a Windows sign-in, which this download does not send: the app sends it only from " +
-                   "its own Check, Install and Update buttons",
+                   "catalog buttons that explicitly request it",
                    inner, System.Net.HttpStatusCode.ProxyAuthenticationRequired) { }
     }
 
@@ -646,7 +646,7 @@ namespace DesktopAICompanion
             "https://raw.githubusercontent.com/bigfnj/desktop-ai-companion/master/catalog.json";
 
         private const int MaximumCatalogBytes = 512 * 1024;
-        private const int MaximumEntries = 512;
+        internal const int MaximumEntries = 512;
         // Ceiling for a catalog's animation/sound counts. The largest shipped companion carries 1133
         // animations, so this is roughly 9x the real maximum: generous enough never to refuse a real pet,
         // tight enough that a malformed entry is refused rather than rendered.
@@ -756,8 +756,8 @@ namespace DesktopAICompanion
             return FetchSharedAsync(false, cancellationToken);
         }
 
-        /// <summary>As above; <paramref name="proxySignIn"/> is true only for the host's own Check button (N-audit-1106-387).</summary>
-        private static async Task<RemoteCatalog> FetchSharedAsync(bool proxySignIn, CancellationToken cancellationToken)
+        /// <summary>A host-dispatched interactive catalog operation can opt into proxy authentication.</summary>
+        internal static async Task<RemoteCatalog> FetchSharedAsync(bool proxySignIn, CancellationToken cancellationToken)
         {
             lock (SharedLock)
             {
@@ -905,8 +905,8 @@ namespace DesktopAICompanion
             return DownloadVerifiedAsync(url, sha256, maximumBytes, null, false, cancellationToken);
         }
 
-        /// <summary>As above, for the host's own Install and Update buttons, which pass <paramref name="proxySignIn"/> true
-        /// (N-audit-1106-387, revised): the one asset download that may send the user's Windows sign-in to a proxy.</summary>
+        /// <summary>The host's install and update buttons and an explicitly bound module catalog download can set
+        /// <paramref name="proxySignIn"/> for this verified asset.</summary>
         public static Task<byte[]> DownloadVerifiedAsync(
             string url,
             string sha256,

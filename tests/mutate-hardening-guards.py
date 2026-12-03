@@ -1573,14 +1573,8 @@ CASES = (
     (
         "the browse verb bypasses RemoteCatalogClient's shared copy",
         os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
-        b"        public async System.Threading.Tasks.Task<IReadOnlyList<CatalogItem>> FetchCatalogItemsAsync(string kind)\n"
-        b"        {\n"
-        b"            RemoteCatalog catalog = await RemoteCatalogClient\n"
-        b"                .FetchSharedAsync(System.Threading.CancellationToken.None)\n",
-        b"        public async System.Threading.Tasks.Task<IReadOnlyList<CatalogItem>> FetchCatalogItemsAsync(string kind)\n"
-        b"        {\n"
-        b"            RemoteCatalog catalog = await RemoteCatalogClient\n"
-        b"                .FetchAsync(System.Threading.CancellationToken.None)\n",
+        b'            CatalogListing listing = await FetchCatalogListingAsync(kind).ConfigureAwait(false);\n',
+        b'            CatalogListing listing = CatalogForModules.ListingFrom(await RemoteCatalogClient.FetchAsync(CancellationToken.None), kind);\n',
         "read RemoteCatalogClient's shared copy",
     ),
     # F329: the third foreground read is the answer again.
@@ -3619,10 +3613,33 @@ CASES = (
     (
         "fortunes-index: Download releases the folder watcher before its own rebuild",
         FORTUNES_MODULE,
-        b"                await RebuildEngineAsync(IndexChange.Packs);   // the new packs join the pool (and the smart index) right away\n",
-        b"                ownWrites.Dispose();\n"
-        b"                await RebuildEngineAsync(IndexChange.Packs);   // the new packs join the pool (and the smart index) right away\n",
+        b"OwnWrites = BeginOwnFolderWrites()",
+        b"OwnWrites = null",
         "Download holds the folder watcher off from before its first write until after its own rebuild",
+    ),
+    (
+        "catalog-click: batch completion moves off the exceptional path",
+        os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.CatalogActions.cs"),
+        b"finally { result = await finish(batch); }",
+        b"finally { } result = await finish(batch);",
+        "Download holds the folder watcher off from before its first write",
+    ),
+    # The invariant reads the C# call site directly. Keep this source-only mutant out of builds.
+    (
+        "catalog-click: the dispatch refusal compares owners directly again",
+        os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.CatalogActions.cs"),
+        b"!SameCatalogOwner(binding.Owner, ModuleOwningPane(pane)) || (binding.NeedsSelection && checkedIds == null))\n"
+        b"                return null;",
+        b"binding.Owner != ModuleOwningPane(pane) || (binding.NeedsSelection && checkedIds == null))\n"
+        b"                return null;\n#error Source-only catalog dispatch mutation",
+        "catalog click dispatch refuses a missing or mismatched owner before granting a click",
+    ),
+    (
+        "catalog-click: all actions consult the view lifetime before the click",
+        os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+        b"if (boundCatalogAction && lifetime.IsCancellationRequested) return;\n                if (!btn.IsEnabled) return;",
+        b"if (lifetime.IsCancellationRequested) return;\n                if (!btn.IsEnabled) return;",
+        "only a bound catalog action consults the view lifetime",
     ),
     # Import stops taking the bracket at all.
     (
@@ -4583,8 +4600,8 @@ CASES = (
         "abi-pane-actions: the host stops implementing ICatalogListing",
         COMPANION_HOST_CS,
         # Re-pointed by lane feature/host-abi-180: IHostCredentials now follows ICatalogListing on the class line.
-        b"    internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials\n",
-        b"    internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, IHostCredentials\n",
+        b"    internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials, IPaneCatalogActions\n",
+        b"    internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, IHostCredentials, IPaneCatalogActions\n",
         "abi-pane-actions: ICatalogListing is its own interface",
     ),
     (
@@ -4655,8 +4672,8 @@ CASES = (
     (
         "abi180: the host stops implementing IHostCredentials",
         COMPANION_HOST_CS,
-        b"    internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials\n",
-        b"    internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing\n",
+        b"    internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials, IPaneCatalogActions\n",
+        b"    internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IPaneCatalogActions\n",
         "abi180: IHostCredentials is its own interface",
     ),
     (
@@ -7400,8 +7417,8 @@ CASES = (
     # N-audit-1106-216: Download selected writes over a refused pack in place again; Available online stops labelling it.
     ('lane bl/d r2: Download selected overwrites a refused pack in place (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
-     b'                        if (write == PackWrite.Leave)\n',
-     b'                        if (false)\n',
+     b'                    if (write == PackWrite.Leave)\n',
+     b'                    if (false)\n',
      'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
     ('lane bl/d r2: Available online lists a refused pack as an ordinary download (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
@@ -7411,14 +7428,14 @@ CASES = (
     # Point 6 (Codex bdd89f78): a new pack is written in place again instead of create-new.
     ('lane bl/d rw2 point 6: Download selected writes a new pack over whatever appeared (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
-     b'                            await WriteNewPackAsync(destination, bytes, _shutdown.Token);\n',
-     b'                            await File.WriteAllBytesAsync(destination, bytes, _shutdown.Token);\n',
+     b'                        await WriteNewPackAsync(destination, bytes, _shutdown.Token);\n',
+     b'                        await File.WriteAllBytesAsync(destination, bytes, _shutdown.Token);\n',
      'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
     # Round 4 (Codex d4443cdc, point b): the repair reads the live set again instead of the digests shown at the press.
     ('lane bl/d r4: Download selected reads the live digest set during its downloads (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
-     b'                Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);\n',
-     b'                Dictionary<string, string> shown = (Dictionary<string, string>)_refusedOnDisk;\n',
+     b'            Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);\n',
+     b'            Dictionary<string, string> shown = (Dictionary<string, string>)_refusedOnDisk;\n',
      'lane bl/d r2: Download selected binds each repair to the digest shown when it was pressed'),
     # ---- lane bl/f ----
     # The Teams caption reader focuses the region it reads before each read: something a meeting participant could see.

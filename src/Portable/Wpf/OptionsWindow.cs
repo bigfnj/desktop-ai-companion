@@ -855,6 +855,8 @@ namespace DesktopAICompanion.Wpf
     internal sealed class PaneView : IDisposable
     {
         private readonly OptionsPane _pane;
+        private readonly Plugins.CompanionHost _catalogHost;
+        private System.Threading.CancellationTokenSource _actionLifetime;
         /// <summary>Rebuild this pane; answers whether it ran. See <see cref="ShellPane.RequestReload"/>.</summary>
         private Func<bool> _requestReload;
         private readonly Action _notifyDirty;
@@ -1046,9 +1048,11 @@ namespace DesktopAICompanion.Wpf
         /// <summary>Messages to redisplay on this build's action rows; null on an ordinary build.</summary>
         private Dictionary<string, string> _actionMessages;
 
-        public PaneView(OptionsPane pane, Action requestReload = null, Action notifyDirty = null)
+        public PaneView(OptionsPane pane, Action requestReload = null, Action notifyDirty = null,
+            Plugins.CompanionHost catalogHost = null)
         {
             _pane = pane; _notifyDirty = notifyDirty;
+            _catalogHost = catalogHost ?? (Program.Mainthread != null ? Program.Mainthread.Host : null);
             // A caller that cannot decline: its rebuild always ran. This is every self-test fixture.
             if (requestReload != null) _requestReload = delegate { requestReload(); return true; };
         }
@@ -1522,8 +1526,17 @@ namespace DesktopAICompanion.Wpf
                 if (_disposed) return;
                 _disposed = true;
             }
+            RetireActions();
             DetachInfoNotifications();
             _infoBlocks.Clear();
+        }
+
+        private void RetireActions()
+        {
+            if (_actionLifetime == null) return;
+            _actionLifetime.Cancel();
+            _actionLifetime.Dispose();
+            _actionLifetime = null;
         }
 
         private void DetachInfoNotifications()
@@ -1546,6 +1559,8 @@ namespace DesktopAICompanion.Wpf
         public FrameworkElement Build()
         {
             if (_disposed) throw new ObjectDisposedException("PaneView");
+            RetireActions();
+            _actionLifetime = new System.Threading.CancellationTokenSource();
             _infoBlocks.Clear();
             _readers.Clear();
             _secretIds.Clear();
@@ -1997,6 +2012,7 @@ namespace DesktopAICompanion.Wpf
             IReadOnlyList<ListItem> items = null;
             try { if (lc.LoadItems != null) items = lc.LoadItems(); } catch { items = null; }
 
+            var rows = new List<KeyValuePair<ListItem, CheckBox>>();
             if (items == null || items.Count == 0)
             {
                 inner.Children.Add(BuildEmptyHint(string.IsNullOrEmpty(lc.EmptyHint) ? "Nothing here yet." : lc.EmptyHint));
@@ -2005,7 +2021,6 @@ namespace DesktopAICompanion.Wpf
             {
                 // One checkbox per item, built once and reused by the filter (rebuilding on every keystroke
                 // would drop the live checked state the module tracks between pane reloads).
-                var rows = new List<KeyValuePair<ListItem, CheckBox>>();
                 // The element the filter shows or hides for each box: the box itself, or the row that holds it
                 // beside its detail (host 1.4.0), which must go with it.
                 var shownAs = new Dictionary<CheckBox, FrameworkElement>();
@@ -2256,7 +2271,13 @@ namespace DesktopAICompanion.Wpf
                 inner.Children.Add(new Separator { Margin = new Thickness(0, 6, 0, 4) });
                 foreach (PaneAction a in lc.Actions)
                     if (a != null && (a.InvokeAsync != null || a.InvokeWithPendingAsync != null))
-                        inner.Children.Add(BuildActionRow(a, "list " + (lc.Title ?? "")));
+                        inner.Children.Add(BuildActionRow(a, "list " + (lc.Title ?? ""), null, () =>
+                        {
+                            var ids = new List<string>();
+                            foreach (var pair in rows)
+                                if (pair.Value.IsChecked == true) ids.Add((string)pair.Value.Tag);
+                            return ids;
+                        }));
             }
 
             return NewCard(inner, lc.Title);
@@ -2375,8 +2396,11 @@ namespace DesktopAICompanion.Wpf
         /// to (<see cref="ActionMessageKey"/>).</param>
         /// <param name="cardLive">The row's card's <see cref="SettingField.CardEnabledWhen"/>, when it has one, as for
         /// <see cref="BuildRow"/>: a row greyed inside a card that is itself greyed is already dimmed by the card's body.</param>
-        private FrameworkElement BuildActionRow(PaneAction action, string scope, Func<bool> cardLive = null)
+        private FrameworkElement BuildActionRow(PaneAction action, string scope, Func<bool> cardLive = null,
+            Func<IReadOnlyList<string>> checkedIds = null)
         {
+            var lifetime = _actionLifetime.Token;
+            bool boundCatalogAction = _catalogHost?.IsBoundCatalogAction(action) == true;
             var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3), LastChildFill = true };
             // MinWidth, not Width: a fixed 150 clipped every label longer than it, so the Remembrance card
             // offered a button reading "Browse for whisper-cli.." with the rest of the word cut off.
@@ -2396,6 +2420,7 @@ namespace DesktopAICompanion.Wpf
                 // 1.4.0). A button in a card greyed by CardEnabledWhen is disabled through its panel, and a click
                 // that arrives anyway -- a raised event, a UI automation Invoke racing the greying -- must not run
                 // an action the card says is not used. It also closes a second run while the first is working.
+                if (boundCatalogAction && lifetime.IsCancellationRequested) return;
                 if (!btn.IsEnabled) return;
                 btn.IsEnabled = false;
                 status.Text = "working…";
@@ -2407,11 +2432,18 @@ namespace DesktopAICompanion.Wpf
                 // Same precedence shape as LoadPending over Load in Build().
                 try
                 {
-                    result = action.InvokeWithPendingAsync != null
-                        ? await action.InvokeWithPendingAsync(Collect()) ?? ""
-                        : action.InvokeAsync != null ? await action.InvokeAsync() ?? "" : "";
+                    if (boundCatalogAction)
+                    {
+                        var click = _catalogHost.CatalogClickFor(_pane, action, checkedIds, lifetime);
+                        result = click == null ? "" : await click.RunAsync() ?? "";
+                    }
+                    else
+                        result = action.InvokeWithPendingAsync != null
+                            ? await action.InvokeWithPendingAsync(Collect()) ?? ""
+                            : action.InvokeAsync != null ? await action.InvokeAsync() ?? "" : "";
                 }
                 catch (Exception ex) { result = "failed: " + ex.Message; }
+                if (boundCatalogAction && lifetime.IsCancellationRequested) return;
                 // RevealsPath: the return value is a file to show in Explorer, not a message. Empty, or
                 // already carrying a ✓/✗ marker, means the action chose to report the ordinary way instead
                 // (it had no path to give), so it passes through untouched. Anything else is checked and

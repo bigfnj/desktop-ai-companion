@@ -29,7 +29,7 @@ namespace DesktopAICompanion.Plugins
     {
         // Directory was here, assigned once and read by nothing: Loaded is private to this type, and
         // its only consumers are ShutdownAll (Module, Alc) and the Modules projection (Module).
-        private sealed class Loaded { public IModule Module; public ModuleLoadContext Alc; public string Folder; public string Id; }
+        private sealed class Loaded { public IModule Module; public ModuleLoadContext Alc; public string Folder; public string Id; public Action RetireCatalog; }
         private readonly List<Loaded> _loaded = new List<Loaded>();
         private readonly List<ModuleLoadFailure> _failures = new List<ModuleLoadFailure>();
 
@@ -216,7 +216,8 @@ namespace DesktopAICompanion.Plugins
                             else attributing.RollBackModuleInit();
                         }
                     }
-                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId });
+                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId,
+                        RetireCatalog = attributing == null ? (Action)null : () => attributing.RetireCatalogOwner(a.InitOwner) });
                     PublishSnapshot();
                     count++;
                     if (log != null) log("module loaded: " + a.LoadSummary);
@@ -331,6 +332,7 @@ namespace DesktopAICompanion.Plugins
         {
             foreach (Loaded l in _loaded)
             {
+                l.RetireCatalog?.Invoke();
                 try { l.Module.Shutdown(); }
                 catch (Exception ex)
                 {
