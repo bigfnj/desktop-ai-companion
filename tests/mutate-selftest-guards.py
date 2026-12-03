@@ -34010,8 +34010,9 @@ CASES += (
     # run there. They run on their own scratch library now; each case puts them back on the data root's. "F-A56:".
     ("F-A56: the pane legs use the data root's library again",
      os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
-     b'            string library = Path.Combine(scratch, "companions");\n',
-     b'            string library = AppPaths.LibraryPetsDirectory;\n',
+     # Re-pointed (Codex B on 365a3407): the library is the owned root's.
+     b'                    string library = Path.Combine(ownedRoot, "companions");\n',
+     b'                    string library = AppPaths.LibraryPetsDirectory;\n',
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      'catalog uninstall (pane): the legs run on a private scratch library, not under the data root'),
@@ -34022,6 +34023,23 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      'catalog uninstall (pane): the legs run on a private scratch library, not under the data root'),
+    ("F-A56: the cleanup removes the scratch root's parent",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'                    try { Directory.Delete(ownedRoot, true); } catch (Exception) { }\n',
+     b'                    try { Directory.Delete(Path.GetDirectoryName(ownedRoot), true); } catch (Exception) { }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a scratch directory beside the legs' own survives them"),
+    ('F-A56: the preflight finds any two folders apart',
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'            return !fa.StartsWith(fb, StringComparison.OrdinalIgnoreCase) && !fb.StartsWith(fa, StringComparison.OrdinalIgnoreCase);\n',
+     b'            return fa.Length > 0 || fb.Length > 0;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     (
+        'catalog uninstall (pane): TEMP and the data root are apart before any scratch is made',
+        'catalog uninstall (pane): the legs run on a private scratch library, not under the data root',
+     )),
     # ---- lane bl/c r15 ----
     # Codex B's review of b12744db (marathon-1201 tick round six): an unreached row is observed through its member folder
     # held as the library's own. "bl/c r15:" for one --only.

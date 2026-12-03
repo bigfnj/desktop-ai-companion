@@ -1765,7 +1765,8 @@ namespace DesktopAICompanion
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 
             sb.AppendLine(ok ? "RESULT=PASS" : "RESULT=FAIL");
-            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-wpf-options-selftest.txt"), sb.ToString()); } catch { }
+            // TEMP made again first: the result is written even if a leg (or a mutant of one) removed TEMP itself.
+            try { Directory.CreateDirectory(Path.GetTempPath()); File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-wpf-options-selftest.txt"), sb.ToString()); } catch { }
             Console.Out.Write(sb.ToString());
             return ok;
         }

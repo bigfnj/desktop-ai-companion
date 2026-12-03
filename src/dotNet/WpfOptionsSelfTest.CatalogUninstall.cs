@@ -21,22 +21,59 @@ namespace DesktopAICompanion
         private static bool CatalogUninstallLegs(StringBuilder sb)
         {
             bool ok = true;
-            string scratch = Path.Combine(Path.GetTempPath(), "dp-wpf-catalog-library-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            string library = Path.Combine(scratch, "companions");
-            AppPaths.LibraryOverrideForSelfTest = library;
-            // The legs' library is the scratch one, and not under the data root at all (F-A56): what they write and delete
-            // can never be the user's library, overridden data root or not.
-            string dataRootFull = Path.GetFullPath(AppPaths.DataRoot).TrimEnd('\\') + "\\";
-            string libraryFull = Path.GetFullPath(library).TrimEnd('\\') + "\\";
-            bool libraryOutsideDataRoot = !libraryFull.StartsWith(dataRootFull, StringComparison.OrdinalIgnoreCase) &&
-                !dataRootFull.StartsWith(libraryFull, StringComparison.OrdinalIgnoreCase);
-            bool isolated = libraryOutsideDataRoot && string.Equals(AppPaths.LibraryPetsDirectory, library, StringComparison.Ordinal);
-            ok &= Check(sb, "catalog uninstall (pane): the legs run on a private scratch library, not under the data root (" + library + ")", isolated);
-            if (!isolated)
+            string temp = Path.GetTempPath(), dataRoot = AppPaths.DataRoot;
+            // Preflight, before anything is allocated (Codex B's review of 365a3407): TEMP, where the scratch is made, and the
+            // data root must be apart, neither inside the other. WITNESS: a TEMP inside the data root is refused.
+            bool apart = FoldersApart(temp, dataRoot);
+            ok &= Check(sb, "catalog uninstall (pane): TEMP and the data root are apart before any scratch is made (" + temp +
+                "; WITNESS a TEMP inside the data root is refused)", apart && !FoldersApart(Path.Combine(dataRoot, "temp"), dataRoot));
+            if (!apart) return ok;
+            // A scratch directory beside the legs' own, made first: it must survive them.
+            DirectoryInfo neighbour = Directory.CreateTempSubdirectory("dp-wpf-catalog-neighbour-");
+            File.WriteAllText(Path.Combine(neighbour.FullName, "neighbour.txt"), "kept");
+            try
             {
-                AppPaths.LibraryOverrideForSelfTest = null;
-                return ok;
+                // The legs' own scratch root: an exclusive allocation, a new directory under a name no one else holds. One
+                // scope from here covers the library override and the root's removal, which is of that root only.
+                string ownedRoot = Directory.CreateTempSubdirectory("dp-wpf-catalog-library-").FullName;
+                try
+                {
+                    string library = Path.Combine(ownedRoot, "companions");
+                    AppPaths.LibraryOverrideForSelfTest = library;
+                    // The root that is removed is what is graded: apart from the data root, with the library inside it, and
+                    // the library the one the app now uses.
+                    bool isolated = FoldersApart(ownedRoot, dataRoot) && !FoldersApart(library, ownedRoot) &&
+                        string.Equals(AppPaths.LibraryPetsDirectory, library, StringComparison.Ordinal);
+                    ok &= Check(sb, "catalog uninstall (pane): the legs run on a private scratch library, not under the data root (" + library + ")", isolated);
+                    if (isolated) ok &= CatalogUninstallLegsIn(sb, library);
+                }
+                finally
+                {
+                    AppPaths.LibraryOverrideForSelfTest = null;
+                    try { Directory.Delete(ownedRoot, true); } catch (Exception) { }
+                    ok &= Check(sb, "catalog uninstall (pane): the legs' own scratch root was removed (" + ownedRoot + ")", !Directory.Exists(ownedRoot));
+                }
             }
+            finally
+            {
+                bool neighbourKept = File.Exists(Path.Combine(neighbour.FullName, "neighbour.txt"));
+                try { Directory.Delete(neighbour.FullName, true); } catch (Exception) { }
+                ok &= Check(sb, "catalog uninstall (pane): a scratch directory beside the legs' own survives them (" + neighbour.FullName + ")", neighbourKept);
+            }
+            return ok;
+        }
+
+        /// <summary>Whether two folders are apart: neither is the other or inside it (full paths, case-insensitive).</summary>
+        private static bool FoldersApart(string a, string b)
+        {
+            string fa = Path.GetFullPath(a).TrimEnd('\\') + "\\", fb = Path.GetFullPath(b).TrimEnd('\\') + "\\";
+            return !fa.StartsWith(fb, StringComparison.OrdinalIgnoreCase) && !fb.StartsWith(fa, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>The legs themselves, on <paramref name="library"/>, which the app's library override names.</summary>
+        private static bool CatalogUninstallLegsIn(StringBuilder sb, string library)
+        {
+            bool ok = true;
             const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
             const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
             var created = new List<string>();
@@ -254,10 +291,7 @@ namespace DesktopAICompanion
                 foreach (string dir in created) { try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch (Exception) { } }
                 bool gone = true;
                 foreach (string dir in created) if (Directory.Exists(dir)) gone = false;
-                AppPaths.LibraryOverrideForSelfTest = null;
-                // The scratch library and the lease folder beside it (<library>.locks) go with it.
-                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch (Exception) { }
-                ok &= Check(sb, "catalog uninstall (pane): the legs' library folders were removed", gone && !Directory.Exists(scratch));
+                ok &= Check(sb, "catalog uninstall (pane): the legs' library folders were removed", gone);
             }
             return ok;
         }
