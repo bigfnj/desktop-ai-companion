@@ -65,6 +65,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "explicit-pack-metadata", Run = (Action)ExplicitPackMetadata },
                 new { Name = "java-hex-literals", Run = (Action)JavaHexLiterals },
                 new { Name = "java-whitespace-literals", Run = (Action)JavaWhitespaceLiterals },
+                new { Name = "hex-literal-sites", Run = (Action)HexLiteralSites },
+                new { Name = "hex-literal-exclusions", Run = (Action)HexLiteralExclusions },
+                new { Name = "hex-literal-members", Run = (Action)HexLiteralMembers },
                 new { Name = "declaration-order", Run = (Action)DeclarationOrder },
                 new { Name = "missing-add-false", Run = (Action)MissingAddFalse },
                 new { Name = "duplicate-root-last-definition", Run = (Action)DuplicateRoot },
@@ -1308,18 +1311,26 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
         private static void JavaHexLiterals()
         {
-            CheckRawLiterals(new[] { "2f", "0x1p4", "-0X1.8P-4F", "+0x.8p+2d" });
+            CheckRawLiterals(new[] { "2f" }, false);
+            CheckRawLiterals(new[] { "0x1p4", "-0X1.8P-4F", "+0x.8p+2d", "0x1p99999", "0x1p-99999" }, true);
         }
 
         private static void JavaWhitespaceLiterals()
         {
             // Java's numeric reader strips only U+0000 through U+0020. Each of these
             // larger separators makes the padded spelling a string. ASCII space is the numeric control.
-            var paddingCases = new[] { " ", "\u0085", "\u00a0", "\u2007", "\u3000", "\u2028" };
-            CheckRawLiterals(paddingCases.Select(padding => padding + "0x1p4" + padding));
+            var paddingCases = new[] { " ", "\u0085", "\u00a0", "\u2007", "\u3000", "\u2028", "\u2029" };
+            CheckRawLiterals(paddingCases.SelectMany(padding => new[] { padding + "0x1p4", "0x1p4" + padding,
+                padding + "0x1p4" + padding }), true);
         }
 
-        private static void CheckRawLiterals(IEnumerable<string> literals)
+        private static int HexTokenCount(XDocument member)
+        {
+            return member.Root.Element(Ns + "header").Element(Ns + "features").Value.Split(' ')
+                .Count(token => token == "hex-literals");
+        }
+
+        private static void CheckRawLiterals(IEnumerable<string> literals, bool needsHex)
         {
             foreach (string literal in literals)
                 using (var fixture = new Fixture())
@@ -1330,10 +1341,81 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                         A("Speed", literal), A("Duration", "${Speed*2}"), S("Animation", Pose("/p.png", 1))));
                     fixture.Actions(actions);
                     XDocument document = fixture.Convert();
+                    Require(HexTokenCount(document) == (needsHex ? 1 : 0), "wrong hex-literals count for '" + literal + "'");
                     Require(Bound(NamedNode(document, "Composite").Element(Ns + "act"), "param", "Duration") == literal,
                         "the standard literal changed during conversion");
                     Require(Bound(NamedNode(document, "Pace").Element(Ns + "act"), "param", "Speed") == literal,
                         "the custom literal changed during conversion");
+                }
+        }
+
+        // One qualifying value per document, so a parameter cannot hide a missing binding or vice versa.
+        private static void HexLiteralSites()
+        {
+            foreach (string site in new[] { "act", "child", "behaviour" })
+                foreach (string name in new[] { "TargetX", "Speed" })
+                    foreach (string literal in new[] { "0x1p4", " -0X1.8P-4F ", "+0x.8p+2d" })
+                        CheckHexLiteralSite(site, name, literal);
+        }
+
+        private static void CheckHexLiteralSite(string site, string name, string literal)
+        {
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions(), behaviours = BuildBehaviors();
+                XElement composite = actions.Descendants("Action").First();
+                XElement walk = actions.Descendants("Action").Single(a => (string)a.Attribute("Name") == "Walk");
+                XElement target = site == "child" ? walk : composite;
+                target.SetAttributeValue("Speed", "2");
+                target.SetAttributeValue("Duration", "${Speed*2}");
+                XElement source = site == "act" ? composite : site == "child" ? composite.Element("ActionReference")
+                    : behaviours.Descendants("Behavior").First();
+                source.SetAttributeValue(name, literal);
+                fixture.Actions(actions);
+                fixture.Behaviors(behaviours);
+                XDocument output = fixture.Convert();
+                int matching = output.Descendants(Ns + (site == "act" ? "param" : "bind"))
+                    .Count(p => p.Parent.Name == Ns + site && (string)p.Attribute("name") == name
+                        && (string)p.Attribute("value") == literal && (string)p.Attribute("cache") == "none");
+                Require(matching == 1 && HexTokenCount(output) == 1, "missing hex literal at " + site + "/" + name + " for '" + literal + "'");
+            }
+        }
+
+        private static void HexLiteralExclusions()
+        {
+            CheckRawLiterals(new[] { "0x10", "0x1p", "0x.p2", "0x1p4!", "value 0x1p4", "2.5e3D" }, false);
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions();
+                actions.Root.Element("ActionList").Add(S("Action", A("Name", "0x1p4"), A("Type", "Stay"),
+                    A("Duration", "${'0x1p4'}"), S("Animation", Pose("/p.png", 1))));
+                actions.Descendants("Action").First().Add(S("ActionReference", A("Name", "0x1p4")));
+                fixture.Actions(actions);
+                XDocument output = fixture.Convert();
+                Require(NamedNode(output, "Composite").Descendants(Ns + "child").Any(child => (string)child.Attribute("animation") == "0x1p4"),
+                    "the exclusion fixture must emit the hex-looking action name as a child reference");
+                XElement script = NamedNode(output, "0x1p4").Element(Ns + "act").Element(Ns + "param");
+                Require((string)script.Attribute("cache") == "action" && ((string)script.Attribute("value")).Contains("0x1p4")
+                    && HexTokenCount(output) == 0, "a name or script string acquired the literal feature");
+            }
+        }
+
+        private static void HexLiteralMembers()
+        {
+            foreach (string tagged in new[] { "A", "B" })
+                using (var fixture = new Fixture())
+                {
+                    fixture.Member("B");
+                    XDocument actions = BuildActions();
+                    XElement action = actions.Descendants("Action").First();
+                    action.SetAttributeValue("Duration", "0x1p4");
+                    action.SetAttributeValue("TargetX", "0x1p1");
+                    fixture.Write("img/" + tagged + "/conf/actions.xml", actions.ToString());
+                    fixture.Write("img/" + tagged + "/conf/behaviors.xml", BuildBehaviors().ToString());
+                    XDocument a = fixture.Convert("A");
+                    XDocument b = XDocument.Load(Path.Combine(fixture.Output, "B", "animations.xml"));
+                    Require(HexTokenCount(a) == (tagged == "A" ? 1 : 0) && HexTokenCount(b) == (tagged == "B" ? 1 : 0),
+                        "hex-literals must appear exactly once on " + tagged + " alone");
                 }
         }
 

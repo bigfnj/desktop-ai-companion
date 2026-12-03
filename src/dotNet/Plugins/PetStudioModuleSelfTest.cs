@@ -370,6 +370,9 @@ namespace DesktopAICompanion.Plugins
             app.Sort(StringComparer.Ordinal);
             string studioText = string.Join(" ", studio), appText = string.Join(" ", app);
             bool ok = Check(sb, "WITNESS the app runs tick-clock companions in this build (" + appText + ")", app.Contains(CompanionFormatFeatures.Tick));
+            ok &= Check(sb, "the format defines hex-literals", CompanionFormatFeatures.IsDefined("hex-literals"));
+            ok &= Check(sb, "the host accepts hex-literals", app.Contains("hex-literals"));
+            ok &= Check(sb, "the loaded Studio accepts hex-literals", studio.Contains("hex-literals"));
             ok &= Check(sb, "Studio's supported feature set is the app's (app: " + appText + "; studio: " + studioText + ")",
                 studioText == appText);
             return ok;

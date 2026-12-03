@@ -32,6 +32,7 @@ namespace DesktopAICompanion
             supported.Add(Statements);
             // 'pages' runs: Xml.ReadImages stages every page's cells into the one sprite store, in tile order.
             supported.Add(Pages);
+            supported.Add(HexLiterals);
         }
 
         static partial void CheckRuntimeClass(string embeddedClass, ref bool runs)

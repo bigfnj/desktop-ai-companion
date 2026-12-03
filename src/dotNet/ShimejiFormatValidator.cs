@@ -49,9 +49,13 @@ namespace DesktopAICompanion
         /// name before the schema, instead of failing on an element its schema has never heard of.</summary>
         public const string Pages = "pages";
 
+        /// <summary>Literal action parameters and bindings can preserve Java hexadecimal floating-point spellings,
+        /// including padding whose interpretation differs between earlier hosts.</summary>
+        public const string HexLiterals = "hex-literals";
+
         /// <summary>Every token the format defines. A token outside this list belongs to a newer format.</summary>
         public static readonly string[] All =
-            { Tick, Actions, Behaviours, Expressions, Packs, Social, Lifecycle, Windows, Hotspots, Variables, Wav, Statements, Pages };
+            { Tick, Actions, Behaviours, Expressions, Packs, Social, Lifecycle, Windows, Hotspots, Variables, Wav, Statements, Pages, HexLiterals };
 
         /// <summary>What this build accepts: the tokens its token hook registers (the app's runtime, or Studio's copy of
         /// the app's list), none in the converter, which implements no hook. A companion that uses anything else is

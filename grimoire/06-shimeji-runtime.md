@@ -38,6 +38,7 @@ schema validation.
 | `wav` | a named clip's `format` attribute, so its bytes may be a RIFF/WAVE (section 3) |
 | `statements` | the statement grammar and extended object model of SafeExpression (section 6, **Statements**) |
 | `pages` | `<image><pages>`: a tick sheet on more than one page, each of its own cell size (section 3) |
+| `hex-literals` | Java hexadecimal floating-point spellings in literal action parameters and bindings. A bare `0x1p4` is 16. The same spelling surrounded by nonbreaking spaces is text, including the spaces. |
 
 A token becomes "known" only in the host build whose runtime implements it, so no build accepts a companion it cannot
 run.
