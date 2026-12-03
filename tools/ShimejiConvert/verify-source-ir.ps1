@@ -1,7 +1,13 @@
 ﻿#requires -Version 5.1
-[CmdletBinding()]
-param([switch]$Mutate, [string[]]$Only = @('*'), [switch]$PrepareOnly, [switch]$CheckClassicContinuation,
-    [string]$ScratchRoot = [IO.Path]::GetTempPath(), [string]$DataRoot)
+[CmdletBinding(DefaultParameterSetName = 'Verify')]
+param(
+    [Parameter(ParameterSetName = 'Inventory', Mandatory = $true)][switch]$CheckAnchors,
+    [Parameter(ParameterSetName = 'Verify')][switch]$Mutate,
+    [Parameter(ParameterSetName = 'Verify')][string[]]$Only = @('*'),
+    [Parameter(ParameterSetName = 'Verify')][switch]$PrepareOnly,
+    [Parameter(ParameterSetName = 'Verify')][switch]$CheckClassicContinuation,
+    [Parameter(ParameterSetName = 'Verify')][string]$ScratchRoot = [IO.Path]::GetTempPath(),
+    [Parameter(ParameterSetName = 'Verify')][string]$DataRoot)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -41,47 +47,51 @@ function Assert-SafePath([string]$Path, [string]$Boundary, [bool]$InspectLinks =
     }
     return $full
 }
-$ScratchRoot = [IO.Path]::GetFullPath($ScratchRoot)
-[void](Assert-SafePath $ScratchRoot)
-if (Test-Inside $repo $ScratchRoot) { throw 'SNAPSHOT_SCRATCH_INSIDE_REPOSITORY' }
-$evidence = Join-Path $ScratchRoot ('source-ir-verify-' + [Guid]::NewGuid().ToString('N'))
-[void](Assert-SafePath $evidence)
-[void][IO.Directory]::CreateDirectory($evidence)
-$snapshotRoot = Join-Path $evidence 'source'
-[void][IO.Directory]::CreateDirectory($snapshotRoot)
-if ([string]::IsNullOrWhiteSpace($DataRoot)) { $DataRoot = Join-Path $evidence 'data' }
-$DataRoot = [IO.Path]::GetFullPath($DataRoot)
-[void](Assert-SafePath $DataRoot)
-[void][IO.Directory]::CreateDirectory($DataRoot)
-$converterEnvironment = @{
-    DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = '1'
-    DESKTOP_AI_COMPANION_DATA_ROOT = $DataRoot
-    TEMP = $evidence
-    TMP = $evidence
-    DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
-    DOTNET_CLI_USE_MSBUILD_SERVER = '0'
-    MSBUILDDISABLENODEREUSE = '1'
-    GIT_CEILING_DIRECTORIES = $snapshotRoot
+$sourceRoot = $repo
+if (-not $CheckAnchors) {
+    $ScratchRoot = [IO.Path]::GetFullPath($ScratchRoot)
+    [void](Assert-SafePath $ScratchRoot)
+    if (Test-Inside $repo $ScratchRoot) { throw 'SNAPSHOT_SCRATCH_INSIDE_REPOSITORY' }
+    $evidence = Join-Path $ScratchRoot ('source-ir-verify-' + [Guid]::NewGuid().ToString('N'))
+    [void](Assert-SafePath $evidence)
+    [void][IO.Directory]::CreateDirectory($evidence)
+    $snapshotRoot = Join-Path $evidence 'source'
+    [void][IO.Directory]::CreateDirectory($snapshotRoot)
+    if ([string]::IsNullOrWhiteSpace($DataRoot)) { $DataRoot = Join-Path $evidence 'data' }
+    $DataRoot = [IO.Path]::GetFullPath($DataRoot)
+    [void](Assert-SafePath $DataRoot)
+    [void][IO.Directory]::CreateDirectory($DataRoot)
+    $converterEnvironment = @{
+        DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = '1'
+        DESKTOP_AI_COMPANION_DATA_ROOT = $DataRoot
+        TEMP = $evidence
+        TMP = $evidence
+        DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
+        DOTNET_CLI_USE_MSBUILD_SERVER = '0'
+        MSBUILDDISABLENODEREUSE = '1'
+        GIT_CEILING_DIRECTORIES = $snapshotRoot
+    }
+    $sourceRoot = $snapshotRoot
+    $project = Join-Path $snapshotRoot 'tools\ShimejiConvert\ShimejiConvert.csproj'
+    $executable = Join-Path $snapshotRoot 'tools\ShimejiConvert\bin\Release\ShimejiConvert.exe'
+    $artifact = Join-Path $snapshotRoot 'tools\ShimejiConvert\bin\Release\ShimejiConvert.Engine.dll'
+    $emitterSelfTest = Join-Path $snapshotRoot 'tools\ShimejiConvert.Engine\Shimeji\EmitterSelfTest.cs'
 }
 $utf8 = New-Object Text.UTF8Encoding($false, $true)
-$project = Join-Path $snapshotRoot 'tools\ShimejiConvert\ShimejiConvert.csproj'
-$executable = Join-Path $snapshotRoot 'tools\ShimejiConvert\bin\Release\ShimejiConvert.exe'
-$artifact = Join-Path $snapshotRoot 'tools\ShimejiConvert\bin\Release\ShimejiConvert.Engine.dll'
-$parser = Join-Path $snapshotRoot 'tools\ShimejiConvert.Engine\Shimeji\ShimejiParser.cs'
-$model = Join-Path $snapshotRoot 'tools\ShimejiConvert.Engine\Shimeji\ShimejiModel.cs'
-$emitter = Join-Path $snapshotRoot 'tools\ShimejiConvert.Engine\Emit\TickPackEmitter.cs'
-$emitterSelfTest = Join-Path $snapshotRoot 'tools\ShimejiConvert.Engine\Shimeji\EmitterSelfTest.cs'
+$parser = Join-Path $sourceRoot 'tools\ShimejiConvert.Engine\Shimeji\ShimejiParser.cs'
+$model = Join-Path $sourceRoot 'tools\ShimejiConvert.Engine\Shimeji\ShimejiModel.cs'
+$emitter = Join-Path $sourceRoot 'tools\ShimejiConvert.Engine\Emit\TickPackEmitter.cs'
 $marker = 'source-ir self-test: executing source preservation witnesses'
 $tickMarker = 'tick-pack-emitter self-test: executing conversion witnesses'
 $caseNames = @('ordered-reference-overrides', 'raw-parameters-and-images', 'script-envelopes',
     'behavior-wrappers-and-add', 'aliases-and-collisions', 'source-path-raw-ordinals', 'source-schema-resolution',
     'qualified-names-and-depth', 'source-materialization-budget', 'source-pack-context', 'immutable-snapshot', 'entrypoints-and-locators')
 $tickCaseNames = @('graph-bindings-and-origins', 'sprite-pixels-and-identity', 'lifecycle-parameters',
-    'expression-refusal', 'mixed-pose-geometry', 'explicit-right-geometry', 'pair-anchor-cache', 'pair-anchor-preload-order', 'pair-anchor-identity',
+    'expression-grammar-refusal', 'mixed-pose-geometry', 'explicit-right-geometry', 'pair-anchor-cache', 'pair-anchor-preload-order', 'pair-anchor-identity',
     'right-only-refusal', 'right-path-refusal', 'existing-output-refusal', 'private-action-reference-refusal',
     'private-behavior-action-refusal', 'java-hex-literals', 'java-whitespace-literals', 'sprite-dpi72', 'declaration-order', 'missing-add-false',
     'duplicate-root-last-definition', 'enclosing-conditions', 'prepare-all-members', 'cross-schema-refusal',
-    'toggle-refusal', 'information-refusal', 'own-set-binding-reset', 'action-schema-refusal',
+    'toggle-id-refusal', 'information-lowering', 'own-set-binding-reset', 'japanese-schema-refusal',
     'ignored-reference-lists', 'cross-member-pack-metadata', 'composite-cycle-refusal', 'composite-depth-refusal',
     'composite-size-refusal', 'hidden-pack-members', 'explicit-pack-metadata', 'pack-source-identity')
 
@@ -275,7 +285,7 @@ function Invoke-Positive([string]$Label) {
         throw "source-ir: positive execution witness missing for $Label; see $($result.Record.Stdout)"
     }
     foreach ($caseName in $caseNames) {
-        if (@($lines | Where-Object { $_ -eq ('source-ir PASS ' + $caseName) }).Count -ne 1) {
+        if (@($lines | Where-Object { $_ -ceq ('source-ir PASS ' + $caseName) }).Count -ne 1) {
             throw "source-ir: positive case $caseName missing for $Label"
         }
     }
@@ -283,7 +293,7 @@ function Invoke-Positive([string]$Label) {
         throw "source-ir: tick emitter execution witness missing for $Label"
     }
     foreach ($caseName in $tickCaseNames) {
-        if (@($lines | Where-Object { $_ -eq ('tick-pack-emitter PASS ' + $caseName) }).Count -ne 1) {
+        if (@($lines | Where-Object { $_ -ceq ('tick-pack-emitter PASS ' + $caseName) }).Count -ne 1) {
             throw "source-ir: positive tick emitter case $caseName missing for $Label"
         }
     }
@@ -302,15 +312,15 @@ function Assert-ClassicContinuation([string[]]$Lines) {
     }
 }
 
-function Invoke-ClassicContinuation {
+function Invoke-ClassicContinuation($RootMutation) {
     $emitterBytes = [IO.File]::ReadAllBytes($emitter)
     $testBytes = [IO.File]::ReadAllBytes($emitterSelfTest)
     $originals[$emitter] = $emitterBytes
     $originals[$emitterSelfTest] = $testBytes
     $source = $utf8.GetString($emitterBytes)
     $tests = $utf8.GetString($testBytes)
-    $old = 'Edge(root.Id, Int(root.Source, "Frequency", null), root.Condition)'
-    $replacement = 'Edge(root.Id, Math.Max(1, Int(root.Source, "Frequency", null)), root.Condition)'
+    $old = $RootMutation.Old
+    $replacement = $RootMutation.New
     $call = 'bool tickResult = TickPackEmitterSelfTest.Run(out tickDetail);'
     if ([regex]::Matches($source, [regex]::Escape($old)).Count -ne 1 -or
         [regex]::Matches($tests, [regex]::Escape($call)).Count -ne 1) {
@@ -361,9 +371,11 @@ function Invoke-ClassicContinuation {
     return $records.ToArray()
 }
 
-$copyWitnesses = Test-CopyRules
-New-Snapshot
-Write-Host 'mutationMode=scratch'
+if (-not $CheckAnchors) {
+    $copyWitnesses = Test-CopyRules
+    New-Snapshot
+    Write-Host 'mutationMode=scratch'
+}
 if ($PrepareOnly) {
     Write-Json (Join-Path $evidence 'results.json') ([ordered]@{
         Status='prepared'; mutationMode='scratch'; Snapshot=$snapshotRoot; InputCount=$inputFiles.Count
@@ -458,8 +470,8 @@ $mutations = @(
         Old = 'MaxCharactersInDocument = MaximumSourceCharacters'
         New = 'MaxCharactersInDocument = 0' },
     [pscustomobject]@{ Name = 'tick-root-zero-frequency'; Path = $emitter; Witness = 'graph-bindings-and-origins'
-        Old = 'Edge(root.Id, Int(root.Source, "Frequency", null), root.Condition)'
-        New = 'Edge(root.Id, Math.Max(1, Int(root.Source, "Frequency", null)), root.Condition)' },
+        Old = 'Edge(root.Id, Int(root.Source, "Frequency", null), root.Condition, root.Origins)'
+        New = 'Edge(root.Id, Math.Max(1, Int(root.Source, "Frequency", null)), root.Condition, root.Origins)' },
     [pscustomobject]@{ Name = 'tick-next-reference-bindings'; Path = $emitter; Witness = 'graph-bindings-and-origins'
         Old = 'EmitBehaviour(entry, when, id);'
         New = 'EmitBehaviour(_roots[name].Source, when, id);' },
@@ -476,11 +488,11 @@ $mutations = @(
         Old = 'height = _frames.Max(frame => frame.Height);'
         New = 'height = _frames.Max(frame => frame.Height) + 1;' },
     [pscustomobject]@{ Name = 'tick-lifecycle-born-count'; Path = $emitter; Witness = 'lifecycle-parameters'
-        Old = 'act.Add(MemberParameter("param", attribute, null));'
-        New = 'if (attribute.Name != "BornCount") act.Add(MemberParameter("param", attribute, null));' },
-    [pscustomobject]@{ Name = 'tick-expression-refusal'; Path = $emitter; Witness = 'expression-refusal'
-        Old = 'if (attribute.Cache != ShimejiSourceCache.Literal) Fail(source, "expressions are not lowered yet: " + attribute.QualifiedName);'
-        New = 'if (attribute.Cache != ShimejiSourceCache.Literal && attribute.Name == "__never__") Fail(source, "expressions are not lowered yet: " + attribute.QualifiedName);' },
+        Old = 'act.Add(MemberParameter("param", attribute, null, source));'
+        New = 'if (attribute.Name != "BornCount") act.Add(MemberParameter("param", attribute, null, source));' },
+    [pscustomobject]@{ Name = 'tick-expression-refusal'; Path = $emitter; Witness = 'expression-grammar-refusal'
+        Old = 'if (!parsed) Fail(owner, "TICK_EXPRESSION_UNSUPPORTED " + attribute.QualifiedName + ": " + error);'
+        New = 'if (!parsed) { body = "0"; DesktopAICompanion.SafeScript.TryParse(body, scope, out program, out error); }' },
     [pscustomobject]@{ Name = 'tick-mixed-width-refusal'; Path = $emitter; Witness = 'mixed-pose-geometry'
         Old = 'width = _frames.Max(frame => frame.Width)'
         New = 'width = _frames.Max(frame => frame.Width) + 1' },
@@ -488,8 +500,8 @@ $mutations = @(
         Old = 'height = _frames.Max(frame => frame.Height);'
         New = 'height = _frames.Max(frame => frame.Height) + 1;' },
     [pscustomobject]@{ Name = 'geometry-cell-top-left'; Path = $emitter; Witness = 'mixed-pose-geometry'
-        Old = 'CopyPixels(bitmap, destination, (i % tilesX) * width, (i / tilesX) * height);'
-        New = 'CopyPixels(bitmap, destination, (i % tilesX) * width + (frame.Width < width ? 1 : 0), (i / tilesX) * height);' },
+        Old = 'CopyPixels(bitmap, destination, (tile % columns) * width, (tile / columns) * height,'
+        New = 'CopyPixels(bitmap, destination, (tile % columns) * width + (frame.Width < width ? 1 : 0), (tile / columns) * height,' },
     [pscustomobject]@{ Name = 'geometry-pose-anchor-x'; Path = $emitter; Witness = 'mixed-pose-geometry'
         Old = 'new XAttribute("ax", effective.X)'; New = 'new XAttribute("ax", 0)' },
     [pscustomobject]@{ Name = 'geometry-pose-anchor-y'; Path = $emitter; Witness = 'mixed-pose-geometry'
@@ -511,11 +523,11 @@ $mutations = @(
         Old = 'PairAnchor effective = _pairAnchors[PairKey(image, right, child)];'
         New = 'PairAnchor effective = new PairAnchor { X = x, Y = y };' },
     [pscustomobject]@{ Name = 'review-map-effective-anchor'; Path = $emitter; Witness = 'pair-anchor-cache'
-        Old = 'int frame = AddFrame(image, effective.X, effective.Y, child);'
-        New = 'int frame = AddFrame(image, x, y, child);' },
+        Old = 'int frame = AddFrame(image, effective.X, effective.Y, child, "Image");'
+        New = 'int frame = AddFrame(image, x, y, child, "Image");' },
     [pscustomobject]@{ Name = 'review-map-effective-right-anchor'; Path = $emitter; Witness = 'pair-anchor-cache'
-        Old = 'int rightFrame = AddFrame(right, effective.X, effective.Y, child);'
-        New = 'int rightFrame = AddFrame(right, x, y, child);' },
+        Old = 'int rightFrame = AddFrame(right, effective.X, effective.Y, child, "ImageRight");'
+        New = 'int rightFrame = AddFrame(right, x, y, child, "ImageRight");' },
     [pscustomobject]@{ Name = 'review-composite-cycle'; Path = $emitter; Witness = 'composite-cycle-refusal'
         Old = 'if (active.Contains(name))'
         New = 'if (active.Contains(name) && _member == "__never__")' },
@@ -547,11 +559,11 @@ $mutations = @(
         Old = 'm.Name + "\n" + m.SourceIdentity'
         New = 'm.Name + "\n" + m.Xml' },
     [pscustomobject]@{ Name = 'geometry-pair-preload-nested-first'; Path = $emitter; Witness = 'pair-anchor-preload-order'
-        Old = 'foreach (ShimejiSourceElement animation in action.Children.Where(n => n.Kind == ShimejiSourceKind.Animation))'
-        New = 'foreach (ShimejiSourceElement nestedEarly in action.Children.Where(n => n.Kind == ShimejiSourceKind.Action)) IndexPairAnchors(nestedEarly); foreach (ShimejiSourceElement animation in action.Children.Where(n => n.Kind == ShimejiSourceKind.Animation))' },
+        Old = 'foreach (ShimejiSourceElement action in _actionOrder) IndexPairAnchors(action);'
+        New = 'foreach (ShimejiSourceElement action in _actionOrder) { foreach (var nested in action.Children.Where(n => n.Kind == ShimejiSourceKind.Action)) IndexPairAnchors(nested); IndexPairAnchors(action); }' },
     [pscustomobject]@{ Name = 'geometry-right-only-refusal'; Path = $emitter; Witness = 'right-only-refusal'
-        Old = 'else if (right != null) Fail(child, "TICK_RIGHT_ONLY_UNSUPPORTED:'
-        New = 'else if (right != null && _member == "__never__") Fail(child, "TICK_RIGHT_ONLY_UNSUPPORTED:' },
+        Old = "`n" + '                    else if (right != null) Fail(child, "TICK_RIGHT_ONLY_UNSUPPORTED:'
+        New = "`n" + '                    else if (right != null && _member == "__never__") Fail(child, "TICK_RIGHT_ONLY_UNSUPPORTED:' },
     [pscustomobject]@{ Name = 'geometry-right-path-refusal'; Path = $emitter; Witness = 'right-path-refusal'
         Old = 'if (right != null && (right.Length == 0 || (right[0] != ''/'' && right[0] != ''\\'')))'
         New = 'if (right != null && _member == "__never__")' },
@@ -601,66 +613,138 @@ $mutations = @(
         New = 'member.Name == mainMember ? "form" : hidden ? "helper" : "form"' },
     [pscustomobject]@{ Name = 'review-tick-pack-id'; Path = $emitter; Witness = 'cross-member-pack-metadata'
         Old = 'new XAttribute("id", packId)'; New = 'new XAttribute("id", packId + member.Name)' },
-    [pscustomobject]@{ Name = 'review-tick-action-schema'; Path = $emitter; Witness = 'action-schema-refusal'
-        Old = '_source.Actions.Schema != ShimejiSourceSchema.Base'
-        New = '_source.Actions.Schema != ShimejiSourceSchema.Base && _member == "__never__"' },
+    [pscustomobject]@{ Name = 'review-tick-action-schema'; Path = $emitter; Witness = 'japanese-schema-refusal'
+        Old = 'string type = SchemaValue(raw, "Embedded", "Move", "Stay", "Animate", "Sequence", "Select");'
+        New = 'string type = SchemaValue(raw, "Embedded", "Move", "Stay", "Animate", "Sequence", "Select") ?? raw;' },
     [pscustomobject]@{ Name = 'review-tick-ignored-reference-lists'; Path = $emitter; Witness = 'ignored-reference-lists'
         Old = 'bool rootDefinition = source.Kind == ShimejiSourceKind.Behavior;'; New = 'bool rootDefinition = true;' },
     [pscustomobject]@{ Name = 'review-tick-missing-add'; Path = $emitter; Witness = 'missing-add-false'
         Old = 'add = Bool(list, "Add");'; New = 'add = list.Attribute("Add") == null || Bool(list, "Add");' },
     [pscustomobject]@{ Name = 'review-tick-declaration-order'; Path = $emitter; Witness = 'declaration-order'
-        Old = 'route.Element(Ns + "sequence").Add(Edge(root.Id, Int(root.Source, "Frequency", null), root.Condition));'
-        New = 'route.Element(Ns + "sequence").AddFirst(Edge(root.Id, Int(root.Source, "Frequency", null), root.Condition));' },
+        Old = 'route.Element(Ns + "sequence").Add(Edge(root.Id, Int(root.Source, "Frequency", null), root.Condition, root.Origins));'
+        New = 'route.Element(Ns + "sequence").AddFirst(Edge(root.Id, Int(root.Source, "Frequency", null), root.Condition, root.Origins));' },
     [pscustomobject]@{ Name = 'review-tick-duplicate-root'; Path = $emitter; Witness = 'duplicate-root-last-definition'
-        Old = '_roots[name] = new RootBehaviour { Source = node, Condition = Combine(condition, SelectionCondition(node)) };'
-        New = 'if (!_roots.ContainsKey(name)) _roots[name] = new RootBehaviour { Source = node, Condition = Combine(condition, SelectionCondition(node)) };' },
+        Old = '_roots[name] = new RootBehaviour { Source = node, Condition = CheckedCombine(condition, selected, node), Origins = ScriptOrigin.Join(origins, own) };'
+        New = 'if (!_roots.ContainsKey(name)) _roots[name] = new RootBehaviour { Source = node, Condition = CheckedCombine(condition, selected, node), Origins = ScriptOrigin.Join(origins, own) };' },
     [pscustomobject]@{ Name = 'review-tick-enclosing-conditions'; Path = $emitter; Witness = 'enclosing-conditions'
         Old = 'return first == null ? second : second == null ? first : "(" + first + ") && (" + second + ")";'
         New = 'return second;' },
     [pscustomobject]@{ Name = 'review-tick-cross-schema'; Path = $emitter; Witness = 'cross-schema-refusal'
         Old = '_source.Actions.Schema != _source.Behaviors.Schema'
         New = '_source.Actions.Schema != _source.Behaviors.Schema && _member == "__never__"' },
-    [pscustomobject]@{ Name = 'review-tick-toggle'; Path = $emitter; Witness = 'toggle-refusal'
-        Old = 'if (Bool(source, "Toggleable")) Fail'; New = 'if (Bool(source, "Toggleable") && _member == "__never__") Fail' },
-    [pscustomobject]@{ Name = 'review-tick-information'; Path = $emitter; Witness = 'information-refusal'
-        Old = '_source.Information != null'; New = '_source.Information != null && _member == "__never__"' },
+    [pscustomobject]@{ Name = 'review-tick-toggle'; Path = $emitter; Witness = 'toggle-id-refusal'
+        Old = 'if (name.Length > 64)'; New = 'if (name.Length > 65)' },
+    [pscustomobject]@{ Name = 'review-tick-information'; Path = $emitter; Witness = 'information-lowering'
+        Old = 'if (_source.Information != null) CheckInformation(_source.Information);'
+        New = 'if (_source.Information != null) CheckRoot(_source.Information.Root);' },
     [pscustomobject]@{ Name = 'review-tick-prepare-all-members'; Path = $emitter; Witness = 'prepare-all-members'
-        Old = 'List<PreparedMember> prepared = PrepareMembers(packRoot, false);'
-        New = 'Directory.CreateDirectory(outDir); List<PreparedMember> prepared = PrepareMembers(packRoot, false);' }
+        Old = 'List<PreparedMember> found = PrepareMembers(packRoot, false, recoverMissingNext);'
+        New = 'Directory.CreateDirectory(outDir); List<PreparedMember> found = PrepareMembers(packRoot, false, recoverMissingNext);' }
 )
+[void](Assert-SafePath $emitter $sourceRoot)
 $emitterText = $utf8.GetString([IO.File]::ReadAllBytes($emitter))
-$pixelStart = $emitterText.IndexOf('BitmapData destination = sheet.LockBits(', [StringComparison]::Ordinal)
+$pixelStartToken = 'BitmapData destination = sheet.LockBits('
+$pixelStart = $emitterText.IndexOf($pixelStartToken, [StringComparison]::Ordinal)
 $pixelEndToken = 'finally { sheet.UnlockBits(destination); }'
 $pixelEnd = $emitterText.IndexOf($pixelEndToken, [StringComparison]::Ordinal)
-if ($pixelStart -lt 0 -or $pixelEnd -lt $pixelStart) { throw 'source-ir: compositor mutation anchors missing' }
+if ($pixelStart -lt 0 -or $pixelEnd -lt $pixelStart -or
+    $pixelStart -ne $emitterText.LastIndexOf($pixelStartToken, [StringComparison]::Ordinal) -or
+    $pixelEnd -ne $emitterText.LastIndexOf($pixelEndToken, [StringComparison]::Ordinal)) {
+    throw 'source-ir: compositor mutation anchors must form one range in TickPackEmitter.cs (review-tick-sprite-dpi, review-tick-sprite-alpha)'
+}
 $pixelOld = $emitterText.Substring($pixelStart, $pixelEnd + $pixelEndToken.Length - $pixelStart)
 $pixelNew = 'using (Graphics graphics = Graphics.FromImage(sheet)) { graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy; graphics.Clear(Color.Transparent); for (int i = 0; i < _frames.Count; i++) { Frame frame = _frames[i]; using (var bitmap = new Bitmap(frame.Path)) graphics.DrawImageUnscaled(bitmap, (i % tilesX) * width, (i / tilesX) * height); } }'
 $mutations += [pscustomobject]@{ Name='review-tick-sprite-dpi'; Path=$emitter; Witness='sprite-dpi72'; Old=$pixelOld; New=$pixelNew }
 $mutations += [pscustomobject]@{ Name='review-tick-sprite-alpha'; Path=$emitter; Witness='sprite-pixels-and-identity'; Old=$pixelOld; New=$pixelNew }
 $patterns = @($Only | ForEach-Object { $_.Split(',') } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 $selectedMutations = @($mutations | Where-Object { $name=$_.Name; @($patterns | Where-Object { $name -like $_ }).Count -ne 0 })
-if ($Mutate -and $selectedMutations.Count -eq 0) { throw "source-ir: filter '$Only' selected no mutations" }
 $originals = @{}
+function Get-AnchorFailures([string]$Root, [hashtable]$OriginalBytes) {
+    foreach ($group in ($mutations | Group-Object Path)) {
+        $path = $group.Name
+        [void](Assert-SafePath $path $Root)
+        $OriginalBytes[$path] = [IO.File]::ReadAllBytes($path)
+        $source = $utf8.GetString($OriginalBytes[$path])
+        foreach ($mutation in $group.Group) {
+            $count = [regex]::Matches($source, [regex]::Escape($mutation.Old)).Count
+            if ($count -ne 1) {
+                "$($mutation.Name) matched $count sites instead of one in $([IO.Path]::GetFileName($path))"
+            }
+        }
+    }
+}
+function Get-RegisteredWitnesses([string]$Path) {
+    [void](Assert-SafePath $Path $repo)
+    $source = [IO.File]::ReadAllText($Path, $utf8)
+    # Only entries in the cases array dispatch an Action. A name in a comment or failure message is insufficient.
+    $methods = [regex]::Matches($source, '(?ms)^(?<indent>[ \t]*)public\s+static\s+bool\s+Run\s*\([^)]*\)\s*\{(?<body>.*?)^\k<indent>\}')
+    if ($methods.Count -ne 1) { throw "source-ir: expected one self-test Run method in $Path, found $($methods.Count)" }
+    $body = [regex]::Replace($methods[0].Groups['body'].Value, '(?s:/\*.*?\*/)|//[^\r\n]*', ' ')
+    $arrays = [regex]::Matches($body, '(?ms)^[ \t]*var\s+cases\s*=\s*new\s*\[\s*\]\s*\{(?<body>.*?)^[ \t]*\};')
+    if ($arrays.Count -ne 1) { throw "source-ir: expected one witness registration array in $Path, found $($arrays.Count)" }
+    $entries = $arrays[0].Groups['body'].Value
+    $registration = '\bnew\s*\{\s*Name\s*=\s*"([^"]+)"\s*,\s*Run\s*=\s*\(Action\)\s*\w+\s*\}'
+    foreach ($entry in [regex]::Matches($entries, $registration)) { $entry.Groups[1].Value }
+}
+if ($CheckAnchors) {
+    $failures = @(Get-AnchorFailures $repo $originals)
+    $witnessCount = 0
+    foreach ($suite in @(
+        @{ File = 'SourceIrSelfTest.cs'; Baseline = $caseNames; Mutations = @($mutations | Where-Object Path -cne $emitter) },
+        @{ File = 'TickPackEmitterSelfTest.cs'; Baseline = $tickCaseNames; Mutations = @($mutations | Where-Object Path -ceq $emitter) }
+    )) {
+        $registered = @(Get-RegisteredWitnesses (Join-Path (Split-Path -Parent $parser) $suite.File))
+        $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($name in $suite.Baseline) { [void]$expected.Add($name) }
+        foreach ($mutation in $suite.Mutations) { [void]$expected.Add($mutation.Witness) }
+        foreach ($name in $expected) {
+            $count = @($registered -ceq $name).Count
+            if ($count -ne 1) {
+                $mutants = @($suite.Mutations | Where-Object Witness -ceq $name | ForEach-Object { $_.Name })
+                $owner = if ($mutants.Count) { $mutants -join ', ' } else { 'baseline' }
+                $failures += "witness '$name' ($owner) registered $count times in $($suite.File)"
+            }
+        }
+        $witnessCount += $expected.Count
+    }
+    if ($failures.Count) { throw ('source-ir: inventory failed: ' + ($failures -join '; ')) }
+    Write-Output "SOURCE-IR ANCHORS PASS: $($mutations.Count) mutation anchors and $witnessCount witness names"
+    return
+}
 $results = New-Object 'Collections.Generic.List[object]'
 $summary = [ordered]@{ Status = 'running'; Evidence = $evidence; Mutate = [bool]$Mutate; mutationMode='scratch'
     Snapshot=$snapshotRoot; InputCount=$inputFiles.Count; CopyRuleWitnesses=$copyWitnesses; Results = $results }
 $touched = $false
 $failure = $null
 try {
+    $anchorFailures = @(Get-AnchorFailures $snapshotRoot $originals)
+    $summary.AnchorCount = $mutations.Count
+    $summary.AnchorFailures = $anchorFailures
+    if ($anchorFailures.Count) { throw ('source-ir: mutation anchor preflight failed: ' + ($anchorFailures -join '; ')) }
+    Write-Host ("Source IR preflight: $($mutations.Count) anchors each match exactly once")
+    if ($Mutate) {
+        if ($patterns.Count -eq 0) { throw 'source-ir: empty mutation filter' }
+        foreach ($pattern in $patterns) {
+            if (!($mutations.Name -like $pattern)) { throw "source-ir: filter '$pattern' selected no mutations" }
+        }
+        # A selected mutation may name a case outside the pinned baseline list. Require its
+        # exact PASS line on the clean executable before rebuilding a single mutant.
+        foreach ($mutation in $selectedMutations) {
+            if ($mutation.Path -eq $emitter) {
+                if ($tickCaseNames -cnotcontains $mutation.Witness) { $tickCaseNames += $mutation.Witness }
+            } elseif ($caseNames -cnotcontains $mutation.Witness) { $caseNames += $mutation.Witness }
+        }
+    }
     $summary.BaselineArtifact = Invoke-Build 'baseline-build'
     $summary.BaselineExecution = Invoke-Positive 'baseline-selftest'
-    if ($CheckClassicContinuation) { $summary.ClassicContinuation = Invoke-ClassicContinuation }
+    if ($CheckClassicContinuation) {
+        $summary.ClassicContinuation = Invoke-ClassicContinuation ($mutations | Where-Object Name -CEQ 'tick-root-zero-frequency')
+    }
     if ($Mutate) {
-        foreach ($path in @($selectedMutations | Select-Object -ExpandProperty Path -Unique)) {
-            [void](Assert-SafePath $path $snapshotRoot)
-            $originals[$path] = [IO.File]::ReadAllBytes($path)
-        }
         foreach ($mutation in $selectedMutations) {
             [void](Assert-SafePath $mutation.Path $snapshotRoot)
             $original = $originals[$mutation.Path]
             $source = $utf8.GetString($original)
-            $matchCount = [regex]::Matches($source, [regex]::Escape($mutation.Old)).Count
-            if ($matchCount -ne 1) { throw "source-ir: mutation $($mutation.Name) matched $matchCount sites instead of one" }
             $before = [pscustomobject]@{
                 Sha256 = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
                 LastWriteUtcTicks = [IO.File]::GetLastWriteTimeUtc($artifact).Ticks
@@ -684,7 +768,7 @@ try {
                 if ($run.Record.ExitCode -ne 1 -or $run.Record.TimedOut -or $fails.Count -ne 1 -or
                     $fails[0] -notmatch $expected -or $lines -notcontains $expectedMarker -or $lines -notcontains 'SELFTEST FAIL' -or
                     $lines -notcontains 'SELFTEST-COUNT: 1') {
-                    throw "source-ir: mutation $($mutation.Name) did not fire exactly its named witness; see $($run.Record.Stdout)"
+                    throw "source-ir: mutation $($mutation.Name) did not fire exactly its witness '$($mutation.Witness)'; see $($run.Record.Stdout)"
                 }
                 $results.Add([pscustomobject]@{ Mutation = $mutation.Name; Status = 'FIRED'; Witness = $fails[0]
                     Artifact = $built; Execution = $run.Record })
@@ -697,6 +781,9 @@ try {
                 }
             }
         }
+    }
+    if ($Mutate -and $results.Count -ne $selectedMutations.Count) {
+        throw "source-ir: $($results.Count) of $($selectedMutations.Count) selected mutations fired"
     }
     $summary.Status = 'pass'
 }
@@ -729,5 +816,5 @@ finally {
     Write-Json (Join-Path $evidence 'results.json') $summary
     Write-Host ("Source IR evidence: " + $evidence)
 }
-if ($null -ne $failure) { throw $failure }
+if ($null -ne $failure) { throw ("SOURCE-IR VERIFY FAIL: " + $failure.Exception.Message) }
 Write-Host ("SOURCE-IR VERIFY PASS ($($results.Count) mutations fired)")
