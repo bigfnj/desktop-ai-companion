@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -25,6 +27,50 @@ def run_verifier(script, scratch, *arguments):
 
 @unittest.skipUnless(os.name == "nt", "the converter verifies Windows desktop output")
 class SourceIrDispatchTests(unittest.TestCase):
+    def test_build_free_inventory(self):
+        with tempfile.TemporaryDirectory(prefix="sir-anchors-") as temp:
+            root = Path(temp)
+            scratch = root / "inventory"
+            scratch.mkdir()
+            env = dict(os.environ, TEMP=str(scratch), TMP=str(scratch))
+
+            def inventory(script):
+                proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                                       str(script), "-CheckAnchors"], env=env, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, timeout=90)
+                output = proc.stdout.decode(errors="replace")
+                self.assertFalse(list(scratch.glob("source-ir-verify-*")), "inventory prepared a build snapshot")
+                return proc.returncode, output
+
+            code, output = inventory(VERIFIER)
+            self.assertEqual(code, 0, output)
+            summary, = re.findall(r"^SOURCE-IR ANCHORS PASS: [1-9]\d* mutation anchors and [1-9]\d* witness names$",
+                                  output.replace("\r", ""), re.MULTILINE)
+            code, output, prepared = run_verifier(VERIFIER, root / "prepare", "-PrepareOnly")
+            self.assertEqual(code, 0, output)
+            self.assertFalse(prepared["BuildExecuted"])
+            script = Path(prepared["Snapshot"]) / "tools" / "ShimejiConvert" / VERIFIER.name
+            source = VERIFIER.read_bytes()
+            try:
+                for old, stale, expected in (
+                    (b"Old = 'RawValue = rawValue;'", b"Old = 'MISSING_OFFLINE_ANCHOR'",
+                     "attribute-value matched 0 sites instead of one in ShimejiModel.cs"),
+                    (b"Witness = 'expression-grammar-refusal'", b"Witness = 'missing-offline-witness'",
+                     "witness 'missing-offline-witness' (tick-expression-refusal) registered 0 times in TickPackEmitterSelfTest.cs"),
+                ):
+                    self.assertEqual(source.count(old), 1, old)
+                    script.write_bytes(source.replace(old, stale))
+                    code, output = inventory(script)
+                    self.assertNotEqual(code, 0, f"stale target {stale!r} passed: {output}")
+                    self.assertIn(expected, " ".join(output.split()))
+                    self.assertNotIn("SOURCE-IR ANCHORS PASS", output)
+            finally:
+                script.write_bytes(source)
+            code, output = inventory(script)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(output.splitlines().count(summary), 1)
+            print(summary)
+
     def assert_refused(self, result, expected):
         code, output, report = result
         self.assertNotEqual(code, 0, output)
@@ -82,4 +128,7 @@ class SourceIrDispatchTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--check-anchors"]:
+        unittest.main(argv=[sys.argv[0], "SourceIrDispatchTests.test_build_free_inventory"])
+    else:
+        unittest.main()

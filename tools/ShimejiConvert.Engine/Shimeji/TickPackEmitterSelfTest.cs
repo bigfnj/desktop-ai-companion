@@ -1178,7 +1178,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 File.WriteAllText(fixture.XmlPath, "owner xml", new UTF8Encoding(false));
                 File.WriteAllText(fixture.MapPath, "owner map", new UTF8Encoding(false));
                 Refusal(fixture, "TICK_OUTPUT_EXISTS");
-                // An existing destination must be refused before the converter prepares any source member.
+                // tick-existing-output-refusal removes the early directory check. This invalid pack then fails during
+                // preparation. Accepting any refusal here would let that mutation survive.
                 fixture.Actions(new XDocument(S("Mascot", S("ActionList"))));
                 Refusal(fixture, "TICK_OUTPUT_EXISTS");
                 Require(File.ReadAllText(fixture.XmlPath) == "owner xml" && File.ReadAllText(fixture.MapPath) == "owner map",
@@ -1558,6 +1559,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 source.Root.Element("BehaviorList").Add(S("Behavior", A("Name", new string('T', 65)), A("Action", "Stand"),
                     A("Frequency", 0), A("Toggleable", "true")));
                 fixture.Behaviors(source);
+                // review-tick-toggle admits the 65-character id here. Output validation then refuses it under another
+                // code, so accepting any refusal would miss the converter's off-by-one error.
                 Refusal(fixture, "TICK_TOGGLE_ID_LIMIT");
                 Require(!Directory.Exists(fixture.Output), "toggle id refusal left output");
             }
