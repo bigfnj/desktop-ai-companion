@@ -33,7 +33,10 @@ namespace DesktopAICompanion.BlinkingLed
         {
             Id = "blinkingled",
             Name = "Blinking LED",
-            Version = "1.0.9",   // 1.0.9: the engine's comment and the Readme no longer say no
+            Version = "1.0.10",  // 1.0.10: A Scroll Lock press that Windows only half delivered (key down without key
+                                 //        up) is refused instead of counted as a blink (F-A8) (the backlog marathon of
+                                 //        2026-12-01).
+                                 // 1.0.9: the engine's comment and the Readme no longer say no
                                  //        application acts on Scroll Lock: Excel, for one, scrolls the sheet with
                                  //        the arrow keys while the key is on, which is the lit phase of every
                                  //        blink (N-audit-1106-130). With
