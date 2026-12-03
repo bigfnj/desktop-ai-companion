@@ -13,6 +13,9 @@
 
     Identifiers come from the run, never from this file: -Identifier and -EmployerName, plus
     the business OneDrive folder and the employer it names when OneDriveCommercial is set.
+    Supply each -Identifier or -EmployerName value without commas. For a name containing a
+    comma, pass its distinctive part without the comma. Matching is by case-insensitive
+    substring. For multiple identifiers, pass an array in-process or with pwsh -Command.
     OneDrive is optional once an identifier is given. The user name is matched only as a
     profile path (\Users\<name>, /Users/<name> and the doubled-backslash form of the first),
     because a common profile name such as a dictionary word matches everywhere as a bare word.
@@ -55,8 +58,11 @@ Set-StrictMode -Version Latest
 if ($UnexpectedArgument.Count -gt 0) {
     throw 'Unexpected privacy-check argument. Use named parameters for all inputs.'
 }
-if ($Identifier -and $Identifier.Count -eq 1 -and $Identifier[0] -like '*,*') {
-    throw 'Received one comma-containing -Identifier. Pass an array in-process with & ./tests/Test-PublicCommitPrivacy.ps1, or use pwsh -Command as shown in the examples.'
+if (@($Identifier -like '*,*').Count -gt 0) {
+    throw 'Comma in -Identifier. Pass the distinctive part without the comma. For multiple identifiers, pass an array in-process or with pwsh -Command as shown in the examples.'
+}
+if ($EmployerName -like '*,*') {
+    throw 'Comma in -EmployerName. Pass the distinctive part without the comma. For multiple identifiers, use -Identifier with an array in-process or with pwsh -Command as shown in the examples.'
 }
 $repoRoot = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
 
@@ -860,12 +866,15 @@ if ($SelfTest) {
     $count = 0
     # Exercise the script binder itself. The invalid revision stops a mutant before Git reads anything.
     foreach ($case in @(
-        @{ Ids = @('ExampleAlpha,ExampleBeta'); Tail = @(); Diagnostic = 'Received one comma-containing -Identifier.*'; Label = 'a collapsed identifier list' },
-        @{ Ids = @('ExampleAlpha'); Tail = @('ExampleExtra'); Diagnostic = 'Unexpected privacy-check argument.*'; Label = 'an unbound argument' }
+        @{ Arguments = @{ Identifier = @('ExampleAlpha,ExampleBeta') }; Tail = @(); Diagnostic = 'Comma in -Identifier. Pass the distinctive part without the comma.*'; Label = 'a collapsed identifier list' },
+        @{ Arguments = @{ Identifier = @('ExampleAlpha', 'ExampleBeta,ExampleGamma') }; Tail = @(); Diagnostic = 'Comma in -Identifier. Pass the distinctive part without the comma.*'; Label = 'a comma inside an identifier array' },
+        @{ Arguments = @{ EmployerName = 'ExampleAlpha,ExampleBeta' }; Tail = @(); Diagnostic = 'Comma in -EmployerName. Pass the distinctive part without the comma.*'; Label = 'a collapsed employer list' },
+        @{ Arguments = @{ Identifier = @('ExampleAlpha') }; Tail = @('ExampleExtra'); Diagnostic = 'Unexpected privacy-check argument.*'; Label = 'an unbound argument' }
     )) {
         $tail = $case.Tail
+        $arguments = $case.Arguments
         $diagnostic = ''
-        try { & $PSCommandPath -Identifier $case.Ids -Range ':invalid:' @tail }
+        try { & $PSCommandPath @arguments -Range ':invalid:' @tail }
         catch { $diagnostic = $_.Exception.Message }
         if ($diagnostic -notlike $case.Diagnostic -or $diagnostic.Contains('Example')) {
             throw ('Public privacy invocation self-test failed: ' + $case.Label + '.')
