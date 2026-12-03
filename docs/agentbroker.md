@@ -124,6 +124,8 @@ A tool result's first content block, `content[0]`, holds the tool's own result: 
 
 A client ignores any later block that is not a JSON object with a string `kind` in the `agentbroker.*` namespace, any `agentbroker.*` kind it does not know, and any member it does not know inside a kind it does. A later release may add a kind, or a member to an existing kind, without changing `content[0]`; it documents each new kind in this section. The repository's PowerShell client already works this way: it reads `structuredContent` or `content[0]` and treats later blocks as advisory (`tools/agentbroker/Invoke-AgentBrokerCollaborationMcp.ps1`). A `kind` member elsewhere is not an advisory, such as the attachments envelope inside message text (`agentbroker.attachments.v1`) or the envelope a native session receives (`agentbroker.peer_message`, `agentbroker.delivery_notice`).
 
+For example, a successful `send` to a local polling mailbox can return an `Accepted` receipt in `content[0]` followed by a notice about polling. Check `isError` first, then parse the first block as the receipt even when more blocks follow. If a client reports a parsing error after a send, look up the original `messageId` before retrying. Reuse that ID and the same payload for a retry so it cannot create a second message during the retention period.
+
 The Worker check `ADVISORY_KINDS_EXACT_SET` collects the kinds in the tool results its own wire helpers parse, counts the later blocks it skips as plain text, and fails unless the kinds are exactly these two. It cannot see a kind on a path those helpers never receive (`tests/AgentBroker.Worker.Tests/AdvisoryKindChecks.cs`).
 
 ### Your own address
