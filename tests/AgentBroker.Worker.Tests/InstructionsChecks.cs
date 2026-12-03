@@ -142,12 +142,14 @@ internal static class InstructionsChecks
             bool hasDirectorySchema = tools.TryGetValue("list_sessions", out var directorySchema);
             var directoryShape = hasDirectorySchema ? Shape(directorySchema) :
                 (Properties: Array.Empty<string>(), Required: Array.Empty<string>());
-            check(hasDirectorySchema && directoryShape.Properties.SequenceEqual(new[] { "afterAddress", "limit", "scope" }) &&
+            static bool NullableString(JsonElement schema, string name) =>
+                schema.GetProperty("properties").GetProperty(name).TryGetProperty("type", out var type) &&
+                type.ValueKind == JsonValueKind.Array &&
+                type.EnumerateArray().Select(value => value.GetString()!).Order(StringComparer.Ordinal)
+                    .SequenceEqual(new[] { "null", "string" });
+            check(hasDirectorySchema && directoryShape.Properties.SequenceEqual(new[] { "afterAddress", "limit", "scope", "sessionId" }) &&
                 directoryShape.Required.Length == 0 &&
-                directorySchema.GetProperty("properties").GetProperty("scope").TryGetProperty("type", out var scopeType) &&
-                scopeType.ValueKind == JsonValueKind.Array &&
-                scopeType.EnumerateArray().Select(type => type.GetString()!).Order(StringComparer.Ordinal)
-                    .SequenceEqual(new[] { "null", "string" }) &&
+                NullableString(directorySchema, "scope") && NullableString(directorySchema, "sessionId") &&
                 descriptions["list_sessions"].Contains("scope defaults to federated", StringComparison.Ordinal) &&
                 descriptions["list_sessions"].Contains("local returns this workstation only without fetching peers", StringComparison.Ordinal),
                 "LIST_SESSIONS_SCOPE_SCHEMA: real tools/list publishes optional nullable string scope and its default/local behavior");
