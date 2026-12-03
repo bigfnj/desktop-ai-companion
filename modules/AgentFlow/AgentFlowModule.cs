@@ -190,7 +190,13 @@ namespace DesktopAICompanion.AgentFlow
         {
             Id = "agentflow",
             Name = "AgentFlow",
-            Version = "1.13.0",  // 1.13.0: With DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1, AgentFlow permits
+            Version = "1.13.1",  // 1.13.1: Before it reads the table of listening ports that Windows returns, AgentFlow
+                                 //        checks that the table holds the whole header and every row it claims,
+                                 //        including a row count large enough to overflow, and treats a table that does
+                                 //        not as no answer instead of reading past its end. Its self-test also covers a
+                                 //        session census in which some cards cannot be read (the backlog marathon of
+                                 //        2026-12-01).
+                                 // 1.13.0: With DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1, AgentFlow permits
                                  //        debugging connections to registered in-process test servers and to explicitly
                                  //        listed loopback test listeners whose owning process it verifies. An
                                  //        incomplete VS Code argv.json disables that external-listener allowance. The
