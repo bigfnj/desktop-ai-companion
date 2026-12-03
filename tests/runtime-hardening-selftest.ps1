@@ -3805,6 +3805,16 @@ foreach ($name in @('Check catalog.json still describes the committed content',
     Assert-True ($step.Count -eq 1 -and $step[0] -cmatch ('(?m)^' + [regex]::Escape($moduleSelfTestCondition) + '[ \t]*\r?$')) (
         "build.yml runs '$name' after a published-module freshness failure")
 }
+
+# F-A55: these checks can run after a prior failure, and their own failures must still count.
+# The NuGet pack and upload steps already reject suppression in Test-NuGetBuildWorkflow.
+foreach ($name in @('Check catalog.json still describes the committed content',
+                    'Check the module template still scaffolds a module that builds',
+                    'Install WiX and build the MSI')) {
+    $step = @($buildWorkflowSteps | Where-Object { $_ -cmatch ('\A ' + [regex]::Escape($name) + '\r?\n') })
+    Assert-True ($step.Count -eq 1 -and $step[0] -notmatch '(?m)^        (?:continue-on-error|"continue-on-error"|''continue-on-error'')[ \t]*:') (
+        "build.yml keeps a failure of '$name' as a job failure")
+}
 # Recorded lexical cases for this closed source policy, not a complete multiline or YAML class proof.
 # Opaque block data stays opaque; unsupported flow, quoted continuations and comment boundaries are
 # judged by the samples below. They are data, not executable workflow commands or Build arguments.

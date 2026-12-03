@@ -2522,6 +2522,13 @@ CASES = (
         b"      - name: Check published module payloads are current\n        continue-on-error: true\n",
         "keeps a published-module freshness failure as a job failure",
     ),
+    *((f"F-A55: {name} ignores its own failure", BUILD_YML,
+       f"      - name: {name}\n".encode(),
+       f"      - name: {name}\n        continue-on-error: true\n".encode(),
+       f"keeps a failure of '{name}' as a job failure")
+      for name in ("Check catalog.json still describes the committed content",
+                   "Check the module template still scaffolds a module that builds",
+                   "Install WiX and build the MSI")),
     # RA-190: target the pack command INSIDE the two-command run block, not its old inline form.
     (
         "build.yml: the NuGet pack step no longer packs",
