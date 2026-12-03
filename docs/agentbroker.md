@@ -248,10 +248,12 @@ When presenting paired-directory rows, `list_sessions` compares their `LeaseUnti
 
 `list_sessions` and `read_inbox` return arrays in bounded pages. Both accept an optional `limit`, defaulting to 16; values outside 1 through 16 are refused. A full page may have more results: call again with the last returned key as the cursor. A shorter or empty page completes that scan.
 
+Supply `sessionId` to find all visible rows with that exact, case-sensitive session ID. The filter runs before paging. Keep the same `scope` and `sessionId` on each page and use the full returned address to distinguish matching rows on different brokers or incarnations. Omitting `sessionId` or passing JSON `null` lists all visible IDs.
+
 | Tool | Cursor for the next page | Ordering |
 |---|---|---|
 | `read_inbox(session, limit, afterMessageId)` | Last receipt's `message.id` | Message GUID comparison |
-| `list_sessions(limit, afterAddress, scope)` | Last session's complete `address` | Broker GUID, ordinal session ID, incarnation GUID |
+| `list_sessions(limit, afterAddress, scope, sessionId)` | Last session's complete `address` | Broker GUID, ordinal session ID, incarnation GUID |
 
 Copy cursor values from the last result rather than constructing an offset or looking up the old record. An expired inbox record or disconnected session does not invalidate its key. These collections are mutable live views, not snapshots: new messages or sessions may appear before an existing cursor. Start each new poll without a cursor and finish its pages before polling again. Paging keeps large retained inbox histories within the stdio response limit without truncating message text.
 
