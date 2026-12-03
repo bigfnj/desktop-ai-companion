@@ -3233,8 +3233,12 @@ WITNESSES += tuple(
         ("sender-refusal-cache-state", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
          'cache = SenderPublisherCache.Hit;', 'cache = SenderPublisherCache.Miss;',
          "SENDER_REFUSAL_CACHE_STATE: each original refusal records its coarse route and cache outcome once, including a cache hit"),
-        # A lifetime mismatch ends before the cache. The refusal must report that boundary accurately.
         ("sender-wiring-process-binding", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
+         'return observeCache is null && verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
+         "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
+        # A lifetime mismatch ends before the cache. The refusal must report that boundary accurately.
+        ("sender-refusal-stale-cache", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
          'if (created == 0 || CodexImageFile.Created(process) != created) return false;',
          'if (created == 0 || CodexImageFile.Created(process) != created) { observeCache?.Invoke(SenderPublisherCache.Miss); return false; }',
          "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
