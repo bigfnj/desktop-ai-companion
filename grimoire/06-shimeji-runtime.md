@@ -43,6 +43,11 @@ schema validation.
 A token becomes "known" only in the host build whose runtime implements it, so no build accepts a companion it cannot
 run.
 
+During import, `TICK_NUMERIC_PADDING` identifies the member, attribute and first Unicode space that changes how a
+host reads a numeric literal. For example, a thin space (U+2009) before 2 or a non-breaking space (U+00A0) after
+Infinity makes hosts 1.10.0 through 1.12.0 read a number and hosts from 1.13.0 read text. Studio refuses these
+literals and keeps the separate `hex-literals` feature for hexadecimal inputs. Remove all surrounding whitespace if you intended a number.
+
 ---
 
 ## 2. Header additions

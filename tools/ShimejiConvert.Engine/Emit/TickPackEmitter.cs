@@ -344,10 +344,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             return JavaDoubleConstant.IsMatch(trimmed) ? "number" : "string";
         }
 
+        private const string JavaDecimalMagnitude = @"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?";
         private const string JavaHexMagnitude = @"0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?[0-9]+";
 
         private static readonly Regex JavaDoubleConstant = new Regex(
-            @"\A[+-]?(?:NaN|Infinity|(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|" + JavaHexMagnitude + @")[fFdD]?)\z",
+            @"\A[+-]?(?:NaN|Infinity|(?:" + JavaDecimalMagnitude + "|" + JavaHexMagnitude + @")[fFdD]?)\z",
             RegexOptions.CultureInvariant);
 
         // Detect both Java trim and the older hosts' Unicode whitespace trim. Only the header needs this wider
@@ -1756,9 +1757,28 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             private XElement Parameter(string tag, ShimejiSourceAttribute attribute, ShimejiSourceElement owner)
             {
                 XElement parameter = ParameterValue(tag, attribute, owner);
+                if ((string)parameter.Attribute("cache") == "none")
+                    CheckNumericPadding((string)parameter.Attribute("value"), attribute, owner);
                 if (attribute.Name == "Sound")
                     parameter.AddAnnotation(new SoundOrigin { Value = attribute.RawValue, Cache = attribute.Cache });
                 return parameter;
+            }
+
+            private void CheckNumericPadding(string value, ShimejiSourceAttribute attribute, ShimejiSourceElement owner)
+            {
+                // Old hosts called .NET Trim() before reading a Java number. Hex spellings have their own feature.
+                string trimmed = value.Trim();
+                if (trimmed.Length == value.Length || !JavaDoubleConstant.IsMatch(trimmed) || PreservedHexLiteral.IsMatch(trimmed))
+                    return;
+                // The numeric spelling is ASCII, so any Unicode whitespace above U+0020 is in the discarded
+                // padding. Java's trim keeps it, making the same literal a string. Name the first one as written.
+                foreach (char c in value)
+                {
+                    if (c > ' ' && char.IsWhiteSpace(c))
+                        Fail(owner, "TICK_NUMERIC_PADDING: member '" + _member + "', attribute '" + attribute.QualifiedName
+                            + "' contains U+" + ((int)c).ToString("X4", Invariant) + " around a numeric literal."
+                            + " Supported hosts read it as different types. Remove all surrounding whitespace if you intended a number.");
+                }
             }
 
             private XElement ParameterValue(string tag, ShimejiSourceAttribute attribute, ShimejiSourceElement owner)
@@ -1912,6 +1932,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     Fail(owner, "TICK_GLOBAL_BINDING_UNPROVEN " + attribute.QualifiedName + ": engine/context bindings require a finite decimal scalar literal");
                 if (attribute.Cache != ShimejiSourceCache.Literal) return ScriptParameter(tag, attribute.SourceName, attribute, owner);
 
+                CheckNumericPadding(attribute.RawValue, attribute, owner);
                 return E(tag, new XAttribute("name", attribute.SourceName), new XAttribute("value", attribute.RawValue), new XAttribute("cache", "none"));
             }
 
