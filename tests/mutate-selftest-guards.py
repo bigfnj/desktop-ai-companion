@@ -5617,10 +5617,15 @@ CASES = (
     # RA-286: a downloaded pack is written but never joins the live pool; the diagnostic sees it.
     ("burn/host-shell: a downloaded fortune pack no longer joins the live pool",
      FORTUNES_MODULE,
-     b"                await RebuildEngineAsync(IndexChange.Packs);   // the new packs join the pool (and the smart index) right away\n",
-     b"",
+     b"                    await RebuildEngineAsync(IndexChange.Packs);\n                    CacheMissingPacks(_availablePacks);\n",
+     b"                    await Task.CompletedTask;\n                    CacheMissingPacks(_availablePacks);\n",
      FORTUNES_CSPROJ, FORTUNES_DLL,
-     "--fortunes-selftest", "dp-fortunes-selftest.txt", "a downloaded pack's line is in the live pool without a restart"),
+     # The legacy download checks the live pool. The two bound-button fixtures count this same
+     # rebuild after an ordinary batch and an interrupted one.
+     "--fortunes-selftest", "dp-fortunes-selftest.txt",
+     ("a downloaded pack's line is in the live pool without a restart",
+      "catalog buttons: the shipped module installs one pack, preserves a changed repair and keeps both failures selected",
+      "catalog buttons: a stopped batch logs its progress and rebuilds once for the written pack")),
 
     # RA-287: Fortunes' Shutdown stops disposing its drop responder; the fakes' handles show it, twice over.
     ("burn/host-shell: Fortunes' Shutdown stops disposing its drop responder",

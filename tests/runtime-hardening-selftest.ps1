@@ -2554,6 +2554,20 @@ Assert-True (
 # re-published mid-session failed its hash check until the module re-browsed; its volatile publish (F335) went
 # with it, and this invariant replaces that one.
 $catalogBindings = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.CatalogActions.cs') -Raw)
+$catalogMemberEnds = @("`n        public ", "`n        private ", "`n        internal ")
+$clickDispatch = Get-MethodBody $catalogBindings 'internal CatalogClick CatalogClickFor(' $catalogMemberEnds
+# The comparison must participate in the early refusal before a click can be constructed.
+Assert-True (
+    $clickDispatch -cmatch 'CatalogBinding binding;\s*if \([^;{}]+\|\|\s*!SameCatalogOwner\(binding\.Owner, ModuleOwningPane\(pane\)\)\s*\|\|[^;{}]+\)\s*return null;' -and
+    $clickDispatch.IndexOf('return null;') -lt $clickDispatch.IndexOf('return new CatalogClick(')
+) 'catalog click dispatch refuses a missing or mismatched owner before granting a click'
+
+$catalogActionRow = Get-MethodBody $optionsWindowCodeHost 'private FrameworkElement BuildActionRow(' $catalogMemberEnds
+Assert-True (
+    $catalogActionRow.Contains('bool boundCatalogAction = _catalogHost?.IsBoundCatalogAction(action) == true;') -and
+    $catalogActionRow -cmatch 'btn\.Click \+= async delegate\s*\{\s*if \(boundCatalogAction && lifetime\.IsCancellationRequested\) return;\s*if \(!btn\.IsEnabled\) return;'
+) 'only a bound catalog action consults the view lifetime at the start of a click'
+
 Assert-True (
     $catalogBindings -cmatch '_readCatalog = RemoteCatalogClient\.FetchSharedAsync;' -and
     $petHostCodeHost -cmatch 'FetchCatalogItemsAsync\(string kind\)\s*\{\s*CatalogListing listing = await FetchCatalogListingAsync\(kind\)' -and
@@ -4930,6 +4944,7 @@ $fortunesIndexProviderCode = Remove-LineComments (Get-Content -LiteralPath (
 $indexStops = @("`n        private ", "`n        internal ", "`n        public ")
 $downloadBracketBody = Get-MethodBody $fortunesIndexCode 'private PackDownloadBatch BeginPackDownload(IReadOnlyList<string> ids)' $indexStops
 $legacyDownload = Get-MethodBody $fortunesIndexCode 'private async Task<string> DownloadPacksAsync()' $indexStops
+$boundDownload = Get-MethodBody $catalogBindings 'public void BindSelectedDownloads<TBatch>(' $catalogMemberEnds
 $importBracketBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> ImportPacksAsync()' $indexStops
 Assert-True ($downloadBracketBody.Length -gt 0 -and $importBracketBody.Length -gt 0) 'DownloadPacksAsync and ImportPacksAsync exist and could be sliced out for their folder-write brackets'
 Assert-True ($downloadBracketBody.Contains('OwnWrites = BeginOwnFolderWrites()') -and
@@ -4937,7 +4952,7 @@ Assert-True ($downloadBracketBody.Contains('OwnWrites = BeginOwnFolderWrites()')
     $fortunesIndexCode.Contains('if (OwnWrites != null) OwnWrites.Dispose();') -and
     $legacyDownload -cmatch 'using \(PackDownloadBatch batch = BeginPackDownload\(ids\)\)' -and
     $legacyDownload -cmatch 'await batch\.ReceiveAsync[\s\S]+return await batch\.FinishAsync\(\);' -and
-    $catalogBindings -cmatch 'using \(TBatch batch = begin\(ids\)\)[\s\S]+await receive\(batch, id, bytes, failure\);[\s\S]+return await finish\(batch\);') (
+    $boundDownload -cmatch 'using \(TBatch batch = begin\(ids\)\)\s*\{[^{}]+try\s*\{[\s\S]+foreach \(string id in ids\)\s*\{[\s\S]+await receive\(batch, id, bytes, failure\);\s*\}\s*token\.ThrowIfCancellationRequested\(\);\s*\}\s*finally\s*\{\s*result = await finish\(batch\);\s*\}\s*return result;') (
     'Download holds the folder watcher off from before its first write until after its own rebuild')
 $imTaken = $importBracketBody.IndexOf('ownWrites = BeginOwnFolderWrites();', [StringComparison]::Ordinal)
 $imWrite = $importBracketBody.IndexOf('FortuneFileImporter.Import(', [StringComparison]::Ordinal)

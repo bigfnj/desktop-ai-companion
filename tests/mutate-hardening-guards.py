@@ -3610,6 +3610,29 @@ CASES = (
         b"OwnWrites = null",
         "Download holds the folder watcher off from before its first write until after its own rebuild",
     ),
+    (
+        "catalog-click: batch completion moves off the exceptional path",
+        os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.CatalogActions.cs"),
+        b"finally { result = await finish(batch); }",
+        b"finally { } result = await finish(batch);",
+        "Download holds the folder watcher off from before its first write",
+    ),
+    # Replay the former comparison on the text read by the invariant.
+    (
+        "catalog-click: the dispatch refusal compares owners directly again",
+        HARDENING,
+        b"$clickDispatch = Get-MethodBody $catalogBindings 'internal CatalogClick CatalogClickFor(' $catalogMemberEnds",
+        b"$clickDispatch = (Get-MethodBody $catalogBindings 'internal CatalogClick CatalogClickFor(' $catalogMemberEnds)"
+        b".Replace('!SameCatalogOwner(binding.Owner, ModuleOwningPane(pane))', 'binding.Owner != ModuleOwningPane(pane)')",
+        "catalog click dispatch refuses a missing or mismatched owner",
+    ),
+    (
+        "catalog-click: all actions consult the view lifetime before the click",
+        os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+        b"if (boundCatalogAction && lifetime.IsCancellationRequested) return;\n                if (!btn.IsEnabled) return;",
+        b"if (lifetime.IsCancellationRequested) return;\n                if (!btn.IsEnabled) return;",
+        "only a bound catalog action consults the view lifetime",
+    ),
     # Import stops taking the bracket at all.
     (
         "fortunes-index: Import no longer holds the folder watcher off",
