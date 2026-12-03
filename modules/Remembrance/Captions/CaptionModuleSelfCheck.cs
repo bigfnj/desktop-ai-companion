@@ -315,17 +315,20 @@ namespace DesktopAICompanion.RemembranceModule
                             file.Contains("3 lines read, 1 gap. Reading ended when the recording stopped, at 00:00:08.") &&
                             !File.Exists(paths.Captions + PartialSuffix));
                         string after = load(module)[CaptionsRowId];
+                        // stop() waits for the WAV save. The worker still replaces the baseline transcript with its
+                        // final gap text after that save, so wait for it before opening or clearing the file.
+                        if (!pumpUntil(() => Volatile.Read(ref module._stopsInFlight) == 0))
+                            throw new TimeoutException("The recording stop did not finish publishing its transcript.");
                         string transcript = File.Exists(paths.Transcript) ? File.ReadAllText(paths.Transcript) : "";
                         check("captions transcript: the recording's saved transcript contains corrected Teams lines and speaker names without Whisper",
                             transcript.Contains("Avery: alpha " + CaptionMarker + " grows") &&
                             transcript.Contains("Blake: beta line") && transcript.Contains("Casey: gamma line") &&
-                            !Transcriber.IsPendingStub(transcript));
+                            !Transcriber.IsPendingStub(transcript) && !transcript.Contains("Awaiting recording text."));
                         host.PickedFiles = new List<string> { paths.Audio };
                         var manualSettings = new Dictionary<string, string>(load(module));
                         // These two files only satisfy the setup check. This fixture's mixed WAV is silent.
                         manualSettings["whisperExe"] = paths.Audio;
                         manualSettings["whisperModel"] = paths.Audio;
-                        pumpUntil(() => module._stopsInFlight == 0);
                         File.WriteAllText(paths.Transcript, "");
                         string queued = module.TranscribeExisting(manualSettings);
                         bool rebuilt = pumpUntil(() => BusyNow(host) == "" && File.ReadAllText(paths.Transcript).Contains("Casey: gamma line"));
