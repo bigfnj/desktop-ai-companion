@@ -190,7 +190,12 @@ internal static class ClaudeSubmissionBoundaryChecks
             check(!waiter.IsCompleted && Volatile.Read(ref provider.Submissions) == 1,
                 "RUNTIME_GATE_WAITER_PARKED: the second adapter call is pending behind the first provider");
             stop.Cancel();
-            await waiter.WaitAsync(TimeSpan.FromSeconds(5));
+            try { await waiter.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException)
+            {
+                check(false, "RUNTIME_GATE_WAITER_RELEASED_ON_SHUTDOWN: the waiting adapter call did not return after shutdown");
+                throw;
+            }
             // Finish the first provider only after the waiter has observed cancellation. Otherwise its gate release
             // can win against cancellation of the waiter's linked token, exercising a different delivery outcome.
             provider.Release.TrySetResult();
