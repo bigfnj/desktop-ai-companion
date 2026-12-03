@@ -2222,7 +2222,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    ("core", ("--commit-timing-only",)): 9, ("worker", ("--receipt-wait-only",)): 24,
                    # A10 re-pinned 11/23/37: E/lanes/D2/r2/checks focused scope/instructions/pagination receipts; 10/23/36 is historical.
                    ("worker", ("--list-sessions-scope-only",)): 12, ("worker", ("--pagination-only",)): 39,
-                   ("worker", ("--instructions-only",)): 26, ("worker", ("--recovery-guidance-only",)): 38,
+                   ("worker", ("--instructions-only",)): 30, ("worker", ("--recovery-guidance-only",)): 38,
                    ("worker", ("--first-contact-only",)): 43,
                    ("worker", ("--directory-stop-core-only",)): 3, ("worker", ("--directory-host-stop-only",)): 3,
                    ("worker", ("--directory-stop-only",)): 6, ("worker", ("--reply-only",)): 21,

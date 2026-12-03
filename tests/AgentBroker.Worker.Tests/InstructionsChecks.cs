@@ -12,6 +12,7 @@ internal static class InstructionsChecks
 {
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        BuildIdentityChecks.CheckMetadata(check);
         check(BrokerInstructions.Text.Length is > 0 and <= BrokerInstructions.MaximumLength,
             "the server instructions card stays within 2,048 characters");
         check(BrokerInstructions.MaximumLength == 2048,
