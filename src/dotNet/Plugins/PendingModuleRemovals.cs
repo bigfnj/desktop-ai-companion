@@ -106,13 +106,28 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         private static IDisposable Locked(string markerPath, string consequence)
         {
-            IDisposable held = DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
-                DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleRemovalMarker", markerPath),
-                markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds);
-            if (held == null)
+            // No lease, no write (F-A57 rework, the lead's ruling): a lease another copy holds and one that cannot be had at
+            // all each refuse with their own message.
+            MarkerLeaseCause cause;
+            string reason;
+            IDisposable held = MarkerLock(markerPath, out cause, out reason);
+            if (held == null && cause == MarkerLeaseCause.Contended)
                 throw new IOException("Another copy of the app is working on the list of uninstalls waiting for the next start, so " +
                     consequence + ". Try again in a moment.");
+            if (held == null)
+                throw new IOException("The list of uninstalls waiting for the next start could not be locked (" + reason + "), so " +
+                    consequence + ".");
             return held;
+        }
+
+        /// <summary>The consumer's one line for a marker this account cannot read: nothing is removed.</summary>
+        private const string UnreadableMarkerLine =
+            "the removal marker could not be read; nothing is removed this launch, and it is tried again at the next";
+
+        private static IDisposable MarkerLock(string markerPath, out MarkerLeaseCause cause, out string reason)
+        {
+            return MarkerLease.TryAcquire("ModuleRemovalMarker", markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds,
+                out cause, out reason);
         }
 
         private static void MarkForRemovalLocked(string folder, string admittedId, string markerPath, Action beforeReRead)
@@ -169,8 +184,17 @@ namespace DesktopAICompanion.Plugins
 
         internal static bool IsMarked(string moduleId, string markerPath)
         {
+            return IsMarked(moduleId, markerPath, null);
+        }
+
+        /// <summary>IsMarked with the self-test's seam: <paramref name="whileOpen"/> runs while the marker's shared handle
+        /// is open. A query outside the lease, so it reads through PendingModuleUpdates.ReadMarkerShared, never ReadIds' read
+        /// that shares reading only and refused a leased writer (F-A57, Codex A); missing and unreadable stay distinct there,
+        /// and both answer false here as before.</summary>
+        internal static bool IsMarked(string moduleId, string markerPath, Action whileOpen)
+        {
             if (string.IsNullOrWhiteSpace(moduleId)) return false;
-            List<string> marked = ReadIds(markerPath);
+            List<string> marked = PendingModuleUpdates.ReadMarkerShared(markerPath, whileOpen);
             if (marked == null) return false;
             string wanted = moduleId.Trim();
             foreach (string line in marked)
@@ -285,12 +309,26 @@ namespace DesktopAICompanion.Plugins
         {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33): a mark or an Unmark made meanwhile by a
             // sibling waits and lands after the rewrite, so it is neither erased nor undone by it.
-            IDisposable held = DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
-                DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleRemovalMarker", markerPath),
-                markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds);
-            if (held == null)
+            // A marker this account cannot read first, through the sharing probe (F-A57 rework): its single "could not be read"
+            // line, and nothing else is tried, the lease included. The queue itself is read again under the lease.
+            if (!PendingModuleUpdates.MarkerReadable(markerPath))
+            {
+                if (log != null) log(UnreadableMarkerLine);
+                return new List<string>();
+            }
+            // No lease, no removal (the lead's ruling): the cause comes from the acquisition itself, and either way nothing is
+            // removed this launch.
+            MarkerLeaseCause cause;
+            string reason;
+            IDisposable held = MarkerLock(markerPath, out cause, out reason);
+            if (held == null && cause == MarkerLeaseCause.Contended)
             {
                 if (log != null) log("another copy of the app holds the removal marker; nothing is removed this launch, and it is tried again at the next");
+                return new List<string>();
+            }
+            if (held == null)
+            {
+                if (log != null) log("the removal marker's lock could not be taken (" + reason + "); nothing is removed this launch, and it is tried again at the next");
                 return new List<string>();
             }
             using (held) return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);
