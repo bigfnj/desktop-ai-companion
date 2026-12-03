@@ -948,8 +948,13 @@ public sealed partial class BrokerStore : IDisposable
 
     /// <summary>Records an explicit recipient receipt. Transport admission alone is Submitted.</summary>
     public MessageReceipt RecordRecipientReceipt(Guid messageId, SessionAddress recipient, Guid authenticatedBroker,
-        MessageStatus outcome, SenderPrincipal actingPrincipal) => RecordReceipt(messageId, recipient, authenticatedBroker, outcome,
-            outcome == MessageStatus.Refused && !SenderAdmission.CanActuate(actingPrincipal) ? SenderAdmission.UnverifiedRefusal : "recipient_receipt");
+        MessageStatus outcome, SenderPrincipal actingPrincipal) =>
+        RecordRecipientReceipt(messageId, recipient, authenticatedBroker, outcome, actingPrincipal, out _);
+
+    public MessageReceipt RecordRecipientReceipt(Guid messageId, SessionAddress recipient, Guid authenticatedBroker,
+        MessageStatus outcome, SenderPrincipal actingPrincipal, out bool changed) =>
+        RecordReceipt(messageId, recipient, authenticatedBroker, outcome,
+            outcome == MessageStatus.Refused && !SenderAdmission.CanActuate(actingPrincipal) ? SenderAdmission.UnverifiedRefusal : "recipient_receipt", out changed);
 
     // A paired broker's verified receipt for a message this broker sent. Expired keeps its meaning as this broker's own
     // deadline, so the peer's Expired is recorded as Refused with reason peer_expired: before, it was recorded as
@@ -966,9 +971,9 @@ public sealed partial class BrokerStore : IDisposable
             EnsureOpen();
             if (!HasAdmission(expected)) Fail("message_not_current");
             return remoteStatus == MessageStatus.Expired
-            ? RecordReceipt(expected.Message.Id, recipient, peerBroker, MessageStatus.Refused, "peer_expired")
+            ? RecordReceipt(expected.Message.Id, recipient, peerBroker, MessageStatus.Refused, "peer_expired", out _)
             : RecordReceipt(expected.Message.Id, recipient, peerBroker, remoteStatus,
-                remoteStatus == MessageStatus.Refused ? PeerReceiptPolicy.ReconciledRefusalReason(remoteReason) : "recipient_receipt");
+                remoteStatus == MessageStatus.Refused ? PeerReceiptPolicy.ReconciledRefusalReason(remoteReason) : "recipient_receipt", out _);
         }
     }
 
@@ -990,7 +995,7 @@ public sealed partial class BrokerStore : IDisposable
         return tombstones.TryGetValue(expected.Message.Id, out var acknowledged) && acknowledged.AdmissionEpoch == expected.AdmissionEpoch;
     }
 
-    private MessageReceipt RecordReceipt(Guid messageId, SessionAddress recipient, Guid authenticatedBroker, MessageStatus outcome, string reason)
+    private MessageReceipt RecordReceipt(Guid messageId, SessionAddress recipient, Guid authenticatedBroker, MessageStatus outcome, string reason, out bool changed)
     {
         lock (gate)
         {
@@ -1009,7 +1014,11 @@ public sealed partial class BrokerStore : IDisposable
                 // Already acknowledged, so a tombstone: the same outcome again is idempotent, and its status is final.
                 var acknowledged = Stored(messageId, null, out _);
                 if (acknowledged is null || acknowledged.Message.Recipient != recipient) Fail("recipient_mismatch");
-                if (acknowledged!.Status == outcome) return acknowledged;
+                if (acknowledged!.Status == outcome)
+                {
+                    changed = false;
+                    return acknowledged;
+                }
                 Fail("receipt_final");
             }
             if (messages[index].Message.Recipient != recipient) Fail("recipient_mismatch");
@@ -1020,7 +1029,11 @@ public sealed partial class BrokerStore : IDisposable
                 Commit(state with { Messages = Expire(messages) });
                 Fail(Stored(messageId, null, out _) is null ? "recipient_mismatch" : "receipt_final");
             }
-            if (previous.Status == outcome) return previous;
+            if (previous.Status == outcome)
+            {
+                changed = false;
+                return previous;
+            }
             if (previous.Status is MessageStatus.Delivered or MessageStatus.Refused or MessageStatus.Expired) Fail("receipt_final");
             if (previous.Status == MessageStatus.Accepted && previous.Message.ExpiresAt <= Now) Fail("message_expired");
             // A local Held past the deadline (on a Submitted or Uncertain record) would be rewritten to Expired by the next
@@ -1031,7 +1044,10 @@ public sealed partial class BrokerStore : IDisposable
                 Fail("message_expired");
             var next = previous with { Status = outcome, UpdatedAt = Now, Reason = reason, Attempts = 1 };
             // The answer is what the store now holds: for a Delivered or Refused message this broker sent, a tombstone.
-            messages[index] = next; Commit(state with { Messages = messages }); return Stored(messageId, null, out _)!;
+            messages[index] = next;
+            Commit(state with { Messages = messages });
+            changed = true;
+            return Stored(messageId, null, out _)!;
         }
     }
 

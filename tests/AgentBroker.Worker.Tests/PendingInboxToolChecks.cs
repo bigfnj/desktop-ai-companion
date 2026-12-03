@@ -126,7 +126,28 @@ internal static class PendingInboxToolChecks
                 var foreign = await call("read_inbox_page", new { session = owner.Address with { BrokerId = Guid.NewGuid() } });
                 check(foreign.GetProperty("result").GetProperty("isError").GetBoolean(),
                     "INBOX_FOREIGN_SCOPE_" + transport + ": fetch refuses foreign broker address");
-                var acknowledged = await call("acknowledge_message", new { messageId, recipient = owner.Address, outcome = "Delivered" });
+                Task<JsonElement> Acknowledge(string outcome) =>
+                    call("acknowledge_message", new { messageId, recipient = owner.Address, outcome });
+                // A stdio client reads one response at a time. Independent HTTP calls race for the same transition.
+                JsonElement[] held = transport == "HTTP"
+                    ? await Task.WhenAll(Acknowledge("Held"), Acknowledge("Held"))
+                    : [await Acknowledge("Held"), await Acknowledge("Held")];
+                var heldRetry = Body(await Acknowledge("Held"));
+                check(held.Select(Body).Count(row => row.GetProperty("changed").GetBoolean()) == 1 &&
+                    !heldRetry.GetProperty("changed").GetBoolean() &&
+                    held.Select(Body).All(row => row.GetProperty("updatedAt").GetDateTimeOffset() == heldRetry.GetProperty("updatedAt").GetDateTimeOffset()) &&
+                    worker.Runtime.Store.FindReceipt(messageId)?.Status == MessageStatus.Held,
+                    "ACK_CHANGED_RETAINED_RETRY_" + transport + ": exactly one call changed the retained receipt and retries kept its timestamp");
+                var acknowledged = await Acknowledge("Delivered");
+                var terminalRetry = Body(await Acknowledge("Delivered"));
+                check(Body(acknowledged).GetProperty("changed").GetBoolean() && !terminalRetry.GetProperty("changed").GetBoolean() &&
+                    terminalRetry.GetProperty("updatedAt").GetDateTimeOffset() == Body(acknowledged).GetProperty("updatedAt").GetDateTimeOffset(),
+                    "ACK_CHANGED_TOMBSTONE_RETRY_" + transport + ": the first delivery changed the receipt and its tombstone retry did not");
+                var lookup = Body(await call("get_message_receipt", new { messageId }));
+                var durableReceipt = worker.Runtime.Store.FindReceipt(messageId)!;
+                check(!lookup.TryGetProperty("changed", out _) &&
+                    !JsonSerializer.SerializeToElement(durableReceipt, Json).TryGetProperty("changed", out _),
+                    "ACK_CHANGED_CALL_ONLY_" + transport + ": later lookup and the stored receipt omit the call's decision");
                 check(HasNonReplyNull(Body(acknowledged)),
                     "INBOX_LEGACY_ACK_NULL_" + transport + ": the actual acknowledgement content includes replyTo:null for a non-reply message");
                 check(Hint(acknowledged).GetProperty("pendingCount").GetInt32() == 0 && worker.Runtime.Store.FindReceipt(messageId)?.Status == MessageStatus.Delivered,

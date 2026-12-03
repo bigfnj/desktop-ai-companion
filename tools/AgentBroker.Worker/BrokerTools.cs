@@ -7,6 +7,24 @@ using System.Text.Json;
 
 namespace AgentBroker.Worker;
 
+/// <summary>The recipient's tool response. The store and federation continue to use MessageReceipt.</summary>
+public sealed class AcknowledgementResult
+{
+    internal AcknowledgementResult(MessageReceipt receipt, bool changed)
+    {
+        Receipt = receipt;
+        Changed = changed;
+    }
+
+    internal MessageReceipt Receipt { get; }
+    public BrokerMessage Message => Receipt.Message;
+    public MessageStatus Status => Receipt.Status;
+    public DateTimeOffset UpdatedAt => Receipt.UpdatedAt;
+    public string? Reason => Receipt.Reason;
+    public int Attempts => Receipt.Attempts;
+    public bool Changed { get; }
+}
+
 [McpServerToolType]
 public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAccessor http)
 {
@@ -243,18 +261,21 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
     }
 
     [McpServerTool(Name = "acknowledge_message", Destructive = false, Idempotent = true, OpenWorld = false),
-     Description("Record that the exact receiving session received a message, held it, or refused it. This is an explicit recipient acknowledgement, separate from transport admission, and an acknowledged message is no longer returned by wait_for_messages. A fresh eligible local reply may already have recorded Delivered with reason reply_receipt; another Delivered is idempotent. For a message sent from this workstation, Delivered or Refused also removes the broker's copy of its text, so keep what you need first. Acknowledge Held before replying to retain the text, then mark Delivered before expiry; Held does not extend the delivery deadline. Delivered does not mean the requested work is done.")]
-    public MessageReceipt AcknowledgeMessage(Guid messageId, SessionAddress recipient, MessageStatus outcome)
+     Description("Record that the exact receiving session received a message, held it, or refused it. The response includes changed, true when this call made the transition and false for a retry of the recorded outcome. This is an explicit recipient acknowledgement, separate from transport admission, and an acknowledged message is no longer returned by wait_for_messages. A fresh eligible local reply may already have recorded Delivered with reason reply_receipt; another Delivered is idempotent. For a message sent from this workstation, Delivered or Refused also removes the broker's copy of its text, so keep what you need first. Acknowledge Held before replying to retain the text, then mark Delivered before expiry; Held does not extend the delivery deadline. Delivered does not mean the requested work is done.")]
+    public AcknowledgementResult AcknowledgeMessageTool(Guid messageId, SessionAddress recipient, MessageStatus outcome)
     {
         CheckParticipant(recipient);
         return Run(() =>
         {
-            var receipt = runtime.Store.RecordRecipientReceipt(messageId, recipient, Caller, outcome, Principal);
+            var receipt = runtime.Store.RecordRecipientReceipt(messageId, recipient, Caller, outcome, Principal, out bool changed);
             runtime.RenewPollingAgent(recipient, Caller);
             ObserveInboxParticipant(recipient);
-            return receipt;
+            return new AcknowledgementResult(receipt, changed);
         });
     }
+
+    public MessageReceipt AcknowledgeMessage(Guid messageId, SessionAddress recipient, MessageStatus outcome) =>
+        AcknowledgeMessageTool(messageId, recipient, outcome).Receipt;
 
     [McpServerTool(Name = "get_message_receipt", ReadOnly = true, OpenWorld = false),
      Description("Look up a message receipt involving your authenticated broker. An empty content list means this broker has no retained receipt. The ID may never have been admitted, or its receipt may have been pruned one day after message expiry. Once its deadline passes, an Accepted or Held message reads as Expired, and a Submitted one as Uncertain, at once. Once a message sent from this workstation is Delivered or Refused its receipt keeps the status, addresses and times without its text (textBytes null). The text is left out unless includeText is true; textBytes is its UTF-8 length and readAt the broker's time of reading. A delivered receipt does not establish that the agent completed the requested work. To wait for a receipt instead of polling, use wait_for_receipt. Local-only waits may include observed reasons, source, firstAt, lastAt and count; this process-local metadata resets on worker restart and proves neither delivery nor progress.")]
