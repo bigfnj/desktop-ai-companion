@@ -129,7 +129,15 @@ namespace DesktopAICompanion.FortunesModule
         {
             Id = "fortunes",
             Name = "Fortunes",
-            Version = "1.2.4",   // 1.2.4: Fortunes' cross-session file lock now releases the Windows identity it opens
+            Version = "1.3.0",   // 1.3.0: On app 1.15.0 or later, Check online for packs and Download selected can use
+                                 //        your Windows sign-in when a proxy asks for it. On 1.13.x and 1.14.x, these
+                                 //        buttons use the earlier module actions without proxy sign-in; earlier apps
+                                 //        keep their existing behavior. When a batch finishes, the pane reports how
+                                 //        many packs downloaded and how many failed. If the batch stops early, or the
+                                 //        pane is closed before it ends, the pane shows no such status, but Fortunes
+                                 //        still logs how far it got and rebuilds the smart index for any packs already
+                                 //        written (the backlog marathon of 2026-12-01).
+                                 // 1.2.4: Fortunes' cross-session file lock now releases the Windows identity it opens
                                  //        to read the current user, so taking the lock no longer leaves a token handle
                                  //        open until the runtime cleans it up (F-A15, in the shared ModuleKit) (the
                                  //        backlog marathon of 2026-12-01).
