@@ -155,6 +155,16 @@ internal static class PendingInboxToolChecks
                 var continued = await call("read_inbox_page", new { session = owner.Address, cursor = body.GetProperty("nextCursor").GetString() });
                 check(Body(continued).GetProperty("entries").GetArrayLength() == 0 && Body(continued).GetProperty("pendingCount").GetInt32() == 0,
                     "INBOX_CURSOR_AFTER_ACK_" + transport + ": cursor works after last record becomes tombstone");
+                var parentId = Guid.NewGuid();
+                var replyId = Guid.NewGuid();
+                await call("send", new { sender = sender.Address, recipient = owner.Address, messageId = parentId, text = "Synthetic request" });
+                var reply = Body(await call("reply_to_message", new { originalMessageId = parentId, messageId = replyId, text = "Synthetic reply" }));
+                var settled = worker.Runtime.Store.FindReceipt(parentId);
+                var firstAck = Body(await call("acknowledge_message", new { messageId = parentId, recipient = owner.Address, outcome = "Delivered" }));
+                check(reply.GetProperty("message").GetProperty("id").GetGuid() == replyId &&
+                    settled is { Status: MessageStatus.Delivered, Reason: "reply_receipt" } &&
+                    !firstAck.GetProperty("changed").GetBoolean() && firstAck.GetProperty("updatedAt").GetDateTimeOffset() == settled.UpdatedAt,
+                    "ACK_CHANGED_AFTER_REPLY_SETTLEMENT_" + transport + ": the first explicit acknowledgement keeps the reply-settled parent's receipt and timestamp");
             }
         }
         finally
