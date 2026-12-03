@@ -13,16 +13,30 @@ namespace DesktopAICompanion
         /// <summary>
         /// The Companions pane's catalog uninstall under the proven-files rule (N-shipped-shimeji-tick-01, design 4.1 items
         /// 1 and 10, amendments A5 and A6; marathon-1201 tick lane, round two): the pane's own UninstallPet and
-        /// RemoveUnfinished on a library inside this run's private data root, with CompanionsPaneControl.AskSeam answering
-        /// the question and InformSeam receiving the result dialog's text. Refused outright when the data root is not
-        /// overridden, because these legs write into the companion library.
+        /// RemoveUnfinished on a private scratch library this self-test creates under TEMP and removes again
+        /// (AppPaths.LibraryOverrideForSelfTest), never the data root's, so the legs run and grade the same whether or not
+        /// DESKTOP_AI_COMPANION_DATA_ROOT is set (F-A56: CI does not set it, and the legs used to refuse), with
+        /// CompanionsPaneControl.AskSeam answering the question and InformSeam receiving the result dialog's text.
         /// </summary>
         private static bool CatalogUninstallLegs(StringBuilder sb)
         {
-            if (!AppPaths.IsDataRootOverridden)
-                return Check(sb, "catalog uninstall (pane): not run, because the data root is not overridden and the library would be the user's", false);
             bool ok = true;
-            string library = AppPaths.LibraryPetsDirectory;
+            string scratch = Path.Combine(Path.GetTempPath(), "dp-wpf-catalog-library-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string library = Path.Combine(scratch, "companions");
+            AppPaths.LibraryOverrideForSelfTest = library;
+            // The legs' library is the scratch one, and not under the data root at all (F-A56): what they write and delete
+            // can never be the user's library, overridden data root or not.
+            string dataRootFull = Path.GetFullPath(AppPaths.DataRoot).TrimEnd('\\') + "\\";
+            string libraryFull = Path.GetFullPath(library).TrimEnd('\\') + "\\";
+            bool libraryOutsideDataRoot = !libraryFull.StartsWith(dataRootFull, StringComparison.OrdinalIgnoreCase) &&
+                !dataRootFull.StartsWith(libraryFull, StringComparison.OrdinalIgnoreCase);
+            bool isolated = libraryOutsideDataRoot && string.Equals(AppPaths.LibraryPetsDirectory, library, StringComparison.Ordinal);
+            ok &= Check(sb, "catalog uninstall (pane): the legs run on a private scratch library, not under the data root (" + library + ")", isolated);
+            if (!isolated)
+            {
+                AppPaths.LibraryOverrideForSelfTest = null;
+                return ok;
+            }
             const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
             const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
             var created = new List<string>();
@@ -240,7 +254,10 @@ namespace DesktopAICompanion
                 foreach (string dir in created) { try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch (Exception) { } }
                 bool gone = true;
                 foreach (string dir in created) if (Directory.Exists(dir)) gone = false;
-                ok &= Check(sb, "catalog uninstall (pane): the legs' library folders were removed", gone);
+                AppPaths.LibraryOverrideForSelfTest = null;
+                // The scratch library and the lease folder beside it (<library>.locks) go with it.
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch (Exception) { }
+                ok &= Check(sb, "catalog uninstall (pane): the legs' library folders were removed", gone && !Directory.Exists(scratch));
             }
             return ok;
         }

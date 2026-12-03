@@ -34005,6 +34005,23 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: 1 an uninstall keeps the main file edited during its question'),
+    # ---- F-A56 ----
+    # CI runs --wpf-options-selftest without DESKTOP_AI_COMPANION_DATA_ROOT, and the catalog-uninstall pane legs refused to
+    # run there. They run on their own scratch library now; each case puts them back on the data root's. "F-A56:".
+    ("F-A56: the pane legs use the data root's library again",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'            string library = Path.Combine(scratch, "companions");\n',
+     b'            string library = AppPaths.LibraryPetsDirectory;\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): the legs run on a private scratch library, not under the data root'),
+    ("F-A56: the library ignores the self-test's scratch library",
+     APPPATHS,
+     b'        public static string LibraryPetsDirectory { get { return LibraryOverrideForSelfTest ?? Path.Combine(DataRoot, "companions"); } }\n',
+     b'        public static string LibraryPetsDirectory { get { return Path.Combine(DataRoot, "companions"); } }\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): the legs run on a private scratch library, not under the data root'),
     # ---- lane bl/c r15 ----
     # Codex B's review of b12744db (marathon-1201 tick round six): an unreached row is observed through its member folder
     # held as the library's own. "bl/c r15:" for one --only.
