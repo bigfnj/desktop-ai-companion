@@ -210,8 +210,8 @@ def direct_http(method, port, path, timeout):
 
 class DirectWebSocket:
     """A minimal RFC 6455 client on a socket opened to exactly 127.0.0.1:<port>. Text frames out, masked; text frames
-    in, reassembled; ping answered; close ends it. Any handshake answer but 101 with the right accept key fails, so a
-    redirect is never followed, and there is no proxy to consult."""
+    in, reassembled; ping answered; close ends it. The handshake requires a 101, the upgrade tokens and the accept key.
+    It opens one direct connection and follows no redirect."""
 
     def __init__(self, port, path, timeout):
         self._socket = socket.create_connection(("127.0.0.1", port), timeout=timeout)
@@ -235,10 +235,17 @@ class DirectWebSocket:
             if len(status) < 2 or status[1] != "101":
                 raise ConnectionError("the WebSocket handshake answered %r, not 101; no redirect is followed" % lines[0])
             expected = base64.b64encode(hashlib.sha1((key + WEBSOCKET_GUID).encode("ascii")).digest()).decode("ascii")
-            accept = [line.split(":", 1)[1].strip() for line in lines[1:]
-                      if line.lower().startswith("sec-websocket-accept:")]
-            if accept != [expected]:
+            headers = {}
+            for line in lines[1:]:
+                name, separator, value = line.partition(":")
+                if separator:
+                    headers.setdefault(name.lower(), []).append(value.strip(" \t"))
+            if headers.get("sec-websocket-accept") != [expected]:
                 raise ConnectionError("the WebSocket handshake did not accept this key")
+            for name, required in (("upgrade", "websocket"), ("connection", "upgrade")):
+                if not any(token.strip(" \t").lower() == required
+                           for value in headers.get(name, []) for token in value.split(",")):
+                    raise ConnectionError(f"the WebSocket handshake lacks the {required} token in {name}")
         except BaseException:
             self._socket.close()
             raise

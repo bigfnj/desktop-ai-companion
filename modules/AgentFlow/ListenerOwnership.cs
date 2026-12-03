@@ -54,13 +54,15 @@ namespace DesktopAICompanion.AgentFlow
             for (int attempt = 0; attempt < 4; attempt++)
             {
                 if (size <= 0) return false;
-                IntPtr buffer = Marshal.AllocHGlobal(size);
+                int capacity = size;
+                IntPtr buffer = Marshal.AllocHGlobal(capacity);
                 try
                 {
                     uint result = GetExtendedTcpTable(buffer, ref size, false, family, TcpTableOwnerPidListener, 0);
                     if (result == ErrorInsufficientBuffer) continue;
                     if (result != 0) return false;
-                    int count = Marshal.ReadInt32(buffer);
+                    if (!TryGetRowCount(capacity, size, rowSize,
+                        () => unchecked((uint)Marshal.ReadInt32(buffer)), out int count)) return false;
                     for (int i = 0; i < count; i++)
                     {
                         IntPtr row = IntPtr.Add(buffer, 4 + i * rowSize);
@@ -89,6 +91,17 @@ namespace DesktopAICompanion.AgentFlow
                 finally { Marshal.FreeHGlobal(buffer); }
             }
             return false;
+        }
+
+        /// <summary>Read the unsigned count only once the header fits, then check every row fits before the walk.</summary>
+        internal static bool TryGetRowCount(int capacity, int size, int rowSize, Func<uint> readCount, out int count)
+        {
+            count = 0;
+            if (size < sizeof(uint) || size > capacity || rowSize <= 0) return false;
+            uint rows = readCount();
+            if (rows > (uint)((size - sizeof(uint)) / rowSize)) return false;
+            count = (int)rows;
+            return true;
         }
 
         /// <summary>[::] (a dual-stack socket on it can take an IPv4 connection) or ::ffff:127.0.0.1.</summary>

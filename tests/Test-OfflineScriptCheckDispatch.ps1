@@ -83,6 +83,21 @@ $oldFailure = [Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_FAILURE', 
 $oldSilent = [Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process')
 $count = 0
 try {
+    # The criteria suite deliberately runs a failing child last. A caller forwarding
+    # LASTEXITCODE must receive the suite's own verdict after all assertions pass.
+    $criteriaPath = Join-Path $PSScriptRoot 'Test-BacklogCriteriaSources.ps1'
+    $criteriaOutput = @(& $pwsh.Source -NoProfile -Command {
+        param($path)
+        & $path
+        exit $LASTEXITCODE
+    } -Args $criteriaPath)
+    $criteriaExit = $LASTEXITCODE
+    if ($criteriaExit -ne 0 -or @($criteriaOutput -cmatch '^CriteriaSourceChecks=[1-9][0-9]*$').Count -ne 1) {
+        throw "Test-BacklogCriteriaSources.ps1 wrapper failed (exit $criteriaExit); expected one passing summary."
+    }
+    $count++
+    Write-Output 'PASS dispatch fixture: criteria wrapper forwards the suite exit code'
+
     [void][IO.Directory]::CreateDirectory((Join-Path $scratch 'tests'))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-OfflineScriptChecks.ps1') -Destination (Join-Path $scratch 'tests/Invoke-OfflineScriptChecks.ps1')
     # Capture the thrown message before either shell's error view wraps it at the console width.
