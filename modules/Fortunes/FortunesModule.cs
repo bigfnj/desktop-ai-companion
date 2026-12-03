@@ -2159,11 +2159,16 @@ namespace DesktopAICompanion.FortunesModule
             {
                 // Logged BEFORE the rebuild, so this line and the engine line that follows it read in the
                 // order the work happened.
+                int processed = installed + failed;
+                bool stopped = processed < ids.Count;
+                if (stopped) Log("pack download stopped after " + processed + " of " + ids.Count);
                 Log(DescribeDownload(ids.Count, installed, rejectedId, emptyPayload, malformed, threw, lastCategory));
 
-                await RebuildEngineAsync(IndexChange.Packs);   // the new packs join the pool (and the smart index) right away
-                // Drop the installed ones from the available list so the card shows what's still missing.
-                CacheMissingPacks(_availablePacks);
+                if (!stopped || installed > 0)
+                {
+                    await RebuildEngineAsync(IndexChange.Packs);
+                    CacheMissingPacks(_availablePacks);
+                }
                 if (leftOnDisk > 0)
                     Log("pack download: " + leftOnDisk + (leftOnDisk == 1 ? " pack" : " packs") +
                         " not written, the file at its name not being the one listed");

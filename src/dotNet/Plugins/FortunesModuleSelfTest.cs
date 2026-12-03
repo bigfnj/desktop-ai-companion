@@ -385,6 +385,7 @@ namespace DesktopAICompanion.Plugins
             const string editedRefusedPack = "   \n";
             var reads = new List<bool>();
             var assets = new List<string>();
+            Action<string> beforeAsset = null;
             var host = new CompanionHost((optIn, token) =>
             {
                 reads.Add(optIn);
@@ -392,6 +393,7 @@ namespace DesktopAICompanion.Plugins
             }, (id, hash, limit, optIn, token) =>
             {
                 assets.Add(id + (optIn ? ":click" : ":ordinary"));
+                beforeAsset?.Invoke(id);
                 if (id == "bad") throw new InvalidDataException("fixture transfer failure");
                 if (id == "good") File.WriteAllText(repair, editedRefusedPack);
                 return System.Threading.Tasks.Task.FromResult(Encoding.UTF8.GetBytes("A fixture fortune.\n"));
@@ -424,11 +426,34 @@ namespace DesktopAICompanion.Plugins
                 foreach (ListItem row in card.LoadItems()) if (row.Checked) remaining.Add(row.Id);
                 bool kept = File.ReadAllText(repair) == editedRefusedPack;
                 sb.AppendLine("  bound fixture: " + browse + " / " + result + " checked=" + string.Join(",", remaining) + " rebuilds=" + rebuilt);
-                return Check(sb, "catalog buttons: the shipped module installs one pack, preserves a changed repair and keeps both failures selected",
+                bool ok = Check(sb, "catalog buttons: the shipped module installs one pack, preserves a changed repair and keeps both failures selected",
                     browse.Contains("3 packs") && rebuilt == 1 && good && kept && !File.Exists(Path.Combine(directory, "bad.txt")) &&
                     result.Contains("Downloaded 1 pack.") && result.Contains("2 packs failed") &&
                     remaining.Count == 2 && remaining.Contains("bad") && remaining.Contains("repair") &&
                     string.Join(",", assets) == "good:click,bad:click,repair:click" && reads.Count == 2 && reads.TrueForAll(v => v));
+                string[] partial = { "first-pack", "interrupted-pack", "later-pack" };
+                foreach (string id in partial) catalog.Packs.Add(new CatalogPack { Id = id, Name = id, Url = id });
+                host.CatalogClickFor(pane, check, null, System.Threading.CancellationToken.None).RunAsync().GetAwaiter().GetResult();
+                foreach (string id in partial) card.SetChecked(id, true);
+                assets.Clear();
+                before = (int)rebuilds.GetValue(module);
+                DiagnosticLog.Start(1);
+                using (var view = new System.Threading.CancellationTokenSource())
+                {
+                    beforeAsset = id => { if (id == partial[1]) view.Cancel(); };
+                    bool cancelled = false;
+                    try { host.CatalogClickFor(pane, download, () => partial, view.Token).RunAsync().GetAwaiter().GetResult(); }
+                    catch (OperationCanceledException) { cancelled = true; }
+                    string log = Path.Combine(AppPaths.DataRoot, "diagnostics.log");
+                    int stopLines = File.Exists(log) ? Array.FindAll(File.ReadAllLines(log),
+                        line => line.Contains("[fortunes] pack download stopped after 1 of 3")).Length : 0;
+                    ok &= Check(sb, "catalog buttons: a stopped batch logs its progress and rebuilds once for the written pack",
+                        cancelled && stopLines == 1 && (int)rebuilds.GetValue(module) - before == 1 &&
+                        File.Exists(Path.Combine(directory, partial[0] + ".txt")) &&
+                        !File.Exists(Path.Combine(directory, partial[1] + ".txt")) && !File.Exists(Path.Combine(directory, partial[2] + ".txt")) &&
+                        string.Join(",", assets) == "first-pack:click,interrupted-pack:click");
+                }
+                return ok;
             }
         }
 
