@@ -318,7 +318,9 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # Release of 2026-12-02 (marathon-1201, AgentBroker 1.10.14): the integration plus lane wakeadv and master, measured on
 # e9cbca62: Core 789, Network 391, Worker 2800. Each floor is the measured count, so removing one new check or group fails its floor,
 # and the BROKER_FINAL_INVENTORY_FLOORS pin carries the same values again (at the base it still said Worker 2740).
-$assertionFloors = @{ Core = 789; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 391; Worker = 2800 }
+# Final 1.10.14 base 9bbc55a4 (master 4aa3528d merged): 3f0667a6 added two storage-diagnostic checks to each of
+# Network and Worker, measured Network 393, Worker 2802; the floors follow the measured counts again.
+$assertionFloors = @{ Core = 789; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 393; Worker = 2802 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
