@@ -33,21 +33,31 @@
 .EXAMPLE
     pwsh -NoProfile -File tests/Test-PublicCommitPrivacy.ps1
 .EXAMPLE
-    pwsh -NoProfile -File tests/Test-PublicCommitPrivacy.ps1 -Identifier '<employer>','<work-domain>'
+    & ./tests/Test-PublicCommitPrivacy.ps1 -Identifier '<employer>','<work-domain>'
+.EXAMPLE
+    pwsh -NoProfile -Command "& ./tests/Test-PublicCommitPrivacy.ps1 -Identifier '<employer>','<work-domain>' -Range 'origin/master..HEAD'"
 .EXAMPLE
     pwsh -NoProfile -File tests/Test-PublicCommitPrivacy.ps1 -Identifier '<employer>' -Range origin/master..HEAD
 .EXAMPLE
     pwsh -NoProfile -File tests/Test-PublicCommitPrivacy.ps1 -SelfTest
 #>
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$EmployerName = '',
     [string[]]$Identifier = @(),
     [string]$Range = '',
-    [switch]$SelfTest
+    [switch]$SelfTest,
+    [Parameter(ValueFromRemainingArguments)]
+    [string[]]$UnexpectedArgument = @()
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($UnexpectedArgument.Count -gt 0) {
+    throw 'Unexpected privacy-check argument. Use named parameters for all inputs.'
+}
+if ($Identifier -and $Identifier.Count -eq 1 -and $Identifier[0] -like '*,*') {
+    throw 'Received one comma-containing -Identifier. Pass an array in-process with & ./tests/Test-PublicCommitPrivacy.ps1, or use pwsh -Command as shown in the examples.'
+}
 $repoRoot = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
 
 function Get-ProtectedPattern([string]$Path) {
@@ -848,6 +858,20 @@ if ($SelfTest) {
         }
     }
     $count = 0
+    # Exercise the script binder itself. The invalid revision stops a mutant before Git reads anything.
+    foreach ($case in @(
+        @{ Ids = @('ExampleAlpha,ExampleBeta'); Tail = @(); Diagnostic = 'Received one comma-containing -Identifier.*'; Label = 'a collapsed identifier list' },
+        @{ Ids = @('ExampleAlpha'); Tail = @('ExampleExtra'); Diagnostic = 'Unexpected privacy-check argument.*'; Label = 'an unbound argument' }
+    )) {
+        $tail = $case.Tail
+        $diagnostic = ''
+        try { & $PSCommandPath -Identifier $case.Ids -Range ':invalid:' @tail }
+        catch { $diagnostic = $_.Exception.Message }
+        if ($diagnostic -notlike $case.Diagnostic -or $diagnostic.Contains('Example')) {
+            throw ('Public privacy invocation self-test failed: ' + $case.Label + '.')
+        }
+        $count++
+    }
     foreach ($case in @(
         @('nested/config.env', 'W01'), @('nested/.ENV.local', 'W02'), @('.npmrc', 'W03'),
         @('nested/.GIT/credentials', 'W04'), @('nested/CERT.PEM', 'W05'), @('nested/test.KEY', 'W06'),

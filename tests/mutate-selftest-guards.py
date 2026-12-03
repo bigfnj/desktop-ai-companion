@@ -28738,6 +28738,19 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--shimeji-window-selftest", "dp-shimeji-window-selftest.txt",
      "uninstall: every companion of the type goes, chosen and born, and no other type's"),
+    # F-A58: grade both invocation refusals at the real script entry point.
+    ("F-A58: one comma-joined identifier is accepted",
+     PRIVACY_PS1,
+     b"if ($Identifier -and $Identifier.Count -eq 1 -and $Identifier[0] -like '*,*') {",
+     b"if ($false) {",
+     None, None, PRIVACY, None,
+     "Public privacy invocation self-test failed: a collapsed identifier list."),
+    ("F-A58: unexpected arguments are ignored",
+     PRIVACY_PS1,
+     b"if ($UnexpectedArgument.Count -gt 0) {",
+     b"if ($false) {",
+     None, None, PRIVACY, None,
+     "Public privacy invocation self-test failed: an unbound argument."),
     # ---- burndown/w11-tests-scripts-1 ----
     # N-codex-1102-01, graded through PRIVACY (tests\Test-PublicCommitPrivacy.ps1 -SelfTest). The privacy matcher reads
     # the text only as given or only composed, compares the two forms culture-aware (which calls them equal), drops the
