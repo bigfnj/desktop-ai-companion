@@ -109,9 +109,11 @@ namespace DesktopAICompanion.Plugins
             IDisposable held = DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
                 DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleRemovalMarker", markerPath),
                 markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds);
-            if (held == null)
+            if (held == null && PendingModuleUpdates.LockHeldElsewhere(markerPath))
                 throw new IOException("Another copy of the app is working on the list of uninstalls waiting for the next start, so " +
                     consequence + ". Try again in a moment.");
+            // Null when the lock is not to be had here but nobody holds it (F-A57): the write goes on as before F-A33, and a
+            // marker this account cannot read still refuses inside, with its own message.
             return held;
         }
 
@@ -288,10 +290,19 @@ namespace DesktopAICompanion.Plugins
             IDisposable held = DesktopAICompanion.ModuleKit.CrossSessionLock.TryAcquire(
                 DesktopAICompanion.ModuleKit.CrossSessionLock.BuildGlobalMutexName("ModuleRemovalMarker", markerPath),
                 markerPath, PendingModuleUpdates.MarkerLockTimeoutMilliseconds);
-            if (held == null)
+            if (held == null && PendingModuleUpdates.LockHeldElsewhere(markerPath))
             {
                 if (log != null) log("another copy of the app holds the removal marker; nothing is removed this launch, and it is tried again at the next");
                 return new List<string>();
+            }
+            if (held == null)
+            {
+                // Not held by anyone, just not to be had here (F-A57, the marker in a folder that refuses this account): this
+                // launch goes on without the lock, as before F-A33, and says so; an unreadable marker keeps its own outcome,
+                // the single "could not be read" line, with nothing removed.
+                if (ReadIds(markerPath) != null && log != null)
+                    log("the removal marker's lock could not be taken, though no other copy holds it; this launch goes on without it");
+                return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);
             }
             using (held) return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);
         }

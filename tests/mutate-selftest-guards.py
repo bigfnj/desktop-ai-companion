@@ -35876,10 +35876,10 @@ CASES += (
     ("pfhost: F-A33 an update mark is written without the marker lock again",
      PENDING_UPDATES,
      b"            IDisposable held = MarkerLock(markerPath);\n"
-     b"            if (held == null)\n"
+     b"            if (held == null && LockHeldElsewhere(markerPath))\n"
      b"                throw new IOException(\"Another copy of the app is working on the list of updates waiting for the next \" +\n",
      b"            IDisposable held = new MemoryStream();\n"
-     b"            if (held == null)\n"
+     b"            if (held == null && LockHeldElsewhere(markerPath))\n"
      b"                throw new IOException(\"Another copy of the app is working on the list of updates waiting for the next \" +\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
@@ -35909,6 +35909,30 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "module removals: an Unmark made while the consumer runs is not undone by its rewrite"),
+    # F-A57 (F-A33's regression on master CI): a marker lock that could not be had is reported as held by another copy again,
+    # so a marker this account cannot probe says "another copy holds it" instead of "could not be read".
+    ("pfhost: F-A57 removal: an unusable removal-marker lock is called another copy's again",
+     PENDING_REMOVALS,
+     b"            if (held == null && PendingModuleUpdates.LockHeldElsewhere(markerPath))\n"
+     b"            {\n"
+     b"                if (log != null) log(\"another copy of the app holds the removal marker;",
+     b"            if (held == null)\n"
+     b"            {\n"
+     b"                if (log != null) log(\"another copy of the app holds the removal marker;",
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "removal: a launch whose removal marker cannot be probed says it could not be read and removes nothing"),
+    ("pfhost: F-A57 update: an unusable update-marker lock is called another copy's again",
+     PENDING_UPDATES,
+     b"            if (held == null && LockHeldElsewhere(markerPath))\n"
+     b"            {\n"
+     b"                if (log != null) log(\"another copy of the app holds the update marker;",
+     b"            if (held == null)\n"
+     b"            {\n"
+     b"                if (log != null) log(\"another copy of the app holds the update marker;",
+     HOST_CSPROJ, HOST_DLL,
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update: a launch whose update marker cannot be probed sweeps nothing"),
     # F-A44: an incomplete weekly check says everything (or every pet) is current again.
     ("pfhost: F-A44 module: a check with a refused entry says everything is current again",
      os.path.join(REPO, "src", "dotNet", "StartUp.cs"),

@@ -101,9 +101,11 @@ namespace DesktopAICompanion.Plugins
             if (string.IsNullOrWhiteSpace(moduleId)) return;
             // The marker's writers and its launch consumer take turns, across instances (marathon 2026-12-01, F-A33).
             IDisposable held = MarkerLock(markerPath);
-            if (held == null)
+            if (held == null && LockHeldElsewhere(markerPath))
                 throw new IOException("Another copy of the app is working on the list of updates waiting for the next " +
                     "start, so this one was not queued. Try the update again in a moment.");
+            // Not held by anyone, just not to be had here (F-A57): written as before F-A33, and a marker this account cannot
+            // read still refuses inside, with its own message.
             using (held) MarkForUpdateLocked(moduleId, markerPath, beforeReRead);
         }
 
@@ -123,6 +125,29 @@ namespace DesktopAICompanion.Plugins
         }
 
         internal const int MarkerLockTimeoutMilliseconds = 10000;
+
+        /// <summary>
+        /// Whether ANOTHER process holds a marker's lock right now (marathon 2026-12-01, F-A57): its lease file refuses to be
+        /// opened with a sharing violation. A lock that could not be taken for any other reason (the folder refuses this
+        /// account, as for a marker that cannot be probed) is not contention, and saying "another copy holds it" there
+        /// replaced the consumer's "could not be read" with a wrong cause. Shared by the update and removal markers.
+        /// </summary>
+        internal static bool LockHeldElsewhere(string markerPath)
+        {
+            try
+            {
+                using (new FileStream(markerPath + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                return false;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (IOException ex)
+            {
+                int code = ex.HResult & 0xFFFF;
+                return code == 32 || code == 33;   // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+            }
+            catch (UnauthorizedAccessException) { return false; }
+        }
 
         private static void MarkForUpdateLocked(string moduleId, string markerPath, Action beforeReRead)
         {
@@ -194,9 +219,19 @@ namespace DesktopAICompanion.Plugins
             // Under the marker's lock from the snapshot to the final rewrite (F-A33), so a sibling's update queued meanwhile
             // waits and lands after the rewrite, for the next launch, instead of being erased by it.
             IDisposable held = MarkerLock(markerPath);
-            if (held == null)
+            if (held == null && LockHeldElsewhere(markerPath))
             {
                 if (log != null) log("another copy of the app holds the update marker; nothing is swapped or swept this launch");
+                return;
+            }
+            if (held == null)
+            {
+                // The lock could not be had although no other copy holds it (F-A57): this launch goes on without it, as before
+                // F-A33, and says so. A marker this account cannot read keeps its own outcome, the single "could not be read"
+                // line from the consumer, with nothing swapped or swept.
+                if (ReadIds(markerPath) != null && log != null)
+                    log("the update marker's lock could not be taken, though no other copy holds it; this launch goes on without it");
+                ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);
                 return;
             }
             using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);
