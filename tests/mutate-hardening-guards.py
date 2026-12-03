@@ -1573,14 +1573,8 @@ CASES = (
     (
         "the browse verb bypasses RemoteCatalogClient's shared copy",
         os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
-        b"        public async System.Threading.Tasks.Task<IReadOnlyList<CatalogItem>> FetchCatalogItemsAsync(string kind)\n"
-        b"        {\n"
-        b"            RemoteCatalog catalog = await RemoteCatalogClient\n"
-        b"                .FetchSharedAsync(System.Threading.CancellationToken.None)\n",
-        b"        public async System.Threading.Tasks.Task<IReadOnlyList<CatalogItem>> FetchCatalogItemsAsync(string kind)\n"
-        b"        {\n"
-        b"            RemoteCatalog catalog = await RemoteCatalogClient\n"
-        b"                .FetchAsync(System.Threading.CancellationToken.None)\n",
+        b'            CatalogListing listing = await FetchCatalogListingAsync(kind).ConfigureAwait(false);\n',
+        b'            CatalogListing listing = CatalogForModules.ListingFrom(await RemoteCatalogClient.FetchAsync(CancellationToken.None), kind);\n',
         "read RemoteCatalogClient's shared copy",
     ),
     # F329: the third foreground read is the answer again.
@@ -4576,8 +4570,8 @@ CASES = (
         "abi-pane-actions: the host stops implementing ICatalogListing",
         COMPANION_HOST_CS,
         # Re-pointed by lane feature/host-abi-180: IHostCredentials now follows ICatalogListing on the class line.
-        b"    internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials\n",
-        b"    internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, IHostCredentials\n",
+        b"    internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials, IPaneCatalogActions\n",
+        b"    internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, IHostCredentials, IPaneCatalogActions\n",
         "abi-pane-actions: ICatalogListing is its own interface",
     ),
     (
@@ -4648,8 +4642,8 @@ CASES = (
     (
         "abi180: the host stops implementing IHostCredentials",
         COMPANION_HOST_CS,
-        b"    internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials\n",
-        b"    internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing\n",
+        b"    internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials, IPaneCatalogActions\n",
+        b"    internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IPaneCatalogActions\n",
         "abi180: IHostCredentials is its own interface",
     ),
     (

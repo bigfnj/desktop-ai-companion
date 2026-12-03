@@ -240,7 +240,7 @@ namespace DesktopAICompanion
         // filename there is a hardcoded literal containing no id.
 
         /// <summary>The catalog fetch: <see cref="CatalogLimits"/>, through the production handler. <paramref name="proxySignIn"/>
-        /// is true only for the host's own Check, Install and Update buttons (N-audit-1106-387, revised).</summary>
+        /// is true for explicitly bound catalog operations dispatched by the host.</summary>
         public static Task<byte[]> DownloadBytesAsync(Uri uri, int maximumBytes, bool proxySignIn, CancellationToken ct)
         {
             return DownloadBytesAsync(uri, maximumBytes, CatalogLimits, null, proxySignIn, ct);
@@ -263,8 +263,8 @@ namespace DesktopAICompanion
         /// passes a fake, so the rest of the path it drives is the production one.
         /// </summary>
         /// <param name="proxySignIn">Whether a proxy's 407 is answered with the user's Windows sign-in: an explicit opt-in
-        /// each call names, true only for the host's own Check, Install and Update buttons (N-audit-1106-387, revised: an
-        /// ambient mark reached every module action and could outlive it). False everywhere else, a module's call included.</param>
+        /// each call names. The host's own catalog buttons and an explicitly bound module catalog click can opt in.
+        /// Ordinary module calls and background work use the credential-free path.</param>
         internal static async Task<byte[]> DownloadBytesAsync(
             Uri uri,
             int maximumBytes,
@@ -311,10 +311,8 @@ namespace DesktopAICompanion
         /// false. No authenticating proxy was reachable when this was written, so the setting is asserted by
         /// --security-selftest and the 407 exchange itself is unverified here.
         ///
-        /// Only when <paramref name="proxySignIn"/> (N-audit-1106-387, revised 2026-11-28): the host's own Check, Install and
-        /// Update buttons pass it; a download the app starts on its own (the launch checks, a pane's fetch as it opens) and
-        /// every module's call send none, so a proxy found by auto-detection on an untrusted network cannot collect an NTLM
-        /// exchange without the user pressing one of those buttons.
+        /// The host selects <paramref name="proxySignIn"/> for its own catalog buttons and for an explicitly bound catalog
+        /// action on the owning module's pane. Background work and ordinary module calls do not offer a Windows sign-in.
         /// </summary>
         internal static HttpClientHandler CreateHandler(bool proxySignIn)
         {

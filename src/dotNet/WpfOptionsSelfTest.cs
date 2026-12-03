@@ -29,6 +29,8 @@ namespace DesktopAICompanion
                     try { new System.Windows.Application(); } catch { }
                 }
 
+                ok &= CatalogButtons(sb);
+
                 // 1) OptionsShell assembles the window sections: Preferences fixed first, Modules fixed
                 // second (S6 -- it must exist even with zero modules installed), then every remaining pane
                 // (the Companions custom control today, plus any module-contributed schema panes) alphabetized.

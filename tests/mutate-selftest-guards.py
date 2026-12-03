@@ -656,10 +656,8 @@ CASES = (
     # same place: a failure recorded for every module the loader accepts.
     ("LoadFrom records a spurious failure for every module it loads",
      MODULE_HOST,
-     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId });\n"
      b"                    PublishSnapshot();\n"
      b"                    count++;",
-     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId });\n"
      b"                    PublishSnapshot();\n"
      b'                    _failures.Add(new ModuleLoadFailure { Id = Path.GetFileName(dir), Reason = "spurious" });\n'
      b"                    count++;",

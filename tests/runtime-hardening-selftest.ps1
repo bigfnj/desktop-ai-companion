@@ -2553,10 +2553,12 @@ Assert-True (
 # copy, the one the panes read and "Check ... online" invalidates. The host's private copy had no TTL, so a pack
 # re-published mid-session failed its hash check until the module re-browsed; its volatile publish (F335) went
 # with it, and this invariant replaces that one.
+$catalogBindings = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.CatalogActions.cs') -Raw)
 Assert-True (
-    $petHostCodeHost -cnotmatch '_catalogCache' -and
-    ([regex]::Matches($petHostCodeHost, 'RemoteCatalogClient\s*\.FetchSharedAsync\(')).Count -ge 2 -and
-    $petHostCodeHost -cnotmatch 'RemoteCatalogClient\s*\.FetchAsync\('
+    $catalogBindings -cmatch '_readCatalog = RemoteCatalogClient\.FetchSharedAsync;' -and
+    $petHostCodeHost -cmatch 'FetchCatalogItemsAsync\(string kind\)\s*\{\s*CatalogListing listing = await FetchCatalogListingAsync\(kind\)' -and
+    ([regex]::Matches($petHostCodeHost, 'await _readCatalog\(proxySignIn, token\)')).Count -eq 2 -and
+    $petHostCodeHost -cnotmatch '_catalogCache|RemoteCatalogClient\s*\.FetchAsync\('
 ) "both catalog verbs read RemoteCatalogClient's shared copy and the host keeps no catalog cache of its own"
 
 # The foreground process name comes from the snapshot entry that IS the foreground window (F329), and the
@@ -4772,7 +4774,7 @@ function Remove-PsLineComments {
 }
 $insightCatalogCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\RemoteCatalog.cs') -Raw)
 $insightAppVersionBody = Get-MethodBody $insightCatalogCode 'public static async Task<string> FetchAppVersionAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
-$insightSharedBody = Get-MethodBody $insightCatalogCode 'private static async Task<RemoteCatalog> FetchSharedAsync(bool proxySignIn, CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
+$insightSharedBody = Get-MethodBody $insightCatalogCode 'internal static async Task<RemoteCatalog> FetchSharedAsync(bool proxySignIn, CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 $insightFetchBody = Get-MethodBody $insightCatalogCode 'public static async Task<RemoteCatalog> FetchAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($insightAppVersionBody.Length -gt 0 -and $insightSharedBody.Length -gt 0 -and $insightFetchBody.Length -gt 0) (
     'catalog-insight: FetchAppVersionAsync, FetchSharedAsync and FetchAsync were located')
@@ -5056,7 +5058,7 @@ $fpmHost = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 's
 $fpmQuery = Get-MethodBody $fpmHost 'public bool IsCompanionStoodDown(ICompanion pet)' $fpmStops
 Assert-True ($fpmQuery.Length -gt 0) 'CompanionHost.IsCompanionStoodDown could be sliced out (feature/fullscreen-per-monitor)'
 Assert-True (
-    $fpmHost -cmatch 'internal sealed class CompanionHost : IHost, ICompanionStandDown' -and
+    $fpmHost -cmatch 'internal sealed partial class CompanionHost : IHost, ICompanionStandDown' -and
     $fpmQuery.IndexOf('IsLivePet(p.Pet)') -ge 0 -and
     $fpmQuery.IndexOf('IsLivePet(p.Pet)') -lt $fpmQuery.IndexOf('p.Pet.IsStoodDownForFullscreen')
 ) 'the host answers ICompanionStandDown from the companion''s own stand-down, the one its speech is held on, for a live companion only'
@@ -5352,7 +5354,7 @@ Assert-True ($tqAsk.Length -gt 0 -and $tqDispose.Length -gt 0 -and $tqReassert.L
 # other module republishes; and the host's IHost implements it, so `host as ITrayQuestions` is never null on 1.6.0+.
 Assert-True ($tqContracts -cmatch 'public interface ITrayQuestions' -and $tqIHost -cnotmatch 'AskAsync' -and
     $tqRecordingHost -cnotmatch 'ITrayQuestions' -and
-    $tqHost -cmatch 'internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions') (
+    $tqHost -cmatch 'internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions') (
     'tray-questions: ITrayQuestions is its own interface, not on IHost and not on RecordingHost, and the host implements it')
 
 # The answer completes asynchronously, so module code never runs inside the host's click handler or timer tick.
@@ -5509,8 +5511,8 @@ Assert-True ($crSettingSources -eq 1 -and
 Assert-True ($tqContracts -cmatch 'public interface ICatalogListing\s*\{\s*System\.Threading\.Tasks\.Task<CatalogListing> FetchCatalogListingAsync\(string kind\);' -and
     $tqIHost.Contains('FetchCatalogItemsAsync(string kind)') -and $tqIHost -cnotmatch 'FetchCatalogListingAsync' -and
     $tqRecordingHost -cnotmatch 'ICatalogListing' -and
-    $tqHost -cmatch 'internal sealed class CompanionHost : IHost,[^{]*\bICatalogListing\b' -and
-    $tqHost -cmatch 'public async System\.Threading\.Tasks\.Task<CatalogListing> FetchCatalogListingAsync\(string kind\)') (
+    $tqHost -cmatch 'internal sealed partial class CompanionHost : IHost,[^{]*\bICatalogListing\b' -and
+    $tqHost -cmatch 'public System\.Threading\.Tasks\.Task<CatalogListing> FetchCatalogListingAsync\(string kind\)') (
     'abi-pane-actions: ICatalogListing is its own interface, not on IHost and not on RecordingHost, and the host implements it')
 
 # ---- lane feature/host-fixes ----
@@ -5588,7 +5590,7 @@ Assert-True ($abiRefusal.Length -gt 0 -and $abiRead.Length -gt 0 -and $abiChange
     'abi180: the store''s gate and three verbs, and the runner''s migration and two token reads, were sliced')
 Assert-True ($tqContracts -cmatch 'public interface IHostCredentials\s*\{\s*HostCredentialReading ReadCredential\(string moduleId, HostCredentialId credential\);' -and
     $tqIHost -cnotmatch 'ReadCredential' -and $tqIHost -cnotmatch 'IHostCredentials' -and $tqRecordingHost -cnotmatch 'IHostCredentials' -and
-    $tqHost -cmatch 'internal sealed class CompanionHost : IHost,[^{]*\bIHostCredentials\b' -and
+    $tqHost -cmatch 'internal sealed partial class CompanionHost : IHost,[^{]*\bIHostCredentials\b' -and
     $tqHost -cmatch 'public HostCredentialReading ReadCredential\(string moduleId, HostCredentialId credential\)\s*\{\s*return CredentialStore\.Read\(moduleId, credential\);') (
     'abi180: IHostCredentials is its own interface, not on IHost and not on RecordingHost, and the host implements it through its store')
 $abiDeclaredAt = $abiRefusal.IndexOf('_declares((moduleId ?? "").Trim())', [StringComparison]::Ordinal)
@@ -8308,8 +8310,8 @@ Assert-True ($bld2Pane -cmatch 'string admitted = _seams\.AdmittedIdOf != null \
 # PROXY SIGN-IN ONLY FROM THE HOST'S OWN BUTTONS (N-audit-1106-387, revised 2026-11-28). --security-selftest asserts the
 # handler (credentials only when a call opts in) and the words for a withheld sign-in; this asserts WHO opts in, which no
 # self-test reaches without pressing a real button: each pane's one Check fetch and one Install/Update download pass
-# proxySignIn: true, nothing else in src does (the launch checks, the module catalog verbs, the pane dispatcher that runs
-# module buttons), and no ambient mark exists (an AsyncLocal reached every module action and could outlive it). On
+# proxySignIn: true. The three additional sites are the scoped catalog listing, catalog lookup and asset download.
+# The module receives results and never inherits an ambient permission.
 # comment-stripped sources. WITNESS first: each pane's press paths were found. Re-pointed at the bl/c merge
 # (N-shipped-shimeji-tick-01): the Companions pane downloads a tick variant's members and the classic file through one
 # asset loop, so its one download names asset.Url and asset.Sha256.
@@ -8330,7 +8332,8 @@ foreach ($bld2File in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src') -Re
     $bld2OptIns += [regex]::Matches((Remove-LineComments (Get-Content -LiteralPath $bld2File.FullName -Raw)), 'proxySignIn: true').Count
 }
 $bld2Secure = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\SecureDownload.cs') -Raw)
-Assert-True ($bld2OptIns -eq 4 -and $bld2Secure.IndexOf('AsyncLocal', [StringComparison]::Ordinal) -lt 0) (
+$buttonOptIns = [regex]::Matches($catalogBindings, 'proxySignIn: true').Count
+Assert-True ($bld2OptIns -eq 7 -and $buttonOptIns -eq 3 -and $catalogBindings -cnotmatch 'AsyncLocal' -and $bld2Secure.IndexOf('AsyncLocal', [StringComparison]::Ordinal) -lt 0) (
     'lane bl/d r2: nothing else in src opts in to the proxy sign-in, and no ambient mark exists (N-audit-1106-387)')
 
 # THE SESSIONS ROW IS FED THE TICK'S SCREEN READ (N-audit-1106-108). --module-selftest=agentflow asserts the row's words for
