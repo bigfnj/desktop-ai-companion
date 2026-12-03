@@ -193,6 +193,17 @@ if (args.Length == 1 && args[0] == "--adapter-safety-only")
     try { await AdapterSafetyChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
     catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+if (args.Length == 1 && args[0] == "--storage-diagnostics-only")
+{
+    try
+    {
+        using var diagnosticScratch = OwnedScratch.Create("worker-storage-diagnostics");
+        LocalOutputFileChecks.CheckHeldDiagnostics(diagnosticScratch.Root, Check);
+        Console.WriteLine($"RESULT=PASS assertions={assertions}");
+        return 0;
+    }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.Length == 1 && args[0] == "--local-output-only")
 {
     try { LocalOutputFileChecks.Run(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
@@ -847,9 +858,10 @@ try
     // the existing-suite count is unchanged.
     if (!args.SequenceEqual(new[] { "--existing-tests-only" }))
     {
-        int beforeAdvisoryKinds = assertions;
+        int beforeFullOnly = assertions;
         AdvisoryKindChecks.Run(Check);
-        fullOnlyAssertions += assertions - beforeAdvisoryKinds;
+        LocalOutputFileChecks.CheckHeldDiagnostics(scratch, Check);
+        fullOnlyAssertions += assertions - beforeFullOnly;
     }
     await StartupCleanupChecks.RunAsync(Check, scratch, keys);
     exit = 0;

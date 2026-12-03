@@ -93,6 +93,11 @@ async Task RunChecksAsync(string scratch)
         await FederationBoundaryChecks.RunAsync(scratch, Identity, Check);
         return;
     }
+    if (args.SequenceEqual(["--storage-diagnostics-only"]))
+    {
+        MailboxForwardChecks.CheckStageDiagnostics(scratch, Check);
+        return;
+    }
     if (args.SequenceEqual(["--mailbox-forward-only"]))
     {
         await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
@@ -282,6 +287,7 @@ async Task RunChecksAsync(string scratch)
     await PairedReconnectChecks.RunAsync(scratch, Identity, Check);
     await PairedAdmissionChecks.RunAsync(scratch, Identity, Check);
     await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
+    MailboxForwardChecks.CheckStageDiagnostics(scratch, Check);
     await FederationBoundaryChecks.RunAsync(scratch, Identity, Check);
     await AttachmentFederationChecks.RunAsync(scratch, Identity, Check);
 }

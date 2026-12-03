@@ -2522,6 +2522,13 @@ CASES = (
         b"      - name: Check published module payloads are current\n        continue-on-error: true\n",
         "keeps a published-module freshness failure as a job failure",
     ),
+    *((f"F-A55: {name} ignores its own failure", BUILD_YML,
+       f"      - name: {name}\n".encode(),
+       f"      - name: {name}\n        continue-on-error: true\n".encode(),
+       f"keeps a failure of '{name}' as a job failure")
+      for name in ("Check catalog.json still describes the committed content",
+                   "Check the module template still scaffolds a module that builds",
+                   "Install WiX and build the MSI")),
     # RA-190: target the pack command INSIDE the two-command run block, not its old inline form.
     (
         "build.yml: the NuGet pack step no longer packs",
@@ -5174,6 +5181,13 @@ CASES = (
         "w2-packaging-ci-1: the module publish commits only when",
     ),
     # ---- burndown/w2-tests-scripts-1 ----
+    (
+        "F-R1: CoreTests runs the remaining groups unconditionally after the isolation check",
+        os.path.join(REPO, "tests", "DesktopAICompanion.CoreTests", "Program.cs"),
+        b"            if (Failures.Count == 0)\n                RunRegressionGroups();\n",
+        b"            RunRegressionGroups();\n",
+        "F-R1: CoreTests runs regression groups only after the isolation guard succeeds",
+    ),
     # N-audit-1106-054: a CoreTests group's registration is deleted; the group still compiles and never runs, and the gate
     # read only CoreTests' exit code.
     (
