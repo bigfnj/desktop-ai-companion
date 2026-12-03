@@ -30,6 +30,7 @@ import struct
 import sys
 import threading
 import unittest
+from unittest.mock import Mock, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "docs", "agentflow"))
@@ -380,6 +381,31 @@ class DirectTransports(unittest.TestCase):
             finally:
                 worker.join(5)
                 listener.close()
+
+    def test_websocket_handshake_requires_both_complete_upgrade_tokens(self):
+        nonce = bytes(range(16))
+        key = base64.b64encode(nonce)
+        accept = base64.b64encode(hashlib.sha1(key + identity.WEBSOCKET_GUID.encode("ascii")).digest())
+        for headers, missing in (
+                ([b"UpGrAdE: other, WebSocket", b"CONNECTION: keep-alive", b"Connection: UpGrAdE"], None),
+                ([b"Upgrade: other", b"Upgrade: WEBSOCKET", b"Connection: keep-alive, Upgrade"], None),
+                ([b"Connection: Upgrade"], "websocket token in upgrade"),
+                ([b"Upgrade: websocket"], "upgrade token in connection"),
+                ([b"Upgrade: websockets", b"Connection: Upgrade"], "websocket token in upgrade"),
+                ([b"Upgrade: websocket", b"Connection: x-upgrade"], "upgrade token in connection")):
+            with self.subTest(headers=headers):
+                sock = Mock()
+                sock.recv.return_value = b"\r\n".join([b"HTTP/1.1 101 Switching Protocols", *headers,
+                                                       b"Sec-WebSocket-Accept: " + accept, b"", b""])
+                with patch.object(identity.socket, "create_connection", return_value=sock), \
+                        patch.object(identity.os, "urandom", return_value=nonce):
+                    if missing:
+                        with self.assertRaisesRegex(ConnectionError, missing):
+                            identity.DirectWebSocket(PORT, "/synthetic", 1)
+                        self.assertEqual(sock.sendall.call_count, 1)
+                        sock.close.assert_called_once()
+                    else:
+                        identity.DirectWebSocket(PORT, "/synthetic", 1).close()
 
 
 if __name__ == "__main__":
