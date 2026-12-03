@@ -246,6 +246,41 @@ try {
     [IO.File]::WriteAllText($manifest, ($record | ConvertTo-Json -Depth 14), $utf8)
     $null = Read-AgentBrokerReleaseManifest $manifest $sourceSha $parent ''
     Require $true 'SOURCE_HEALTHY'
+    # Exercise the metadata reader with just the seven public files it inspects. The
+    # ordinary canonical payload below still exercises the complete release receipt.
+    $deep = Join-Path $owned 'deep-metadata'
+    while ((Join-Path $deep 'worker/AgentBroker.Worker.exe').Length -lt 280) {
+        $deep = Join-Path $deep 'checked-release-payload'
+    }
+    [void][IO.Directory]::CreateDirectory((Join-Path $deep 'worker'))
+    foreach ($file in 'AgentBroker.dll','DesktopAICompanion.ModuleKit.dll','worker/AgentBroker.Worker.dll',
+            'worker/AgentBroker.Core.dll','worker/AgentBroker.CodexDesktopAdapter.dll',
+            'worker/AgentBroker.ClaudeAdapter.dll','worker/AgentBroker.Worker.exe') {
+        [IO.File]::Copy((Join-Path $payload $file), (Join-Path $deep $file))
+    }
+    $reader = Get-ABPMetadataReader
+    foreach ($wrongVersion in @($false,$true)) {
+        if ($wrongVersion) {
+            # A different PE from the same pinned public archive has its own version resource.
+            [IO.File]::Copy((Join-Path $payload 'worker/System.Text.Json.dll'), (Join-Path $deep 'worker/AgentBroker.Worker.exe'), $true)
+        }
+        $previous = [Console]::Out
+        $captured = [IO.StringWriter]::new()
+        try {
+            [Console]::SetOut($captured)
+            $status = $reader::Validate($deep,$manifest,$sourceSha,$parent)
+            $lines = $captured.ToString() -split '\r?\n'
+        } finally {
+            [Console]::SetOut($previous)
+            $captured.Dispose()
+        }
+        if ($wrongVersion) {
+            Require ($status -eq 1 -and @($lines -cmatch '^FAIL ').Count -eq 1 -and
+                $lines -ccontains 'FAIL RELEASE_WORKER_APPHOST_VERSION_MATCH: worker/AgentBroker.Worker.exe') 'LONG_APPHOST_WRONG_VERSION_REFUSED'
+        } else {
+            Require ($status -eq 0 -and $lines -ccontains 'PASS RELEASE_WORKER_APPHOST_VERSION_MATCH: worker/AgentBroker.Worker.exe') 'LONG_APPHOST_VERSION_MATCH'
+        }
+    }
     $receipt = New-AgentBrokerReleaseOutputReceipt $manifest $sourceSha $parent
     $accepted = Test-AgentBrokerReleaseOutput $receipt.OutputReceipt $receipt.OutputReceiptSha256 $payload
     Require ($accepted.fileCount -eq 357 -and $accepted.sourceContentSha256 -ceq $sourceSha) 'OUTPUT_HEALTHY'
