@@ -71,7 +71,13 @@ namespace DesktopAICompanion
 
         /// <summary>Writable pet library under the data root: where pets downloaded from the
         /// runtime catalog are installed, alongside the read-only bundled pets beside the exe.</summary>
-        public static string LibraryPetsDirectory { get { return Path.Combine(DataRoot, "companions"); } }
+        public static string LibraryPetsDirectory { get { return LibraryOverrideForSelfTest ?? Path.Combine(DataRoot, "companions"); } }
+
+        /// <summary>Self-test only, null in the product: a private scratch library used in place of the data root's while
+        /// --wpf-options-selftest drives the Companions pane's catalog uninstall (F-A56: CI runs that self-test without
+        /// <c>DESKTOP_AI_COMPANION_DATA_ROOT</c>, where the data root's library is the user's). The self-test creates the
+        /// folder, sets this, and in a finally block clears it and removes the folder.</summary>
+        internal static string LibraryOverrideForSelfTest { get; set; }
 
         /// <summary>
         /// Legacy mapped configuration files considered for the one-time settings migration.

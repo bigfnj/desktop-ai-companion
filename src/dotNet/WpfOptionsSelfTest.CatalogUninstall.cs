@@ -13,16 +13,107 @@ namespace DesktopAICompanion
         /// <summary>
         /// The Companions pane's catalog uninstall under the proven-files rule (N-shipped-shimeji-tick-01, design 4.1 items
         /// 1 and 10, amendments A5 and A6; marathon-1201 tick lane, round two): the pane's own UninstallPet and
-        /// RemoveUnfinished on a library inside this run's private data root, with CompanionsPaneControl.AskSeam answering
-        /// the question and InformSeam receiving the result dialog's text. Refused outright when the data root is not
-        /// overridden, because these legs write into the companion library.
+        /// RemoveUnfinished on a private scratch library this self-test creates under TEMP and removes again
+        /// (AppPaths.LibraryOverrideForSelfTest), never the data root's, so the legs run and grade the same whether or not
+        /// DESKTOP_AI_COMPANION_DATA_ROOT is set (F-A56: CI does not set it, and the legs used to refuse), with
+        /// CompanionsPaneControl.AskSeam answering the question and InformSeam receiving the result dialog's text.
         /// </summary>
         private static bool CatalogUninstallLegs(StringBuilder sb)
         {
-            if (!AppPaths.IsDataRootOverridden)
-                return Check(sb, "catalog uninstall (pane): not run, because the data root is not overridden and the library would be the user's", false);
             bool ok = true;
-            string library = AppPaths.LibraryPetsDirectory;
+            string temp = Path.GetTempPath(), dataRoot = AppPaths.DataRoot;
+            // Preflight, before anything is allocated (Codex B's review of 365a3407): TEMP, where the scratch is made, and the
+            // data root must be apart, neither inside the other. WITNESS: a TEMP inside the data root is refused.
+            bool apart = FoldersApart(temp, dataRoot);
+            ok &= Check(sb, "catalog uninstall (pane): TEMP and the data root are apart before any scratch is made (" + temp +
+                "; WITNESS a TEMP inside the data root is refused)", apart && !FoldersApart(Path.Combine(dataRoot, "temp"), dataRoot));
+            if (!apart) return ok;
+            // A neighbour whose mark cannot be written is still removed (Codex B's review of 23af55f9): the probe's mark throws.
+            string probePath = null, probeRemoval;
+            bool probeThrew = false;
+            try
+            {
+                BesideNeighbour(delegate (string path) { probePath = path; },
+                    delegate (string marker) { throw new IOException("injected: the neighbour's mark could not be written"); },
+                    delegate { }, out probeRemoval);
+            }
+            catch (IOException) { probeThrew = true; }
+            ok &= Check(sb, "catalog uninstall (pane): a neighbour whose mark cannot be written is still removed (" + (probePath ?? "none") + ")",
+                probeThrew && probePath != null && !Directory.Exists(probePath));
+            // A scratch directory beside the legs' own, made first: it must survive them, and is removed after them.
+            string neighbourPath = null, neighbourRemoval;
+            bool neighbourKept = BesideNeighbour(delegate (string path) { neighbourPath = path; },
+                delegate (string marker) { File.WriteAllText(marker, "kept"); },
+                delegate
+            {
+                // The legs' own scratch root: an exclusive allocation, a new directory under a name no one else holds. One
+                // scope from here covers the library override and the root's removal, which is of that root only.
+                string ownedRoot = Directory.CreateTempSubdirectory("dp-wpf-catalog-library-").FullName;
+                try
+                {
+                    string library = Path.Combine(ownedRoot, "companions");
+                    AppPaths.LibraryOverrideForSelfTest = library;
+                    // The root that is removed is what is graded: apart from the data root, with the library its direct child,
+                    // and the library the one the app now uses.
+                    bool isolated = FoldersApart(ownedRoot, dataRoot) && !FoldersApart(library, ownedRoot) &&
+                        string.Equals(Path.GetDirectoryName(Path.GetFullPath(library)), Path.GetFullPath(ownedRoot).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(AppPaths.LibraryPetsDirectory, library, StringComparison.Ordinal);
+                    ok &= Check(sb, "catalog uninstall (pane): the legs run on a private scratch library, not under the data root (" + library + ")", isolated);
+                    if (isolated) ok &= CatalogUninstallLegsIn(sb, library);
+                }
+                finally
+                {
+                    AppPaths.LibraryOverrideForSelfTest = null;
+                    try { Directory.Delete(ownedRoot, true); } catch (Exception) { }
+                    ok &= Check(sb, "catalog uninstall (pane): the legs' own scratch root was removed (" + ownedRoot + ")", !Directory.Exists(ownedRoot));
+                }
+            }, out neighbourRemoval);
+            ok &= Check(sb, "catalog uninstall (pane): a scratch directory beside the legs' own survives them (" + neighbourPath + ")", neighbourKept);
+            ok &= Check(sb, "catalog uninstall (pane): the neighbouring scratch directory is removed after them (" + (neighbourRemoval ?? "removed") + ")",
+                neighbourRemoval == null);
+            return ok;
+        }
+
+        /// <summary>A neighbouring scratch directory: allocated exclusively and reported to <paramref name="allocated"/>,
+        /// then marked INSIDE the scope that removes it, so a mark that cannot be written still removes it (Codex B's review
+        /// of 23af55f9); <paramref name="beside"/> runs while it exists. Returns whether the mark was still there after;
+        /// <paramref name="removal"/> is why removing it failed (it threw, or the folder remains), null when it went.</summary>
+        private static bool BesideNeighbour(Action<string> allocated, Action<string> mark, Action beside, out string removal)
+        {
+            string path = Directory.CreateTempSubdirectory("dp-wpf-catalog-neighbour-").FullName;
+            allocated(path);
+            string marker = Path.Combine(path, "neighbour.txt");
+            bool kept = false;
+            removal = null;
+            try
+            {
+                mark(marker);
+                beside();
+                kept = File.Exists(marker);
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(path)) Directory.Delete(path, true);
+                    if (Directory.Exists(path)) removal = "still there";
+                }
+                catch (Exception ex) { removal = ex.GetType().Name + ": " + ex.Message; }
+            }
+            return kept;
+        }
+
+        /// <summary>Whether two folders are apart: neither is the other or inside it (full paths, case-insensitive).</summary>
+        private static bool FoldersApart(string a, string b)
+        {
+            string fa = Path.GetFullPath(a).TrimEnd('\\') + "\\", fb = Path.GetFullPath(b).TrimEnd('\\') + "\\";
+            return !fa.StartsWith(fb, StringComparison.OrdinalIgnoreCase) && !fb.StartsWith(fa, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>The legs themselves, on <paramref name="library"/>, which the app's library override names.</summary>
+        private static bool CatalogUninstallLegsIn(StringBuilder sb, string library)
+        {
+            bool ok = true;
             const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
             const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
             var created = new List<string>();
