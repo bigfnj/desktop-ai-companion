@@ -170,8 +170,7 @@ def mutation_artifact(source: str) -> str:
 # --existing-tests-only measured 988 (exit 0) on the lane's build.
 # The worker's existing-suite cut now runs 48 Codex provenance checks and two late-directory checks
 # (RUNTIME_DIRECTORY_LATE_WITNESS and RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER). Measured 1038.
-# The broker API lane's existing-suite run includes the directory, receipt, initialization and local sender checks.
-# The private worker reports WORKER_EXISTING_SUITE_ASSERTIONS=1065.
+# The broker API lane's baseline and restored --existing-tests-only runs both reported 1065.
 EXISTING_COUNTS = {"worker": 1065, "desktop": 157}
 FOCUSED_COUNTS = {"worker": 92, "desktop": 23}  # desktop 15 -> 23: installed-version image-mismatch witnesses and layout controls
 CLAUDE_SCENARIOS = ("early-reject", "unsupported-version", "hash-mismatch", "mixed", "recovery", "bounded-snapshot")
