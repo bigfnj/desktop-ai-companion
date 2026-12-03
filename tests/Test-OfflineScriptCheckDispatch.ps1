@@ -23,7 +23,7 @@ if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
 # must fail the healthy fixture too, even though the remaining children all succeed.
 $checks = @(
     @{ Name = 'test_source_ir_dispatch.py --check-anchors'; Relative = 'tests/test_source_ir_dispatch.py'; Args = @('--check-anchors'); Summary = 'SOURCE-IR ANCHORS PASS: 2 mutation anchors and 2 witness names'; New = $true },
-    @{ Name = 'Test-AgentBrokerReleaseProvenanceRules.ps1'; Relative = 'tests/Test-AgentBrokerReleaseProvenanceRules.ps1'; Summary = 'PROVENANCE_RULES=52 checks passed; no SDK build; owned fixture removed'; New = $true },
+    @{ Name = 'Test-AgentBrokerReleaseProvenanceRules.ps1'; Relative = 'tests/Test-AgentBrokerReleaseProvenanceRules.ps1'; Summary = 'PROVENANCE_RULES=55 checks passed; no SDK build; owned fixture removed'; New = $true },
     @{ Name = 'Test-AgentBrokerFixtureReadiness.ps1'; Relative = 'tests/Test-AgentBrokerFixtureReadiness.ps1'; Summary = 'PASS: 3 fixture readiness checks; owned children and fixture files cleaned.'; New = $true },
     @{ Name = 'Test-ModulePublishCommit.ps1'; Relative = 'tests/Test-ModulePublishCommit.ps1'; Summary = 'SUMMARY: Test-ModulePublishCommit passed 1 checks; synthetic repository removed.'; New = $true },
     @{ Name = 'Test-BuildSdkPin.ps1'; Relative = 'tests/Test-BuildSdkPin.ps1'; Summary = 'BuildSdkPinChecks=1'; New = $true },

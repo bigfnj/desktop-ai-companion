@@ -246,6 +246,55 @@ try {
     [IO.File]::WriteAllText($manifest, ($record | ConvertTo-Json -Depth 14), $utf8)
     $null = Read-AgentBrokerReleaseManifest $manifest $sourceSha $parent ''
     Require $true 'SOURCE_HEALTHY'
+    # Exercise the metadata reader with just the seven public files it inspects. The
+    # ordinary canonical payload below still exercises the complete release receipt.
+    $apphostRelative = 'worker/AgentBroker.Worker.exe'
+    $edge = Join-Path $owned 'e'
+    $edge += 'p' * [Math]::Max(0, 260 - (Join-Path $edge $apphostRelative).Length)
+    $edgeLength = (Join-Path $edge $apphostRelative).Length
+    Write-Host "Boundary fixture apphost length=$edgeLength"
+    $edgeLabel = 'APPHOST_260_VERSION_MATCH'
+    if ($edgeLength -gt 260) {
+        Write-Warning "The owned fixture root is too long for an exact 260-character apphost. Testing its shortest fixture at $edgeLength characters."
+        $edgeLabel = 'APPHOST_LONG_ROOT_VERSION_MATCH'
+    }
+    $deep = Join-Path $owned 'deep-metadata'
+    while ((Join-Path $deep $apphostRelative).Length -lt 280) {
+        $deep = Join-Path $deep 'checked-release-payload'
+    }
+    $reader = Get-ABPMetadataReader
+    foreach ($probe in @(
+            @{ Root = $edge; WrongVersion = $false; Label = $edgeLabel },
+            @{ Root = $deep; WrongVersion = $false; Label = 'LONG_APPHOST_VERSION_MATCH' },
+            @{ Root = $deep; WrongVersion = $true; Label = 'LONG_APPHOST_WRONG_VERSION_REFUSED' })) {
+        if ($probe.WrongVersion) {
+            # A different PE from the same pinned public archive has its own version resource.
+            [IO.File]::Copy((Join-Path $payload 'worker/System.Text.Json.dll'), (Join-Path $probe.Root $apphostRelative), $true)
+        } else {
+            [void][IO.Directory]::CreateDirectory((Join-Path $probe.Root 'worker'))
+            foreach ($file in 'AgentBroker.dll','DesktopAICompanion.ModuleKit.dll','worker/AgentBroker.Worker.dll',
+                    'worker/AgentBroker.Core.dll','worker/AgentBroker.CodexDesktopAdapter.dll',
+                    'worker/AgentBroker.ClaudeAdapter.dll',$apphostRelative) {
+                [IO.File]::Copy((Join-Path $payload $file), (Join-Path $probe.Root $file))
+            }
+        }
+        $previous = [Console]::Out
+        $captured = [IO.StringWriter]::new()
+        try {
+            [Console]::SetOut($captured)
+            $status = $reader::Validate($probe.Root,$manifest,$sourceSha,$parent)
+            $lines = $captured.ToString() -split '\r?\n'
+        } finally {
+            [Console]::SetOut($previous)
+            $captured.Dispose()
+        }
+        if ($probe.WrongVersion) {
+            Require ($status -eq 1 -and @($lines -cmatch '^FAIL ').Count -eq 1 -and
+                $lines -ccontains 'FAIL RELEASE_WORKER_APPHOST_VERSION_MATCH: worker/AgentBroker.Worker.exe') $probe.Label
+        } else {
+            Require ($status -eq 0 -and $lines -ccontains 'PASS RELEASE_WORKER_APPHOST_VERSION_MATCH: worker/AgentBroker.Worker.exe') $probe.Label
+        }
+    }
     $receipt = New-AgentBrokerReleaseOutputReceipt $manifest $sourceSha $parent
     $accepted = Test-AgentBrokerReleaseOutput $receipt.OutputReceipt $receipt.OutputReceiptSha256 $payload
     Require ($accepted.fileCount -eq 357 -and $accepted.sourceContentSha256 -ceq $sourceSha) 'OUTPUT_HEALTHY'

@@ -795,7 +795,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                     g.Clear(colour);
                 }
-                bmp.Save(path, ImageFormat.Png);
+                using (var output = File.Create(path))
+                    bmp.Save(output, ImageFormat.Png);
             }
         }
 
