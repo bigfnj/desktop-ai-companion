@@ -32,6 +32,21 @@ namespace DesktopAICompanion.AgentFlow
         {
             bool sound = true;
 
+            int headerReads = 0;
+            Func<uint> emptyTable = () => { headerReads++; return 0; };
+            sound &= probe.Check("listener table: a short header or a size above capacity is refused before the count is read",
+                !WindowsListenerOwnership.TryGetRowCount(64, 3, 24, emptyTable, out _)
+                && !WindowsListenerOwnership.TryGetRowCount(3, 4, 24, emptyTable, out _)
+                && headerReads == 0);
+            sound &= probe.Check("listener table: an empty header and complete IPv4 and IPv6 tables fit, including padding",
+                WindowsListenerOwnership.TryGetRowCount(4, 4, 24, emptyTable, out int empty) && empty == 0
+                && WindowsListenerOwnership.TryGetRowCount(52, 52, 24, () => 2, out int v4) && v4 == 2
+                && WindowsListenerOwnership.TryGetRowCount(128, 117, 56, () => 2, out int v6) && v6 == 2);
+            sound &= probe.Check("listener table: an incomplete last row or an oversized unsigned count is refused",
+                !WindowsListenerOwnership.TryGetRowCount(52, 51, 24, () => 2, out _)
+                && !WindowsListenerOwnership.TryGetRowCount(116, 115, 56, () => 2, out _)
+                && !WindowsListenerOwnership.TryGetRowCount(int.MaxValue, int.MaxValue, 24, () => uint.MaxValue, out _));
+
             // ---- the variable, read as the host's runners read it --------------------------------------------------------
             // The fake answers for the variable's LITERAL name, not for CdpGuard.NoRealInputVariable, so a typo in the
             // constant fails here instead of reading an unset variable and leaving the guard off.
