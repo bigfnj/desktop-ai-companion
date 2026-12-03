@@ -21,8 +21,11 @@ def run_verifier(script, scratch, *arguments):
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(script),
          "-ScratchRoot", str(scratch), *arguments], env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
-    report_path, = scratch.glob("source-ir-verify-*/results.json")
-    return proc.returncode, proc.stdout.decode(errors="replace"), json.loads(report_path.read_text(encoding="utf-8-sig"))
+    output = proc.stdout.decode(errors="replace")
+    reports = list(scratch.glob("source-ir-verify-*/results.json"))
+    if len(reports) != 1:
+        raise AssertionError(f"Source-IR verifier exited {proc.returncode} with {len(reports)} reports in {scratch}:\n{output}")
+    return proc.returncode, output, json.loads(reports[0].read_text(encoding="utf-8-sig"))
 
 
 @unittest.skipUnless(os.name == "nt", "the converter verifies Windows desktop output")

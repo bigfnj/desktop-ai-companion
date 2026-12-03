@@ -326,8 +326,6 @@ Invoke-CheckedChild 'mutate-hardening-guards.py --check-patterns' $PythonExecuta
 # one with --only (a whole run is a lane check, not a gate step); here only their patterns are counted.
 Invoke-CheckedChild 'mutate-offline-scripts.py --check-patterns' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-offline-scripts.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
-Invoke-CheckedChild 'test_source_ir_dispatch.py --check-anchors' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_source_ir_dispatch.py'), '--check-anchors') '^SOURCE-IR ANCHORS PASS: [1-9][0-9]* mutation anchors and [1-9][0-9]* witness names$'
 Invoke-CheckedChild 'run_agentbroker_hygiene_mutations.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_hygiene_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
 Invoke-CheckedChild 'run_codex_tolerant_note_mutations.py --check-anchors' $PythonExecutable `
@@ -344,9 +342,10 @@ Invoke-CheckedChild 'run_agentbroker_pin_diagnostic_mutations.py --check' $Pytho
 Invoke-CheckedChild 'test_shimeji_parity_policy.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_shimeji_parity_policy.py'), '--check') '^RESULT=PASS$'
 
-# The parity script starts Windows PowerShell for its -ParityOnly fixtures. Pass the same
-# Windows module path to these Python children and restore the caller's path afterwards.
+# The parity fixtures and the source-IR verifier start Windows PowerShell. Give their Python
+# parents the Windows module path so the child can load cmdlets such as Get-FileHash.
 $mutationPython = @(
+    @('test_source_ir_dispatch.py', '--check-anchors', '^SOURCE-IR ANCHORS PASS: [1-9][0-9]* mutation anchors and [1-9][0-9]* witness names$'),
     @('mutate-agentflow.py', '--check-patterns', '^[1-9][0-9]* cases, 0 not matching exactly once\.$'),
     @('mutate-diagnostics.py', '--check-patterns', '^[1-9][0-9]* cases, 0 not matching exactly once\.$'),
     @('run_codex_tolerant_note_mutations.py', '--self-test', '^\s*"result":\s*"PASS",?$'),
