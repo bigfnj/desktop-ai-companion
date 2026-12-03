@@ -44,7 +44,25 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.13", // Senders: over a direct local connection without a token, AgentBroker delivers mail automatically only
+        Version = "1.10.14", // Wake and senders: AgentBroker can list an elevated VS Code Codex chat for wake. If Windows denies full query
+                             //        access to its elevated engine, AgentBroker checks the Windows user and process start time, verifies the
+                             //        publisher signature on the file at the engine's reported path, and compares the running image's size,
+                             //        PE checksum and machine type with that file. For local connections authorized by Windows identity, mail
+                             //        from an elevated caller can wake a recipient only through AgentBroker's verified stdio bridge on a
+                             //        verified Codex chat call. An elevated direct caller on that route can send mailbox-only mail, which the
+                             //        recipient can retrieve when it checks its inbox. A refused stdio bridge initialization reports its
+                             //        stage and reason when known. When the Codex queue adapter cannot confirm a wake reminder, the sender's
+                             //        uncertainty advisory becomes eligible after 120 seconds. If the recipient settles the message before
+                             //        the advisory is issued, the broker withholds it. The wake carries only an inbox reminder. Reliability:
+                             //        a Held message past its deadline expires even if an acknowledgement arrives later. A missing row in an
+                             //        incomplete Codex lock scan no longer clears the recipient's recorded busy time. The Claude discovery
+                             //        trace marks a previously seen session absent only after a complete scan. Shutdown waits for attachment
+                             //        downloads in progress. Long Codex lock listings now resume across discovery passes so names beyond the
+                             //        first 256 can be checked. Automatic discovery retries after a network-interface query fails. Status and
+                             //        Pairing distinguish unavailable discovery from waiting for a private IPv4 LAN. Peer discovery entries
+                             //        expire by elapsed time, so changing the system clock does not shorten or extend their lifetime (the
+                             //        backlog marathon of 2026-12-01).
+                             // 1.10.13: Senders: over a direct local connection without a token, AgentBroker delivers mail automatically only
                              //        from a running Claude Code program signed by Anthropic or a publisher-signed Codex engine installed
                              //        with VS Code or Codex Desktop, under your Windows account. Mail from any other direct caller waits in
                              //        the inbox for a manual read. A local sender can get a waiting advisory once its queued Codex wake has
