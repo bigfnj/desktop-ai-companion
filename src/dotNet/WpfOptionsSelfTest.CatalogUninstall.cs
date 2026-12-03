@@ -28,10 +28,23 @@ namespace DesktopAICompanion
             ok &= Check(sb, "catalog uninstall (pane): TEMP and the data root are apart before any scratch is made (" + temp +
                 "; WITNESS a TEMP inside the data root is refused)", apart && !FoldersApart(Path.Combine(dataRoot, "temp"), dataRoot));
             if (!apart) return ok;
-            // A scratch directory beside the legs' own, made first: it must survive them.
-            DirectoryInfo neighbour = Directory.CreateTempSubdirectory("dp-wpf-catalog-neighbour-");
-            File.WriteAllText(Path.Combine(neighbour.FullName, "neighbour.txt"), "kept");
+            // A neighbour whose mark cannot be written is still removed (Codex B's review of 23af55f9): the probe's mark throws.
+            string probePath = null, probeRemoval;
+            bool probeThrew = false;
             try
+            {
+                BesideNeighbour(delegate (string path) { probePath = path; },
+                    delegate (string marker) { throw new IOException("injected: the neighbour's mark could not be written"); },
+                    delegate { }, out probeRemoval);
+            }
+            catch (IOException) { probeThrew = true; }
+            ok &= Check(sb, "catalog uninstall (pane): a neighbour whose mark cannot be written is still removed (" + (probePath ?? "none") + ")",
+                probeThrew && probePath != null && !Directory.Exists(probePath));
+            // A scratch directory beside the legs' own, made first: it must survive them, and is removed after them.
+            string neighbourPath = null, neighbourRemoval;
+            bool neighbourKept = BesideNeighbour(delegate (string path) { neighbourPath = path; },
+                delegate (string marker) { File.WriteAllText(marker, "kept"); },
+                delegate
             {
                 // The legs' own scratch root: an exclusive allocation, a new directory under a name no one else holds. One
                 // scope from here covers the library override and the root's removal, which is of that root only.
@@ -40,9 +53,10 @@ namespace DesktopAICompanion
                 {
                     string library = Path.Combine(ownedRoot, "companions");
                     AppPaths.LibraryOverrideForSelfTest = library;
-                    // The root that is removed is what is graded: apart from the data root, with the library inside it, and
-                    // the library the one the app now uses.
+                    // The root that is removed is what is graded: apart from the data root, with the library its direct child,
+                    // and the library the one the app now uses.
                     bool isolated = FoldersApart(ownedRoot, dataRoot) && !FoldersApart(library, ownedRoot) &&
+                        string.Equals(Path.GetDirectoryName(Path.GetFullPath(library)), Path.GetFullPath(ownedRoot).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) &&
                         string.Equals(AppPaths.LibraryPetsDirectory, library, StringComparison.Ordinal);
                     ok &= Check(sb, "catalog uninstall (pane): the legs run on a private scratch library, not under the data root (" + library + ")", isolated);
                     if (isolated) ok &= CatalogUninstallLegsIn(sb, library);
@@ -53,14 +67,40 @@ namespace DesktopAICompanion
                     try { Directory.Delete(ownedRoot, true); } catch (Exception) { }
                     ok &= Check(sb, "catalog uninstall (pane): the legs' own scratch root was removed (" + ownedRoot + ")", !Directory.Exists(ownedRoot));
                 }
+            }, out neighbourRemoval);
+            ok &= Check(sb, "catalog uninstall (pane): a scratch directory beside the legs' own survives them (" + neighbourPath + ")", neighbourKept);
+            ok &= Check(sb, "catalog uninstall (pane): the neighbouring scratch directory is removed after them (" + (neighbourRemoval ?? "removed") + ")",
+                neighbourRemoval == null);
+            return ok;
+        }
+
+        /// <summary>A neighbouring scratch directory: allocated exclusively and reported to <paramref name="allocated"/>,
+        /// then marked INSIDE the scope that removes it, so a mark that cannot be written still removes it (Codex B's review
+        /// of 23af55f9); <paramref name="beside"/> runs while it exists. Returns whether the mark was still there after;
+        /// <paramref name="removal"/> is why removing it failed (it threw, or the folder remains), null when it went.</summary>
+        private static bool BesideNeighbour(Action<string> allocated, Action<string> mark, Action beside, out string removal)
+        {
+            string path = Directory.CreateTempSubdirectory("dp-wpf-catalog-neighbour-").FullName;
+            allocated(path);
+            string marker = Path.Combine(path, "neighbour.txt");
+            bool kept = false;
+            removal = null;
+            try
+            {
+                mark(marker);
+                beside();
+                kept = File.Exists(marker);
             }
             finally
             {
-                bool neighbourKept = File.Exists(Path.Combine(neighbour.FullName, "neighbour.txt"));
-                try { Directory.Delete(neighbour.FullName, true); } catch (Exception) { }
-                ok &= Check(sb, "catalog uninstall (pane): a scratch directory beside the legs' own survives them (" + neighbour.FullName + ")", neighbourKept);
+                try
+                {
+                    if (Directory.Exists(path)) Directory.Delete(path, true);
+                    if (Directory.Exists(path)) removal = "still there";
+                }
+                catch (Exception ex) { removal = ex.GetType().Name + ": " + ex.Message; }
             }
-            return ok;
+            return kept;
         }
 
         /// <summary>Whether two folders are apart: neither is the other or inside it (full paths, case-insensitive).</summary>

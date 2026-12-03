@@ -34040,6 +34040,36 @@ CASES += (
         'catalog uninstall (pane): TEMP and the data root are apart before any scratch is made',
         'catalog uninstall (pane): the legs run on a private scratch library, not under the data root',
      )),
+    ("F-A56: the neighbour's mark is written before its removal scope",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'            try\n'
+     b'            {\n'
+     b'                mark(marker);\n'
+     b'                beside();\n',
+     b'            mark(marker);\n'
+     b'            try\n'
+     b'            {\n'
+     b'                beside();\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): a neighbour whose mark cannot be written is still removed'),
+    ('F-A56: the neighbour is not removed after the legs',
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'                    if (Directory.Exists(path)) Directory.Delete(path, true);\n',
+     b'                    if (Directory.Exists(path) && path.Length < 0) Directory.Delete(path, true);\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     (
+        'catalog uninstall (pane): a neighbour whose mark cannot be written is still removed',
+        'catalog uninstall (pane): the neighbouring scratch directory is removed after them',
+     )),
+    ("F-A56: the library is not the owned root's direct child",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.CatalogUninstall.cs"),
+     b'                    string library = Path.Combine(ownedRoot, "companions");\n',
+     b'                    string library = Path.Combine(ownedRoot, "companions", "nested");\n',
+     HOST_CSPROJ, HOST_DLL,
+     "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     'catalog uninstall (pane): the legs run on a private scratch library, not under the data root'),
     # ---- lane bl/c r15 ----
     # Codex B's review of b12744db (marathon-1201 tick round six): an unreached row is observed through its member folder
     # held as the library's own. "bl/c r15:" for one --only.
