@@ -3142,6 +3142,94 @@ namespace DesktopAICompanion
                             removalLaunch.Count == 1 && removalLaunch[0].IndexOf("lock could not be taken", StringComparison.Ordinal) >= 0 &&
                             removalLaunch[0].IndexOf(removalLease, StringComparison.OrdinalIgnoreCase) >= 0 &&
                             Directory.Exists(alphaDir) && lines(removals) == removalsBefore);
+
+                        // Codex A's sharing case: the pre-lease readability probe must never refuse a writer that holds the lease.
+                        // Its handle is held open across the real leased writes: MarkForUpdate's WriteAllLines, and the Delete an
+                        // Unmark of the last line makes.
+                        string sharedUpdates = Path.Combine(leaseRoot, "shared-updates.txt");
+                        string sharedRemovals = Path.Combine(leaseRoot, "shared-removals.txt");
+                        File.WriteAllLines(sharedUpdates, new[] { "alpha" });
+                        File.WriteAllLines(sharedRemovals, new[] { "alpha" });
+                        string writeUnderProbe, deleteUnderProbe;
+                        using (FileStream updatesProbe = Plugins.PendingModuleUpdates.OpenMarkerProbe(sharedUpdates))
+                        using (FileStream removalsProbe = Plugins.PendingModuleUpdates.OpenMarkerProbe(sharedRemovals))
+                        {
+                            writeUnderProbe = refusal(delegate { Plugins.PendingModuleUpdates.MarkForUpdate("bravo", sharedUpdates); });
+                            deleteUnderProbe = refusal(delegate { Plugins.PendingModuleRemovals.Unmark("alpha", sharedRemovals); });
+                        }
+                        Check("module markers: a leased writer's write and delete succeed while the readability probe's handle is open (" +
+                              writeUnderProbe + "; " + deleteUnderProbe + "; queue " + lines(sharedUpdates) + "; removal marker " + lines(sharedRemovals) + ")",
+                            writeUnderProbe == "(written)" && deleteUnderProbe == "(written)" &&
+                            lines(sharedUpdates) == "alpha,bravo" && lines(sharedRemovals) == "(none)");
+
+                        // Codex A's other order: the probe while a writer holds the lease AND an open handle on the marker that
+                        // shares read, write and delete. 58cdd7ed's ReadAllLines called such a marker unreadable on both launch
+                        // paths. The probe must read it, and each launch must wait for the lease instead of giving up; the writer
+                        // lets go after a pause and the launch then does its work.
+                        string heldModules = Path.Combine(leaseRoot, "held-modules"), heldStaging = Path.Combine(leaseRoot, "held-staging");
+                        string heldData = Path.Combine(leaseRoot, "held-data");
+                        Directory.CreateDirectory(heldData);
+                        string heldAlpha = Path.Combine(heldModules, "alpha");
+                        Directory.CreateDirectory(heldAlpha);
+                        File.WriteAllText(Path.Combine(heldAlpha, "Module.dll"), "alpha v1");
+                        string heldStagedAlpha = Plugins.PendingModuleUpdates.PrepareStagingDirectory("alpha", heldStaging);
+                        File.WriteAllText(Path.Combine(heldStagedAlpha, "Module.dll"), "alpha v2");
+                        string heldUpdates = Path.Combine(leaseRoot, "held-updates.txt");
+                        string heldRemovals = Path.Combine(leaseRoot, "held-removals.txt");
+                        File.WriteAllLines(heldUpdates, new[] { "alpha" });
+                        File.WriteAllLines(heldRemovals, new[] { "alpha" });
+                        Func<string, string, Action, string> whileWriterHolds = delegate (string marker, string category, Action launch)
+                        {
+                            var holding = new System.Threading.ManualResetEventSlim(false);
+                            string writerState = "(the writer never reported)";
+                            var writer = new System.Threading.Thread(delegate ()
+                            {
+                                Plugins.MarkerLeaseCause cause;
+                                string reason;
+                                IDisposable lease = Plugins.MarkerLease.TryAcquire(category, marker, 2000, out cause, out reason);
+                                if (lease == null) { writerState = "(the writer got no lease: " + cause + ", " + reason + ")"; holding.Set(); return; }
+                                using (lease)
+                                using (new FileStream(marker, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+                                {
+                                    writerState = "held";
+                                    holding.Set();
+                                    System.Threading.Thread.Sleep(1000);
+                                }
+                            });
+                            writer.IsBackground = true;
+                            writer.Start();
+                            holding.Wait(5000);
+                            string probe = writerState != "held" ? writerState
+                                : Plugins.PendingModuleUpdates.MarkerReadable(marker) ? "probe readable" : "probe UNREADABLE";
+                            var watch = System.Diagnostics.Stopwatch.StartNew();
+                            launch();
+                            long waited = watch.ElapsedMilliseconds;
+                            writer.Join(15000);
+                            return probe + ", launch took " + waited + " ms";
+                        };
+                        var heldUpdateLaunch = new System.Collections.Generic.List<string>();
+                        string updateHeld = whileWriterHolds(heldUpdates, "ModuleUpdateMarker", delegate
+                        {
+                            Plugins.PendingModuleUpdates.ProcessPending(heldModules, heldStaging, heldUpdates,
+                                delegate (string line) { heldUpdateLaunch.Add(line); });
+                        });
+                        string heldAlphaNow = File.ReadAllText(Path.Combine(heldAlpha, "Module.dll"));
+                        var heldRemovalLaunch = new System.Collections.Generic.List<string>();
+                        string removalHeld = whileWriterHolds(heldRemovals, "ModuleRemovalMarker", delegate
+                        {
+                            Plugins.PendingModuleRemovals.ProcessPending(heldModules, heldRemovals, heldData, heldStaging,
+                                delegate (string line) { heldRemovalLaunch.Add(line); }, new System.Collections.Generic.List<string>());
+                        });
+                        string heldUpdateLines = string.Join(" | ", heldUpdateLaunch.ToArray());
+                        string heldRemovalLines = string.Join(" | ", heldRemovalLaunch.ToArray());
+                        Check("module markers: the readability probe and both launches read a marker while a leased writer holds an open handle on it (" +
+                              "update: " + updateHeld + "; " + heldUpdateLines + "; alpha '" + heldAlphaNow + "'; removal: " + removalHeld + "; " +
+                              heldRemovalLines + "; alpha " + (Directory.Exists(heldAlpha) ? "present" : "gone") + ")",
+                            updateHeld.StartsWith("probe readable,", StringComparison.Ordinal) &&
+                            removalHeld.StartsWith("probe readable,", StringComparison.Ordinal) &&
+                            heldUpdateLines.IndexOf("could not be read", StringComparison.Ordinal) < 0 &&
+                            heldRemovalLines.IndexOf("could not be read", StringComparison.Ordinal) < 0 &&
+                            heldAlphaNow == "alpha v2" && !Directory.Exists(heldAlpha));
                     }
                     finally
                     {

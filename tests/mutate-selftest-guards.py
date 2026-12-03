@@ -35919,7 +35919,7 @@ CASES += (
     # marker that cannot be probed reaches the lease and is reported by it instead of as "could not be read".
     ("pfhost: F-A57 removal: an unusable removal-marker lock is called another copy's again",
      PENDING_REMOVALS,
-     b"            if (ReadIds(markerPath) == null)\n"
+     b"            if (!PendingModuleUpdates.MarkerReadable(markerPath))\n"
      b"            {\n"
      b"                if (log != null) log(UnreadableMarkerLine);\n"
      b"                return new List<string>();\n"
@@ -35930,7 +35930,7 @@ CASES += (
      "removal: a launch whose removal marker cannot be probed says it could not be read and removes nothing"),
     ("pfhost: F-A57 update: an unusable update-marker lock is called another copy's again",
      PENDING_UPDATES,
-     b"            if (ReadIds(markerPath) == null)\n"
+     b"            if (!MarkerReadable(markerPath))\n"
      b"            {\n"
      b"                if (log != null) log(UnreadableMarkerLine);\n"
      b"                return;\n"
@@ -35939,6 +35939,18 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "update: a launch whose update marker cannot be probed sweeps nothing"),
+    # F-A57 rework, Codex A's sharing finding: the pre-lease readability probe shares reading only again (58cdd7ed's ReadIds),
+    # so a writer holding the lease is refused its write and delete while the probe's handle is open, and a marker a leased
+    # writer holds open is called unreadable on both launch paths.
+    ("pfhost: F-A57 probe: the readability probe shares reading only again",
+     PENDING_UPDATES,
+     b"                return new FileStream(markerPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);\n",
+     b"                return new FileStream(markerPath, FileMode.Open, FileAccess.Read, FileShare.Read);\n",
+     HOST_CSPROJ, HOST_DLL,
+     "--hardening-selftest", "dp-hardening-selftest.txt",
+     # Declared, measured two-label set: one guard, the probe's share mode, covers both orders Codex A replayed.
+     ("module markers: a leased writer's write and delete succeed while the readability probe's handle is open",
+      "module markers: the readability probe and both launches read a marker while a leased writer holds an open handle on it")),
     # F-A57 rework: each new branch put back to "proceed without a lease" (a1ce48dd's shape), one case each, run alone.
     ("pfhost: F-A57 rework: an update mark proceeds without a lease again",
      PENDING_UPDATES,

@@ -300,9 +300,9 @@ namespace DesktopAICompanion.Plugins
         {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33): a mark or an Unmark made meanwhile by a
             // sibling waits and lands after the rewrite, so it is neither erased nor undone by it.
-            // A marker this account cannot read first, read-only (F-A57 rework): its single "could not be read" line, and nothing
-            // else is tried, the lease included.
-            if (ReadIds(markerPath) == null)
+            // A marker this account cannot read first, through the sharing probe (F-A57 rework): its single "could not be read"
+            // line, and nothing else is tried, the lease included. The queue itself is read again under the lease.
+            if (!PendingModuleUpdates.MarkerReadable(markerPath))
             {
                 if (log != null) log(UnreadableMarkerLine);
                 return new List<string>();

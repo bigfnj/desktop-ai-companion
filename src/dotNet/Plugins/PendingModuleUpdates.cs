@@ -136,6 +136,40 @@ namespace DesktopAICompanion.Plugins
         /// <summary>The consumer's one line for a marker this account cannot read: nothing is swapped or swept.</summary>
         internal const string UnreadableMarkerLine = "the update marker could not be read; nothing is swapped or swept this launch";
 
+        /// <summary>
+        /// Whether a pending-module marker can be read, asked before its lease is taken (F-A57 rework, Codex A). The probe opens
+        /// it for reading while sharing read, write and delete, and closes it at once, so neither it nor a writer that holds the
+        /// lease refuses the other. ReadIds' ReadAllLines shares reading only: called outside the lease it denied a leased
+        /// writer's WriteAllLines or Delete, and it called a marker the writer held open unreadable. A missing file or folder is
+        /// readable (nothing is pending), as ReadIds treats it. Shared by the update and removal consumers; the queue itself is
+        /// read again under the lease.
+        /// </summary>
+        internal static bool MarkerReadable(string markerPath)
+        {
+            try
+            {
+                using (FileStream probe = OpenMarkerProbe(markerPath))
+                    if (probe != null) probe.ReadByte();
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>The readability probe's handle, or null when the marker or its folder is missing. Separate so the self-test
+        /// can hold it open across a leased writer's write and delete.</summary>
+        internal static FileStream OpenMarkerProbe(string markerPath)
+        {
+            try
+            {
+                return new FileStream(markerPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+
         private static void MarkForUpdateLocked(string moduleId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(moduleId)) return;
@@ -205,9 +239,9 @@ namespace DesktopAICompanion.Plugins
         {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33), so a sibling's update queued meanwhile
             // waits and lands after the rewrite, for the next launch, instead of being erased by it.
-            // A marker this account cannot read first, read-only (F-A57 rework): its single "could not be read" line, and nothing
-            // else is tried, the lease included.
-            if (ReadIds(markerPath) == null)
+            // A marker this account cannot read first, through the sharing probe (F-A57 rework): its single "could not be read"
+            // line, and nothing else is tried, the lease included. The queue itself is read again under the lease.
+            if (!MarkerReadable(markerPath))
             {
                 if (log != null) log(UnreadableMarkerLine);
                 return;
