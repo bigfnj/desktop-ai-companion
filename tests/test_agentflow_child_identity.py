@@ -389,6 +389,8 @@ class DirectTransports(unittest.TestCase):
         for headers, missing in (
                 ([b"UpGrAdE: other, WebSocket", b"CONNECTION: keep-alive", b"Connection: UpGrAdE"], None),
                 ([b"Upgrade: other", b"Upgrade: WEBSOCKET", b"Connection: keep-alive, Upgrade"], None),
+                ([b"Upgrade: websocket", b"Connection: Upgrade", b"Connection: keep-alive"], None),
+                ([b"Upgrade: websocket", b"Connection: Upgrade", b"Sec-WebSocket-Accept: wrong"], "did not accept this key"),
                 ([b"Connection: Upgrade"], "websocket token in upgrade"),
                 ([b"Upgrade: websocket"], "upgrade token in connection"),
                 ([b"Upgrade: websockets", b"Connection: Upgrade"], "websocket token in upgrade"),
