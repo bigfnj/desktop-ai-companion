@@ -5181,6 +5181,13 @@ CASES = (
         "w2-packaging-ci-1: the module publish commits only when",
     ),
     # ---- burndown/w2-tests-scripts-1 ----
+    (
+        "F-R1: CoreTests runs the remaining groups unconditionally after the isolation check",
+        os.path.join(REPO, "tests", "DesktopAICompanion.CoreTests", "Program.cs"),
+        b"            if (Failures.Count == 0)\n                RunRegressionGroups();\n",
+        b"            RunRegressionGroups();\n",
+        "F-R1: CoreTests runs regression groups only after the isolation guard succeeds",
+    ),
     # N-audit-1106-054: a CoreTests group's registration is deleted; the group still compiles and never runs, and the gate
     # read only CoreTests' exit code.
     (

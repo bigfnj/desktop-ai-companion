@@ -6004,6 +6004,14 @@ Assert-True (("Invoke-Git @('commit', '-q', '-m'" -cmatch "Invoke-Git @\('commit
 # and is not what this catches.
 $w2CoreSource = (@(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests\DesktopAICompanion.CoreTests') -Filter '*.cs' -File |
     Sort-Object Name | ForEach-Object { Remove-LineComments (Get-Content -LiteralPath $_.FullName -Raw) })) -join "`n"
+# F-R1: an isolation failure still makes the executable exit 1 if the other groups run afterwards.
+# Check Main's order and the condition on the call, including its return after either outcome.
+$coreMain = Get-MethodBody $w2CoreSource 'private static int Main()'
+$coreIsolationOrder = '\Aprivate static int Main\(\)\s*\{\s*' +
+    'Run\("AppPaths CoreTests data root isolation",\s*TestCurrentDataRootIsolation\);\s*' +
+    'if\s*\(\s*Failures\.Count\s*==\s*0\s*\)\s*(?:RunRegressionGroups\(\);|\{\s*RunRegressionGroups\(\);\s*\})\s*' +
+    'return\s+ReportResult\(\);\s*\}\s*\z'
+Assert-True ($coreMain -cmatch $coreIsolationOrder) 'F-R1: CoreTests runs regression groups only after the isolation guard succeeds'
 $w2CoreGroups = @([regex]::Matches($w2CoreSource, '(?m)^\s*(?:private |internal |public )?static void (Test\w+)\(\)') |
     ForEach-Object { $_.Groups[1].Value })
 $w2CoreRegistered = @([regex]::Matches($w2CoreSource, '(?m)^\s*Run\("[^"\r\n]+", (Test\w+)\);') | ForEach-Object { $_.Groups[1].Value })
