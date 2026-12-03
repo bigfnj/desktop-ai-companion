@@ -72,7 +72,11 @@ To cut a release:
    `.\tests\runtime-resource-soak.ps1` → expect `"Result": "PASS"`. The figure that
    matters is **`SettledGrowth`**, not `Growth`: `Handles`/`GdiObjects`/`UserObjects` measured after a
    forced `GC` → `WaitForPendingFinalizers` → `GC`, compared between the first post-warm-up sample
-   and the last (bounds 16 each). `PrivateBytes` is still judged on the raw samples (under 64 MB).
+   and the last. The bound is 16 each PER SETTLED INTERVAL (the cycles between two settled samples, 40 by
+   default), multiplied by the number of intervals the run observed (`runtime-resource-soak.ps1` lines
+   434-454), so the 1.15.0 run's cycles 40 to 120 were held to 32 each, not 16; quote the bound the run
+   applied, not the default. `PrivateBytes` is still judged on the raw samples (under 64 MiB, 67,108,864
+   bytes).
 
    Record `SettledGrowth` in the release notes, **not** `Growth`. The raw `Growth` numbers are a
    sawtooth — `Bitmap`, `Font`, `Icon` and `Form` release their native handles only when a finalizer
@@ -99,7 +103,19 @@ To cut a release:
    [README](../tests/fullscreen-standdown-probe/README.md) for why that distinction is measured
    rather than theoretical.
 
-   Then, if any module owns a window, **run the module-window soak too**:
+   Then **run the module-window soak WHEN the release changes what a module window does while it is open**:
+   the window's own code, what it decodes or caches for display, the timers it starts, or the host code that
+   opens and closes module windows. Today the soak drives Companion Studio, so in practice that means
+   `modules/PetStudio` changes to its window, or converter code its window calls on every re-analyze. A change
+   that a module window never reaches (an import-only path, a pane, the catalog) does not trigger it. When it
+   does not run, say so in the release notes' Release checks section with the reason, as 1.15.0 did.
+   Owner decision 2026-12-03, after reading the record: the one leak a window soak has ever found was found by
+   a purpose-built soak, run because that window had just changed (Companion Studio re-decoding its sprite
+   sheet on every debounced re-analyze while you typed, before 1.0.0; `HISTORY-pre-1.0.0.md` and
+   `ISSUES-pre-1.0.0.md`); run on every release since, the committed soak produced one false alarm (its old
+   private-byte bound sat inside its own noise, N-release-150-01 in `HISTORY-post-1.0.0.md`) and no finding,
+   at the cost of the owner's desktop each time. The leak soak above stays on every release; its
+   resource-soak dispatch runs it on a GitHub runner at no desktop cost.
    `.\tests\module-window-soak.ps1` → expect `RESULT=PASS`. The soak above cannot reach a module window at
    all — it drives the shipped app from outside and the app's churn loop never opens one — so this is the only
    check covering a module's own HWNDs, Bitmaps and decoded sprites. It judges private bytes by their slope over

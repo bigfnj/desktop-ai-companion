@@ -9,8 +9,9 @@
     decoded sprite sheets were covered by nothing until this.
 
     Like the other soak, this is deliberately NOT in the blocking gate: it needs a real window station and
-    growth thresholds flake on a headless runner. Run it before tagging a release, and record the numbers in the
-    release notes so the next release has something to compare against.
+    growth thresholds flake on a headless runner. Run it before tagging a release that changes what a module
+    window does while it is open (docs/RELEASE-CHECKLIST.md step 4 says exactly when; owner decision 2026-12-03),
+    and record the numbers in the release notes so the next release has something to compare against.
 
     Pass criteria, strongest first:
       1. every window is unreachable after an LOH-compacting GC;
