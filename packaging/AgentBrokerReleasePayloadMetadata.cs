@@ -250,7 +250,8 @@ public static class AgentBrokerReleasePayloadMetadata
     private static string VersionInfoPath(string path)
     {
         if (!OperatingSystem.IsWindows() || path.Length < 260 ||
-            path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+            path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal) ||
+            path.StartsWith(@"\??\", StringComparison.Ordinal))
             return path;
         return path.StartsWith(@"\\", StringComparison.Ordinal)
             ? @"\\?\UNC\" + path.Substring(2)

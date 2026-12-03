@@ -248,37 +248,51 @@ try {
     Require $true 'SOURCE_HEALTHY'
     # Exercise the metadata reader with just the seven public files it inspects. The
     # ordinary canonical payload below still exercises the complete release receipt.
+    $apphostRelative = 'worker/AgentBroker.Worker.exe'
+    $edge = Join-Path $owned 'e'
+    $edge += 'p' * [Math]::Max(0, 260 - (Join-Path $edge $apphostRelative).Length)
+    $edgeLength = (Join-Path $edge $apphostRelative).Length
+    Write-Host "Boundary fixture apphost length=$edgeLength"
+    $edgeLabel = 'APPHOST_260_VERSION_MATCH'
+    if ($edgeLength -gt 260) {
+        Write-Warning "The owned fixture root is too long for an exact 260-character apphost. Testing its shortest fixture at $edgeLength characters."
+        $edgeLabel = 'APPHOST_LONG_ROOT_VERSION_MATCH'
+    }
     $deep = Join-Path $owned 'deep-metadata'
-    while ((Join-Path $deep 'worker/AgentBroker.Worker.exe').Length -lt 280) {
+    while ((Join-Path $deep $apphostRelative).Length -lt 280) {
         $deep = Join-Path $deep 'checked-release-payload'
     }
-    [void][IO.Directory]::CreateDirectory((Join-Path $deep 'worker'))
-    foreach ($file in 'AgentBroker.dll','DesktopAICompanion.ModuleKit.dll','worker/AgentBroker.Worker.dll',
-            'worker/AgentBroker.Core.dll','worker/AgentBroker.CodexDesktopAdapter.dll',
-            'worker/AgentBroker.ClaudeAdapter.dll','worker/AgentBroker.Worker.exe') {
-        [IO.File]::Copy((Join-Path $payload $file), (Join-Path $deep $file))
-    }
     $reader = Get-ABPMetadataReader
-    foreach ($wrongVersion in @($false,$true)) {
-        if ($wrongVersion) {
+    foreach ($probe in @(
+            @{ Root = $edge; WrongVersion = $false; Label = $edgeLabel },
+            @{ Root = $deep; WrongVersion = $false; Label = 'LONG_APPHOST_VERSION_MATCH' },
+            @{ Root = $deep; WrongVersion = $true; Label = 'LONG_APPHOST_WRONG_VERSION_REFUSED' })) {
+        if ($probe.WrongVersion) {
             # A different PE from the same pinned public archive has its own version resource.
-            [IO.File]::Copy((Join-Path $payload 'worker/System.Text.Json.dll'), (Join-Path $deep 'worker/AgentBroker.Worker.exe'), $true)
+            [IO.File]::Copy((Join-Path $payload 'worker/System.Text.Json.dll'), (Join-Path $probe.Root $apphostRelative), $true)
+        } else {
+            [void][IO.Directory]::CreateDirectory((Join-Path $probe.Root 'worker'))
+            foreach ($file in 'AgentBroker.dll','DesktopAICompanion.ModuleKit.dll','worker/AgentBroker.Worker.dll',
+                    'worker/AgentBroker.Core.dll','worker/AgentBroker.CodexDesktopAdapter.dll',
+                    'worker/AgentBroker.ClaudeAdapter.dll',$apphostRelative) {
+                [IO.File]::Copy((Join-Path $payload $file), (Join-Path $probe.Root $file))
+            }
         }
         $previous = [Console]::Out
         $captured = [IO.StringWriter]::new()
         try {
             [Console]::SetOut($captured)
-            $status = $reader::Validate($deep,$manifest,$sourceSha,$parent)
+            $status = $reader::Validate($probe.Root,$manifest,$sourceSha,$parent)
             $lines = $captured.ToString() -split '\r?\n'
         } finally {
             [Console]::SetOut($previous)
             $captured.Dispose()
         }
-        if ($wrongVersion) {
+        if ($probe.WrongVersion) {
             Require ($status -eq 1 -and @($lines -cmatch '^FAIL ').Count -eq 1 -and
-                $lines -ccontains 'FAIL RELEASE_WORKER_APPHOST_VERSION_MATCH: worker/AgentBroker.Worker.exe') 'LONG_APPHOST_WRONG_VERSION_REFUSED'
+                $lines -ccontains 'FAIL RELEASE_WORKER_APPHOST_VERSION_MATCH: worker/AgentBroker.Worker.exe') $probe.Label
         } else {
-            Require ($status -eq 0 -and $lines -ccontains 'PASS RELEASE_WORKER_APPHOST_VERSION_MATCH: worker/AgentBroker.Worker.exe') 'LONG_APPHOST_VERSION_MATCH'
+            Require ($status -eq 0 -and $lines -ccontains 'PASS RELEASE_WORKER_APPHOST_VERSION_MATCH: worker/AgentBroker.Worker.exe') $probe.Label
         }
     }
     $receipt = New-AgentBrokerReleaseOutputReceipt $manifest $sourceSha $parent
