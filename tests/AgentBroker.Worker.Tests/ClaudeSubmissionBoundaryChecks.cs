@@ -164,7 +164,8 @@ internal static class ClaudeSubmissionBoundaryChecks
         var first = Candidate();
         var second = Candidate(12346);
         var provider = new Provider(first, second) { Hold = true };
-        var adapter = new ClaudeNativeAdapter(provider, enablePeerCredentials: true);
+        var waiting = Guid.NewGuid();
+        var adapter = new GateWaitObserver(new ClaudeNativeAdapter(provider, enablePeerCredentials: true), waiting);
         var fixture = new ToolFixture("claude-cancel-runtime", clock: TimeProvider.System, adapters: [adapter]);
         try
         {
@@ -176,14 +177,29 @@ internal static class ClaudeSubmissionBoundaryChecks
             var entered = Guid.NewGuid();
             fixture.Store.Send(sender.Address, rows[0].Address, entered, "Synthetic entered submission.", null, 0, fixture.Store.BrokerId);
             await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var waiting = Guid.NewGuid();
             fixture.Store.Send(sender.Address, rows[1].Address, waiting, "Synthetic gate waiter.", null, 0, fixture.Store.BrokerId);
-            await UntilAsync(() => fixture.Store.FindReceipt(waiting)?.Status == MessageStatus.Submitting);
+            // A claim records Submitting before calling the adapter. Its incomplete task, with the first provider
+            // still held, witnesses the real adapter waiting at its semaphore before shutdown starts.
+            Task<AdapterResult> waiter;
+            try { waiter = await adapter.Waiter.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException)
+            {
+                check(false, "RUNTIME_GATE_WAITER_PARKED: the runtime did not reach the waiter's adapter call");
+                throw;
+            }
+            check(!waiter.IsCompleted && Volatile.Read(ref provider.Submissions) == 1,
+                "RUNTIME_GATE_WAITER_PARKED: the second adapter call is pending behind the first provider");
             stop.Cancel();
+            await waiter.WaitAsync(TimeSpan.FromSeconds(5));
+            // Finish the first provider only after the waiter has observed cancellation. Otherwise its gate release
+            // can win against cancellation of the waiter's linked token, exercising a different delivery outcome.
+            provider.Release.TrySetResult();
             await fixture.Runtime.DisposeAsync();
-            check(fixture.Store.FindReceipt(waiting) is { Status: MessageStatus.Accepted, Reason: "native_submission_wait_cancelled" } &&
-                provider.Submissions == 1,
-                "RUNTIME_GATE_CANCEL_REMAINS_ACCEPTED: actual worker shutdown releases the proven-unsubmitted waiter for recovery");
+            var receipt = fixture.Store.FindReceipt(waiting);
+            int submissions = Volatile.Read(ref provider.Submissions);
+            check(receipt is { Status: MessageStatus.Accepted, Reason: "native_submission_wait_cancelled" } && submissions == 1,
+                "RUNTIME_GATE_CANCEL_REMAINS_ACCEPTED: actual worker shutdown releases the proven-unsubmitted waiter for recovery " +
+                $"(status={receipt?.Status.ToString() ?? "<missing>"}, reason={receipt?.Reason ?? "<none>"}, submissions={submissions})");
             check(fixture.Store.FindReceipt(entered) is { Status: MessageStatus.Uncertain, Reason: "native_uncertain_raised_cancelled" },
                 "RUNTIME_ENTERED_CANCEL_UNCERTAIN: actual shutdown never retries a provider-entered ambiguous submission");
         }
@@ -193,6 +209,21 @@ internal static class ClaudeSubmissionBoundaryChecks
             await fixture.DisposeAsync();
             if (Directory.Exists(fixture.Root)) Directory.Delete(fixture.Root, true);
         }
+    }
+
+    private sealed class GateWaitObserver(ClaudeNativeAdapter inner, Guid waiting) : ILocalAgentAdapter
+    {
+        public string Id => inner.Id;
+        internal TaskCompletionSource<Task<AdapterResult>> Waiter { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<IReadOnlyList<BrokerSession>> DiscoverAsync(Guid brokerId, CancellationToken token) => inner.DiscoverAsync(brokerId, token);
+        public Task<AdapterResult> SubmitAsync(BrokerMessage message, CancellationToken token) => SubmitAsync(message, null, token);
+        public Task<AdapterResult> SubmitAsync(BrokerMessage message, PeerSenderInfo? sender, CancellationToken token)
+        {
+            var result = inner.SubmitAsync(message, sender, token);
+            if (message.Id == waiting) Waiter.TrySetResult(result);
+            return result;
+        }
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 
     private static async Task UntilAsync(Func<bool> predicate)
@@ -220,7 +251,11 @@ internal static class ClaudeSubmissionBoundaryChecks
         {
             Interlocked.Increment(ref Submissions);
             Entered.TrySetResult();
-            if (Hold) await Release.Task.WaitAsync(token);
+            if (Hold)
+            {
+                await Release.Task;
+                token.ThrowIfCancellationRequested();
+            }
             if (Failure is { } error) throw error;
             return Result;
         }
