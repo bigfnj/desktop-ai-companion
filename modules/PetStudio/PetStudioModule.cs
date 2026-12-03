@@ -437,13 +437,9 @@ namespace DesktopAICompanion.PetStudioModule
             // 1.10.0 since Studio 1.3.0: "Preview pack" calls ICompanionPackPreview.SpawnPackPreview and "Install pack"
             // reads CompanionTypeInfo.PackId and PackMember, all three added in host 1.10.0; an older Contracts.dll has
             // neither, so the window's pack code would fail to load against it rather than fall back.
-            // 1.13.0 since Studio 1.6.1, for what the converter writes rather than a member it calls: converted literal
-            // action parameters and custom bindings keep Java hexadecimal floating-point literals and their original
-            // spelling. Host 1.10.0 and 1.11.0 read 0x1p4 as text, 1.11.1 and 1.12.0 also accept it inside non-breaking
-            // spaces, and none of them refuses the companion by name, so a pack would convert and then behave
-            // differently. 1.13.0 is the first host that reads both as Java does (fcb416eb). docs/VERSIONING.md section 3
-            // names this second reason; N-studio-literal-feature-01 would let an older host refuse by name instead.
-            MinHostVersion = "1.13.0",
+            // Pack preview and installed pack membership use the 1.10.0 ABI. Converted members using Java hex
+            // spellings declare 'hex-literals', so an older host can name the feature when it validates that member.
+            MinHostVersion = "1.10.0",
             // Speech added 2026-09-17, found by an ABI audit. Only the two error paths use it
             // (failing to open the window, failing to start an import), which is a smaller blast
             // radius than Remembrance's but the same defect: the companion speaks for a module whose

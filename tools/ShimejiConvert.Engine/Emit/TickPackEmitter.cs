@@ -344,9 +344,23 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             return JavaDoubleConstant.IsMatch(trimmed) ? "number" : "string";
         }
 
+        private const string JavaHexMagnitude = @"0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?[0-9]+";
+
         private static readonly Regex JavaDoubleConstant = new Regex(
-            @"\A[+-]?(?:NaN|Infinity|(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?[0-9]+)[fFdD]?)\z",
+            @"\A[+-]?(?:NaN|Infinity|(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|" + JavaHexMagnitude + @")[fFdD]?)\z",
             RegexOptions.CultureInvariant);
+
+        // Detect both Java trim and the older hosts' Unicode whitespace trim. Only the header needs this wider
+        // recognition: an NBSP-padded hex spelling is still emitted verbatim and interpreted as text by the host.
+        private static readonly Regex PreservedHexLiteral = new Regex(
+            @"\A[\s\x00-\x20]*[+-]?" + JavaHexMagnitude + @"[fFdD]?[\s\x00-\x20]*\z", RegexOptions.CultureInvariant);
+
+        private static bool UsesHexLiteral(XElement element)
+        {
+            return (element.Name == Ns + "param" || element.Name == Ns + "bind")
+                && (string)element.Attribute("cache") == "none"
+                && PreservedHexLiteral.IsMatch((string)element.Attribute("value"));
+        }
 
         internal sealed class PreparedMember
         {
@@ -727,6 +741,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 if (clips.Count > 0) features += " wav";
                 // grimoire/06 section 3: a member no single grid holds keeps its frames on pages, declared by 'pages'.
                 if (pages != null) features += " pages";
+                if (_nodes.SelectMany(n => n.Descendants()).Any(UsesHexLiteral))
+                    features += " " + DesktopAICompanion.CompanionFormatFeatures.HexLiterals;
                 // Display names have a shorter host limit than exact pack member keys.
                 int displayLength = Math.Min(_member.Length, 128);
                 if (displayLength < _member.Length && char.IsHighSurrogate(_member[displayLength - 1])) displayLength--;
