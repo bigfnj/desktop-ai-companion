@@ -99,6 +99,14 @@ internal static class PaginationChecks
                 .ThenBy(address => address.Incarnation).ToArray();
             var directoryPage = await bridge.ArrayAsync("list_sessions", new { });
             check(directoryPage.GetArrayLength() == 16, "default directory page is bounded even when more live sessions exist");
+            var exact = await bridge.ArrayAsync("list_sessions", new { sessionId = "Directory-A" });
+            check(exact.GetArrayLength() == 1 && exact[0].GetProperty("address").GetProperty("sessionId").GetString() == "Directory-A",
+                "directory sessionId on the stdio wire distinguishes Directory-A from Directory-a");
+            var prefix = await bridge.ArrayAsync("list_sessions", new { sessionId = "Directory-" });
+            var empty = await bridge.ArrayAsync("list_sessions", new { sessionId = "" });
+            var longer = await bridge.ArrayAsync("list_sessions", new { sessionId = "Directory-A-extra" });
+            check(prefix.GetArrayLength() == 0 && empty.GetArrayLength() == 0 && longer.GetArrayLength() == 0,
+                "DIRECTORY_SESSION_ID_FILTER_WHOLE_ID: a prefix, empty ID and extended ID match no row on the stdio wire");
             var addresses = new List<SessionAddress>();
             int directoryPages = 0;
             var seenAddresses = new HashSet<SessionAddress>();

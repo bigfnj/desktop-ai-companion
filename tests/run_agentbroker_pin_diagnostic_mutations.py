@@ -170,7 +170,8 @@ def mutation_artifact(source: str) -> str:
 # --existing-tests-only measured 988 (exit 0) on the lane's build.
 # The worker's existing-suite cut now runs 48 Codex provenance checks and two late-directory checks
 # (RUNTIME_DIRECTORY_LATE_WITNESS and RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER). Measured 1038.
-EXISTING_COUNTS = {"worker": 1038, "desktop": 157}
+# The broker API lane's baseline and restored --existing-tests-only runs both reported 1065.
+EXISTING_COUNTS = {"worker": 1065, "desktop": 157}
 FOCUSED_COUNTS = {"worker": 92, "desktop": 23}  # desktop 15 -> 23: installed-version image-mismatch witnesses and layout controls
 CLAUDE_SCENARIOS = ("early-reject", "unsupported-version", "hash-mismatch", "mixed", "recovery", "bounded-snapshot")
 
@@ -270,8 +271,8 @@ WITNESSES = (
         "Interlocked.Exchange(ref changeSignal, NewSignal());",
     ),), failure_check="wait_for_messages returns within two seconds of an arrival"),
     Witness("bus-send-compares-createdat", "store", "worker", ("--send-only",), "SendToolChecks.cs", ((
-        "return Accept(sent, authenticatedBroker, principal);",
-        "return Accept(sent with { CreatedAt = Now }, authenticatedBroker, principal);",
+        "return Accept(sent, authenticatedBroker, assessment);",
+        "return Accept(sent with { CreatedAt = Now }, authenticatedBroker, assessment);",
     ),), failure_check="a send retry with the same fields returns the identical receipt with the original CreatedAt"),
     # An inbox with held history must still yield its next eligible message. The control withholds the entire result.
     Witness("bus-wait-returns-acknowledged", "store", "worker", ("--wait-tools-only",), "WaitToolChecks.cs", ((
@@ -495,8 +496,8 @@ WITNESSES = (
     ),), allowed_existing_failures=("MCP_CALL_PROCESS_NOTIFICATION_REFUSED: a refused initialized notification exits twelve, not_dispatched, before the tool call",),
         failure_check="MCP_CALL_PROCESS_NOTIFICATION_REFUSED: a refused initialized notification exits twelve, not_dispatched, before the tool call"),
     Witness("bus-instructions-removed", "workerapp", "worker", ("--instructions-only",), "InstructionsChecks.cs", ((
-        "AddMcpServer(server => server.ServerInstructions = BrokerInstructions.Text)",
-        "AddMcpServer()",
+        "                server.ServerInstructions = BrokerInstructions.Text;\n",
+        "",
     ),)),
     Witness("bus-polling-retained-renewal", "store", "worker", ("--polling-lease-only",), "PollingLeaseChecks.cs", ((
         'session.Adapter != "mcp" || !Addressable(address))',
@@ -645,8 +646,8 @@ WITNESSES = (
     ),)),
     # ---- lane feature/agentbroker-backlog-c ----
     Witness("broker-c-channel-permission-declared", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
-        '["experimental"] = new JsonObject { ["claude/channel"] = new JsonObject() },',
-        '["experimental"] = new JsonObject { ["claude/channel"] = new JsonObject(), ["claude/channel/permission"] = new JsonObject() },',
+        '                ["claude/channel"] = new JsonObject(),\n',
+        '                ["claude/channel"] = new JsonObject(),\n                ["claude/channel/permission"] = new JsonObject(),\n',
     ),)),
     Witness("broker-c-channel-newer-revision", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         "requested is not null && SupportedProtocolVersions.Contains(requested, StringComparer.Ordinal) ? requested : SupportedProtocolVersions[0];",

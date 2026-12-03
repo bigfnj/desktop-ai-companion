@@ -48,6 +48,7 @@ public sealed record MessageReceipt(BrokerMessage Message, MessageStatus Status,
     internal Guid ClaimNonce { get; init; }
     // Local transport evidence. Copying a receipt preserves its first admission, and the wire contract omits it.
     internal SenderPrincipal Principal { get; init; }
+    internal LocalSenderAssessment LocalAssessment { get; init; }
     internal bool ProtectedConversation { get; init; }
     internal bool InPrivateMailbox { get; init; }
     internal bool IncompletePublication { get; init; }

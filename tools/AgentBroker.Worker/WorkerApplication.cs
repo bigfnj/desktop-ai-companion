@@ -113,7 +113,13 @@ public sealed class WorkerApplication : IAsyncDisposable
             var mcpActivity = new McpActivityTracker();
             var mcpFilters = new McpActivityFilters(mcpActivity, store.BrokerId, runtime);
             // The instructions card reaches HTTP clients directly and Codex through the verbatim stdio bridge.
-            builder.Services.AddMcpServer(server => server.ServerInstructions = BrokerInstructions.Text).WithHttpTransport(transport =>
+            builder.Services.AddMcpServer(server =>
+            {
+                server.ServerInstructions = BrokerInstructions.Text;
+                server.Capabilities ??= new();
+                server.Capabilities.Experimental ??= new Dictionary<string, object>();
+                server.Capabilities.Experimental[BrokerBuildIdentity.Capability] = BrokerBuildIdentity.Describe("worker");
+            }).WithHttpTransport(transport =>
                 transport.SessionMode = HttpServerSessionMode.Stateless).WithTools<BrokerTools>(McpToolJson.Create())
                 .WithMessageFilters(filters => filters.AddIncomingFilter(mcpFilters.Incoming()).AddOutgoingFilter(mcpFilters.Outgoing()))
                 .WithRequestFilters(filters => filters.AddListToolsFilter(mcpFilters.ListTools()).AddCallToolFilter(mcpFilters.CallTool()));

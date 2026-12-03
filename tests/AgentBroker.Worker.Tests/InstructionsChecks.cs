@@ -12,6 +12,7 @@ internal static class InstructionsChecks
 {
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        BuildIdentityChecks.CheckMetadata(check);
         check(BrokerInstructions.Text.Length is > 0 and <= BrokerInstructions.MaximumLength,
             "the server instructions card stays within 2,048 characters");
         check(BrokerInstructions.MaximumLength == 2048,
@@ -91,6 +92,8 @@ internal static class InstructionsChecks
             client.DefaultRequestHeaders.Accept.ParseAdd("application/json, text/event-stream");
             var initialized = await Rpc(client, "initialize", new
             { protocolVersion = "2025-11-25", capabilities = new { }, clientInfo = new { name = "synthetic-instructions", version = "1" } });
+            check(BuildIdentityChecks.Matches(initialized.GetProperty("result"), "worker"),
+                "INIT_BUILD_IDENTITY_HTTP: HTTP reports the worker's own release stamp or its explicit absence");
             check(initialized.GetProperty("result").TryGetProperty("instructions", out var http) && http.GetString() == BrokerInstructions.Text,
                 "the instructions card is in the initialize result over HTTP");
             string? httpCard = initialized.GetProperty("result").GetProperty("instructions").GetString();
@@ -110,6 +113,8 @@ internal static class InstructionsChecks
                     "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"synthetic-stdio-instructions\",\"version\":\"1\"}}}\n"));
                 string line = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) ?? throw new IOException("Missing stdio initialize response.");
                 using var reply = JsonDocument.Parse(line);
+                check(BuildIdentityChecks.Matches(reply.RootElement.GetProperty("result"), "worker"),
+                    "INIT_BUILD_IDENTITY_STDIO: stdio preserves the responding worker's build identity");
                 check(reply.RootElement.GetProperty("id").GetInt32() == 41 &&
                     reply.RootElement.GetProperty("result").TryGetProperty("instructions", out var stdio) && stdio.GetString() == BrokerInstructions.Text,
                     "the instructions card is in the initialize result over the stdio bridge");
@@ -142,12 +147,14 @@ internal static class InstructionsChecks
             bool hasDirectorySchema = tools.TryGetValue("list_sessions", out var directorySchema);
             var directoryShape = hasDirectorySchema ? Shape(directorySchema) :
                 (Properties: Array.Empty<string>(), Required: Array.Empty<string>());
-            check(hasDirectorySchema && directoryShape.Properties.SequenceEqual(new[] { "afterAddress", "limit", "scope" }) &&
+            static bool NullableString(JsonElement schema, string name) =>
+                schema.GetProperty("properties").GetProperty(name).TryGetProperty("type", out var type) &&
+                type.ValueKind == JsonValueKind.Array &&
+                type.EnumerateArray().Select(value => value.GetString()!).Order(StringComparer.Ordinal)
+                    .SequenceEqual(new[] { "null", "string" });
+            check(hasDirectorySchema && directoryShape.Properties.SequenceEqual(new[] { "afterAddress", "limit", "scope", "sessionId" }) &&
                 directoryShape.Required.Length == 0 &&
-                directorySchema.GetProperty("properties").GetProperty("scope").TryGetProperty("type", out var scopeType) &&
-                scopeType.ValueKind == JsonValueKind.Array &&
-                scopeType.EnumerateArray().Select(type => type.GetString()!).Order(StringComparer.Ordinal)
-                    .SequenceEqual(new[] { "null", "string" }) &&
+                NullableString(directorySchema, "scope") && NullableString(directorySchema, "sessionId") &&
                 descriptions["list_sessions"].Contains("scope defaults to federated", StringComparison.Ordinal) &&
                 descriptions["list_sessions"].Contains("local returns this workstation only without fetching peers", StringComparison.Ordinal),
                 "LIST_SESSIONS_SCOPE_SCHEMA: real tools/list publishes optional nullable string scope and its default/local behavior");

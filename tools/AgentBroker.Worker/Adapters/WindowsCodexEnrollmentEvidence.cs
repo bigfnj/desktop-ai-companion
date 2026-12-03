@@ -81,6 +81,30 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     internal static SenderPrincipal IdentifyLocalSender(HttpContext request) =>
         IdentifyLocalSender(request, EnrollmentProcesses.Windows, IsVerifiedClient);
 
+    internal static LocalSenderAssessment AssessLocalSender(HttpContext request) =>
+        AssessLocalSender(request, EnrollmentProcesses.Windows,
+            (peer, observed) => IsVerifiedClient(peer, SenderVerifier, SenderPublishers, observed));
+
+    internal static LocalSenderAssessment AssessLocalSender(HttpContext request, EnrollmentProcesses os,
+        Func<KernelProcessImage, Action<SenderPublisherCache>, bool> verify)
+    {
+        var refusal = LocalSenderRefusal.CallerUnresolved;
+        var cache = SenderPublisherCache.NotConsulted;
+        bool Verify(KernelProcessImage peer)
+        {
+            var route = refusal;
+            bool trusted = verify(peer, observed =>
+            {
+                cache = observed;
+                refusal = LocalSenderRefusal.PublisherUnverified;
+            });
+            if (trusted) refusal = route;
+            return trusted;
+        }
+        var principal = IdentifyLocalSender(request, os, Verify, observed => refusal = observed);
+        return new(principal, principal == SenderPrincipal.Unverified ? refusal : LocalSenderRefusal.Unobserved, cache);
+    }
+
     // Integration 1201-ab1114: the verified direct-client image (56f647cf) and the elevwake OS boundary (55dbe51f) are two
     // independent inputs; each overload fixes the other at its production value.
     internal static SenderPrincipal IdentifyLocalSender(HttpContext request, Func<KernelProcessImage, bool> verify) =>
@@ -89,7 +113,8 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     internal static SenderPrincipal IdentifyLocalSender(HttpContext request, EnrollmentProcesses os) =>
         IdentifyLocalSender(request, os, IsVerifiedClient);
 
-    internal static SenderPrincipal IdentifyLocalSender(HttpContext request, EnrollmentProcesses os, Func<KernelProcessImage, bool> verify)
+    internal static SenderPrincipal IdentifyLocalSender(HttpContext request, EnrollmentProcesses os, Func<KernelProcessImage, bool> verify,
+        Action<LocalSenderRefusal>? observeRoute = null)
     {
         if (!OperatingSystem.IsWindows() || request.Request.IsHttps ||
             request.Connection.RemoteIpAddress is not { } remote || request.Connection.LocalIpAddress is not { } local)
@@ -102,6 +127,7 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
             using var peer = os.Open(pid);
             if (peer.HasExited) return SenderPrincipal.Unverified;
             bool bridge = string.Equals(Path.GetFileName(peer.ImagePath), "AgentBroker.Worker.exe", StringComparison.OrdinalIgnoreCase);
+            observeRoute?.Invoke(bridge ? LocalSenderRefusal.BridgeUnverified : LocalSenderRefusal.DirectUnverified);
             bool hasOrigin = request.Request.Headers.TryGetValue(CodexStdinOrigin.HeaderName, out var header);
             // Lane elevwake (R5 c, Codex A's review): holder-bound evidence is this request's own Codex call identity, verified
             // before the tool ran (McpActivityFilters.CallTool -> Check) against the thread's writer-lock holder, its route
@@ -154,10 +180,10 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     internal static bool IsVerifiedClient(KernelProcessImage peer) => IsVerifiedClient(peer, SenderVerifier, SenderPublishers);
 
     internal static bool IsVerifiedClient(KernelProcessImage peer, Func<string, Func<string, SafeFileHandle, bool>?> selectVerifier,
-        CodexEnrollmentPublisherCache publishers)
+        CodexEnrollmentPublisherCache publishers, Action<SenderPublisherCache>? observeCache = null)
     {
         var verify = selectVerifier(Path.GetFileName(peer.ImagePath));
-        return verify is not null && VerifyRunningSenderImage(peer, verify, publishers);
+        return verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);
     }
 
     internal static Func<string, SafeFileHandle, bool>? SenderVerifier(string name)
@@ -170,7 +196,7 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
     }
 
     internal static bool VerifyRunningSenderImage(KernelProcessImage peer, Func<string, SafeFileHandle, bool> verifyPublisher,
-        CodexEnrollmentPublisherCache publishers)
+        CodexEnrollmentPublisherCache publishers, Action<SenderPublisherCache>? observeCache = null)
     {
         string path = peer.ImagePath;
         using var process = CodexImageFile.OpenProcess((uint)peer.ProcessId);
@@ -178,9 +204,15 @@ internal sealed class WindowsCodexEnrollmentEvidence : ICodexEnrollmentEvidence
         if (created == 0 || CodexImageFile.Created(process) != created) return false;
         using var image = CodexEngineImage.OpenCandidate(path, process, (candidate, file) =>
         {
-            if (!CodexImageFile.TryReadId(file, out var id)) return verifyPublisher(candidate, file);
+            if (!CodexImageFile.TryReadId(file, out var id))
+            {
+                observeCache?.Invoke(SenderPublisherCache.NotConsulted);
+                return verifyPublisher(candidate, file);
+            }
             var key = new CodexEnrollmentPublisherCache.Key((uint)peer.ProcessId, created, candidate, id.Volume, id.IdLow, id.IdHigh);
-            return publishers.Verify(key, () => verifyPublisher(candidate, file));
+            var cache = SenderPublisherCache.NotConsulted;
+            try { return publishers.Verify(key, () => verifyPublisher(candidate, file), out cache); }
+            finally { observeCache?.Invoke(cache); }
         }, out _);
         return image is not null;
     }

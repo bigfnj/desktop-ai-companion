@@ -1,3 +1,4 @@
+using AgentBroker.Core;
 using AgentBroker.CodexDesktopAdapter;
 using Microsoft.Win32.SafeHandles;
 
@@ -23,17 +24,23 @@ internal sealed class CodexEnrollmentPublisherCache(TimeProvider clock, bool cac
         return Verify(key, () => VsCodeCompatibilityProfile.VerifyHeldQueueImage(path, file));
     }
 
-    internal bool Verify(Key key, Func<bool> verify)
+    internal bool Verify(Key key, Func<bool> verify) => Verify(key, verify, out _);
+
+    internal bool Verify(Key key, Func<bool> verify, out SenderPublisherCache cache)
     {
         long now = clock.GetTimestamp();
         lock (decisions)
         {
             if (decisions.TryGetValue(key, out var entry) &&
                 clock.GetElapsedTime(entry.CheckedAt, now) < (entry.Trusted ? VerifiedLifetime : RefusedLifetime))
+            {
+                cache = SenderPublisherCache.Hit;
                 return entry.Trusted;
+            }
             decisions.Remove(key);
         }
 
+        cache = SenderPublisherCache.Miss;
         bool trusted = verify();
         if (trusted || cacheRefusals)
         {
