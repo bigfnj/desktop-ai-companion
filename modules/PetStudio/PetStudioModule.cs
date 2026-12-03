@@ -26,7 +26,20 @@ namespace DesktopAICompanion.PetStudioModule
         {
             Id = "petstudio",
             Name = "Companion Studio",
-            Version = "1.6.2",   // 1.6.2: The timeline no longer shows a zero-weight edge as the natural next step: the
+            Version = "1.6.3",   // 1.6.3: A converted member that keeps a Java hexadecimal number spelling now declares
+                                 //        the hex-literals feature, so app versions before 1.15.0 refuse that member by
+                                 //        name instead of reading the number differently, and Studio loads again on app
+                                 //        1.10.0 and later. On apps 1.13.0 through 1.14.x, Studio 1.6.2 could convert
+                                 //        these companions; with Studio 1.6.3, those apps refuse members that declare
+                                 //        hex-literals, so update the app to 1.15.0 to use them. Import now refuses a
+                                 //        non-hex numeric literal with surrounding Unicode whitespace above U+0020,
+                                 //        such as a no-break space: app versions through 1.12.x read that value as a
+                                 //        number, while 1.13.0 and later read it as text. The message names the member,
+                                 //        the attribute and the character and tells you to remove all surrounding
+                                 //        whitespace if you meant a number. Classic sprite images are read through a
+                                 //        file stream, so a valid image whose full path reaches 260 characters imports
+                                 //        (the backlog marathon of 2026-12-01).
+                                 // 1.6.2: The timeline no longer shows a zero-weight edge as the natural next step: the
                                  //        engine never takes one, so a pair joined only by zero-weight edges reads
                                  //        forced (F-A4). Studio decodes the primary sprite sheet again whenever its
                                  //        text changed, so an edit that keeps the sheet's encoded length and both ends,
