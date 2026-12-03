@@ -1178,6 +1178,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 File.WriteAllText(fixture.XmlPath, "owner xml", new UTF8Encoding(false));
                 File.WriteAllText(fixture.MapPath, "owner map", new UTF8Encoding(false));
                 Refusal(fixture, "TICK_OUTPUT_EXISTS");
+                // An existing destination must be refused before the converter prepares any source member.
+                fixture.Actions(new XDocument(S("Mascot", S("ActionList"))));
+                Refusal(fixture, "TICK_OUTPUT_EXISTS");
                 Require(File.ReadAllText(fixture.XmlPath) == "owner xml" && File.ReadAllText(fixture.MapPath) == "owner map",
                     "existing output changed during refusal");
             }
