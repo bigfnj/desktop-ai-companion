@@ -3230,15 +3230,17 @@ WITNESSES += tuple(
         ("sender-refusal-cache-capacity", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
          'decisions.Count >= 64', 'decisions.Count >= 65',
          "ADMISSION_SENDER_REFUSAL_BOUND: the cache retains a recent refusal and evicts its oldest after 64 identities"),
-        # The synthetic lifetime can never identify this process. The selected verifier and product
-        # composition omissions below always refuse; the checks must still observe the missing step.
+        ("sender-refusal-cache-state", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
+         'cache = SenderPublisherCache.Hit;', 'cache = SenderPublisherCache.Miss;',
+         "SENDER_REFUSAL_CACHE_STATE: each original refusal records its coarse route and cache outcome once, including a cache hit"),
+        # A lifetime mismatch ends before the cache. The refusal must report that boundary accurately.
         ("sender-wiring-process-binding", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
-         'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers);',
-         'return verify is not null && ((peer.ProcessId == Environment.ProcessId && peer.StartFileTime == 1) || VerifyRunningSenderImage(peer, verify, publishers));',
+         'if (created == 0 || CodexImageFile.Created(process) != created) return false;',
+         'if (created == 0 || CodexImageFile.Created(process) != created) { observeCache?.Invoke(SenderPublisherCache.Miss); return false; }',
          "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
         ("sender-wiring-selected-verifier", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
-         'VerifyRunningSenderImage(peer, verify, publishers);',
-         'VerifyRunningSenderImage(peer, peer.ProcessId == Environment.ProcessId ? (_, _) => false : verify, publishers);',
+         'VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
+         'VerifyRunningSenderImage(peer, peer.ProcessId == Environment.ProcessId ? (_, _) => false : verify, publishers, observeCache);',
          "ADMISSION_SENDER_SELECTED_SIGNER: the current process reaches the selected Authenticode check and is refused"),
         ("sender-wiring-product-reader", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
          'observed = System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
@@ -3258,7 +3260,7 @@ WITNESSES += tuple(
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 91
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 94
 
 MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
 WITNESSES += (

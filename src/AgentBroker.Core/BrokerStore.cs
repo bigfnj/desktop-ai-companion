@@ -438,12 +438,16 @@ public sealed partial class BrokerStore : IDisposable
 
     /// <param name="authenticatedBroker">Identity from the transport, never a field trusted from a payload.</param>
     public MessageReceipt Accept(BrokerMessage message, Guid authenticatedBroker, SenderPrincipal principal) =>
-        AcceptWithSubjects(message, authenticatedBroker, principal, "caller_sender", "peer_recipient");
+        Accept(message, authenticatedBroker, new LocalSenderAssessment(principal));
+
+    public MessageReceipt Accept(BrokerMessage message, Guid authenticatedBroker, LocalSenderAssessment assessment) =>
+        AcceptWithSubjects(message, authenticatedBroker, assessment, "caller_sender", "peer_recipient");
 
     // Subject labels change diagnostics only; admission, idempotence and exact-address routing stay shared.
-    private MessageReceipt AcceptWithSubjects(BrokerMessage message, Guid authenticatedBroker, SenderPrincipal principal, string senderSubject, string recipientSubject,
+    private MessageReceipt AcceptWithSubjects(BrokerMessage message, Guid authenticatedBroker, LocalSenderAssessment assessment, string senderSubject, string recipientSubject,
         Guid? implicitReplyParent = null)
     {
+        var principal = assessment.Principal;
         lock (gate)
         {
             EnsureOpen();
@@ -514,7 +518,7 @@ public sealed partial class BrokerStore : IDisposable
             }
             else if (message.RemainingReplies != limits.MaximumReplies) Fail("invalid_reply_budget");
             var retained = Expire(state.Messages);
-            var receipt = PendingMessage(message, Now, principal, parentReceipt is { InPrivateMailbox: true });
+            var receipt = PendingMessage(message, Now, principal, parentReceipt is { InPrivateMailbox: true }, assessment);
             if (IsMailboxOnlyOutbound(receipt))
             {
                 // A new batch must not inherit a capability reported for an earlier, completed batch.
@@ -569,7 +573,10 @@ public sealed partial class BrokerStore : IDisposable
     /// The parent's expiry is its delivery deadline, not a deadline for completing and replying to work. Fresh replies
     /// also settle a still-pending both-local parent when the replying session currently has Receive permission.
     /// </summary>
-    public MessageReceipt AcceptReply(Guid originalMessageId, Guid messageId, string text, Guid authenticatedBroker, SenderPrincipal principal)
+    public MessageReceipt AcceptReply(Guid originalMessageId, Guid messageId, string text, Guid authenticatedBroker, SenderPrincipal principal) =>
+        AcceptReply(originalMessageId, messageId, text, authenticatedBroker, new LocalSenderAssessment(principal));
+
+    public MessageReceipt AcceptReply(Guid originalMessageId, Guid messageId, string text, Guid authenticatedBroker, LocalSenderAssessment assessment)
     {
         lock (gate)
         {
@@ -589,13 +596,13 @@ public sealed partial class BrokerStore : IDisposable
                     Fail("message_id_collision");
                 // Reentrant admission rechecks transport authority and returns/ages the same receipt.
                 // As with Accept retries, a disconnected old incarnation does not create a delivery.
-                return AcceptWithSubjects(reply, authenticatedBroker, principal, "stored_request_recipient", "stored_request_sender");
+                return AcceptWithSubjects(reply, authenticatedBroker, assessment, "stored_request_recipient", "stored_request_sender");
             }
             if (parent.RemainingReplies <= 0) Fail("invalid_reply");
             var now = Now;
             return AcceptWithSubjects(new(messageId, parent.ConversationId, parent.Id, parent.Recipient, parent.Sender,
                 text, now, now.AddMinutes(limits.DefaultMessageLifetimeMinutes), parent.RemainingReplies - 1), authenticatedBroker,
-                principal, "stored_request_recipient", "stored_request_sender", parent.Id);
+                assessment, "stored_request_recipient", "stored_request_sender", parent.Id);
         }
     }
 
@@ -606,7 +613,11 @@ public sealed partial class BrokerStore : IDisposable
     /// colliding. Modelled on AcceptReply: one lock, timestamps fixed by the first admission.
     /// </summary>
     public MessageReceipt Send(SessionAddress sender, SessionAddress recipient, Guid messageId, string text,
-        Guid? conversationId, int lifetimeMinutes, Guid authenticatedBroker, SenderPrincipal principal)
+        Guid? conversationId, int lifetimeMinutes, Guid authenticatedBroker, SenderPrincipal principal) =>
+        Send(sender, recipient, messageId, text, conversationId, lifetimeMinutes, authenticatedBroker, new LocalSenderAssessment(principal));
+
+    public MessageReceipt Send(SessionAddress sender, SessionAddress recipient, Guid messageId, string text,
+        Guid? conversationId, int lifetimeMinutes, Guid authenticatedBroker, LocalSenderAssessment assessment)
     {
         lock (gate)
         {
@@ -623,13 +634,13 @@ public sealed partial class BrokerStore : IDisposable
                     Fail("message_id_collision");
                 // The requested lifetime is ignored on a retry. Reentrant admission rechecks transport
                 // authority and returns (or ages) the stored receipt, exactly as a reply retry does.
-                return Accept(sent, authenticatedBroker, principal);
+                return Accept(sent, authenticatedBroker, assessment);
             }
             var now = Now;
             var lifetime = TimeSpan.FromMinutes(lifetimeMinutes == 0 ? limits.DefaultMessageLifetimeMinutes : lifetimeMinutes);
             if (lifetime > BrokerLimits.MaximumLifetime) lifetime = BrokerLimits.MaximumLifetime;
             return Accept(new(messageId, conversationId ?? messageId, null, sender, recipient, text, now, now + lifetime,
-                limits.MaximumReplies), authenticatedBroker, principal);
+                limits.MaximumReplies), authenticatedBroker, assessment);
         }
     }
 
@@ -1455,9 +1466,10 @@ public sealed partial class BrokerStore : IDisposable
     }
 
     // An owed notice needs its source's routing, status, reason, attempts and times, never its text.
-    private static MessageReceipt PendingMessage(BrokerMessage message, DateTimeOffset now, SenderPrincipal principal, bool protectedConversation = false) =>
+    private static MessageReceipt PendingMessage(BrokerMessage message, DateTimeOffset now, SenderPrincipal principal, bool protectedConversation = false,
+        LocalSenderAssessment localAssessment = default) =>
         new(message, MessageStatus.Accepted, now, SenderAdmission.MailboxReason(principal, protectedConversation))
-        { Principal = principal, ProtectedConversation = protectedConversation,
+        { Principal = principal, LocalAssessment = localAssessment, ProtectedConversation = protectedConversation,
             InPrivateMailbox = protectedConversation || !SenderAdmission.CanActuate(principal) };
 
     private static MessageReceipt PendingNotice(BrokerMessage message, DateTimeOffset now, MessageReceipt source)
@@ -1471,7 +1483,25 @@ public sealed partial class BrokerStore : IDisposable
     {
         string? reason = receipt.IncompletePublication ? receipt.Reason : SenderAdmission.MailboxReason(receipt.Principal, receipt.ProtectedConversation);
         if (reason is null) return;
-        AppendEvent(new JsonObject { ["event"] = "sender_mailbox_only", ["messageId"] = receipt.Message.Id.ToString("D"), ["reason"] = reason });
+        var line = new JsonObject { ["event"] = "sender_mailbox_only", ["messageId"] = receipt.Message.Id.ToString("D"), ["reason"] = reason };
+        if (reason == SenderAdmission.UnverifiedReason && receipt.Message.Sender.BrokerId == state.BrokerId)
+        {
+            line["refusalCategory"] = receipt.LocalAssessment.Refusal switch
+            {
+                LocalSenderRefusal.CallerUnresolved => "caller_unresolved",
+                LocalSenderRefusal.DirectUnverified => "direct_unverified",
+                LocalSenderRefusal.BridgeUnverified => "bridge_unverified",
+                LocalSenderRefusal.PublisherUnverified => "publisher_unverified",
+                _ => "unobserved",
+            };
+            line["publisherCache"] = receipt.LocalAssessment.Cache switch
+            {
+                SenderPublisherCache.Hit => "hit",
+                SenderPublisherCache.Miss => "miss",
+                _ => "not_consulted",
+            };
+        }
+        AppendEvent(line);
     }
 
     private static MessageReceipt Source(MessageReceipt ended) => ended with { Message = ended.Message with { Text = "" } };

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using AgentBroker.Core;
 using AgentBroker.Protocol;
 using AgentBroker.Worker;
+using AgentBroker.Worker.Adapters;
 
 internal static class SenderAdmissionChecks
 {
@@ -11,6 +12,7 @@ internal static class SenderAdmissionChecks
     {
         Identity(check);
         Evidence(check);
+        await RefusalDetailsAsync(check);
         SenderImageChecks.Run(check);
         await LocalWindowsCallerAsync(check);
         await MailboxAsync(check);
@@ -119,6 +121,77 @@ internal static class SenderAdmissionChecks
         request.Connection.RemotePort = 0;
         check(AgentBroker.Worker.Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(request) == SenderPrincipal.Unverified,
             "ADMISSION_OS_UNAVAILABLE: missing caller evidence leaves the synthetic request unverified");
+    }
+
+    private static async Task RefusalDetailsAsync(Action<bool, string> check)
+    {
+        await using var fixture = new ToolFixture("local-refusal-details");
+        var sender = fixture.Register("Synthetic source").Address;
+        var destination = fixture.Native("codex:" + Guid.NewGuid().ToString("D"));
+        fixture.Store.Register(destination);
+        var cache = CodexEnrollmentPublisherCache.ForSenders(fixture.Clock);
+        var key = new CodexEnrollmentPublisherCache.Key(42, 100, "synthetic.exe", 1, 2, 3);
+        int calls = 0;
+        var request = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        request.Connection.RemoteIpAddress = request.Connection.LocalIpAddress = System.Net.IPAddress.Loopback;
+        request.Connection.RemotePort = 50001;
+        request.Connection.LocalPort = 50002;
+        LocalSenderAssessment Assess(string filename, Func<Action<SenderPublisherCache>, bool> verify)
+        {
+            var os = new EnrollmentProcesses((_, _) => 42, pid => new(pid,
+                new ClaudeUpdateTolerantChecks.DiscoveryKernelOperations(Path.Combine(fixture.Root, filename), 100)), _ => 0, (_, _) => "unverified", () => null);
+            return WindowsCodexEnrollmentEvidence.AssessLocalSender(request, os, (_, observe) => verify(observe));
+        }
+        bool CachedRefusal(Action<SenderPublisherCache> observe)
+        {
+            bool trusted = cache.Verify(key, () => { calls++; return false; }, out var state);
+            observe(state);
+            return trusted;
+        }
+
+        var cold = Assess("synthetic.exe", CachedRefusal);
+        var warm = Assess("synthetic.exe", CachedRefusal);
+        var direct = Assess("synthetic.exe", _ => false);
+        var bridge = Assess("AgentBroker.Worker.exe", _ => false);
+        var uncachedPublisher = Assess("synthetic.exe", observe => { observe(SenderPublisherCache.NotConsulted); return false; });
+        var interrupted = Assess("synthetic.exe", observe =>
+        {
+            observe(SenderPublisherCache.Miss);
+            throw new IOException("Synthetic observation unavailable");
+        });
+        var id = Guid.NewGuid();
+        MessageReceipt Send(Guid messageId, LocalSenderAssessment assessment) =>
+            fixture.Store.Send(sender, destination.Address, messageId, "Synthetic private body", null, 0, fixture.Store.BrokerId, assessment);
+        var first = Send(id, cold);
+        var retry = Send(id, warm);
+        var cached = Send(Guid.NewGuid(), warm);
+        var early = Send(Guid.NewGuid(), direct);
+        var bridged = Send(Guid.NewGuid(), bridge);
+        var noKey = Send(Guid.NewGuid(), uncachedPublisher);
+        var unavailable = Send(Guid.NewGuid(), interrupted);
+        var unknown = fixture.NewRequest();
+        unknown.Context.Items.Remove(WorkerApplication.AdmissionKey);
+        var unresolved = unknown.Tools.Send(sender, destination.Address, Guid.NewGuid(), "Synthetic unresolved body");
+
+        var events = File.ReadLines(Path.Combine(fixture.Root, "store", "broker-events.jsonl"))
+            .Select(line => JsonNode.Parse(line)!).Where(line => (string?)line["event"] == "sender_mailbox_only").ToArray();
+        bool Has(Guid messageId, string refusal, string state) => events.Count(line =>
+            (string?)line["messageId"] == messageId.ToString("D") && (string?)line["reason"] == SenderAdmission.UnverifiedReason &&
+            (string?)line["refusalCategory"] == refusal && (string?)line["publisherCache"] == state) == 1;
+        if (OperatingSystem.IsWindows())
+            check(calls == 1 && events.Length == 7 && Has(id, "publisher_unverified", "miss") &&
+                Has(cached.Message.Id, "publisher_unverified", "hit") && Has(early.Message.Id, "direct_unverified", "not_consulted") &&
+                Has(bridged.Message.Id, "bridge_unverified", "not_consulted") &&
+                Has(noKey.Message.Id, "publisher_unverified", "not_consulted") &&
+                Has(unavailable.Message.Id, "publisher_unverified", "miss") &&
+                Has(unresolved.Message.Id, "caller_unresolved", "not_consulted"),
+                "SENDER_REFUSAL_CACHE_STATE: each original refusal records its coarse route and cache outcome once, including a cache hit");
+        check(new[] { first, retry, cached, early, bridged, noKey, unavailable }.All(receipt =>
+                !receipt.CanActuate && receipt.Reason == SenderAdmission.UnverifiedReason) &&
+            fixture.Store.BeginDelivery() is null && events.All(line => !line.ToJsonString().Contains("Synthetic", StringComparison.OrdinalIgnoreCase)) &&
+            !JsonSerializer.Serialize(unresolved).Contains("refusalCategory", StringComparison.OrdinalIgnoreCase) &&
+            !JsonSerializer.Serialize(unresolved).Contains("publisherCache", StringComparison.OrdinalIgnoreCase),
+            "SENDER_REFUSAL_LOCAL_ONLY: the native destination receives mailbox-only mail and detail stays out of public receipts");
     }
 
     private static void Evidence(Action<bool, string> check)

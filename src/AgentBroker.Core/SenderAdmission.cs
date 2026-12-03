@@ -7,6 +7,12 @@ namespace AgentBroker.Core;
 // Local admission evidence. It is never taken from a BrokerMessage, a session registration or a peer's receipt.
 public enum SenderPrincipal { Legacy, Unverified, SameWindowsUser, StdioOrigin, BrokerToken, PairedBroker, PairedMailboxOnly }
 
+// These observations describe a local check. Only Principal participates in admission.
+public enum LocalSenderRefusal { Unobserved, CallerUnresolved, DirectUnverified, BridgeUnverified, PublisherUnverified }
+public enum SenderPublisherCache { NotConsulted, Hit, Miss }
+public readonly record struct LocalSenderAssessment(SenderPrincipal Principal,
+    LocalSenderRefusal Refusal = LocalSenderRefusal.Unobserved, SenderPublisherCache Cache = SenderPublisherCache.NotConsulted);
+
 public static class SenderAdmission
 {
     public const string UnverifiedReason = "sender_unverified_mailbox_only";

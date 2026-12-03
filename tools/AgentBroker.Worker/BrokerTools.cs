@@ -41,9 +41,9 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
     });
     private Guid Caller => http.HttpContext?.Items["agentbroker.identity"] is Guid id
         ? id : throw new McpException("The broker transport identity is unavailable.");
-    private SenderPrincipal Principal => http.HttpContext is not { } context ? SenderPrincipal.Unverified :
-        context.Items[WorkerApplication.AdmissionKey] is SenderPrincipal authenticated ? authenticated :
-        Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(context);
+    private LocalSenderAssessment Admission => http.HttpContext is not { } context ? new(SenderPrincipal.Unverified) :
+        context.Items[WorkerApplication.AdmissionKey] is SenderPrincipal authenticated ? new(authenticated) :
+        Adapters.WindowsCodexEnrollmentEvidence.AssessLocalSender(context);
     // Every sender's receipt goes through here, so a paired broker's caller never gets this workstation's observations.
     private SenderReceipt View(MessageReceipt receipt, bool includeText = false)
     {
@@ -160,7 +160,7 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
         RequireNotEnvelope(text);
         return Run(() =>
         {
-            var receipt = runtime.Store.Send(sender, recipient, messageId, text, conversationId, ttlMinutes, Caller, Principal);
+            var receipt = runtime.Store.Send(sender, recipient, messageId, text, conversationId, ttlMinutes, Caller, Admission);
             runtime.RenewPollingAgent(receipt.Message.Sender, Caller);
             ObserveInboxParticipant(receipt.Message.Sender);
             return receipt;
@@ -175,7 +175,7 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
     public MessageReceipt SendMessage(BrokerMessage message) => Run(() =>
     {
         RequireNotEnvelope(message?.Text);
-        var receipt = runtime.Store.Accept(message!, Caller, Principal);
+        var receipt = runtime.Store.Accept(message!, Caller, Admission);
         runtime.RenewPollingAgent(receipt.Message.Sender, Caller);
         ObserveInboxParticipant(receipt.Message.Sender);
         return receipt;
@@ -267,7 +267,7 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
         CheckParticipant(recipient);
         return Run(() =>
         {
-            var receipt = runtime.Store.RecordRecipientReceipt(messageId, recipient, Caller, outcome, Principal, out bool changed);
+            var receipt = runtime.Store.RecordRecipientReceipt(messageId, recipient, Caller, outcome, Admission.Principal, out bool changed);
             runtime.RenewPollingAgent(recipient, Caller);
             ObserveInboxParticipant(recipient);
             return new AcknowledgementResult(receipt, changed);
@@ -306,7 +306,7 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
         RequireNotEnvelope(text);
         return Run(() =>
         {
-            var receipt = runtime.Store.AcceptReply(originalMessageId, messageId, text, Caller, Principal);
+            var receipt = runtime.Store.AcceptReply(originalMessageId, messageId, text, Caller, Admission);
             runtime.RenewPollingAgent(receipt.Message.Sender, Caller);
             ObserveInboxParticipant(receipt.Message.Sender);
             return receipt;
