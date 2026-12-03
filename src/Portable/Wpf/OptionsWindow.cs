@@ -2400,6 +2400,7 @@ namespace DesktopAICompanion.Wpf
             Func<IReadOnlyList<string>> checkedIds = null)
         {
             var lifetime = _actionLifetime.Token;
+            bool boundCatalogAction = _catalogHost?.IsBoundCatalogAction(action) == true;
             var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3), LastChildFill = true };
             // MinWidth, not Width: a fixed 150 clipped every label longer than it, so the Remembrance card
             // offered a button reading "Browse for whisper-cli.." with the rest of the word cut off.
@@ -2419,7 +2420,7 @@ namespace DesktopAICompanion.Wpf
                 // 1.4.0). A button in a card greyed by CardEnabledWhen is disabled through its panel, and a click
                 // that arrives anyway -- a raised event, a UI automation Invoke racing the greying -- must not run
                 // an action the card says is not used. It also closes a second run while the first is working.
-                if (lifetime.IsCancellationRequested) return;
+                if (boundCatalogAction && lifetime.IsCancellationRequested) return;
                 if (!btn.IsEnabled) return;
                 btn.IsEnabled = false;
                 status.Text = "working…";
@@ -2431,16 +2432,18 @@ namespace DesktopAICompanion.Wpf
                 // Same precedence shape as LoadPending over Load in Build().
                 try
                 {
-                    var click = _catalogHost?.CatalogClickFor(_pane, action, checkedIds, lifetime);
-                    if (click != null)
-                        result = await click.RunAsync() ?? "";
+                    if (boundCatalogAction)
+                    {
+                        var click = _catalogHost.CatalogClickFor(_pane, action, checkedIds, lifetime);
+                        result = click == null ? "" : await click.RunAsync() ?? "";
+                    }
                     else
                         result = action.InvokeWithPendingAsync != null
                             ? await action.InvokeWithPendingAsync(Collect()) ?? ""
                             : action.InvokeAsync != null ? await action.InvokeAsync() ?? "" : "";
                 }
                 catch (Exception ex) { result = "failed: " + ex.Message; }
-                if (lifetime.IsCancellationRequested) return;
+                if (boundCatalogAction && lifetime.IsCancellationRequested) return;
                 // RevealsPath: the return value is a file to show in Explorer, not a message. Empty, or
                 // already carrying a ✓/✗ marker, means the action chose to report the ordinary way instead
                 // (it had no path to give), so it passes through untouched. Anything else is checked and

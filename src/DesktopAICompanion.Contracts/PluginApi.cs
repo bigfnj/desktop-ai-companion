@@ -1413,7 +1413,8 @@ namespace DesktopAICompanion.Modules
 
         /// <summary>The host snapshots the checked IDs on the action's list card before starting.
         /// Each receive gets verified bytes or a failure, in order, on the UI context. The host
-        /// disposes the batch after finish, on cancellation, or if a callback throws.</summary>
+        /// calls finish once for every started batch, including a partial batch on cancellation
+        /// or receipt failure, then disposes it even if finish throws.</summary>
         void BindSelectedDownloads<TBatch>(PaneAction action, string kind,
             Func<IReadOnlyList<string>, TBatch> begin,
             Func<TBatch, string, byte[], Exception, System.Threading.Tasks.Task> receive,

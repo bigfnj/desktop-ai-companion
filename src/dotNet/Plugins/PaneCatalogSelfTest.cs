@@ -70,6 +70,22 @@ namespace DesktopAICompanion.Plugins
             host.AddOptionsPane(other);
             host.EndModuleInit();
             Check("binding and pane registration perform no transport", fixture.Reads.Count == 0);
+            bool BindRefused()
+            {
+                try { host.BindListing(new PaneAction(), CatalogKinds.Pack, show); }
+                catch (InvalidOperationException) { return true; }
+                return false;
+            }
+            Check("binding after Init is refused", BindRefused());
+            host.BeginModuleInit("first");
+            try
+            {
+                // A fresh thread stays distinct even when the suite itself runs on a pool thread.
+                bool workerRefused = Task.Factory.StartNew(BindRefused, CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default).GetAwaiter().GetResult();
+                Check("binding off the UI thread during Init is refused", workerRefused);
+            }
+            finally { host.EndModuleInit(); }
             Check("another owner's pane cannot dispatch the bound action", Click(other, action) == null);
             Check("an unattributed pane cannot dispatch a registered action", Click(new OptionsPane(), action) == null);
             host.BeginModuleInit("rolled-back");
@@ -225,6 +241,21 @@ namespace DesktopAICompanion
                 view.Dispose();
                 Click(listing);
                 ok &= Check(sb, "catalog button: a discarded control cannot start a request", fixture.Reads.Count == before);
+
+                var unowned = new OptionsPane { Actions = new[] { check } };
+                host.AddOptionsPane(unowned);
+                using (var unownedView = new Wpf.PaneView(unowned, catalogHost: host))
+                {
+                    var controls = new List<Button>();
+                    CollectAll(unownedView.Build(), controls);
+                    var button = ButtonLabelled(controls, "Check");
+                    int assetsBefore = fixture.Assets.Count;
+                    if (button != null) Click(button);
+                    ok &= Check(sb, "catalog button: a pane without an owner cannot dispatch or read",
+                        button != null && host.ModuleOwningPane(unowned) == null &&
+                        !CompanionHost.SameCatalogOwner(null, null) &&
+                        fixture.Reads.Count == before && fixture.Assets.Count == assetsBefore);
+                }
             }
             return ok;
         }

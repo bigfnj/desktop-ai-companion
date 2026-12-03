@@ -54,29 +54,34 @@ namespace DesktopAICompanion.Plugins
                 using (TBatch batch = begin(ids))
                 {
                     if (batch == null) throw new InvalidOperationException("The module returned no download batch.");
-                    RemoteCatalog catalog = null;
-                    Exception catalogFailure = null;
-                    if (ids.Count > 0)
+                    string result;
+                    try
                     {
-                        token.ThrowIfCancellationRequested();
-                        try { catalog = await _readCatalog(proxySignIn: true, token: token); }
-                        catch (Exception ex) when (!token.IsCancellationRequested) { catalogFailure = ex; }
-                    }
-                    foreach (string id in ids)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        byte[] bytes = null;
-                        Exception failure = catalogFailure;
-                        if (failure == null)
+                        RemoteCatalog catalog = null;
+                        Exception catalogFailure = null;
+                        if (ids.Count > 0)
                         {
-                            try { bytes = await DownloadFromCatalogAsync(catalog, kind, id, proxySignIn: true, token: token); }
-                            catch (Exception ex) when (!token.IsCancellationRequested) { failure = ex; }
+                            token.ThrowIfCancellationRequested();
+                            try { catalog = await _readCatalog(proxySignIn: true, token: token); }
+                            catch (Exception ex) when (!token.IsCancellationRequested) { catalogFailure = ex; }
+                        }
+                        foreach (string id in ids)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            byte[] bytes = null;
+                            Exception failure = catalogFailure;
+                            if (failure == null)
+                            {
+                                try { bytes = await DownloadFromCatalogAsync(catalog, kind, id, proxySignIn: true, token: token); }
+                                catch (Exception ex) when (!token.IsCancellationRequested) { failure = ex; }
+                            }
+                            token.ThrowIfCancellationRequested();
+                            await receive(batch, id, bytes, failure);
                         }
                         token.ThrowIfCancellationRequested();
-                        await receive(batch, id, bytes, failure);
                     }
-                    token.ThrowIfCancellationRequested();
-                    return await finish(batch);
+                    finally { result = await finish(batch); }
+                    return result;
                 }
             });
         }
@@ -84,8 +89,8 @@ namespace DesktopAICompanion.Plugins
         private void BindCatalogAction(PaneAction action, string kind, bool selection,
             Func<IReadOnlyList<string>, CancellationToken, Task<string>> run)
         {
-            if (Thread.CurrentThread.ManagedThreadId != _uiThreadId || _initLedger == null ||
-                string.IsNullOrEmpty(_initialisingModuleId) || _catalogClosed)
+            if (!CanBindCatalogAction(Thread.CurrentThread.ManagedThreadId == _uiThreadId,
+                _initLedger != null && !string.IsNullOrEmpty(_initialisingModuleId), _catalogClosed))
                 throw new InvalidOperationException("Catalog buttons must be bound during the module's Init.");
             if (action == null || action.InvokeWithPendingAsync != null || (!IsPackKind(kind) && !IsPetKind(kind)))
                 throw new ArgumentException("A catalog button requires an action, a supported kind and no pending-values callback.");
@@ -95,6 +100,14 @@ namespace DesktopAICompanion.Plugins
             Ledger(delegate { RetireBinding(action, binding); });
         }
 
+        private static bool CanBindCatalogAction(bool onUiThread, bool duringInit, bool closed) =>
+            onUiThread && duringInit && !closed;
+
+        internal static bool SameCatalogOwner(string bindingOwner, string paneOwner) =>
+            !string.IsNullOrEmpty(bindingOwner) && string.Equals(bindingOwner, paneOwner, StringComparison.Ordinal);
+
+        internal bool IsBoundCatalogAction(PaneAction action) => _catalogActions.ContainsKey(action);
+
         // Called by the enabled button's WPF Click. No grant is placed on the module, thread or async context.
         internal CatalogClick CatalogClickFor(OptionsPane pane, PaneAction action, Func<IReadOnlyList<string>> checkedIds,
             CancellationToken viewLifetime)
@@ -102,7 +115,7 @@ namespace DesktopAICompanion.Plugins
             CatalogBinding binding;
             if (viewLifetime.IsCancellationRequested || _catalogClosed ||
                 action == null || action.InvokeWithPendingAsync != null || !_catalogActions.TryGetValue(action, out binding) ||
-                binding.Owner != ModuleOwningPane(pane) || (binding.NeedsSelection && checkedIds == null))
+                !SameCatalogOwner(binding.Owner, ModuleOwningPane(pane)) || (binding.NeedsSelection && checkedIds == null))
                 return null;
             IReadOnlyList<string> selection = null;
             if (binding.NeedsSelection)
