@@ -43,10 +43,10 @@ schema validation.
 A token becomes "known" only in the host build whose runtime implements it, so no build accepts a companion it cannot
 run.
 
-When Companion Studio imports a pack, `TICK_NBSP_DECIMAL` identifies a member and attribute whose decimal has a
-non-breaking space (U+00A0) in its surrounding padding. Hosts 1.10.0 through 1.12.0 read the value as a number.
-Starting in 1.13.0 the host preserves it as text. Studio refuses the conversion so the same pack keeps one meaning
-across its supported hosts. Remove all surrounding whitespace if you intended a number.
+During import, `TICK_NUMERIC_PADDING` identifies the member, attribute and first Unicode space that changes how a
+host reads a numeric literal. For example, a thin space (U+2009) before 2 or a non-breaking space (U+00A0) after
+Infinity makes hosts 1.10.0 through 1.12.0 read a number and hosts from 1.13.0 read text. Studio refuses these
+literals and keeps the separate `hex-literals` feature for hexadecimal inputs. Remove all surrounding whitespace if you intended a number.
 
 ---
 

@@ -65,7 +65,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "explicit-pack-metadata", Run = (Action)ExplicitPackMetadata },
                 new { Name = "java-hex-literals", Run = (Action)JavaHexLiterals },
                 new { Name = "java-whitespace-literals", Run = (Action)JavaWhitespaceLiterals },
-                new { Name = "nbsp-decimal-compatibility", Run = (Action)NbspDecimalCompatibility },
+                new { Name = "numeric-padding-compatibility", Run = (Action)NumericPaddingCompatibility },
                 new { Name = "hex-literal-sites", Run = (Action)HexLiteralSites },
                 new { Name = "hex-literal-exclusions", Run = (Action)HexLiteralExclusions },
                 new { Name = "hex-literal-members", Run = (Action)HexLiteralMembers },
@@ -1383,19 +1383,37 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             fixture.Behaviors(behaviours);
         }
 
-        private static void NbspDecimalCompatibility()
+        private static void RequirePaddingRefusal(string site, string name, string value, string code)
+        {
+            using (var fixture = new Fixture())
+            {
+                SetLiteralAtSite(fixture, site, name, value);
+                Refusal(fixture, "TICK_NUMERIC_PADDING: member 'A', attribute '" + name + "' contains U+" + code);
+                Require(!Directory.Exists(fixture.Output), "a refused padded number left a partial pack");
+            }
+        }
+
+        private static void NumericPaddingCompatibility()
         {
             const string mixedPadding = "\u20092\u00a0";
             foreach (string site in new[] { "act", "child", "behaviour" })
                 foreach (string name in new[] { "TargetX", "Speed" })
-                    foreach (string value in new[] { "\u00a02", "2\u00a0", "\u00a02\u00a0", " \u00a0 -2.5e+3D \u00a0 ", "+.5F\u00a0", mixedPadding })
-                        using (var fixture = new Fixture())
-                        {
-                            SetLiteralAtSite(fixture, site, name, value);
-                            Refusal(fixture, "TICK_NBSP_DECIMAL: member 'A', attribute '" + name + "' contains U+00A0");
-                            Require(!Directory.Exists(fixture.Output), "a refused padded decimal left a partial pack");
-                        }
-            CheckRawLiterals(new[] { mixedPadding.Trim(), " 2 ", "\u00a0two\u00a0", "2\u00a03", "\u00a02e+", "\u00a0NaN", "Infinity\u00a0" }, false);
+                {
+                    foreach (string value in new[] { "\u00a02", "2\u00a0", "\u00a02\u00a0", " \u00a0 -2.5e+3D \u00a0 ", "+.5F\u00a0" })
+                        RequirePaddingRefusal(site, name, value, "00A0");
+                    RequirePaddingRefusal(site, name, mixedPadding, "2009");
+                }
+            // All .NET whitespace above Java's U+0020 trim boundary, including NEL, Zs, Zl and Zp.
+            const string spaces = "\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+                + "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+            foreach (char space in spaces)
+                RequirePaddingRefusal("act", "TargetX", space + "2", ((int)space).ToString("X4"));
+            RequirePaddingRefusal("child", "TargetX", "\u00a0NaN\u00a0", "00A0");
+            RequirePaddingRefusal("act", "Speed", "\u00a0-Infinity", "00A0");
+            RequirePaddingRefusal("behaviour", "TargetX", "+Infinity \u202f", "202F");
+            RequirePaddingRefusal("act", "TargetX", "2 \u2007\u2009", "2007");
+            CheckRawLiterals(new[] { mixedPadding.Trim(), " 2 ", " NaN ", "+Infinity", "\u00a0two\u00a0", "2\u00a03",
+                "\u00a02e+", "\u2007NaNf", "InfinityD\u3000", "\u200b2", "\u2009\u0662" }, false);
             using (var fixture = new Fixture())
             {
                 XDocument actions = BuildActions();
@@ -1407,7 +1425,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 var members = TickPackEmitter.PrepareMembers(fixture.Pack, true);
                 Require(members.Single(m => m.Name == "A").Error == null, "the clean sibling was refused");
                 string error = members.Single(m => m.Name == "B").Error;
-                Require(error != null && error.Contains("TICK_NBSP_DECIMAL: member 'B', attribute 'Sound' contains U+00A0"),
+                Require(error != null && error.Contains("TICK_NUMERIC_PADDING: member 'B', attribute 'Sound' contains U+2009"),
                     "wrong member or attribute for the normalized Mute value: " + error);
                 Require(error.EndsWith("Remove all surrounding whitespace if you intended a number.", StringComparison.Ordinal),
                     "the mixed-padding remedy must cover the thin space as well as U+00A0: " + error);
@@ -3513,7 +3531,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Value = "False", Emitted = "false", Kind = "string" },
                 new { Value = "/01", Emitted = "01", Kind = "string" },
                 new { Value = "/0X1P1", Emitted = "0x1p1", Kind = "string" },
-                new { Value = "\u20071", Emitted = "\u20071", Kind = "string" },
+                new { Value = "\u2007clip1", Emitted = "\u2007clip1", Kind = "string" },
                 new { Value = "", Emitted = "", Kind = "string" },
                 new { Value = "/", Emitted = "", Kind = "string" },
                 new { Value = "\\", Emitted = "", Kind = "string" },
