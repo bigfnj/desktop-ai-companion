@@ -103,11 +103,13 @@ To cut a release:
    [README](../tests/fullscreen-standdown-probe/README.md) for why that distinction is measured
    rather than theoretical.
 
-   Then **run the module-window soak WHEN the release changes what a module window does while it is open**:
-   the window's own code, what it decodes or caches for display, the timers it starts, or the host code that
-   opens and closes module windows. Today the soak drives Companion Studio, so in practice that means
-   `modules/PetStudio` changes to its window, or converter code its window calls on every re-analyze. A change
-   that a module window never reaches (an import-only path, a pane, the catalog) does not trigger it. When it
+   Then **run the module-window soak WHEN the release changes how a module window opens, closes, decodes
+   images or runs timers**: the controls and handles it creates when it opens and releases when it closes, the
+   images it decodes or caches for display, the timers it starts, or the host code that opens and closes module
+   windows. Today the soak drives Companion Studio, so in practice that means `modules/PetStudio` window code,
+   or converter code its window runs on every re-analyze, that does one of those four things. A change that
+   does none of them does not trigger it, even inside the window: what the analyzer accepts (a feature name or
+   a validation rule, such as 1.15.0's `hex-literals` token), an import-only path, a pane, the catalog. When it
    does not run, say so in the release notes' Release checks section with the reason, as 1.15.0 did.
    Owner decision 2026-12-03, after reading the record: the one leak a window soak has ever found was found by
    a purpose-built soak, run because that window had just changed (Companion Studio re-decoding its sprite
