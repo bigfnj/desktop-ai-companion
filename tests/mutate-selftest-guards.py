@@ -707,6 +707,16 @@ CASES = (
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "AppPaths current-directory independence"),
 
+    # Only the guard sees the installed location. The effective AppPaths and the test's IO stay isolated.
+    ("CoreTests data root isolation: the current root resolves to the installed app's directory",
+     CORETESTS_PROGRAM, b"            string dataRoot = AppPaths.DataRoot;",
+     b"            string dataRoot = installedRoot;",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "AppPaths CoreTests data root isolation"),
+    ("CoreTests data root isolation: the resolved directory lies inside the installed data root",
+     CORETESTS_PROGRAM, b"            string dataRoot = AppPaths.DataRoot;",
+     b'            string dataRoot = Path.Combine(installedRoot, "nested");',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "AppPaths CoreTests data root isolation"),
+
     # Reminder: the parser's 'at' branch had no case while the detail line claimed it did (F194), and
     # the "not read on the caller's thread" check passed an inline read (F205).
     ("the reminder parser loses its 'at' branch",
