@@ -2222,12 +2222,12 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    ("core", ("--commit-timing-only",)): 9, ("worker", ("--receipt-wait-only",)): 24,
                    # A10 re-pinned 11/23/37: E/lanes/D2/r2/checks focused scope/instructions/pagination receipts; 10/23/36 is historical.
                    ("worker", ("--list-sessions-scope-only",)): 12, ("worker", ("--pagination-only",)): 39,
-                   ("worker", ("--instructions-only",)): 24, ("worker", ("--recovery-guidance-only",)): 38,
+                   ("worker", ("--instructions-only",)): 26, ("worker", ("--recovery-guidance-only",)): 38,
                    ("worker", ("--first-contact-only",)): 43,
                    ("worker", ("--directory-stop-core-only",)): 3, ("worker", ("--directory-host-stop-only",)): 3,
                    ("worker", ("--directory-stop-only",)): 6, ("worker", ("--reply-only",)): 21,
                    ("worker", ("--reply-runtime-only",)): 4,
-                   ("worker", ("--channel-only",)): 39,
+                   ("worker", ("--channel-only",)): 40,
                    # 1.10.1: 80 at e398eba2 plus UNCERTAIN_NOTICE_REOPEN_PAST_RETENTION (measured 81 on the fixed source).
                    # 1.10.6 lane N round 1: 81 plus the 18 Grace checks (17 graded labels and the clean-reopen witness),
                    # derived from the added Check() calls, to be measured by the round's healthy baseline.

@@ -91,6 +91,8 @@ internal static class InstructionsChecks
             client.DefaultRequestHeaders.Accept.ParseAdd("application/json, text/event-stream");
             var initialized = await Rpc(client, "initialize", new
             { protocolVersion = "2025-11-25", capabilities = new { }, clientInfo = new { name = "synthetic-instructions", version = "1" } });
+            check(BuildIdentityChecks.Matches(initialized.GetProperty("result"), "worker"),
+                "INIT_BUILD_IDENTITY_HTTP: HTTP reports the worker's own release stamp or its explicit absence");
             check(initialized.GetProperty("result").TryGetProperty("instructions", out var http) && http.GetString() == BrokerInstructions.Text,
                 "the instructions card is in the initialize result over HTTP");
             string? httpCard = initialized.GetProperty("result").GetProperty("instructions").GetString();
@@ -110,6 +112,8 @@ internal static class InstructionsChecks
                     "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"synthetic-stdio-instructions\",\"version\":\"1\"}}}\n"));
                 string line = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) ?? throw new IOException("Missing stdio initialize response.");
                 using var reply = JsonDocument.Parse(line);
+                check(BuildIdentityChecks.Matches(reply.RootElement.GetProperty("result"), "worker"),
+                    "INIT_BUILD_IDENTITY_STDIO: stdio preserves the responding worker's build identity");
                 check(reply.RootElement.GetProperty("id").GetInt32() == 41 &&
                     reply.RootElement.GetProperty("result").TryGetProperty("instructions", out var stdio) && stdio.GetString() == BrokerInstructions.Text,
                     "the instructions card is in the initialize result over the stdio bridge");

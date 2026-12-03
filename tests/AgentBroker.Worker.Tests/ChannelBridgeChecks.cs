@@ -42,6 +42,8 @@ internal static class ChannelBridgeChecks
             var initialized = await client.RequestAsync("initialize", new
             { protocolVersion = "2026-07-28", capabilities = new { }, clientInfo = new { name = "synthetic-channel-client", version = "1" } });
             var result = initialized.GetProperty("result");
+            check(BuildIdentityChecks.Matches(result, "channel-bridge"),
+                "INIT_BUILD_IDENTITY_CHANNEL: the channel reports its own assembly's stamp or its explicit absence");
             var capabilities = result.GetProperty("capabilities");
             check(result.GetProperty("protocolVersion").GetString() == "2025-11-25",
                 "the channel bridge initializes on 2025-11-25 when asked for 2026-07-28, which Claude Code does not register as a channel");

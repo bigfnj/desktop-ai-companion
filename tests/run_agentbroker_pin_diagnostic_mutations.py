@@ -495,8 +495,8 @@ WITNESSES = (
     ),), allowed_existing_failures=("MCP_CALL_PROCESS_NOTIFICATION_REFUSED: a refused initialized notification exits twelve, not_dispatched, before the tool call",),
         failure_check="MCP_CALL_PROCESS_NOTIFICATION_REFUSED: a refused initialized notification exits twelve, not_dispatched, before the tool call"),
     Witness("bus-instructions-removed", "workerapp", "worker", ("--instructions-only",), "InstructionsChecks.cs", ((
-        "AddMcpServer(server => server.ServerInstructions = BrokerInstructions.Text)",
-        "AddMcpServer()",
+        "                server.ServerInstructions = BrokerInstructions.Text;\n",
+        "",
     ),)),
     Witness("bus-polling-retained-renewal", "store", "worker", ("--polling-lease-only",), "PollingLeaseChecks.cs", ((
         'session.Adapter != "mcp" || !Addressable(address))',
@@ -645,8 +645,8 @@ WITNESSES = (
     ),)),
     # ---- lane feature/agentbroker-backlog-c ----
     Witness("broker-c-channel-permission-declared", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
-        '["experimental"] = new JsonObject { ["claude/channel"] = new JsonObject() },',
-        '["experimental"] = new JsonObject { ["claude/channel"] = new JsonObject(), ["claude/channel/permission"] = new JsonObject() },',
+        '                ["claude/channel"] = new JsonObject(),\n',
+        '                ["claude/channel"] = new JsonObject(),\n                ["claude/channel/permission"] = new JsonObject(),\n',
     ),)),
     Witness("broker-c-channel-newer-revision", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         "requested is not null && SupportedProtocolVersions.Contains(requested, StringComparer.Ordinal) ? requested : SupportedProtocolVersions[0];",

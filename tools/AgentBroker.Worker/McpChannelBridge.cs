@@ -170,7 +170,11 @@ public static class McpChannelBridge
             // Presence of claude/channel registers Claude Code's listener. claude/channel/permission stays ABSENT,
             // not false: Claude Code before 2.1.234 treated false as declared, and declaring it would forward this
             // session's tool-approval prompts to whoever can message the inbox.
-            ["experimental"] = new JsonObject { ["claude/channel"] = new JsonObject() },
+            ["experimental"] = new JsonObject
+            {
+                ["claude/channel"] = new JsonObject(),
+                [BrokerBuildIdentity.Capability] = BrokerBuildIdentity.Describe("channel-bridge"),
+            },
             ["tools"] = new JsonObject(),
         },
         ["serverInfo"] = new JsonObject
