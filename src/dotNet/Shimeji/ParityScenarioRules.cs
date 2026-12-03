@@ -5,8 +5,8 @@ using System.Text.RegularExpressions;
 namespace DesktopAICompanion.Shimeji
 {
     /// <summary>
-    /// Two scenario admission rules of the host's parity run (ParityRun.ScenarioInvalid) that the comparer's
-    /// validate_scenario does not state, kept pure so CoreTests grades them. Each refusal is scenario-invalid, exit 2, no
+    /// Two scenario admission rules of the host's parity run (ParityRun.ScenarioInvalid), also enforced by the
+    /// comparer and oracle preflight. CoreTests grades the host rules. Each refusal is scenario-invalid, exit 2, no
     /// trace, before the run starts.
     /// </summary>
     internal static class ParityScenarioRules

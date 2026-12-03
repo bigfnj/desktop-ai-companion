@@ -599,6 +599,7 @@ def self_test(args):
     burndown_self_test(args, labels)
     review_self_test(args, labels)
     screens_preflight_self_test(args, labels)
+    starter_scale_preflight_self_test(args, labels)
     synthetic_input_self_test(args, labels)
     timeout_footer_self_test(args, labels)
     trace2_self_test(args, labels)
@@ -1309,6 +1310,58 @@ def screens_preflight_self_test(args, labels):
     return {"status": "pass", "rejected": rejected, "acceptedNextStage": accepted,
             "nextStageSentinel": stage_refusal, "failureWitness": witness,
             "comparer_sha256": sha(Path(comparison.__file__).read_bytes()), "removed_scratch": str(root)}
+
+
+def starter_scale_preflight_self_test(args, labels):
+    """Grade the real comparer CLI and oracle entry before either consumer can use a trace."""
+    from contextlib import redirect_stdout
+
+    comparison = comparer()
+    with tempfile.TemporaryDirectory(prefix="oracle-starter-scale-", dir=args.temp_root) as folder:
+        root = Path(folder)
+        (root / "pack").mkdir()
+        scenario, trace, runs = root / "scenario.json", root / "empty.jsonl", root / "runs"
+        trace.write_bytes(b"")
+        base = comparison._scenario()
+        # Downstream witnesses: an admitted input reaches the empty trace in the comparer, and
+        # the oracle's run-id check before it creates a directory or launches a child.
+        base.update(id="invalid-run-id", pack="pack", dpiScale="SCALE_TOKEN")
+        for label, sids, scale, detail in (
+                ("child", ("a", "a.b1"), "1", "birth namespace"),
+                ("nested-reversed", ("a.b1.b2", "a"), "1", "birth namespace"),
+                ("literal-parent", ("a.+", "a.+.b1"), "1", "birth namespace"),
+                ("zero", ("a", "a.b0"), "1", None),
+                ("leading-zero", ("a", "a.b01"), "1", None),
+                ("newline", ("a", "a.b1\n"), "1", None),
+                ("case", ("a", "A.b1"), "1", None),
+                ("non-ASCII-digit", ("a", "a.b1\u0661"), "1", None),
+                ("finite-nonunit", ("a",), "0.1", None),
+                ("positive-overflow", ("a",), "1e400", "dpiScale"),
+                ("negative-overflow", ("a",), "-1e400", "dpiScale"),
+                ("oversized-integer", ("a",), "9" * 400, "dpiScale"),
+                ("NaN", ("a",), "NaN", "dpiScale"),
+                ("infinity", ("a",), "Infinity", "dpiScale"),
+                ("boolean", ("a",), "true", "dpiScale"),
+                ("string", ("a",), '"1"', "dpiScale")):
+            document = dict(base, mascots=[dict(base["mascots"][0], sid=sid) for sid in sids])
+            raw = json.dumps(document).replace('"SCALE_TOKEN"', scale).encode("utf-8")
+            scenario.write_bytes(raw)
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = comparison.main(["compare.py", str(trace), str(trace), "--scenario", str(scenario)])
+            expected = "scenario-invalid" if detail else "missing-field"
+            assert code == 2 and f"unjudgeable ({expected})" in output.getvalue(), "comparer admission: " + label
+            assert (detail or "header") in output.getvalue(), "comparer diagnostic: " + label
+            try:
+                v1_run(args, comparison, scenario, runs, "", root / "unused.jar", {})
+            except comparison.Unjudgeable as failure:
+                assert detail and failure.cls == "scenario-invalid" and detail in str(failure), "oracle admission: " + label
+            except Refusal as failure:
+                assert detail is None and str(failure).startswith("V1_SCENARIO_ID_REFUSAL "), "oracle next stage: " + label
+            else:
+                raise AssertionError("oracle missed admission boundary: " + label)
+            assert not runs.exists() and trace.read_bytes() == b"" and scenario.read_bytes() == raw, label
+    labels.append("starter-namespace-and-finite-dpi-before-comparer-trace-and-oracle-output")
 
 
 def timeout_footer_self_test(args, labels):

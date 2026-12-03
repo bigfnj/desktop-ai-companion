@@ -459,6 +459,21 @@ def validate_scenario(s):
             if timeline == "input" and t == 0 and any(k in e for k in BUTTON_EDGES):
                 bad("a tick-0 press, release or click (button edges start at tick 1)")
 
+    # Keep earlier scenario diagnoses first. Successful birth ordinals are ASCII decimal from 1.
+    for parent in sids:
+        for sid in sids:
+            if sid.startswith(parent) and re.fullmatch(r"(?:\.b[1-9][0-9]*)+", sid[len(parent):]):
+                bad(f"starter {sid!r} is in the birth namespace of {parent!r}")
+
+    scale = s["dpiScale"]
+    try:
+        finite = type(scale) in (int, float) and math.isfinite(scale)
+    except OverflowError:
+        # A JSON integer can exceed binary64 even when Python parses it exactly.
+        finite = False
+    if not finite:
+        bad("dpiScale must be a finite number")
+
 
 class TraceObject(dict):
     """Keep duplicate evidence for trace/2 error objects without changing trace/1 last-wins semantics."""
@@ -1714,6 +1729,7 @@ BURNDOWN_CHECKS = ("P3-C artifact binding", "N269 source pin", "N269 unbound rep
 BURNDOWN_CHECKS += tuple("T2 CC" + str(number) for number in range(1, 18)) + (
     "T2 timeout snapshot", "T2 trace1 freeze", "T2 lookahead", "T2 occurrence")
 BURNDOWN_CHECKS += ("Screens containers", "Screens precedence", "Screens physical CLI")
+BURNDOWN_CHECKS += ("Starter and scale admission",)
 
 
 def _case_require(value, name, detail):
@@ -2860,6 +2876,22 @@ def _screens_check(name):
 
 def burndown_check(name):
     """Focused public-comparer witnesses, also callable by the small source-mutation runner."""
+    if name == "Starter and scale admission":
+        for label, peer, scale, expected in (
+                ("child", "m1.b12", 1, "scenario-invalid"),
+                ("newline", "m1.b1\n", 1, "missing-field"),
+                ("leading-zero", "m1.b01", 1, "missing-field"),
+                ("overflow", "m2", float("1e400"), "scenario-invalid")):
+            scenario = _scenario()
+            scenario["mascots"].append(dict(scenario["mascots"][0], sid=peer))
+            scenario["dpiScale"] = scale
+            report = compare([], [], scenario=scenario)
+            outcome = (report["verdict"], report["class"])
+            _case_require(outcome == ("unjudgeable", expected), name, label + ": " + repr(outcome))
+        scenario["screens"] = []
+        report = compare([], [], scenario=scenario)
+        _case_require("screens" in report["findings"][0]["message"], name, "screens retains priority")
+        return
     if name.startswith("Screens "):
         return _screens_check(name)
     if name.startswith("T2 "):

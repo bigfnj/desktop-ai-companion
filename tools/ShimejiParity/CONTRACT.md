@@ -69,6 +69,15 @@ element or rectangle rule. It does not reorder the CLI's existing source-pack pr
 - `pack` is relative to the scenario file. It is a Shimeji-EE layout (`conf/actions.xml`, `conf/behaviors.xml`,
   `img/<Set>/*.png`). The host side converts the same pack with the converter under test.
 - **(Screens clarification)** `screens` must be a list of one or more screens; anything else is `scenario-invalid`.
+- For a supplied scenario, the comparer and oracle preflight apply the host's starter and scale
+  admission rules (`src/dotNet/Shimeji/ParityScenarioRules.cs`, lines 18–46 and 54–58 at `54dffe14`).
+  A starter's `sid` reserves its descendants' names. Reject any other starter whose entire `sid`
+  is that literal, case-sensitive parent followed by one or more `.b<ordinal>` segments. Each
+  ordinal uses ASCII decimal digits, starts at 1 and has no leading zero. Thus `a` conflicts
+  with `a.b1.b2` in either order. A starter named `a.b01` can coexist with `a`.
+  `dpiScale` must be a JSON number that converts to a finite binary64 value. Either violation is
+  `scenario-invalid`. The Java oracle still executes only unit scale. These rules apply at the
+  existing scenario-validation step, with the existing scenario and trace schemas.
 - `ticks` is N, the number of manager steps of 40 ms. A trace has the startup snapshot at tick 0 and one snapshot
   after each step, ticks 1 to N.
 - `settings` applies to every image set. `typeSettings` overrides it per image set, as the source keys its settings
