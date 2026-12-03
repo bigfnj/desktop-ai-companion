@@ -65,6 +65,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "explicit-pack-metadata", Run = (Action)ExplicitPackMetadata },
                 new { Name = "java-hex-literals", Run = (Action)JavaHexLiterals },
                 new { Name = "java-whitespace-literals", Run = (Action)JavaWhitespaceLiterals },
+                new { Name = "numeric-padding-compatibility", Run = (Action)NumericPaddingCompatibility },
+                new { Name = "hex-literal-sites", Run = (Action)HexLiteralSites },
+                new { Name = "hex-literal-exclusions", Run = (Action)HexLiteralExclusions },
+                new { Name = "hex-literal-members", Run = (Action)HexLiteralMembers },
                 new { Name = "declaration-order", Run = (Action)DeclarationOrder },
                 new { Name = "missing-add-false", Run = (Action)MissingAddFalse },
                 new { Name = "duplicate-root-last-definition", Run = (Action)DuplicateRoot },
@@ -1308,18 +1312,26 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
         private static void JavaHexLiterals()
         {
-            CheckRawLiterals(new[] { "2f", "0x1p4", "-0X1.8P-4F", "+0x.8p+2d" });
+            CheckRawLiterals(new[] { "2f" }, false);
+            CheckRawLiterals(new[] { "0x1p4", "-0X1.8P-4F", "+0x.8p+2d", "0x1p99999", "0x1p-99999" }, true);
         }
 
         private static void JavaWhitespaceLiterals()
         {
             // Java's numeric reader strips only U+0000 through U+0020. Each of these
             // larger separators makes the padded spelling a string. ASCII space is the numeric control.
-            var paddingCases = new[] { " ", "\u0085", "\u00a0", "\u2007", "\u3000", "\u2028" };
-            CheckRawLiterals(paddingCases.Select(padding => padding + "0x1p4" + padding));
+            var paddingCases = new[] { " ", "\u0085", "\u00a0", "\u2007", "\u3000", "\u2028", "\u2029" };
+            CheckRawLiterals(paddingCases.SelectMany(padding => new[] { padding + "0x1p4", "0x1p4" + padding,
+                padding + "0x1p4" + padding }), true);
         }
 
-        private static void CheckRawLiterals(IEnumerable<string> literals)
+        private static int HexTokenCount(XDocument member)
+        {
+            return member.Root.Element(Ns + "header").Element(Ns + "features").Value.Split(' ')
+                .Count(token => token == "hex-literals");
+        }
+
+        private static void CheckRawLiterals(IEnumerable<string> literals, bool needsHex)
         {
             foreach (string literal in literals)
                 using (var fixture = new Fixture())
@@ -1330,10 +1342,143 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                         A("Speed", literal), A("Duration", "${Speed*2}"), S("Animation", Pose("/p.png", 1))));
                     fixture.Actions(actions);
                     XDocument document = fixture.Convert();
+                    Require(HexTokenCount(document) == (needsHex ? 1 : 0), "wrong hex-literals count for '" + literal + "'");
                     Require(Bound(NamedNode(document, "Composite").Element(Ns + "act"), "param", "Duration") == literal,
                         "the standard literal changed during conversion");
                     Require(Bound(NamedNode(document, "Pace").Element(Ns + "act"), "param", "Speed") == literal,
                         "the custom literal changed during conversion");
+                }
+        }
+
+        // One qualifying value per document, so a parameter cannot hide a missing binding or vice versa.
+        private static void HexLiteralSites()
+        {
+            foreach (string site in new[] { "act", "child", "behaviour" })
+                foreach (string name in new[] { "TargetX", "Speed" })
+                    foreach (string literal in new[] { "0x1p4", " -0X1.8P-4F ", "+0x.8p+2d" })
+                        CheckHexLiteralSite(site, name, literal);
+        }
+
+        private static void CheckHexLiteralSite(string site, string name, string literal)
+        {
+            using (var fixture = new Fixture())
+            {
+                SetLiteralAtSite(fixture, site, name, literal);
+                XDocument output = fixture.Convert();
+                int matching = output.Descendants(Ns + (site == "act" ? "param" : "bind"))
+                    .Count(p => p.Parent.Name == Ns + site && (string)p.Attribute("name") == name
+                        && (string)p.Attribute("value") == literal && (string)p.Attribute("cache") == "none");
+                Require(matching == 1 && HexTokenCount(output) == 1, "missing hex literal at " + site + "/" + name + " for '" + literal + "'");
+            }
+        }
+
+        private static void SetLiteralAtSite(Fixture fixture, string site, string name, string literal)
+        {
+            XDocument actions = BuildActions(), behaviours = BuildBehaviors();
+            XElement composite = actions.Descendants("Action").First();
+            XElement walk = actions.Descendants("Action").Single(a => (string)a.Attribute("Name") == "Walk");
+            XElement target = site == "child" ? walk : composite;
+            target.SetAttributeValue("Speed", "2");
+            target.SetAttributeValue("Duration", "${Speed*2}");
+            XElement source = site == "act" ? composite : site == "child" ? composite.Element("ActionReference")
+                : behaviours.Descendants("Behavior").First();
+            source.SetAttributeValue(name, literal);
+            fixture.Actions(actions);
+            fixture.Behaviors(behaviours);
+        }
+
+        private static void RequirePaddingRefusal(string site, string name, string value, string code)
+        {
+            using (var fixture = new Fixture())
+            {
+                SetLiteralAtSite(fixture, site, name, value);
+                Refusal(fixture, "TICK_NUMERIC_PADDING: member 'A', attribute '" + name + "' contains U+" + code);
+                Require(!Directory.Exists(fixture.Output), "a refused padded number left a partial pack");
+            }
+        }
+
+        private static void NumericPaddingCompatibility()
+        {
+            const string mixedPadding = "\u20092\u00a0";
+            foreach (string site in new[] { "act", "child", "behaviour" })
+                foreach (string name in new[] { "TargetX", "Speed" })
+                {
+                    foreach (string value in new[] { "\u00a02", "2\u00a0", "\u00a02\u00a0", " \u00a0 -2.5e+3D \u00a0 ", "+.5F\u00a0" })
+                        RequirePaddingRefusal(site, name, value, "00A0");
+                    RequirePaddingRefusal(site, name, mixedPadding, "2009");
+                }
+            // All .NET whitespace above Java's U+0020 trim boundary, including NEL, Zs, Zl and Zp.
+            const string spaces = "\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+                + "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+            foreach (char space in spaces)
+                RequirePaddingRefusal("act", "TargetX", space + "2", ((int)space).ToString("X4"));
+            RequirePaddingRefusal("child", "TargetX", "\u00a0NaN\u00a0", "00A0");
+            RequirePaddingRefusal("act", "Speed", "\u00a0-Infinity", "00A0");
+            RequirePaddingRefusal("behaviour", "TargetX", "+Infinity \u202f", "202F");
+            RequirePaddingRefusal("act", "TargetX", "2 \u2007\u2009", "2007");
+            CheckRawLiterals(new[] { mixedPadding.Trim(), " 2 ", " NaN ", "+Infinity", "\u00a0two\u00a0", "2\u00a03",
+                "\u00a02e+", "\u2007NaNf", "InfinityD\u3000", "\u200b2", "\u2009\u0662" }, false);
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions();
+                // Mute drops the slash. Removing just NBSP would leave the thin space for older hosts to trim.
+                actions.Root.Element("ActionList").Add(Embedded("Hush", "Mute", A("Sound", "/" + mixedPadding)));
+                fixture.Member("B");
+                fixture.Write("img/B/conf/actions.xml", actions.ToString());
+                fixture.Write("img/B/conf/behaviors.xml", BuildBehaviors().ToString());
+                var members = TickPackEmitter.PrepareMembers(fixture.Pack, true);
+                Require(members.Single(m => m.Name == "A").Error == null, "the clean sibling was refused");
+                string error = members.Single(m => m.Name == "B").Error;
+                Require(error != null && error.Contains("TICK_NUMERIC_PADDING: member 'B', attribute 'Sound' contains U+2009"),
+                    "wrong member or attribute for the normalized Mute value: " + error);
+                Require(error.EndsWith("Remove all surrounding whitespace if you intended a number.", StringComparison.Ordinal),
+                    "the mixed-padding remedy must cover the thin space as well as U+00A0: " + error);
+            }
+            using (var fixture = new Fixture())
+            {
+                SetLiteralAtSite(fixture, "act", "TargetX", "${'\u00a02\u00a0'}");
+                XElement script = NamedNode(fixture.Convert(), "Composite").Element(Ns + "act")
+                    .Elements(Ns + "param").Single(p => (string)p.Attribute("name") == "TargetX");
+                Require((string)script.Attribute("cache") == "action" && ((string)script.Attribute("value")).Contains("\u00a02\u00a0"),
+                    "the script containing a padded string changed during conversion");
+            }
+        }
+
+        private static void HexLiteralExclusions()
+        {
+            CheckRawLiterals(new[] { "0x10", "0x1p", "0x.p2", "0x1p4!", "value 0x1p4", "2.5e3D" }, false);
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions();
+                actions.Root.Element("ActionList").Add(S("Action", A("Name", "0x1p4"), A("Type", "Stay"),
+                    A("Duration", "${'0x1p4'}"), S("Animation", Pose("/p.png", 1))));
+                actions.Descendants("Action").First().Add(S("ActionReference", A("Name", "0x1p4")));
+                fixture.Actions(actions);
+                XDocument output = fixture.Convert();
+                Require(NamedNode(output, "Composite").Descendants(Ns + "child").Any(child => (string)child.Attribute("animation") == "0x1p4"),
+                    "the exclusion fixture must emit the hex-looking action name as a child reference");
+                XElement script = NamedNode(output, "0x1p4").Element(Ns + "act").Element(Ns + "param");
+                Require((string)script.Attribute("cache") == "action" && ((string)script.Attribute("value")).Contains("0x1p4")
+                    && HexTokenCount(output) == 0, "a name or script string acquired the literal feature");
+            }
+        }
+
+        private static void HexLiteralMembers()
+        {
+            foreach (string tagged in new[] { "A", "B" })
+                using (var fixture = new Fixture())
+                {
+                    fixture.Member("B");
+                    XDocument actions = BuildActions();
+                    XElement action = actions.Descendants("Action").First();
+                    action.SetAttributeValue("Duration", "0x1p4");
+                    action.SetAttributeValue("TargetX", "0x1p1");
+                    fixture.Write("img/" + tagged + "/conf/actions.xml", actions.ToString());
+                    fixture.Write("img/" + tagged + "/conf/behaviors.xml", BuildBehaviors().ToString());
+                    XDocument a = fixture.Convert("A");
+                    XDocument b = XDocument.Load(Path.Combine(fixture.Output, "B", "animations.xml"));
+                    Require(HexTokenCount(a) == (tagged == "A" ? 1 : 0) && HexTokenCount(b) == (tagged == "B" ? 1 : 0),
+                        "hex-literals must appear exactly once on " + tagged + " alone");
                 }
         }
 
@@ -3392,7 +3537,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Value = "False", Emitted = "false", Kind = "string" },
                 new { Value = "/01", Emitted = "01", Kind = "string" },
                 new { Value = "/0X1P1", Emitted = "0x1p1", Kind = "string" },
-                new { Value = "\u00a01", Emitted = "\u00a01", Kind = "string" },
+                new { Value = "\u2007clip1", Emitted = "\u2007clip1", Kind = "string" },
                 new { Value = "", Emitted = "", Kind = "string" },
                 new { Value = "/", Emitted = "", Kind = "string" },
                 new { Value = "\\", Emitted = "", Kind = "string" },

@@ -128,15 +128,28 @@ internal static class SenderImageChecks
             if (path == current.ImagePath && !file.IsInvalid && !file.IsClosed) calls++;
             return false;
         }
-        bool control = WindowsCodexEnrollmentEvidence.VerifyRunningSenderImage(current, ObserveOnly,
-            CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System));
+        var controlCache = new List<SenderPublisherCache>();
+        bool control = WindowsCodexEnrollmentEvidence.IsVerifiedClient(current, _ => ObserveOnly,
+            CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System), controlCache.Add);
         int controlCalls = calls;
         using var stale = new AgentBroker.ClaudeAdapter.KernelProcessImage(Environment.ProcessId,
             new ClaudeUpdateTolerantChecks.DiscoveryKernelOperations(current.ImagePath, 1));
+        var staleCache = SenderPublisherCache.NotConsulted;
         bool staleAccepted = WindowsCodexEnrollmentEvidence.IsVerifiedClient(stale, _ => ObserveOnly,
-            CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System));
-        check(current.StartFileTime > 1 && !control && controlCalls == 1 && !staleAccepted && calls == controlCalls,
+            CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System), state => staleCache = state);
+        check(current.StartFileTime > 1 && !control && controlCalls == 1 &&
+            controlCache.SequenceEqual(new[] { SenderPublisherCache.Miss }) &&
+            !staleAccepted && calls == controlCalls && staleCache == SenderPublisherCache.NotConsulted,
             "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher");
+
+        var outcomes = new List<SenderPublisherCache>();
+        var originalCache = CodexEnrollmentPublisherCache.ForSenders(TimeProvider.System);
+        bool AssessImage() => WindowsCodexEnrollmentEvidence.IsVerifiedClient(current, _ => ObserveOnly, originalCache, outcomes.Add);
+        bool first = AssessImage();
+        bool second = AssessImage();
+        check(!first && !second && calls == controlCalls + 1 &&
+            outcomes.SequenceEqual(new[] { SenderPublisherCache.Miss, SenderPublisherCache.Hit }),
+            "SENDER_REFUSAL_HELD_IMAGE: the real held image reports a fresh publisher refusal and then its cached refusal");
     }
 
     internal static void CheckSocket(HttpContext request, bool elevated, Action<bool, string> check)

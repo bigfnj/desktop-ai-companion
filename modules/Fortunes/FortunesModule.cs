@@ -129,7 +129,15 @@ namespace DesktopAICompanion.FortunesModule
         {
             Id = "fortunes",
             Name = "Fortunes",
-            Version = "1.2.4",   // 1.2.4: Fortunes' cross-session file lock now releases the Windows identity it opens
+            Version = "1.3.0",   // 1.3.0: On app 1.15.0 or later, Check online for packs and Download selected can use
+                                 //        your Windows sign-in when a proxy asks for it. On 1.13.x and 1.14.x, these
+                                 //        buttons use the earlier module actions without proxy sign-in; earlier apps
+                                 //        keep their existing behavior. When a batch finishes, the pane reports how
+                                 //        many packs downloaded and how many failed. If the batch stops early, or the
+                                 //        pane is closed before it ends, the pane shows no such status, but Fortunes
+                                 //        still logs how far it got and rebuilds the smart index for any packs already
+                                 //        written (the backlog marathon of 2026-12-01).
+                                 // 1.2.4: Fortunes' cross-session file lock now releases the Windows identity it opens
                                  //        to read the current user, so taking the lock no longer leaves a token handle
                                  //        open until the runtime cleans it up (F-A15, in the shared ModuleKit) (the
                                  //        backlog marathon of 2026-12-01).
@@ -1432,11 +1440,7 @@ namespace DesktopAICompanion.FortunesModule
                         CollapseGroups = true,
                         MasterToggle = "All packs",   // the download basket: every pack the catalog lists that is not installed
                         EmptyHint = AvailableEmptyHint,
-                        Actions = new[]
-                        {
-                            new PaneAction { Label = "Check online for packs", InvokeAsync = CheckPacksOnlineAsync, ReloadPaneAfter = true },
-                            new PaneAction { Label = "Download selected", InvokeAsync = DownloadPacksAsync, ReloadPaneAfter = true },
-                        },
+                        Actions = BuildCatalogActions(),
                     }),
                     new ListCard
                     {
@@ -1811,6 +1815,26 @@ namespace DesktopAICompanion.FortunesModule
             return items;
         }
 
+        private PaneAction[] BuildCatalogActions()
+        {
+            var check = new PaneAction { Label = "Check online for packs", InvokeAsync = CheckPacksOnlineAsync, ReloadPaneAfter = true };
+            var download = new PaneAction { Label = "Download selected", InvokeAsync = DownloadPacksAsync, ReloadPaneAfter = true };
+            // Older Contracts lacks the optional type. Keep its resolution inside a separate JIT boundary.
+            try { BindCatalogActions(check, download); }
+            catch (TypeLoadException) { }
+            return new[] { check, download };
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private void BindCatalogActions(PaneAction check, PaneAction download)
+        {
+            var actions = _host as IPaneCatalogActions;
+            if (actions == null) return;
+            actions.BindListing(check, CatalogKinds.Pack, ShowPackListingAsync);
+            actions.BindSelectedDownloads<PackDownloadBatch>(download, CatalogKinds.Pack, BeginPackDownload,
+                (batch, id, bytes, error) => batch.ReceiveAsync(id, bytes, error), batch => batch.FinishAsync());
+        }
+
         // Ticking a row only marks it — instant, no network (SetChecked is synchronous by contract).
         private void SetPackSelected(string id, bool selected)
         {
@@ -1823,7 +1847,9 @@ namespace DesktopAICompanion.FortunesModule
         /// downloaded, written, or selected — the user picks from the list, then hits Download selected.
         /// A fetch that throws empties the list and shows the failure inside the card instead
         /// (<see cref="ShowCatalogFailure"/>), so this answers nothing beside the button then.</summary>
-        private async Task<string> CheckPacksOnlineAsync()
+        private Task<string> CheckPacksOnlineAsync() { return ShowPackListingAsync(null); }
+
+        private async Task<string> ShowPackListingAsync(Task<CatalogListing> clickedListing)
         {
             IHost host = _host;
             if (host == null) return "No host.";
@@ -1844,9 +1870,9 @@ namespace DesktopAICompanion.FortunesModule
                 IReadOnlyList<CatalogItem> items;
                 IReadOnlyList<RefusedCatalogItem> refused = new List<RefusedCatalogItem>();
                 ICatalogListing listing = host as ICatalogListing;
-                if (listing != null)
+                if (clickedListing != null || listing != null)
                 {
-                    CatalogListing read = await listing.FetchCatalogListingAsync(CatalogKinds.Pack);
+                    CatalogListing read = await (clickedListing ?? listing.FetchCatalogListingAsync(CatalogKinds.Pack));
                     items = (read != null ? read.Items : null) ?? new List<CatalogItem>();
                     if (read != null && read.Refused != null) refused = read.Refused;
                 }
@@ -2011,116 +2037,150 @@ namespace DesktopAICompanion.FortunesModule
         {
             IHost host = _host;
             if (host == null) return "No host.";
-            if (_availablePacks.Count == 0)
-                return "Nothing listed yet — click “Check online for packs” first.";
-            if (_selectedPacks.Count == 0)
-                return "No packs ticked — choose some (or tick “All packs”), then Download selected.";
-            // Across every pack's write and the one rebuild after them: N packs are one rebuild, however long
-            // the downloads between the writes take (BeginOwnFolderWrites).
-            IDisposable ownWrites = BeginOwnFolderWrites();
+            var ids = new List<string>();
+            foreach (CatalogItem item in _availablePacks)
+                if (item != null && _selectedPacks.Contains(item.Id)) ids.Add(item.Id);
             try
             {
-                string directory = FortunePaths.FortunesDir;   // created on access
-                var pending = new List<CatalogItem>();
-                foreach (CatalogItem item in _availablePacks)
-                    if (item != null && _selectedPacks.Contains(item.Id)) pending.Add(item);
-                // The digests SHOWN for them, taken here, before the first await (Codex d4443cdc, point b): a Check online during
-                // the downloads rebuilds the live set, and a repair stays bound to what the user saw when pressing Download.
-                Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);
-
-                int installed = 0, failed = 0;
-                // The four failure CAUSES, counted apart. Three of them throw nothing, so a refused id, an
-                // empty payload and a pack the loader would refuse all land in the user's "N packs failed"
-                // with nothing after it (only the exception branch fills lastError); DescribeDownload's log
-                // line is where they are told apart.
-                int rejectedId = 0, emptyPayload = 0, malformed = 0, threw = 0;
-                int rowsLeftOut = 0;   // entries the installed packs dropped (N-audit-1106-212)
-                int repaired = 0;      // refused packs on disk replaced, their old copies kept (N-audit-1106-216)
-                var keptNames = new List<string>();   // the real names the old copies were kept under (point 6)
-                int leftOnDisk = 0;    // packs not written because the file at their name is not the one shown (point 6)
-                string lastError = "";
-                string lastCategory = "";
-                foreach (CatalogItem item in pending)
+                using (PackDownloadBatch batch = BeginPackDownload(ids))
                 {
-                    try
+                    foreach (string id in ids)
                     {
-                        if (!IsPlainPackId(item.Id)) { failed++; rejectedId++; continue; }
-                        // Bare awaits (see CheckPacksOnlineAsync): everything after each is UI-thread work.
-                        // _selectedPacks.Remove below, and the rebuild + CacheMissingPacks after the loop,
-                        // all touch state the checkbox handlers own -- and the rebuild reaches
-                        // IHost.GetSettings, which PluginApi's IHost contract requires on the UI thread.
-                        byte[] bytes = await host.DownloadCatalogItemAsync(CatalogKinds.Pack, item.Id);
-                        if (bytes == null || bytes.Length == 0) { failed++; emptyPayload++; continue; }
-                        // The host verified the URL, the hash and the byte cap; nothing had checked the CONTENT.
-                        // A pack the folder loader would refuse was written, counted installed and then skipped
-                        // at load with only the skip line to say so, so "Downloaded 1 pack" and "no new source"
-                        // were both true (F131). Same validator the importer uses: tagged OR plain, the loader's
-                        // own limits, and a refusal is its own cause in the log line.
-                        //
-                        // OFF THE UI THREAD (RA-124). This ran inline between the awaits: a full parse of each
-                        // pack, classifier included, on the WPF thread, once per ticked pack. The validator is
-                        // static and pure over the bytes, so it runs where the rebuild's parse runs. The rebuild
-                        // after the loop parses the new file once more, through the per-file cache's miss for a
-                        // file it has not seen: one file per download, on a pool thread; recorded as the
-                        // residue in BACKLOG.md rather than fixed by seeding the cache from here.
-                        int leftOut = 0;
-                        bool loadable = await Task.Run(delegate { return ValidateDownloadedPack(bytes, item.Id, out leftOut); });
-                        if (!loadable) { failed++; malformed++; continue; }
-                        // Asynchronous, like the download before it: a synchronous write sat on the UI thread
-                        // once per ticked pack (F146; median 23 KB, so the small half of that handler's
-                        // stall -- the large half was the re-parse, now off the thread in RebuildEngineAsync).
-                        string destination = Path.Combine(directory, item.Id + ".txt");
-                        string leftReason;
-                        PackWrite write = DecidePackWrite(item.Id, directory, shown, out leftReason);
-                        if (write == PackWrite.Leave)
+                        byte[] bytes = null;
+                        Exception failure = null;
+                        if (IsPlainPackId(id))
                         {
-                            // Not the file that was shown (point 6): changed since the list was made, or appeared since. It is
-                            // the user's, so it stays as it is, and the status says why this pack was not written.
+                            try { bytes = await host.DownloadCatalogItemAsync(CatalogKinds.Pack, id); }
+                            catch (Exception ex) { failure = ex; }
+                        }
+                        await batch.ReceiveAsync(id, bytes, failure);
+                    }
+                    return await batch.FinishAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("pack download failed: " + Categorize(ex));
+                return "✗ Download failed: " + Short(ex.Message);
+            }
+        }
+
+        private sealed class PackDownloadBatch : IDisposable
+        {
+            public Func<string, byte[], Exception, Task> ReceiveAsync;
+            public Func<Task<string>> FinishAsync;
+            public IDisposable OwnWrites;
+            public void Dispose() { if (OwnWrites != null) OwnWrites.Dispose(); }
+        }
+
+        private PackDownloadBatch BeginPackDownload(IReadOnlyList<string> ids)
+        {
+            if (ids.Count == 0)
+            {
+                string hint = _availablePacks.Count == 0 ? "Nothing listed yet — click “Check online for packs” first."
+                    : "No packs ticked — choose some (or tick “All packs”), then Download selected.";
+                return new PackDownloadBatch { FinishAsync = () => Task.FromResult(hint) };
+            }
+            string directory = FortunePaths.FortunesDir;
+            var pending = new List<CatalogItem>(ids.Count);
+            foreach (string id in ids) pending.Add(new CatalogItem { Id = id });
+            Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);
+            int installed = 0, failed = 0, rejectedId = 0, emptyPayload = 0, malformed = 0, threw = 0;
+            int rowsLeftOut = 0, repaired = 0, leftOnDisk = 0;
+            var keptNames = new List<string>();
+            string lastError = "", lastCategory = "";
+
+            async Task ReceiveAsync(string id, byte[] bytes, Exception failure)
+            {
+                try
+                {
+                    if (!IsPlainPackId(id)) { failed++; rejectedId++; return; }
+                    if (failure != null)
+                    {
+                        RecordFailure(failure);
+                        return;
+                    }
+                    if (bytes == null || bytes.Length == 0) { failed++; emptyPayload++; return; }
+                    // The host verified the URL, the hash and the byte cap; nothing had checked the CONTENT.
+                    // A pack the folder loader would refuse was written, counted installed and then skipped
+                    // at load with only the skip line to say so, so "Downloaded 1 pack" and "no new source"
+                    // were both true (F131). Same validator the importer uses: tagged OR plain, the loader's
+                    // own limits, and a refusal is its own cause in the log line.
+                    //
+                    // OFF THE UI THREAD (RA-124). This ran inline between the awaits: a full parse of each
+                    // pack, classifier included, on the WPF thread, once per ticked pack. The validator is
+                    // static and pure over the bytes, so it runs where the rebuild's parse runs. The rebuild
+                    // after the loop parses the new file once more, through the per-file cache's miss for a
+                    // file it has not seen: one file per download, on a pool thread; recorded as the
+                    // residue in BACKLOG.md rather than fixed by seeding the cache from here.
+                    int leftOut = 0;
+                    bool loadable = await Task.Run(delegate { return ValidateDownloadedPack(bytes, id, out leftOut); });
+                    if (!loadable) { failed++; malformed++; return; }
+                    // Asynchronous, like the download before it: a synchronous write sat on the UI thread
+                    // once per ticked pack (F146; median 23 KB, so the small half of that handler's
+                    // stall -- the large half was the re-parse, now off the thread in RebuildEngineAsync).
+                    string destination = Path.Combine(directory, id + ".txt");
+                    string leftReason;
+                    PackWrite write = DecidePackWrite(id, directory, shown, out leftReason);
+                    if (write == PackWrite.Leave)
+                    {
+                        // Not the file that was shown (point 6): changed since the list was made, or appeared since. It is
+                        // the user's, so it stays as it is, and the status says why this pack was not written.
+                        failed++;
+                        leftOnDisk++;
+                        lastError = leftReason;
+                        return;
+                    }
+                    if (write == PackWrite.Replace)
+                    {
+                        // On disk but refused by the loader (N-audit-1106-216, owner decision (b)): held under a private name,
+                        // hashed against the digest recorded when it was SHOWN, and only then replaced create-new, the held
+                        // file kept as the named backup (Codex ff5c1ae9, point 6). Otherwise it goes back, and the reason says why.
+                        string listed = shown[id];
+                        RepairResult repair = await Task.Run(delegate { return ReplaceKeepingRefusedCopy(bytes, id, directory, listed, _shutdown.Token); });
+                        if (!repair.Replaced)
+                        {
                             failed++;
                             leftOnDisk++;
-                            lastError = leftReason;
-                            continue;
+                            lastError = repair.Reason;
+                            return;
                         }
-                        if (write == PackWrite.Replace)
-                        {
-                            // On disk but refused by the loader (N-audit-1106-216, owner decision (b)): held under a private name,
-                            // hashed against the digest recorded when it was SHOWN, and only then replaced create-new, the held
-                            // file kept as the named backup (Codex ff5c1ae9, point 6). Otherwise it goes back, and the reason says why.
-                            string listed = shown[item.Id];
-                            RepairResult repair = await Task.Run(delegate { return ReplaceKeepingRefusedCopy(bytes, item.Id, directory, listed, _shutdown.Token); });
-                            if (!repair.Replaced)
-                            {
-                                failed++;
-                                leftOnDisk++;
-                                lastError = repair.Reason;
-                                continue;
-                            }
-                            repaired++;
-                            if (repair.Kept != null) keptNames.Add(repair.Kept);
-                        }
-                        else
-                            // CREATE-NEW (point 6): a file that appears at the name between the check and this write is never
-                            // overwritten; the write fails, and the catch below counts it.
-                            await WriteNewPackAsync(destination, bytes, _shutdown.Token);
-                        _selectedPacks.Remove(item.Id);
-                        installed++;
-                        rowsLeftOut += leftOut;   // only once the pack is written: a failed write's rows were never in
+                        repaired++;
+                        if (repair.Kept != null) keptNames.Add(repair.Kept);
                     }
-                    catch (Exception ex)
-                    {
-                        failed++; threw++;
-                        lastError = Short(ex.Message);       // the user's own screen, which is not the log
-                        lastCategory = Categorize(ex);       // the log gets the bucket, never the message
-                    }
+                    else
+                        // CREATE-NEW (point 6): a file that appears at the name between the check and this write is never
+                        // overwritten; the write fails, and the catch below counts it.
+                        await WriteNewPackAsync(destination, bytes, _shutdown.Token);
+                    _selectedPacks.Remove(id);
+                    installed++;
+                    rowsLeftOut += leftOut;   // only once the pack is written: a failed write's rows were never in
                 }
+                catch (Exception ex) { RecordFailure(ex); }
+            }
 
+            void RecordFailure(Exception ex)
+            {
+                failed++;
+                threw++;
+                lastError = Short(ex.Message);
+                lastCategory = Categorize(ex);
+            }
+
+            async Task<string> FinishAsync()
+            {
                 // Logged BEFORE the rebuild, so this line and the engine line that follows it read in the
                 // order the work happened.
-                Log(DescribeDownload(pending.Count, installed, rejectedId, emptyPayload, malformed, threw, lastCategory));
+                int processed = installed + failed;
+                bool stopped = processed < ids.Count;
+                if (stopped) Log("pack download stopped after " + processed + " of " + ids.Count);
+                Log(DescribeDownload(ids.Count, installed, rejectedId, emptyPayload, malformed, threw, lastCategory));
 
-                await RebuildEngineAsync(IndexChange.Packs);   // the new packs join the pool (and the smart index) right away
-                // Drop the installed ones from the available list so the card shows what's still missing.
-                CacheMissingPacks(_availablePacks);
+                if (!stopped || installed > 0)
+                {
+                    await RebuildEngineAsync(IndexChange.Packs);
+                    CacheMissingPacks(_availablePacks);
+                }
                 if (leftOnDisk > 0)
                     Log("pack download: " + leftOnDisk + (leftOnDisk == 1 ? " pack" : " packs") +
                         " not written, the file at its name not being the one listed");
@@ -2134,14 +2194,8 @@ namespace DesktopAICompanion.FortunesModule
                         (lastError.Length > 0 ? " (" + lastError + ")" : "") + ".";
                 return status;
             }
-            catch (Exception ex)
-            {
-                // The whole batch fell over (the folder could not be created, the host refused the catalog
-                // kind), which the loop's per-item counters never see.
-                Log("pack download failed: " + Categorize(ex));
-                return "✗ Download failed: " + Short(ex.Message);
-            }
-            finally { ownWrites.Dispose(); }
+
+            return new PackDownloadBatch { ReceiveAsync = ReceiveAsync, FinishAsync = FinishAsync, OwnWrites = BeginOwnFolderWrites() };
         }
 
         /// <summary>The loader's own admission check over a downloaded pack's bytes, on the pool thread the

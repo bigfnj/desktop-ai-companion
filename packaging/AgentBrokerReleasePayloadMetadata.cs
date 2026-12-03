@@ -137,7 +137,7 @@ public static class AgentBrokerReleasePayloadMetadata
             }
             string apphost = Path.Combine(root, "worker", "AgentBroker.Worker.exe");
             Plain(apphost, "worker/AgentBroker.Worker.exe");
-            Require(File.Exists(apphost) && workerVersion is not null && FileVersionInfo.GetVersionInfo(apphost).ProductVersion == workerVersion,
+            Require(File.Exists(apphost) && workerVersion is not null && FileVersionInfo.GetVersionInfo(VersionInfoPath(apphost)).ProductVersion == workerVersion,
                 "RELEASE_WORKER_APPHOST_VERSION_MATCH", "worker/AgentBroker.Worker.exe");
             Console.WriteLine(JsonSerializer.Serialize(new { status = "PASS", sourceContentSha256 = source, parentCommit = parent, files = Rows,
                 scope = "Six owned managed assemblies and Worker apphost; ModuleKit embedded metadata checked without printing document names or decoding SourceLink/source blobs; no target code executed." }));
@@ -243,6 +243,19 @@ public static class AgentBrokerReleasePayloadMetadata
         Require(mappedDocuments, "RELEASE_MODULEKIT_DOCUMENT_PATHS_MAPPED", relative);
         Require(sourceLinkAbsent, "RELEASE_MODULEKIT_SOURCELINK_ABSENT", relative);
         Require(embeddedSourceAbsent, "RELEASE_MODULEKIT_EMBEDDED_SOURCE_ABSENT", relative);
+    }
+
+    // Windows version resources need an extended path at MAX_PATH. The input here is the
+    // absolute apphost path already checked by Plain. Preserve existing device paths.
+    private static string VersionInfoPath(string path)
+    {
+        if (!OperatingSystem.IsWindows() || path.Length < 260 ||
+            path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal) ||
+            path.StartsWith(@"\??\", StringComparison.Ordinal))
+            return path;
+        return path.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + path.Substring(2)
+            : @"\\?\" + path;
     }
 
     private static void Plain(string path, string relative)

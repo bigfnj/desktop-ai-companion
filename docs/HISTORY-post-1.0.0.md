@@ -1960,6 +1960,145 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: v1.14.0 (2026-12-03)
+
+Host 1.14.0 is a minor release: the app gains user-visible capabilities, and no module API signature changed. Catalog
+companions may now carry a tick variant, which this host installs when it meets the variant's minimum host version;
+the Companions pane shows the variant's counts and download size, and uninstalling a pack's main member removes the
+pack's other recorded members, named in the question first (`dd6cb87e`, `e9eea919`, `32539805`). No variant is
+published yet. Catalog installs now keep a record of the files the app wrote, and an uninstall removes only those files
+whose bytes are still what it wrote, listing the other paths it could identify with their reasons and saying which
+folders it could not look inside (`CatalogLeftReason.CannotShow`); a damaged record the app can identify is
+set aside after a question and the pane says where the copy is; one lock shared by every running copy covers each
+catalog change (`1318355b`, `ca5f094e`, `80ca4d63`, `b12744db`, `84e5f682`, `76b608f1`, `e5971aba`). The pane shows the
+whole result with "Copy list", a stopped uninstall keeps a card showing what was kept, and companions leave the screen
+only once their removal is admitted (`70a14189`, `28c16eff`, `087f2d88`). The Modules pane offers a module's own update
+by id when its folder is named differently and stages it in the checked folder it loaded from (`5db0f9ee`, `bc2a0e1c`).
+
+The fixes a user could notice, all from the marathon's Phase F audit: settings.json held open by another program is no
+longer rolled back as corrupt, a UTF-8 BOM is not corruption, two copies' list settings merge per entry, and a save that
+would drop an entry at a cap fails with the file unchanged (`0115df9c`, `2e012022`, `196d6a8e`, `8a33755a`, `761c2cca`);
+whole-number module settings are stored and read culture-neutral, so negative numbers survive Arabic, Hebrew, Persian
+and Swedish formats, and a valid number outside a field's range is clamped (`ab73bc83`, `9c6cbcf8`); module update and
+removal paths keep a staged update after a failed restore, retry a staging folder they cannot inspect, confine deferred
+updates to verified child folders, treat 1.2.0 and 1.2.0.0 as one version, never call a partial weekly check complete,
+and change a pending marker only under its lock (`0218a120`, `f9f6522f`, `ef39b8a0`, `7fa55d5c`, `5afa42c3`, `09717c79`,
+`3f65b679`, `50c0b55a`, `a1ce48dd`, `58cdd7ed`, `f33743bf`, `50a7cbcb`); a pending uninstall that could not finish says
+why (`066cc7c7`, `2db5d73b`); the Preferences footer's update offer is a real link, repainted when withdrawn (`0d2416f3`,
+`490f9631`); tray questions answer a late press as timed out, record only cards that were shown, let the Answer row
+answer only its own question, charge only counted time and drop broken surrogate halves from card text (`530658ab`,
+`00b7a53e`, `67320c16`, `29a65223`, `c94c8c57`); and pets, previews and startup diagnostics each have a narrow fix
+(`1f21a25c`, `8e0c9651`, `9c5293af`, `c70966ef`, `d53f2b04`, `a69106b9`, `e1de3d35`, `0af340b2`, `e6cfd226`, `05145918`,
+`f344aaea`). One behaviour reads differently: a companion header name is now read as XML, so a bare `&` (`R&D`) is no
+longer read (DECISIONS 46).
+
+For module authors. `UninstallType` now refuses a catalog-installed companion or pack member and sends the user to
+Options, Companions; Studio-created and hand-placed types keep the old path (`70a14189`). Contracts 1.14.0 changed only
+the PlaySound comment, which now counts frames (`87e1e461`). ModuleKit 1.14.0 parses integer settings with the invariant
+culture (`1e562b78`, `9730263b`), refuses a partial WAV frame (`fbb44209`), gives each SpeechStyleSettings field set its
+own option menus (`a3d93c98`), disposes the identity CrossSessionLock reads (`7970e2c5`) and hands out a new settings
+handle per RecordingHost.GetSettings call (`078634a5`); the repository template's sample self-test now asks for the
+behaviour, not one object (`c948cad5`, F-A64). The host also uses admitted module metadata through initialisation and the
+load log (`ded21081`) and normalises a merged settings document before writing it (`987d7b8c`).
+
+Why 1.14.0. docs/VERSIONING.md section 1 makes a new user-visible host capability a MINOR. The Contracts diff against
+v1.13.1 is one comment, and no published module's MinHostVersion names 1.14.0, so no module publish waited on this tag
+and build.yml had to be green on the version head without the checklist's step 3 exception.
+
+Inside the exe but not user-facing. The parity host reads and verifies shimeji-parity-map/4 script draw sites, names
+script draws by their source site and can run sites-off, which validates every map/4 and installs no call table
+(`cf7a7437`, `d69b0972`, `5607c1ab`, `6f5c1c11`); the parity run refuses a starter named inside another starter's birth
+namespace and a dpiScale that is not finite, and its trace writer forgets companions that left (`14a6782a`, `5adbda98`,
+`e9e1e8dc`, `574947fd`); the launch switches accept `--keep-scratch` beside the window self-test (`bd61deee`, F-B19); and
+the self-test seams of lane/1201-host and A0249 (`516a902b`, `8f287e28`, `8a2eb36b`, `c1c9164f`). F-A56 and F-A57
+(`a5ff197f`, `72135b1d`) are what let release.yml's self-test step pass without a data root.
+
+How it was built. The marathon merged its lanes into master after review: host seams (`fe71896e`), A0249 (`ddff4edc`),
+sdraw (`ac13637d`), fbcore (`4c2c5b02`), fb1 (`3eb54554`), fbhost (`1005dc75`), fa (`313c53b3`), tick (`54977144`), pfhost
+(`54c2896e`), pfshim (`93408b0f`, `804bc4fa`), testinfra (`5ad76f19`), testinfra2 (`0ff76ed7`), F-A56 (`a5ff197f`), F-A57
+(`72135b1d`) and the records (`4aa3528d`); AgentBroker 1.10.14 and the all-zip round (`f772fd92`) brought the ModuleKit
+lane's host parts (F-A15, F-A17, F-A18, modkit F-R1) and F-A64. The version commit `54dffe14` changes only
+ProductVersion.props; 355 commits (311 non-merge) separate it from v1.13.1. N-host-module-proxy-optin-01 and
+N-studio-literal-feature-01 were ruled out of this release and ship as 1.15.0 (DECISIONS 53). Codex B read the notes and
+the route as a second reader; its corrections are in the published notes and the route.
+
+Verification. Master CI on the base (`f772fd92`, run 47079863523) passed every step. On the version head, one step at a
+time under isolation: Release build 0 warnings and 0 errors; --catalog-selftest 237, --wpf-options-selftest 532 and
+--module-host-selftest 296 passing lines, none failing; runtime-hardening-selftest.ps1 1,444 passing; CoreTests 288
+groups; the five mutation drivers' patterns 4,235 / 816 / 254 / 419 / 15 with none stale; offline script checks 51 of
+51; the AgentBroker harnesses 4,926 assertions over seven harnesses. Freshness, catalog integrity (220 assets), the
+template check, both author packages at 1.14.0 and an MSI with ProductVersion 1.14.0 passed locally. The light tier
+applied (DECISIONS 53): no whole mutation run. The index-mode privacy check timed out twice under the owner's CPU load
+(F-A63); the range check passed.
+
+The leak soak ran as build.yml's manual job on the version head (run 47099047122, job "Leak soak (manual)"): PASS
+over 118 cycles. Its `SettledGrowth` over cycles 40 to 80 was GDI 0, USER +1 and handles -1 (bounds 16 each); private
+bytes grew 1,994,752 over the whole window (`Growth`, bound 64 MiB). The module-window soak and the fullscreen
+stand-down probe put windows on the desktop, so they did not run before publication; they are part of the owner's
+acceptance below (DECISIONS 86).
+
+build.yml on the version head `54dffe14` passed (push run 47099033578, and the dispatch run 47099047122 whose build job
+and leak soak both passed). Before tagging, the one check a reviewer had seen fail in its own offline run,
+RELEASE_WORKER_APPHOST_VERSION_MATCH, was confirmed passing in that CI log; its local failure was the reviewer's deep
+TEMP path, later filed as F-A67 (DECISIONS 89, 92).
+
+The run on the tag (release.yml 47110597077, push, tag v1.14.0 at `54dffe14`) published release 467801345 at 13:40:39Z
+(5:40 AM local) as v1.14.0, unsigned, neither a draft nor a pre-release. A read of that run's own job log confirmed that
+its checkout step checked out refs/tags/v1.14.0 at `54dffe14` and that it printed "Version 1.14.0 confirmed for tag
+v1.14.0.". Its five assets, with GitHub's asset ids, sizes and SHA-256:
+- DesktopAICompanion-Portable-v1140.zip, 827366719, 9,912,686 bytes,
+  1273f953ef2c9fd058f25003155763319f362181551a9d42e0ae282290db6104;
+- DesktopAICompanion-v1140.msi, 827366718, 2,666,496 bytes,
+  28a4e5864bc6b3010f094dad784f191cd8b62c0bfbf0c6909bddbf5a6c0ef54f;
+- DesktopAICompanion.Contracts.1.14.0.nupkg, 827366725, 26,161 bytes,
+  96b5f496776f07c05c031c6542af567762d062c1f0c1074e9bb4aa8804070f83;
+- DesktopAICompanion.ModuleKit.1.14.0.nupkg, 827366726, 42,038 bytes,
+  22566c22f5792f8520a15764f4185b3f8ee48e219e7652954e55ce389cee8d52;
+- SHA256SUMS.txt, 827366720, 415 bytes, 477008778aa66e30fc2434d0252105422c53b1471cd02832c20c55797678ca84, with four
+  rows.
+Each download equalled GitHub's recorded size and digest, and every asset was created and last updated while that run ran.
+
+The asset check compares the published portable ZIP entry by entry with a local build of `54dffe14` made with
+release.yml's own command. Its first attempt failed one check, the one that accounts for the single entry allowed to
+differ, DesktopAICompanion.Contracts.dll. That assembly embeds a compressed portable PDB that records the .NET runtime
+the compiler ran on (10.0.15 on the runner, 10.0.10 locally), and this time the runner's compressed PDB was one byte
+longer (8,736 bytes against 8,735). Two length fields carry that byte outside the PDB's own region: the debug
+directory's SizeOfData (8,744 against 8,743) and the .text section's VirtualSize (37,216 against 37,215). The raw
+section size and the file length (39,424) were unchanged. The check was extended narrowly rather than the difference
+accepted by decision (DECISIONS 96). Only those two fields may differ, each by the same small non-zero delta equal to
+the compressed PDB length difference, after every other invariant holds. The extension was proved to fail by name on
+delta + 1, on another debug entry, on one IL byte, on a raw size change and on a zero delta with the fields different.
+The fresh attempt passed every payload check (32 lines). 185 of the 186 ZIP entries are byte-identical to the local
+build. For Contracts.dll the check reported delta +1, 8,606 differing bytes all inside PDB-derived regions or the two
+size fields, all 271 IL bodies and the metadata outside the MVID identical, and decompressed PDBs of 18,320 bytes that
+differ only in the PDB id and the runtime version. The MSI reports ProductVersion 1.14.0, the production UpgradeCode
+and a 16-file File table. Both author packages are version 1.14.0, and ModuleKit depends on Contracts 1.14.0. Codex B
+approved the extension and the published package as a second reader; its own decoder consumed exactly 8,736 and 8,735
+compressed bytes. The prune removed v1.12.0's release and kept its tag, leaving v1.13.0, v1.13.1 and v1.14.0.
+
+The release notes were applied after that verdict. The published notes were exactly release.yml's managed line, and
+the whole applied body read back equal to the approved text: 7,953 characters as a file with LF line endings, 7,952 in
+apply-notes' comparison, which drops the final line feed. It begins "Unsigned x64 build for v1.14.0. Verify downloads
+against SHA256SUMS.txt.". The post-tag commit `9311d29a` moved catalog.json's app.version from 1.13.1 to 1.14.0 and the
+module template's packageVersion default to 1.14.0. Freshness, catalog integrity and the template check passed on it
+before the commit, and the privacy range check passed after it. Its CI (build.yml run 47121925995) passed, and its
+freshness step read "catalog.json app.version 1.14.0 matches the newest published release of bigfnj/desktop-ai-companion
+(gh api, every page) and the declared build version". The catalog served from raw.githubusercontent.com on master then
+had git blob `5e050f8a`, equal to the committed catalog.json at `9311d29a`, so installed apps that check now see 1.14.0.
+
+The owner's acceptance is still pending: the in-app update offer on a 1.13.1 install, the MSI installed over 1.13.1, the
+SMOKETEST A to E walk, the module-window soak and the fullscreen stand-down probe. Its results and a SMOKETEST.md Walk log
+row will be recorded when it is walked.
+
+Status of the related findings on 2026-12-03. F-A58 (the privacy checker's -File identifier binding, `e99a38df`) reached
+master after the tag, in the post-1.14.0 batch merge `4e4dd366` that followed the post-tag commit, as did F-A61, F-A62
+and F-A66. F-A59 (the checklist's account of where app.version comes from, `5356dd77`), F-A60 (the criteria suite's
+verdict for exit-code-forwarding callers, `12b92687`), F-A63 (the privacy check's git bound under load, `cecaa8df`,
+`d7b847c2`), F-A67 and F-A68 (the two deep-path failures, `f3e388aa`, `dd0a7878`; `811a4a88`) are fixed on the host
+1.15.0 integration branch and ship with that round. F-A65, the module publisher's path-order refusal, has an approved
+replacement publisher for the next module round (sha256 `4721995B...`, DECISIONS 113); it is not yet used in a
+publication. Host 1.15.0 carries the proxy opt-in and the Studio literal feature.
+
 ## 🚢 Released: AgentBroker 1.10.14 and seven module updates (2026-12-03)
 
 At the owner's direction, AgentBroker can now wake an elevated VS Code Codex chat. When Windows denies full query access to the elevated engine, AgentBroker checks the Windows user and the process start time, verifies the publisher signature on the file at the engine's reported path, and compares the running image's size, PE checksum and machine type with that file. For local connections authorized by Windows identity, mail from an elevated caller wakes a recipient only through AgentBroker's verified stdio bridge on a verified Codex chat call; an elevated direct caller can still send mail, which the recipient retrieves when it checks its inbox. A refused bridge initialization reports its stage and reason when known (`127a2fad`, `324a5e5d`, `aad4cf91`).

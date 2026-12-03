@@ -618,10 +618,34 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                         failures.Add("WITNESS loader containment: an image inside the img folder was refused: " + inside + " -> " + error.Message);
                     }
                 }
+                FileLoaderLongPath(img, failures);
             }
             finally
             {
                 try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        private static void FileLoaderLongPath(string img, List<string> failures)
+        {
+            string deep = img;
+            while (Path.Combine(deep, "n1.png").Length < 260)
+                deep = Path.Combine(deep, "classic-sprite-directory");
+            Directory.CreateDirectory(deep);
+            string sprite = Path.Combine(deep, "n1.png");
+            File.Copy(Path.Combine(img, "inside.png"), sprite);
+            try
+            {
+                using (Bitmap read = SpriteSheetBuilder.FileLoader(deep)("/n1.png"))
+                using (File.Open(sprite, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    if (read.Width != 4 || read.Height != 6 || read.GetPixel(0, 0).ToArgb() != Color.FromArgb(255, 10, 200, 30).ToArgb())
+                        failures.Add("CLASSIC_LONG_SPRITE: the detached bitmap differs from the fixture");
+                }
+            }
+            catch (Exception error)
+            {
+                failures.Add("CLASSIC_LONG_SPRITE: " + error.GetType().Name + ": " + error.Message);
             }
         }
 

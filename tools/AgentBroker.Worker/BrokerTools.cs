@@ -7,6 +7,24 @@ using System.Text.Json;
 
 namespace AgentBroker.Worker;
 
+/// <summary>The recipient's tool response. The store and federation continue to use MessageReceipt.</summary>
+public sealed class AcknowledgementResult
+{
+    internal AcknowledgementResult(MessageReceipt receipt, bool changed)
+    {
+        Receipt = receipt;
+        Changed = changed;
+    }
+
+    internal MessageReceipt Receipt { get; }
+    public BrokerMessage Message => Receipt.Message;
+    public MessageStatus Status => Receipt.Status;
+    public DateTimeOffset UpdatedAt => Receipt.UpdatedAt;
+    public string? Reason => Receipt.Reason;
+    public int Attempts => Receipt.Attempts;
+    public bool Changed { get; }
+}
+
 [McpServerToolType]
 public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAccessor http)
 {
@@ -23,9 +41,9 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
     });
     private Guid Caller => http.HttpContext?.Items["agentbroker.identity"] is Guid id
         ? id : throw new McpException("The broker transport identity is unavailable.");
-    private SenderPrincipal Principal => http.HttpContext is not { } context ? SenderPrincipal.Unverified :
-        context.Items[WorkerApplication.AdmissionKey] is SenderPrincipal authenticated ? authenticated :
-        Adapters.WindowsCodexEnrollmentEvidence.IdentifyLocalSender(context);
+    private LocalSenderAssessment Admission => http.HttpContext is not { } context ? new(SenderPrincipal.Unverified) :
+        context.Items[WorkerApplication.AdmissionKey] is SenderPrincipal authenticated ? new(authenticated) :
+        Adapters.WindowsCodexEnrollmentEvidence.AssessLocalSender(context);
     // Every sender's receipt goes through here, so a paired broker's caller never gets this workstation's observations.
     private SenderReceipt View(MessageReceipt receipt, bool includeText = false)
     {
@@ -43,9 +61,9 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
     }
 
     [McpServerTool(Name = "list_sessions", ReadOnly = true, OpenWorld = false),
-     Description("List a page of sessions. scope defaults to federated for this workstation and explicitly paired brokers; local returns this workstation only without fetching peers. An explicit null scope uses the same federated default. Only the exact non-null scope values local and federated are accepted. A local generic mailbox whose one-minute presence lapsed is still listed, with Activity Away and its past LeaseUntil, and still receives; paired brokers list present sessions only. A present generic mailbox lists as Idle only while its owner is inside a wait, otherwise Unknown: registration alone does not prove anyone reads it. limit defaults to 16 and must be 1..16. Results sort by broker ID, ordinal session ID, then incarnation. For a full page, continue with its last address as afterAddress; a shorter or empty page ends this scan. Start each new poll without a cursor; this is a mutable live view, not a snapshot. Route by complete address, never label. Preserve recipient permissions and never bypass a denied action.")]
+     Description("List a page of sessions. scope defaults to federated for this workstation and explicitly paired brokers; local returns this workstation only without fetching peers. An explicit null scope uses the same federated default. Only the exact non-null scope values local and federated are accepted. A local generic mailbox whose one-minute presence lapsed is still listed, with Activity Away and its past LeaseUntil, and still receives; paired brokers list present sessions only. A present generic mailbox lists as Idle only while its owner is inside a wait, otherwise Unknown: registration alone does not prove anyone reads it. limit defaults to 16 and must be 1..16. An optional sessionId matches the entire session ID with ordinal case-sensitive comparison before paging. Omit it or use null to list all visible IDs. Results sort by broker ID, ordinal session ID, then incarnation. For a full page, continue with its last address as afterAddress; a shorter or empty page ends this scan. Start each new poll without a cursor; this is a mutable live view, not a snapshot. Route by complete address, never label. Preserve recipient permissions and never bypass a denied action.")]
     public async Task<IReadOnlyList<ListedSession>> ListSessions(CancellationToken cancellationToken,
-        int limit = MaximumPageSize, SessionAddress? afterAddress = null, string? scope = "federated")
+        int limit = MaximumPageSize, SessionAddress? afterAddress = null, string? scope = "federated", string? sessionId = null)
     {
         ValidateLimit(limit);
         if (afterAddress is not null) Run(() => { afterAddress.Validate(); return true; });
@@ -57,7 +75,8 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
         var titles = forPeer ? null : runtime.SessionTitles.Snapshot(runtime.Store.IsVerifiedNativeSession);
         var pendingCounts = forPeer ? null : runtime.Store.PendingIncomingCounts();
         // A paired broker's caller gets no engine binding: it is this workstation's report about its own processes.
-        return sessions.Where(session => afterAddress is null || AddressOrder.Compare(session.Address, afterAddress) > 0)
+        return sessions.Where(session => sessionId is null || string.Equals(session.Address.SessionId, sessionId, StringComparison.Ordinal))
+            .Where(session => afterAddress is null || AddressOrder.Compare(session.Address, afterAddress) > 0)
             .OrderBy(session => session.Address, AddressOrder).Take(limit)
             .Select(session => ListedSession.From(session, forPeer ? null : runtime.EngineBindingOf(session),
                 declarations?.GetValueOrDefault(session.Address),
@@ -141,7 +160,7 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
         RequireNotEnvelope(text);
         return Run(() =>
         {
-            var receipt = runtime.Store.Send(sender, recipient, messageId, text, conversationId, ttlMinutes, Caller, Principal);
+            var receipt = runtime.Store.Send(sender, recipient, messageId, text, conversationId, ttlMinutes, Caller, Admission);
             runtime.RenewPollingAgent(receipt.Message.Sender, Caller);
             ObserveInboxParticipant(receipt.Message.Sender);
             return receipt;
@@ -156,7 +175,7 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
     public MessageReceipt SendMessage(BrokerMessage message) => Run(() =>
     {
         RequireNotEnvelope(message?.Text);
-        var receipt = runtime.Store.Accept(message!, Caller, Principal);
+        var receipt = runtime.Store.Accept(message!, Caller, Admission);
         runtime.RenewPollingAgent(receipt.Message.Sender, Caller);
         ObserveInboxParticipant(receipt.Message.Sender);
         return receipt;
@@ -242,21 +261,24 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
     }
 
     [McpServerTool(Name = "acknowledge_message", Destructive = false, Idempotent = true, OpenWorld = false),
-     Description("Record that the exact receiving session received a message, held it, or refused it. This is an explicit recipient acknowledgement, separate from transport admission, and an acknowledged message is no longer returned by wait_for_messages. A fresh eligible local reply may already have recorded Delivered with reason reply_receipt; another Delivered is idempotent. For a message sent from this workstation, Delivered or Refused also removes the broker's copy of its text, so keep what you need first. Acknowledge Held before replying to retain the text, then mark Delivered before expiry; Held does not extend the delivery deadline. Delivered does not mean the requested work is done.")]
-    public MessageReceipt AcknowledgeMessage(Guid messageId, SessionAddress recipient, MessageStatus outcome)
+     Description("Record that the exact receiving session received a message, held it, or refused it. The response includes changed, true when this call made the transition and false for a retry of the recorded outcome. This is an explicit recipient acknowledgement, separate from transport admission, and an acknowledged message is no longer returned by wait_for_messages. A fresh eligible local reply may already have recorded Delivered with reason reply_receipt; another Delivered is idempotent. For a message sent from this workstation, Delivered or Refused also removes the broker's copy of its text, so keep what you need first. Acknowledge Held before replying to retain the text, then mark Delivered before expiry; Held does not extend the delivery deadline. Delivered does not mean the requested work is done.")]
+    public AcknowledgementResult AcknowledgeMessageTool(Guid messageId, SessionAddress recipient, MessageStatus outcome)
     {
         CheckParticipant(recipient);
         return Run(() =>
         {
-            var receipt = runtime.Store.RecordRecipientReceipt(messageId, recipient, Caller, outcome, Principal);
+            var receipt = runtime.Store.RecordRecipientReceipt(messageId, recipient, Caller, outcome, Admission.Principal, out bool changed);
             runtime.RenewPollingAgent(recipient, Caller);
             ObserveInboxParticipant(recipient);
-            return receipt;
+            return new AcknowledgementResult(receipt, changed);
         });
     }
 
+    public MessageReceipt AcknowledgeMessage(Guid messageId, SessionAddress recipient, MessageStatus outcome) =>
+        AcknowledgeMessageTool(messageId, recipient, outcome).Receipt;
+
     [McpServerTool(Name = "get_message_receipt", ReadOnly = true, OpenWorld = false),
-     Description("Look up a message receipt involving your authenticated broker. Once its deadline passes, an Accepted or Held message reads as Expired, and a Submitted one as Uncertain, at once. Once a message sent from this workstation is Delivered or Refused its receipt keeps the status, addresses and times without its text (textBytes null). The text is left out unless includeText is true; textBytes is its UTF-8 length and readAt the broker's time of reading. A delivered receipt does not establish that the agent completed the requested work. To wait for a receipt instead of polling, use wait_for_receipt. Local-only waits may include observed reasons, source, firstAt, lastAt and count; this process-local metadata resets on worker restart and proves neither delivery nor progress.")]
+     Description("Look up a message receipt involving your authenticated broker. An empty content list means this broker has no retained receipt. The ID may never have been admitted, or its receipt may have been pruned one day after message expiry. Once its deadline passes, an Accepted or Held message reads as Expired, and a Submitted one as Uncertain, at once. Once a message sent from this workstation is Delivered or Refused its receipt keeps the status, addresses and times without its text (textBytes null). The text is left out unless includeText is true; textBytes is its UTF-8 length and readAt the broker's time of reading. A delivered receipt does not establish that the agent completed the requested work. To wait for a receipt instead of polling, use wait_for_receipt. Local-only waits may include observed reasons, source, firstAt, lastAt and count; this process-local metadata resets on worker restart and proves neither delivery nor progress.")]
     public SenderReceipt? GetMessageReceipt(Guid messageId, bool includeText = false)
     {
         var receipt = runtime.Store.FindReceipt(messageId);
@@ -284,7 +306,7 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
         RequireNotEnvelope(text);
         return Run(() =>
         {
-            var receipt = runtime.Store.AcceptReply(originalMessageId, messageId, text, Caller, Principal);
+            var receipt = runtime.Store.AcceptReply(originalMessageId, messageId, text, Caller, Admission);
             runtime.RenewPollingAgent(receipt.Message.Sender, Caller);
             ObserveInboxParticipant(receipt.Message.Sender);
             return receipt;

@@ -17,7 +17,7 @@ namespace DesktopAICompanion.Plugins
     /// Program.MyData; contributions are collected here (the tray/options renderer consumes them in the
     /// WPF-shell phase). Everything runs on the UI thread; a throwing module never breaks the host.
     /// </summary>
-    internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials
+    internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions, ICatalogListing, IHostCredentials, IPaneCatalogActions
     {
         private readonly StartUp _startUp;
         private readonly ConditionalWeakTable<FormCompanion, CompanionHandle> _handles = new ConditionalWeakTable<FormCompanion, CompanionHandle>();
@@ -264,6 +264,7 @@ namespace DesktopAICompanion.Plugins
         }
         internal void RaiseShutdown()
         {
+            RetireCatalogActions();
             RaiseEach<Action>(_hostShutdown, "HostShutdown", h => h());
         }
 
@@ -897,20 +898,21 @@ namespace DesktopAICompanion.Plugins
         // after a browse still fetches once: the shared copy is what the 90 s window is for.
         public async System.Threading.Tasks.Task<IReadOnlyList<CatalogItem>> FetchCatalogItemsAsync(string kind)
         {
-            RemoteCatalog catalog = await RemoteCatalogClient
-                .FetchSharedAsync(System.Threading.CancellationToken.None)
-                .ConfigureAwait(false);
-            return CatalogForModules.ListingFrom(catalog, kind).Items;
+            CatalogListing listing = await FetchCatalogListingAsync(kind).ConfigureAwait(false);
+            return listing.Items;
         }
 
         // ICatalogListing (host 1.7.0, BACKLOG N-catalog-insight-05): the same read and the same conversion as the verb
         // above, plus the entries of the kind the parser refused, as id, position and category only (CatalogForModules
         // says why no rule text crosses). Throws where FetchCatalogItemsAsync throws, from the same shared copy.
-        public async System.Threading.Tasks.Task<CatalogListing> FetchCatalogListingAsync(string kind)
+        public System.Threading.Tasks.Task<CatalogListing> FetchCatalogListingAsync(string kind)
         {
-            RemoteCatalog catalog = await RemoteCatalogClient
-                .FetchSharedAsync(System.Threading.CancellationToken.None)
-                .ConfigureAwait(false);
+            return ReadCatalogListingAsync(kind, false, CancellationToken.None);
+        }
+
+        private async System.Threading.Tasks.Task<CatalogListing> ReadCatalogListingAsync(string kind, bool proxySignIn, CancellationToken token)
+        {
+            RemoteCatalog catalog = await _readCatalog(proxySignIn, token).ConfigureAwait(false);
             return CatalogForModules.ListingFrom(catalog, kind);
         }
 
@@ -1128,12 +1130,23 @@ namespace DesktopAICompanion.Plugins
 
         public async System.Threading.Tasks.Task<byte[]> DownloadCatalogItemAsync(string kind, string id)
         {
+            return await ReadCatalogItemAsync(kind, id, false, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        private async System.Threading.Tasks.Task<byte[]> ReadCatalogItemAsync(string kind, string id, bool proxySignIn, CancellationToken token)
+        {
             if (!IsPackKind(kind) && !IsPetKind(kind))
                 throw new InvalidDataException("Unknown catalog kind: " + (kind ?? ""));
-            RemoteCatalog catalog = await RemoteCatalogClient
-                .FetchSharedAsync(System.Threading.CancellationToken.None)
+            RemoteCatalog catalog = await _readCatalog(proxySignIn, token)
                 .ConfigureAwait(false);
 
+            return await DownloadFromCatalogAsync(catalog, kind, id, proxySignIn, token).ConfigureAwait(false);
+        }
+
+        private async System.Threading.Tasks.Task<byte[]> DownloadFromCatalogAsync(RemoteCatalog catalog, string kind, string id,
+            bool proxySignIn, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
             if (IsPetKind(kind))
             {
                 CatalogCompanion foundPet = null;
@@ -1141,11 +1154,11 @@ namespace DesktopAICompanion.Plugins
                     if (string.Equals(pet.Id, id, StringComparison.OrdinalIgnoreCase)) { foundPet = pet; break; }
                 if (foundPet == null) throw new InvalidDataException("No catalog pet with id '" + (id ?? "") + "'.");
                 // Same verified path the host's own Pets gallery uses, bounded by the pet-XML size limit.
-                return await RemoteCatalogClient.DownloadVerifiedAsync(
+                return await _readAsset(
                     foundPet.Url,
                     foundPet.Sha256,
                     CompanionCatalog.MaximumPetXmlBytes,
-                    System.Threading.CancellationToken.None).ConfigureAwait(false);
+                    proxySignIn, token).ConfigureAwait(false);
             }
 
             CatalogPack found = null;
@@ -1153,11 +1166,11 @@ namespace DesktopAICompanion.Plugins
                 if (string.Equals(pack.Id, id, StringComparison.OrdinalIgnoreCase)) { found = pack; break; }
             if (found == null) throw new InvalidDataException("No catalog pack with id '" + (id ?? "") + "'.");
             // Re-validates the asset URL and enforces the recorded SHA-256 before returning any bytes.
-            return await RemoteCatalogClient.DownloadVerifiedAsync(
+            return await _readAsset(
                 found.Url,
                 found.Sha256,
                 FortunePackLoadPolicy.MaximumFileBytes,
-                System.Threading.CancellationToken.None).ConfigureAwait(false);
+                proxySignIn, token).ConfigureAwait(false);
         }
 
         private static bool IsPackKind(string kind)

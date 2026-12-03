@@ -113,23 +113,37 @@ internal static class ListSessionsScopeChecks
         int beforePeer = federation.Fetches;
         DirectoryScan peerLocal;
         DirectoryScan peerFederated;
+        IReadOnlyList<ListedSession> privateMatches;
         object? previousCaller = fixture.Context.Items["agentbroker.identity"];
         fixture.Context.Items["agentbroker.identity"] = trust.BrokerId;
         try
         {
             peerLocal = await ScanAsync(fixture, "local", 17);
             peerFederated = await ScanAsync(fixture, "federated", 17);
+            privateMatches = await fixture.Tools.ListSessions(default, sessionId: privateRow.Address.SessionId);
         }
         finally { fixture.Context.Items["agentbroker.identity"] = previousCaller; }
         static bool PeerSafe(DirectoryScan scan, Guid localBroker, SessionAddress privateAddress, SessionAddress awayAddress) =>
             scan.Completed && scan.Rows.Count == 17 && scan.Rows.All(row => row.Address.BrokerId == localBroker &&
                 row.Address != privateAddress && row.Address != awayAddress && !row.IsPrivate && row.Activity != SessionActivity.Away &&
                 row.EngineBinding is null && row.LocalDeclaration is null && row.LocalTitle is null && row.PendingMessageCount is null);
-        check(PeerSafe(peerLocal, fixture.Store.BrokerId, privateRow.Address, away.Address) &&
+        check(privateMatches.Count == 0 && PeerSafe(peerLocal, fixture.Store.BrokerId, privateRow.Address, away.Address) &&
             PeerSafe(peerFederated, fixture.Store.BrokerId, privateRow.Address, away.Address) &&
             peerLocal.Rows.Select(row => row.Address).SequenceEqual(peerFederated.Rows.Select(row => row.Address)) &&
             federation.Fetches == beforePeer,
             "LIST_SESSIONS_SCOPE_PEER_PRIVACY: both scopes preserve private-row and local-metadata boundaries and forbid transitive peer fetches");
+
+        var late = expectedLocal[^1];
+        federation.Remote = federation.Remote with { Address = federation.Remote.Address with { SessionId = late.SessionId } };
+        var matches = Ordered([late, federation.Remote.Address]);
+        var localMatch = await fixture.Tools.ListSessions(default, scope: "local", sessionId: late.SessionId);
+        var firstMatch = await fixture.Tools.ListSessions(default, limit: 1, sessionId: late.SessionId);
+        var nextMatch = await fixture.Tools.ListSessions(default, limit: 1, afterAddress: matches[0], sessionId: late.SessionId);
+        check(!firstLocal.Any(row => row.Address == late) &&
+            localMatch.Select(row => row.Address).SequenceEqual([late]) &&
+            firstMatch.Select(row => row.Address).SequenceEqual([matches[0]]) &&
+            nextMatch.Select(row => row.Address).SequenceEqual([matches[1]]),
+            "DIRECTORY_SESSION_ID_FILTER_BEFORE_PAGE: exact matches beyond the first page and on two brokers retain full addresses and cursor order");
 
         // Cancel only after the controlled fetch begins, so a loaded scheduler cannot turn this
         // into a pre-cancelled-token test that never exercises the transport cancellation path.

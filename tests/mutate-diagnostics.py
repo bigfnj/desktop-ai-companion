@@ -216,10 +216,10 @@ CASES = [
     # Click handler that runs nothing, and an action row that is never rendered for an InvokeAsync-only action.
     # `await Task.FromResult` rather than a bare literal so the async lambda keeps an await (CS1998 is an error).
     ("the action button's Click handler stops invoking the action", OPTIONSWINDOW,
-     "                    result = action.InvokeWithPendingAsync != null\n"
-     "                        ? await action.InvokeWithPendingAsync(Collect()) ?? \"\"\n"
-     "                        : action.InvokeAsync != null ? await action.InvokeAsync() ?? \"\" : \"\";",
-     "                    result = await System.Threading.Tasks.Task.FromResult(\"\");",
+     "                        result = action.InvokeWithPendingAsync != null\n"
+     "                            ? await action.InvokeWithPendingAsync(Collect()) ?? \"\"\n"
+     "                            : action.InvokeAsync != null ? await action.InvokeAsync() ?? \"\" : \"\";",
+     "                        result = await System.Threading.Tasks.Task.FromResult(\"\");",
      "wpf", "pane action invokes + returns a status"),
 
     # The PANE-level site (Build's action grouping), not the list-card one: section 4's "Probe action" is a

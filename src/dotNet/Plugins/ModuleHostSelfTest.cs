@@ -105,6 +105,7 @@ namespace DesktopAICompanion.Plugins
                     ok &= Check(sb, "module unsubscribed on Shutdown", host.LastSayAll == null);
                 }
 
+                ok &= PaneCatalogFixture.CheckHost(sb);
                 ok &= PaneAttribution(sb, modulesRoot);
                 ok &= MinHostVersionGate(sb, modulesRoot, scratch);
                 ok &= FailuresAreReported(sb);

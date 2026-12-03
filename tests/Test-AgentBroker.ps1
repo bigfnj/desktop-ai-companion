@@ -320,7 +320,11 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # and the BROKER_FINAL_INVENTORY_FLOORS pin carries the same values again (at the base it still said Worker 2740).
 # Final 1.10.14 base 9bbc55a4 (master 4aa3528d merged): 3f0667a6 added two storage-diagnostic checks to each of
 # Network and Worker, measured Network 393, Worker 2802; the floors follow the measured counts again.
-$assertionFloors = @{ Core = 789; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 393; Worker = 2802 }
+# Host 1.15.0 round, AgentBroker 1.10.15 (integration a4c4d313): the broker API lane's checks (DECISIONS 87, 93-98,
+# 103, 108) and F-A61's parked-waiter check measured Worker 2823 elevated, as CI and release.yml run it, and 2824
+# unelevated: CheckRunningProcess (SenderImageChecks.cs) runs one more check unelevated since d60e069b. The floor
+# is the elevated count, with a single-check removal mutation run elevated and the pin.
+$assertionFloors = @{ Core = 789; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 393; Worker = 2823 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')

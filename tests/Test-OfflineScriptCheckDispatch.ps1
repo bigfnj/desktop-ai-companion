@@ -23,7 +23,7 @@ if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
 # must fail the healthy fixture too, even though the remaining children all succeed.
 $checks = @(
     @{ Name = 'test_source_ir_dispatch.py --check-anchors'; Relative = 'tests/test_source_ir_dispatch.py'; Args = @('--check-anchors'); Summary = 'SOURCE-IR ANCHORS PASS: 2 mutation anchors and 2 witness names'; New = $true },
-    @{ Name = 'Test-AgentBrokerReleaseProvenanceRules.ps1'; Relative = 'tests/Test-AgentBrokerReleaseProvenanceRules.ps1'; Summary = 'PROVENANCE_RULES=52 checks passed; no SDK build; owned fixture removed'; New = $true },
+    @{ Name = 'Test-AgentBrokerReleaseProvenanceRules.ps1'; Relative = 'tests/Test-AgentBrokerReleaseProvenanceRules.ps1'; Summary = 'PROVENANCE_RULES=55 checks passed; no SDK build; owned fixture removed'; New = $true },
     @{ Name = 'Test-AgentBrokerFixtureReadiness.ps1'; Relative = 'tests/Test-AgentBrokerFixtureReadiness.ps1'; Summary = 'PASS: 3 fixture readiness checks; owned children and fixture files cleaned.'; New = $true },
     @{ Name = 'Test-ModulePublishCommit.ps1'; Relative = 'tests/Test-ModulePublishCommit.ps1'; Summary = 'SUMMARY: Test-ModulePublishCommit passed 1 checks; synthetic repository removed.'; New = $true },
     @{ Name = 'Test-BuildSdkPin.ps1'; Relative = 'tests/Test-BuildSdkPin.ps1'; Summary = 'BuildSdkPinChecks=1'; New = $true },
@@ -83,6 +83,21 @@ $oldFailure = [Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_FAILURE', 
 $oldSilent = [Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process')
 $count = 0
 try {
+    # The criteria suite deliberately runs a failing child last. A caller forwarding
+    # LASTEXITCODE must receive the suite's own verdict after all assertions pass.
+    $criteriaPath = Join-Path $PSScriptRoot 'Test-BacklogCriteriaSources.ps1'
+    $criteriaOutput = @(& $pwsh.Source -NoProfile -Command {
+        param($path)
+        & $path
+        exit $LASTEXITCODE
+    } -Args $criteriaPath)
+    $criteriaExit = $LASTEXITCODE
+    if ($criteriaExit -ne 0 -or @($criteriaOutput -cmatch '^CriteriaSourceChecks=[1-9][0-9]*$').Count -ne 1) {
+        throw "Test-BacklogCriteriaSources.ps1 wrapper failed (exit $criteriaExit); expected one passing summary."
+    }
+    $count++
+    Write-Output 'PASS dispatch fixture: criteria wrapper forwards the suite exit code'
+
     [void][IO.Directory]::CreateDirectory((Join-Path $scratch 'tests'))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-OfflineScriptChecks.ps1') -Destination (Join-Path $scratch 'tests/Invoke-OfflineScriptChecks.ps1')
     # Capture the thrown message before either shell's error view wraps it at the console width.

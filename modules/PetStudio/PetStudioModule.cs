@@ -26,7 +26,20 @@ namespace DesktopAICompanion.PetStudioModule
         {
             Id = "petstudio",
             Name = "Companion Studio",
-            Version = "1.6.2",   // 1.6.2: The timeline no longer shows a zero-weight edge as the natural next step: the
+            Version = "1.6.3",   // 1.6.3: A converted member that keeps a Java hexadecimal number spelling now declares
+                                 //        the hex-literals feature, so app versions before 1.15.0 refuse that member by
+                                 //        name instead of reading the number differently, and Studio loads again on app
+                                 //        1.10.0 and later. On apps 1.13.0 through 1.14.x, Studio 1.6.2 could convert
+                                 //        these companions; with Studio 1.6.3, those apps refuse members that declare
+                                 //        hex-literals, so update the app to 1.15.0 to use them. Import now refuses a
+                                 //        non-hex numeric literal with surrounding Unicode whitespace above U+0020,
+                                 //        such as a no-break space: app versions through 1.12.x read that value as a
+                                 //        number, while 1.13.0 and later read it as text. The message names the member,
+                                 //        the attribute and the character and tells you to remove all surrounding
+                                 //        whitespace if you meant a number. Classic sprite images are read through a
+                                 //        file stream, so a valid image whose full path reaches 260 characters imports
+                                 //        (the backlog marathon of 2026-12-01).
+                                 // 1.6.2: The timeline no longer shows a zero-weight edge as the natural next step: the
                                  //        engine never takes one, so a pair joined only by zero-weight edges reads
                                  //        forced (F-A4). Studio decodes the primary sprite sheet again whenever its
                                  //        text changed, so an edit that keeps the sheet's encoded length and both ends,
@@ -446,13 +459,9 @@ namespace DesktopAICompanion.PetStudioModule
             // 1.10.0 since Studio 1.3.0: "Preview pack" calls ICompanionPackPreview.SpawnPackPreview and "Install pack"
             // reads CompanionTypeInfo.PackId and PackMember, all three added in host 1.10.0; an older Contracts.dll has
             // neither, so the window's pack code would fail to load against it rather than fall back.
-            // 1.13.0 since Studio 1.6.1, for what the converter writes rather than a member it calls: converted literal
-            // action parameters and custom bindings keep Java hexadecimal floating-point literals and their original
-            // spelling. Host 1.10.0 and 1.11.0 read 0x1p4 as text, 1.11.1 and 1.12.0 also accept it inside non-breaking
-            // spaces, and none of them refuses the companion by name, so a pack would convert and then behave
-            // differently. 1.13.0 is the first host that reads both as Java does (fcb416eb). docs/VERSIONING.md section 3
-            // names this second reason; N-studio-literal-feature-01 would let an older host refuse by name instead.
-            MinHostVersion = "1.13.0",
+            // Pack preview and installed pack membership use the 1.10.0 ABI. Converted members using Java hex
+            // spellings declare 'hex-literals', so an older host can name the feature when it validates that member.
+            MinHostVersion = "1.10.0",
             // Speech added 2026-09-17, found by an ABI audit. Only the two error paths use it
             // (failing to open the window, failing to start an import), which is a smaller blast
             // radius than Remembrance's but the same defect: the companion speaks for a module whose

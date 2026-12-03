@@ -656,10 +656,8 @@ CASES = (
     # same place: a failure recorded for every module the loader accepts.
     ("LoadFrom records a spurious failure for every module it loads",
      MODULE_HOST,
-     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId });\n"
      b"                    PublishSnapshot();\n"
      b"                    count++;",
-     b"                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId });\n"
      b"                    PublishSnapshot();\n"
      b'                    _failures.Add(new ModuleLoadFailure { Id = Path.GetFileName(dir), Reason = "spurious" });\n'
      b"                    count++;",
@@ -5280,8 +5278,8 @@ CASES = (
     # RA-124: the download's content check runs on the calling thread again.
     ("burn-fortunes: pane: the download validates its pack on the calling thread again",
      FORTUNES_MODULE,
-     b"                        bool loadable = await Task.Run(delegate { return ValidateDownloadedPack(bytes, item.Id, out leftOut); });",
-     b"                        bool loadable = ValidateDownloadedPack(bytes, item.Id, out leftOut);",
+     b"                    bool loadable = await Task.Run(delegate { return ValidateDownloadedPack(bytes, id, out leftOut); });",
+     b"                    bool loadable = ValidateDownloadedPack(bytes, id, out leftOut);",
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
      "content validation ran on a pool thread"),
@@ -5629,10 +5627,15 @@ CASES = (
     # RA-286: a downloaded pack is written but never joins the live pool; the diagnostic sees it.
     ("burn/host-shell: a downloaded fortune pack no longer joins the live pool",
      FORTUNES_MODULE,
-     b"                await RebuildEngineAsync(IndexChange.Packs);   // the new packs join the pool (and the smart index) right away\n",
-     b"",
+     b"                    await RebuildEngineAsync(IndexChange.Packs);\n                    CacheMissingPacks(_availablePacks);\n",
+     b"                    await Task.CompletedTask;\n                    CacheMissingPacks(_availablePacks);\n",
      FORTUNES_CSPROJ, FORTUNES_DLL,
-     "--fortunes-selftest", "dp-fortunes-selftest.txt", "a downloaded pack's line is in the live pool without a restart"),
+     # The legacy download checks the live pool. The two bound-button fixtures count this same
+     # rebuild after an ordinary batch and an interrupted one.
+     "--fortunes-selftest", "dp-fortunes-selftest.txt",
+     ("a downloaded pack's line is in the live pool without a restart",
+      "catalog buttons: the shipped module installs one pack, preserves a changed repair and keeps both failures selected",
+      "catalog buttons: a stopped batch logs its progress and rebuilds once for the written pack")),
 
     # RA-287: Fortunes' Shutdown stops disposing its drop responder; the fakes' handles show it, twice over.
     ("burn/host-shell: Fortunes' Shutdown stops disposing its drop responder",
@@ -5840,8 +5843,8 @@ CASES = (
     # refusal now sits on one line behind its result.
     ("deadcode: the downloader writes a malformed catalog payload again",
      FORTUNES_MODULE,
-     b"                        if (!loadable) { failed++; malformed++; continue; }",
-     b"                        if (!loadable) { }",
+     b"                    if (!loadable) { failed++; malformed++; return; }",
+     b"                    if (!loadable) { }",
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--fortunes-selftest", "dp-fortunes-selftest.txt",
      "a malformed catalog payload is refused, not installed"),
@@ -22217,6 +22220,32 @@ CASES = (
      b'                return E(tag, new XAttribute("name", attribute.SourceName), new XAttribute("value", attribute.RawValue), new XAttribute("cache", "none"));\n',
      b'                if (attribute.RawValue == "0x1p4") throw new InvalidDataException("hex literal refused");\n                return E(tag, new XAttribute("name", attribute.SourceName), new XAttribute("value", attribute.RawValue), new XAttribute("cache", "none"));\n',
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, None, "java-hex-literals: hex literal refused"),
+    ("studio-numeric-padding: allow a number that changes type across hosts",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b"if (c > ' ' && char.IsWhiteSpace(c))",
+     b"if (value == null)",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/numeric-padding-compatibility",
+     "numeric-padding-compatibility: conversion accepted an input requiring refusal: TICK_NUMERIC_PADDING"),
+    ("studio-hex-feature: omit a child reference binding",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'&& (string)element.Attribute("cache") == "none"',
+     b'&& element.Parent.Name != Ns + "child" && (string)element.Attribute("cache") == "none"',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/hex-literal-sites", "hex-literal-sites: missing hex literal at child/TargetX"),
+    ("studio-hex-feature: admit a hex integer without a binary exponent",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'&& PreservedHexLiteral.IsMatch((string)element.Attribute("value"));',
+     b'&& (PreservedHexLiteral.IsMatch((string)element.Attribute("value")) || (string)element.Attribute("value") == "0x10");',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/hex-literal-exclusions", "hex-literal-exclusions: wrong hex-literals count for '0x10'"),
+    ("studio-hex-feature: forget the second member",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b'if (_nodes.SelectMany(n => n.Descendants()).Any(UsesHexLiteral))',
+     b'if (_member != "B" && _nodes.SelectMany(n => n.Descendants()).Any(UsesHexLiteral))',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/hex-literal-members", "hex-literal-members: hex-literals must appear exactly once on B alone"),
+    ("studio-hex-feature: omit historical Unicode padding",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     br'@"\A[\s\x00-\x20]*[+-]?" + JavaHexMagnitude + @"[fFdD]?[\s\x00-\x20]*\z"',
+     br'@"\A[\x00-\x20]*[+-]?" + JavaHexMagnitude + @"[fFdD]?[\x00-\x20]*\z"',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/java-whitespace-literals", "java-whitespace-literals: wrong hex-literals count"),
     ("convert-widen: a scripted Animation Condition's parameter is not written (N-shimeji-1106-19)",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
      b"                    if (conditions != null) conditions.Add(lowered);\n",
@@ -26627,7 +26656,7 @@ CASES = (
      "an imported plain pack that dropped entries says how many in the status"),
     ("bd-w5-fortunes-1: the download status says nothing of dropped entries (N-audit-1106-212)",
      FORTUNES_MODULE,
-     b"                        rowsLeftOut += leftOut;   // only once the pack is written: a failed write's rows were never in\n",
+     b"                    rowsLeftOut += leftOut;   // only once the pack is written: a failed write's rows were never in\n",
      b"",
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",

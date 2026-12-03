@@ -44,7 +44,19 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.14", // Wake and senders: AgentBroker can list an elevated VS Code Codex chat for wake. If Windows denies full query
+        Version = "1.10.15", // Directory and receipts: list_sessions takes an optional sessionId that must match a whole session ID exactly,
+                             //        letter case included, and is applied before the page is cut, so a match beyond the first page is still
+                             //        found; each match keeps its full address, so the same session ID on two brokers stays two rows.
+                             //        acknowledge_message now reports whether that call changed the receipt: if two calls request the same
+                             //        change, at most one reports a change, and neither does if a reply had already settled the receipt. The
+                             //        MCP initialize reply names the build that answered, under capabilities.experimental
+                             //        "agentbroker/build": the worker, or the channel bridge for itself, with the release's source digest and
+                             //        parent commit, or unavailable for a build that carries no release stamp. When the broker keeps a local
+                             //        sender's mail mailbox-only because the sender could not be verified, its own admission event now
+                             //        records the local reason and whether the verified-sender cache was used; what the sender and the
+                             //        recipient receive is unchanged. get_message_receipt's description now says that an empty result means
+                             //        this broker holds no retained receipt for that ID (the backlog marathon of 2026-12-01).
+                             // 1.10.14: Wake and senders: AgentBroker can list an elevated VS Code Codex chat for wake. If Windows denies full query
                              //        access to its elevated engine, AgentBroker checks the Windows user and process start time, verifies the
                              //        publisher signature on the file at the engine's reported path, and compares the running image's size,
                              //        PE checksum and machine type with that file. For local connections authorized by Windows identity, mail

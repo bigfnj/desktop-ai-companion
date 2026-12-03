@@ -1425,6 +1425,8 @@ namespace DesktopAICompanion
                 ref failures,
                 output);
 
+            CheckCatalogButtonTransport(assetUrl, payload, ref failures, output);
+
             // ---- N-catalog-insight-04: the production handler answers an authenticating proxy, and since N-audit-1106-387
             // (revised 2026-11-28) only when the call opts in: the host's own Check, Install and Update buttons ----
             HttpClientHandler unprompted = SecureDownload.CreateHandler(false);
@@ -1433,14 +1435,15 @@ namespace DesktopAICompanion
             {
                 Check(
                     ReferenceEquals(asked.DefaultProxyCredentials, CredentialCache.DefaultCredentials) &&
-                    !asked.UseDefaultCredentials && asked.UseProxy && asked.Proxy == null,
+                    !asked.UseDefaultCredentials && asked.Credentials == null && !unprompted.UseDefaultCredentials &&
+                    unprompted.Credentials == null && asked.UseProxy && asked.Proxy == null,
                     "the production handler answers a proxy's 407 with the user's default credentials when the call opts in, " +
                         "offered to the system proxy only and never to the server",
                     ref failures,
                     output);
                 Check(
                     unprompted.DefaultProxyCredentials == null,
-                    "proxy sign-in: a call that does not opt in (a launch check, a pane as it opens, any module's call) sends no " +
+                    "proxy sign-in: a call that does not opt in (a launch check, a pane as it opens, an ordinary module call) sends no " +
                         "credentials (N-audit-1106-387)",
                     ref failures,
                     output);
@@ -1457,7 +1460,7 @@ namespace DesktopAICompanion
             }
 
             // A proxy's 407 on a call that did not opt in is said as the sign-in it did not send: the host's panes name the
-            // button that sends it, and a module (which never sends it in this release) gets the reason in the exception's
+            // button that sends it, and an ordinary module call gets the reason in the exception's
             // own words. The same 407 on a call that opted in is the ordinary answered failure (WITNESS).
             var signInProxy = new ScriptedHandler(delegate { return new HttpResponseMessage(HttpStatusCode.ProxyAuthenticationRequired); });
             Exception onItsOwn = FailureOf(DownloadThrough(signInProxy, 1024, SecureDownload.CatalogLimits));
@@ -1476,7 +1479,7 @@ namespace DesktopAICompanion
                 output);
             Check(
                 onItsOwn != null && onItsOwn.Message == "A proxy on this network asks for a Windows sign-in, which this download does " +
-                    "not send: the app sends it only from its own Check, Install and Update buttons",
+                    "not send: the app sends it only from catalog buttons that explicitly request it",
                 "proxy sign-in: a module's download behind such a proxy is told why in the exception's own words (" +
                     (onItsOwn == null ? "none" : onItsOwn.Message) + ")",
                 ref failures,
@@ -1487,6 +1490,67 @@ namespace DesktopAICompanion
                 "WITNESS the same 407 on a press, which sent the sign-in, is the ordinary answered failure (" + pressLine + ")",
                 ref failures,
                 output);
+        }
+
+        private static void CheckCatalogButtonTransport(string allowedUrl, byte[] payload, ref int failures, TextWriter output)
+        {
+            var catalog = new RemoteCatalog();
+            string hash = SecureDownload.Sha256Hex(payload);
+            foreach (string id in new[] { "good", "hash", "url", "length" })
+                catalog.Packs.Add(new CatalogPack { Id = id, Name = id,
+                    Url = id == "url" ? "https://example.invalid/fixture" : allowedUrl + "/" + id,
+                    Sha256 = id == "hash" ? new string('a', 64) : hash });
+            var flags = new List<bool>();
+            var assetFlags = new List<bool>();
+            var host = new Plugins.CompanionHost(async (optIn, token) =>
+            {
+                await RemoteCatalogClient.FetchSharedBytesAsync(optIn, token, (policy, ct) =>
+                {
+                    flags.Add(policy);
+                    return Task.FromResult(new byte[0]);
+                });
+                return catalog;
+            }, (url, digest, limit, optIn, token) =>
+            {
+                assetFlags.Add(optIn);
+                var wire = new ScriptedHandler(send => Answer(HttpStatusCode.OK, new MemoryStream(payload),
+                    url.EndsWith("/length", StringComparison.Ordinal) ? limit + 1L : payload.Length));
+                return RemoteCatalogClient.DownloadVerifiedAsync(url, digest, limit, wire, optIn, token);
+            });
+            var pane = new Modules.OptionsPane();
+            var action = new Modules.PaneAction();
+            var results = new Dictionary<string, string>();
+            var ids = new[] { "missing", "url", "hash", "length", "good" };
+            host.BeginModuleInit("fixture");
+            host.AddOptionsPane(pane);
+            host.BindSelectedDownloads<Plugins.PaneCatalogFixture.Batch>(action, Modules.CatalogKinds.Pack,
+                selection => new Plugins.PaneCatalogFixture.Batch(), (batch, id, bytes, error) =>
+                {
+                    results.Add(id, error == null && bytes != null && SecureDownload.Sha256Hex(bytes) == hash
+                        ? "verified" : bytes == null && error != null ? error.Message : "unexpected");
+                    return Task.CompletedTask;
+                }, batch => Task.FromResult("done"));
+            host.EndModuleInit();
+            RemoteCatalogClient.InvalidateShared();
+            try
+            {
+                host.CatalogClickFor(pane, action, () => ids, CancellationToken.None).RunAsync().GetAwaiter().GetResult();
+                host.FetchCatalogListingAsync(Modules.CatalogKinds.Pack).GetAwaiter().GetResult();
+                bool warm = flags.Count == 1 && flags[0];
+                RemoteCatalogClient.InvalidateShared();
+                host.DownloadCatalogItemAsync(Modules.CatalogKinds.Pack, "good").GetAwaiter().GetResult();
+                Check(warm && flags.Count == 2 && !flags[1] && string.Join(",", assetFlags) == "True,True,True,True,False",
+                    "catalog button transport: cold catalog and assets opt in, a warm read sends nothing and a later ordinary download withholds", ref failures, output);
+                Check(results["good"] == "verified" && results["missing"].Contains("No catalog pack"),
+                    "catalog button transport: a listed fixture reaches the receiver and a missing id returns no bytes", ref failures, output);
+                Check(results["url"].StartsWith("Asset URL is invalid", StringComparison.Ordinal),
+                    "catalog button transport: an out-of-repository URL returns no bytes", ref failures, output);
+                Check(results["hash"].Contains("SHA-256 verification"),
+                    "catalog button transport: a wrong hash returns no bytes", ref failures, output);
+                Check(results["length"] != "verified" && results["length"] != "unexpected" && results["length"] != results["hash"],
+                    "catalog button transport: an excessive declared size returns no bytes", ref failures, output);
+            }
+            finally { RemoteCatalogClient.InvalidateShared(); }
         }
 
         /// <summary>The exception a download ended with, waited for at most five seconds; null when it completed.</summary>

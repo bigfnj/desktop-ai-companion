@@ -64,12 +64,11 @@ Also on `ModuleInfo`: the oldest host the module will load on. The loader refuse
 Bump it for one of two reasons only: **the module calls an ABI member that host introduced**, or **the module
 produces output that older hosts would silently read differently without refusing it by name**. Not on every
 host release, or a module stops working on hosts that could have run it perfectly well. The second reason is
-rare and has one case so far: Companion Studio 1.6.1 asks
-for 1.13.0 because its converter now keeps Java hexadecimal floating-point literals and their original
-spelling, which hosts before 1.13.0 read differently and none refuses (N-studio-literal-feature-01 would turn
-that into a refusal by name and let the floor return to the first reason). Current values are a
-history of exactly those two reasons. The 1.0.0 rebase flattened it: every module asked for `1.0.0` at the rebase,
-because a mandatory clean install means no host older than that exists to refuse them. The history
+rare. Companion Studio 1.6.1 raised its floor to 1.13.0 when its converter began preserving hexadecimal
+floating-point spellings that older hosts could silently misread. Studio now declares `hex-literals` on each
+converted member that needs it. Hosts before 1.15.0 refuse that member by name, so Studio can again load on
+its 1.10.0 ABI floor. Existing untagged companions remain readable. At the 1.0.0 rebase every module
+asked for `1.0.0` because the mandatory clean install removed older hosts. The history
 restarted there, and nearly every shipped module has raised its floor since, each when it first called a
 member a newer host introduced, except Studio 1.6.1's raise for its output.
 [`module-authoring.md`](module-authoring.md#minhostversion) lists each raise with the member or output that

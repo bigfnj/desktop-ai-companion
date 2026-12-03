@@ -2553,10 +2553,26 @@ Assert-True (
 # copy, the one the panes read and "Check ... online" invalidates. The host's private copy had no TTL, so a pack
 # re-published mid-session failed its hash check until the module re-browsed; its volatile publish (F335) went
 # with it, and this invariant replaces that one.
+$catalogBindings = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.CatalogActions.cs') -Raw)
+$catalogMemberEnds = @("`n        public ", "`n        private ", "`n        internal ")
+$clickDispatch = Get-MethodBody $catalogBindings 'internal CatalogClick CatalogClickFor(' $catalogMemberEnds
+# The comparison must participate in the early refusal before a click can be constructed.
 Assert-True (
-    $petHostCodeHost -cnotmatch '_catalogCache' -and
-    ([regex]::Matches($petHostCodeHost, 'RemoteCatalogClient\s*\.FetchSharedAsync\(')).Count -ge 2 -and
-    $petHostCodeHost -cnotmatch 'RemoteCatalogClient\s*\.FetchAsync\('
+    $clickDispatch -cmatch 'CatalogBinding binding;\s*if \([^;{}]+\|\|\s*!SameCatalogOwner\(binding\.Owner, ModuleOwningPane\(pane\)\)\s*\|\|[^;{}]+\)\s*return null;' -and
+    $clickDispatch.IndexOf('return null;') -lt $clickDispatch.IndexOf('return new CatalogClick(')
+) 'catalog click dispatch refuses a missing or mismatched owner before granting a click'
+
+$catalogActionRow = Get-MethodBody $optionsWindowCodeHost 'private FrameworkElement BuildActionRow(' $catalogMemberEnds
+Assert-True (
+    $catalogActionRow.Contains('bool boundCatalogAction = _catalogHost?.IsBoundCatalogAction(action) == true;') -and
+    $catalogActionRow -cmatch 'btn\.Click \+= async delegate\s*\{\s*if \(boundCatalogAction && lifetime\.IsCancellationRequested\) return;\s*if \(!btn\.IsEnabled\) return;'
+) 'only a bound catalog action consults the view lifetime at the start of a click'
+
+Assert-True (
+    $catalogBindings -cmatch '_readCatalog = RemoteCatalogClient\.FetchSharedAsync;' -and
+    $petHostCodeHost -cmatch 'FetchCatalogItemsAsync\(string kind\)\s*\{\s*CatalogListing listing = await FetchCatalogListingAsync\(kind\)' -and
+    ([regex]::Matches($petHostCodeHost, 'await _readCatalog\(proxySignIn, token\)')).Count -eq 2 -and
+    $petHostCodeHost -cnotmatch '_catalogCache|RemoteCatalogClient\s*\.FetchAsync\('
 ) "both catalog verbs read RemoteCatalogClient's shared copy and the host keeps no catalog cache of its own"
 
 # The foreground process name comes from the snapshot entry that IS the foreground window (F329), and the
@@ -4782,7 +4798,7 @@ function Remove-PsLineComments {
 }
 $insightCatalogCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\RemoteCatalog.cs') -Raw)
 $insightAppVersionBody = Get-MethodBody $insightCatalogCode 'public static async Task<string> FetchAppVersionAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
-$insightSharedBody = Get-MethodBody $insightCatalogCode 'private static async Task<RemoteCatalog> FetchSharedAsync(bool proxySignIn, CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
+$insightSharedBody = Get-MethodBody $insightCatalogCode 'internal static async Task<RemoteCatalog> FetchSharedAsync(bool proxySignIn, CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 $insightFetchBody = Get-MethodBody $insightCatalogCode 'public static async Task<RemoteCatalog> FetchAsync(CancellationToken cancellationToken)' @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($insightAppVersionBody.Length -gt 0 -and $insightSharedBody.Length -gt 0 -and $insightFetchBody.Length -gt 0) (
     'catalog-insight: FetchAppVersionAsync, FetchSharedAsync and FetchAsync were located')
@@ -4936,18 +4952,18 @@ $fortunesIndexCode = Remove-LineComments (Get-Content -LiteralPath (
 $fortunesIndexProviderCode = Remove-LineComments (Get-Content -LiteralPath (
     Join-Path $repoRoot 'modules\Fortunes\engine\FortuneProvider.cs') -Raw)
 $indexStops = @("`n        private ", "`n        internal ", "`n        public ")
-$downloadBracketBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> DownloadPacksAsync()' $indexStops
+$downloadBracketBody = Get-MethodBody $fortunesIndexCode 'private PackDownloadBatch BeginPackDownload(IReadOnlyList<string> ids)' $indexStops
+$legacyDownload = Get-MethodBody $fortunesIndexCode 'private async Task<string> DownloadPacksAsync()' $indexStops
+$boundDownload = Get-MethodBody $catalogBindings 'public void BindSelectedDownloads<TBatch>(' $catalogMemberEnds
 $importBracketBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> ImportPacksAsync()' $indexStops
 Assert-True ($downloadBracketBody.Length -gt 0 -and $importBracketBody.Length -gt 0) 'DownloadPacksAsync and ImportPacksAsync exist and could be sliced out for their folder-write brackets'
-$dlTaken = $downloadBracketBody.IndexOf('IDisposable ownWrites = BeginOwnFolderWrites();', [StringComparison]::Ordinal)
-# The FIRST write, whichever form it takes: the repair through the importer, the create-new write, or a plain write.
-$dlWrites = @(@('ReplaceKeepingRefusedCopy(', 'await WriteNewPackAsync(', 'File.WriteAllBytesAsync(') |
-    ForEach-Object { $downloadBracketBody.IndexOf($_, [StringComparison]::Ordinal) } | Where-Object { $_ -ge 0 } | Sort-Object)
-$dlWrite = if ($dlWrites.Count -gt 0) { $dlWrites[0] } else { -1 }
-$dlRebuild = $downloadBracketBody.IndexOf('await RebuildEngineAsync(IndexChange.Packs);', [StringComparison]::Ordinal)
-$dlReleased = $downloadBracketBody.IndexOf('ownWrites.Dispose()', [StringComparison]::Ordinal)
-Assert-True ($dlTaken -ge 0 -and $dlWrite -gt $dlTaken -and $dlRebuild -gt $dlWrite -and $dlReleased -gt $dlRebuild) (
-    "Download holds the folder watcher off from before its first write until after its own rebuild (taken $dlTaken, write $dlWrite, rebuild $dlRebuild, released $dlReleased)")
+Assert-True ($downloadBracketBody.Contains('OwnWrites = BeginOwnFolderWrites()') -and
+    $downloadBracketBody.Contains('await RebuildEngineAsync(IndexChange.Packs);') -and $downloadBracketBody -cnotmatch '\.Dispose\(' -and
+    $fortunesIndexCode.Contains('if (OwnWrites != null) OwnWrites.Dispose();') -and
+    $legacyDownload -cmatch 'using \(PackDownloadBatch batch = BeginPackDownload\(ids\)\)' -and
+    $legacyDownload -cmatch 'await batch\.ReceiveAsync[\s\S]+return await batch\.FinishAsync\(\);' -and
+    $boundDownload -cmatch 'using \(TBatch batch = begin\(ids\)\)\s*\{[^{}]+try\s*\{[\s\S]+foreach \(string id in ids\)\s*\{[\s\S]+await receive\(batch, id, bytes, failure\);\s*\}\s*token\.ThrowIfCancellationRequested\(\);\s*\}\s*finally\s*\{\s*result = await finish\(batch\);\s*\}\s*return result;') (
+    'Download holds the folder watcher off from before its first write until after its own rebuild')
 $imTaken = $importBracketBody.IndexOf('ownWrites = BeginOwnFolderWrites();', [StringComparison]::Ordinal)
 $imWrite = $importBracketBody.IndexOf('FortuneFileImporter.Import(', [StringComparison]::Ordinal)
 $imRebuild = $importBracketBody.IndexOf('await RebuildEngineAsync(IndexChange.Packs);', [StringComparison]::Ordinal)
@@ -4992,7 +5008,7 @@ Assert-True ($watchPattern.Groups[1].Value -ceq $loaderPattern.Groups[1].Value -
 # red block, and answers nothing beside the button; the module self-test now drives a fetch that throws, and this
 # stays as the second layer on the catch's shape: its ARGUMENT and its empty answer are asserted, and the old blanket
 # prefix is gone from the method; comment-stripped, method-scoped, -cmatch.
-$catalogCheckBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> CheckPacksOnlineAsync()' $indexStops
+$catalogCheckBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> ShowPackListingAsync(Task<CatalogListing> clickedListing)' $indexStops
 Assert-True ($catalogCheckBody.Length -gt 0) 'CheckPacksOnlineAsync exists and could be sliced out for its failure wording'
 Assert-True (
     $catalogCheckBody -cmatch 'catch \(Exception ex\)\s*\{\s*ShowCatalogFailure\(ex, DateTime\.Now\);\s*return "";\s*\}' -and
@@ -5066,7 +5082,7 @@ $fpmHost = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 's
 $fpmQuery = Get-MethodBody $fpmHost 'public bool IsCompanionStoodDown(ICompanion pet)' $fpmStops
 Assert-True ($fpmQuery.Length -gt 0) 'CompanionHost.IsCompanionStoodDown could be sliced out (feature/fullscreen-per-monitor)'
 Assert-True (
-    $fpmHost -cmatch 'internal sealed class CompanionHost : IHost, ICompanionStandDown' -and
+    $fpmHost -cmatch 'internal sealed partial class CompanionHost : IHost, ICompanionStandDown' -and
     $fpmQuery.IndexOf('IsLivePet(p.Pet)') -ge 0 -and
     $fpmQuery.IndexOf('IsLivePet(p.Pet)') -lt $fpmQuery.IndexOf('p.Pet.IsStoodDownForFullscreen')
 ) 'the host answers ICompanionStandDown from the companion''s own stand-down, the one its speech is held on, for a live companion only'
@@ -5362,7 +5378,7 @@ Assert-True ($tqAsk.Length -gt 0 -and $tqDispose.Length -gt 0 -and $tqReassert.L
 # other module republishes; and the host's IHost implements it, so `host as ITrayQuestions` is never null on 1.6.0+.
 Assert-True ($tqContracts -cmatch 'public interface ITrayQuestions' -and $tqIHost -cnotmatch 'AskAsync' -and
     $tqRecordingHost -cnotmatch 'ITrayQuestions' -and
-    $tqHost -cmatch 'internal sealed class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions') (
+    $tqHost -cmatch 'internal sealed partial class CompanionHost : IHost, ICompanionStandDown, ITrayQuestions') (
     'tray-questions: ITrayQuestions is its own interface, not on IHost and not on RecordingHost, and the host implements it')
 
 # The answer completes asynchronously, so module code never runs inside the host's click handler or timer tick.
@@ -5519,8 +5535,8 @@ Assert-True ($crSettingSources -eq 1 -and
 Assert-True ($tqContracts -cmatch 'public interface ICatalogListing\s*\{\s*System\.Threading\.Tasks\.Task<CatalogListing> FetchCatalogListingAsync\(string kind\);' -and
     $tqIHost.Contains('FetchCatalogItemsAsync(string kind)') -and $tqIHost -cnotmatch 'FetchCatalogListingAsync' -and
     $tqRecordingHost -cnotmatch 'ICatalogListing' -and
-    $tqHost -cmatch 'internal sealed class CompanionHost : IHost,[^{]*\bICatalogListing\b' -and
-    $tqHost -cmatch 'public async System\.Threading\.Tasks\.Task<CatalogListing> FetchCatalogListingAsync\(string kind\)') (
+    $tqHost -cmatch 'internal sealed partial class CompanionHost : IHost,[^{]*\bICatalogListing\b' -and
+    $tqHost -cmatch 'public System\.Threading\.Tasks\.Task<CatalogListing> FetchCatalogListingAsync\(string kind\)') (
     'abi-pane-actions: ICatalogListing is its own interface, not on IHost and not on RecordingHost, and the host implements it')
 
 # ---- lane feature/host-fixes ----
@@ -5598,7 +5614,7 @@ Assert-True ($abiRefusal.Length -gt 0 -and $abiRead.Length -gt 0 -and $abiChange
     'abi180: the store''s gate and three verbs, and the runner''s migration and two token reads, were sliced')
 Assert-True ($tqContracts -cmatch 'public interface IHostCredentials\s*\{\s*HostCredentialReading ReadCredential\(string moduleId, HostCredentialId credential\);' -and
     $tqIHost -cnotmatch 'ReadCredential' -and $tqIHost -cnotmatch 'IHostCredentials' -and $tqRecordingHost -cnotmatch 'IHostCredentials' -and
-    $tqHost -cmatch 'internal sealed class CompanionHost : IHost,[^{]*\bIHostCredentials\b' -and
+    $tqHost -cmatch 'internal sealed partial class CompanionHost : IHost,[^{]*\bIHostCredentials\b' -and
     $tqHost -cmatch 'public HostCredentialReading ReadCredential\(string moduleId, HostCredentialId credential\)\s*\{\s*return CredentialStore\.Read\(moduleId, credential\);') (
     'abi180: IHostCredentials is its own interface, not on IHost and not on RecordingHost, and the host implements it through its store')
 $abiDeclaredAt = $abiRefusal.IndexOf('_declares((moduleId ?? "").Trim())', [StringComparison]::Ordinal)
@@ -8326,8 +8342,8 @@ Assert-True ($bld2Pane -cmatch 'string admitted = _seams\.AdmittedIdOf != null \
 # PROXY SIGN-IN ONLY FROM THE HOST'S OWN BUTTONS (N-audit-1106-387, revised 2026-11-28). --security-selftest asserts the
 # handler (credentials only when a call opts in) and the words for a withheld sign-in; this asserts WHO opts in, which no
 # self-test reaches without pressing a real button: each pane's one Check fetch and one Install/Update download pass
-# proxySignIn: true, nothing else in src does (the launch checks, the module catalog verbs, the pane dispatcher that runs
-# module buttons), and no ambient mark exists (an AsyncLocal reached every module action and could outlive it). On
+# proxySignIn: true. The three additional sites are the scoped catalog listing, catalog lookup and asset download.
+# The module receives results and never inherits an ambient permission.
 # comment-stripped sources. WITNESS first: each pane's press paths were found. Re-pointed at the bl/c merge
 # (N-shipped-shimeji-tick-01): the Companions pane downloads a tick variant's members and the classic file through one
 # asset loop, so its one download names asset.Url and asset.Sha256.
@@ -8348,7 +8364,8 @@ foreach ($bld2File in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src') -Re
     $bld2OptIns += [regex]::Matches((Remove-LineComments (Get-Content -LiteralPath $bld2File.FullName -Raw)), 'proxySignIn: true').Count
 }
 $bld2Secure = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\SecureDownload.cs') -Raw)
-Assert-True ($bld2OptIns -eq 4 -and $bld2Secure.IndexOf('AsyncLocal', [StringComparison]::Ordinal) -lt 0) (
+$buttonOptIns = [regex]::Matches($catalogBindings, 'proxySignIn: true').Count
+Assert-True ($bld2OptIns -eq 7 -and $buttonOptIns -eq 3 -and $catalogBindings -cnotmatch 'AsyncLocal' -and $bld2Secure.IndexOf('AsyncLocal', [StringComparison]::Ordinal) -lt 0) (
     'lane bl/d r2: nothing else in src opts in to the proxy sign-in, and no ambient mark exists (N-audit-1106-387)')
 
 # THE SESSIONS ROW IS FED THE TICK'S SCREEN READ (N-audit-1106-108). --module-selftest=agentflow asserts the row's words for
@@ -8373,13 +8390,13 @@ Assert-True ($bld2Flow -cmatch 'if \(sawPanel && !sawBlind\) screenPrompts = pas
 # DecidePackWrite against the files SHOWN, leaves what it must, repairs through the importer, and writes a new pack only
 # create-new; Available online labels the repair rows from what CacheMissingPacks recorded. Comment-stripped. WITNESS first.
 $bld2Fort = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'modules\Fortunes\FortunesModule.cs') -Raw)
-$bld2Download = Get-MethodBody $bld2Fort 'private async Task<string> DownloadPacksAsync()'
+$bld2Download = Get-MethodBody $bld2Fort 'private PackDownloadBatch BeginPackDownload(IReadOnlyList<string> ids)'
 $bld2Listing = Get-MethodBody $bld2Fort 'private IReadOnlyList<ListItem> LoadAvailablePackItems()'
 $bld2Cache = Get-MethodBody $bld2Fort 'private int CacheMissingPacks(IReadOnlyList<CatalogItem> items)'
 Assert-True ($bld2Download.Length -gt 0 -and $bld2Listing.Length -gt 0 -and $bld2Cache.Length -gt 0 -and
              [regex]::Matches($bld2Download, 'DecidePackWrite\(').Count -eq 1) (
     'lane bl/d r2: WITNESS DownloadPacksAsync, LoadAvailablePackItems and CacheMissingPacks were found, the download deciding in one place')
-Assert-True ($bld2Download -cmatch 'PackWrite write = DecidePackWrite\(item\.Id, directory, shown, out leftReason\);\s*if \(write == PackWrite\.Leave\)\s*\{[^}]*continue;\s*\}\s*if \(write == PackWrite\.Replace\)\s*\{\s*string listed = shown\[item\.Id\];\s*RepairResult repair = await Task\.Run\(delegate \{ return ReplaceKeepingRefusedCopy\(bytes, item\.Id, directory, listed, _shutdown\.Token\); \}\);\s*if \(!repair\.Replaced\)\s*\{[^}]*continue;\s*\}[^}]*\}\s*else\s*await WriteNewPackAsync\(destination, bytes, _shutdown\.Token\);' -and
+Assert-True ($bld2Download -cmatch 'PackWrite write = DecidePackWrite\(id, directory, shown, out leftReason\);\s*if \(write == PackWrite\.Leave\)\s*\{[^}]*return;\s*\}\s*if \(write == PackWrite\.Replace\)\s*\{\s*string listed = shown\[id\];\s*RepairResult repair = await Task\.Run\(delegate \{ return ReplaceKeepingRefusedCopy\(bytes, id, directory, listed, _shutdown\.Token\); \}\);\s*if \(!repair\.Replaced\)\s*\{[^}]*return;\s*\}[^}]*\}\s*else\s*await WriteNewPackAsync\(destination, bytes, _shutdown\.Token\);' -and
              $bld2Download.IndexOf('File.WriteAllBytesAsync(', [StringComparison]::Ordinal) -lt 0 -and
              $bld2Listing -cmatch 'Detail = _refusedOnDisk\.ContainsKey\(pack\.Id\) \? RefusedOnDiskDetail : detail,' -and
              $bld2Cache -cmatch 'foreach \(KeyValuePair<string, string> shown in RefusedOnDisk\(_availablePacks, FortunePaths\.FortunesDir\)\)\s*_refusedOnDisk\[shown\.Key\] = shown\.Value;') (

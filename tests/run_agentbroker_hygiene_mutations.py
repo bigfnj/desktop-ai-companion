@@ -551,8 +551,8 @@ D2_R3_WITNESSES = (
               'new[] { "BusyTimestamp", "BusyAt_missing_for_test", "AdapterBusyTimestamp" }', 1),),
             "WAITING_BUSY_EPISODE_FIELD_SETUP: BusyAt_missing_for_test"),
     Witness("a10-scope-schema-nullability-omitted", "tools/AgentBroker.Worker/BrokerTools.cs", "worker", ("--instructions-only",),
-            (('SessionAddress? afterAddress = null, string? scope = "federated")',
-              'SessionAddress? afterAddress = null, string scope = "federated")', 1),),
+            (('SessionAddress? afterAddress = null, string? scope = "federated"',
+              'SessionAddress? afterAddress = null, string scope = "federated"', 1),),
             "LIST_SESSIONS_SCOPE_SCHEMA: real tools/list publishes optional nullable string scope and its default/local behavior"),
 )
 
@@ -614,7 +614,7 @@ A10_DIRECTORY_SCOPE_WITNESSES = (
             (("        if (afterAddress is not null) Run(() => { afterAddress.Validate(); return true; });\n", "        if (afterAddress is not null) Run(() => { afterAddress.Validate(); return true; });\n        if (scope == \"local\") afterAddress = null;\n", 1),),
             "LIST_SESSIONS_LOCAL_SCOPE_PAGINATION: a bounded local scan returns all nineteen ordered addresses once across two pages"),
     Witness("a10-default-local", "tools/AgentBroker.Worker/BrokerTools.cs", "worker", ("--list-sessions-scope-only",),
-            (("SessionAddress? afterAddress = null, string? scope = \"federated\")", "SessionAddress? afterAddress = null, string? scope = \"local\")", 1),),
+            (("SessionAddress? afterAddress = null, string? scope = \"federated\"", "SessionAddress? afterAddress = null, string? scope = \"local\"", 1),),
             "LIST_SESSIONS_DEFAULT_FEDERATED: omitting scope fetches the paired directory and includes its row"),
     Witness("a10-federated-injected-clock-ignored", "tools/AgentBroker.Worker/BrokerRuntime.cs", "worker", ("--list-sessions-scope-only",),
             (("                        var peerNow = Now;\n", "                        var peerNow = DateTimeOffset.UtcNow;\n", 1),),
@@ -833,7 +833,10 @@ F18_V3_PROSPECTIVE_WITNESSES = (
     Witness('channel-local-only-waits-omitted', 'tools/AgentBroker.Worker/McpChannelBridge.cs', 'worker', ('--channel-only',), (('Wait data is local.', 'Wait data is shared.', 1),), 'CARD_CHANNEL_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data'),
     Witness('card-churn-budget-omitted', 'tools/AgentBroker.Worker/BrokerInstructions.cs', 'worker', ('--instructions-only',), (('At remainingReplies 0, send with the same conversationId; replies count hops.', 'Keep using replies.', 1),), 'CARD_CHURN_AND_BUDGET: the card says how to recover from a changed incarnation and from a spent reply budget'),
     Witness('card-wait-for-receipt-waits-description-omitted', 'tools/AgentBroker.Worker/BrokerTools.cs', 'worker', ('--instructions-only',), (('     Description("Wait up to timeoutSeconds (0..25, default 20) for the outcome of a message your session sent. Returns its receipt without text as soon as it is Delivered, Held, Refused, Expired or Uncertain, or the current receipt when the deadline passes. readAt is the broker\'s read time; updatedAt with reason recipient_receipt or reply_receipt is the recipient acknowledgement time. busySince is the first fresh busy observation from a local directory or native adapter, including a queued or Submitted message; it proves observed activity, not execution progress. Acknowledgement appears here or in get_message_receipt, not as incoming mail. Delivered means receipt, not work completion. This uses the sender\'s one receipt wait (wait_in_progress), which may run beside its incoming wait, and renews it. Local-only waits may include observed reasons, source, firstAt, lastAt and count; this process-local metadata resets on worker restart and proves neither delivery nor progress.")]', '     Description("Wait up to timeoutSeconds (0..25, default 20) for the outcome of a message your session sent. Returns its receipt without text as soon as it is Delivered, Held, Refused, Expired or Uncertain, or the current receipt when the deadline passes. readAt is the broker\'s read time; updatedAt with reason recipient_receipt or reply_receipt is the recipient acknowledgement time. busySince is the first fresh busy observation from a local directory or native adapter, including a queued or Submitted message; it proves observed activity, not execution progress. Acknowledgement appears here or in get_message_receipt, not as incoming mail. Delivered means receipt, not work completion. This uses the sender\'s one receipt wait (wait_in_progress), which may run beside its incoming wait, and renews it.")]', 1),), 'CARD_LOCAL_WAITS_DESCRIPTIONS: tools/list describes local observed wait reasons, source, first/last times and counts, restart reset and no delivery or progress claim'),
-    Witness('card-get-message-receipt-waits-description-omitted', 'tools/AgentBroker.Worker/BrokerTools.cs', 'worker', ('--instructions-only',), (('     Description("Look up a message receipt involving your authenticated broker. Once its deadline passes, an Accepted or Held message reads as Expired, and a Submitted one as Uncertain, at once. Once a message sent from this workstation is Delivered or Refused its receipt keeps the status, addresses and times without its text (textBytes null). The text is left out unless includeText is true; textBytes is its UTF-8 length and readAt the broker\'s time of reading. A delivered receipt does not establish that the agent completed the requested work. To wait for a receipt instead of polling, use wait_for_receipt. Local-only waits may include observed reasons, source, firstAt, lastAt and count; this process-local metadata resets on worker restart and proves neither delivery nor progress.")]', '     Description("Look up a message receipt involving your authenticated broker. Once its deadline passes, an Accepted or Held message reads as Expired, and a Submitted one as Uncertain, at once. Once a message sent from this workstation is Delivered or Refused its receipt keeps the status, addresses and times without its text (textBytes null). The text is left out unless includeText is true; textBytes is its UTF-8 length and readAt the broker\'s time of reading. A delivered receipt does not establish that the agent completed the requested work. To wait for a receipt instead of polling, use wait_for_receipt.")]', 1),), 'CARD_LOCAL_WAITS_DESCRIPTIONS: tools/list describes local observed wait reasons, source, first/last times and counts, restart reset and no delivery or progress claim'),
+    Witness('card-get-message-receipt-waits-description-omitted', 'tools/AgentBroker.Worker/BrokerTools.cs', 'worker', ('--instructions-only',),
+            (('To wait for a receipt instead of polling, use wait_for_receipt. Local-only waits may include observed reasons, source, firstAt, lastAt and count; this process-local metadata resets on worker restart and proves neither delivery nor progress.',
+              'To wait for a receipt instead of polling, use wait_for_receipt.', 1),),
+            'CARD_LOCAL_WAITS_DESCRIPTIONS: tools/list describes local observed wait reasons, source, first/last times and counts, restart reset and no delivery or progress claim'),
 )
 
 
@@ -1614,9 +1617,10 @@ NATIVE_R1_GRACE_WITNESSES = (
             "UNCERTAIN_NOTICE_GRACE_NEVER_SETTLES: with no other write, an unsettled native-cause advisory is admitted at exactly the grace, not a second before"),
     Witness("native-r1-grace-admitted-withdrawn", STORE, "core", NOTICE_GROUP,
             (("            // The answer is what the store now holds: for a Delivered or Refused message this broker sent, a tombstone.\n"
-              "            messages[index] = next; Commit(state with { Messages = messages }); return Stored(messageId, null, out _)!;\n",
+              "            messages[index] = next;\n",
               "            // The answer is what the store now holds: for a Delivered or Refused message this broker sent, a tombstone.\n"
-              "            messages[index] = next; messages.RemoveAll(r => r.Message.Id == SenderNoticeId(previous)); Commit(state with { Messages = messages }); return Stored(messageId, null, out _)!;\n", 1),),
+              "            messages[index] = next;\n"
+              "            messages.RemoveAll(r => r.Message.Id == SenderNoticeId(previous));\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_SETTLE_AFTER: an advisory admitted at the grace stays historical when the recipient settles a second later"),
     Witness("native-r1-grace-scope-widened", STORE, "core", NOTICE_GROUP,
             (("        source.Status == MessageStatus.Uncertain && source.Reason is { } reason &&\n"
@@ -2217,13 +2221,13 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 15, ("core", ("--peer-receipt-only",)): 22,
                    ("core", ("--commit-timing-only",)): 9, ("worker", ("--receipt-wait-only",)): 24,
                    # A10 re-pinned 11/23/37: E/lanes/D2/r2/checks focused scope/instructions/pagination receipts; 10/23/36 is historical.
-                   ("worker", ("--list-sessions-scope-only",)): 11, ("worker", ("--pagination-only",)): 37,
-                   ("worker", ("--instructions-only",)): 24, ("worker", ("--recovery-guidance-only",)): 38,
+                   ("worker", ("--list-sessions-scope-only",)): 12, ("worker", ("--pagination-only",)): 39,
+                   ("worker", ("--instructions-only",)): 30, ("worker", ("--recovery-guidance-only",)): 38,
                    ("worker", ("--first-contact-only",)): 43,
                    ("worker", ("--directory-stop-core-only",)): 3, ("worker", ("--directory-host-stop-only",)): 3,
                    ("worker", ("--directory-stop-only",)): 6, ("worker", ("--reply-only",)): 21,
                    ("worker", ("--reply-runtime-only",)): 4,
-                   ("worker", ("--channel-only",)): 39,
+                   ("worker", ("--channel-only",)): 40,
                    # 1.10.1: 80 at e398eba2 plus UNCERTAIN_NOTICE_REOPEN_PAST_RETENTION (measured 81 on the fixed source).
                    # 1.10.6 lane N round 1: 81 plus the 18 Grace checks (17 graded labels and the clean-reopen witness),
                    # derived from the added Check() calls, to be measured by the round's healthy baseline.
@@ -3226,15 +3230,28 @@ WITNESSES += tuple(
         ("sender-refusal-cache-capacity", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
          'decisions.Count >= 64', 'decisions.Count >= 65',
          "ADMISSION_SENDER_REFUSAL_BOUND: the cache retains a recent refusal and evicts its oldest after 64 identities"),
-        # The synthetic lifetime can never identify this process. The selected verifier and product
-        # composition omissions below always refuse; the checks must still observe the missing step.
+        ("sender-refusal-cache-state", "tools/AgentBroker.Worker/Adapters/CodexEnrollmentPublisherCache.cs",
+         'cache = SenderPublisherCache.Hit;', 'cache = SenderPublisherCache.Miss;',
+         "SENDER_REFUSAL_CACHE_STATE: each original refusal records its coarse route and cache outcome once, including a cache hit"),
+        # Fail closed before the composed verifier can observe the live image.
         ("sender-wiring-process-binding", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
-         'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers);',
-         'return verify is not null && ((peer.ProcessId == Environment.ProcessId && peer.StartFileTime == 1) || VerifyRunningSenderImage(peer, verify, publishers));',
+         'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
+         'return observeCache is null && verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
+         "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
+        # DECISIONS 93: the permissive form of the same wiring, restored from before d60e069b and re-pointed for observeCache.
+        # Trusting this process's stale-lifetime image without verifying it must fail the binding check.
+        ("sender-wiring-stale-image-trusted", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'return verify is not null && VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
+         'return verify is not null && ((peer.ProcessId == Environment.ProcessId && peer.StartFileTime == 1) || VerifyRunningSenderImage(peer, verify, publishers, observeCache));',
+         "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
+        # A lifetime mismatch ends before the cache. The refusal must report that boundary accurately.
+        ("sender-refusal-stale-cache", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
+         'if (created == 0 || CodexImageFile.Created(process) != created) return false;',
+         'if (created == 0 || CodexImageFile.Created(process) != created) { observeCache?.Invoke(SenderPublisherCache.Miss); return false; }',
          "ADMISSION_SENDER_PROCESS_BINDING: an openable current image with a stale process lifetime never reaches the publisher"),
         ("sender-wiring-selected-verifier", "tools/AgentBroker.Worker/Adapters/WindowsCodexEnrollmentEvidence.cs",
-         'VerifyRunningSenderImage(peer, verify, publishers);',
-         'VerifyRunningSenderImage(peer, peer.ProcessId == Environment.ProcessId ? (_, _) => false : verify, publishers);',
+         'VerifyRunningSenderImage(peer, verify, publishers, observeCache);',
+         'VerifyRunningSenderImage(peer, peer.ProcessId == Environment.ProcessId ? (_, _) => false : verify, publishers, observeCache);',
          "ADMISSION_SENDER_SELECTED_SIGNER: the current process reaches the selected Authenticode check and is refused"),
         ("sender-wiring-product-reader", "tools/AgentBroker.Worker/Adapters/WindowsClaudePublicImageTrust.cs",
          'observed = System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName',
@@ -3254,7 +3271,7 @@ WITNESSES += tuple(
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 91
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 94
 
 MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
 WITNESSES += (

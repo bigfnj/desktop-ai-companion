@@ -42,3 +42,4 @@ try {
 finally { Complete-OwnedTestTree $scratch $parent $failed }
 Check (-not (Test-Path -LiteralPath $scratch)) 'CRITERIA_FIXTURE_REMOVED'
 Write-Output "CriteriaSourceChecks=$checks"
+exit 0

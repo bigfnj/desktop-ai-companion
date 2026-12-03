@@ -101,6 +101,20 @@ namespace DesktopAICompanion.AgentFlow
                         pass.CodexPromptCountKnown == complete && pass.VisibleCodexApprovalCount == 0);
                 }
             }
+
+            // One readable card marks the panel as read; the other card still makes its total unknown.
+            var partialPanel = new FakeCdpServer.Target
+            {
+                Id = "synthetic-partial", Url = url,
+                EvaluateResult = """{"cards":[{"card":"first-card","options":["Synthetic option"]},{"card":"second-card","options":[]}]}"""
+            };
+            using (var server = new FakeCdpServer(new[] { partialPanel }))
+            {
+                var pass = new SweepPass(server.Port, false, false, false, null, null);
+                SweepOnce(server.Port, pass, null, 1500, out _, out _);
+                probe.Check("BROKER_PROMPT_CENSUS_UNREADABLE_CARD: a partially readable panel has an unavailable total",
+                    pass.VisibleCodexApprovalCount == 1 && !pass.CodexPromptCountKnown && partialPanel.ClickedCards.Count == 0);
+            }
         }
     }
 }
