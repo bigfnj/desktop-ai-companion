@@ -1774,7 +1774,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 if (value.IndexOf('\u00a0') >= 0 && DecimalConstant.IsMatch(value.Trim()))
                     Fail(owner, "TICK_NBSP_DECIMAL: member '" + _member + "', attribute '" + attribute.QualifiedName
                         + "' contains U+00A0 around a decimal. Supported hosts read it as different types."
-                        + " Remove the non-breaking spaces if you intended a number.");
+                        + " Remove all surrounding whitespace if you intended a number.");
             }
 
             private XElement ParameterValue(string tag, ShimejiSourceAttribute attribute, ShimejiSourceElement owner)

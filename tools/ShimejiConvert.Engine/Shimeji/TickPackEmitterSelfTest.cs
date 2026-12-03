@@ -1385,21 +1385,22 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
         private static void NbspDecimalCompatibility()
         {
+            const string mixedPadding = "\u20092\u00a0";
             foreach (string site in new[] { "act", "child", "behaviour" })
                 foreach (string name in new[] { "TargetX", "Speed" })
-                    foreach (string value in new[] { "\u00a02", "2\u00a0", "\u00a02\u00a0", " \u00a0 -2.5e+3D \u00a0 ", "+.5F\u00a0" })
+                    foreach (string value in new[] { "\u00a02", "2\u00a0", "\u00a02\u00a0", " \u00a0 -2.5e+3D \u00a0 ", "+.5F\u00a0", mixedPadding })
                         using (var fixture = new Fixture())
                         {
                             SetLiteralAtSite(fixture, site, name, value);
                             Refusal(fixture, "TICK_NBSP_DECIMAL: member 'A', attribute '" + name + "' contains U+00A0");
                             Require(!Directory.Exists(fixture.Output), "a refused padded decimal left a partial pack");
                         }
-            CheckRawLiterals(new[] { "2", " 2 ", "\u00a0two\u00a0", "2\u00a03", "\u00a02e+", "\u00a0NaN", "Infinity\u00a0" }, false);
+            CheckRawLiterals(new[] { mixedPadding.Trim(), " 2 ", "\u00a0two\u00a0", "2\u00a03", "\u00a02e+", "\u00a0NaN", "Infinity\u00a0" }, false);
             using (var fixture = new Fixture())
             {
                 XDocument actions = BuildActions();
-                // Mute drops the leading slash. The value that reaches the host has NBSP at its edge.
-                actions.Root.Element("ActionList").Add(Embedded("Hush", "Mute", A("Sound", "/\u00a02")));
+                // Mute drops the slash. Removing just NBSP would leave the thin space for older hosts to trim.
+                actions.Root.Element("ActionList").Add(Embedded("Hush", "Mute", A("Sound", "/" + mixedPadding)));
                 fixture.Member("B");
                 fixture.Write("img/B/conf/actions.xml", actions.ToString());
                 fixture.Write("img/B/conf/behaviors.xml", BuildBehaviors().ToString());
@@ -1408,6 +1409,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 string error = members.Single(m => m.Name == "B").Error;
                 Require(error != null && error.Contains("TICK_NBSP_DECIMAL: member 'B', attribute 'Sound' contains U+00A0"),
                     "wrong member or attribute for the normalized Mute value: " + error);
+                Require(error.EndsWith("Remove all surrounding whitespace if you intended a number.", StringComparison.Ordinal),
+                    "the mixed-padding remedy must cover the thin space as well as U+00A0: " + error);
             }
             using (var fixture = new Fixture())
             {
