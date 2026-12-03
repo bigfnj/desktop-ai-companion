@@ -346,8 +346,8 @@ jobs:
     name: Leak soak (manual)
     # Opt-in only. The soak drives the real app and asserts that OS handle/GDI/USER/private-byte growth stays
     # bounded, which needs a genuine window station and makes it the flakiest assertion available on a hosted
-    # runner -- so it must not gate every PR. The release checklist runs it locally before a tag; this job
-    # exists so it is reachable in CI when a maintainer wants it.
+    # runner -- so it must not gate every PR. The release checklist (step 4) requires this job to pass on each
+    # release's version commit, dispatched by hand; a push or a tag never starts it.
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 30

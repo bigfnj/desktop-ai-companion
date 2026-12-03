@@ -68,26 +68,31 @@ To cut a release:
    waiting module appears in both lists; any other module in either list is a real break (until
    N-bd-converter-1-02 a mismatch hid every stale payload behind it). Hit for real on
    2026-09-10 cutting v1.1.0 with aibrain 1.1.0 waiting on it.
-4. **Run the leak soak locally** and check the growth numbers:
-   `.\tests\runtime-resource-soak.ps1` → expect `"Result": "PASS"`. The figure that
+4. **Dispatch the leak soak on the version commit** and check the growth numbers. For every release, dispatch
+   `build.yml` on the selected version commit and require its **Leak soak (manual)** job to pass (1.15.0:
+   `gh workflow run build.yml --ref master` once the version commit was master's head, then the run's head SHA
+   checked against it). The job runs only on `workflow_dispatch`, so a push or a tag never starts it by
+   itself; it runs `.\tests\runtime-resource-soak.ps1` on a `windows-2025` runner (`build.yml` lines 345-372).
+   Use `.\tests\runtime-resource-soak.ps1` for an additional local run when needed → expect
+   `"Result": "PASS"`. The figure that
    matters is **`SettledGrowth`**, not `Growth`: `Handles`/`GdiObjects`/`UserObjects` measured after a
    forced `GC` → `WaitForPendingFinalizers` → `GC`, compared between the first post-warm-up sample
    and the last. The bound is 16 each PER SETTLED INTERVAL (the cycles between two settled samples, 40 by
    default), multiplied by the number of intervals the run observed (`runtime-resource-soak.ps1` lines
    434-454), so the 1.15.0 run's cycles 40 to 120 were held to 32 each, not 16; quote the bound the run
-   applied, not the default. `PrivateBytes` is still judged on the raw samples (under 64 MiB, 67,108,864
-   bytes).
+   applied, not the default. `PrivateBytes` is still judged on the raw samples: `Growth.PrivateBytes` over the
+   whole sampling window, at most 64 MiB (67,108,864 bytes; the check fails only above it, `runtime-resource-soak.ps1` line 505).
 
-   Record `SettledGrowth` in the release notes, **not** `Growth`. The raw `Growth` numbers are a
+   Record `SettledGrowth` for handles, GDI and USER objects, and `Growth.PrivateBytes` for the sampling window,
+   in the release notes; never the raw `Growth` of the three counters. The raw `Growth` numbers are a
    sawtooth — `Bitmap`, `Font`, `Icon` and `Form` release their native handles only when a finalizer
    runs — and on one unchanged build GDI came out +81, +206, −22 and −3 depending purely on run
    length. See BUG-004 in [`ISSUES-post-1.0.0.md`](ISSUES-post-1.0.0.md); the pre-1.0.0 "GDI −24" baseline in
    [`HISTORY-pre-1.0.0.md`](HISTORY-pre-1.0.0.md) is one of those coin flips, not a target. This is the only gate that catches an
    undisposed HWND, Bitmap, Font or Icon: it drives the app from outside and watches the OS counters, so no
-   in-process self-test substitutes for it. It is deliberately not in the blocking CI path (it needs a real
-   window station, and growth thresholds flake on a headless runner) — run it here, or trigger the
-   **resource-soak** job via workflow dispatch. Record the numbers in the release notes so the next release
-   has something to compare against.
+   in-process self-test substitutes for it. It is deliberately not in the blocking push path (it needs a real
+   window station, and growth thresholds flake on a headless runner), which is why it is a dispatched job.
+   Record the numbers in the release notes so the next release has something to compare against.
    Then **run the fullscreen stand-down probe**, which belongs here for the same reasons as the
    soaks (an interactive desktop, ~20s, and it puts a fullscreen window up):
    `dotnet run --project tests\fullscreen-standdown-probe\walkcount.csproj -c Release -- standdown <exe> <dataRoot>`
@@ -105,19 +110,24 @@ To cut a release:
 
    Then **run the module-window soak WHEN the release changes how a module window opens, closes, decodes
    images or runs timers**: the controls and handles it creates when it opens and releases when it closes, the
-   images it decodes or caches for display, the timers it starts, or the host code that opens and closes module
-   windows. Today the soak drives Companion Studio, so in practice that means `modules/PetStudio` window code,
-   or converter code its window runs on every re-analyze, that does one of those four things. A change that
-   does none of them does not trigger it, even inside the window: what the analyzer accepts (a feature name or
-   a validation rule, such as 1.15.0's `hex-literals` token), an import-only path, a pane, the catalog. When it
-   does not run, say so in the release notes' Release checks section with the reason, as 1.15.0 did.
-   Owner decision 2026-12-03, after reading the record: the one leak a window soak has ever found was found by
-   a purpose-built soak, run because that window had just changed (Companion Studio re-decoding its sprite
-   sheet on every debounced re-analyze while you typed, before 1.0.0; `HISTORY-pre-1.0.0.md` and
-   `ISSUES-pre-1.0.0.md`); run on every release since, the committed soak produced one false alarm (its old
-   private-byte bound sat inside its own noise, N-release-150-01 in `HISTORY-post-1.0.0.md`) and no finding,
-   at the cost of the owner's desktop each time. The leak soak above stays on every release; its
-   resource-soak dispatch runs it on a GitHub runner at no desktop cost.
+   images it decodes or caches for display, or the timers it starts. Today the soak drives Companion Studio, so
+   in practice that means `modules/PetStudio` window code, or converter code its window runs on every
+   re-analyze, that does one of those things. The soak constructs Studio's window directly with a recording
+   host, loads an existing companion's XML (blue_sheep), analyzes it, selects a node, shows the window and
+   closes it; it never clicks Import (`tests/DesktopAICompanion.WindowSoak/Program.cs` lines 45-51 and
+   508-543). Changes to the conversion command alone do not exercise this soak's existing-XML scenario. For a
+   changed window path, identify the window operations and companion input the run should cover. A change to
+   what the analyzer accepts (a feature name or a validation rule, such as 1.15.0's `hex-literals` token) holds
+   no window resource, and a pane-only or catalog-only change does not by itself require this soak. If the host
+   code that launches module windows changed, the harness constructs Studio directly, so a pass is evidence
+   about the module window, not the host launcher; check the launcher in the real app. When the soak does not
+   run, say so in the release notes' Release checks section with the reason, as 1.15.0 did.
+   Before 1.0.0, an open-and-close soak found that Companion Studio decoded its sprite sheet again after edits.
+   Handles stayed flat and no window remained rooted (`HISTORY-pre-1.0.0.md`, af6dff24e; the committed harness
+   came after it, `ISSUES-pre-1.0.0.md`). A later release recorded a false alarm from the committed soak's
+   private-byte threshold; four comparison runs passed (N-release-150-01, `HISTORY-post-1.0.0.md`). The 1.14.0
+   release deferred its desktop soak. These results informed the owner's December 3 (2026) decision to run the
+   desktop soak conditionally. The leak soak above stays on every release.
    `.\tests\module-window-soak.ps1` → expect `RESULT=PASS`. The soak above cannot reach a module window at
    all — it drives the shipped app from outside and the app's churn loop never opens one — so this is the only
    check covering a module's own HWNDs, Bitmaps and decoded sprites. It judges private bytes by their slope over
