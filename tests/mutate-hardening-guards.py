@@ -3606,9 +3606,8 @@ CASES = (
     (
         "fortunes-index: Download releases the folder watcher before its own rebuild",
         FORTUNES_MODULE,
-        b"                await RebuildEngineAsync(IndexChange.Packs);   // the new packs join the pool (and the smart index) right away\n",
-        b"                ownWrites.Dispose();\n"
-        b"                await RebuildEngineAsync(IndexChange.Packs);   // the new packs join the pool (and the smart index) right away\n",
+        b"OwnWrites = BeginOwnFolderWrites()",
+        b"OwnWrites = null",
         "Download holds the folder watcher off from before its first write until after its own rebuild",
     ),
     # Import stops taking the bracket at all.
@@ -7375,8 +7374,8 @@ CASES = (
     # N-audit-1106-216: Download selected writes over a refused pack in place again; Available online stops labelling it.
     ('lane bl/d r2: Download selected overwrites a refused pack in place (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
-     b'                        if (write == PackWrite.Leave)\n',
-     b'                        if (false)\n',
+     b'                    if (write == PackWrite.Leave)\n',
+     b'                    if (false)\n',
      'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
     ('lane bl/d r2: Available online lists a refused pack as an ordinary download (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
@@ -7386,14 +7385,14 @@ CASES = (
     # Point 6 (Codex bdd89f78): a new pack is written in place again instead of create-new.
     ('lane bl/d rw2 point 6: Download selected writes a new pack over whatever appeared (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
-     b'                            await WriteNewPackAsync(destination, bytes, _shutdown.Token);\n',
-     b'                            await File.WriteAllBytesAsync(destination, bytes, _shutdown.Token);\n',
+     b'                        await WriteNewPackAsync(destination, bytes, _shutdown.Token);\n',
+     b'                        await File.WriteAllBytesAsync(destination, bytes, _shutdown.Token);\n',
      'lane bl/d r2: Download selected repairs a pack on disk through the importer'),
     # Round 4 (Codex d4443cdc, point b): the repair reads the live set again instead of the digests shown at the press.
     ('lane bl/d r4: Download selected reads the live digest set during its downloads (N-audit-1106-216)',
      os.path.join(REPO, "modules", "Fortunes", "FortunesModule.cs"),
-     b'                Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);\n',
-     b'                Dictionary<string, string> shown = (Dictionary<string, string>)_refusedOnDisk;\n',
+     b'            Dictionary<string, string> shown = ShownDigestsOf(pending, _refusedOnDisk);\n',
+     b'            Dictionary<string, string> shown = (Dictionary<string, string>)_refusedOnDisk;\n',
      'lane bl/d r2: Download selected binds each repair to the digest shown when it was pressed'),
     # ---- lane bl/f ----
     # The Teams caption reader focuses the region it reads before each read: something a meeting participant could see.

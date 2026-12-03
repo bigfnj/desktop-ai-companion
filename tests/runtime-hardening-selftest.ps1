@@ -4928,18 +4928,17 @@ $fortunesIndexCode = Remove-LineComments (Get-Content -LiteralPath (
 $fortunesIndexProviderCode = Remove-LineComments (Get-Content -LiteralPath (
     Join-Path $repoRoot 'modules\Fortunes\engine\FortuneProvider.cs') -Raw)
 $indexStops = @("`n        private ", "`n        internal ", "`n        public ")
-$downloadBracketBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> DownloadPacksAsync()' $indexStops
+$downloadBracketBody = Get-MethodBody $fortunesIndexCode 'private PackDownloadBatch BeginPackDownload(IReadOnlyList<string> ids)' $indexStops
+$legacyDownload = Get-MethodBody $fortunesIndexCode 'private async Task<string> DownloadPacksAsync()' $indexStops
 $importBracketBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> ImportPacksAsync()' $indexStops
 Assert-True ($downloadBracketBody.Length -gt 0 -and $importBracketBody.Length -gt 0) 'DownloadPacksAsync and ImportPacksAsync exist and could be sliced out for their folder-write brackets'
-$dlTaken = $downloadBracketBody.IndexOf('IDisposable ownWrites = BeginOwnFolderWrites();', [StringComparison]::Ordinal)
-# The FIRST write, whichever form it takes: the repair through the importer, the create-new write, or a plain write.
-$dlWrites = @(@('ReplaceKeepingRefusedCopy(', 'await WriteNewPackAsync(', 'File.WriteAllBytesAsync(') |
-    ForEach-Object { $downloadBracketBody.IndexOf($_, [StringComparison]::Ordinal) } | Where-Object { $_ -ge 0 } | Sort-Object)
-$dlWrite = if ($dlWrites.Count -gt 0) { $dlWrites[0] } else { -1 }
-$dlRebuild = $downloadBracketBody.IndexOf('await RebuildEngineAsync(IndexChange.Packs);', [StringComparison]::Ordinal)
-$dlReleased = $downloadBracketBody.IndexOf('ownWrites.Dispose()', [StringComparison]::Ordinal)
-Assert-True ($dlTaken -ge 0 -and $dlWrite -gt $dlTaken -and $dlRebuild -gt $dlWrite -and $dlReleased -gt $dlRebuild) (
-    "Download holds the folder watcher off from before its first write until after its own rebuild (taken $dlTaken, write $dlWrite, rebuild $dlRebuild, released $dlReleased)")
+Assert-True ($downloadBracketBody.Contains('OwnWrites = BeginOwnFolderWrites()') -and
+    $downloadBracketBody.Contains('await RebuildEngineAsync(IndexChange.Packs);') -and $downloadBracketBody -cnotmatch '\.Dispose\(' -and
+    $fortunesIndexCode.Contains('if (OwnWrites != null) OwnWrites.Dispose();') -and
+    $legacyDownload -cmatch 'using \(PackDownloadBatch batch = BeginPackDownload\(ids\)\)' -and
+    $legacyDownload -cmatch 'await batch\.ReceiveAsync[\s\S]+return await batch\.FinishAsync\(\);' -and
+    $catalogBindings -cmatch 'using \(TBatch batch = begin\(ids\)\)[\s\S]+await receive\(batch, id, bytes, failure\);[\s\S]+return await finish\(batch\);') (
+    'Download holds the folder watcher off from before its first write until after its own rebuild')
 $imTaken = $importBracketBody.IndexOf('ownWrites = BeginOwnFolderWrites();', [StringComparison]::Ordinal)
 $imWrite = $importBracketBody.IndexOf('FortuneFileImporter.Import(', [StringComparison]::Ordinal)
 $imRebuild = $importBracketBody.IndexOf('await RebuildEngineAsync(IndexChange.Packs);', [StringComparison]::Ordinal)
@@ -4984,7 +4983,7 @@ Assert-True ($watchPattern.Groups[1].Value -ceq $loaderPattern.Groups[1].Value -
 # red block, and answers nothing beside the button; the module self-test now drives a fetch that throws, and this
 # stays as the second layer on the catch's shape: its ARGUMENT and its empty answer are asserted, and the old blanket
 # prefix is gone from the method; comment-stripped, method-scoped, -cmatch.
-$catalogCheckBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> CheckPacksOnlineAsync()' $indexStops
+$catalogCheckBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> ShowPackListingAsync(Task<CatalogListing> clickedListing)' $indexStops
 Assert-True ($catalogCheckBody.Length -gt 0) 'CheckPacksOnlineAsync exists and could be sliced out for its failure wording'
 Assert-True (
     $catalogCheckBody -cmatch 'catch \(Exception ex\)\s*\{\s*ShowCatalogFailure\(ex, DateTime\.Now\);\s*return "";\s*\}' -and
@@ -8358,13 +8357,13 @@ Assert-True ($bld2Flow -cmatch 'if \(sawPanel && !sawBlind\) screenPrompts = pas
 # DecidePackWrite against the files SHOWN, leaves what it must, repairs through the importer, and writes a new pack only
 # create-new; Available online labels the repair rows from what CacheMissingPacks recorded. Comment-stripped. WITNESS first.
 $bld2Fort = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'modules\Fortunes\FortunesModule.cs') -Raw)
-$bld2Download = Get-MethodBody $bld2Fort 'private async Task<string> DownloadPacksAsync()'
+$bld2Download = Get-MethodBody $bld2Fort 'private PackDownloadBatch BeginPackDownload(IReadOnlyList<string> ids)'
 $bld2Listing = Get-MethodBody $bld2Fort 'private IReadOnlyList<ListItem> LoadAvailablePackItems()'
 $bld2Cache = Get-MethodBody $bld2Fort 'private int CacheMissingPacks(IReadOnlyList<CatalogItem> items)'
 Assert-True ($bld2Download.Length -gt 0 -and $bld2Listing.Length -gt 0 -and $bld2Cache.Length -gt 0 -and
              [regex]::Matches($bld2Download, 'DecidePackWrite\(').Count -eq 1) (
     'lane bl/d r2: WITNESS DownloadPacksAsync, LoadAvailablePackItems and CacheMissingPacks were found, the download deciding in one place')
-Assert-True ($bld2Download -cmatch 'PackWrite write = DecidePackWrite\(item\.Id, directory, shown, out leftReason\);\s*if \(write == PackWrite\.Leave\)\s*\{[^}]*continue;\s*\}\s*if \(write == PackWrite\.Replace\)\s*\{\s*string listed = shown\[item\.Id\];\s*RepairResult repair = await Task\.Run\(delegate \{ return ReplaceKeepingRefusedCopy\(bytes, item\.Id, directory, listed, _shutdown\.Token\); \}\);\s*if \(!repair\.Replaced\)\s*\{[^}]*continue;\s*\}[^}]*\}\s*else\s*await WriteNewPackAsync\(destination, bytes, _shutdown\.Token\);' -and
+Assert-True ($bld2Download -cmatch 'PackWrite write = DecidePackWrite\(id, directory, shown, out leftReason\);\s*if \(write == PackWrite\.Leave\)\s*\{[^}]*return;\s*\}\s*if \(write == PackWrite\.Replace\)\s*\{\s*string listed = shown\[id\];\s*RepairResult repair = await Task\.Run\(delegate \{ return ReplaceKeepingRefusedCopy\(bytes, id, directory, listed, _shutdown\.Token\); \}\);\s*if \(!repair\.Replaced\)\s*\{[^}]*return;\s*\}[^}]*\}\s*else\s*await WriteNewPackAsync\(destination, bytes, _shutdown\.Token\);' -and
              $bld2Download.IndexOf('File.WriteAllBytesAsync(', [StringComparison]::Ordinal) -lt 0 -and
              $bld2Listing -cmatch 'Detail = _refusedOnDisk\.ContainsKey\(pack\.Id\) \? RefusedOnDiskDetail : detail,' -and
              $bld2Cache -cmatch 'foreach \(KeyValuePair<string, string> shown in RefusedOnDisk\(_availablePacks, FortunePaths\.FortunesDir\)\)\s*_refusedOnDisk\[shown\.Key\] = shown\.Value;') (
