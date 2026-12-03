@@ -190,7 +190,21 @@ namespace DesktopAICompanion.AgentFlow
         {
             Id = "agentflow",
             Name = "AgentFlow",
-            Version = "1.12.6",  // 1.12.6: Shutdown hands the focus guard's removal to a worker, as the tick already
+            Version = "1.13.0",  // 1.13.0: With DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1, AgentFlow permits
+                                 //        debugging connections to registered in-process test servers and to explicitly
+                                 //        listed loopback test listeners whose owning process it verifies. An
+                                 //        incomplete VS Code argv.json disables that external-listener allowance. The
+                                 //        session-limit pause defaults to 88 % instead of 90 %; a saved value is kept.
+                                 //        The Status card shows waiting prompts even when no transcript was active in
+                                 //        the last 15 minutes (F-A12). The Codex row clears a window-limit warning
+                                 //        after all reported windows have known reset times that have passed (F-A14).
+                                 //        The approvals card shortens command text without splitting a UTF-16 surrogate
+                                 //        pair (F-A13). After a failed open, the transcript reader retries the identity
+                                 //        check for a same-length file whose write time changed (F-A11). It skips an
+                                 //        unchanged unfinished last record on later polls (F-A20) and keeps complete
+                                 //        lines already counted when a read fails partway through (F-A21) (the backlog
+                                 //        marathon of 2026-12-01).
+                                 // 1.12.6: Shutdown hands the focus guard's removal to a worker, as the tick already
                                  //        does, so closing the app never waits on it (N-audit-1106-093). The Status
                                  //        card counts a prompt read on screen in VS Code as waiting, and no longer
                                  //        claims None for sessions in an auto mode that nothing judged
