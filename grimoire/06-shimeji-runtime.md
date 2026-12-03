@@ -43,6 +43,11 @@ schema validation.
 A token becomes "known" only in the host build whose runtime implements it, so no build accepts a companion it cannot
 run.
 
+When Companion Studio imports a pack, `TICK_NBSP_DECIMAL` identifies a member and attribute whose decimal has a
+non-breaking space (U+00A0) in its surrounding padding. Hosts 1.10.0 through 1.12.0 read the value as a number.
+Starting in 1.13.0 the host preserves it as text. Studio refuses the conversion so the same pack keeps one meaning
+across its supported hosts. Remove the non-breaking spaces if the value is meant to be a number.
+
 ---
 
 ## 2. Header additions

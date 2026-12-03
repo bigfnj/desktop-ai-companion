@@ -65,6 +65,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "explicit-pack-metadata", Run = (Action)ExplicitPackMetadata },
                 new { Name = "java-hex-literals", Run = (Action)JavaHexLiterals },
                 new { Name = "java-whitespace-literals", Run = (Action)JavaWhitespaceLiterals },
+                new { Name = "nbsp-decimal-compatibility", Run = (Action)NbspDecimalCompatibility },
                 new { Name = "hex-literal-sites", Run = (Action)HexLiteralSites },
                 new { Name = "hex-literal-exclusions", Run = (Action)HexLiteralExclusions },
                 new { Name = "hex-literal-members", Run = (Action)HexLiteralMembers },
@@ -1358,22 +1359,63 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         {
             using (var fixture = new Fixture())
             {
-                XDocument actions = BuildActions(), behaviours = BuildBehaviors();
-                XElement composite = actions.Descendants("Action").First();
-                XElement walk = actions.Descendants("Action").Single(a => (string)a.Attribute("Name") == "Walk");
-                XElement target = site == "child" ? walk : composite;
-                target.SetAttributeValue("Speed", "2");
-                target.SetAttributeValue("Duration", "${Speed*2}");
-                XElement source = site == "act" ? composite : site == "child" ? composite.Element("ActionReference")
-                    : behaviours.Descendants("Behavior").First();
-                source.SetAttributeValue(name, literal);
-                fixture.Actions(actions);
-                fixture.Behaviors(behaviours);
+                SetLiteralAtSite(fixture, site, name, literal);
                 XDocument output = fixture.Convert();
                 int matching = output.Descendants(Ns + (site == "act" ? "param" : "bind"))
                     .Count(p => p.Parent.Name == Ns + site && (string)p.Attribute("name") == name
                         && (string)p.Attribute("value") == literal && (string)p.Attribute("cache") == "none");
                 Require(matching == 1 && HexTokenCount(output) == 1, "missing hex literal at " + site + "/" + name + " for '" + literal + "'");
+            }
+        }
+
+        private static void SetLiteralAtSite(Fixture fixture, string site, string name, string literal)
+        {
+            XDocument actions = BuildActions(), behaviours = BuildBehaviors();
+            XElement composite = actions.Descendants("Action").First();
+            XElement walk = actions.Descendants("Action").Single(a => (string)a.Attribute("Name") == "Walk");
+            XElement target = site == "child" ? walk : composite;
+            target.SetAttributeValue("Speed", "2");
+            target.SetAttributeValue("Duration", "${Speed*2}");
+            XElement source = site == "act" ? composite : site == "child" ? composite.Element("ActionReference")
+                : behaviours.Descendants("Behavior").First();
+            source.SetAttributeValue(name, literal);
+            fixture.Actions(actions);
+            fixture.Behaviors(behaviours);
+        }
+
+        private static void NbspDecimalCompatibility()
+        {
+            foreach (string site in new[] { "act", "child", "behaviour" })
+                foreach (string name in new[] { "TargetX", "Speed" })
+                    foreach (string value in new[] { "\u00a02", "2\u00a0", "\u00a02\u00a0", " \u00a0 -2.5e+3D \u00a0 ", "+.5F\u00a0" })
+                        using (var fixture = new Fixture())
+                        {
+                            SetLiteralAtSite(fixture, site, name, value);
+                            Refusal(fixture, "TICK_NBSP_DECIMAL: member 'A', attribute '" + name + "' contains U+00A0");
+                            Require(!Directory.Exists(fixture.Output), "a refused padded decimal left a partial pack");
+                        }
+            CheckRawLiterals(new[] { "2", " 2 ", "\u00a0two\u00a0", "2\u00a03", "\u00a02e+", "\u00a0NaN", "Infinity\u00a0" }, false);
+            using (var fixture = new Fixture())
+            {
+                XDocument actions = BuildActions();
+                // Mute drops the leading slash. The value that reaches the host has NBSP at its edge.
+                actions.Root.Element("ActionList").Add(Embedded("Hush", "Mute", A("Sound", "/\u00a02")));
+                fixture.Member("B");
+                fixture.Write("img/B/conf/actions.xml", actions.ToString());
+                fixture.Write("img/B/conf/behaviors.xml", BuildBehaviors().ToString());
+                var members = TickPackEmitter.PrepareMembers(fixture.Pack, true);
+                Require(members.Single(m => m.Name == "A").Error == null, "the clean sibling was refused");
+                string error = members.Single(m => m.Name == "B").Error;
+                Require(error != null && error.Contains("TICK_NBSP_DECIMAL: member 'B', attribute 'Sound' contains U+00A0"),
+                    "wrong member or attribute for the normalized Mute value: " + error);
+            }
+            using (var fixture = new Fixture())
+            {
+                SetLiteralAtSite(fixture, "act", "TargetX", "${'\u00a02\u00a0'}");
+                XElement script = NamedNode(fixture.Convert(), "Composite").Element(Ns + "act")
+                    .Elements(Ns + "param").Single(p => (string)p.Attribute("name") == "TargetX");
+                Require((string)script.Attribute("cache") == "action" && ((string)script.Attribute("value")).Contains("\u00a02\u00a0"),
+                    "the script containing a padded string changed during conversion");
             }
         }
 
@@ -3468,7 +3510,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Value = "False", Emitted = "false", Kind = "string" },
                 new { Value = "/01", Emitted = "01", Kind = "string" },
                 new { Value = "/0X1P1", Emitted = "0x1p1", Kind = "string" },
-                new { Value = "\u00a01", Emitted = "\u00a01", Kind = "string" },
+                new { Value = "\u20071", Emitted = "\u20071", Kind = "string" },
                 new { Value = "", Emitted = "", Kind = "string" },
                 new { Value = "/", Emitted = "", Kind = "string" },
                 new { Value = "\\", Emitted = "", Kind = "string" },
