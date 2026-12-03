@@ -3617,14 +3617,15 @@ CASES = (
         b"finally { } result = await finish(batch);",
         "Download holds the folder watcher off from before its first write",
     ),
-    # Replay the former comparison on the text read by the invariant.
+    # The invariant reads the C# call site directly. Keep this source-only mutant out of builds.
     (
         "catalog-click: the dispatch refusal compares owners directly again",
-        HARDENING,
-        b"$clickDispatch = Get-MethodBody $catalogBindings 'internal CatalogClick CatalogClickFor(' $catalogMemberEnds",
-        b"$clickDispatch = (Get-MethodBody $catalogBindings 'internal CatalogClick CatalogClickFor(' $catalogMemberEnds)"
-        b".Replace('!SameCatalogOwner(binding.Owner, ModuleOwningPane(pane))', 'binding.Owner != ModuleOwningPane(pane)')",
-        "catalog click dispatch refuses a missing or mismatched owner",
+        os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.CatalogActions.cs"),
+        b"!SameCatalogOwner(binding.Owner, ModuleOwningPane(pane)) || (binding.NeedsSelection && checkedIds == null))\n"
+        b"                return null;",
+        b"binding.Owner != ModuleOwningPane(pane) || (binding.NeedsSelection && checkedIds == null))\n"
+        b"                return null;\n#error Source-only catalog dispatch mutation",
+        "catalog click dispatch refuses a missing or mismatched owner before granting a click",
     ),
     (
         "catalog-click: all actions consult the view lifetime before the click",
