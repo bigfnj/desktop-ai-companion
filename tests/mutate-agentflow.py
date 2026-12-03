@@ -3110,7 +3110,7 @@ CASES = (
         ("BROKER_PROMPT_CENSUS: missing-browser distinguishes", "BROKER_PROMPT_CENSUS: bad-list distinguishes",
          "BROKER_PROMPT_CENSUS: bad-target distinguishes", "BROKER_PROMPT_CENSUS: attach-refused distinguishes",
          "BROKER_PROMPT_CENSUS: no-answer distinguishes", "BROKER_PROMPT_CENSUS: unreachable distinguishes",
-         "BROKER_PROMPT_CENSUS: evaluation-error distinguishes"),
+         "BROKER_PROMPT_CENSUS: evaluation-error distinguishes", "BROKER_PROMPT_CENSUS_UNREADABLE_CARD:"),
     ),
     (
         "lane 1108-t: a target directory that is not a list reads as complete (N-bd-int-w3-21)",
@@ -3126,9 +3126,7 @@ CASES = (
         "                        { continue; }\n",
         "BROKER_PROMPT_CENSUS: bad-target distinguishes",
     ),
-    # Panel readability: a panel that gave no answer or could not be reached counts as read. (The census's own
-    # !sawUnreadableCard term is not this case: removing it SURVIVED, since no scenario reads a panel whose card's options
-    # cannot be read; lane 1108-t's DISPOSITIONS records that gap.)
+    # Panel readability: a panel that gave no answer or could not be reached counts as read.
     (
         "lane 1108-t: an unanswered or unreachable panel counts as read (N-bd-int-w3-21)",
         CDP,
@@ -3137,6 +3135,13 @@ CASES = (
         "                            if (outcome == ReadOutcome.NoAnswer\n"
         "                                || outcome == ReadOutcome.Unreachable) { if (census != null) census.Read.Add(targetId); continue; }\n",
         ("BROKER_PROMPT_CENSUS: no-answer distinguishes", "BROKER_PROMPT_CENSUS: unreachable distinguishes"),
+    ),
+    (
+        "lane 1108-t: a panel with an unreadable card reports a complete census (N-agentflow-census-unreadable-card-01)",
+        CDP,
+        "census.Complete = targetsComplete && !sawUnreadableCard && census.Listed.TrueForAll(census.Read.Contains);",
+        "census.Complete = targetsComplete && census.Listed.TrueForAll(census.Read.Contains);",
+        "BROKER_PROMPT_CENSUS_UNREADABLE_CARD:",
     ),
     (
         "lane 1108-t: two cards in one panel count as one prompt (N-bd-int-w3-21)",
