@@ -31556,6 +31556,53 @@ CASES = (
      b"        elseif ($atPath.Count -ne 1) {\n",
      None, None, PRIVACY, None,
      "Public privacy module zip self-test failed: a nested or unmerged zip satisfied the inventory"),
+    # audit-1150 A7 (Codex A), graded through PRIVACY: a range-mode git call reads its stdout or stderr without a bound again
+    # after the direct child exits, so a process that child started and that still holds the pipe keeps the call waiting,
+    # or Invoke-IndexedGit stops going through the bounded boundary (its master body, put back). "audit-1150-privacy:" for
+    # one --only.
+    ("audit-1150-privacy: a git call reads both pipes without a bound after the child exits",
+     PRIVACY_PS1,
+     b"        foreach ($read in @($stdout, $stderr)) {\n"
+     b"            $left = [int][Math]::Max(1, $TimeoutMilliseconds - $timer.ElapsedMilliseconds)\n"
+     b"            if ([Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($read), $left) -ne 0) {\n"
+     b"                throw 'The privacy check exceeded its 60-second git bound.'\n"
+     b"            }\n"
+     b"        }\n",
+     b"",
+     None, None, PRIVACY, None,
+     "GIT_CALL_STDERR_AFTER_EXIT_BOUND did not reach its bounded refusal"),
+    ("audit-1150-privacy: a git call reads stdout without a bound after the child exits",
+     PRIVACY_PS1,
+     b"        foreach ($read in @($stdout, $stderr)) {\n",
+     b"        foreach ($read in @($stderr)) {\n",
+     None, None, PRIVACY, None,
+     "GIT_CALL_STDOUT_AFTER_EXIT_BOUND did not reach its bounded refusal"),
+    ("audit-1150-privacy: a git call reads stderr without a bound after the child exits",
+     PRIVACY_PS1,
+     b"        foreach ($read in @($stdout, $stderr)) {\n",
+     b"        foreach ($read in @($stdout)) {\n",
+     None, None, PRIVACY, None,
+     "GIT_CALL_STDERR_AFTER_EXIT_BOUND did not reach its bounded refusal"),
+    ("audit-1150-privacy: Invoke-IndexedGit runs git itself again, outside the bounded boundary",
+     PRIVACY_PS1,
+     b"    return Invoke-IndexedGitProcess $start\n",
+     b"    $process = [Diagnostics.Process]::new()\n"
+     b"    $process.StartInfo = $start\n"
+     b"    try {\n"
+     b"        [void]$process.Start()\n"
+     b"        $stdout = $process.StandardOutput.ReadToEndAsync()\n"
+     b"        $stderr = $process.StandardError.ReadToEndAsync()\n"
+     b"        if (-not $process.WaitForExit(60000)) {\n"
+     b"            $process.Kill()\n"
+     b"            $process.WaitForExit()\n"
+     b"            throw 'The privacy check exceeded its 60-second git bound.'\n"
+     b"        }\n"
+     b"        [void]$stderr.GetAwaiter().GetResult()\n"
+     b"        return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $stdout.GetAwaiter().GetResult() }\n"
+     b"    }\n"
+     b"    finally { $process.Dispose() }\n",
+     None, None, PRIVACY, None,
+     "GIT_CALL_ROUTED a git call did not go through the bounded Invoke-IndexedGitProcess"),
     # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
     # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
     # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.

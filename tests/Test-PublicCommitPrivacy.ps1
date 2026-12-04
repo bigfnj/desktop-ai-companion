@@ -194,21 +194,45 @@ function Invoke-IndexedGit([string[]]$Arguments, [string]$Repository = $repoRoot
     foreach ($argument in @('-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', '-C', $Repository) + $Arguments) {
         $start.ArgumentList.Add($argument)
     }
+    return Invoke-IndexedGitProcess $start
+}
+
+# One git call, bounded as a whole, its reads included (audit-1150 A7). The direct child's exit does not end its output: a
+# process it started can still hold an inherited stdout or stderr pipe, and the reads after WaitForExit had no bound, so a
+# range check waited for as long as that process lived (Codex A measured 70 s under the 60-second bound, with exit 0).
+# Both reads now get what is left of the same deadline and refuse with the bound's message, as Invoke-IndexedBlobProcess
+# does. WaitAny observes a read without throwing, so a read that failed (a strict UTF-8 decode) still raises its own error
+# from GetResult, as before. The boundary lets the self-test drive real children with a short bound; production always
+# uses the 60-second default.
+function Invoke-IndexedGitProcess([Diagnostics.ProcessStartInfo]$Start, [ValidateRange(1, 60000)][int]$TimeoutMilliseconds = 60000) {
     $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $start
+    $process.StartInfo = $Start
+    $started = $false
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
         [void]$process.Start()
+        $started = $true
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(60000)) {
-            $process.Kill()
-            $process.WaitForExit()
+        if (-not $process.WaitForExit([int][Math]::Max(1, $TimeoutMilliseconds - $timer.ElapsedMilliseconds))) {
             throw 'The privacy check exceeded its 60-second git bound.'
+        }
+        foreach ($read in @($stdout, $stderr)) {
+            $left = [int][Math]::Max(1, $TimeoutMilliseconds - $timer.ElapsedMilliseconds)
+            if ([Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($read), $left) -ne 0) {
+                throw 'The privacy check exceeded its 60-second git bound.'
+            }
         }
         [void]$stderr.GetAwaiter().GetResult()
         return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $stdout.GetAwaiter().GetResult() }
     }
-    finally { $process.Dispose() }
+    finally {
+        if ($started -and -not $process.HasExited) {
+            $process.Kill()
+            if (-not $process.WaitForExit(5000)) { throw 'The privacy check could not stop its owned Git child.' }
+        }
+        $process.Dispose()
+    }
 }
 
 # Paths without repeats, in ordinal order (N-bd-w11-tests-scripts-1-02). Sort-Object -Unique compares culture-aware even
@@ -1514,6 +1538,85 @@ foreach ($arg in '-NoProfile','-NonInteractive','-Command',$helperCommand) { $he
             }
         }
         $count++
+        # The range mode's git calls too (audit-1150 A7): Invoke-IndexedGit's call ends inside its one deadline after the
+        # direct child exits while a helper it started still holds ONE inherited pipe, stderr in the first case and stdout in
+        # the second. The child isolates its other standard pipe from the helper, as the fixture above does, and writes its
+        # .exited marker after starting the helper, so the bound met is the reads' and not the exit's. Unbounded, each read
+        # waited for the helper, which gives up after 18 seconds, and the call returned success.
+        $holdGitPipe = @'
+if ($IsWindows) {
+    Add-Type -Namespace PrivacyFixture -Name GitCallHandle -MemberDefinition '
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        public static extern System.IntPtr GetStdHandle(int id);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        public static extern bool SetHandleInformation(System.IntPtr handle, uint mask, uint flags);'
+    if (-not [PrivacyFixture.GitCallHandle]::SetHandleInformation([PrivacyFixture.GitCallHandle]::GetStdHandle(ISOLATED_HANDLE), 1, 0)) {
+        throw 'Could not isolate the synthetic pipe the helper must not hold.'
+    }
+}
+$helper = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+$helper.UseShellExecute = $false
+$helper.CreateNoWindow = $true
+$helper.RedirectStandardInput = $true
+$helper.ISOLATED_STREAM = $true
+$helperCommand = {
+    [IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER, 'ready')
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [IO.File]::Exists($env:PRIVACY_TEST_MARKER + '.release') -and $timer.Elapsed.TotalSeconds -lt 18) {
+        Start-Sleep -Milliseconds 50
+    }
+    [IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER + '.done', 'done')
+}.ToString()
+foreach ($arg in '-NoProfile','-NonInteractive','-Command',$helperCommand) { $helper.ArgumentList.Add($arg) }
+[Diagnostics.Process]::Start($helper).Dispose()
+[IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER + '.exited', 'exited')
+'@
+        function Assert-GitCallBound([string]$Name, [int]$IsolatedHandle, [string]$IsolatedStream) {
+            $marker = Join-Path $fixtureRoot ($Name + '.ready')
+            $start = Child-Start $holdGitPipe.Replace('ISOLATED_HANDLE', [string]$IsolatedHandle).Replace('ISOLATED_STREAM', $IsolatedStream)
+            # As Invoke-IndexedGit starts git: stdin inherited, stdout and stderr redirected.
+            $start.RedirectStandardInput = $false
+            $start.Environment['PRIVACY_TEST_MARKER'] = $marker
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $refusal = ''
+            try {
+                try { [void](Invoke-IndexedGitProcess $start 5000) }
+                catch { $refusal = $_.Exception.Message }
+                $elapsed = $timer.ElapsedMilliseconds
+            } finally {
+                [IO.File]::WriteAllText($marker + '.release', 'done')
+                if ([IO.File]::Exists($marker)) {
+                    $join = [Diagnostics.Stopwatch]::StartNew()
+                    while (-not [IO.File]::Exists($marker + '.done') -and $join.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 50 }
+                    if (-not [IO.File]::Exists($marker + '.done')) { throw "Public privacy $Name fixture did not finish." }
+                }
+            }
+            if (-not [IO.File]::Exists($marker) -or -not [IO.File]::Exists($marker + '.exited')) {
+                throw "Synthetic step failed: the child of $Name did not start its helper and exit inside the bound."
+            }
+            if ($refusal -cne 'The privacy check exceeded its 60-second git bound.' -or $elapsed -gt 12000) {
+                throw "Public privacy process self-test failed: $Name did not reach its bounded refusal."
+            }
+            Write-Host "PASS: $Name (refused after $elapsed ms under a 5000 ms bound)"
+        }
+        Assert-GitCallBound 'GIT_CALL_STDERR_AFTER_EXIT_BOUND' -11 'RedirectStandardOutput'
+        $count++
+        Assert-GitCallBound 'GIT_CALL_STDOUT_AFTER_EXIT_BOUND' -12 'RedirectStandardError'
+        $count++
+        # And every git call of both modes reaches that bounded boundary: Invoke-IndexedGit, run where a stand-in records
+        # the start it is given instead of running it, must hand over its git command line.
+        $routed = @(& {
+            function Invoke-IndexedGitProcess([Diagnostics.ProcessStartInfo]$Start, [int]$TimeoutMilliseconds = 60000) {
+                return [pscustomobject]@{ Routed = $Start.FileName + ' ' + ($Start.ArgumentList -join ' ') }
+            }
+            Invoke-IndexedGit @('version') 'synthetic-repository'
+        })
+        if ($routed.Count -ne 1 -or $null -eq $routed[0].PSObject.Properties['Routed'] -or
+            $routed[0].Routed -cne 'git -c core.fsmonitor=false -c core.quotePath=false -C synthetic-repository version') {
+            throw 'Public privacy process self-test failed: GIT_CALL_ROUTED a git call did not go through the bounded Invoke-IndexedGitProcess.'
+        }
+        $count++
+        Write-Host 'PASS: GIT_CALL_ROUTED'
         function Step([string[]]$Arguments, [string]$Repository = $synthetic) {
             $done = Invoke-IndexedGit $Arguments $Repository
             if ($done.ExitCode -ne 0) { throw ('Synthetic repository step failed: git ' + ($Arguments -join ' ')) }
