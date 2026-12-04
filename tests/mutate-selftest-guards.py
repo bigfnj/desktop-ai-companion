@@ -29,14 +29,14 @@ are listed in the outcome line; one outside the group is still COLLATERAL. The t
 press a real key grade NOT RUN while real input is withheld (real_input_outcome(),
 N-fulltier-1123-04).
 
-Every child runs with a private TEMP (one directory per harness run), because the marker
-names are fixed by the flag and the exe writes them under Path.GetTempPath(): two same-user
-runners sharing %TEMP% -- a gate in the main checkout and this harness in a worktree -- could
-grade each other's build (F418). The directory is removed after a clean run and KEPT, named
-on the console, after anything else, with every graded case's whole report under a
-per-case name (R-060, R-065; FIRED cases too since round 6): the markers used to go with the
-directory in every outcome, so a WRONG verdict survived only as two 140-character console
-lines. Every graded case also prints its failing labels and every FAIL/EXC/SKIP/RESULT line.
+Each run gets a private RUN_TEMP for fixed-name markers so concurrent runs grade their own
+builds (F418). Ordinary children share this TEMP and get fresh app data in RUN_DATA/d-*,
+in a sibling tree. CoreTests uses its default app layout and gets RUN_TEMP/c-* as its TEMP.
+After a zero exit the harness removes the child's folder. A nonzero exit or exception leaves
+it for the run verdict, including during timeout processing. A clean run removes both trees.
+Other runs print the paths of nonempty trees kept for inspection. RUN_TEMP holds each graded
+case's full report under its own name, including FIRED cases (R-060, R-065). Every graded
+case also prints its failing labels and every FAIL/EXC/SKIP/RESULT line.
 
 Restore is byte-exact from a copy read into memory first, never from git.
 
@@ -36764,6 +36764,26 @@ CASES += (
      b'        subprocess.run(["git", "--version"], capture_output=True, check=True)\n'
      b'        proc = run_text(["git", "-C", REPO, "rev-parse", "HEAD"], capture_output=True, timeout=60)\n',
      None, None, MUTATION_UNITTESTS, None, "test_guards_launch_primitives_are_confined_to_the_wrappers_and_acl_tools"),
+    ("F-A86b: a successful child leaves its scratch for the entire shard",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'        finish_run_directory(data_root, False, "child scratch")\n',
+     b'        pass  # Retain a successful child.\n',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_releases_only_successful_child_scratch"),
+    ("F-A86b: one undeletable file stops cleanup of its siblings",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'        shutil.rmtree(directory, onerror=scratch_removal_error)\n',
+     b'        shutil.rmtree(directory)\n',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_cleanup_continues_past_a_held_file_and_removes_readonly"),
+    ("F-A86b: the repair test leaves its deleted RUN_DATA in the module",
+     os.path.join(REPO, "tests", "test_mutation_harness_lifecycle.py"),
+     b'                 patch.object(harness, "RUN_DATA", None), \x5c\n',
+     b'',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_main_repairs_before_it_scores"),
+    ("F-A86b: the harness documentation directs CoreTests to the shared marker TEMP",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'in a sibling tree. CoreTests uses its default app layout and gets RUN_TEMP/c-* as its TEMP.\n',
+     b'in a sibling tree. CoreTests uses its default app layout and the shared marker TEMP.\n',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_documents_child_scratch_locations"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
@@ -37207,7 +37227,7 @@ RELEASE_PUBLICATION_PROPERTIES = ("-p:EnableSourceLink=false", "-p:EmbedUntracke
 def run_isolated_child(launch, command, *, env=None, **options):
     """Every child except CoreTests gets fresh app data apart from TEMP. CoreTests gets fresh TEMP.
 
-    The run owns these folders until its final verdict, including while selftest() sweeps a timeout.
+    Release a successful child's folder immediately. The run owns failure and timeout evidence.
     """
     base_env = CHILD_ENV if env is None else env
     if not RUN_TEMP or not RUN_DATA or base_env is None:
@@ -37218,12 +37238,16 @@ def run_isolated_child(launch, command, *, env=None, **options):
     if command == [CORETESTS_EXE]:
         # The anchored legacy-settings check needs the default checkout layout.
         child_env.pop("DESKTOP_AI_COMPANION_DATA_ROOT", None)
-        child_env["TEMP"] = child_env["TMP"] = tempfile.mkdtemp(prefix="c-", dir=RUN_TEMP)
+        data_root = tempfile.mkdtemp(prefix="c-", dir=RUN_TEMP)
+        child_env["TEMP"] = child_env["TMP"] = data_root
     else:
         data_root = tempfile.mkdtemp(prefix="d-", dir=RUN_DATA)
         child_env["TEMP"] = child_env["TMP"] = RUN_TEMP
         child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = data_root
-    return launch(command, env=child_env, **options)
+    result = launch(command, env=child_env, **options)
+    if result.returncode == 0:
+        finish_run_directory(data_root, False, "child scratch")
+    return result
 
 
 def run_text(command, **options):
@@ -38288,6 +38312,26 @@ def check_patterns(cases):
     return 1 if bad else 0
 
 
+def scratch_removal_error(operation, path, exc_info):
+    error = exc_info[1]
+    if isinstance(error, FileNotFoundError):
+        return
+    if isinstance(error, PermissionError) and operation in (os.unlink, os.rmdir):
+        try:
+            info = os.lstat(path)
+            reparse_point = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            private_node = stat.S_ISDIR(info.st_mode) or info.st_nlink == 1
+            if private_node and not (stat.S_ISLNK(info.st_mode) or reparse_point or info.st_mode & stat.S_IWRITE):
+                os.chmod(path, info.st_mode | stat.S_IWRITE)
+                operation(path)
+                return
+        except FileNotFoundError:
+            return
+        except OSError as retry_error:
+            error = retry_error
+    print("SCRATCH CLEANUP FAILED: %s: %s (left for the aged sweep)" % (path, error), file=sys.stderr)
+
+
 def finish_run_directory(directory, keep, description):
     try:
         if keep:
@@ -38296,7 +38340,7 @@ def finish_run_directory(directory, keep, description):
             if has_evidence:
                 print(description + " kept for inspection: " + directory)
                 return
-        shutil.rmtree(directory)
+        shutil.rmtree(directory, onerror=scratch_removal_error)
     except OSError as error:
         print("SCRATCH CLEANUP FAILED: %s: %s (left for the aged sweep)" % (directory, error), file=sys.stderr)
 
