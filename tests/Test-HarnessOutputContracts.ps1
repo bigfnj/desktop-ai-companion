@@ -50,7 +50,7 @@ $tables = @($floorNodes[0].Right.FindAll({ param($node) $node -is [Management.Au
 $assertionFloors = $tables[0].SafeGetValue()
 Check ($assertionFloors.Count -eq 7 -and $assertionFloors.Core -eq 836 -and $assertionFloors.Relay -eq 40 -and
     $assertionFloors.Claude -eq 212 -and $assertionFloors.Desktop -eq 606 -and $assertionFloors.Adapter -eq 84 -and
-    $assertionFloors.Network -eq 417 -and $assertionFloors.Worker -eq 2849) 'BROKER_FINAL_INVENTORY_FLOORS'
+    $assertionFloors.Network -eq 417 -and $assertionFloors.Worker -eq 2854) 'BROKER_FINAL_INVENTORY_FLOORS'
 $calls = @($syntax.FindAll({ param($node)
     $node -is [Management.Automation.Language.AssignmentStatementAst] -and
     @($node.Right.FindAll({ param($inner) $inner -is [Management.Automation.Language.CommandAst] -and

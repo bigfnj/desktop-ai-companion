@@ -630,8 +630,8 @@ WITNESSES = (
         "                commonName == expectedPublisher && organization == expectedPublisher;",
         "                commonName == expectedPublisher;",
     ),),
-        failure_check="CodexObservationChecks.cs: OpenAI signer policy: wrong, incomplete, substring, duplicate or other-vendor attributes refuse",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="CodexObservationChecks.cs: OpenAI signer policy: wrong, incomplete, substring, duplicate or other-vendor attributes refuse"),
     Witness("codex-protected-location-owner", "publishertrust", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "        if (descriptor.Owner?.Value is not (LocalSystem or TrustedInstaller) || descriptor.DiscretionaryAcl is null) return false;",
         "        if (descriptor.DiscretionaryAcl is null) return false;",
@@ -650,16 +650,16 @@ WITNESSES = (
     ),),
         # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (the strict call returns under the mutant, so RouterFallback throws at CodexObservationChecks.cs:286 before the refusal check at :290-291);
         # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
-        failure_check="CodexObservationChecks.cs: strict router verification accepted an unpinned build.",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="CodexObservationChecks.cs: strict router verification accepted an unpinned build."),
     Witness("codex-router-identity-fallback", "desktop", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "when (allowPublisherSigned && DesktopCompatibilityProfile.IsExactPinMismatch(pinned.Code))",
         "when (allowPublisherSigned)",
     ),),
         # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (the first identity refusal falls back under the mutant, so RouterFallback throws at CodexObservationChecks.cs:305 before the check at :309-310);
         # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
-        failure_check="CodexObservationChecks.cs: an identity refusal fell back to publisher trust.",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="CodexObservationChecks.cs: an identity refusal fell back to publisher trust."),
     Witness("codex-publisher-router-location", "desktop", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "        RequirePublisher(verify(image, WindowsPublisherImageTrust.OpenAIPublisher, true), version);",
         "        RequirePublisher(verify(image, WindowsPublisherImageTrust.OpenAIPublisher, false), version);",
@@ -676,24 +676,24 @@ WITNESSES = (
         "            WindowsDesktopConnection.RequirePublisher(verify(engine.Image), version);\n",
         "",
     ),),
-        failure_check="CodexObservationChecks.cs: running engines: every same-user Code-owned engine is publisher verified",
-        failure_check_provenance="fixture_only"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="CodexObservationChecks.cs: running engines: every same-user Code-owned engine is publisher verified"),
     Witness("codex-adapter-observation-guard", "desktopadapter", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "            if (connection.Trust != DesktopRouterTrust.ExactPinned &&\n"
         "                !(connection.Trust == DesktopRouterTrust.PublisherSigned && options.EnableUpdateTolerantDelivery))\n"
         '                return new(DesktopSubmissionOutcome.Rejected, ErrorCode: "router_observation_only");\n',
         "",
     ),),
-        failure_check="CodexObservationChecks.cs: adapter observation guard: a publisher-signed router refuses before any frame, rediscovery or input",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="CodexObservationChecks.cs: adapter observation guard: a publisher-signed router refuses before any frame, rediscovery or input"),
     Witness("codex-adapter-binding-trust", "desktopadapter", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "            || !binding.SupportsUntrustedAppInput || binding.RouterTrust != connection.Trust)",
         "            || !binding.SupportsUntrustedAppInput)",
     ),),
         # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (the forged binding is submitted under the mutant, so AdapterGateAsync throws at CodexObservationChecks.cs:467 before the stale check at :470-471);
         # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
-        failure_check="CodexObservationChecks.cs: forged trust accepted.",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="CodexObservationChecks.cs: forged trust accepted."),
     Witness("codex-adapter-capability-observation", "desktopadapter", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "        if (!capability && connection.Trust != DesktopRouterTrust.PublisherSigned)",
         "        if (!capability)",
@@ -722,8 +722,8 @@ WITNESSES = (
         "        return NativeIdleGuard && profileTrust != DesktopRouterTrust.Unverified && binding.SupportsUntrustedAppInput\n",
         "        return NativeIdleGuard && profileTrust != DesktopRouterTrust.Unverified\n",
     ),),
-        failure_check="CodexTrustPolicyChecks.cs: changed protocol: an updated owner that stops advertising the native capability refuses with unsupported_capability",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="CodexTrustPolicyChecks.cs: changed protocol: an updated owner that stops advertising the native capability refuses with unsupported_capability"),
     Witness("codex-worker-strict-profiles", "provider", "worker", ("--codex-trust-policy-only",), "CodexTrustPolicyChecks.cs", ((
         "        if (!updateTolerant || !DesktopCompatibilityProfile.IsExactPinMismatch(exact.Code)) return DesktopRouterTrust.Unverified;",
         "        if (!DesktopCompatibilityProfile.IsExactPinMismatch(exact.Code)) return DesktopRouterTrust.Unverified;",
@@ -769,14 +769,14 @@ WITNESSES = (
     Witness("broker-c-channel-private-pushed", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         'if (!local && own.IsPrivate) return (ChannelDecision.Refuse, "private_session");', "",
     ),),
-        failure_check="the channel gate refuses a paired sender to a private channel and still pushes a local one",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="the channel gate refuses a paired sender to a private channel and still pushes a local one"),
     Witness("broker-c-channel-stale-snapshot", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", (
         ("private string? reported;", "private string? reported;\n        private BrokerSnapshot? cached;"),
         ("try { snapshot = await broker.SnapshotAsync(token); }", "try { snapshot = cached ??= await broker.SnapshotAsync(token); }"),
     ),
-        failure_check="a muted channel session is pushed nothing and its message waits Accepted",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="a muted channel session is pushed nothing and its message waits Accepted"),
     Witness("broker-c-channel-repush", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         "fresh = receipts.Where(receipt => !pushed.ContainsKey(receipt.Message.Id)).ToList();", "fresh = receipts.ToList();",
     ),),
@@ -827,13 +827,13 @@ WITNESSES = (
     Witness("broker-d-host-localhost-refused", "workerapp", "worker", ("--loopback-host-only",), "LoopbackHostChecks.cs", ((
         ' || string.Equals(host.Host, "localhost", StringComparison.OrdinalIgnoreCase);', ";",
     ),),
-        failure_check="localhost with the listener's port is answered on the loopback listener",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="localhost with the listener's port is answered on the loopback listener"),
     Witness("broker-d-host-any-port", "workerapp", "worker", ("--loopback-host-only",), "LoopbackHostChecks.cs", ((
         "return knownName && (host.Port ?? 80) == listenerPort;", "return knownName;",
     ),),
-        failure_check="localhost naming another port is refused",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="localhost naming another port is refused"),
     Witness("broker-d-wait-returns-unaddressable", "tools", "worker", ("--wait-tools-only",), "WaitToolChecks.cs", ((
         '                Run(() => { runtime.Store.RequireAddressable(session, availabilitySubject); return true; });\n'
         "                var result = pending();\n",
@@ -872,8 +872,8 @@ WITNESSES = (
         "        var receipt = runtime.Store.FindReceipt(messageId);",
         "        var receipt = runtime.Store.FindReceiptWithText(messageId);",
     ),),
-        failure_check="get_message_receipt answers an acknowledged message's status, addresses and times with empty text",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="get_message_receipt answers an acknowledged message's status, addresses and times with empty text"),
     Witness("broker-e-reply-conversation-lost", "store", "worker", ("--tombstone-case", "reply"), "TombstoneChecks.cs", ((
         "    private static MessageReceipt Render(Tombstone tombstone, string text) => new(new(tombstone.Id, tombstone.ConversationId,",
         "    private static MessageReceipt Render(Tombstone tombstone, string text) => new(new(tombstone.Id, tombstone.Id,",
@@ -1112,8 +1112,8 @@ WITNESSES = (
         "        updateTolerant = enablePeerCredentials && updateTolerantDelivery;",
         "        updateTolerant = enablePeerCredentials;",
     ),),
-        failure_check="ClaudeUpdateTolerantChecks.cs: mode off with credentials: the same session stays a publisher-signed observation",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="ClaudeUpdateTolerantChecks.cs: mode off with credentials: the same session stays a publisher-signed observation"),
     Witness("claude-tolerant-provider-ignores-switch-status", "claude", "worker", ("--claude-update-tolerant-case", "status"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        updateTolerant = enablePeerCredentials && updateTolerantDelivery;",
@@ -1191,8 +1191,8 @@ WITNESSES = (
         "        updateTolerant && candidate.Provenance == ClaudeDiscoveryProvenance.UpdateTolerant;",
         "        candidate.Provenance == ClaudeDiscoveryProvenance.UpdateTolerant;",
     ),),
-        failure_check="ClaudeUpdateTolerantChecks.cs: adapter mode off: a carried row has no capabilities and is refused as observation-only before refresh",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="ClaudeUpdateTolerantChecks.cs: adapter mode off: a carried row has no capabilities and is refused as observation-only before refresh"),
     Witness("claude-tolerant-image-change-unchecked", "claudeadapter", "worker", ("--claude-update-tolerant-case", "image-changed"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            if (!fresh.CanDeliver && !string.Equals(fresh.Target.ImageSha256, previous.Target.ImageSha256, StringComparison.OrdinalIgnoreCase))\n"
@@ -1217,8 +1217,8 @@ WITNESSES = (
     ),),
         # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (NativePeerAdapter.cs:57 is the only publisher-check call, so the positive control at ClaudeUpdateTolerantChecks.cs:270-273 sees no trust call and fails first; the refusal check at :283-285 is not reached while mutated);
         # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
-        failure_check="ClaudeUpdateTolerantChecks.cs: an unpinned target whose connected image passes the publisher check gets the credential frame and one plain user frame",
-        failure_check_provenance="source_review"),
+        # marathon-1201 DECISIONS 256: observed FIRED at exactly this label by the --apply run on integration tree cda3fee0 (2026-12-04), so the row no longer lacks an original transcript.
+        failure_check="ClaudeUpdateTolerantChecks.cs: an unpinned target whose connected image passes the publisher check gets the credential frame and one plain user frame"),
     Witness("claude-tolerant-send-hash-unbound", "nativepeer", "worker", ("--claude-update-tolerant-case", "send"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            string.Equals(identity.ImageSha256, target.ImageSha256, StringComparison.OrdinalIgnoreCase) &&\n",
