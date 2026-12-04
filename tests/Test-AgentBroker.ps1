@@ -327,8 +327,8 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # After host 1.15.0, the elevated held-image refusal and cache check brings both real Worker runs to 2824.
 # Combined receipt, event-stream and scratch checks measured Core 790 and Worker 2830.
 # Linked corrections contribute 39 Core and 24 paired-forwarding checks. The full Worker includes the strict older reader.
-# These are the higher measured floors from the two parents until the integrated suites are measured.
-$assertionFloors = @{ Core = 828; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 417; Worker = 2831 }
+# Worker 2831 is the higher parent minimum. The elevated release run measures the combined Worker suite.
+$assertionFloors = @{ Core = 829; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 417; Worker = 2831 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
