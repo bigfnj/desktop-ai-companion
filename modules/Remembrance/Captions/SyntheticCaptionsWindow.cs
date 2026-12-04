@@ -26,6 +26,9 @@ namespace DesktopAICompanion.RemembranceModule
         internal const string TextId = "dp-synthetic-text";
         /// <summary>A chat-shaped region's list: the same items as the captions, under an id no captions profile selects.</summary>
         internal const string ChatId = "dp-synthetic-chat";
+        /// <summary>A Teams-shaped region given an AutomationId as well as its Name, so a profile can find it by the id
+        /// whatever its Name says (<see cref="AddTeamsRegionWithId"/>).</summary>
+        internal const string LiveId = "dp-synthetic-live";
 
         /// <summary>The profile this window is built to: a List of ListItems, each holding a speaker Text and a text Text,
         /// marked by AutomationId.</summary>
@@ -203,27 +206,50 @@ namespace DesktopAICompanion.RemembranceModule
         /// elements, the speaker then the words. Only the shape and Teams' own label come from Teams; every name and word is
         /// the caller's, and made up.
         /// </summary>
-        public void AddTeamsRegion(string name, params string[] speakerThenWords)
+        public void AddTeamsRegion(string name, params string[] speakerThenWords) { AddTeamsRegionWithId(null, name, speakerThenWords); }
+
+        /// <summary>The same region, also marked by <paramref name="automationId"/> when it is not null.</summary>
+        public void AddTeamsRegionWithId(string automationId, string name, params string[] speakerThenWords)
         {
             Change(delegate
             {
                 if (_regions == null) throw new InvalidOperationException("the window was not opened for several regions");
                 var region = new Shaped(AutomationControlType.Group);
+                if (automationId != null) AutomationProperties.SetAutomationId(region, automationId);
                 AutomationProperties.SetName(region, name);
-                region.Children.Add(new Shaped(AutomationControlType.Slider));
-                var list = new Shaped(AutomationControlType.Group);
-                for (int i = 0; i + 1 < speakerThenWords.Length; i += 2)
-                {
-                    list.Children.Add(new Shaped(AutomationControlType.Group));
-                    var item = new Shaped(AutomationControlType.Group);
-                    item.Children.Add(new TextBlock { Text = speakerThenWords[i] });
-                    item.Children.Add(new TextBlock { Text = speakerThenWords[i + 1] });
-                    list.Children.Add(item);
-                }
-                region.Children.Add(list);
-                for (int b = 0; b < 5; b++) region.Children.Add(new Shaped(AutomationControlType.Button));
+                FillTeamsShape(region, speakerThenWords);
                 _regions.Children.Add(region);
             });
+        }
+
+        /// <summary>The region at <paramref name="index"/> among those added, KEPT AS THE SAME ELEMENT (so the same RuntimeId),
+        /// renamed to <paramref name="name"/> and its children replaced by the same shape holding other lines: what a panel
+        /// that stops being the captions and starts showing something else looks like to a reader holding it.</summary>
+        public void RefillTeamsRegion(int index, string name, params string[] speakerThenWords)
+        {
+            Change(delegate
+            {
+                var region = (Shaped)_regions.Children[index];
+                AutomationProperties.SetName(region, name);
+                region.Children.Clear();
+                FillTeamsShape(region, speakerThenWords);
+            });
+        }
+
+        private static void FillTeamsShape(Shaped region, string[] speakerThenWords)
+        {
+            region.Children.Add(new Shaped(AutomationControlType.Slider));
+            var list = new Shaped(AutomationControlType.Group);
+            for (int i = 0; i + 1 < speakerThenWords.Length; i += 2)
+            {
+                list.Children.Add(new Shaped(AutomationControlType.Group));
+                var item = new Shaped(AutomationControlType.Group);
+                item.Children.Add(new TextBlock { Text = speakerThenWords[i] });
+                item.Children.Add(new TextBlock { Text = speakerThenWords[i + 1] });
+                list.Children.Add(item);
+            }
+            region.Children.Add(list);
+            for (int b = 0; b < 5; b++) region.Children.Add(new Shaped(AutomationControlType.Button));
         }
 
         /// <summary>A panel UI Automation sees as one element of a chosen control type, named by AutomationProperties.Name,

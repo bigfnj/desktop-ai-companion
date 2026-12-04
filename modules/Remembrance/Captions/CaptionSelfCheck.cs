@@ -45,6 +45,7 @@ namespace DesktopAICompanion.RemembranceModule
             RunReader(check);
             RunUniqueness(check);
             RunTeamsLayout(check);
+            RunHeldRegion(check);
             RemembranceModule.SelfCheckCaptionsInModule(check);
         }
 
@@ -338,6 +339,214 @@ namespace DesktopAICompanion.RemembranceModule
                 CaptionRead two = ReadOnPool(new TeamsCaptionSource(WindowsOf(captions), TeamsCaptionSource.Profiles, TimeSpan.Zero));
                 check("captions reader: Teams bottom layout: two \"Live Captions\" groups are ambiguous through the shipped profile: " + Describe(two),
                     IsAmbiguous(two));
+            }
+        }
+
+        /// <summary>A profile for a Teams-shaped region found by <see cref="SyntheticCaptionsWindow.LiveId"/> (and by
+        /// <paramref name="containerName"/> too when it is not null): items the Groups <paramref name="itemDepth"/> levels
+        /// down, the speaker and the words by position.</summary>
+        private static TeamsCaptionSource.Profile LiveProfile(string name, int itemDepth, string containerName)
+        {
+            return new TeamsCaptionSource.Profile
+            {
+                Name = name,
+                ContainerType = UIA.ControlType.Group,
+                ContainerAutomationId = SyntheticCaptionsWindow.LiveId,
+                ContainerName = containerName,
+                ItemType = UIA.ControlType.Group,
+                ItemDepth = itemDepth,
+                SpeakerIndex = 0,
+                TextIndex = 1,
+            };
+        }
+
+        /// <summary>The RuntimeId of the first element under <paramref name="window"/> with this AutomationId, "" when none.</summary>
+        private static string RuntimeKeyOf(UIA.AutomationElement window, string automationId)
+        {
+            UIA.AutomationElement found = window.FindFirst(UIA.TreeScope.Descendants,
+                new UIA.PropertyCondition(UIA.AutomationElement.AutomationIdProperty, automationId));
+            int[] id = found == null ? null : found.GetRuntimeId();
+            return id == null ? "" : string.Join(".", id);
+        }
+
+        private static bool OneLine(CaptionRead read, string text)
+        {
+            return read != null && read.Kind == CaptionReadKind.Lines && read.Lines.Count == 1 && read.Lines[0].Text == text;
+        }
+
+        private static bool FailedWith(CaptionRead read, string why)
+        {
+            return read != null && read.Kind == CaptionReadKind.Unreadable && read.Why == why && read.Lines.Count == 0;
+        }
+
+        /// <summary>One read with <see cref="TeamsCaptionSource.ElementOnlyCacheForDiagnostics"/> on, so the read of a region
+        /// throws (a cache that cannot hand over the region's children).</summary>
+        private static CaptionRead ReadWithChildrenWithheld(ICaptionSource source)
+        {
+            TeamsCaptionSource.ElementOnlyCacheForDiagnostics = true;
+            try { return ReadOnPool(source); }
+            finally { TeamsCaptionSource.ElementOnlyCacheForDiagnostics = false; }
+        }
+
+        /// <summary>
+        /// What a held region may return between searches (marathon-1201, captions-r3), through real UI Automation on
+        /// synthetic windows and the source's fake clock: only while Teams' windows are the ones the search looked in, only
+        /// while the held element is still its profiles' container, and a failure said again until the next search; and
+        /// two profiles that agree on the words of one region but not on its items are ambiguous. Labels start
+        /// "captions reader: held region:" (the last "captions reader: uniqueness:"). Every name and line here is made up.
+        /// </summary>
+        internal static void RunHeldRegion(Action<string, bool> check)
+        {
+            const string Live = "the live caption line";
+            const string Sentinel = "SENTINEL row of another panel, never a caption";
+            const string Held = "a line in the held window";
+            const string Other = "a line in another window";
+            string failure;
+            using (SyntheticCaptionsWindow teams = SyntheticCaptionsWindow.OpenForTeamsShape(out failure))
+            using (SyntheticCaptionsWindow heldWindow = teams == null ? null : SyntheticCaptionsWindow.Open(out failure))
+            using (SyntheticCaptionsWindow otherWindow = heldWindow == null ? null : SyntheticCaptionsWindow.Open(out failure))
+            {
+                check("captions reader: held region: three synthetic windows opened (never activated, off screen)" + (failure == null ? "" : ": " + failure),
+                    teams != null && heldWindow != null && otherWindow != null);
+                if (teams == null || heldWindow == null || otherWindow == null) return;
+                TeamsCaptionSource.Profile[] one = { SyntheticCaptionsWindow.Profile() };
+                heldWindow.AddLine("Avery", Held);
+                otherWindow.AddLine("Blake", Other);
+                teams.AddTeamsRegionWithId(SyntheticCaptionsWindow.LiveId, "Live Captions", "Casey", Live);
+
+                // (e) one region, two profiles taking its items at different levels (the rows, and the list wrapping them):
+                // the same speaker and words, under different keys.
+                TeamsCaptionSource.Profile rows = LiveProfile("synthetic-rows", 2, null);
+                TeamsCaptionSource.Profile wrapper = LiveProfile("synthetic-wrapper", 1, null);
+                CaptionRead rowsAlone = ReadOnPool(new TeamsCaptionSource(WindowsOf(teams), new[] { rows }, TimeSpan.Zero));
+                CaptionRead wrapperAlone = ReadOnPool(new TeamsCaptionSource(WindowsOf(teams), new[] { wrapper }, TimeSpan.Zero));
+                CaptionRead keyed = ReadOnPool(new TeamsCaptionSource(WindowsOf(teams), new[] { rows, wrapper }, TimeSpan.Zero));
+                bool sameWords = OneLine(rowsAlone, Live) && OneLine(wrapperAlone, Live) &&
+                                 rowsAlone.Lines[0].Speaker == "Casey" && wrapperAlone.Lines[0].Speaker == "Casey";
+                bool otherKeys = sameWords && rowsAlone.Lines[0].Key.Length > 0 && wrapperAlone.Lines[0].Key.Length > 0 &&
+                                 rowsAlone.Lines[0].Key != wrapperAlone.Lines[0].Key;
+                check("captions reader: uniqueness: two profiles that read one region to the same speaker and text under different item keys " +
+                      "are not readable (ambiguous): " + Describe(keyed) + "; WITNESS each alone: " + Describe(rowsAlone) + " and " +
+                      Describe(wrapperAlone) + ", the same words " + sameWords + ", other keys " + otherKeys,
+                    IsAmbiguous(keyed) && sameWords && otherKeys);
+
+                // (a) the held element renamed away from its profile and refilled, the same element: never returned as captions.
+                // The profile names the AutomationId as well as the Name, so the search still finds the region when a mutant
+                // stops Locate testing the Name; it is the re-check of the Name that this check is about.
+                TimeSpan aNow = TimeSpan.Zero;
+                var renamedSource = new TeamsCaptionSource(WindowsOf(teams), new[] { LiveProfile("synthetic-live", 2, "Live Captions") },
+                    TeamsCaptionSource.LocateEvery, delegate { return false; }, delegate { return aNow; });
+                CaptionRead before = ReadOnPool(renamedSource);
+                string idBefore = RuntimeKeyOf(teams.Element(), SyntheticCaptionsWindow.LiveId);
+                teams.RefillTeamsRegion(0, "Transcript", "Sentinel Speaker", Sentinel);
+                string idAfter = RuntimeKeyOf(teams.Element(), SyntheticCaptionsWindow.LiveId);
+                CaptionRead refilled = ReadOnPool(new TeamsCaptionSource(WindowsOf(teams),
+                    new[] { LiveProfile("synthetic-transcript", 2, "Transcript") }, TimeSpan.Zero));
+                aNow = TimeSpan.FromSeconds(1);
+                CaptionRead renamed = ReadOnPool(renamedSource);
+                bool sameElement = idBefore.Length > 0 && idBefore == idAfter;
+                check("captions reader: held region: the held element renamed away from its profile and refilled is never returned as captions " +
+                      "inside the interval: at 1 s " + Describe(renamed) + "; before " + Describe(before) + "; WITNESS the same element " +
+                      sameElement + ", its new rows parse under their own name: " + Describe(refilled),
+                    OneLine(before, Live) && sameElement && OneLine(refilled, Sentinel) &&
+                    renamed != null && renamed.Kind == CaptionReadKind.NoneShowing && !renamed.Lines.Any(l => l.Text == Sentinel));
+
+                // (f1) the held region's window drops out of Teams' windows while its element still answers.
+                TimeSpan fNow = TimeSpan.Zero;
+                SyntheticCaptionsWindow[] fShown = { heldWindow };
+                var dropped = new TeamsCaptionSource(delegate { return fShown.Select(w => w.Element()).ToArray(); }, one,
+                    TeamsCaptionSource.LocateEvery, delegate { return false; }, delegate { return fNow; });
+                CaptionRead fHeld = ReadOnPool(dropped);
+                fShown = new[] { otherWindow };
+                CaptionRead alive = ReadOnPool(new TeamsCaptionSource(WindowsOf(heldWindow), one, TimeSpan.Zero));
+                fNow = TimeSpan.FromSeconds(1);
+                CaptionRead moved = ReadOnPool(dropped);
+                check("captions reader: held region: a held region whose window is no longer among Teams' windows is not read, and the same read " +
+                      "is a fresh search's: at 1 s " + Describe(moved) + "; held before " + Describe(fHeld) + "; WITNESS its element still reads: " +
+                      Describe(alive),
+                    OneLine(fHeld, Held) && OneLine(alive, Held) && OneLine(moved, Other));
+
+                // (f2) a window holding a second captions region joins Teams' windows while one is held.
+                TimeSpan gNow = TimeSpan.Zero;
+                SyntheticCaptionsWindow[] gShown = { heldWindow };
+                var joined = new TeamsCaptionSource(delegate { return gShown.Select(w => w.Element()).ToArray(); }, one,
+                    TeamsCaptionSource.LocateEvery, delegate { return false; }, delegate { return gNow; });
+                CaptionRead gHeld = ReadOnPool(joined);
+                gShown = new[] { heldWindow, otherWindow };
+                gNow = TimeSpan.FromSeconds(1);
+                CaptionRead added = ReadOnPool(joined);
+                check("captions reader: held region: a window holding a second captions region, added while one is held, makes that same read " +
+                      "ambiguous with no lines: at 1 s " + Describe(added) + "; held before " + Describe(gHeld),
+                    OneLine(gHeld, Held) && IsAmbiguous(added));
+
+                // (c1) a search that throws (here the read of the one region it found): said again inside the interval, then
+                // the next search reads the region.
+                TimeSpan cNow = TimeSpan.Zero;
+                var failing = new TeamsCaptionSource(WindowsOf(heldWindow), one, TeamsCaptionSource.LocateEvery,
+                    delegate { return false; }, delegate { return cNow; });
+                CaptionRead cThrown = ReadWithChildrenWithheld(failing);
+                cNow = TimeSpan.FromSeconds(1);
+                CaptionRead cAgain = ReadOnPool(failing);
+                cNow = TeamsCaptionSource.LocateEvery;
+                CaptionRead cRead = ReadOnPool(failing);
+                check("captions reader: held region: a search that throws is not readable, and so is the read after it inside the interval, " +
+                      "with the same reason, until the next search reads the region: " + Describe(cThrown) + "; at 1 s " + Describe(cAgain) +
+                      "; at the interval " + Describe(cRead),
+                    FailedWith(cThrown, "InvalidOperationException") && FailedWith(cAgain, "InvalidOperationException") &&
+                    cAgain.Profile == cThrown.Profile && OneLine(cRead, Held));
+
+                // (d) a held read that throws: said again inside the interval, never "none showing".
+                TimeSpan dNow = TimeSpan.Zero;
+                var heldFailing = new TeamsCaptionSource(WindowsOf(heldWindow), one, TeamsCaptionSource.LocateEvery,
+                    delegate { return false; }, delegate { return dNow; });
+                CaptionRead dHeld = ReadOnPool(heldFailing);
+                dNow = TimeSpan.FromSeconds(1);
+                CaptionRead dThrown = ReadWithChildrenWithheld(heldFailing);
+                dNow = TimeSpan.FromSeconds(2);
+                CaptionRead dAgain = ReadOnPool(heldFailing);
+                check("captions reader: held region: a held read that throws is not readable, and so is the read after it inside the interval, " +
+                      "never none showing: at 2 s " + Describe(dAgain) + "; held before " + Describe(dHeld) + "; at 1 s " + Describe(dThrown),
+                    OneLine(dHeld, Held) && FailedWith(dThrown, "InvalidOperationException") && FailedWith(dAgain, "InvalidOperationException") &&
+                    dAgain.Profile == dThrown.Profile && dThrown.Profile == "synthetic");
+
+                // (c2) the next search drops the remembered failure: finding no region it is "none showing", and so is the
+                // read after it inside the interval.
+                TimeSpan eNow = TimeSpan.Zero;
+                var cleared = new TeamsCaptionSource(WindowsOf(heldWindow), one, TeamsCaptionSource.LocateEvery,
+                    delegate { return false; }, delegate { return eNow; });
+                CaptionRead eThrown = ReadWithChildrenWithheld(cleared);
+                CaptionRead eNone, eAfter;
+                heldWindow.RemoveRegion();
+                try
+                {
+                    eNow = TeamsCaptionSource.LocateEvery;
+                    eNone = ReadOnPool(cleared);
+                    eNow = TeamsCaptionSource.LocateEvery + TimeSpan.FromSeconds(1);
+                    eAfter = ReadOnPool(cleared);
+                }
+                finally { heldWindow.RestoreRegion(); }
+                check("captions reader: held region: a search after a failed one clears it: finding no region it says so, and so does the read " +
+                      "after it inside the interval: " + Describe(eAfter) + "; the failed search " + Describe(eThrown) + "; the next " + Describe(eNone),
+                    FailedWith(eThrown, "InvalidOperationException") && eNone != null && eNone.Kind == CaptionReadKind.NoneShowing &&
+                    eAfter != null && eAfter.Kind == CaptionReadKind.NoneShowing);
+
+                // (b) the residual case: a second region appearing inside the same set of Teams windows is found at the next
+                // search, within one locate interval, and the held region's lines are returned until then.
+                TimeSpan bNow = TimeSpan.Zero;
+                var residual = new TeamsCaptionSource(WindowsOf(heldWindow, teams), one, TeamsCaptionSource.LocateEvery,
+                    delegate { return false; }, delegate { return bNow; });
+                CaptionRead bHeld = ReadOnPool(residual);
+                teams.AddRegion(SyntheticCaptionsWindow.ListId, "Blake", "a second captions region");
+                bNow = TimeSpan.FromSeconds(1);
+                CaptionRead bInside = ReadOnPool(residual);
+                bNow = TeamsCaptionSource.LocateEvery - TimeSpan.FromMilliseconds(1);
+                CaptionRead bLast = ReadOnPool(residual);
+                bNow = TeamsCaptionSource.LocateEvery;
+                CaptionRead bDue = ReadOnPool(residual);
+                check("captions reader: held region: a second region appearing inside the same set of Teams windows is found at the next search, " +
+                      "the held region's lines returned until then: at 1 s " + Describe(bInside) + "; just before the interval " + Describe(bLast) +
+                      "; at the interval " + Describe(bDue) + "; held before " + Describe(bHeld),
+                    OneLine(bHeld, Held) && OneLine(bInside, Held) && OneLine(bLast, Held) && IsAmbiguous(bDue));
             }
         }
 
