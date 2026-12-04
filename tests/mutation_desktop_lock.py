@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import os
+import sys
 import time
 
 
@@ -21,9 +22,15 @@ def session_mutex(name, timeout):
     kernel.ReleaseMutex.argtypes = kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel.ReleaseMutex.restype = kernel.CloseHandle.restype = wintypes.BOOL
 
+    # Run concurrent catalogue shards at the same privilege level in one interactive session.
+    # Keep the creator's default DACL. A mismatched token must never run unlocked.
     handle = kernel.CreateMutexW(None, False, name)
     if not handle:
-        raise ctypes.WinError(ctypes.get_last_error())
+        error = ctypes.WinError(ctypes.get_last_error())
+        if error.winerror == 5:
+            raise PermissionError(f"Access denied to desktop resource {name}. Use the same Windows "
+                                  "account and privilege level for concurrent catalogue runs.") from error
+        raise error
     try:
         # Short waits let Python deliver Ctrl+C while another shard owns the mutex.
         deadline = time.monotonic() + timeout
@@ -38,6 +45,9 @@ def session_mutex(name, timeout):
                 yield False
                 return
         try:
+            if result == 0x80:
+                print(f"Acquired abandoned desktop resource {name}. The previous owner's self-test "
+                      "child may still be running.", file=sys.stderr, flush=True)
             yield True
         finally:
             if not kernel.ReleaseMutex(handle):

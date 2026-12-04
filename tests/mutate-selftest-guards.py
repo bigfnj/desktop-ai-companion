@@ -36739,10 +36739,12 @@ def documents_watch_notice():
 
 
 def desktop_resource(flag):
+    """Return the Windows resource reserved by this self-test, if it uses one."""
+    flag = flag.casefold()
     if flag == "--aibrain-selftest":
         return r"Local\DesktopAICompanion.SelfTest.CtrlAltF24"
     env = CHILD_ENV if CHILD_ENV is not None else os.environ
-    if flag in ("--module-selftest=blinkingled", MODULE_SELFTESTS) and not real_input_withheld(env):
+    if flag in ("--module-selftest=blinkingled", MODULE_SELFTESTS.casefold()) and not real_input_withheld(env):
         return r"Local\DesktopAICompanion.SelfTest.ScrollLock"
     return None
 

@@ -18,14 +18,17 @@ import hashlib
 import importlib.util
 import io
 import json
+import multiprocessing
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import types
 import unittest
+import uuid
 from unittest.mock import patch
 
 import mutation_journal
@@ -35,8 +38,8 @@ from mutation_journal import JournalError, RestoreJournal
 TESTS = Path(__file__).resolve().parent
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location("lifecycle_" + name.replace("-", "_"), TESTS / (name + ".py"))
+def load(name, tests=TESTS):
+    spec = importlib.util.spec_from_file_location("lifecycle_" + name.replace("-", "_"), tests / (name + ".py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -81,11 +84,47 @@ def _catalogue_probe(harness, flag, folder, suffix, lock_timeout):
         return harness.watched_selftest(flag, "marker.txt")
 
 
-def _hold_catalogue_probe(folder, suffix):
-    result = _catalogue_probe(load("mutate-selftest-guards"), "--aibrain-selftest", folder, suffix, 15)
+def _hold_catalogue_probe(folder, suffix, tests, released, finish):
+    # The spawned process imports the catalogue and its resource helper from a second checkout.
+    sys.path.insert(0, str(tests))
+    harness = load("mutate-selftest-guards", tests)
+    helper = sys.modules[harness.session_mutex.__module__]
+    if Path(harness.REPO) != tests.parent or Path(helper.__file__).resolve().parent != tests:
+        raise RuntimeError("The holder did not load the second checkout.")
+    result = _catalogue_probe(harness, "--aibrain-selftest", folder, suffix, 15)
     if result != ("RESULT=PASS\n", 0, None):
         raise RuntimeError("The holder failed: %r" % (result,))
+    released.set()
+    if not finish.wait(30):
+        raise RuntimeError("The parent did not finish the release check.")
 
+
+@contextlib.contextmanager
+def _keep_mutex_object(name):
+    """Keep the same kernel object alive while other threads release handles or exit."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.CreateMutexW(None, False, name)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        if not kernel.CloseHandle(handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _exit_owning_mutex(name):
+    from mutation_desktop_lock import session_mutex
+
+    with session_mutex(name, 0) as acquired:
+        os._exit(0 if acquired else 1)
 
 
 class SimulatedKill(BaseException):
@@ -150,15 +189,18 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "The hotkey and its named mutex belong to a Windows session.")
     def test_mutate_selftest_guards_serializes_the_aibrain_hotkey_across_processes(self):
-        import multiprocessing
-        import uuid
-
         context = multiprocessing.get_context("spawn")
         suffix = uuid.uuid4().hex
-        with tempfile.TemporaryDirectory() as held, tempfile.TemporaryDirectory() as contender:
+        name = "Local\\DesktopAICompanion.SelfTest.CtrlAltF24." + suffix
+        with tempfile.TemporaryDirectory() as held, tempfile.TemporaryDirectory() as contender, _keep_mutex_object(name):
+            second_tests = Path(held, "checkout", "tests").resolve()
+            second_tests.mkdir(parents=True)
+            for module in ("mutate-selftest-guards", "mutation_desktop_lock"):
+                shutil.copyfile(TESTS / (module + ".py"), second_tests / (module + ".py"))
             hold = Path(held, "hold")
             hold.touch()
-            process = context.Process(target=_hold_catalogue_probe, args=(held, suffix))
+            released, finish = context.Event(), context.Event()
+            process = context.Process(target=_hold_catalogue_probe, args=(held, suffix, second_tests, released, finish))
             process.start()
             try:
                 deadline = time.monotonic() + 30
@@ -175,16 +217,43 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                 other = _catalogue_probe(self.harness, "--module-selftest=aibrain", contender, suffix, 0)
                 self.assertEqual(other, ("RESULT=PASS\n", 0, None))
                 self.assertEqual(Path(contender, "launched").read_text(encoding="utf-8"), "--module-selftest=aibrain")
-            finally:
                 hold.unlink()
+                self.assertTrue(released.wait(10), "The holder did not finish its first command.")
+                self.assertTrue(process.is_alive(), "The owner thread must stay alive during the release check.")
+                after = _catalogue_probe(self.harness, "--aibrain-selftest", contender, suffix, 0)
+                self.assertEqual(after, ("RESULT=PASS\n", 0, None), "mutation_desktop_lock.py did not release CtrlAltF24")
+                self.assertEqual(Path(contender, "launched").read_text(encoding="utf-8"), "--aibrain-selftest")
+            finally:
+                hold.unlink(missing_ok=True)
+                finish.set()
                 process.join(10)
                 if process.is_alive():
                     process.terminate()
                     process.join(5)
             self.assertEqual(process.exitcode, 0)
-            after = _catalogue_probe(self.harness, "--aibrain-selftest", contender, suffix, 0)
-            self.assertEqual(after, ("RESULT=PASS\n", 0, None))
-            self.assertEqual(Path(contender, "launched").read_text(encoding="utf-8"), "--aibrain-selftest")
+
+    @unittest.skipUnless(os.name == "nt", "Abandonment belongs to a Windows mutex.")
+    def test_abandoned_desktop_mutex_warns_and_allows_the_next_run(self):
+        name = "Local\\DesktopAICompanion.Test.Abandoned." + uuid.uuid4().hex
+        with _keep_mutex_object(name):
+            owner = multiprocessing.get_context("spawn").Process(target=_exit_owning_mutex, args=(name,))
+            owner.start()
+            owner.join(10)
+            if owner.is_alive():
+                owner.terminate()
+                owner.join(5)
+                self.fail("The temporary owner did not exit.")
+            self.assertEqual(owner.exitcode, 0)
+            message = io.StringIO()
+            with contextlib.redirect_stderr(message):
+                try:
+                    with self.harness.session_mutex(name, 0) as acquired:
+                        self.assertTrue(acquired, "mutation_desktop_lock.py refused the abandoned mutex")
+                except OSError as error:
+                    self.fail(f"mutation_desktop_lock.py refused the abandoned mutex: {error}")
+            self.assertEqual(len(message.getvalue().splitlines()), 1, "mutation_desktop_lock.py lost the abandonment warning")
+            self.assertIn(name, message.getvalue())
+            self.assertIn("child may still be running", message.getvalue())
 
     def test_mutate_selftest_guards_covers_both_real_scroll_lock_routes(self):
         harness = self.harness
@@ -193,8 +262,26 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
             names = [harness.desktop_resource(flag) for flag in flags]
             self.assertIsNotNone(names[0], "mutate-selftest-guards.py did not serialize real Scroll Lock input")
             self.assertEqual(names[0], names[1], "mutate-selftest-guards.py missed the nested module runner")
+            self.assertEqual(harness.desktop_resource("--module-selftest=BlinkingLED"), names[0],
+                             "mutate-selftest-guards.py missed mixed-case BlinkingLED")
         with patch.object(harness, "CHILD_ENV", {harness.NO_REAL_INPUT_VARIABLE: " 1 "}):
             self.assertEqual([harness.desktop_resource(flag) for flag in flags], [None, None])
+
+    @unittest.skipUnless(os.name == "nt", "The Windows API reports ERROR_ACCESS_DENIED.")
+    def test_desktop_mutex_access_denied_names_the_required_account_and_privilege(self):
+        import ctypes
+
+        name = "Local\\DesktopAICompanion.Test.Denied"
+        with patch.object(ctypes, "WinDLL") as library, patch.object(ctypes, "get_last_error", return_value=5):
+            kernel = library.return_value
+            kernel.CreateMutexW.return_value = None
+            with self.assertRaises(PermissionError) as refusal:
+                with self.harness.session_mutex(name, 0):
+                    self.fail("mutation_desktop_lock.py returned after access was denied")
+            self.assertIn(name, str(refusal.exception), "mutation_desktop_lock.py omitted the denied desktop resource")
+            self.assertIn("same Windows account and privilege level", str(refusal.exception))
+            self.assertEqual(refusal.exception.__cause__.winerror, 5)
+            kernel.WaitForSingleObject.assert_not_called()
 
     def test_guards_a_hard_kill_mid_case_is_repaired_by_the_next_run(self):
         harness = self.harness
