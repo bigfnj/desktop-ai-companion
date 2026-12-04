@@ -3759,6 +3759,13 @@ function Test-NuGetBuildWorkflow([string]$WorkflowText) {
     $raJobs = [regex]::Matches($raJobBlocks[0].Groups['body'].Value, '(?ms)^  build:[ \t]*\r?\n(?<body>.*?)(?=^  \S|\z)')
     if ($raJobs.Count -ne 1) { return $false }
     $raJob = $raJobs[0].Groups['body'].Value
+    # Records-only changes skip this job (marathon-1201 DECISIONS 174). Its needs: and if: are removed here in their one
+    # exact form, exactly once: the if: runs the job after a failed scope job and on any answer but records-only, an empty
+    # one included, so a classifier that cannot decide builds. A missing, duplicated or different gate fails the count,
+    # and any other job-level condition is a key the closed mapping below refuses.
+    $raScopeGate = [regex]'(?m)^    needs: scope[ \t]*\n    if: \$\{\{ !cancelled\(\) && needs\.scope\.outputs\.scope != ''records-only'' \}\}[ \t]*\n'
+    if ($raScopeGate.Matches($raJob).Count -ne 1) { return $false }
+    $raJob = $raScopeGate.Replace($raJob, '', 1)
     if (-not (Test-NuGetMappingLayout $raJob @('name', 'runs-on', 'timeout-minutes', 'steps') @('runs-on', 'steps') 4)) { return $false }
     # Only the actual empty-valued steps mapping contributes executable steps. A display-name scalar
     # may contain the same text, but stops this block at its own four-space job header.
@@ -3781,7 +3788,7 @@ function Test-NuGetBuildWorkflow([string]$WorkflowText) {
             (Test-NuGetUploadInputs $raUploadBody))
 }
 Assert-True (Test-NuGetBuildWorkflow $buildWorkflowText) (
-    'build.yml packs the module-author NuGet packages on every push and uploads them with the ZIP and MSI (RA-190)')
+    'build.yml packs the module-author NuGet packages on every push the scope job does not answer records-only, and uploads them with the ZIP and MSI (RA-190, DECISIONS 174)')
 
 $releaseWorkflowText = Get-Content -LiteralPath (Join-Path $repoRoot '.github\workflows\release.yml') -Raw -Encoding UTF8
 # The supported release pack body is exact; later Assemble/Publish steps remain after it without an if

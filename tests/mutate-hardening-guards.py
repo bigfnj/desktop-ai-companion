@@ -7739,6 +7739,24 @@ CASES = (
      b"            if (!TickSettingRows.DeclaresTickClock(xml)) return new List<TickSettingRow>();\n",
      b"            if (string.IsNullOrEmpty(xml) || !xml.Contains(\"<clock>tick</clock>\")) return new List<TickSettingRow>();\n",
      "lane pfshim: F-A27 the Pets pane reads the clock as XML first"),
+    # ---- lane ci-records (marathon-1201 DECISIONS 174) ---- the x64 job's scope gate keeps its fail-closed form. The NuGet
+    # workflow check removes only the exact gate, so a condition that skips the job when the scope job failed (an empty
+    # answer), or a job with no gate, fails it. "ci-records:" for one --only.
+    ("ci-records: the x64 job runs only on an explicit full answer",
+     BUILD_YML,
+     b"    if: ${{ !cancelled() && needs.scope.outputs.scope != 'records-only' }}\n",
+     b"    if: ${{ needs.scope.outputs.scope == 'full' }}\n",
+     "packs the module-author NuGet packages on every push the scope job"),
+    ("ci-records: the x64 job is skipped after a failed scope job",
+     BUILD_YML,
+     b"    if: ${{ !cancelled() && needs.scope.outputs.scope != 'records-only' }}\n",
+     b"    if: ${{ needs.scope.outputs.scope != 'records-only' }}\n",
+     "packs the module-author NuGet packages on every push the scope job"),
+    ("ci-records: the x64 job loses its scope gate",
+     BUILD_YML,
+     b"    needs: scope\n    if: ${{ !cancelled() && needs.scope.outputs.scope != 'records-only' }}\n",
+     b"",
+     "packs the module-author NuGet packages on every push the scope job"),
 )
 
 

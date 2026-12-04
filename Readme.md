@@ -824,7 +824,10 @@ See [`grimoire/`](grimoire/) for a deep architecture reference,
 ### Continuous integration & releases
 
 - **[`.github/workflows/build.yml`](.github/workflows/build.yml)** builds Release x64 + the ZIP, runs
-  CoreTests and the app self-tests, builds the MSI, and uploads both as run artifacts.
+  CoreTests and the app self-tests, builds the MSI, and uploads both as run artifacts. A push or pull request
+  that changes only backlog records (`BACKLOG.md`, `docs/BACKLOG-CLOSED.md`, `docs/BLOCKED.md`,
+  `docs/backlog-*-ledger.md`) skips that job and runs the records checks instead; `tools/ci/Get-ChangeScope.ps1`
+  decides, and anything it cannot decide gets the full build.
 - **[`.github/workflows/release.yml`](.github/workflows/release.yml)** — push a `vX.Y.Z` tag and it
   builds, packages the ZIP/MSI + `SHA256SUMS.txt`, and publishes them on a GitHub release (unsigned).
 

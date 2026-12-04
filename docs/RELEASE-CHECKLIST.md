@@ -72,7 +72,7 @@ To cut a release:
    `build.yml` on the selected version commit and require its **Leak soak (manual)** job to pass (1.15.0:
    `gh workflow run build.yml --ref master` once the version commit was master's head, then the run's head SHA
    checked against it). The job runs only on `workflow_dispatch`, so a push or a tag never starts it by
-   itself; it runs `.\tests\runtime-resource-soak.ps1` on a `windows-2025` runner (`build.yml` lines 345-372).
+   itself; it runs `.\tests\runtime-resource-soak.ps1` on a `windows-2025` runner (`build.yml` lines 351-378).
    Use `.\tests\runtime-resource-soak.ps1` for an additional local run when needed → expect
    `"Result": "PASS"`. The figure that
    matters is **`SettledGrowth`**, not `Growth`: `Handles`/`GdiObjects`/`UserObjects` measured after a
