@@ -55,7 +55,9 @@ import shutil
 import stat
 import struct
 import subprocess
-from mutation_process import run_bytes, run_text, read_utf8_marker, utf8_stdio
+import tempfile
+import mutation_process
+from mutation_process import read_utf8_marker, utf8_stdio
 from mutation_journal import JournalError, RestoreJournal, journal_path, repaired_loaded_module
 import sys
 import time
@@ -317,11 +319,12 @@ GUIDE_WAITING_SECTION_END = (
 AGENTBROKER_SETUP = os.path.join(REPO, "modules", "AgentBroker", "AgentClientSetup.cs")
 AGENTBROKER_FIREWALL = os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Firewall.cs")
 
-TEMP = os.environ.get("TEMP", ".")
+TEMP = os.path.abspath(os.environ.get("TEMP", "."))
 # One private TEMP per harness run, created in main() and handed to every child through its environment
 # (Path.GetTempPath() reads TMP, then TEMP). Deleted at the end: the SelfTestScratch sweep inside the child
 # now sweeps THIS directory rather than the real %TEMP%, so nothing else would collect it.
 RUN_TEMP = None
+RUN_DATA = None
 CHILD_ENV = None
 # The on-disk restore record (tests/mutation_journal.py, N-audit-1106-350), set in main() like RUN_TEMP. None when score()
 # is driven by a unit test, so a test never touches the record of a real run going on in the same tree.
@@ -36745,6 +36748,22 @@ CASES += (
      b"!(ex.InnerException is TimeoutException))",
      FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
      "catalog listing: cancellation without a token clears the selection and shows the failure"),
+    ("F-A86: the guards child inherits the calling shell's application data root",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'        child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = data_root\n',
+     b'        pass\n',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_child_receives_its_private_data_root_before_launch"),
+    ("F-A86: the guards child data root is nested inside its marker TEMP",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'        data_root = tempfile.mkdtemp(prefix="d-", dir=RUN_DATA)\n',
+     b'        data_root = tempfile.mkdtemp(prefix="d-", dir=RUN_TEMP)\n',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_wpf_data_and_temp_are_apart_in_both_directions"),
+    ("F-A86: a guards tool probe starts a child outside the isolation wrapper",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'        proc = run_text(["git", "-C", REPO, "rev-parse", "HEAD"], capture_output=True, timeout=60)\n',
+     b'        subprocess.run(["git", "--version"], capture_output=True, check=True)\n'
+     b'        proc = run_text(["git", "-C", REPO, "rev-parse", "HEAD"], capture_output=True, timeout=60)\n',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_launch_primitives_are_confined_to_the_wrappers_and_acl_tools"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
@@ -37185,6 +37204,36 @@ def write(path, data):
 RELEASE_PUBLICATION_PROPERTIES = ("-p:EnableSourceLink=false", "-p:EmbedUntrackedSources=false", "-p:EmbedAllSources=false")
 
 
+def run_isolated_child(launch, command, *, env=None, **options):
+    """Every child except CoreTests gets fresh app data apart from TEMP. CoreTests gets fresh TEMP.
+
+    The run owns these folders until its final verdict, including while selftest() sweeps a timeout.
+    """
+    base_env = CHILD_ENV if env is None else env
+    if not RUN_TEMP or not RUN_DATA or base_env is None:
+        raise RuntimeError("The guards child requires an initialized run scratch directory.")
+    if not os.path.isdir(RUN_TEMP):
+        raise FileNotFoundError(RUN_TEMP)
+    child_env = dict(base_env)
+    if command == [CORETESTS_EXE]:
+        # The anchored legacy-settings check needs the default checkout layout.
+        child_env.pop("DESKTOP_AI_COMPANION_DATA_ROOT", None)
+        child_env["TEMP"] = child_env["TMP"] = tempfile.mkdtemp(prefix="c-", dir=RUN_TEMP)
+    else:
+        data_root = tempfile.mkdtemp(prefix="d-", dir=RUN_DATA)
+        child_env["TEMP"] = child_env["TMP"] = RUN_TEMP
+        child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = data_root
+    return launch(command, env=child_env, **options)
+
+
+def run_text(command, **options):
+    return run_isolated_child(mutation_process.run_text, command, **options)
+
+
+def run_bytes(command, **options):
+    return run_isolated_child(mutation_process.run_bytes, command, **options)
+
+
 def build(csproj):
     proc = run_text(["dotnet", "build", csproj, "-c", "Release", "--nologo", "-v:quiet"] + list(RELEASE_PUBLICATION_PROPERTIES),
                     capture_output=True, timeout=1800)
@@ -37298,15 +37347,9 @@ def coretests(timeout):
     """
     if not os.path.isfile(CORETESTS_EXE):
         return None, "CoreTests exe is missing: " + CORETESTS_EXE
-    # WITHOUT the data-root override, on purpose. CoreTests writes only under its own directory in
-    # TEMP (which CHILD_ENV already redirects) and never touches the real data root, and its
-    # current-directory-independence group has two arms: the one with content -- the anchored
-    # legacy-settings list -- runs only when DESKTOP_AI_COMPANION_DATA_ROOT is unset, exactly as CI
-    # runs it. A harness that inherited the override from an isolated shell would score the F383
-    # mutation SURVIVED against the empty arm.
-    env = dict(CHILD_ENV)
-    env.pop("DESKTOP_AI_COMPANION_DATA_ROOT", None)
-    proc = run_text([CORETESTS_EXE], capture_output=True, timeout=timeout, env=env)
+    # run_isolated_child gives CoreTests private TEMP and clears the data-root override
+    # so its current-directory test checks both anchored legacy paths (F383).
+    proc = run_text([CORETESTS_EXE], capture_output=True, timeout=timeout, env=CHILD_ENV)
     lines = (proc.stdout or "").splitlines()
     in_failures = False
     for line in (proc.stderr or "").splitlines():
@@ -38245,8 +38288,21 @@ def check_patterns(cases):
     return 1 if bad else 0
 
 
+def finish_run_directory(directory, keep, description):
+    try:
+        if keep:
+            with os.scandir(directory) as entries:
+                has_evidence = next(entries, None) is not None
+            if has_evidence:
+                print(description + " kept for inspection: " + directory)
+                return
+        shutil.rmtree(directory)
+    except OSError as error:
+        print("SCRATCH CLEANUP FAILED: %s: %s (left for the aged sweep)" % (directory, error), file=sys.stderr)
+
+
 def main():
-    global RUN_TEMP, CHILD_ENV, DOCUMENTS_REMEMBRANCE, JOURNAL
+    global RUN_TEMP, RUN_DATA, CHILD_ENV, DOCUMENTS_REMEMBRANCE, JOURNAL
     # Before anything is printed (N-bd-w7-aibrain-1-03): a FAIL detail quoting a pane's check mark ended the run under a
     # redirected cp1252 stdout, with every later selected case unrun. mutation_process.utf8_stdio says why UTF-8.
     utf8_stdio()
@@ -38277,24 +38333,26 @@ def main():
     # fail a self-test on a path length it never sees in production. Measured 2026-09-29.
     RUN_TEMP = os.path.join(TEMP, "dp-msg-" + uuid.uuid4().hex[:12])
     os.makedirs(RUN_TEMP)
-    CHILD_ENV = dict(os.environ)
-    CHILD_ENV["TEMP"] = RUN_TEMP
-    CHILD_ENV["TMP"] = RUN_TEMP
+    RUN_DATA = None
     # KEPT unless the run was clean (R-060, R-065): a refused baseline's red marker, every non-FIRED
     # case's report (keep_report) and whatever a Ctrl+C or a timeout left behind stay readable, and the
     # path is printed so the leftover is deliberate. Invoke-SelfTests.ps1's aged dp-* sweep collects a
     # kept directory after an hour, the same safety net the PowerShell runners rely on.
     keep = True
     try:
+        # WPF's catalog pane requires TEMP and app data to be disjoint. Keep the
+        # marker TEMP at its existing short length and allocate both roots under TEMP.
+        RUN_DATA = tempfile.mkdtemp(prefix="dp-gd-", dir=TEMP)
+        CHILD_ENV = dict(os.environ)
+        CHILD_ENV["TEMP"] = RUN_TEMP
+        CHILD_ENV["TMP"] = RUN_TEMP
         code = score(plan)
         keep = code != 0
         return code
     finally:
-        # ...and only when it holds something: a refused --only or a missing exe leaves nothing to read.
-        if keep and any(os.scandir(RUN_TEMP)):
-            print("markers kept for inspection: " + RUN_TEMP)
-        else:
-            shutil.rmtree(RUN_TEMP, ignore_errors=True)
+        finish_run_directory(RUN_TEMP, keep, "markers")
+        if RUN_DATA is not None:
+            finish_run_directory(RUN_DATA, keep, "child data")
 
 
 if __name__ == "__main__":
