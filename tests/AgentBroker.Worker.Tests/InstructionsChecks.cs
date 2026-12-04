@@ -164,7 +164,9 @@ internal static class InstructionsChecks
             var whoami = Shape(tools["whoami"]);
             var inbox = Shape(tools["read_inbox_page"]);
             check(whoami.Properties.Length == 0 && whoami.Required.Length == 0, "the whoami tool schema takes no parameters");
-            check(send.Properties.SequenceEqual(new[] { "conversationId", "messageId", "recipient", "sender", "text", "ttlMinutes" }) &&
+            check(send.Properties.SequenceEqual(new[] { "amendsMessageId", "conversationId", "messageId", "recipient", "sender", "text", "ttlMinutes" }) &&
+                NullableString(tools["send"], "amendsMessageId") &&
+                tools["send"].GetProperty("properties").GetProperty("amendsMessageId").GetProperty("format").GetString() == "uuid" &&
                 send.Required.SequenceEqual(new[] { "messageId", "recipient", "sender", "text" }) &&
                 messages.Properties.SequenceEqual(new[] { "limit", "session", "timeoutSeconds" }) && messages.Required.SequenceEqual(new[] { "session" }) &&
                 inbox.Properties.SequenceEqual(new[] { "cursor", "limit", "session" }) && inbox.Required.SequenceEqual(new[] { "session" }) &&

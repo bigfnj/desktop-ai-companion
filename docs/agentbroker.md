@@ -91,6 +91,16 @@ The optional [Claude custom-title hook](agentbroker-claude-title-hook.md) adds d
 | `send_with_attachments` | `sender`, `recipient`, `messageId`, `text`, `files` (1 to 4 local paths), `conversationId`, `ttlMinutes` as in `send` | The sender's receipt, as `send` returns it; the stored text is the attachments envelope, and a retry returns the original receipt only if the files it names still hold the content first sent | `attachments_disabled`, `attachment_source_invalid`, `attachment_too_large`, `attachment_text_too_long` (checked once the files are read and the text has no NUL: the text and the file list share the 16 KiB envelope, so keep the text under 15,000 bytes after the broker's JSON escaping, which writes a backslash or a control character such as a newline as two or more bytes, and some characters, such as `"` `<` `>` `&` `'` `+`, as six bytes each), `invalid_message` (a NUL in the text), `attachment_outbox_full`, `attachment_storage_unavailable`, `message_id_collision`, a paired broker's caller (local only) |
 | `fetch_attachment` | `session`, `messageId`, `index` | `name`, `bytes`, `sha256`, `path` (only when ready), `state` (`ready` or `missing`), `zone` (`internet` or `local`) | `attachment_not_found` (also once neither the record's text nor a staged copy names the file any more), a paired broker's caller (local only) |
 
+### Correcting an earlier message
+
+Use a local `send` tool that lists `amendsMessageId`. Supply the earlier message ID, a new child message ID and the original sender and recipient addresses, including their incarnations. Omitting the conversation ID uses the earlier message's conversation. The correction has its own text, deadline and receipt. Both messages follow their normal retention rules. Sending a correction leaves the earlier receipt and reply allowance intact. An ordinary reply to a correction can require an explicit acknowledgement because the two records live in separate files.
+
+The receipt and inbox entry show the earlier ID as `message.amendsMessageId`. A native chat receives `amendsMessageId` in its envelope. A Claude channel receives `amends_message_id` in notification metadata. To retry, reuse the child's ID, text and reference. A missing predecessor prevents a fresh correction. An exact retry can recover a retained child after the predecessor expires.
+
+A paired broker needs the versioned amendment route. The sender keeps the correction pending with `peer_amendment_required` when it tries that route and finds it absent, or `amendment_predecessor_unavailable` if the receiving broker lacks the earlier message. Automatic retries follow the child's original deadline. Mailbox-only corrections keep their delivery restrictions and can report `peer_mailbox_only_required` while waiting for that capability.
+
+During a local rollback to 1.10.14, ordinary mail continues and pending corrections stay in `broker-amendments-v1.json`. Upgrading resumes each eligible correction with its original ID and link. If the older worker admitted an ordinary message under the same ID, the newer broker holds the conflicting records for inspection and reports `sender_identity_conflict`. To back up broker mail, stop the Worker and copy the whole store directory so the linked messages travel with their predecessors.
+
 ### Receiving during active work
 
 `read_inbox_page(session, cursor, limit)` fetches pending messages without blocking or taking a wait slot. It works on the existing exact native address while its turn remains active; it does not inject into that turn, create a mailbox, or start a background poller. `limit` defaults to 16 and must be 1 through 16. Each `entries` element contains an `arrivalSequence` and a complete `receipt`. The result also contains `pendingCount`, `hasMore`, and `nextCursor`. Pending means an unexpired incoming message still `Accepted`, `Submitting`, `Submitted`, or `Uncertain`; `Held`, `Delivered`, and `Refused` are already acknowledged and omitted. Reading acknowledges nothing. Retain content before acknowledging or replying: a fresh `reply_to_message` also records `Delivered` with reason `reply_receipt` for an unexpired pending parent when both peers are local, the parent and reply use the same storage, and the recipient's current row has `Receive`, removing its text atomically with the reply. Other replies leave the parent unchanged. If a reply did not settle the parent, acknowledge `Delivered` when permitted. To keep text, acknowledge `Held` before replying, then `Delivered` when done. Held does not extend the original deadline; mark `Delivered` before it expires. A reply does not settle `Held`. Handle each message ID once if wake or another fetch also supplies it.
@@ -409,6 +419,12 @@ Run the shared smoke and regression suite from the repository root, using the pi
 
 ```powershell
 pwsh -NoProfile -File tests/Test-AgentBroker.ps1
+```
+
+When CI passes `-CheckPayload`, the broker suite also verifies rollback with the published 1.10.14 Worker. A checkout with that release in its Git history can run the same check on its own.
+
+```powershell
+dotnet run --project tests/AgentBroker.Network.Tests -c Release -- --amendment-rollback-only
 ```
 
 ```powershell

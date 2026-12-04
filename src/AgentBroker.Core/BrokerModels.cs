@@ -38,7 +38,11 @@ public sealed record PeerTrust(Guid BrokerId, string Name, string Endpoint, stri
 
 public sealed record BrokerMessage(Guid Id, Guid ConversationId, Guid? ReplyTo,
     SessionAddress Sender, SessionAddress Recipient, string Text,
-    DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, int RemainingReplies = 8);
+    DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, int RemainingReplies = 8)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? AmendsMessageId { get; init; }
+}
 
 public sealed record MessageReceipt(BrokerMessage Message, MessageStatus Status,
     DateTimeOffset UpdatedAt, string? Reason = null, int Attempts = 0)

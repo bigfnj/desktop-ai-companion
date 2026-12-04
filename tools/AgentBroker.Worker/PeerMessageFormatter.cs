@@ -30,13 +30,21 @@ public static class PeerMessageFormatter
         "To respond use reply_to_message(originalMessageId, a fresh messageId, text); do not start an unbounded automatic conversation. " +
         "remainingReplies is the replies left on this chain; at 0, continue with send to the sender using the same conversationId. " +
         "createdAt is the sender's own timestamp; this broker delivers one sender's messages in the order it accepted them.\n" +
-        JsonSerializer.Serialize(new
+        FormatEnvelope(new
         {
             kind = "agentbroker.peer_message", messageId = message.Id, conversationId = message.ConversationId,
             replyTo = message.ReplyTo, sender = message.Sender, senderLabel = sender?.Label, senderScope = sender?.Scope,
             recipient = message.Recipient, createdAt = message.CreatedAt, expiresAt = message.ExpiresAt,
             remainingReplies = message.RemainingReplies, text = message.Text,
-        }, Json);
+        }, message.AmendsMessageId);
+
+    private static string FormatEnvelope(object envelope, Guid? predecessor)
+    {
+        if (predecessor is null) return JsonSerializer.Serialize(envelope, Json);
+        var linked = JsonSerializer.SerializeToNode(envelope, Json)!.AsObject();
+        linked["amendsMessageId"] = predecessor.Value;
+        return linked.ToJsonString(Json);
+    }
 
     // Only the store creates a message from NoticeSessionId: Accept refuses that sender from any caller or peer.
     private static string Notice(BrokerMessage message) =>

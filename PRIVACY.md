@@ -404,6 +404,10 @@ drive-relative, and current-drive-rooted overrides are rejected or ignored. Data
 - since Reminder 1.3.0, once you sign in on its Zoom card, the Zoom sign-in: Zoom's refresh token and your Zoom
   app's client ID, DPAPI-encrypted for your Windows user, in the Reminder module's folder as `zoom-signin.dpapi`.
   **Sign out of Zoom** deletes it.
+- AgentBroker keeps corrections in `broker-amendments-v1.json` in its store directory. This file holds
+  the child's text, sender and recipient addresses, timestamps, receipt and earlier message ID. Once
+  a locally sent correction becomes a delivery or refusal tombstone, only its metadata and text hash
+  remain. A rollback can leave a pending correction here until the next upgrade.
 - since AgentBroker 1.10.6, a small report-only events file, `broker-events.jsonl`, in the broker's store folder
   beside its message state. The broker writes it and never reads it. Each line holds an event name and the time
   it was written, and sometimes a count of earlier lines that could not be written or were refused. An

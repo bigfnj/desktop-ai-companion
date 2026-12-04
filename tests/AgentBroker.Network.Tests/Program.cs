@@ -103,6 +103,16 @@ async Task RunChecksAsync(string scratch)
         await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
         return;
     }
+    if (args.SequenceEqual(["--amendment-forward-only"]))
+    {
+        await AmendmentForwardChecks.RunAsync(scratch, Identity, Check);
+        return;
+    }
+    if (args.SequenceEqual(["--amendment-rollback-only"]))
+    {
+        await AmendmentRollbackChecks.RunAsync(scratch, Identity, Check);
+        return;
+    }
     if (args.Contains("--paired-admission-only"))
     {
         Console.WriteLine("WITNESS: AUTHENTICATED_PAIRED_ADMISSION_EXECUTED");
@@ -287,6 +297,7 @@ async Task RunChecksAsync(string scratch)
     await PairedReconnectChecks.RunAsync(scratch, Identity, Check);
     await PairedAdmissionChecks.RunAsync(scratch, Identity, Check);
     await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
+    await AmendmentForwardChecks.RunAsync(scratch, Identity, Check);
     MailboxForwardChecks.CheckStageDiagnostics(scratch, Check);
     await FederationBoundaryChecks.RunAsync(scratch, Identity, Check);
     await AttachmentFederationChecks.RunAsync(scratch, Identity, Check);
@@ -382,9 +393,9 @@ sealed class Node : IAsyncDisposable
     public AgentBroker.Worker.Attachments.AttachmentStore? Attachments => Federation.Attachments;
     public static async Task<Node> Create(string directory, TimeProvider clock, Func<string, Guid, BrokerIdentity> loadIdentity,
         Func<IReadOnlyList<BrokerAdvertisement>>? discovered = null, TimeSpan? reconnectInterval = null, bool enableLan = true,
-        bool? attachments = null, AgentBroker.Worker.Attachments.AttachmentLimits? attachmentLimits = null)
+        bool? attachments = null, AgentBroker.Worker.Attachments.AttachmentLimits? attachmentLimits = null, bool workerDataLayout = false)
     {
-        var store = new BrokerStore(directory, clock: clock);
+        var store = new BrokerStore(workerDataLayout ? Path.Combine(directory, "store") : directory, clock: clock);
         BrokerIdentity? identity = null;
         WebApplication? app = null;
         PeerFederation? federation = null;
@@ -405,6 +416,8 @@ sealed class Node : IAsyncDisposable
                 context.Response.OnStarting(() => beforeResponse(context));
             if (context.Request.Path.StartsWithSegments("/federation/mailbox-only") && probe.BeforeMailbox is { } beforeMailbox &&
                 await beforeMailbox(context)) return;
+            if (context.Request.Path.StartsWithSegments("/federation/amendments") && probe.BeforeAmendment is { } beforeAmendment &&
+                await beforeAmendment(context)) return;
             if (context.Request.Path == "/federation/messages" && probe.BeforeMessages is { } beforeMessages &&
                 await beforeMessages(context)) return;
             if (context.Request.Path.StartsWithSegments("/federation/receipts") && probe.BeforeReceipt is { } beforeReceipt &&
@@ -497,6 +510,7 @@ sealed class PairingProbe
 {
     public Func<HttpContext, Task<bool>>? BeforeMessages;
     public Func<HttpContext, Task<bool>>? BeforeMailbox;
+    public Func<HttpContext, Task<bool>>? BeforeAmendment;
     public Func<HttpContext, Task<bool>>? BeforeReceipt;
     public Func<HttpContext, Task>? BeforeResponse;
     public Func<HttpContext, Task<bool>>? BeforeInfo;

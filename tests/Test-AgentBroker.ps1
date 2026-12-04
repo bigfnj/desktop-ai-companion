@@ -325,7 +325,8 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # unelevated: CheckRunningProcess (SenderImageChecks.cs) runs one more check unelevated since d60e069b. The floor
 # is the elevated count, with a single-check removal mutation run elevated and the pin.
 # After host 1.15.0, the elevated held-image refusal and cache check brings both real Worker runs to 2824.
-$assertionFloors = @{ Core = 789; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 393; Worker = 2824 }
+# Linked corrections add 21 Core and 7 Network checks. The full Worker run measured 2831, including the strict older reader.
+$assertionFloors = @{ Core = 810; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 400; Worker = 2831 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
@@ -341,6 +342,13 @@ foreach ($harness in $harnesses) {
         foreach ($line in $output) { Write-Host $line }
         if ($harnessExit -ne 0) { throw "Harness failed (exit $harnessExit)." }
         $assertions += Assert-HarnessSummary $output $harness.Name $harness.Summary $assertionFloors[$harness.Name]
+        if ($CheckPayload -and $harness.Name -ceq 'Network') {
+            $rollbackOutput = @(& $executable --amendment-rollback-only)
+            $rollbackExit = $LASTEXITCODE
+            foreach ($line in $rollbackOutput) { Write-Host $line }
+            if ($rollbackExit -ne 0) { throw "Released Worker rollback check failed (exit $rollbackExit)." }
+            $assertions += Assert-AmendmentRollbackSummary $rollbackOutput
+        }
         if ($harness.Name -ceq 'Worker') {
             $pins = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'agentbroker-pin-existing-counts.json') | ConvertFrom-Json
             Assert-WorkerExistingSuiteCount $output $pins.worker

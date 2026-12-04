@@ -1,0 +1,171 @@
+using AgentBroker.Core;
+using System.Text.Json;
+
+internal static class AmendmentChecks
+{
+    public static int Run(string root)
+    {
+        int passed = 0;
+        void Check(bool ok, string witness)
+        {
+            if (!ok) throw new InvalidOperationException(witness);
+            Console.WriteLine("WITNESS: " + witness);
+            passed++;
+        }
+        void Refused(string code, Action action, string witness)
+        {
+            try { action(); }
+            catch (BrokerException e) { Check(e.Code == code, witness); return; }
+            throw new InvalidOperationException(witness);
+        }
+        var clock = new TestClock();
+        var path = Path.Combine(root, "amendment-round-trip");
+        var principal = new LocalSenderAssessment(SenderPrincipal.StdioOrigin);
+        var limits = new BrokerLimits(MaximumMessages: 3, MaximumTombstones: 4);
+        BrokerSession Participant(BrokerStore store, string id) => new(new(store.BrokerId, id, Guid.NewGuid()),
+            id, "synthetic", SessionCapabilities.Receive | SessionCapabilities.Reply, SessionActivity.Idle, clock.GetUtcNow().AddMinutes(1));
+        BrokerSession sender, receiver, other;
+        BrokerMessage original, child, ordinary;
+        MessageReceipt Send(BrokerStore store, SessionAddress from, SessionAddress to, Guid id, string text, Guid? predecessor = null,
+            Guid? conversation = null, int ttl = 60) => store.Send(from, to, id, text, conversation, ttl, store.BrokerId, principal, predecessor);
+
+        using (var store = new BrokerStore(path, limits, clock))
+        {
+            sender = Participant(store, "synthetic-sender"); receiver = Participant(store, "synthetic-recipient");
+            other = Participant(store, "synthetic-other");
+            store.Register(sender); store.Register(receiver); store.Register(other);
+            original = Send(store, sender.Address, receiver.Address, Guid.NewGuid(), "First draft").Message;
+            child = Send(store, sender.Address, receiver.Address, Guid.NewGuid(), "The meeting is on Thursday", original.Id, ttl: 120).Message;
+            Check(child.AmendsMessageId == original.Id && child.ConversationId == original.ConversationId &&
+                child.ReplyTo is null && child.RemainingReplies == original.RemainingReplies &&
+                store.FindReceipt(original.Id) is { Status: MessageStatus.Accepted } originalReceipt && originalReceipt.Message == original,
+                "AMENDMENT_INDEPENDENT_RECEIPT_AND_BUDGET");
+            Refused("amendment_predecessor_mismatch", () => Send(store, other.Address, receiver.Address, Guid.NewGuid(), "Another author", original.Id),
+                "AMENDMENT_SENDER_MISMATCH");
+            Refused("amendment_predecessor_mismatch", () => Send(store, sender.Address, other.Address, Guid.NewGuid(), "Another recipient", original.Id),
+                "AMENDMENT_RECIPIENT_MISMATCH");
+            Refused("amendment_predecessor_mismatch", () => Send(store, sender.Address, receiver.Address, Guid.NewGuid(), "Another topic", original.Id, Guid.NewGuid()),
+                "AMENDMENT_CONVERSATION_MISMATCH");
+            Refused("amendment_predecessor_unavailable", () => Send(store, sender.Address, receiver.Address, Guid.NewGuid(), "Missing predecessor", Guid.NewGuid()),
+                "AMENDMENT_PREDECESSOR_REQUIRED");
+            Refused("message_id_collision", () => Send(store, sender.Address, receiver.Address, child.Id, child.Text), "AMENDMENT_LINK_REQUIRED_ON_RETRY");
+            ordinary = Send(store, sender.Address, receiver.Address, Guid.NewGuid(), "A later ordinary message",
+                conversation: original.ConversationId).Message;
+            Refused("message_limit", () => Send(store, sender.Address, receiver.Address, Guid.NewGuid(), "Over capacity", original.Id),
+                "AMENDMENT_COMBINED_FULL_LIMIT");
+            Check(ordinary.ConversationId == child.ConversationId && !JsonSerializer.Serialize(ordinary).Contains("AmendsMessageId", StringComparison.OrdinalIgnoreCase),
+                "AMENDMENT_ORDINARY_WIRE_SHAPE");
+            var readableFiles = Directory.GetFiles(path).Where(file => Path.GetExtension(file) is ".json" or ".jsonl").ToArray();
+            Check(readableFiles.Any(file => Path.GetFileName(file) == "broker-amendments-v1.json" && File.ReadAllText(file).Contains(child.Text)) &&
+                readableFiles.Where(file => Path.GetFileName(file) != "broker-amendments-v1.json").All(file =>
+                    !File.ReadAllText(file).Contains(child.Text) && !File.ReadAllText(file).Contains("AmendsMessageId", StringComparison.OrdinalIgnoreCase)),
+                "AMENDMENT_PAYLOAD_ONLY_IN_VERSIONED_STORE");
+        }
+        BrokerStore ReopenLinkedSnapshot()
+        {
+            try { return new BrokerStore(path, limits, clock); }
+            catch (InvalidDataException error) { throw new InvalidOperationException("AMENDMENT_REFERENCE_ROUND_TRIP", error); }
+        }
+        using (var store = ReopenLinkedSnapshot())
+        {
+            var restored = store.FindReceipt(child.Id);
+            Check(restored?.Message == child && restored.Message.AmendsMessageId == original.Id &&
+                store.FindReceipt(original.Id)?.Message == original &&
+                store.Messages(receiver.Address).Select(r => r.Message.Id).SequenceEqual(new[] { original.Id, child.Id, ordinary.Id }),
+                "AMENDMENT_REFERENCE_ROUND_TRIP");
+            Check(Send(store, sender.Address, receiver.Address, child.Id, child.Text, original.Id).Message == child,
+                "AMENDMENT_IDEMPOTENT_RESTART");
+            store.Register(sender); store.Register(receiver);
+            store.RecordRecipientReceipt(child.Id, receiver.Address, store.BrokerId, MessageStatus.Delivered, SenderPrincipal.StdioOrigin);
+            Check(store.FindReceipt(child.Id) is { Message.Text.Length: 0, Message.AmendsMessageId: { } link } && link == original.Id &&
+                !File.ReadAllText(Path.Combine(path, "broker-amendments-v1.json")).Contains(child.Text), "AMENDMENT_TOMBSTONE_DROPS_TEXT");
+            store.RecordRecipientReceipt(original.Id, receiver.Address, store.BrokerId, MessageStatus.Delivered, SenderPrincipal.StdioOrigin);
+            var second = Send(store, sender.Address, receiver.Address, Guid.NewGuid(), "Earlier record is compacted", original.Id);
+            Check(second.Message.AmendsMessageId == original.Id, "AMENDMENT_ACCEPTS_RETAINED_TOMBSTONE");
+            Refused("message_limit", () => Send(store, sender.Address, receiver.Address, Guid.NewGuid(), "Another ordinary message"),
+                "AMENDMENT_COMBINED_HISTORY_LIMIT");
+        }
+        clock.Advance(TimeSpan.FromDays(1) + TimeSpan.FromMinutes(61));
+        using (var store = new BrokerStore(path, limits, clock))
+        {
+            store.Register(sender with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+            store.Register(receiver with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+            Check(Send(store, sender.Address, receiver.Address, child.Id, child.Text, original.Id).Message == child,
+                "AMENDMENT_CHILD_RETRY_AFTER_PREDECESSOR_RETENTION");
+            Refused("message_id_collision", () => Send(store, sender.Address, receiver.Address, child.Id, child.Text, Guid.NewGuid()),
+                "AMENDMENT_TOMBSTONE_CHANGED_LINK_REFUSED");
+            Refused("amendment_predecessor_unavailable", () => Send(store, sender.Address, receiver.Address, Guid.NewGuid(), "After expiry", original.Id),
+                "AMENDMENT_FRESH_SEND_AFTER_PREDECESSOR_RETENTION");
+        }
+        CheckFailedWrite();
+        CheckRollbackCollision();
+        return passed;
+
+        void CheckFailedWrite()
+        {
+            string directory = Path.Combine(root, "amendment-write-retry");
+            string scratchFile = Path.Combine(directory, "broker-amendments-v1.json.next");
+            Guid pendingId = Guid.NewGuid();
+            BrokerSession author, reader;
+            BrokerMessage first;
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                author = Participant(store, "author"); reader = Participant(store, "reader");
+                store.Register(author); store.Register(reader);
+                first = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Written original").Message;
+                Directory.CreateDirectory(scratchFile);
+                bool writeFailed = false;
+                try { Send(store, author.Address, reader.Address, pendingId, "Retry after write", first.Id); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { writeFailed = true; }
+                Check(writeFailed && !File.Exists(Path.Combine(directory, "broker-amendments-v1.json")) &&
+                    !File.ReadAllText(Path.Combine(directory, "broker-state.json")).Contains("Retry after write"),
+                    "AMENDMENT_WRITE_FAILURE_NOT_PUBLISHED");
+                Directory.Delete(scratchFile);
+            }
+            using var reopened = new BrokerStore(directory, clock: clock);
+            reopened.Register(author); reopened.Register(reader);
+            var retry = Send(reopened, author.Address, reader.Address, pendingId, "Retry after write", first.Id);
+            Check(retry.Message.AmendsMessageId == first.Id && reopened.Messages(reader.Address).Count == 2,
+                "AMENDMENT_WRITE_FAILURE_EXACT_RETRY");
+        }
+
+        void CheckRollbackCollision()
+        {
+            string directory = Path.Combine(root, "amendment-collision");
+            string legacy = Path.Combine(root, "amendment-collision-ordinary");
+            Directory.CreateDirectory(legacy);
+            Guid sharedId = Guid.NewGuid();
+            BrokerSession author, reader;
+            BrokerMessage original;
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                author = Participant(store, "fork-author"); reader = Participant(store, "fork-reader");
+                store.Register(author); store.Register(reader);
+                original = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Shared original").Message;
+                // Both legitimate offline histories begin with the same source record and broker ID.
+                File.Copy(Path.Combine(directory, "broker-state.json"), Path.Combine(legacy, "broker-state.json"));
+                Send(store, author.Address, reader.Address, sharedId, "Short correction", original.Id, ttl: 1);
+            }
+            using (var ordinaryStore = new BrokerStore(legacy, clock: clock))
+            {
+                ordinaryStore.Register(author); ordinaryStore.Register(reader);
+                Send(ordinaryStore, author.Address, reader.Address, sharedId, "Different ordinary record", ttl: 90);
+            }
+            File.Copy(Path.Combine(legacy, "broker-state.json"), Path.Combine(directory, "broker-state.json"), overwrite: true);
+            using (var reopened = new BrokerStore(directory, clock: clock))
+            {
+                reopened.Register(author); reopened.Register(reader);
+                Check(reopened.FindReceipt(sharedId) is { Reason: "sender_identity_conflict", Message.Text: "Different ordinary record" } &&
+                    reopened.SenderVerificationDiagnostic?.Contains("broker-amendments-v1.json") == true &&
+                    File.ReadAllText(Path.Combine(directory, "broker-amendments-v1.json")).Contains("Short correction") &&
+                    !reopened.AcceptedForDelivery(reader.Address, 16).Any(row => row.Message.Id == sharedId),
+                    "AMENDMENT_ROLLBACK_COLLISION_RETAINED_READ_ONLY");
+            }
+            clock.Advance(TimeSpan.FromDays(1) + TimeSpan.FromMinutes(2));
+            using var aged = new BrokerStore(directory, clock: clock);
+            Check(aged.SenderVerificationDiagnostic?.Contains("sender_identity_conflict") == true &&
+                !File.ReadAllText(Path.Combine(directory, "broker-amendments-v1.json")).Contains("Short correction"),
+                "AMENDMENT_CONFLICT_PRUNES_TEXT_BEFORE_LONGER_RECORD");
+        }
+    }
+}

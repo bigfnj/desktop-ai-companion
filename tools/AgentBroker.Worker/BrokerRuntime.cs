@@ -608,11 +608,14 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
             {
                 var peer = store.Peers().SingleOrDefault(p => p.BrokerId == receipt.Message.Recipient.BrokerId);
                 if (peer is null) return; // RevokePeer already resolves this claim truthfully.
-                var remote = mailboxOnly
+                bool amendment = receipt.Message.AmendsMessageId.HasValue;
+                var remote = amendment
+                    ? await federation.SubmitAmendmentAsync(peer, receipt.Message, mailboxOnly, deadline.Token)
+                    : mailboxOnly
                     ? federation is IMailboxOnlyPeerFederation capable ? await capable.SubmitMailboxOnlyAsync(peer, receipt.Message, deadline.Token) : null
                     : await federation.SubmitAsync(peer, receipt.Message, deadline.Token);
                 if (remote is not null && remote.Message != receipt.Message) throw new BrokerException("receipt_mismatch", "Peer returned a different receipt.");
-                result = remote is null ? new(AdapterAdmission.DeferredNotSubmitted, SenderAdmission.PeerSupportRequired) : new(remote.Status switch
+                result = remote is null ? new(AdapterAdmission.DeferredNotSubmitted, amendment ? "peer_amendment_required" : SenderAdmission.PeerSupportRequired) : new(remote.Status switch
                 {
                     MessageStatus.Delivered => AdapterAdmission.Delivered,
                     MessageStatus.Held => AdapterAdmission.Held,
@@ -634,6 +637,10 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
                     : await adapter.SubmitClaimAsync(claim, DescribeSender(receipt.Message.Sender), deadline.Token);
             }
         }
+        catch (AgentBroker.Worker.Federation.PeerAdmissionRefusedException waiting) when
+            (receipt.Message.AmendsMessageId.HasValue && waiting.BrokerId == receipt.Message.Recipient.BrokerId &&
+             waiting.Code == "amendment_predecessor_unavailable")
+        { result = new(AdapterAdmission.DeferredNotSubmitted, waiting.Code); }
         catch (AgentBroker.Worker.Federation.PeerSubmissionNotStartedException notStarted) when
             (receipt.Message.Recipient.BrokerId != store.BrokerId && notStarted.BrokerId == receipt.Message.Recipient.BrokerId)
         { result = new(AdapterAdmission.DeferredNotSubmitted, "peer_connection_unavailable"); }
@@ -715,7 +722,9 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                     deadline.CancelAfter(TimeSpan.FromSeconds(1));
 
-                    var remote = await federation.GetReceiptAsync(peer, message.Message.Id, deadline.Token);
+                    var remote = message.Message.AmendsMessageId.HasValue
+                        ? await federation.GetAmendmentReceiptAsync(peer, message.Message, deadline.Token)
+                        : await federation.GetReceiptAsync(peer, message.Message.Id, deadline.Token);
                     if (remote?.Message != message.Message || remote.Status is not
                         (MessageStatus.Delivered or MessageStatus.Held or MessageStatus.Refused or MessageStatus.Expired)) continue;
                     store.TryRecordPeerReceipt(message, message.Message.Recipient, peer.BrokerId, remote.Status, remote.Reason, out _);

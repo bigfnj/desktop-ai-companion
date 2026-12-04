@@ -3544,6 +3544,37 @@ CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("
                   ("--attachments-only",): "AgentBroker attachment envelope smoke"}
 
 
+AMENDMENT_CORE = ("--amendments-only",)
+AMENDMENT_ROLLBACK = ("--amendment-rollback-only",)
+CORE_SUMMARIES[AMENDMENT_CORE] = "AgentBroker amendment smoke"
+EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 21
+EXPECTED_COUNTS[("network", AMENDMENT_ROLLBACK)] = 5
+EXPECTED_COUNTS[("worker", ("--compact-receipts-only",))] = 28
+EXPECTED_COUNTS[("worker", ("--channel-only",))] = 41
+WITNESSES += (
+    Witness("amendment-reference-omitted-on-disk", "src/AgentBroker.Core/BrokerModels.cs", "core", AMENDMENT_CORE,
+            (("System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]\n    public Guid? AmendsMessageId",
+              "System.Text.Json.Serialization.JsonIgnoreCondition.Always)]\n    public Guid? AmendsMessageId", 1),),
+            "AMENDMENT_REFERENCE_ROUND_TRIP"),
+    Witness("amendment-mismatch-reports-missing", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (('Fail("amendment_predecessor_mismatch");', 'Fail("amendment_predecessor_unavailable");', 1),),
+            "AMENDMENT_SENDER_MISMATCH"),
+    Witness("amendment-full-reports-recipient-limit", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (('AlternativeTextCount >= limits.MaximumMessages) Fail("message_limit");',
+              'AlternativeTextCount >= limits.MaximumMessages) Fail("recipient_queue_full");', 1),),
+            "AMENDMENT_COMBINED_FULL_LIMIT"),
+    Witness("amendment-stays-held-after-upgrade", "tools/AgentBroker.Worker/BrokerRuntime.cs", "network", AMENDMENT_ROLLBACK,
+            (("? await federation.SubmitAmendmentAsync(peer, receipt.Message, mailboxOnly, deadline.Token)",
+              "? (MessageReceipt?)null", 1),), "AMENDMENT_ROLLBACK_RESUMES_ONCE_WITH_LINK"),
+    Witness("amendment-receipt-view-omits-reference", "tools/AgentBroker.Worker/SenderReceipt.cs", "worker", ("--compact-receipts-only",),
+            (("{ AmendsMessageId = message.AmendsMessageId },", "{ AmendsMessageId = null },", 1),),
+            "AMENDMENT_COMPACT_AND_FULL_REFERENCE"),
+    Witness("amendment-channel-renames-reference", "tools/AgentBroker.Worker/McpChannelBridge.cs", "worker", ("--channel-only",),
+            (('meta["amends_message_id"] = predecessor.ToString("D");', 'meta["earlier_message"] = predecessor.ToString("D");', 1),),
+            "AMENDMENT_CHANNEL_REFERENCE"),
+)
+
+
 def group_key(project: str, args: tuple[str, ...]) -> str:
     return project + ":" + " ".join(args)
 

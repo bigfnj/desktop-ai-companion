@@ -22,6 +22,10 @@ foreach ($line in @('FAIL: synthetic','RESULT=FAIL','SKIP: synthetic')) {
     Refuses { Assert-HarnessSummary @('RESULT=PASS assertions=40',$line) 'synthetic' $pattern 40 } 'HARNESS_FAILURE_OR_SKIP_REFUSED'
 }
 $marker = 'WORKER_EXISTING_SUITE_ASSERTIONS=40'
+$linked = 'PASS: AMENDMENT_ROLLBACK_RESUMES_ONCE_WITH_LINK'
+Check ((Assert-AmendmentRollbackSummary @($linked, 'RESULT=PASS assertions=5')) -eq 5) 'RELEASED_ROLLBACK_SUMMARY'
+Refuses { Assert-AmendmentRollbackSummary @('RESULT=PASS assertions=5') } 'RELEASED_ROLLBACK_LINK_WITNESS_REQUIRED'
+Refuses { Assert-AmendmentRollbackSummary @($linked, 'RESULT=PASS assertions=4') } 'RELEASED_ROLLBACK_FLOOR_REQUIRED'
 Assert-WorkerExistingSuiteCount @('PASS: other', $marker, 'RESULT=PASS assertions=41') 40
 $checks++
 Refuses { Assert-WorkerExistingSuiteCount @('RESULT=PASS assertions=40') 40 } 'WORKER_EXISTING_MARKER_REQUIRED'
@@ -44,9 +48,9 @@ $floorNodes = @($syntax.FindAll({ param($node) $node -is [Management.Automation.
 Check ($errors.Count -eq 0 -and $floorNodes.Count -eq 1) 'BROKER_FLOORS_HAVE_ONE_AUTHORITY'
 $tables = @($floorNodes[0].Right.FindAll({ param($node) $node -is [Management.Automation.Language.HashtableAst] }, $true))
 $assertionFloors = $tables[0].SafeGetValue()
-Check ($assertionFloors.Count -eq 7 -and $assertionFloors.Core -eq 789 -and $assertionFloors.Relay -eq 40 -and
+Check ($assertionFloors.Count -eq 7 -and $assertionFloors.Core -eq 810 -and $assertionFloors.Relay -eq 40 -and
     $assertionFloors.Claude -eq 212 -and $assertionFloors.Desktop -eq 606 -and $assertionFloors.Adapter -eq 84 -and
-    $assertionFloors.Network -eq 393 -and $assertionFloors.Worker -eq 2824) 'BROKER_FINAL_INVENTORY_FLOORS'
+    $assertionFloors.Network -eq 400 -and $assertionFloors.Worker -eq 2831) 'BROKER_FINAL_INVENTORY_FLOORS'
 $calls = @($syntax.FindAll({ param($node)
     $node -is [Management.Automation.Language.AssignmentStatementAst] -and
     @($node.Right.FindAll({ param($inner) $inner -is [Management.Automation.Language.CommandAst] -and

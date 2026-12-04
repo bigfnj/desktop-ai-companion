@@ -36,6 +36,7 @@ public sealed partial class BrokerStore
     private sealed class WaitingObservation(MessageReceipt receipt)
     {
         internal readonly Guid Admission = receipt.AdmissionEpoch;
+        internal readonly Guid? AmendsMessageId = receipt.Message.AmendsMessageId;
         internal readonly WaitIdentity Source = WaitIdentity.From(receipt.Message);
         internal readonly Dictionary<(string Reason, string Source), WaitReasonObservation> Reasons = new();
         internal string LatestReason = "", LatestSource = "";
@@ -70,6 +71,7 @@ public sealed partial class BrokerStore
     private static void EndBusy(WaitingObservation observation)
     { observation.BusyTimestamp = null; observation.BusyAt = null; observation.AdapterBusyTimestamp = null; }
     private bool CurrentWait(MessageReceipt receipt, WaitingObservation observation) =>
+        receipt.Message.AmendsMessageId == observation.AmendsMessageId &&
         receipt.AdmissionEpoch == observation.Admission && WaitIdentity.From(receipt.Message) == observation.Source;
     private bool PendingNative(MessageReceipt receipt) => receipt.Message.Recipient.BrokerId == state.BrokerId &&
         NeedsRecipientReceipt(receipt, Now) && receipt.Message.Sender.SessionId != NoticeSessionId &&
@@ -314,6 +316,7 @@ public sealed partial class BrokerStore
     {
         string identity = JsonSerializer.Serialize(new { message.Id, message.ConversationId, message.ReplyTo, message.Sender, message.Recipient,
             CreatedAt = message.CreatedAt.UtcTicks, ExpiresAt = message.ExpiresAt.UtcTicks, message.RemainingReplies });
+        if (message.AmendsMessageId is Guid earlier) identity += earlier.ToString("D");
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes("agentbroker-waiting-notice-v1:" + identity))[..16];
         NoticeMarker.CopyTo(bytes, 0);
         bytes[7] = (byte)(bytes[7] & 0x0F | 0x80); bytes[8] = (byte)(bytes[8] & 0x3F | 0x80);

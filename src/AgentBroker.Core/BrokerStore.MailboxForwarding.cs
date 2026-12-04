@@ -44,12 +44,15 @@ public sealed partial class BrokerStore
         }
     }
 
-    public MessageReceipt? PeerReceiptWithText(Guid id, Guid peer)
+    public MessageReceipt? PeerReceiptWithText(Guid id, Guid peer) => PeerReceiptWithText(id, peer, amendment: false);
+
+    public MessageReceipt? PeerReceiptWithText(Guid id, Guid peer, bool amendment)
     {
         lock (gate)
         {
             var receipt = FindReceiptWithText(id);
             if (receipt is null || IsConflicted(id) || receipt.IncompletePublication) return null;
+            if (receipt.Message.AmendsMessageId.HasValue != amendment) return null;
             // A remote sender already knows its message and may reconcile the recipient's manual acknowledgement.
             // A remote recipient must never retrieve the held outbound text through the old receipt endpoint.
             return receipt.Message.Sender.BrokerId == peer || receipt.Message.Recipient.BrokerId == peer &&

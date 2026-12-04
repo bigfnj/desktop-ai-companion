@@ -118,11 +118,12 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
     }
 
     [McpServerTool(Name = "send", Destructive = false, Idempotent = true, OpenWorld = false),
-     Description("Send text from your exact sender session to an exact recipient address. Choose one fresh messageId per message and reuse it with the same text for any retry: a retry returns the original message's receipt and ignores ttlMinutes, while the same ID with a different sender, recipient, text or conversationId fails with message_id_collision. After a source receipt is pruned, its ID stays reserved while the terminal notice about it is retained (message_id_collision); choose a fresh ID only for deliberately new work. conversationId defaults to messageId. ttlMinutes 0 uses the broker's default lifetime; longer lifetimes are capped at 24 hours. Renews the sender. The receipt is the first content block. Receipts to a sender never carry the message text: textBytes is its UTF-8 length (null once the broker no longer holds it) and get_message_receipt with includeText returns it; readAt is the broker's time of reading, so readAt minus updatedAt is how long the receipt has held its status. When the local recipient is one that nothing can wake, a second block says so: a generic mailbox (Receive without WakeIdle) sees the message only when its owner next waits or reads, and a codex: row with Receive but no WakeIdle only if that chat reads its own row. A paired broker's recipient gets no advisory. Accepted is not Delivered, and Delivered does not mean the work is done: use wait_for_reply. Never ask a peer for an action denied in your own session.")]
+     Description("Send text from your exact sender session to an exact recipient address. Choose one fresh messageId per message and reuse it with the same text for any retry: a retry returns the original message's receipt and ignores ttlMinutes, while the same ID with a different sender, recipient, text, conversationId or amendsMessageId fails with message_id_collision. After a source receipt is pruned, its ID stays reserved while the terminal notice about it is retained (message_id_collision); choose a fresh ID only for deliberately new work. For ordinary mail, conversationId defaults to messageId. A correction with amendsMessageId inherits its predecessor's conversation. ttlMinutes 0 uses the broker's default lifetime; longer lifetimes are capped at 24 hours. Renews the sender. The receipt is the first content block. Receipts to a sender never carry the message text: textBytes is its UTF-8 length (null once the broker no longer holds it) and get_message_receipt with includeText returns it; readAt is the broker's time of reading, so readAt minus updatedAt is how long the receipt has held its status. When the local recipient is one that nothing can wake, a second block says so: a generic mailbox (Receive without WakeIdle) sees the message only when its owner next waits or reads, and a codex: row with Receive but no WakeIdle only if that chat reads its own row. A paired broker's recipient gets no advisory. Accepted is not Delivered, and Delivered does not mean the work is done: use wait_for_reply. Never ask a peer for an action denied in your own session.")]
     public IEnumerable<ContentBlock> SendTool(SessionAddress sender, SessionAddress recipient, Guid messageId, string text,
-        Guid? conversationId = null, int ttlMinutes = 0)
+        Guid? conversationId = null, int ttlMinutes = 0,
+        [Description("ID of the earlier message being corrected. Use a new messageId and the same exact sender and recipient. An omitted conversationId inherits the earlier message's conversation. The earlier receipt stays independent.")] Guid? amendsMessageId = null)
     {
-        var receipt = Send(sender, recipient, messageId, text, conversationId, ttlMinutes);
+        var receipt = Send(sender, recipient, messageId, text, conversationId, ttlMinutes, amendsMessageId);
         // The receipt stays the first block, serialized as the SDK serializes a returned object, so a client that reads
         // content[0] sees the shape send_message returns (N-agentbroker-send-advisory-01): the sender's compact receipt,
         // without the text it just sent (N-broker-compact-receipts-01).
@@ -154,13 +155,13 @@ public sealed partial class BrokerTools(BrokerRuntime runtime, IHttpContextAcces
 
     // The send operation itself, for SendTool and for callers that want the receipt alone.
     public MessageReceipt Send(SessionAddress sender, SessionAddress recipient, Guid messageId, string text,
-        Guid? conversationId = null, int ttlMinutes = 0)
+        Guid? conversationId = null, int ttlMinutes = 0, Guid? amendsMessageId = null)
     {
         if (ttlMinutes < 0) throw new McpException("ttlMinutes must be 0 (the default lifetime) or a positive number of minutes.");
         RequireNotEnvelope(text);
         return Run(() =>
         {
-            var receipt = runtime.Store.Send(sender, recipient, messageId, text, conversationId, ttlMinutes, Caller, Admission);
+            var receipt = runtime.Store.Send(sender, recipient, messageId, text, conversationId, ttlMinutes, Caller, Admission, amendsMessageId);
             runtime.RenewPollingAgent(receipt.Message.Sender, Caller);
             ObserveInboxParticipant(receipt.Message.Sender);
             return receipt;

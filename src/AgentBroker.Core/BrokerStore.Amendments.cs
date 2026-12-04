@@ -1,0 +1,149 @@
+using System.Text.Json;
+
+namespace AgentBroker.Core;
+
+public sealed partial class BrokerStore
+{
+    private const string AmendmentFile = "broker-amendments-v1.json";
+    private sealed record AmendmentRow(Guid Id, string Identity, SenderPrincipal Principal, bool MailboxOnly,
+        bool ProtectedConversation, MessageReceipt? Full, Tombstone? History, DateTimeOffset? ConflictUntil);
+    private sealed record AmendmentSnapshot(int Version, Guid BrokerId, List<AmendmentRow> Rows, List<MailOrder> Order);
+    private readonly Dictionary<Guid, AmendmentRow> amendmentConflicts = new();
+    private bool amendmentsLoaded;
+    private bool amendmentHistoryDirty;
+    private string AmendmentPath => Path.Combine(Path.GetDirectoryName(path)!, AmendmentFile);
+
+    private static InvalidDataException InvalidAmendments() =>
+        new("Amendment storage is incompatible or invalid. Its files were preserved for recovery.");
+
+    // The ordinary sender journal holds only an identity digest. An older worker has no envelope
+    // from which it could deliver this child. A failed proof write leaves the request unacknowledged.
+    private void ConfirmNewAmendments(List<MessageReceipt> messages, HashSet<Guid> previousIds)
+    {
+        foreach (var receipt in messages)
+            if (receipt.Message.AmendsMessageId.HasValue && !previousIds.Contains(receipt.Message.Id) &&
+                SenderAdmission.CanActuate(receipt.Principal) && !evidence.Confirm(receipt.Message, receipt.Principal))
+                throw new IOException("Could not save amendment sender evidence. Retry after sender verification recovers.");
+    }
+
+    private AmendmentRow AmendmentFull(MessageReceipt receipt) => new(receipt.Message.Id,
+        SenderAdmission.Fingerprint(state.BrokerId, receipt.Message), receipt.Principal, receipt.InPrivateMailbox,
+        receipt.ProtectedConversation, receipt, null, null);
+
+    private AmendmentRow AmendmentHistory(Tombstone receipt) => new(receipt.Id,
+        SenderAdmission.Fingerprint(state.BrokerId, Render(receipt, "").Message, receipt.TextSha256),
+        receipt.Principal, receipt.InPrivateMailbox, receipt.ProtectedConversation, null, receipt, null);
+
+    private void LoadAmendments()
+    {
+        amendmentsLoaded = true;
+        FileStream stream;
+        try { stream = new FileStream(AmendmentPath, FileMode.Open, FileAccess.Read, FileShare.Read); }
+        catch (FileNotFoundException) { return; }
+        AmendmentSnapshot? saved;
+        using (stream)
+        {
+            if (stream.Length > maximumStateBytes + (long)limits.MaximumTombstones * MaximumJournalLineBytes)
+                throw InvalidAmendments();
+            saved = JsonSerializer.Deserialize<AmendmentSnapshot>(stream, JournalJson);
+        }
+        if (saved is not { Version: 1 } || saved.BrokerId != state.BrokerId || saved.Rows is null || saved.Order is null ||
+            saved.Rows.Count > limits.MaximumTombstones || saved.Order.Count > 3L * limits.MaximumMessages ||
+            saved.Rows.Count(row => row?.Full is not null) > limits.MaximumMessages) throw InvalidAmendments();
+
+        var messages = state.Messages.ToDictionary(r => r.Message.Id);
+        var seen = new HashSet<Guid>();
+        foreach (var row in saved.Rows)
+        {
+            if (row is null || !seen.Add(row.Id) || row.Id == Guid.Empty || row.Identity is not { Length: 64 } ||
+                !row.Identity.All(Uri.IsHexDigit) || !Enum.IsDefined(row.Principal) ||
+                (row.Full is not null && row.History is not null) || row.ProtectedConversation && !row.MailboxOnly)
+                throw InvalidAmendments();
+            if (row.Full is null && row.History is null)
+            {
+                if (!row.ConflictUntil.HasValue) throw InvalidAmendments();
+                if (row.ConflictUntil > Now) amendmentConflicts.Add(row.Id, row);
+                else amendmentHistoryDirty = true;
+                continue;
+            }
+            if (row.Full is { } full && !ValidReceipt(full) || row.History is { } history && !ValidTombstone(history))
+                throw InvalidAmendments();
+            var message = row.Full?.Message ?? Render(row.History!, "").Message;
+            if (!message.AmendsMessageId.HasValue || message.Id != row.Id ||
+                row.Identity != SenderAdmission.Fingerprint(state.BrokerId, message, row.History?.TextSha256) ||
+                !row.MailboxOnly && !SenderAdmission.CanActuate(row.Principal) && row.Principal != SenderPrincipal.Legacy)
+                throw InvalidAmendments();
+
+            var otherExpiry = messages.GetValueOrDefault(row.Id)?.Message.ExpiresAt ?? tombstones.GetValueOrDefault(row.Id)?.ExpiresAt;
+            var until = row.ConflictUntil;
+            if (otherExpiry is { } ordinaryExpiry)
+            {
+                var both = (ordinaryExpiry > message.ExpiresAt ? ordinaryExpiry : message.ExpiresAt) + RecordGrace;
+                if (!until.HasValue || until < both) until = both;
+            }
+            if (until.HasValue)
+            {
+                if (until > Now) amendmentConflicts.Add(row.Id, row with { ConflictUntil = until });
+                if (until != row.ConflictUntil || until <= Now) amendmentHistoryDirty = true;
+                continue;
+            }
+            if (message.ExpiresAt <= Now - RecordGrace) { amendmentHistoryDirty = true; continue; }
+            var principal = row.Principal;
+            if (SenderAdmission.CanActuate(principal) && evidence.Lookup(message, row.History?.TextSha256) != principal)
+                principal = SenderPrincipal.Legacy;
+            if (row.Full is not null)
+                messages.Add(row.Id, row.Full with { Principal = principal, InPrivateMailbox = row.MailboxOnly,
+                    ProtectedConversation = row.ProtectedConversation });
+            else
+                AddTombstone(row.History! with { Principal = principal, InPrivateMailbox = row.MailboxOnly,
+                    ProtectedConversation = row.ProtectedConversation });
+        }
+
+        // A rollback worker may have appended ordinary records. Restore known identities in order,
+        // then append those new records in the original queue order. An ID alone is not a match.
+        var restored = new List<MessageReceipt>(messages.Count);
+        seen.Clear();
+        foreach (var item in saved.Order)
+        {
+            if (item is null || !seen.Add(item.Id) || item.Identity is not { Length: 64 } || !item.Identity.All(Uri.IsHexDigit))
+                throw InvalidAmendments();
+            if (messages.TryGetValue(item.Id, out var receipt) && item.Identity == SenderAdmission.Fingerprint(state.BrokerId, receipt.Message))
+            {
+                restored.Add(receipt);
+                messages.Remove(item.Id);
+            }
+        }
+        if (messages.Values.Any(r => r.Message.AmendsMessageId.HasValue)) throw InvalidAmendments();
+        restored.AddRange(state.Messages.Where(r => messages.ContainsKey(r.Message.Id)));
+        state = state with { Messages = restored };
+        WriteAmendments(restored, []);
+    }
+
+    private void WriteAmendments(List<MessageReceipt> messages, List<Tombstone> added)
+    {
+        if (!amendmentsLoaded) return;
+        var retainedAfter = Now - RecordGrace;
+        foreach (var (id, row) in amendmentConflicts.ToArray())
+        {
+            if (row.ConflictUntil <= Now) { amendmentConflicts.Remove(id); amendmentHistoryDirty = true; }
+            else if ((row.Full?.Message.ExpiresAt ?? row.History?.ExpiresAt) <= retainedAfter)
+            {
+                amendmentConflicts[id] = row with { Full = null, History = null };
+                amendmentHistoryDirty = true;
+            }
+        }
+        var retained = messages.Where(r => r.Message.AmendsMessageId.HasValue).ToList();
+        var acknowledged = added.Where(t => t.AmendsMessageId.HasValue).ToList();
+        if (!amendmentHistoryDirty && acknowledged.Count == 0 &&
+            retained.SequenceEqual(state.Messages.Where(r => r.Message.AmendsMessageId.HasValue))) return;
+        var rows = retained.Select(AmendmentFull).Concat(tombstones.Values.Where(t =>
+                t.AmendsMessageId.HasValue && t.ExpiresAt > retainedAfter).Concat(acknowledged).Select(AmendmentHistory))
+            .Concat(amendmentConflicts.Values).ToList();
+        var order = retained.Count == 0 ? new List<MailOrder>() :
+            messages.Select(r => new MailOrder(r.Message.Id, SenderAdmission.Fingerprint(state.BrokerId, r.Message))).ToList();
+        if (rows.Count > limits.MaximumTombstones || rows.Count(r => r.Full is not null) > limits.MaximumMessages ||
+            order.Count > 3L * limits.MaximumMessages) throw InvalidAmendments();
+        WritePrivateFile(AmendmentPath, new AmendmentSnapshot(1, state.BrokerId, rows, order));
+        amendmentHistoryDirty = false;
+    }
+}
