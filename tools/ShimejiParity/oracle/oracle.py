@@ -529,7 +529,7 @@ def self_test(args):
     labels = []
     optimized_self_test_witness(args)
     labels.append("optimized-interpreter-refused-before-any-check")
-    current ={"probe_source_sha256": "probe", "tool_sha256": "tool", "pose_geometry_source_sha256": "geometry"}
+    current = {"probe_source_sha256": "probe", "tool_sha256": "tool", "pose_geometry_source_sha256": "geometry"}
     validate_probe_tooling(current, "probe", "tool", "geometry")
     stale_geometry = dict(current, pose_geometry_source_sha256="old-geometry")
     expect_refusal(lambda: validate_probe_tooling(stale_geometry, "probe", "tool", "geometry"),
