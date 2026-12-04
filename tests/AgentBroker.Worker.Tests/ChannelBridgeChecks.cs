@@ -129,6 +129,9 @@ internal static class ChannelBridgeChecks
                 "acknowledge records the explicit Delivered recipient receipt in the broker");
             var missing = await client.CallToolAsync("acknowledge", new { message_id = Guid.NewGuid().ToString("D") });
             check(missing.IsError && missing.Text == "recipient_mismatch", "a broker refusal reaches the session as its fixed code");
+            var missingParent = await client.CallToolAsync("reply", new { message_id = Guid.NewGuid().ToString("D"), text = "Synthetic reply." });
+            check(missingParent.IsError && missingParent.Text == "message_unavailable",
+                "CHANNEL_PARENT_RECEIPT_ABSENT: a successful empty receipt becomes message_unavailable at the channel boundary");
 
             var replied = await client.CallToolAsync("reply", new { message_id = first.ToString("D"), text = "Synthetic channel reply." });
             var replies = store.Messages(sender.Address).Where(receipt => receipt.Message.ReplyTo == first).ToArray();

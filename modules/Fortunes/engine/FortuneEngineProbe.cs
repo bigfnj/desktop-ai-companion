@@ -2,6 +2,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using DesktopAICompanion.Ai;
 using DesktopAICompanion.ModuleKit;   // AtomicFile / CrossSessionLock / UnicodeTextProgress
 using DesktopAICompanion.Modules;     // IModuleSettings, for the diagnostics wiring check
@@ -975,12 +977,11 @@ namespace DesktopAICompanion.FortunesModule
                 FortunesModule.DescribeEngine(900, 4, 0, ContentLevels.Everything, false, false)
                     .IndexOf("model=", StringComparison.Ordinal) < 0);
 
-            // The download line's whole reason for existing: three of the four ways a pack fails produce no
-            // reason anywhere else, so they must be told apart here.
+            // Distinguish each failure cause in the batch summary even when the pane has closed.
             ok &= Check(sb, "a clean download batch says so",
-                FortunesModule.DescribeDownload(4, 4, 0, 0, 0, 0, "").IndexOf("failed=0", StringComparison.Ordinal) >= 0);
-            string mixed = FortunesModule.DescribeDownload(5, 1, 1, 1, 1, 1, "io");
-            ok &= Check(sb, "a failed download batch separates the four causes",
+                FortunesModule.DescribeDownload(4, 4, 0, 0, 0, 0, 0, "").IndexOf("failed=0", StringComparison.Ordinal) >= 0);
+            string mixed = FortunesModule.DescribeDownload(5, 1, 1, 1, 1, 1, 0, "io");
+            ok &= Check(sb, "a failed download batch separates rejected IDs, empty payloads, malformed packs and errors",
                 mixed.IndexOf("installed=1", StringComparison.Ordinal) >= 0 &&
                 mixed.IndexOf("failed=4", StringComparison.Ordinal) >= 0 &&
                 mixed.IndexOf("rejected-id=1", StringComparison.Ordinal) >= 0 &&
@@ -991,12 +992,12 @@ namespace DesktopAICompanion.FortunesModule
             // A pack the loader would refuse is refused at download and is its own cause, never an installed
             // pack (F131); the pane's status says "failed" and this line says why.
             ok &= Check(sb, "a refused pack is a download cause of its own, not an installed pack",
-                FortunesModule.DescribeDownload(1, 0, 0, 0, 1, 0, "")
-                    .IndexOf("installed=0 failed=1 (rejected-id=0 empty-payload=0 malformed=1 error=0)", StringComparison.Ordinal) >= 0);
+                FortunesModule.DescribeDownload(1, 0, 0, 0, 1, 0, 0, "")
+                    .IndexOf("installed=0 failed=1 (rejected-id=0 empty-payload=0 malformed=1 error=0 left-on-disk=0)", StringComparison.Ordinal) >= 0);
             // A rejected id, an empty payload or a refused pack throws nothing, so there is no category to
             // report -- and an empty "last=" would read as one having been lost.
             ok &= Check(sb, "no category is invented when nothing threw",
-                FortunesModule.DescribeDownload(3, 0, 1, 1, 1, 0, "")
+                FortunesModule.DescribeDownload(3, 0, 1, 1, 1, 0, 0, "")
                     .IndexOf("last=", StringComparison.Ordinal) < 0);
             return ok;
         }
@@ -2395,6 +2396,53 @@ namespace DesktopAICompanion.FortunesModule
                         string downloadedLeftOut = download.InvokeAsync().GetAwaiter().GetResult() ?? "";
                         ok &= Check(sb, "a downloaded plain pack that dropped an entry says so in the status (N-audit-1106-212)",
                             downloadedLeftOut == "Downloaded 1 pack. 1 entry was left out (a fortune must be 8 to 280 characters of plain text).");
+
+                        const string id = "occupied-pack";
+                        host.CatalogItems[CatalogKinds.Pack] = new List<CatalogItem> { new CatalogItem { Id = id } };
+                        host.CatalogPayloads[CatalogKinds.Pack + "/" + id] = utf8.GetBytes("A valid catalog fortune.\n");
+                        check.InvokeAsync().GetAwaiter().GetResult();
+                        available.SetChecked(id, true);
+                        string hint = available.EmptyHint;
+                        using (var lifetime = new CancellationTokenSource())
+                        {
+                            var pending = new TaskCompletionSource<CatalogListing>();
+                            Task<string> listing = module.ShowPackListingAsync(AwaitListing(pending.Task));
+                            lifetime.Cancel();
+                            pending.SetException(new OperationCanceledException(lifetime.Token));
+                            listing.GetAwaiter().GetResult();
+                            var rows = available.LoadItems();
+                            ok &= Check(sb, "catalog listing: retiring a pending click preserves the offered pack, selection and hint",
+                                rows.Count == 1 && rows[0].Id == id && rows[0].Checked && available.EmptyHint == hint);
+
+                            // HttpClient also cancels the task, with a TimeoutException as the immediate cause.
+                            var timeout = new TaskCanceledException("request timed out", new TimeoutException(), lifetime.Token);
+                            Task<CatalogListing> timedOut = AwaitListing(Task.FromException<CatalogListing>(timeout));
+                            module.ShowPackListingAsync(timedOut).GetAwaiter().GetResult();
+                            ok &= Check(sb, "catalog listing: an HTTP timeout on a bound click still shows its network failure",
+                                timedOut.IsCanceled && available.LoadItems().Count == 0 &&
+                                available.EmptyHint.Contains("Couldn't reach the catalog"));
+                        }
+
+                        check.InvokeAsync().GetAwaiter().GetResult();
+                        available.SetChecked(id, true);
+                        var offered = available.LoadItems();
+                        bool hadSelectedPack = offered.Count == 1 && offered[0].Id == id && offered[0].Checked;
+                        var withoutToken = new OperationCanceledException();
+                        var cancelledListing = AwaitListing(Task.FromException<CatalogListing>(withoutToken));
+                        module.ShowPackListingAsync(cancelledListing).GetAwaiter().GetResult();
+                        ok &= Check(sb, "catalog listing: cancellation without a token clears the selection and shows the failure",
+                            hadSelectedPack && cancelledListing.IsCanceled && available.LoadItems().Count == 0 &&
+                            available.EmptyHint.Contains("Couldn't reach the catalog"));
+
+                        check.InvokeAsync().GetAwaiter().GetResult();
+                        available.SetChecked(id, true);
+                        string occupied = Path.Combine(folder, id + ".txt");
+                        File.WriteAllText(occupied, " ", utf8);
+                        string left = download.InvokeAsync().GetAwaiter().GetResult();
+                        string summary = host.LoggedLines.FindLast(line => line.StartsWith("fortunes: pack download: requested=", StringComparison.Ordinal));
+                        ok &= Check(sb, "pack download: the first pack left on disk is counted as a failure in the batch log",
+                            File.ReadAllText(occupied) == " " && left.Contains("1 pack failed") && summary != null &&
+                            summary.Contains("requested=1 installed=0 failed=1 ") && summary.Contains("left-on-disk=1"));
                     }
                 }
                 catch (Exception ex)
@@ -2409,6 +2457,9 @@ namespace DesktopAICompanion.FortunesModule
             }
             return ok;
         }
+
+        // A host async method preserves the cancellation exception and its cause on the cancelled task.
+        private static async Task<CatalogListing> AwaitListing(Task<CatalogListing> result) => await result;
 
         /// <summary>
         /// The "All" rows (layout F2, host 1.4.0) do what the six Select all / Select none buttons did, through the

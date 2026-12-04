@@ -304,6 +304,20 @@ JOURNAL = None
 # (name, source file, find, replace, csproj to build, artifact that must advance,
 #  flag, marker, fragment of the assertion that must fail)
 CASES = (
+    ("a1150-fortunes: treat a retired listing as a network failure",
+     FORTUNES_MODULE, b"clickedListing?.IsCanceled == true", b"clickedListing?.IsCanceled == false",
+     FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "catalog listing: retiring a pending click preserves the offered pack, selection and hint"),
+    ("a1150-fortunes: treat an HTTP timeout as a retired click",
+     FORTUNES_MODULE, b"ex.CancellationToken.IsCancellationRequested && !(ex.InnerException is TimeoutException))",
+     b"ex.CancellationToken.IsCancellationRequested)",
+     FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "catalog listing: an HTTP timeout on a bound click still shows its network failure"),
+    ("a1150-fortunes: omit occupied pack files from the failure total",
+     FORTUNES_MODULE, b"rejectedId + emptyPayload + malformed + threw + leftOnDisk;",
+     b"rejectedId + emptyPayload + malformed + threw;",
+     FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "pack download: the first pack left on disk is counted as a failure in the batch log"),
     # ---- lane bl/a ----
     ("bl-a trace diagnostics: hide all input-side shares [trace-path spellings]",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityTracePaths.cs"),
@@ -26145,6 +26159,16 @@ CASES = (
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "a snapshot refused before its capture starts is on the Status line"),
 
+    # F-A70: the completion left by Orchard cannot authorize deleting Notes 1.
+    ("fa70: accept the preceding transcript's summarized status for Notes 1",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.FollowUpSelfCheck.cs"),
+     b'                            return outcome.EndsWith(": Notes 1", StringComparison.Ordinal) &&\n'
+     b'                                (outcome.StartsWith("Summarized", StringComparison.Ordinal) || outcome.StartsWith("Summary failed (", StringComparison.Ordinal));\n',
+     b'                            return outcome.StartsWith("Summarized", StringComparison.Ordinal);\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "follow-up: waiting for Notes 1 rejects the preceding Orchard completion"),
+
     # N-audit-1106-279: the follow-up looks only for "<name>.transcript.txt" beside the summary again.
     ("bd-w3-remembrance-1: the follow-up forgets the transcript that was picked (N-audit-1106-279)",
      REMEMBRANCE_FOLLOW_UP,
@@ -36406,6 +36430,14 @@ CASES += (
      b"_catalogHost?.IsBoundCatalogAction(action) == true);", b"_catalogHost != null);",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog button: unbound actions without delegates stay hidden in groups and lists"),
+)
+
+CASES += (
+    ("a1150-fortunes: treat tokenless cancellation as a retired click",
+     FORTUNES_MODULE, b"ex.CancellationToken.IsCancellationRequested && !(ex.InnerException is TimeoutException))",
+     b"!(ex.InnerException is TimeoutException))",
+     FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "catalog listing: cancellation without a token clears the selection and shows the failure"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

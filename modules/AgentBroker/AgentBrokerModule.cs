@@ -44,7 +44,16 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.15", // Directory and receipts: list_sessions takes an optional sessionId that must match a whole session ID exactly,
+        Version = "1.10.16", // Clients and receipts: the stdio bridge, the Claude Code channel bridge and the one-shot AgentBroker.Worker.exe
+                             //        --mcp-call client now read the broker's streamed responses with one shared reader, so a
+                             //        text/event-stream response is recognized in any letter case and its lines may end in CR, LF or CRLF;
+                             //        before, such a response could reach the client as an error or not at all. The channel's reply tool now
+                             //        answers message_unavailable when the message it replies to has no receipt on this broker, instead of
+                             //        broker_unavailable with advice to retry the same call. A repeated Delivered or Refused acknowledgement
+                             //        for a message from a paired broker is now refused with recipient_mismatch from the moment
+                             //        get_message_receipt stops finding that receipt, one day after the message expires; before, it could
+                             //        still report the old receipt until the record was next cleared (the backlog marathon of 2026-12-01).
+                             // 1.10.15: Directory and receipts: list_sessions takes an optional sessionId that must match a whole session ID exactly,
                              //        letter case included, and is applied before the page is cut, so a match beyond the first page is still
                              //        found; each match keeps its full address, so the same session ID on two brokers stays two rows.
                              //        acknowledge_message now reports whether that call changed the receipt: if two calls request the same

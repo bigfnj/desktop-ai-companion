@@ -18,7 +18,6 @@ internal static class McpCallClientChecks
         await RunRequestValueChecksAsync(check);
         await RequestEnvelopeBoundaryChecksAsync(check);
         string scratch = OwnedScratch.AllocatePath("mcp-call");
-        Directory.CreateDirectory(scratch);
         string request = Path.Combine(scratch, "request.json");
         var parsed = McpCallClient.Options.Parse(["--mcp-call", "--data", scratch, "--list-tools"]);
         check(parsed.ListTools && parsed.RequestFile is null, "MCP_CALL_OPTIONS: explicit tool discovery has no request file");
@@ -45,6 +44,23 @@ internal static class McpCallClientChecks
             check(value.GetProperty("result").GetProperty("value").GetString() == wire.result.value,
                 "MCP_CALL_WIRE_TEXT: JSON and SSE preserve actual newlines, backslashes and Unicode");
         }
+        string replyEvent = "event: message\rdata:" + encoded + "\r\r";
+        var expectedWire = JsonSerializer.SerializeToElement(wire);
+        bool DecodeMatches(string body, string type)
+        {
+            try { return JsonElement.DeepEquals(McpCallClient.DecodeWire(Encoding.UTF8.GetBytes(body), type, "witness"), expectedWire); }
+            catch (Exception error) when (error is InvalidDataException or JsonException) { return false; }
+        }
+        check(DecodeMatches(replyEvent, "Text/Event-Stream"),
+            "MCP_CALL_EVENT_FRAMING: mixed-case media type and CR-only events preserve the CLI response");
+
+        const string comment = ": keepalive\r\r";
+        string atLimit = string.Concat(Enumerable.Repeat(comment, 63)) + replyEvent;
+        bool refusedExtra = false;
+        try { McpCallClient.DecodeWire(Encoding.UTF8.GetBytes(comment + atLimit), "text/event-stream", "witness"); }
+        catch (InvalidDataException error) when (error.Message == "response_unavailable") { refusedExtra = true; }
+        check(refusedExtra && DecodeMatches(atLimit, "text/event-stream"),
+            "MCP_CALL_EVENT_LIMIT: 64 event blocks are accepted and 65 are refused including comment-only blocks");
         foreach (string body in new[] { encoded.Replace("witness", "other", StringComparison.Ordinal),
             "data: " + encoded + "\n\ndata: " + encoded + "\n\n" })
         {
@@ -76,6 +92,7 @@ internal static class McpCallClientChecks
         string? keyName = null;
         try
         {
+            Directory.CreateDirectory(scratch);
             worker = await WorkerApplication.CreateAsync(options, []);
             keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             await worker.StartAsync();
@@ -849,9 +866,9 @@ internal static class McpCallClientChecks
                     structuredContent = new { pending = 2 } },
             }, new JsonSerializerOptions { WriteIndented = mode == WireMode.Sse });
             string payload = mode == WireMode.Sse
-                ? "event: message\r\n" + string.Join("\r\n", serialized.Split('\n').Select(line => "data: " + line)) + "\r\n\r\n"
+                ? "event: message\r" + string.Join("\r", serialized.ReplaceLineEndings("\n").Split('\n').Select(line => "data: " + line)) + "\r\r"
                 : serialized;
-            await ReplyAsync(stream, 200, mode == WireMode.Sse ? "text/event-stream" : "application/json", payload, deadline.Token);
+            await ReplyAsync(stream, 200, mode == WireMode.Sse ? "Text/Event-Stream" : "application/json", payload, deadline.Token);
         }
 
         private static async Task ReplyAsync(NetworkStream stream, int status, string type, string text, CancellationToken token)

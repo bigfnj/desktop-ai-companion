@@ -2227,7 +2227,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    ("worker", ("--directory-stop-core-only",)): 3, ("worker", ("--directory-host-stop-only",)): 3,
                    ("worker", ("--directory-stop-only",)): 6, ("worker", ("--reply-only",)): 21,
                    ("worker", ("--reply-runtime-only",)): 4,
-                   ("worker", ("--channel-only",)): 40,
+                   ("worker", ("--channel-only",)): 41,
                    # 1.10.1: 80 at e398eba2 plus UNCERTAIN_NOTICE_REOPEN_PAST_RETENTION (measured 81 on the fixed source).
                    # 1.10.6 lane N round 1: 81 plus the 18 Grace checks (17 graded labels and the clean-reopen witness),
                    # derived from the added Check() calls, to be measured by the round's healthy baseline.
@@ -2768,7 +2768,7 @@ WITNESSES += (
             ((" or AgentBroker.Core.PeerReceiptPolicy.SenderClockAhead", "", 1),),
             "PAIRED_CLOCK_REFUSAL: excessive clock lead returns a specific terminal refusal to the sending broker"),
 )
-EXPECTED_COUNTS.update({("core", _peer_receipts): 34, ("network", _paired_admission): 32})
+EXPECTED_COUNTS.update({("core", _peer_receipts): 35, ("network", _paired_admission): 32})
 
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
@@ -3059,7 +3059,7 @@ WITNESSES += tuple(
 WITNESSES += (Witness("stdio-startup-drop-control", STDIO_STARTUP_SOURCE, "worker", STDIO_STARTUP_GROUP,
                       (("catch (IOException error) when (initializing)", "catch (IOException error) when (!initializing)", 1),),
                       "STDIO_INITIALIZE_DROPPED_CONTROL: a worker exit during discovery retries and returns the next worker's refusal"),)
-EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 11  # lane elevwake R6: 5 -> 9 -> 11 (reviewed vocabulary), measured
+EXPECTED_COUNTS[("worker", STDIO_STARTUP_GROUP)] = 12  # Includes the shared bridge event-stream check.
 
 # Lane elevwake (owner decision 2026-12-01): a same-user ELEVATED VS Code Codex engine is a wake target, every other
 # KernelProcessImage caller keeps the refusal (R3), and a -32003 bridge refusal names its substage (R6). Measured 23 checks.
@@ -3536,6 +3536,33 @@ WITNESSES += (
             (("        if (ended.Status == MessageStatus.Uncertain && WakeOnly(ended.Reason))\n",
               "        if (ended.Status == MessageStatus.Expired && WakeOnly(ended.Reason))\n", 1),),
             "UNCERTAIN_NOTICE_CODEX_WAKE_TEXT: a codex_wake_* advisory names its exact source, address, time and reason, says the wake carries only an inbox reminder and that pending mail is retrievable before its deadline, and holds no payload"),
+)
+
+BRIDGE_FRAMES = "tools/AgentBroker.Worker/McpResponseFrames.cs"
+BRIDGE_FRAMING_CHECK = "BRIDGE_EVENT_FRAMING: stdio forwards ordered events and channel reads the result with mixed-case media and LF, CRLF, CR endings"
+EXPECTED_COUNTS[("worker", ("--mcp-call-client-only",))] = 235
+WITNESSES += (
+    Witness("receipt-channel-empty-parent", "tools/AgentBroker.Worker/McpChannelBridge.cs", "worker", ("--channel-only",),
+            (('if (tool == "get_message_receipt" && content.GetArrayLength() == 0) return null;', "", 1),),
+            "CHANNEL_PARENT_RECEIPT_ABSENT: a successful empty receipt becomes message_unavailable at the channel boundary"),
+    Witness("bridge-sse-media-case", BRIDGE_FRAMES, "worker", ("--stdio-initialize-only",),
+            (('string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)',
+              'string.Equals(mediaType, "text/event-stream", StringComparison.Ordinal)', 1),), BRIDGE_FRAMING_CHECK),
+    Witness("bridge-sse-cr-only", BRIDGE_FRAMES, "worker", ("--stdio-initialize-only",),
+            (('new StringReader(new UTF8Encoding(false, true).GetString(body))',
+              r'''new StringReader(new UTF8Encoding(false, true).GetString(body).Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', ' '))''', 1),),
+            BRIDGE_FRAMING_CHECK),
+    Witness("mcp-call-sse-media-case", "tools/AgentBroker.Worker/McpCallClient.cs", "worker", ("--mcp-call-client-only",),
+            (('else if (string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))',
+              'else if (string.Equals(mediaType, "text/event-stream", StringComparison.Ordinal))', 1),),
+            "MCP_CALL_EVENT_FRAMING: mixed-case media type and CR-only events preserve the CLI response"),
+    Witness("mcp-call-sse-cap-one-short", "tools/AgentBroker.Worker/McpCallClient.cs", "worker", ("--mcp-call-client-only",),
+            (("McpResponseFrames.ReadEventData(bytes, maximumEvents: 64)", "McpResponseFrames.ReadEventData(bytes, maximumEvents: 63)", 1),),
+            "MCP_CALL_EVENT_LIMIT: 64 event blocks are accepted and 65 are refused including comment-only blocks"),
+    Witness("receipt-final-retention-tick", STORE, "core", ("--peer-receipt-only",),
+            (("previous.Message.ExpiresAt <= Now - RecordGrace && FindReceipt(messageId) is null",
+              "previous.Message.ExpiresAt < Now - RecordGrace && FindReceipt(messageId) is null", 1),),
+            "ACK_FINAL_RETENTION: a paired message's duplicate final acknowledgement is retained one tick before its deadline and absent at the deadline"),
 )
 
 CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",

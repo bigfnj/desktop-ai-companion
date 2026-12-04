@@ -87,17 +87,8 @@ public static class McpStdioBridge
                 if (response.StatusCode == System.Net.HttpStatusCode.NoContent || response.Content.Headers.ContentLength == 0) return;
                 byte[] body = await ReadBoundedAsync(await response.Content.ReadAsStreamAsync(token), MaximumResponseBytes, token);
                 if (body.Length == 0) return;
-                if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
-                {
-                    string text = new UTF8Encoding(false, true).GetString(body);
-                    foreach (string entry in text.Replace("\r\n", "\n", StringComparison.Ordinal).Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        string data = string.Join("\n", entry.Split('\n').Where(l => l.StartsWith("data:", StringComparison.Ordinal)).Select(l => l[5..].TrimStart(' ')));
-                        if (data.Length == 0) continue;
-                        await WriteJsonAsync(Encoding.UTF8.GetBytes(data), deadline.Token);
-                    }
-                }
-                else await WriteJsonAsync(body, deadline.Token);
+                foreach (byte[] message in McpResponseFrames.Read(body, response.Content.Headers.ContentType?.MediaType))
+                    await WriteJsonAsync(message, deadline.Token);
             }
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or
                 HttpRequestException or OperationCanceledException or UnauthorizedAccessException or DecoderFallbackException)

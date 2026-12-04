@@ -158,6 +158,7 @@ namespace DesktopAICompanion.RemembranceModule
             var ui = new RecorderSelfCheck.QueueSynchronizationContext();
             string scratch = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
                 "dp-remembrance-next-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            bool notesInFlight = false;
             // A data folder of the module's own, for the cloud key the cloud check saves.
             var storage = new DesktopAICompanion.ModuleKit.Testing.TempModuleStorage(Id);
             Func<Func<bool>, bool> pumpUntil = delegate(Func<bool> condition)
@@ -518,10 +519,23 @@ namespace DesktopAICompanion.RemembranceModule
                         host.PickedFiles = new List<string> { notes };
                         Dictionary<string, string> notesScreen = CopyOf(pane.Load());
                         notesScreen[FollowUp.InputKey] = FollowUp.InputBothDisplay;
+                        Func<string, bool> notesFinished = delegate(string line)
+                        {
+                            // A prompt warning and the device details both follow the outcome after two spaces.
+                            string outcome = line.Split(new[] { "  " }, 2, StringSplitOptions.None)[0];
+                            return outcome.EndsWith(": Notes 1", StringComparison.Ordinal) &&
+                                (outcome.StartsWith("Summarized", StringComparison.Ordinal) || outcome.StartsWith("Summary failed (", StringComparison.Ordinal));
+                        };
+                        // Observe the actual preceding status before a fast background job can replace it.
+                        bool rejectsPrevious = !notesFinished(module.StatusLine());
+                        check("follow-up: waiting for Notes 1 rejects the preceding Orchard completion", rejectsPrevious);
+                        if (!rejectsPrevious) return;
                         fake.Clear();
+                        notesInFlight = true;
                         Press(PaneActionFor(pane, "Try it on a file", "Summarize a transcript…"), notesScreen, ui, TimeSpan.FromSeconds(5));
                         string notesLine = null;
-                        bool notesDone = pumpUntil(delegate { notesLine = module.StatusLine(); return notesLine.StartsWith("Summarized", StringComparison.Ordinal); });
+                        bool notesDone = pumpUntil(delegate { notesLine = module.StatusLine(); return notesFinished(notesLine); });
+                        notesInFlight = !notesDone;
                         FakeCliCall notesCall = findCall("SENTINEL-FOLLOWUP-PROMPT");
                         string notesPrompt = PromptOf(notesCall);
                         check("follow-up: a transcript picked by any .txt name goes with its summary when the follow-up reads both (N-audit-1106-279): " +
@@ -531,6 +545,7 @@ namespace DesktopAICompanion.RemembranceModule
                             System.IO.File.Exists(System.IO.Path.Combine(scratch, "Notes 1 - follow-up.md")));
                         check("WITNESS follow-up: no transcript of the summary's own name was there to find",
                             !System.IO.File.Exists(System.IO.Path.Combine(scratch, "Notes 1.transcript.txt")));
+                        if (!notesDone) return; // The background job may still need the transcript.
                         System.IO.File.Delete(notes);
                         fake.Clear();
                         Press(PaneActionFor(pane, FollowUp.CardGroup, FollowUp.RunLabel), onScreen, ui, TimeSpan.FromSeconds(5));
@@ -685,7 +700,8 @@ namespace DesktopAICompanion.RemembranceModule
                 SummaryPrompt.PickSaveTarget = savedSaveTarget;
                 SynchronizationContext.SetSynchronizationContext(previous);
                 try { storage.Dispose(); } catch { }
-                try { System.IO.Directory.Delete(scratch, true); } catch { }
+                if (!notesInFlight)
+                    try { System.IO.Directory.Delete(scratch, true); } catch { }
             }
         }
 

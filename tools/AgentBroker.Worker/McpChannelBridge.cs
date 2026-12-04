@@ -581,13 +581,9 @@ internal sealed class ChannelBrokerClient(string directory) : IDisposable
         response.EnsureSuccessStatusCode();
         if (tool == "wait_for_messages" && (!response.Headers.TryGetValues(WorkerApplication.ChannelAdmissionHeader, out var policy) ||
             !policy.SequenceEqual(["1"]))) throw new ChannelBrokerException("verified_channel_wait_unavailable");
-        string text = new UTF8Encoding(false, true).GetString(await McpStdioBridge.ReadBoundedAsync(
-            await response.Content.ReadAsStreamAsync(token), MaximumResponseBytes, token));
-        if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
-            text = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split("\n\n", StringSplitOptions.RemoveEmptyEntries)
-                .Select(entry => string.Join("\n", entry.Split('\n').Where(line => line.StartsWith("data:", StringComparison.Ordinal))
-                    .Select(line => line[5..].TrimStart(' ')))).LastOrDefault(data => data.Length > 0) ?? "";
-        using var document = JsonDocument.Parse(text);
+        byte[] body = await McpStdioBridge.ReadBoundedAsync(await response.Content.ReadAsStreamAsync(token), MaximumResponseBytes, token);
+        byte[] frame = McpResponseFrames.Read(body, response.Content.Headers.ContentType?.MediaType).LastOrDefault() ?? [];
+        using var document = JsonDocument.Parse(new UTF8Encoding(false, true).GetString(frame));
         // Shape checks first: an unexpected frame is a protocol error, never an exception the tool call cannot report.
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object ||
@@ -598,6 +594,7 @@ internal sealed class ChannelBrokerClient(string directory) : IDisposable
                 item.TryGetProperty("text", out var value) && value.ValueKind == JsonValueKind.String)
             .Select(item => item.GetProperty("text").GetString()).FirstOrDefault() ?? "";
         if (result.TryGetProperty("isError", out var error) && error.ValueKind == JsonValueKind.True) throw new ChannelBrokerException(ErrorCode(payload));
+        if (tool == "get_message_receipt" && content.GetArrayLength() == 0) return null;
         return JsonSerializer.Deserialize<T>(payload, Json);
     }
 
