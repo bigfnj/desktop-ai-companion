@@ -7,7 +7,8 @@
 .DESCRIPTION
     build.yml skips the x64 job only when Get-ChangeScope.ps1 answers records-only, so a classifier that says
     records-only too often skips the build for a code change. Every case below is a real git range in a scratch
-    repository under artifacts\ (gitignored), including a real shallow clone. The classifier runs as a child of the
+    repository under artifacts\ (gitignored), including a real shallow clone, a blob:none partial clone that
+    cannot fetch a missing blob, and a code edit reverted inside the range. The classifier runs as a child of the
     same PowerShell edition that runs this file, so `powershell.exe -File` checks Windows PowerShell 5.1 and
     `pwsh -File` checks PowerShell 7. Each case reads the scope from the -GitHubOutput file, the protocol build.yml
     reads, and requires it to agree with the CHANGE_SCOPE line and the exit code to be 0.
@@ -164,10 +165,32 @@ try {
     $null = Invoke-FixtureGit $repo @('checkout', '-q', '-b', 'merged', $c9)
     $null = Invoke-FixtureGit $repo @('merge', '-q', '--no-ff', '--allow-unrelated-histories', '-m', 'merge an unrelated history', 'unrelated')
     $m1 = [string](@(Invoke-FixtureGit $repo @('rev-parse', 'HEAD'))[0]).Trim()
+    # A reverted intermediate edit: v1 changes a code file, v2 puts it back byte for byte and edits BACKLOG.md. The
+    # endpoints differ in BACKLOG.md alone, so only the per-commit half of the changed set sees the code path.
+    $null = Invoke-FixtureGit $repo @('checkout', '-q', '-b', 'reverted', $c9)
+    $appBefore = [IO.File]::ReadAllText((Join-Path $repo 'src\app.cs'))
+    Set-FixtureFile 'src/app.cs' "an intermediate code edit`n"
+    $null = Save-FixtureCommit 'intermediate code edit'
+    Set-FixtureFile 'src/app.cs' $appBefore
+    Set-FixtureFile 'BACKLOG.md' "records after a reverted code edit`n"
+    $v2 = Save-FixtureCommit 'revert the code edit, edit the backlog'
+    $endpointOnly = @(Invoke-FixtureGit $repo @('diff', '--name-only', $c9, $v2))
+    if (($endpointOnly -join '|') -cne 'BACKLOG.md') { throw ('fixture: the reverted range''s endpoints differ in ' + ($endpointOnly -join ', ')) }
     $null = Invoke-FixtureGit $repo @('checkout', '-q', 'master')
     # A shallow clone of master's tip: c8, the base of the records-only range c8..c9, is not in it.
     $shallow = Join-Path $scratch 'shallow'
     $null = Invoke-FixtureGit $scratch @('clone', '-q', '--depth', '1', '--branch', 'master', ('file:///' + $repo.Replace('\', '/')), $shallow)
+    # A blob:none partial clone of master, as build.yml's scope job checks out, with its remote pointed at a path that does
+    # not exist so git cannot fetch a missing blob on demand. If the classifier needed one, git would fail and the
+    # records-only case below would answer full.
+    $null = Invoke-FixtureGit $repo @('config', 'uploadpack.allowFilter', 'true')
+    $partial = Join-Path $scratch 'partial'
+    $null = Invoke-FixtureGit $scratch @('clone', '-q', '--filter=blob:none', '--branch', 'master', ('file:///' + $repo.Replace('\', '/')), $partial)
+    $null = Invoke-FixtureGit $partial @('remote', 'set-url', 'origin', ('file:///' + (Join-Path $scratch 'no-such-remote').Replace('\', '/')))
+    $oldBacklogBlob = [string](@(Invoke-FixtureGit $repo @('rev-parse', ($c0 + ':BACKLOG.md')))[0]).Trim()
+    $blobPresent = $true
+    try { $null = Invoke-FixtureGit $partial @('cat-file', '-e', $oldBacklogBlob) } catch { $blobPresent = $false }
+    if ($blobPresent) { throw 'fixture: the partial clone holds a blob from c0, so it does not test a blob-less history' }
     $zeros = '0000000000000000000000000000000000000000'
 
     Test-Case 'records-only' $repo 'push' $c0 $c1 'records-only'
@@ -181,6 +204,9 @@ try {
     Test-Case 'records-plus-docs-off-allowlist' $repo 'push' $c6 $c7 'full'
     Test-Case 'records-plus-nested-ledger-name' $repo 'push' $c7 $c8 'full'
     Test-Case 'multi-commit-range-with-code' $repo 'push' $c0 $c9 'full'
+    Test-Case 'reverted-intermediate-code-edit' $repo 'push' $c9 $v2 'full'
+    Test-Case 'partial-clone-records-only' $partial 'push' $c0 $c1 'records-only'
+    Test-Case 'partial-clone-records-plus-code' $partial 'push' $c1 $c2 'full'
     Test-Case 'before-all-zeros' $repo 'push' $zeros $c1 'full'
     Test-Case 'before-not-ancestor' $repo 'push' $s1 $c1 'full'
     Test-Case 'range-with-unrelated-root' $repo 'push' $c9 $m1 'full'

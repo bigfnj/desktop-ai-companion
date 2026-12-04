@@ -3760,10 +3760,18 @@ function Test-NuGetBuildWorkflow([string]$WorkflowText) {
     if ($raJobs.Count -ne 1) { return $false }
     $raJob = $raJobs[0].Groups['body'].Value
     # Records-only changes skip this job (marathon-1201 DECISIONS 174). Its needs: and if: are removed here in their one
-    # exact form, exactly once: the if: runs the job after a failed scope job and on any answer but records-only, an empty
-    # one included, so a classifier that cannot decide builds. A missing, duplicated or different gate fails the count,
-    # and any other job-level condition is a key the closed mapping below refuses.
-    $raScopeGate = [regex]'(?m)^    needs: scope[ \t]*\n    if: \$\{\{ !cancelled\(\) && needs\.scope\.outputs\.scope != ''records-only'' \}\}[ \t]*\n'
+    # exact form, exactly once: the if: runs the job after a failed or skipped scope job, whatever output it kept (the
+    # runner keeps a failed job's non-empty outputs), and on any answer but records-only, an empty one included, so a
+    # classifier that cannot decide builds. A missing, duplicated or different gate fails the count, and any other
+    # job-level condition is a key the closed mapping below refuses.
+    # The records job is the other half of the routing: its one job-level if: runs it only after a SUCCESSFUL scope job
+    # answered records-only, so exactly one of the two runs. Held to that exact form here too.
+    $raRecords = [regex]::Matches($raJobBlocks[0].Groups['body'].Value, '(?ms)^  records:[ \t]*\r?\n(?<body>.*?)(?=^  \S|\z)')
+    if ($raRecords.Count -ne 1) { return $false }
+    $raRecordsIfs = @([regex]::Matches($raRecords[0].Groups['body'].Value, '(?m)^    [''"]?if[''"]?[ \t]*:.*$'))
+    if ($raRecordsIfs.Count -ne 1 -or $raRecordsIfs[0].Value.TrimEnd() -cne
+        '    if: ${{ !cancelled() && needs.scope.result == ''success'' && needs.scope.outputs.scope == ''records-only'' }}') { return $false }
+    $raScopeGate = [regex]'(?m)^    needs: scope[ \t]*\n    if: \$\{\{ !cancelled\(\) && \(needs\.scope\.result != ''success'' \|\| needs\.scope\.outputs\.scope != ''records-only''\) \}\}[ \t]*\n'
     if ($raScopeGate.Matches($raJob).Count -ne 1) { return $false }
     $raJob = $raScopeGate.Replace($raJob, '', 1)
     if (-not (Test-NuGetMappingLayout $raJob @('name', 'runs-on', 'timeout-minutes', 'steps') @('runs-on', 'steps') 4)) { return $false }
@@ -3788,7 +3796,7 @@ function Test-NuGetBuildWorkflow([string]$WorkflowText) {
             (Test-NuGetUploadInputs $raUploadBody))
 }
 Assert-True (Test-NuGetBuildWorkflow $buildWorkflowText) (
-    'build.yml packs the module-author NuGet packages on every push the scope job does not answer records-only, and uploads them with the ZIP and MSI (RA-190, DECISIONS 174)')
+    'build.yml packs the module-author NuGet packages on every push the scope job does not answer records-only with a successful result, uploads them with the ZIP and MSI, and runs the records job only on that answer (RA-190, DECISIONS 174)')
 
 $releaseWorkflowText = Get-Content -LiteralPath (Join-Path $repoRoot '.github\workflows\release.yml') -Raw -Encoding UTF8
 # The supported release pack body is exact; later Assemble/Publish steps remain after it without an if
