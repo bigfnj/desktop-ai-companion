@@ -8,19 +8,22 @@
     LIVE. The map of this repository (tests\ChangedPathMap.ps1 over tests\changed-path-suites.psd1) must have no
     problem: no degraded derivation, no tracked path that maps to no suite (each named, 'UNMAPPED <path>'), no
     disagreement between tests\run-gate.ps1 and the suite table, no hand rule that matches nothing or whose reader no
-    suite runs, and a committed tests\changed-path-map.tsv equal to the derived one. One CASE line; every problem is
-    printed above it.
+    suite runs, no path placed by blanket rules alone that the table's BlanketOnly list leaves out, and every Expect
+    placement still holding. It also lists every path placed by blanket rules alone, listed or not. One CASE line;
+    every problem is printed above it.
 
     FIXTURE. A real git repository under artifacts\ (gitignored), built so that each rule is the only way one file is
     placed: projects with a folder they own, a reference, a payload reference, an explicit include, an Import, an
     implicit Directory.Build.props, a property value, a table property, a wildcard and a package property; suite
     scripts that name files from the root, from their own folder, from the parent folder, behind a variable, as a
-    folder, as a content folder, through a followed helper, through a Python segment chain and a Python import, and
-    in a sentence; hand rules of every kind; a fake tests\run-gate.ps1; and copies of the library and runner under
-    test. Each case changes the working tree from a known commit and asserts one thing: a selection (scope, the
-    non-always suites, and for a full set the reason), a degraded derivation, a problem the check lists, or what the
-    runner prints, runs and exits with. Breaking one rule fails the case that guards it and, where the fixture can
-    keep them apart, no other.
+    folder, as a content folder, through a followed helper, through a nested Join-Path, a variable plus a leaf,
+    Split-Path, [IO.Path]::Combine and an expandable string, through a Python segment chain, a Python import, a
+    from-import of a submodule and a module loaded by bare name, and in a sentence; a suite whose entry is not
+    followed; hand rules of every kind, a blanket one with its list, and pinned placements; a fake tests\run-gate.ps1;
+    and copies of the library and runner under test. Each case changes the working tree from a known commit and
+    asserts one thing: a selection (scope, the non-always suites, and for a full set the reason), a degraded
+    derivation, a problem the check lists, the range a decision reports, or what the runner prints, runs and exits
+    with. Breaking one rule fails the case that guards it and, where the fixture can keep them apart, no other.
 
     The runner and this file's live mode run as children of the PowerShell edition running this file, so
     'powershell.exe -File' checks Windows PowerShell 5.1 and 'pwsh -File' checks PowerShell 7. No case runs a real
@@ -94,13 +97,22 @@ function Write-CaseResult([string]$Id, [string[]]$Problems, [string]$Observed) {
 if (-not $FixtureOnly) {
     $liveProblems = @()
     try {
+        $deriveWatch = [Diagnostics.Stopwatch]::StartNew()
         $liveMap = Get-ChangedPathMap $RepoRoot
-        $committed = $null
-        try { $committed = Read-ChangedPathMapFile $RepoRoot }
-        catch { $liveProblems += ('NO-COMMITTED-MAP ' + $_.Exception.Message) }
+        $deriveWatch.Stop()
+        Write-Output ('  LIVE-DERIVED paths=' + $liveMap.Context.Tracked.Count + ' seconds=' + [Math]::Round($deriveWatch.Elapsed.TotalSeconds, 1).ToString([Globalization.CultureInfo]::InvariantCulture))
         # The function returns its list as one object (a leading comma), so it is added, not wrapped: @() around it
         # would make a one-element list holding the list, and an empty list would count as one problem.
-        $liveProblems += (Get-ChangedPathMapProblems $liveMap $committed)
+        $liveProblems += (Get-ChangedPathMapProblems $liveMap)
+        # Every path placed by blanket rules alone, listed or not, so a reader sees the whole set; a listed path that is
+        # now placed otherwise is a note, since the list only has to cover the set, not equal it.
+        foreach ($pair in $liveMap.BlanketOnly.GetEnumerator()) {
+            Write-Output ('  LIVE-BLANKET-ONLY ' + $pair.Key + ' rules=' + $pair.Value + ' listed=' + $(if ($liveMap.Table.BlanketOnly.Contains($pair.Key)) { 'yes' } else { 'no' }))
+        }
+        foreach ($path in @($liveMap.Table.BlanketOnly | Sort-Object)) {
+            if (-not $liveMap.BlanketOnly.ContainsKey($path)) { Write-Output ('  LIVE-NOTE ' + $path + ' is in BlanketOnly but no longer placed by blanket rules alone; its entry can go') }
+        }
+        Write-Output ('  LIVE-BLANKET-ONLY-COUNT ' + $liveMap.BlanketOnly.Count + ' listed=' + $liveMap.Table.BlanketOnly.Count)
     }
     catch { $liveProblems += ('NOT-DERIVED ' + $_.Exception.Message) }
     $shown = 0
@@ -111,7 +123,7 @@ if (-not $FixtureOnly) {
     }
     $liveSummary = if ($liveProblems.Count -eq 0) { 'no problems' } else { ([string]$liveProblems.Count + ' problem(s), first: ' + $liveProblems[0]) }
     $liveFailures = @()
-    if ($liveProblems.Count -gt 0) { $liveFailures = @('the live map has problems; fix the table or the files, then run tests/Invoke-ChangedPathSuites.ps1 -UpdateMap') }
+    if ($liveProblems.Count -gt 0) { $liveFailures = @('the live map has problems; fix the table or the files (tests/Invoke-ChangedPathSuites.ps1 -Explain shows how a path is placed)') }
     Write-CaseResult 'live-map-has-no-problems' $liveFailures $liveSummary
 }
 
@@ -177,12 +189,6 @@ function Reset-Fixture([string]$Commit) {
     $null = Invoke-FixtureGit $script:repo @('clean', '-q', '-f', '-d')
 }
 
-function Update-FixtureMap {
-    # What a lane does after it adds or removes a file: regenerate the committed rendering, here in-process.
-    $text = ConvertTo-ChangedPathMapText (Get-ChangedPathMap $script:repo)
-    [IO.File]::WriteAllText((Join-Path $script:repo 'tests\changed-path-map.tsv'), $text, $script:utf8)
-}
-
 function New-FixtureProject([string[]]$Items) {
     # A project file with one ItemGroup holding the given item elements.
     $lines = @('<Project Sdk="Microsoft.NET.Sdk">', '  <ItemGroup>') + @($Items | ForEach-Object { '    ' + $_ }) + @('  </ItemGroup>', '</Project>', '')
@@ -246,7 +252,7 @@ function Test-ProblemCase([string]$Id, [string]$Reset, [scriptblock]$Arrange, [s
         Reset-Fixture $Reset
         & $Arrange
         $map = Get-ChangedPathMap $script:repo
-        $found = Get-ChangedPathMapProblems $map (Read-ChangedPathMapFile $script:repo)
+        $found = Get-ChangedPathMapProblems $map
         $observed = [string]$found.Count + ' problem(s)' + $(if ($found.Count -gt 0) { ', first: ' + $found[0] } else { '' })
         if (@($found | Where-Object { $_ -cmatch $Pattern }).Count -eq 0) { $problems += ('no problem matches ' + $Pattern) }
     }
@@ -276,7 +282,8 @@ function Test-Lines($Run, [string]$Pattern) { return @($Run.Lines | Where-Object
 # linked, media, reports, shared2. Every other top-level folder holds a script or a project. Each file a case changes
 # is placed by one rule only: projects include their own sources explicitly, so a folder's ownership and an explicit
 # include are separate ways in, and no script names a content folder by accident (a variable called $data would name
-# the data folder in code and map all of it).
+# the data folder in code and map all of it). The built names live under pyfiles, a folder that holds a script, so its
+# bare name is ignored and only the built path can place each of them.
 $fixtureFiles = [ordered]@{
     'global.json'                    = "{ `"sdk`": { `"version`": `"8.0.100`" } }`n"
     'Directory.Build.props'          = "<Project>`n  <PropertyGroup>`n    <Nullable>enable</Nullable>`n  </PropertyGroup>`n</Project>`n"
@@ -317,6 +324,14 @@ $fixtureFiles = [ordered]@{
     'media/icons/a.png'              = "not really a png`n"
     'assets/logo.png'                = "not really a png either`n"
     'docs/guide.md'                  = "# Guide`n"
+    'docs/offgate.md'                = "# Offgate notes`n"
+    'pyfiles/sub.py'                 = "SUB = 1`n"
+    'pyfiles/nested.cfg'             = "[nested]`n"
+    'pyfiles/varleaf.cfg'            = "[varleaf]`n"
+    'pyfiles/expanded.cfg'           = "[expanded]`n"
+    'pyfiles/combined.cfg'           = "[combined]`n"
+    'tests/test_alpha.py'            = "VALUE = 1`n"
+    'tests/helperdata.txt'           = "helper data`n"
     'data/config.json'               = "{ `"config`": 1 }`n"
     'data/deep.json'                 = "{ `"deep`": 1 }`n"
     'data/stray.json'                = "{ `"stray`": 1 }`n"
@@ -330,13 +345,14 @@ $fixtureFiles = [ordered]@{
     'content/b/keep.xml'             = "<keep />`n"
     'engine-data/table.csv'          = "a,b`n"
     'tests/fixtures/engine-input.txt' = "engine input`n"
-    'tests/suite-app.ps1'            = "Write-Output 'SUITE-RAN app'`n"
+    'tests/suite-app.ps1'            = "Write-Output 'SUITE-RAN app'`nWrite-Output ('SUITE-CWD ' + (Get-Location).Path)`n"
     'tests/suite-needer.ps1'         = "Write-Output 'SUITE-RAN needer'`n"
-    'tests/suite-offgate.ps1'        = "Write-Output 'SUITE-RAN offgate'`n"
-    'tests/suite-always.ps1'         = @'
-$mapFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'tests\changed-path-map.tsv'
-Write-Output 'SUITE-RAN always'
+    'tests/suite-offgate.ps1'        = @'
+$root = Split-Path -Parent $PSScriptRoot
+$notes = Join-Path $root 'docs\offgate.md'
+Write-Output 'SUITE-RAN offgate'
 '@
+    'tests/suite-always.ps1'         = "Write-Output 'SUITE-RAN always'`n"
     'tests/suite-engine.ps1'         = @'
 $engineInput = Join-Path $PSScriptRoot 'fixtures\engine-input.txt'
 $tablePath = Join-Path $PSScriptRoot '..\engine-data\table.csv'
@@ -347,6 +363,11 @@ Write-Output 'SUITE-RAN engine'
 $root = Split-Path -Parent $PSScriptRoot
 $toolFile = Join-Path $root 'tools\tooldata.txt'
 $engineFolder = Join-Path $root 'engine'
+$nested = Join-Path (Join-Path $root 'pyfiles') 'nested.cfg'
+$pyRoot = Join-Path $root 'pyfiles'
+$leafFile = Join-Path $pyRoot 'varleaf.cfg'
+$expanded = "$pyRoot\expanded.cfg"
+$combined = [IO.Path]::Combine($root, 'pyfiles', 'combined.cfg')
 Write-Output 'SUITE-RAN tool'
 '@
     'tests/suite-data.ps1'           = @'
@@ -361,6 +382,7 @@ Write-Output 'SUITE-RAN data'
 '@
     'tests/helpers/Helper.ps1'       = @'
 function Read-FixtureDeep([string]$Root) { return [IO.File]::ReadAllText((Join-Path $Root 'data\deep.json')) }
+$helperData = Join-Path (Split-Path -Parent $PSScriptRoot) 'helperdata.txt'
 '@
     'tests/suite-content.ps1'        = @'
 $root = Split-Path -Parent $PSScriptRoot
@@ -371,10 +393,13 @@ Write-Output 'SUITE-RAN content'
 '@
     'tests/check_paths.py'           = @'
 import os
+import unittest
 import pyfiles.loader
+from pyfiles import sub
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INPUT = os.path.join(ROOT, "pyfiles", "inputs", "input.txt")
+SUITE = unittest.defaultTestLoader.loadTestsFromNames(("test_alpha",))
 print("SUITE-RAN py")
 '@
     'tests/run-gate.ps1'             = @'
@@ -398,17 +423,21 @@ $fixtureTable = @'
         @{ Id = 'content'; Entries = @('tests/suite-content.ps1'); Run = @(@{ Ps1 = 'tests\suite-content.ps1' }) }
         @{ Id = 'needer'; Needs = @('app'); Entries = @('tests/suite-needer.ps1'); Run = @(@{ Ps1 = 'tests\suite-needer.ps1' }) }
         @{ Id = 'always'; Always = $true; Reason = 'the fixture suite every range runs'; Entries = @('tests/suite-always.ps1'); Run = @(@{ Ps1 = 'tests\suite-always.ps1' }) }
-        @{ Id = 'offgate'; InGate = $false; Entries = @('tests/suite-offgate.ps1'); Run = @(@{ Ps1 = 'tests\suite-offgate.ps1' }) }
+        @{ Id = 'offgate'; InGate = $false; FollowEntries = $false; Reason = 'fixture: its entry is not read for names'; Entries = @('tests/suite-offgate.ps1'); Run = @(@{ Ps1 = 'tests\suite-offgate.ps1' }) }
     )
     HandRules = @(
         @{ Name = 'selection'; Paths = @('tests/run-gate.ps1', 'tests/ChangedPathMap.ps1', 'tests/Invoke-ChangedPathSuites.ps1', 'tests/changed-path-suites.psd1'); Select = @('FULL'); Reason = 'fixture: the gate and the selection' }
-        @{ Name = 'map-file'; Paths = @('tests/changed-path-map.tsv'); Select = @('ALWAYS-ONLY'); Reason = 'fixture: the committed map, also named by the always suite, so many cases change it and no one rule decides it' }
         @{ Name = 'sdk-pin'; Paths = @('global.json'); Select = @('FULL'); Reason = 'fixture: the SDK pin' }
         @{ Name = 'assets'; Paths = @('assets/**'); Select = @('app'); Reason = 'fixture: read by the app at run time' }
         @{ Name = 'py-package'; Paths = @('pyfiles/__init__.py'); Select = @('py'); Reason = 'fixture: the package marker' }
-        @{ Name = 'prose'; Paths = @('docs/**'); Select = @('ALWAYS-ONLY'); Reason = 'fixture: prose' }
+        @{ Name = 'prose'; Paths = @('docs/**'); Select = @('ALWAYS-ONLY'); Blanket = $true; Reason = 'fixture: prose' }
         @{ Name = 'probes'; Paths = @('probe/**'); Select = @('ALWAYS-ONLY'); Reason = 'fixture: a probe no suite builds' }
         @{ Name = 'logs'; Paths = @('reports/*.log'); ReadBy = @('tests/suite-data.ps1'); Reason = 'fixture: read by a glob' }
+    )
+    BlanketOnly = @('docs/guide.md', 'docs/offgate.md')
+    Expect = @(
+        @{ Path = 'pyfiles/nested.cfg'; Suites = @('tool'); Reason = 'fixture: a nested Join-Path' }
+        @{ Path = 'tests/run-gate.ps1'; Select = 'FULL'; Reason = 'fixture: the gate' }
     )
     MSBuildProperties = @{
         FixtureRoot = @{ Value = '{RepoRoot}'; Reason = 'fixture: the repository root' }
@@ -434,21 +463,6 @@ try {
     Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable
     [IO.File]::Copy($Library, $fixtureLibrary, $true)
     [IO.File]::Copy($Runner, $fixtureRunner, $true)
-    # The map file is tracked before it is written, so the rendering names it, as the committed one must.
-    Set-FixtureFile 'tests/changed-path-map.tsv' ''
-    $null = Invoke-FixtureGit $repo @('add', '-A')
-
-    # update-map-writes: the runner's -UpdateMap writes the rendering the library derives. The base is then written
-    # in-process either way, so a runner that writes nothing fails this case and no other.
-    $run = Invoke-FixtureChild $fixtureRunner @('-UpdateMap')
-    $problems = @()
-    if ($run.Exit -ne 0) { $problems += ('exit ' + $run.Exit) }
-    if ((Test-Lines $run '\APATHMAP-UPDATE=written paths=\d+ unmapped=\d+ ') -ne 1) { $problems += 'no PATHMAP-UPDATE=written line' }
-    $expected = ConvertTo-ChangedPathMapText (Get-ChangedPathMap $repo)
-    if ([IO.File]::ReadAllText((Join-Path $repo 'tests\changed-path-map.tsv')) -cne $expected) { $problems += 'the file written is not the derived rendering' }
-    if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
-    Write-CaseResult 'update-map-writes' $problems ('exit ' + $run.Exit)
-    Update-FixtureMap
     $base = Save-FixtureCommit 'the fixture'
 
     # ---- placement: one rule each ----
@@ -472,28 +486,34 @@ try {
     Test-DecisionCase 'python-segment-chain' $base $base { Set-FixtureFile 'pyfiles/inputs/input.txt' "changed`n" } 'partial' @('py')
     Test-DecisionCase 'python-import' $base $base { Set-FixtureFile 'pyfiles/loader.py' "VALUE = 2`n" } 'partial' @('py')
     Test-DecisionCase 'prose-mention-not-followed' $base $base { Set-FixtureFile 'tools/tooldata.txt' "changed`n" } 'partial' @('tool')
+    Test-DecisionCase 'python-bare-module-name' $base $base { Set-FixtureFile 'tests/test_alpha.py' "VALUE = 2`n" } 'partial' @('py')
+    Test-DecisionCase 'python-from-submodule' $base $base { Set-FixtureFile 'pyfiles/sub.py' "SUB = 2`n" } 'partial' @('py')
+    Test-DecisionCase 'nested-join-path' $base $base { Set-FixtureFile 'pyfiles/nested.cfg' "[changed]`n" } 'partial' @('tool')
+    Test-DecisionCase 'variable-plus-leaf' $base $base { Set-FixtureFile 'pyfiles/varleaf.cfg' "[changed]`n" } 'partial' @('tool')
+    Test-DecisionCase 'expandable-string-variable' $base $base { Set-FixtureFile 'pyfiles/expanded.cfg' "[changed]`n" } 'partial' @('tool')
+    Test-DecisionCase 'path-combine' $base $base { Set-FixtureFile 'pyfiles/combined.cfg' "[changed]`n" } 'partial' @('tool')
+    Test-DecisionCase 'split-path-parent' $base $base { Set-FixtureFile 'tests/helperdata.txt' "changed`n" } 'partial' @('data')
+    Test-DecisionCase 'entries-only-not-followed' $base $base { Set-FixtureFile 'docs/offgate.md' "# Changed`n" } 'partial' @()
     Test-DecisionCase 'hand-rule-suites' $base $base { Set-FixtureFile 'assets/logo.png' "changed`n" } 'partial' @('app')
     Test-DecisionCase 'hand-rule-always-only' $base $base { Set-FixtureFile 'docs/guide.md' "# Changed`n" } 'partial' @()
     Test-DecisionCase 'hand-rule-read-by' $base $base { Set-FixtureFile 'reports/r1.log' "changed`n" } 'partial' @('data')
     Test-DecisionCase 'always-suites' $base $base { Set-FixtureFile 'tests/suite-offgate.ps1' "Write-Output 'SUITE-RAN offgate'`n`$x = 1`n" } 'partial' @('offgate') -Always
     Test-DecisionCase 'needs-closure' $base $base { Set-FixtureFile 'tests/suite-needer.ps1' "Write-Output 'SUITE-RAN needer'`n`$x = 1`n" } 'partial' @('app', 'needer')
-    Test-DecisionCase 'deleted-file-in-a-project' $base $base { Remove-FixtureFile 'app/Old.cs'; Update-FixtureMap } 'partial' @('app')
-    Test-DecisionCase 'deleted-file-a-script-names' $base $base { Remove-FixtureFile 'data/config.json'; Update-FixtureMap } 'partial' @('data')
-    Test-DecisionCase 'deleted-content-file' $base $base { Remove-FixtureFile 'content/a/item.xml'; Update-FixtureMap } 'partial' @('content')
+    Test-DecisionCase 'deleted-file-in-a-project' $base $base { Remove-FixtureFile 'app/Old.cs' } 'partial' @('app')
+    Test-DecisionCase 'deleted-file-a-script-names' $base $base { Remove-FixtureFile 'data/config.json' } 'partial' @('data')
+    Test-DecisionCase 'deleted-content-file' $base $base { Remove-FixtureFile 'content/a/item.xml' } 'partial' @('content')
 
     # ---- the full set: one reason each ----
     Test-DecisionCase 'hand-rule-full' $base $base { Set-FixtureFile 'global.json' "{ }`n" } 'full' -Reason 'global\.json selects the full set \(.*hand:sdk-pin'
     Test-DecisionCase 'untracked-file' $base $base { Set-FixtureFile 'lib/New.cs' "class New { }`n" } 'full' -Reason 'git does not track yet.*lib/New\.cs'
-    Test-DecisionCase 'stale-map' $base $base { Set-FixtureFile 'content/a/new.xml' "<new />`n"; Add-FixturePath 'content/a/new.xml' } 'full' -Reason 'committed map is stale'
     Test-DecisionCase 'unmapped-file' $base $base {
-        Set-FixtureFile 'misc/orphan.txt' "nobody reads this`n"; Add-FixturePath 'misc/orphan.txt'; Update-FixtureMap
+        Set-FixtureFile 'misc/orphan.txt' "nobody reads this`n"; Add-FixturePath 'misc/orphan.txt'
     } 'full' -Reason 'does not place: misc/orphan\.txt'
     Test-DecisionCase 'deleted-file-nothing-places' $base $base {
         Remove-FixtureFile 'data/stray.json'
         Set-FixtureFile 'tests/suite-data.ps1' $fixtureFiles['tests/suite-data.ps1'].Replace("`$stray = Join-Path `$root 'data\stray.json'`n", '')
-        Update-FixtureMap
     } 'full' -Reason 'deleted path no project, script or hand rule places: data/stray\.json'
-    Test-DecisionCase 'deleted-project-file' $base $base { Remove-FixtureFile 'probe/Probe.csproj'; Update-FixtureMap } 'full' -Reason 'project file was deleted or renamed: probe/Probe\.csproj'
+    Test-DecisionCase 'deleted-project-file' $base $base { Remove-FixtureFile 'probe/Probe.csproj' } 'full' -Reason 'project file was deleted or renamed: probe/Probe\.csproj'
     Test-DecisionCase 'degraded-selects-full' $base $base {
         Set-FixtureFile 'app/App.csproj' $fixtureFiles['app/App.csproj'].Replace('<Compile Include="..\linked\Linked.cs" />', '<Compile Include="..\linked\Linked.cs" /><None Include="$(Mystery)\m.cs" />')
     } 'full' -Reason 'degraded.*unresolved MSBuild property \$\(Mystery\)'
@@ -519,19 +539,72 @@ try {
     Test-DegradedCase 'package-property-skipped' $base {
         Set-FixtureFile 'app/App.csproj' $fixtureFiles['app/App.csproj'].Replace('<Compile Include="..\linked\Linked.cs" />', '<Compile Include="..\linked\Linked.cs" /><None Include="$(PkgFixture_Package)\tools\fixture.dll" />')
     } ''
+    Test-DegradedCase 'degraded-untracked-entry' $base {
+        Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("Entries = @('engine/Engine.csproj', 'tests/suite-engine.ps1')", "Entries = @('engine/Engine.csproj', 'tests/suite-engine.ps1', 'tests/missing.ps1')")
+    } 'suite engine entry tests/missing\.ps1 matches no tracked file'
+    if (Test-Wanted 'degraded-still-shows-range') {
+        # A full answer for a map reason still carries the range and where each changed path goes (review N1).
+        $problems = @()
+        $observed = '(not run)'
+        try {
+            Reset-Fixture $base
+            Set-FixtureFile 'app/App.csproj' $fixtureFiles['app/App.csproj'].Replace('<Compile Include="..\linked\Linked.cs" />', '<Compile Include="..\linked\Linked.cs" /><None Include="$(Mystery)\m.cs" />')
+            Set-FixtureFile 'linked/Linked.cs' "class Linked { int y; }`n"
+            $decision = Get-PathMapDecision $repo $base
+            $observed = $decision.Scope + ' base=' + $decision.Base + ' paths=' + (@($decision.Paths) -join ';')
+            if ($decision.Scope -cne 'full' -or $decision.Reason -cnotmatch 'degraded') { $problems += 'expected the full set for a degraded map' }
+            if ($null -eq $decision.Range -or $decision.Range.Base -cne $base) { $problems += 'the decision does not carry the range' }
+            if ($decision.Base -cne $base) { $problems += 'the decision''s base is empty although -Base was read' }
+            if (@($decision.Paths | Where-Object { $_ -ceq 'linked/Linked.cs -> app' }).Count -ne 1) { $problems += 'the changed path is not placed' }
+        }
+        catch { $problems += ('threw: ' + $_.Exception.Message) }
+        Write-CaseResult 'degraded-still-shows-range' $problems $observed
+    }
+    if (Test-Wanted 'range-and-ancestor-warning') {
+        # Two lane commits on origin/master: a base one commit back leaves out a lane commit and warns; the merge-base
+        # does not (review L2).
+        $problems = @()
+        $observed = '(not run)'
+        try {
+            Reset-Fixture $base
+            $null = Invoke-FixtureGit $repo @('update-ref', 'refs/remotes/origin/master', $base)
+            Set-FixtureFile 'docs/guide.md' "# Lane one`n"
+            $null = Save-FixtureCommit 'lane one'
+            Set-FixtureFile 'docs/guide.md' "# Lane two`n"
+            $laneHead = Save-FixtureCommit 'lane two'
+            $recent = (Get-PathMapDecision $repo 'HEAD~1').Range
+            $whole = (Get-PathMapDecision $repo $base).Range
+            if ($null -eq $recent -or $null -eq $whole) { $problems += 'a decision carries no range' }
+            else {
+                $observed = 'recent commits=' + $recent.Commits + ' warning=' + $recent.Warning + '; whole commits=' + $whole.Commits + ' warning=' + $whole.Warning
+                if ($recent.Commits -ne 1) { $problems += 'expected 1 commit from HEAD~1' }
+                if ($recent.Warning -cnotmatch 'is not an ancestor of [0-9a-f]+, the merge-base of HEAD and origin/master') { $problems += 'no warning for a base inside the lane' }
+                if ($whole.Commits -ne 2 -or $whole.Head -cne $laneHead -or $whole.Base -cne $base) { $problems += 'expected 2 commits from the merge-base to the lane head' }
+                if ($whole.Warning) { $problems += 'the merge-base itself warned' }
+            }
+        }
+        catch { $problems += ('threw: ' + $_.Exception.Message) }
+        finally { $null = Invoke-FixtureGit $repo @('update-ref', '-d', 'refs/remotes/origin/master') -AllowFailure }
+        Write-CaseResult 'range-and-ancestor-warning' $problems $observed
+    }
 
     # ---- the check ----
-    Test-ProblemCase 'check-names-stale-map' $base { Set-FixtureFile 'content/a/new.xml' "<new />`n"; Add-FixturePath 'content/a/new.xml' } 'STALE-MAP \+content/a/new\.xml'
     Test-ProblemCase 'check-names-unplain-path' $base { Set-FixtureFile 'docs/c d.md' "spaced`n"; Add-FixturePath 'docs/c d.md' } 'DEGRADED .*docs/c d\.md'
     Test-ProblemCase 'check-names-unused-hand-rule' $base {
         Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("    HandRules = @(`n", "    HandRules = @(`n        @{ Name = 'ghost'; Paths = @('nothing/**'); Select = @('ALWAYS-ONLY'); Reason = 'fixture: matches nothing' }`n")
     } 'UNUSED-HAND-RULE ghost'
+    Test-ProblemCase 'check-names-blanket-only-unlisted' $base { Set-FixtureFile 'docs/new.md' "# New`n"; Add-FixturePath 'docs/new.md' } 'BLANKET-ONLY-UNLISTED docs/new\.md \(placed only by hand:prose;'
+    Test-ProblemCase 'check-names-lost-placement' $base {
+        Set-FixtureFile 'tests/suite-tool.ps1' $fixtureFiles['tests/suite-tool.ps1'].Replace("`$nested = Join-Path (Join-Path `$root 'pyfiles') 'nested.cfg'`n", '')
+    } 'EXPECTED-PLACEMENT-LOST pyfiles/nested\.cfg no longer selects tool'
+    Test-ProblemCase 'check-names-lost-full' $base {
+        Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("Paths = @('tests/run-gate.ps1', 'tests/ChangedPathMap.ps1'", "Paths = @('tests/ChangedPathMap.ps1'")
+    } 'EXPECTED-PLACEMENT-LOST tests/run-gate\.ps1 no longer selects the full set'
     if (Test-Wanted 'check-names-unmapped-file') {
         # This file's own live mode, run against the fixture, must fail and name the file.
         Reset-Fixture $base
         Set-FixtureFile 'misc/orphan.txt' "nobody reads this`n"
         Add-FixturePath 'misc/orphan.txt'
-        Update-FixtureMap
         $run = Invoke-FixtureChild $PSCommandPath @('-LiveOnly', '-RepoRoot', $repo, '-Library', $fixtureLibrary, '-Runner', $fixtureRunner)
         $problems = @()
         if ($run.Exit -eq 0) { $problems += 'exit 0' }
@@ -542,13 +615,15 @@ try {
     }
 
     # ---- the runner ----
-    $appEdit = "Write-Output 'SUITE-RAN app'`n`$x = 1`n"
+    $appEdit = $fixtureFiles['tests/suite-app.ps1'] + "`$x = 1`n"
     if (Test-Wanted 'runner-list-only') {
         Reset-Fixture $base
         Set-FixtureFile 'tests/suite-app.ps1' $appEdit
         $run = Invoke-FixtureChild $fixtureRunner @('-Base', $base, '-ListOnly')
         $problems = @()
         if ($run.Exit -ne 0) { $problems += ('exit ' + $run.Exit) }
+        if ((Test-Lines $run ('\APATHMAP-RANGE base=' + $base + ' head=' + $base + ' commits=0 plus=working-tree\z')) -ne 1) { $problems += 'no PATHMAP-RANGE line with the base, the head and the commit count' }
+        if ((Test-Lines $run '\APATHMAP-NOTE the CI-only steps of \.github/workflows/build\.yml are not in the suite table') -ne 1) { $problems += 'no note that the CI-only steps are not in the table' }
         if ((Test-Lines $run '\APATHMAP-SCOPE=partial ') -ne 1) { $problems += 'no PATHMAP-SCOPE=partial line' }
         if ((Test-Lines $run '\APATHMAP-CHANGED tests/suite-app\.ps1 -> app\z') -ne 1) { $problems += 'no PATHMAP-CHANGED line for tests/suite-app.ps1' }
         if ((Test-Lines $run '\APATHMAP-SUITE app selected=yes why=changed tests/suite-app\.ps1') -ne 1) { $problems += 'app is not listed as selected with its reason' }
@@ -567,6 +642,9 @@ try {
         $markers = @(Get-Markers $run | Where-Object { $_ -cne 'always' })
         if (($markers -join ',') -cne 'app') { $problems += 'expected exactly the app suite to run' }
         if ((Test-Lines $run '\ACHANGED-PATH SUITES PASSED \(partial: ') -ne 1) { $problems += 'no passing summary' }
+        # The suite ran from the repository root, as run-gate.ps1 runs its sections (review L3); this file's own
+        # working folder is elsewhere.
+        if ((Test-Lines $run ('\ASUITE-CWD ' + [regex]::Escape($repo) + '\z')) -ne 1) { $problems += 'the suite did not run from the repository root' }
         if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
         Write-CaseResult 'runner-runs-only-the-selection' $problems ('exit ' + $run.Exit + ' ran [' + ($markers -join ',') + ']')
     }
@@ -601,19 +679,16 @@ try {
         if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
         Write-CaseResult 'runner-full-runs-the-gate' $problems ('exit ' + $run.Exit + ' ran [' + ($markers -join ',') + ']')
     }
-    if (Test-Wanted 'update-map-refuses-degraded') {
+    if (Test-Wanted 'runner-print-map') {
+        # -PrintMap prints the derived map; two lines are pinned by hand, so a rendering that drifts fails here.
         Reset-Fixture $base
-        Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("Entries = @('engine/Engine.csproj', 'tests/suite-engine.ps1')", "Entries = @('engine/Engine.csproj', 'tests/suite-engine.ps1', 'tests/missing.ps1')")
-        $mapPath = Join-Path $repo 'tests\changed-path-map.tsv'
-        $before = Get-FileSha256 $mapPath
-        $run = Invoke-FixtureChild $fixtureRunner @('-UpdateMap')
+        $run = Invoke-FixtureChild $fixtureRunner @('-PrintMap')
         $problems = @()
-        if ($run.Exit -ne 1) { $problems += ('exit ' + $run.Exit + ', expected 1') }
-        if ((Test-Lines $run '\APATHMAP-UPDATE=refused ') -ne 1) { $problems += 'no PATHMAP-UPDATE=refused line' }
-        if ((Test-Lines $run '\APATHMAP-DEGRADED suite engine entry tests/missing\.ps1 matches no tracked file') -ne 1) { $problems += 'the missing entry is not named' }
-        if ((Get-FileSha256 $mapPath) -cne $before) { $problems += 'the map file changed' }
+        if ($run.Exit -ne 0) { $problems += ('exit ' + $run.Exit) }
+        if ((Test-Lines $run '\Atools/Tool\.cs\ttool\tproject\z') -ne 1) { $problems += 'no line for tools/Tool.cs on the tool suite by its project' }
+        if ((Test-Lines $run '\Adocs/guide\.md\tALWAYS-ONLY\thand:prose\z') -ne 1) { $problems += 'no line for docs/guide.md as ALWAYS-ONLY by the prose rule' }
         if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
-        Write-CaseResult 'update-map-refuses-degraded' $problems ('exit ' + $run.Exit)
+        Write-CaseResult 'runner-print-map' $problems ('exit ' + $run.Exit + ' lines ' + $run.Lines.Count)
     }
     if (Test-Wanted 'runner-explain') {
         # -Explain places a tracked path, and a deleted one by the rules the selection uses for it. Both paths are
@@ -654,15 +729,12 @@ try {
         Reset-Fixture $base
         Set-FixtureFile 'tests/suite-extra.ps1' "Write-Output 'SUITE-RAN extra'`n"
         Set-FixtureFile 'tests/run-gate.ps1' $fixtureFiles['tests/run-gate.ps1'].Replace("'tests\suite-always.ps1')", "'tests\suite-always.ps1', 'tests\suite-extra.ps1')")
-        $null = Invoke-FixtureGit $repo @('add', '-A')
-        Update-FixtureMap
         $gap = Save-FixtureCommit 'the gate runs a script no suite runs'
         Test-DecisionCase 'gate-runs-what-no-suite-runs' $gap $gap { Set-FixtureFile 'docs/guide.md' "# Changed`n" } 'full' -Reason 'gate and the suite table disagree: tests/run-gate\.ps1 runs tests/suite-extra\.ps1'
     }
     if (Test-Wanted 'check-names-suite-the-gate-skips') {
         Reset-Fixture $base
         Set-FixtureFile 'tests/run-gate.ps1' $fixtureFiles['tests/run-gate.ps1'].Replace("'tests\suite-engine.ps1', ", '')
-        Update-FixtureMap
         $skip = Save-FixtureCommit 'the gate stops running a suite'
         Test-ProblemCase 'check-names-suite-the-gate-skips' $skip { } 'GATE-AND-TABLE-DISAGREE suite engine runs tests/suite-engine\.ps1, which tests/run-gate\.ps1 does not name'
     }
@@ -670,8 +742,6 @@ try {
         Reset-Fixture $base
         Set-FixtureFile 'tests/helpers/Idle.ps1' "`$idle = 1`n"
         Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("ReadBy = @('tests/suite-data.ps1')", "ReadBy = @('tests/helpers/Idle.ps1')")
-        $null = Invoke-FixtureGit $repo @('add', '-A')
-        Update-FixtureMap
         $idle = Save-FixtureCommit 'a hand rule reader no suite runs'
         Test-ProblemCase 'check-names-idle-reader' $idle { } 'HAND-RULE-READER-IN-NO-SUITE logs tests/helpers/Idle\.ps1'
     }

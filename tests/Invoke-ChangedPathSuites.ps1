@@ -8,33 +8,39 @@
 
     The range is -Base to the WORKING TREE, because the working tree is what the suites test: committed, staged and
     unstaged changes and untracked files all count. Pass the commit whose full gate passed, normally the master the
-    lane branched from (git merge-base HEAD origin/master).
+    lane branched from (git merge-base HEAD origin/master). Every run prints the resolved range, and warns when -Base is
+    not an ancestor of that merge-base, because such a range leaves out commits the lane made.
 
-    The map (tests\ChangedPathMap.ps1, its data in tests\changed-path-suites.psd1, its committed rendering in
-    tests\changed-path-map.tsv) is re-derived from the working tree on every run. FAIL CLOSED: the full set is selected
-    when the map is degraded (a project file that does not parse, an MSBuild property the table does not know, a path
-    that is not plain, a suite entry or run step that is not tracked), when tests\run-gate.ps1 runs a script no suite
-    runs, when the committed map differs from the derived one, when -Base is missing or does not name a commit, when git
-    fails, when nothing changed, and when a changed path is untracked, unmerged, unmapped, a deleted or renamed project
-    file, a deleted path no rule places, or a path a hand rule marks FULL. A partial selection adds the suites every
-    range runs and each selected suite's prerequisites (the build, for the suites that read its output).
+    The map (tests\ChangedPathMap.ps1, its data in tests\changed-path-suites.psd1) is derived from the working tree on
+    every run; nothing about it is committed. FAIL CLOSED: the full set is selected when the map is degraded (a project
+    file that does not parse, an MSBuild property the table does not know, a path that is not plain, a suite entry or
+    run step that is not tracked), when tests\run-gate.ps1 runs a script no suite runs, when -Base is missing or does
+    not name a commit, when git fails, when nothing changed, and when a changed path is untracked, unmerged, unmapped, a
+    deleted or renamed project file, a deleted path no rule places, or a path a hand rule marks FULL. A partial
+    selection adds the suites every range runs and each selected suite's prerequisites (the build, for the suites that
+    read its output).
+
+    The table models tests\run-gate.ps1 and the change-scope and changed-path-map checks. The CI-only steps of
+    .github\workflows\build.yml (installer, NuGet packing, CI budget and the rest) are not in it: neither this runner nor
+    the gate runs them, and every run says so.
 
     -ListOnly prints the selection and why, and runs nothing. Output, one line each:
-        PATHMAP-RANGE base=<sha> head=working-tree
+        PATHMAP-RANGE base=<sha|(none)|(unreadable)> head=<sha> commits=<n> plus=working-tree
+        PATHMAP-WARN <text>                                             (when -Base leaves out lane commits)
+        PATHMAP-NOTE <text>                                             (the CI-only steps; an unchecked base)
         PATHMAP-SCOPE=<partial|full> reason=<text>
         PATHMAP-CHANGED <path> -> <suites|FULL (...)|ALWAYS-ONLY>      (the first 200)
-        PATHMAP-STALE <-committed line|+derived line>                   (the first 20, when the map is stale)
         PATHMAP-SUITE <id> selected=<yes|no> why=<text>
         PATHMAP-SELECTED=<ids in gate order>
     The exit code is 0 for either answer; the answer is the PATHMAP-SCOPE line.
 
-    Without -ListOnly it runs the selection: a partial one suite by suite in the gate's order, each judged the way
-    run-gate.ps1 judges it, failures collected and a suite whose prerequisite failed reported as not run; the full set
-    by running tests\run-gate.ps1 itself in a child of this PowerShell edition, then the suites the gate does not run.
-    Exit 0 when every selected suite passed, 1 otherwise.
+    Without -ListOnly it runs the selection from the repository root, as run-gate.ps1 does: a partial one suite by suite
+    in the gate's order, each judged the way run-gate.ps1 judges it, failures collected and a suite whose prerequisite
+    failed reported as not run; the full set by running tests\run-gate.ps1 itself in a child of this PowerShell edition,
+    then the suites the gate does not run. Exit 0 when every selected suite passed, 1 otherwise.
 
-    -UpdateMap writes tests\changed-path-map.tsv from the working tree (exit 1, writing nothing, when the derivation is
-    degraded). -Explain <path>[,<path>...] prints how the map places each path, tracked or deleted.
+    -PrintMap prints the whole derived map, one tab-separated line per tracked path (exit 1 when the derivation is
+    degraded). -Explain <path>[,<path>...] prints how the map places each path, tracked or deleted. Both write nothing.
 
     Windows PowerShell 5.1 and PowerShell 7.
 
@@ -43,14 +49,14 @@
 .EXAMPLE
     pwsh -NoProfile -File tests/Invoke-ChangedPathSuites.ps1 -Base origin/master -SkipClean
 .EXAMPLE
-    pwsh -NoProfile -File tests/Invoke-ChangedPathSuites.ps1 -UpdateMap
+    pwsh -NoProfile -File tests/Invoke-ChangedPathSuites.ps1 -PrintMap
 #>
 [CmdletBinding()]
 param(
     [string]$Base = '',
     [switch]$ListOnly,
     [switch]$SkipClean,
-    [switch]$UpdateMap,
+    [switch]$PrintMap,
     [string[]]$Explain = @(),
     [string]$RepoRoot = ''
 )
@@ -62,19 +68,11 @@ if ([string]::IsNullOrEmpty($RepoRoot)) { $RepoRoot = Split-Path -Parent $PSScri
 $RepoRoot = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
 . (Join-Path $PSScriptRoot 'ChangedPathMap.ps1')
 
-if ($UpdateMap) {
+if ($PrintMap) {
     $map = Get-ChangedPathMap $RepoRoot
-    if ($map.Degraded.Count -gt 0) {
-        foreach ($item in $map.Degraded) { Write-Output ('PATHMAP-DEGRADED ' + $item) }
-        Write-Output ('PATHMAP-UPDATE=refused reason=the derivation is degraded (' + $map.Degraded.Count + ' problem(s)); nothing was written')
-        exit 1
-    }
-    $text = ConvertTo-ChangedPathMapText $map
-    $target = Join-Path $RepoRoot ($script:PathMapFileRelative.Replace('/', '\'))
-    [IO.File]::WriteAllText($target, $text, (New-Object Text.UTF8Encoding($false)))
-    $unmapped = @($map.Context.Tracked | Where-Object { (Get-PathMapEntryStatus $map.Entries[$_]) -eq 'UNMAPPED' })
-    foreach ($path in $unmapped) { Write-Output ('PATHMAP-UNMAPPED ' + $path) }
-    Write-Output ('PATHMAP-UPDATE=written paths=' + $map.Context.Tracked.Count + ' unmapped=' + $unmapped.Count + ' file=' + $script:PathMapFileRelative)
+    foreach ($item in $map.Degraded) { Write-Output ('PATHMAP-DEGRADED ' + $item) }
+    foreach ($line in (ConvertTo-ChangedPathMapText $map).TrimEnd("`n").Split("`n")) { Write-Output $line }
+    if ($map.Degraded.Count -gt 0) { exit 1 }
     exit 0
 }
 
@@ -95,10 +93,18 @@ if ($Explain.Count -gt 0) {
 }
 
 $decision = Get-PathMapDecision $RepoRoot $Base
-Write-Output ('PATHMAP-RANGE base=' + $(if ($decision.Base) { $decision.Base } else { '(none)' }) + ' head=working-tree')
+$range = $decision.Range
+if ($null -ne $range) {
+    Write-Output ('PATHMAP-RANGE base=' + $range.Base + ' head=' + $range.Head + ' commits=' + $range.Commits + ' plus=working-tree')
+    if ($range.Warning) { Write-Output ('PATHMAP-WARN ' + $range.Warning) }
+    if ($range.Note) { Write-Output ('PATHMAP-NOTE ' + $range.Note) }
+}
+else {
+    Write-Output ('PATHMAP-RANGE base=' + $(if ([string]::IsNullOrWhiteSpace($Base)) { '(none)' } else { '(unreadable)' }) + ' plus=working-tree')
+}
+Write-Output 'PATHMAP-NOTE the CI-only steps of .github/workflows/build.yml are not in the suite table: neither this runner nor tests/run-gate.ps1 runs them'
 Write-Output ('PATHMAP-SCOPE=' + $decision.Scope + ' reason=' + $decision.Reason)
 for ($index = 0; $index -lt $decision.Paths.Count -and $index -lt 200; $index++) { Write-Output ('PATHMAP-CHANGED ' + $decision.Paths[$index]) }
-for ($index = 0; $index -lt $decision.Stale.Count -and $index -lt 20; $index++) { Write-Output ('PATHMAP-STALE ' + $decision.Stale[$index]) }
 $table = $null
 if ($null -ne $decision.Map) { $table = $decision.Map.Table }
 if ($null -ne $table) {
@@ -212,6 +218,8 @@ function Invoke-PathMapSuite($Suite) {
 
 $failures = New-Object 'Collections.Generic.List[string]'
 $ran = New-Object 'Collections.Generic.List[string]'
+# From the repository root, as tests\run-gate.ps1 runs its sections, so a suite that reads a relative path reads the same one.
+Push-Location -LiteralPath $RepoRoot
 try {
     if ($decision.Scope -eq 'full') {
         Write-Host '=== the full set: tests\run-gate.ps1 in a child, then the suites the gate does not run' -ForegroundColor Cyan
@@ -256,7 +264,10 @@ try {
         }
     }
 }
-finally { $env:PSModulePath = $originalModulePath }
+finally {
+    $env:PSModulePath = $originalModulePath
+    Pop-Location
+}
 
 Write-Output ('PATHMAP-RAN=' + ($ran -join ','))
 if ($failures.Count -gt 0) {

@@ -30,21 +30,33 @@
       holding no script and no project file (Companions, packs), which scripts read whole by its bare name. A bare name
       of any other top-level folder ('src', 'tests', 'tools') is ignored.
 
+      BUILT NAMES. A PowerShell script's paths are also read from its syntax tree: Join-Path (nested too),
+      Split-Path to the parent, [IO.Path]::Combine and expandable strings, with each variable the script assigns
+      replaced by the values it is given, so "$sourceRoot = Join-Path $repoRoot 'src'" and then
+      "Join-Path $sourceRoot 'X.csproj'" names src\X.csproj. A base the script does not assign (a parameter,
+      $PSScriptRoot) is left out, and the rest is tried from the root and from the script's folder as above. In Python
+      code, a quoted dotted name is tried as a module beside the script and at the root, which is how
+      unittest's loadTestsFromNames, importlib.import_module and runpy.run_module load one, and "from pkg import sub"
+      names pkg\sub.py as well as pkg.py.
+
     HAND RULES in the table cover what neither reaches, each with its reason: FULL (the selection's own files, the SDK
     pin), ALWAYS-ONLY (prose, artwork and probes no suite runs), named suites, or ReadBy, for files a named script reads
     by a glob or a directory walk: a ReadBy rule selects every suite that runs one of its readers, so it follows the
     scripts rather than naming suites. A deleted path is placed by the same rules: the projects whose folder held it,
-    the scripts that still name it, and the hand rules.
+    the scripts that still name it, and the hand rules. A rule marked Blanket places a whole file type; a path placed
+    by blanket rules alone must be listed in the table's BlanketOnly list, so a new one is placed on purpose. Expect
+    pins placements that must hold (a path and the suites it selects, or FULL): the map stays consistent with itself
+    when a placement silently disappears, and only a pinned pair notices.
 
-    The committed rendering, tests\changed-path-map.tsv, names every tracked path with its suites and what derived
-    them. The runner re-derives the map on every run and refuses to select from a committed map that differs.
+    Nothing is committed: the runner derives the map on every run, and -PrintMap or -Explain shows it to a person.
 
     Windows PowerShell 5.1 and PowerShell 7. Reads files and runs git; writes nothing.
 #>
 
 $script:PathMapTableRelative = 'tests/changed-path-suites.psd1'
-$script:PathMapFileRelative = 'tests/changed-path-map.tsv'
 $script:PathMapGateRelative = 'tests/run-gate.ps1'
+# A built name holds at most this many values: a variable assigned in a loop or in several branches gets each.
+$script:PathMapPsValueLimit = 8
 $script:PathMapScriptExtensions = @('.ps1', '.psm1', '.psd1', '.py', '.mjs', '.cjs', '.js', '.sh')
 $script:PathMapImplicitImports = @('Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props')
 # Every tracked path must be plain: git quotes a path with control or non-ASCII bytes under core.quotePath, and a space
@@ -75,7 +87,10 @@ $script:PathMapChainRegex = New-Object Text.RegularExpressions.Regex(
     '["''][A-Za-z0-9_.\-]+["''](?:\s*[,/]\s*["''][A-Za-z0-9_.\-]+["''])+')
 $script:PathMapChainJoinRegex = New-Object Text.RegularExpressions.Regex('["'']\s*[,/]\s*["'']')
 $script:PathMapPythonImportRegex = New-Object Text.RegularExpressions.Regex(
-    '(?m)^[ \t]*(?:from[ \t]+(?<from>[A-Za-z_][A-Za-z0-9_.]*)[ \t]+import\b|import[ \t]+(?<import>[A-Za-z_][A-Za-z0-9_.]*(?:[ \t]*,[ \t]*[A-Za-z_][A-Za-z0-9_.]*)*))')
+    '(?m)^[ \t]*(?:from[ \t]+(?<from>[A-Za-z_][A-Za-z0-9_.]*)[ \t]+import[ \t]+\(?[ \t]*(?<names>[A-Za-z_][A-Za-z0-9_]*(?:[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*)?(?:[ \t]*,[ \t]*[A-Za-z_][A-Za-z0-9_]*(?:[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*)?)*)?|import[ \t]+(?<import>[A-Za-z_][A-Za-z0-9_.]*(?:[ \t]*,[ \t]*[A-Za-z_][A-Za-z0-9_.]*)*))')
+# A quoted dotted name in Python code: a module a loader takes by name (loadTestsFromNames, import_module, run_module).
+$script:PathMapPythonNameRegex = New-Object Text.RegularExpressions.Regex(
+    '["''](?<name>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)["'']')
 $script:PathMapPropertyRegex = New-Object Text.RegularExpressions.Regex('\$\((?<name>[A-Za-z_][A-Za-z0-9_.\-]*)\)')
 
 function Invoke-PathMapGit([string]$RepoRoot, [string[]]$Arguments) {
@@ -173,15 +188,16 @@ function Read-PathMapTable([string]$RepoRoot) {
         if ($entries.Count -eq 0) { throw ('suite ' + $id + ' names no entries') }
         if ($run.Count -eq 0) { throw ('suite ' + $id + ' has no run steps') }
         $suites.Add([pscustomobject]@{
-            Id      = $id
-            Order   = $order
-            Gate    = [string](Get-PathMapValue $raw 'Gate' '')
-            InGate  = [bool](Get-PathMapValue $raw 'InGate' $true)
-            Always  = [bool](Get-PathMapValue $raw 'Always' $false)
-            Needs   = @(Get-PathMapValue $raw 'Needs' @() | ForEach-Object { [string]$_ })
-            Entries = $entries
-            Run     = $run
-            Reason  = [string](Get-PathMapValue $raw 'Reason' '')
+            Id            = $id
+            Order         = $order
+            Gate          = [string](Get-PathMapValue $raw 'Gate' '')
+            InGate        = [bool](Get-PathMapValue $raw 'InGate' $true)
+            Always        = [bool](Get-PathMapValue $raw 'Always' $false)
+            FollowEntries = [bool](Get-PathMapValue $raw 'FollowEntries' $true)
+            Needs         = @(Get-PathMapValue $raw 'Needs' @() | ForEach-Object { [string]$_ })
+            Entries       = $entries
+            Run           = $run
+            Reason        = [string](Get-PathMapValue $raw 'Reason' '')
         })
         $order++
     }
@@ -191,6 +207,7 @@ function Read-PathMapTable([string]$RepoRoot) {
             if (-not $ids.Contains($need)) { throw ('suite ' + $suite.Id + ' needs ' + $need + ', which is not a suite') }
         }
         if ($suite.Always -and -not $suite.Reason) { throw ('suite ' + $suite.Id + ' runs on every range but gives no reason') }
+        if (-not $suite.FollowEntries -and -not $suite.Reason) { throw ('suite ' + $suite.Id + ' does not follow its entries but gives no reason') }
     }
 
     $rules = New-Object 'Collections.Generic.List[object]'
@@ -225,8 +242,30 @@ function Read-PathMapTable([string]$RepoRoot) {
             Kind    = $kind
             Suites  = $select
             ReadBy  = $readBy
+            Blanket = [bool](Get-PathMapValue $raw 'Blanket' $false)
             Reason  = $reason
         })
+    }
+
+    # Paths placed by blanket rules alone, as the table records them. The check fails on any other such path.
+    $blanketOnly = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($path in @(Get-PathMapValue $data 'BlanketOnly' @())) { [void]$blanketOnly.Add([string]$path) }
+
+    # Placements that must hold: a path and the suites it must select, or FULL.
+    $expect = New-Object 'Collections.Generic.List[object]'
+    foreach ($raw in @(Get-PathMapValue $data 'Expect' @())) {
+        $path = [string](Get-PathMapValue $raw 'Path' '')
+        $reason = [string](Get-PathMapValue $raw 'Reason' '')
+        $expectSuites = @(Get-PathMapValue $raw 'Suites' @() | ForEach-Object { [string]$_ })
+        $expectSelect = [string](Get-PathMapValue $raw 'Select' '')
+        if (-not $path) { throw 'an Expect entry names no path' }
+        if ($reason.Trim().Length -eq 0) { throw ('the Expect entry for ' + $path + ' gives no reason') }
+        if ($expectSelect -and $expectSelect -cne 'FULL') { throw ('the Expect entry for ' + $path + ' may only Select FULL') }
+        if ($expectSuites.Count -eq 0 -and -not $expectSelect) { throw ('the Expect entry for ' + $path + ' names no suite and not FULL') }
+        foreach ($suiteId in $expectSuites) {
+            if (-not $ids.Contains($suiteId)) { throw ('the Expect entry for ' + $path + ' names ' + $suiteId + ', which is not a suite') }
+        }
+        $expect.Add([pscustomobject]@{ Path = $path; Suites = $expectSuites; Full = ($expectSelect -ceq 'FULL'); Reason = $reason })
     }
 
     $properties = @{}
@@ -248,11 +287,13 @@ function Read-PathMapTable([string]$RepoRoot) {
     foreach ($key in @($rawTokens.Keys)) { $tokens[[string]$key] = [string]$rawTokens[$key] }
 
     return [pscustomobject]@{
-        Suites     = $suites.ToArray()
-        SuiteIds   = $ids
-        HandRules  = $rules.ToArray()
-        Properties = $properties
-        RunTokens  = $tokens
+        Suites      = $suites.ToArray()
+        SuiteIds    = $ids
+        HandRules   = $rules.ToArray()
+        BlanketOnly = $blanketOnly
+        Expect      = $expect.ToArray()
+        Properties  = $properties
+        RunTokens   = $tokens
     }
 }
 
@@ -285,10 +326,12 @@ function Split-PathMapScriptText([string]$Text, [string]$Path) {
     $code = New-Object Text.StringBuilder
     $prose = New-Object Text.StringBuilder
     $cuts = New-Object 'Collections.Generic.List[int[]]'
+    $built = @()
     if (@('.ps1', '.psm1', '.psd1') -contains $extension) {
         $tokens = $null
         $errors = $null
-        [void][Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$errors)
+        $ast = [Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$errors)
+        $built = Get-PathMapPowerShellNames $ast
         $commentKind = [Management.Automation.Language.TokenKind]::Comment
         foreach ($token in $tokens) {
             if ($token.Kind -ne $commentKind) {
@@ -319,7 +362,243 @@ function Split-PathMapScriptText([string]$Text, [string]$Path) {
         $cursor = $cut[1]
     }
     if ($cursor -lt $Text.Length) { [void]$code.Append($Text.Substring($cursor)) }
+    # Built names follow the split's rule: one holding whitespace came from a message, so it is prose.
+    [void]$code.Append("`n")
+    foreach ($name in $built) {
+        if ($name.IndexOfAny($script:PathMapWhitespace) -ge 0) { [void]$prose.Append($name).Append("`n") }
+        else { [void]$code.Append($name).Append(' ') }
+    }
     return [pscustomobject]@{ Code = $code.ToString(); Prose = $prose.ToString() }
+}
+
+function Get-PathMapPsVariableName($Variable) {
+    # The variable's name without a scope or drive: $script:root and $root are one variable here.
+    $name = [string]$Variable.VariablePath.UserPath
+    $colon = $name.IndexOf(':')
+    if ($colon -ge 0) { $name = $name.Substring($colon + 1) }
+    return $name
+}
+
+function Join-PathMapPsPath([string]$Parent, [string]$Child) {
+    # Join-Path as text. An empty parent is a base this reading does not know, so the child stands as written.
+    if ($Parent.Length -eq 0) { return $Child }
+    if ($Child.Length -eq 0) { return $Parent }
+    return $Parent.TrimEnd('\', '/') + '\' + $Child.TrimStart('\', '/')
+}
+
+function Add-PathMapPsValues($List, $Values) {
+    foreach ($value in $Values) {
+        if ($List.Count -ge $script:PathMapPsValueLimit) { return }
+        if (-not $List.Contains([string]$value)) { $List.Add([string]$value) }
+    }
+}
+
+function Get-PathMapPsArgument($Command, [string[]]$Parameters, [string[]]$Switches) {
+    # A cmdlet call's arguments by parameter: named ones under the full parameter name a prefix matches, positional
+    # ones in order under '#0', '#1' and so on. A switch takes no argument. $null when a name matches nothing known.
+    $result = @{}
+    $position = 0
+    $elements = $Command.CommandElements
+    for ($index = 1; $index -lt $elements.Count; $index++) {
+        $element = $elements[$index]
+        if ($element -isnot [Management.Automation.Language.CommandParameterAst]) {
+            $result['#' + $position] = $element
+            $position++
+            continue
+        }
+        $given = $element.ParameterName
+        $full = $null
+        foreach ($candidate in ($Parameters + $Switches)) {
+            if ($candidate -ieq $given) { $full = $candidate; break }
+            if ($candidate.StartsWith($given, [StringComparison]::OrdinalIgnoreCase)) { if ($null -eq $full) { $full = $candidate } else { return $null } }
+        }
+        if ($null -eq $full) { return $null }
+        if ($Switches -contains $full) { $result['-' + $full] = $true; continue }
+        if ($null -ne $element.Argument) { $result[$full] = $element.Argument; continue }
+        if ($index + 1 -lt $elements.Count) { $index++; $result[$full] = $elements[$index] }
+    }
+    return $result
+}
+
+function Resolve-PathMapPsCommand($Command, $Variables, [int]$Depth) {
+    # Join-Path and Split-Path (to the parent) as text; any other command, or a form this cannot read, is unknown.
+    $values = New-Object 'Collections.Generic.List[string]'
+    $name = $Command.GetCommandName()
+    if ($null -eq $name) { return , $values }
+    $name = $name.Substring($name.LastIndexOf('\') + 1)
+    if ($name -ieq 'Join-Path') {
+        $arguments = Get-PathMapPsArgument $Command @('Path', 'ChildPath', 'AdditionalChildPath', 'Credential') @('Resolve')
+        if ($null -eq $arguments) { return , $values }
+        # Positions fill Path, then ChildPath, then AdditionalChildPath, skipping whichever is named.
+        $next = 0
+        if ($arguments.ContainsKey('Path')) { $pathNode = $arguments['Path'] } else { $pathNode = $arguments['#' + $next]; $next++ }
+        if ($arguments.ContainsKey('ChildPath')) { $childNode = $arguments['ChildPath'] } else { $childNode = $arguments['#' + $next]; $next++ }
+        if ($null -eq $childNode) { return , $values }
+        $parts = New-Object 'Collections.Generic.List[object]'
+        $parts.Add($childNode)
+        $extra = if ($arguments.ContainsKey('AdditionalChildPath')) { $arguments['AdditionalChildPath'] } else { $null }
+        if ($extra -is [Management.Automation.Language.ArrayLiteralAst]) { foreach ($element in $extra.Elements) { $parts.Add($element) } }
+        elseif ($null -ne $extra) { $parts.Add($extra) }
+        while ($arguments.ContainsKey('#' + $next)) { $parts.Add($arguments['#' + $next]); $next++ }
+        $current = Resolve-PathMapPsValue $pathNode $Variables ($Depth + 1)
+        if ($current.Count -eq 0) { $current.Add('') }
+        foreach ($part in $parts) {
+            $childValues = Resolve-PathMapPsValue $part $Variables ($Depth + 1)
+            if ($childValues.Count -eq 0) { return , $values }
+            $joined = New-Object 'Collections.Generic.List[string]'
+            foreach ($parent in $current) { Add-PathMapPsValues $joined @($childValues | ForEach-Object { Join-PathMapPsPath $parent $_ }) }
+            $current = $joined
+        }
+        Add-PathMapPsValues $values $current
+        return , $values
+    }
+    if ($name -ieq 'Split-Path') {
+        $arguments = Get-PathMapPsArgument $Command @('Path', 'LiteralPath', 'Credential') @('Parent', 'Leaf', 'LeafBase', 'Extension', 'Qualifier', 'NoQualifier', 'IsAbsolute', 'Resolve')
+        if ($null -eq $arguments) { return , $values }
+        foreach ($other in @('Leaf', 'LeafBase', 'Extension', 'Qualifier', 'NoQualifier', 'IsAbsolute')) {
+            if ($arguments.ContainsKey('-' + $other)) { return , $values }
+        }
+        $pathNode = if ($arguments.ContainsKey('Path')) { $arguments['Path'] } elseif ($arguments.ContainsKey('LiteralPath')) { $arguments['LiteralPath'] } else { $arguments['#0'] }
+        if ($null -eq $pathNode) { return , $values }
+        $bases = Resolve-PathMapPsValue $pathNode $Variables ($Depth + 1)
+        if ($bases.Count -eq 0) { $bases.Add('') }
+        Add-PathMapPsValues $values @($bases | ForEach-Object { Join-PathMapPsPath $_ '..' })
+    }
+    return , $values
+}
+
+function Resolve-PathMapPsPathCall($Call, $Variables, [int]$Depth) {
+    # [IO.Path]::Combine as Join-Path; GetFullPath as its argument; GetDirectoryName as the parent.
+    $values = New-Object 'Collections.Generic.List[string]'
+    if (-not $Call.Static -or $Call.Expression -isnot [Management.Automation.Language.TypeExpressionAst]) { return , $values }
+    $type = $Call.Expression.TypeName.FullName
+    if ($type -ine 'IO.Path' -and $type -ine 'System.IO.Path') { return , $values }
+    if ($Call.Member -isnot [Management.Automation.Language.StringConstantExpressionAst]) { return , $values }
+    $member = $Call.Member.Value
+    if ($null -eq $Call.Arguments) { return , $values }
+    $arguments = @($Call.Arguments)
+    if ($arguments.Count -eq 0) { return , $values }
+    $current = Resolve-PathMapPsValue $arguments[0] $Variables ($Depth + 1)
+    if ($current.Count -eq 0) { $current.Add('') }
+    if ($member -ieq 'Combine') {
+        for ($index = 1; $index -lt $arguments.Count; $index++) {
+            $childValues = Resolve-PathMapPsValue $arguments[$index] $Variables ($Depth + 1)
+            if ($childValues.Count -eq 0) { return , $values }
+            $joined = New-Object 'Collections.Generic.List[string]'
+            foreach ($parent in $current) { Add-PathMapPsValues $joined @($childValues | ForEach-Object { Join-PathMapPsPath $parent $_ }) }
+            $current = $joined
+        }
+        Add-PathMapPsValues $values $current
+    }
+    elseif ($member -ieq 'GetFullPath') { Add-PathMapPsValues $values $current }
+    elseif ($member -ieq 'GetDirectoryName') { Add-PathMapPsValues $values @($current | ForEach-Object { Join-PathMapPsPath $_ '..' }) }
+    return , $values
+}
+
+function Expand-PathMapPsString($Node, $Variables) {
+    # An expandable string with each variable the script assigns replaced by its values. Only a string holding at least
+    # one such variable gives a value; the rest are read as written.
+    # Loops, not pipelines: the largest script here holds thousands of expandable strings.
+    $values = New-Object 'Collections.Generic.List[string]'
+    $known = New-Object 'Collections.Generic.List[object]'
+    foreach ($nested in $Node.NestedExpressions) {
+        if ($nested -is [Management.Automation.Language.VariableExpressionAst] -and $Variables.ContainsKey((Get-PathMapPsVariableName $nested))) { $known.Add($nested) }
+    }
+    if ($known.Count -eq 0) { return , $values }
+    # Longest first, so replacing $r cannot cut into $root.
+    $ordered = @($known | Sort-Object { $_.Extent.Text.Length } -Descending)
+    $texts = New-Object 'Collections.Generic.List[string]'
+    $texts.Add([string]$Node.Value)
+    foreach ($variable in $ordered) {
+        $marker = $variable.Extent.Text
+        $next = New-Object 'Collections.Generic.List[string]'
+        foreach ($text in $texts) {
+            foreach ($value in $Variables[(Get-PathMapPsVariableName $variable)]) { Add-PathMapPsValues $next @($text.Replace($marker, $value)) }
+        }
+        $texts = $next
+    }
+    Add-PathMapPsValues $values $texts
+    return , $values
+}
+
+function Resolve-PathMapPsValue($Node, $Variables, [int]$Depth) {
+    # The strings an expression can hold, as far as a reading of the source can tell. Empty when nothing is known.
+    $values = New-Object 'Collections.Generic.List[string]'
+    if ($null -eq $Node -or $Depth -gt 12) { return , $values }
+    if ($Node -is [Management.Automation.Language.StringConstantExpressionAst]) { $values.Add([string]$Node.Value); return , $values }
+    if ($Node -is [Management.Automation.Language.VariableExpressionAst]) {
+        $name = Get-PathMapPsVariableName $Node
+        if ($Variables.ContainsKey($name)) { Add-PathMapPsValues $values $Variables[$name] }
+        return , $values
+    }
+    if ($Node -is [Management.Automation.Language.ExpandableStringExpressionAst]) { return , (Expand-PathMapPsString $Node $Variables) }
+    if ($Node -is [Management.Automation.Language.ParenExpressionAst]) { return , (Resolve-PathMapPsValue $Node.Pipeline $Variables ($Depth + 1)) }
+    if ($Node -is [Management.Automation.Language.SubExpressionAst]) {
+        $statements = $Node.SubExpression.Statements
+        if ($statements.Count -eq 1) { return , (Resolve-PathMapPsValue $statements[0] $Variables ($Depth + 1)) }
+        return , $values
+    }
+    if ($Node -is [Management.Automation.Language.PipelineAst]) {
+        if ($Node.PipelineElements.Count -eq 1) { return , (Resolve-PathMapPsValue $Node.PipelineElements[0] $Variables ($Depth + 1)) }
+        return , $values
+    }
+    if ($Node -is [Management.Automation.Language.CommandExpressionAst]) { return , (Resolve-PathMapPsValue $Node.Expression $Variables ($Depth + 1)) }
+    if ($Node -is [Management.Automation.Language.ConvertExpressionAst]) { return , (Resolve-PathMapPsValue $Node.Child $Variables ($Depth + 1)) }
+    if ($Node -is [Management.Automation.Language.CommandAst]) { return , (Resolve-PathMapPsCommand $Node $Variables $Depth) }
+    if ($Node -is [Management.Automation.Language.InvokeMemberExpressionAst]) { return , (Resolve-PathMapPsPathCall $Node $Variables $Depth) }
+    return , $values
+}
+
+function Get-PathMapPowerShellNames($Ast) {
+    # The paths a script builds rather than writes. Variables first: every '$name = <value>' and parameter default the
+    # values can be read from, in three passes so a variable built from another one assigned later in the file is
+    # still resolved. Then every Join-Path, Split-Path, [IO.Path] call and expandable string, and each variable's values.
+    # One FindAll with a type test, because a PowerShell walk over every node of the largest script here is slow.
+    $names = New-Object 'Collections.Generic.List[string]'
+    $nodes = $Ast.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.AssignmentStatementAst] -or $node -is [Management.Automation.Language.ParameterAst] -or
+            $node -is [Management.Automation.Language.CommandAst] -or $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -or
+            $node -is [Management.Automation.Language.ExpandableStringExpressionAst]
+        }, $true)
+    $assignments = New-Object 'Collections.Generic.List[object]'
+    $sites = New-Object 'Collections.Generic.List[object]'
+    foreach ($node in $nodes) {
+        if ($node -is [Management.Automation.Language.AssignmentStatementAst]) {
+            if ($node.Operator -ne [Management.Automation.Language.TokenKind]::Equals) { continue }
+            $left = $node.Left
+            if ($left -is [Management.Automation.Language.ConvertExpressionAst]) { $left = $left.Child }
+            if ($left -is [Management.Automation.Language.VariableExpressionAst]) { $assignments.Add(@((Get-PathMapPsVariableName $left), $node.Right)) }
+        }
+        elseif ($node -is [Management.Automation.Language.ParameterAst]) {
+            if ($null -ne $node.DefaultValue) { $assignments.Add(@((Get-PathMapPsVariableName $node.Name), $node.DefaultValue)) }
+        }
+        elseif ($node -is [Management.Automation.Language.CommandAst]) {
+            $commandName = $node.GetCommandName()
+            if ($null -ne $commandName -and $commandName -match '(?i)(?:\A|\\)(?:Join|Split)-Path\z') { $sites.Add($node) }
+        }
+        else { $sites.Add($node) }
+    }
+    $variables = New-Object 'Collections.Generic.Dictionary[string,Collections.Generic.List[string]]' ([StringComparer]::OrdinalIgnoreCase)
+    for ($pass = 0; $pass -lt 3; $pass++) {
+        $grew = $false
+        foreach ($assignment in $assignments) {
+            $resolved = Resolve-PathMapPsValue $assignment[1] $variables 0
+            if ($resolved.Count -eq 0) { continue }
+            if (-not $variables.ContainsKey($assignment[0])) { $variables[$assignment[0]] = New-Object 'Collections.Generic.List[string]' }
+            $before = $variables[$assignment[0]].Count
+            Add-PathMapPsValues $variables[$assignment[0]] $resolved
+            if ($variables[$assignment[0]].Count -gt $before) { $grew = $true }
+        }
+        if (-not $grew) { break }
+    }
+    foreach ($site in $sites) {
+        $resolved = if ($site -is [Management.Automation.Language.ExpandableStringExpressionAst]) { Expand-PathMapPsString $site $variables }
+            else { Resolve-PathMapPsValue $site $variables 0 }
+        foreach ($value in $resolved) { if ($value) { $names.Add($value) } }
+    }
+    foreach ($list in $variables.Values) { foreach ($value in $list) { if ($value) { $names.Add($value) } } }
+    return , $names.ToArray()
 }
 
 function Get-PathMapWords([string]$Text) {
@@ -637,8 +916,22 @@ function Get-PathMapScriptRefs($Context, [string]$ScriptRelative) {
     }
     if ([IO.Path]::GetExtension($ScriptRelative) -ieq '.py') {
         foreach ($match in $script:PathMapPythonImportRegex.Matches($parts.Code)) {
-            $names = if ($match.Groups['from'].Success) { @($match.Groups['from'].Value) } else { @($match.Groups['import'].Value -split '\s*,\s*') }
-            foreach ($moduleName in $names) { [void]$codeWords.Add($moduleName.Replace('.', '/') + '.py') }
+            if ($match.Groups['from'].Success) {
+                # from pkg import sub: pkg.py, and pkg\sub.py for each name, since a name may be a submodule.
+                $package = $match.Groups['from'].Value.Replace('.', '/')
+                [void]$codeWords.Add($package + '.py')
+                foreach ($imported in ($match.Groups['names'].Value -split ',')) {
+                    $first = @($imported.Trim() -split '\s+')[0]
+                    if ($first) { [void]$codeWords.Add($package + '/' + $first + '.py') }
+                }
+            }
+            else {
+                foreach ($moduleName in @($match.Groups['import'].Value -split '\s*,\s*')) { [void]$codeWords.Add($moduleName.Replace('.', '/') + '.py') }
+            }
+        }
+        # A quoted dotted name is a module a loader may take by name.
+        foreach ($match in $script:PathMapPythonNameRegex.Matches($parts.Code)) {
+            [void]$codeWords.Add($match.Groups['name'].Value.Replace('.', '/') + '.py')
         }
     }
     $proseWords = Get-PathMapWords $parts.Prose
@@ -741,7 +1034,8 @@ function Get-PathMapSuiteInputs($Context, $Suite) {
             if ($path.EndsWith('.csproj', [StringComparison]::OrdinalIgnoreCase)) { Add-PathMapSuiteProject $Context $inputs $path }
             else {
                 Add-PathMapSuiteFile $inputs $path 'script'
-                if ((Test-PathMapScript $path) -and $queued.Add($path)) { $queue.Enqueue($path) }
+                # FollowEntries = $false: the entry maps to the suite and is not read for names (the table says why).
+                if ($Suite.FollowEntries -and (Test-PathMapScript $path) -and $queued.Add($path)) { $queue.Enqueue($path) }
             }
         }
     }
@@ -856,6 +1150,17 @@ function Get-ChangedPathMap([string]$RepoRoot) {
         }
         $ruleHits[$rule.Name] = $hits
     }
+    # Paths placed by blanket rules alone: nothing derived them and no rule names them on purpose.
+    $blanketRules = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($rule in $table.HandRules) { if ($rule.Blanket) { [void]$blanketRules.Add('hand:' + $rule.Name) } }
+    $blanketOnly = New-Object 'Collections.Generic.SortedDictionary[string,string]' ([StringComparer]::Ordinal)
+    foreach ($path in $context.Tracked) {
+        $basis = $entries[$path].Basis
+        if ($basis.Count -eq 0) { continue }
+        $only = $true
+        foreach ($item in $basis) { if (-not $blanketRules.Contains($item)) { $only = $false; break } }
+        if ($only) { $blanketOnly[$path] = (@($basis) -join ',') }
+    }
     return [pscustomobject]@{
         Root        = $context.Root
         Table       = $table
@@ -867,6 +1172,7 @@ function Get-ChangedPathMap([string]$RepoRoot) {
         RuleHits    = $ruleHits
         RuleSuites  = $ruleSuites
         IdleReaders = $idleReaders.ToArray()
+        BlanketOnly = $blanketOnly
     }
 }
 
@@ -895,10 +1201,9 @@ function Get-PathMapOrderedSuites($Table, $Ids) {
 function ConvertTo-ChangedPathMapText($Map) {
     $builder = New-Object Text.StringBuilder
     $always = @($Map.Table.Suites | Where-Object { $_.Always } | ForEach-Object { $_.Id })
-    [void]$builder.Append("# The changed-path map (N-tests-changed-path-map-01): every tracked path and the suites that exercise it.`n")
-    [void]$builder.Append("# Generated by: pwsh -NoProfile -File tests/Invoke-ChangedPathSuites.ps1 -UpdateMap. Do not edit by hand: change`n")
-    [void]$builder.Append("# the project files, the scripts or tests/changed-path-suites.psd1 and regenerate. The runner re-derives this map`n")
-    [void]$builder.Append("# on every run and selects the full set when this file differs from it.`n")
+    [void]$builder.Append("# The changed-path map (N-tests-changed-path-map-01): every tracked path and the suites that exercise it,`n")
+    [void]$builder.Append("# derived from the working tree by tests/Invoke-ChangedPathSuites.ps1 -PrintMap. It is not committed: the runner`n")
+    [void]$builder.Append("# derives it on every run.`n")
     [void]$builder.Append("# Columns: path, suites, basis. Suites: FULL selects the full set; ALWAYS-ONLY selects only the suites every range`n")
     [void]$builder.Append("# runs; UNMAPPED is a path no rule places, which selects the full set and fails tests/Test-ChangedPathMap.ps1.`n")
     [void]$builder.Append("# Basis: project (a project file's closure), script (named by a suite's scripts), hand:<rule> (the table).`n")
@@ -913,30 +1218,11 @@ function ConvertTo-ChangedPathMapText($Map) {
     return $builder.ToString()
 }
 
-function Read-ChangedPathMapFile([string]$RepoRoot) {
-    $path = Join-Path $RepoRoot ($script:PathMapFileRelative.Replace('/', '\'))
-    if (-not [IO.File]::Exists($path)) { throw ('the committed map is missing: ' + $script:PathMapFileRelative) }
-    return ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)).Replace("`r`n", "`n")
-}
-
-function Compare-ChangedPathMapText([string]$Committed, [string]$Live) {
-    # The lines that differ, as '-<committed>' and '+<live>', in path order. Empty when the two are equal.
-    $differences = New-Object 'Collections.Generic.List[string]'
-    if ($Committed -ceq $Live) { return , $differences.ToArray() }
-    $old = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-    $new = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-    foreach ($line in $Committed.Split("`n")) { [void]$old.Add($line) }
-    foreach ($line in $Live.Split("`n")) { [void]$new.Add($line) }
-    foreach ($line in $Committed.Split("`n")) { if (-not $new.Contains($line)) { $differences.Add('-' + $line) } }
-    foreach ($line in $Live.Split("`n")) { if (-not $old.Contains($line)) { $differences.Add('+' + $line) } }
-    if ($differences.Count -eq 0) { $differences.Add('(the same lines in a different order or with different blank lines)') }
-    return , $differences.ToArray()
-}
-
-function Get-ChangedPathMapProblems($Map, [string]$Committed) {
+function Get-ChangedPathMapProblems($Map) {
     # What tests\Test-ChangedPathMap.ps1 fails on, one line each, every one naming its path, rule or step: a degraded
-    # derivation, a tracked path no rule places, a gate step no suite runs, a hand rule that matches nothing, and a
-    # committed map that is not the derived one.
+    # derivation, a tracked path no rule places, a gate step no suite runs, a hand rule that matches nothing or whose
+    # reader no suite runs, a path placed by blanket rules alone that the table does not list, and a pinned placement
+    # that no longer holds.
     $problems = New-Object 'Collections.Generic.List[string]'
     foreach ($item in $Map.Degraded) { $problems.Add('DEGRADED ' + $item) }
     foreach ($path in $Map.Context.Tracked) {
@@ -947,9 +1233,20 @@ function Get-ChangedPathMapProblems($Map, [string]$Committed) {
         if ($Map.RuleHits[$rule.Name] -eq 0) { $problems.Add('UNUSED-HAND-RULE ' + $rule.Name + ' matches no tracked path') }
     }
     foreach ($idle in $Map.IdleReaders) { $problems.Add('HAND-RULE-READER-IN-NO-SUITE ' + $idle + ' (no suite runs this reader, so the rule selects nothing for it)') }
-    if ($null -ne $Committed) {
-        foreach ($difference in (Compare-ChangedPathMapText $Committed (ConvertTo-ChangedPathMapText $Map))) {
-            $problems.Add('STALE-MAP ' + $difference)
+    foreach ($pair in $Map.BlanketOnly.GetEnumerator()) {
+        if ($Map.Table.BlanketOnly.Contains($pair.Key)) { continue }
+        $problems.Add('BLANKET-ONLY-UNLISTED ' + $pair.Key + ' (placed only by ' + $pair.Value + '; derive it, give it a hand rule, or add it to BlanketOnly in ' +
+            $script:PathMapTableRelative + ')')
+    }
+    foreach ($expect in $Map.Table.Expect) {
+        if (-not $Map.Entries.ContainsKey($expect.Path)) {
+            $problems.Add('EXPECTED-PLACEMENT-LOST ' + $expect.Path + ' is not a tracked path (' + $expect.Reason + ')')
+            continue
+        }
+        $entry = $Map.Entries[$expect.Path]
+        if ($expect.Full -and -not $entry.Full) { $problems.Add('EXPECTED-PLACEMENT-LOST ' + $expect.Path + ' no longer selects the full set (' + $expect.Reason + ')') }
+        foreach ($suiteId in $expect.Suites) {
+            if (-not $entry.Suites.Contains($suiteId)) { $problems.Add('EXPECTED-PLACEMENT-LOST ' + $expect.Path + ' no longer selects ' + $suiteId + ' (' + $expect.Reason + ')') }
         }
     }
     return , $problems.ToArray()
@@ -995,13 +1292,67 @@ function Test-PathMapProjectFile([string]$Path) {
     return (@('.csproj', '.vcxproj', '.wixproj', '.props', '.targets', '.sln', '.templateproj') -contains $extension)
 }
 
-function Get-PathMapChanges([string]$RepoRoot, [string]$Base) {
-    # The paths that differ between -Base and the working tree, which is what the suites test: tracked changes
-    # (staged or not) with their status, and untracked files git does not ignore. Throws on any git failure.
-    $resolved = @(Invoke-PathMapGit $RepoRoot @('rev-parse', '--verify', '--quiet', ($Base + '^{commit}')))
-    if ($resolved.Count -ne 1 -or $resolved[0] -cnotmatch '\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z') { throw ("'" + $Base + "' does not name a commit") }
+function Get-PathMapGitExit([string]$RepoRoot, [string[]]$Arguments) {
+    # Only the exit code, for git commands that answer with it (merge-base --is-ancestor: 0 yes, 1 no).
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $null = & git -C $RepoRoot @Arguments 2>$null
+        return $LASTEXITCODE
+    }
+    finally { $ErrorActionPreference = $saved }
+}
+
+function Resolve-PathMapCommit([string]$RepoRoot, [string]$Name) {
+    # Invoke-PathMapGit returns its lines as one array: assign it, never wrap the call in @() (that nests the array).
+    $resolved = Invoke-PathMapGit $RepoRoot @('rev-parse', '--verify', '--quiet', ($Name + '^{commit}'))
+    if ($resolved.Count -ne 1 -or $resolved[0] -cnotmatch '\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z') { throw ("'" + $Name + "' does not name a commit") }
+    return $resolved[0]
+}
+
+function Get-PathMapRange([string]$RepoRoot, [string]$Base) {
+    # -Base resolved, HEAD, and the commits between them, for the runner to print on every run. Warning: -Base is not an
+    # ancestor of the merge-base of HEAD and origin/master (origin/main when there is no master), so the range leaves
+    # out commits the lane made since it branched; a base that is too old only selects more. Note: there is no such
+    # branch here, so the base was not checked. Throws when -Base names no commit.
+    $baseSha = Resolve-PathMapCommit $RepoRoot $Base
+    $headSha = Resolve-PathMapCommit $RepoRoot 'HEAD'
+    $countLines = Invoke-PathMapGit $RepoRoot @('rev-list', '--count', ($baseSha + '..' + $headSha))
+    if ($countLines.Count -ne 1 -or $countLines[0] -cnotmatch '\A[0-9]+\z') { throw ('git rev-list --count answered ' + ($countLines -join ' ')) }
+    $commits = [int]$countLines[0]
+    $warning = ''
+    $note = ''
+    $upstream = $null
+    foreach ($candidate in @('refs/remotes/origin/master', 'refs/remotes/origin/main')) {
+        try { $upstream = Resolve-PathMapCommit $RepoRoot $candidate; $upstreamName = $candidate.Substring('refs/remotes/'.Length); break }
+        catch { $upstream = $null }
+    }
+    if ($null -eq $upstream) { $note = 'no origin/master or origin/main here, so -Base was not checked against the lane''s merge-base' }
+    else {
+        $mergeBase = $null
+        try {
+            $mergeLines = Invoke-PathMapGit $RepoRoot @('merge-base', $headSha, $upstream)
+            if ($mergeLines.Count -ne 1) { throw 'no single merge-base' }
+            $mergeBase = $mergeLines[0]
+        }
+        catch { $warning = 'HEAD shares no history with ' + $upstreamName + ', so the range may leave out lane commits' }
+        if ($null -ne $mergeBase) {
+            $answer = Get-PathMapGitExit $RepoRoot @('merge-base', '--is-ancestor', $baseSha, $mergeBase)
+            if ($answer -eq 1) {
+                $warning = '-Base ' + $baseSha + ' is not an ancestor of ' + $mergeBase + ', the merge-base of HEAD and ' + $upstreamName +
+                    ', so the range leaves out lane commits; pass the merge-base to test the whole lane'
+            }
+            elseif ($answer -ne 0) { $warning = 'git merge-base --is-ancestor exited ' + $answer + ', so -Base could not be checked against ' + $upstreamName }
+        }
+    }
+    return [pscustomobject]@{ Base = $baseSha; Head = $headSha; Commits = $commits; Warning = $warning; Note = $note }
+}
+
+function Get-PathMapChanges([string]$RepoRoot, [string]$BaseSha) {
+    # The paths that differ between the base commit and the working tree, which is what the suites test: tracked
+    # changes (staged or not) with their status, and untracked files git does not ignore. Throws on any git failure.
     $changed = New-Object 'Collections.Generic.List[object]'
-    foreach ($line in (Invoke-PathMapGit $RepoRoot @('diff', '--name-status', '--no-renames', '--no-ext-diff', $resolved[0], '--'))) {
+    foreach ($line in (Invoke-PathMapGit $RepoRoot @('diff', '--name-status', '--no-renames', '--no-ext-diff', $BaseSha, '--'))) {
         if ($line.Length -eq 0) { continue }
         $tab = $line.IndexOf("`t")
         if ($tab -lt 1) { throw ('git diff printed a line this script cannot read: ' + $line) }
@@ -1010,7 +1361,7 @@ function Get-PathMapChanges([string]$RepoRoot, [string]$Base) {
     foreach ($line in (Invoke-PathMapGit $RepoRoot @('ls-files', '--others', '--exclude-standard'))) {
         if ($line.Length -gt 0) { $changed.Add([pscustomobject]@{ Status = '?'; Path = $line }) }
     }
-    return [pscustomobject]@{ Base = $resolved[0]; Changes = $changed.ToArray() }
+    return [pscustomobject]@{ Base = $BaseSha; Changes = $changed.ToArray() }
 }
 
 function New-PathMapDecision($Map, [string]$Scope, [string]$Reason) {
@@ -1020,37 +1371,53 @@ function New-PathMapDecision($Map, [string]$Scope, [string]$Reason) {
         Scope    = $Scope
         Reason   = $Reason
         Base     = ''
+        Range    = $null
         Selected = $(if ($Scope -eq 'full') { $all } else { @() })
         Why      = @{}
         Paths    = (New-Object 'Collections.Generic.List[string]')
-        Stale    = @()
         Map      = $Map
     }
 }
 
 function Get-PathMapDecision([string]$RepoRoot, [string]$Base) {
-    # Never throws: whatever cannot be decided is the full set, with the reason.
+    # Never throws: whatever cannot be decided is the full set, with the reason. The range is read before the map, so the
+    # runner prints it whatever the answer, and a full answer for a map reason still lists where each changed path goes.
+    $range = $null
+    $rangeError = $null
+    if (-not [string]::IsNullOrWhiteSpace($Base)) {
+        try { $range = Get-PathMapRange $RepoRoot $Base }
+        catch { $rangeError = $_.Exception.Message }
+    }
     $map = $null
     try { $map = Get-ChangedPathMap $RepoRoot }
-    catch { return (New-PathMapDecision $null 'full' ('the map could not be derived: ' + $_.Exception.Message)) }
-    if ($map.Degraded.Count -gt 0) {
-        return (New-PathMapDecision $map 'full' ('the map is degraded (' + $map.Degraded.Count + ' problem(s)), first: ' + $map.Degraded[0]))
-    }
-    if ($map.GateGaps.Count -gt 0) {
-        return (New-PathMapDecision $map 'full' ('the gate and the suite table disagree: ' + $map.GateGaps[0]))
-    }
-    try { $committed = Read-ChangedPathMapFile $map.Root }
-    catch { return (New-PathMapDecision $map 'full' ('the committed map could not be read: ' + $_.Exception.Message)) }
-    $stale = Compare-ChangedPathMapText $committed (ConvertTo-ChangedPathMapText $map)
-    if ($stale.Count -gt 0) {
-        $decision = New-PathMapDecision $map 'full' ('the committed map is stale (' + $stale.Count + ' line(s) differ); run tests/Invoke-ChangedPathSuites.ps1 -UpdateMap')
-        $decision.Stale = $stale
+    catch {
+        $decision = New-PathMapDecision $null 'full' ('the map could not be derived: ' + $_.Exception.Message)
+        $decision.Range = $range
         return $decision
     }
-    if ([string]::IsNullOrWhiteSpace($Base)) { return (New-PathMapDecision $map 'full' 'no -Base was given, so there is no range') }
-    try { $changes = Get-PathMapChanges $map.Root $Base }
-    catch { return (New-PathMapDecision $map 'full' ('the range could not be read: ' + $_.Exception.Message)) }
-    return (Select-PathMapSuites $map $changes)
+    $full = $null
+    if ($map.Degraded.Count -gt 0) { $full = 'the map is degraded (' + $map.Degraded.Count + ' problem(s)), first: ' + $map.Degraded[0] }
+    elseif ($map.GateGaps.Count -gt 0) { $full = 'the gate and the suite table disagree: ' + $map.GateGaps[0] }
+    elseif ([string]::IsNullOrWhiteSpace($Base)) { $full = 'no -Base was given, so there is no range' }
+    elseif ($null -ne $rangeError) { $full = 'the range could not be read: ' + $rangeError }
+    $changes = $null
+    if ($null -ne $range) {
+        try { $changes = Get-PathMapChanges $map.Root $range.Base }
+        catch { if ($null -eq $full) { $full = 'the range could not be read: ' + $_.Exception.Message } }
+    }
+    if ($null -eq $full) {
+        $decision = Select-PathMapSuites $map $changes
+        $decision.Range = $range
+        return $decision
+    }
+    $decision = New-PathMapDecision $map 'full' $full
+    $decision.Range = $range
+    if ($null -ne $range) { $decision.Base = $range.Base }
+    if ($null -ne $changes) {
+        try { $decision.Paths = (Select-PathMapSuites $map $changes).Paths }
+        catch { $decision.Paths.Add('(the changed paths could not be placed: ' + $_.Exception.Message + ')') }
+    }
+    return $decision
 }
 
 function Select-PathMapSuites($Map, $Changes) {
@@ -1076,7 +1443,7 @@ function Select-PathMapSuites($Map, $Changes) {
         }
         if ($change.Status -ceq '?') {
             $lines.Add($path + ' -> FULL (untracked)')
-            if ($null -eq $full) { $full = 'a new file git does not track yet, which the map cannot place: ' + $path + ' (git add it and run -UpdateMap)' }
+            if ($null -eq $full) { $full = 'a new file git does not track yet, which the map cannot place: ' + $path + ' (git add it)' }
             continue
         }
         if ($change.Status -ceq 'U' -or $Map.Context.Unmerged.Contains($path)) {
