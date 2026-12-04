@@ -498,9 +498,38 @@ def distribution_cache_witness(args):
         assert len(fetches) == 2, "DISTRIBUTION_CACHE_WITNESS restored archive was downloaded again"
 
 
+def refuse_optimized_self_test():
+    """audit-1150 A5: this self-test checks with assert statements, which python -O (or PYTHONOPTIMIZE) compiles away, so
+    an optimized run passed 16 wrong comparer verdicts and appended the success label. Refusing before the first check
+    covers every assert the self-test reaches, a later one too, where rewriting today's asserts would not; the comparer's
+    test_registered_pair.py refuses an optimized interpreter the same way."""
+    if not __debug__:
+        raise Refusal("SELFTEST_OPTIMIZED_REFUSAL the oracle self-test checks with assert statements, which -O and "
+                      "PYTHONOPTIMIZE remove; run it without either")
+
+
+def optimized_self_test_witness(args):
+    """OPTIMIZED_SELFTEST_WITNESS: this same script, run as the self-test under a real -O interpreter, exits 1 with the
+    refusal on stderr and prints no result."""
+    if not __debug__:
+        # Reached only when the refusal is gone; it keeps an optimized child from starting an optimized child of its own.
+        raise AssertionError("OPTIMIZED_SELFTEST_WITNESS reached under an optimized interpreter")
+    record = command([sys.executable, "-O", "-I", "-B", "-X", "utf8", Path(__file__).resolve(), "selftest",
+                      "--cache-root", args.cache_root, "--output-root", args.output_root, "--jdk-root", args.jdk_root,
+                      "--data-root", args.data_root, "--temp-root", args.temp_root], args.temp_root)
+    refused = record["stderr"].startswith("SELFTEST_OPTIMIZED_REFUSAL ")
+    if record["exit_code"] != 1 or not refused or record["timed_out"] or record["stdout"].strip():
+        raise AssertionError("OPTIMIZED_SELFTEST_WITNESS an optimized self-test exited " + str(record["exit_code"])
+                             + (", refused" if refused else ", not refused")
+                             + (", with output" if record["stdout"].strip() else ", no output"))
+
+
 def self_test(args):
+    refuse_optimized_self_test()
     labels = []
-    current = {"probe_source_sha256": "probe", "tool_sha256": "tool", "pose_geometry_source_sha256": "geometry"}
+    optimized_self_test_witness(args)
+    labels.append("optimized-interpreter-refused-before-any-check")
+    current ={"probe_source_sha256": "probe", "tool_sha256": "tool", "pose_geometry_source_sha256": "geometry"}
     validate_probe_tooling(current, "probe", "tool", "geometry")
     stale_geometry = dict(current, pose_geometry_source_sha256="old-geometry")
     expect_refusal(lambda: validate_probe_tooling(stale_geometry, "probe", "tool", "geometry"),
@@ -2025,6 +2054,14 @@ def mutate(args):
         ("input-binding: keep typed exit after later failure", [('if result.get("exit_code") ' + '!= 2:\n            raise',
                                                                  'if True:\n            raise')],
          "BATCH_INPUT_EXIT_WITNESS"),
+    ])
+    # ---- audit-1150 A5: an optimized interpreter removes every assert-based check ----
+    legs.extend([
+        ("optimized-selftest: refusal disabled", [('    if not __debug' + '__:\n        raise Refusal("SELFTEST_OPTIMIZED_REFUSAL',
+                                                  '    if False:\n        raise Refusal("SELFTEST_OPTIMIZED_REFUSAL')],
+         "OPTIMIZED_SELFTEST_WITNESS"),
+        ("optimized-selftest: refusal not called", [('def self_test(args):\n    ' + 'refuse_optimized_self_test()\n',
+                                                    'def self_test(args):\n')], "OPTIMIZED_SELFTEST_WITNESS"),
     ])
     if args.only:
         legs = [leg for leg in legs if args.only in leg[0]]
