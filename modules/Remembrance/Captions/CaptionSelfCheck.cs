@@ -41,6 +41,7 @@ namespace DesktopAICompanion.RemembranceModule
                 try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
             }
             RunReader(check);
+            RunUniqueness(check);
             RemembranceModule.SelfCheckCaptionsInModule(check);
         }
 
@@ -155,6 +156,100 @@ namespace DesktopAICompanion.RemembranceModule
                 new[] { SyntheticCaptionsWindow.Profile() }, TimeSpan.Zero));
             check("captions reader: a read that fails never throws; it is \"not readable\" with the exception's type: " + Describe(thrown),
                 thrown != null && thrown.Kind == CaptionReadKind.Unreadable && thrown.Why == "InvalidOperationException");
+        }
+
+        private static bool IsAmbiguous(CaptionRead read)
+        {
+            return read != null && read.Kind == CaptionReadKind.Unreadable && read.Why == CaptionRead.AmbiguousWhy && read.Lines.Count == 0;
+        }
+
+        private static Func<IReadOnlyList<System.Windows.Automation.AutomationElement>> WindowsOf(params SyntheticCaptionsWindow[] windows)
+        {
+            return delegate { return windows.Select(w => w.Element()).ToArray(); };
+        }
+
+        /// <summary>
+        /// The uniqueness rule, through real UI Automation on synthetic windows (marathon-1201, captions-matcher): caption
+        /// text only when exactly one physical region matches across every window and every profile. Labels start
+        /// "captions reader: uniqueness:" so one mutation run can select them. Every line here is made up.
+        /// </summary>
+        internal static void RunUniqueness(Action<string, bool> check)
+        {
+            string failure;
+            using (SyntheticCaptionsWindow several = SyntheticCaptionsWindow.OpenForSeveralRegions(out failure))
+            using (SyntheticCaptionsWindow first = several == null ? null : SyntheticCaptionsWindow.Open(out failure))
+            using (SyntheticCaptionsWindow second = first == null ? null : SyntheticCaptionsWindow.Open(out failure))
+            {
+                check("captions reader: uniqueness: three synthetic windows opened (never activated, off screen)" + (failure == null ? "" : ": " + failure),
+                    several != null && first != null && second != null);
+                if (several == null || first == null || second == null) return;
+                TeamsCaptionSource.Profile[] one = { SyntheticCaptionsWindow.Profile() };
+
+                // (f) the negative control: a chat-shaped region beside the captions, which the profile does not select.
+                several.AddLine("Avery", "the caption line");
+                several.AddRegion(SyntheticCaptionsWindow.ChatId, "Casey", "a chat message");
+                CaptionRead control = ReadOnPool(new TeamsCaptionSource(WindowsOf(several), one, TimeSpan.Zero));
+                TeamsCaptionSource.Profile chatProfile = SyntheticCaptionsWindow.Profile();
+                chatProfile.Name = "synthetic-chat";
+                chatProfile.ContainerAutomationId = SyntheticCaptionsWindow.ChatId;
+                CaptionRead chat = ReadOnPool(new TeamsCaptionSource(WindowsOf(several), new[] { chatProfile }, TimeSpan.Zero));
+                check("captions reader: uniqueness: negative control, a chat-shaped region the profile does not select is ignored and the one captions region reads: " +
+                      Describe(control) + "; the chat region selected on purpose: " + Describe(chat),
+                    control != null && control.Kind == CaptionReadKind.Lines && control.Lines.Count == 1 &&
+                    control.Lines[0].Speaker == "Avery" && control.Lines[0].Text == "the caption line" &&
+                    chat != null && chat.Kind == CaptionReadKind.Lines && chat.Lines.Count == 1 && chat.Lines[0].Text == "a chat message");
+
+                // (e) a held region, then a second captions region beside it: found by the next search, one interval on.
+                TimeSpan now = TimeSpan.Zero;
+                var held = new TeamsCaptionSource(WindowsOf(several), one, TeamsCaptionSource.LocateEvery, delegate { return false; },
+                    delegate { return now; });
+                CaptionRead holding = ReadOnPool(held);
+                several.AddRegion(SyntheticCaptionsWindow.ListId, "Blake", "a second captions region");
+                now = TimeSpan.FromSeconds(1);
+                CaptionRead inside = ReadOnPool(held);
+                now = TeamsCaptionSource.LocateEvery;
+                CaptionRead found = ReadOnPool(held);
+                now = TeamsCaptionSource.LocateEvery + TimeSpan.FromSeconds(1);
+                CaptionRead after = ReadOnPool(held);
+                check("captions reader: uniqueness: a second region appearing beside a held one makes the read ambiguous within one locate interval, " +
+                      "the held region alone read before it: " + Describe(holding) + "; at 1 s " + Describe(inside) + "; at the interval " +
+                      Describe(found) + "; after it " + Describe(after),
+                    holding != null && holding.Kind == CaptionReadKind.Lines && holding.Lines.Count == 1 &&
+                    inside != null && inside.Kind == CaptionReadKind.Lines && inside.Lines.Count == 1 && inside.Lines[0].Text == "the caption line" &&
+                    IsAmbiguous(found) && IsAmbiguous(after));
+
+                // (a) the same window, read afresh: two captions regions in it.
+                CaptionRead twoHere = ReadOnPool(new TeamsCaptionSource(WindowsOf(several), one, TimeSpan.Zero));
+                check("captions reader: uniqueness: two captions regions in one window are not readable (ambiguous), with no lines: " + Describe(twoHere),
+                    IsAmbiguous(twoHere));
+
+                // (b) one captions region in each of two windows; either alone reads.
+                first.AddLine("Avery", "in the first window");
+                second.AddLine("Blake", "in the second window");
+                CaptionRead alone = ReadOnPool(new TeamsCaptionSource(WindowsOf(second), one, TimeSpan.Zero));
+                CaptionRead across = ReadOnPool(new TeamsCaptionSource(WindowsOf(first, second), one, TimeSpan.Zero));
+                check("captions reader: uniqueness: one captions region in each of two windows is not readable (ambiguous), with no lines: " +
+                      Describe(across) + "; the second window alone: " + Describe(alone),
+                    IsAmbiguous(across) && alone != null && alone.Kind == CaptionReadKind.Lines && alone.Lines.Count == 1 &&
+                    alone.Lines[0].Text == "in the second window");
+
+                // (c) and (d) two profiles on the one region of the first window.
+                first.AddLine("Casey", "a second line");
+                CaptionRead alike = ReadOnPool(new TeamsCaptionSource(WindowsOf(first),
+                    new[] { SyntheticCaptionsWindow.Profile(), SyntheticCaptionsWindow.ClassProfile() }, TimeSpan.Zero));
+                check("captions reader: uniqueness: two profiles that find the same region and parse it alike count it once and read its lines: " + Describe(alike),
+                    alike != null && alike.Kind == CaptionReadKind.Lines && alike.Lines.Count == 2 && alike.Profile == "synthetic" &&
+                    alike.Lines[0].Speaker == "Avery" && alike.Lines[0].Text == "in the first window" &&
+                    alike.Lines[1].Speaker == "Casey" && alike.Lines[1].Text == "a second line");
+                CaptionRead swappedAlone = ReadOnPool(new TeamsCaptionSource(WindowsOf(first),
+                    new[] { SyntheticCaptionsWindow.SwappedProfile() }, TimeSpan.Zero));
+                CaptionRead differ = ReadOnPool(new TeamsCaptionSource(WindowsOf(first),
+                    new[] { SyntheticCaptionsWindow.Profile(), SyntheticCaptionsWindow.SwappedProfile() }, TimeSpan.Zero));
+                check("captions reader: uniqueness: two profiles that find the same region and parse it differently are not readable (ambiguous): " +
+                      Describe(differ) + "; the second profile alone: " + Describe(swappedAlone),
+                    IsAmbiguous(differ) && swappedAlone != null && swappedAlone.Kind == CaptionReadKind.Lines && swappedAlone.Lines.Count == 2 &&
+                    swappedAlone.Lines[0].Speaker == "in the first window");
+            }
         }
 
         /// <summary>Where the captions file goes and what the purge does with it.</summary>

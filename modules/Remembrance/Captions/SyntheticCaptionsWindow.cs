@@ -23,6 +23,8 @@ namespace DesktopAICompanion.RemembranceModule
         internal const string ListId = "dp-synthetic-captions";
         internal const string SpeakerId = "dp-synthetic-speaker";
         internal const string TextId = "dp-synthetic-text";
+        /// <summary>A chat-shaped region's list: the same items as the captions, under an id no captions profile selects.</summary>
+        internal const string ChatId = "dp-synthetic-chat";
 
         /// <summary>The profile this window is built to: a List of ListItems, each holding a speaker Text and a text Text,
         /// marked by AutomationId.</summary>
@@ -57,15 +59,43 @@ namespace DesktopAICompanion.RemembranceModule
             };
         }
 
+        /// <summary>The same region found another way, by the ClassName token rather than the AutomationId, and read alike.</summary>
+        internal static TeamsCaptionSource.Profile ClassProfile()
+        {
+            TeamsCaptionSource.Profile profile = Profile();
+            profile.Name = "synthetic-by-class";
+            profile.ContainerAutomationId = null;
+            profile.ContainerClassToken = "ListBox";
+            return profile;
+        }
+
+        /// <summary>The same region read differently: the speaker and the text swapped, so every line parses and none agrees.</summary>
+        internal static TeamsCaptionSource.Profile SwappedProfile()
+        {
+            TeamsCaptionSource.Profile profile = Profile();
+            profile.Name = "synthetic-swapped";
+            profile.SpeakerAutomationId = TextId;
+            profile.TextAutomationId = SpeakerId;
+            return profile;
+        }
+
         private Window _window;
         private ListBox _list;
+        /// <summary>The window's content when it was opened for several regions: the captions list first, then each added.</summary>
+        private StackPanel _regions;
         private Dispatcher _dispatcher;
         private Thread _thread;
 
         public IntPtr Handle { get; private set; }
 
         /// <summary>The window, open and laid out; null with <paramref name="failure"/> saying why (by exception type).</summary>
-        public static SyntheticCaptionsWindow Open(out string failure)
+        public static SyntheticCaptionsWindow Open(out string failure) { return Open(false, out failure); }
+
+        /// <summary>The same, its captions list inside a panel that <see cref="AddRegion"/> adds further lists to, so the
+        /// captions list never moves (a held region stays the element it was).</summary>
+        public static SyntheticCaptionsWindow OpenForSeveralRegions(out string failure) { return Open(true, out failure); }
+
+        private static SyntheticCaptionsWindow Open(bool several, out string failure)
         {
             failure = null;
             var made = new SyntheticCaptionsWindow();
@@ -78,6 +108,13 @@ namespace DesktopAICompanion.RemembranceModule
                     made._list = new ListBox();
                     AutomationProperties.SetAutomationId(made._list, ListId);
                     VirtualizingPanel.SetIsVirtualizing(made._list, false);
+                    UIElement content = made._list;
+                    if (several)
+                    {
+                        made._regions = new StackPanel();
+                        made._regions.Children.Add(made._list);
+                        content = made._regions;
+                    }
                     made._window = new Window
                     {
                         Title = "Remembrance captions self-test",
@@ -90,7 +127,7 @@ namespace DesktopAICompanion.RemembranceModule
                         ShowActivated = false,
                         ShowInTaskbar = false,
                         Focusable = false,
-                        Content = made._list,
+                        Content = content,
                     };
                     made._window.Show();
                     made.Handle = new WindowInteropHelper(made._window).Handle;
@@ -129,6 +166,28 @@ namespace DesktopAICompanion.RemembranceModule
                 panel.Children.Add(speakerBlock);
                 panel.Children.Add(textBlock);
                 _list.Items.Add(new ListBoxItem { Content = panel });
+            });
+        }
+
+        /// <summary>Another list beside the captions list, in a window opened for several regions, built the same way and
+        /// holding one line: under <see cref="ListId"/> a second captions region, under <see cref="ChatId"/> a chat-shaped one.</summary>
+        public void AddRegion(string automationId, string speaker, string text)
+        {
+            Change(delegate
+            {
+                if (_regions == null) throw new InvalidOperationException("the window was not opened for several regions");
+                var list = new ListBox();
+                AutomationProperties.SetAutomationId(list, automationId);
+                VirtualizingPanel.SetIsVirtualizing(list, false);
+                var speakerBlock = new TextBlock { Text = speaker };
+                AutomationProperties.SetAutomationId(speakerBlock, SpeakerId);
+                var textBlock = new TextBlock { Text = text };
+                AutomationProperties.SetAutomationId(textBlock, TextId);
+                var panel = new StackPanel();
+                panel.Children.Add(speakerBlock);
+                panel.Children.Add(textBlock);
+                list.Items.Add(new ListBoxItem { Content = panel });
+                _regions.Children.Add(list);
             });
         }
 

@@ -33481,10 +33481,12 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "captions: the purge never takes a captions file, either layout's name"),
+    # Re-pointed by marathon-1201 lane captions-matcher: the confirmation now rides on the once-an-interval search, so the
+    # mutant reads an EMPTY held region again instead of searching when due (a held region with lines is still searched).
     ("remembrance captions: an empty region the window no longer holds is never confirmed",
      os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
-     b"                    if (held != null && !confirm) return held;\n",
-     b"                    if (held != null) return held;\n",
+     b"                    if (!due)\n",
+     b"                    if (!due || ReadRegion(_held) is CaptionRead e && e.Kind == CaptionReadKind.Lines && e.Lines.Count == 0)\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      'captions reader: with the captions region taken out of the window, a read is "none showing"'),
@@ -34062,6 +34064,67 @@ CASES += (
      b"        private static int Format(int value)\n        {\n            using var scope = new CaptionDependencyFixtureScope();\n            return value;\n        }\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "compiled members and types stay within the two reviewed reader files: DesktopAICompanion.RemembranceModule.CaptionDependencyFixtureScope"),
+)
+
+# ---- marathon-1201, lane captions-matcher: the reader's uniqueness rule ----
+# Text only when exactly one physical region matches across every window and every profile (TeamsCaptionSource.Search).
+# Each case was measured with the lane's own runner (one --module-selftest=remembrance run per mutant, failing labels
+# compared as grade() compares them); the multi-label owners below are documented by what the mutant reaches, and each
+# fragment names exactly one label.
+CASES += (
+    # Rule 1. The old Locate: the first match only. Both checks with two regions in one window lose the second.
+    ("remembrance caption uniqueness: Locate takes only the first match",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            foreach (AutomationElement candidate in window.FindAll(TreeScope.Descendants, condition))\n",
+     b"            if (string.IsNullOrEmpty(profile.ContainerClassToken)) { AutomationElement first = window.FindFirst(TreeScope.Descendants, condition); if (first != null) found.Add(first); return found; }\n"
+     b"            foreach (AutomationElement candidate in window.FindAll(TreeScope.Descendants, condition))\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: uniqueness: two captions regions in one window",
+      "captions reader: uniqueness: a second region appearing beside a held one")),
+    # Rule 2. The verdict itself: with it gone the first region is read, so every two-region check fails.
+    ("remembrance caption uniqueness: two regions read the first",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            if (regions.Count > 1)\n            {\n                _ambiguous = true;\n                return Ambiguous();\n            }\n",
+     b"",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: uniqueness: two captions regions in one window",
+      "captions reader: uniqueness: one captions region in each of two windows",
+      "captions reader: uniqueness: a second region appearing beside a held one")),
+    ("remembrance caption uniqueness: only the first window is searched",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            foreach (AutomationElement window in windows)\n",
+     b"            foreach (AutomationElement window in new[] { windows[0] })\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: uniqueness: one captions region in each of two windows"),
+    # Rule 3. No de-duplication by RuntimeId: one region found by two profiles counts twice.
+    ("remembrance caption uniqueness: one region found by two profiles counts twice",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                if (key.Length == 0 || region.Key != key) continue;\n",
+     b"                if (key.Length >= 0 || region.Key != key) continue;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: uniqueness: two profiles that find the same region and parse it alike"),
+    ("remembrance caption uniqueness: profiles that disagree on one region are not compared",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                else if (!SameParse(first, read)) return Ambiguous();\n",
+     b"                else if (!SameParse(first, first)) return Ambiguous();\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: uniqueness: two profiles that find the same region and parse it differently"),
+    # Rule 4. A held region that answers is never searched past: the second region is never found, and the same search no
+    # longer confirms an empty region (the existing removed-region check), which rides on it.
+    ("remembrance caption uniqueness: a held region is never searched past",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                    if (!due)\n",
+     b"                    if (true)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: uniqueness: a second region appearing beside a held one",
+      'captions reader: with the captions region taken out of the window, a read is "none showing"')),
+    # ...and the other side of "at most once an interval": a search at every read is caught by the read inside the interval.
+    ("remembrance caption uniqueness: a held region is searched past at every read",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                    if (!due)\n",
+     b"                    if (!due && _held == null)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: uniqueness: a second region appearing beside a held one"),
 )
 
 CASES += (

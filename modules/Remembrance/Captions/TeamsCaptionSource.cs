@@ -18,21 +18,31 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
     /// whose items hold a name and a text") would also match the meeting chat, and reading chat into a captions file would
     /// be a privacy defect, so there is no fallback heuristic: with no profile that matches, the read says so.
     ///
+    /// ONE REGION OR NONE. Before any caption text is returned, every Teams window is searched with every profile, taking
+    /// every match and never only the first, and the matches are reduced to physical regions by RuntimeId. Text is returned
+    /// only when exactly one region remains. Two or more, in one window or one per window, read as "not readable
+    /// (ambiguous)" with no lines: tree order must never decide whether the captions or a panel a profile also matches (the
+    /// chat) is read. One region found by several profiles counts once, and only when every one of them parses it to the
+    /// same lines, speaker and text in the same order; otherwise it is ambiguous too. A region being read is held for at
+    /// most one locate interval: the whole search runs again once an interval while it is held, so a second region that
+    /// appears later is found within one.
+    ///
     /// NO PROFILE SHIPS YET. Nobody on this side has seen the captions region's tree, and a guessed selector could read the
     /// wrong panel. Until the owner runs tools\remembrance\Describe-TeamsCaptions.ps1 in a real meeting and the profiles
     /// are written from its output, <see cref="Profiles"/> is empty and every read with Teams open is "not readable (no
     /// profile)", which the module shows as the not-readable outcome, never as an empty captions file.
     ///
-    /// HOW. Properties only, through one cache request per read (Microsoft's caching guidance: one cross-process call for
-    /// every property of every element, not one per property). No control pattern, no focus, no input, no window message:
-    /// nothing a meeting participant could see. Called on a pool thread by the module's single-flight gate, never on the UI
+    /// HOW. Properties only, through one cache request per read of a region (Microsoft's caching guidance: one cross-process
+    /// call for every property of every element, not one per property); a search adds only each match's RuntimeId. No
+    /// control pattern, no focus, no input, no window message: nothing a meeting participant could see. Called on a pool thread by the module's single-flight gate, never on the UI
     /// thread (Microsoft's UI Automation threading guidance), and never throws.
     /// </summary>
     internal sealed class TeamsCaptionSource : ICaptionSource
     {
         /// <summary>The process new Teams runs as.</summary>
         internal const string TeamsProcessName = "ms-teams";
-        /// <summary>How often a search for the captions region may run while none is found: the search walks a large tree.</summary>
+        /// <summary>How often the whole search for the captions region may run, while none is found and while one is held
+        /// (to find a second that appeared since): the search walks a large tree.</summary>
         internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5);
 
         /// <summary>
@@ -74,78 +84,154 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
         internal bool HasLayoutProfile => _profiles.Count > 0;
         private readonly TimeSpan _locateEvery;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
-        private AutomationElement _container;
-        private Profile _containerProfile;
+        private readonly Func<TimeSpan> _now;
+        /// <summary>The one region the last search found and could read, until it goes or the next search.</summary>
+        private Region _held;
+        /// <summary>The last search found more than one region (or one its profiles disagree on): said again until the next.</summary>
+        private bool _ambiguous;
         private TimeSpan? _lastLocate;
+
+        /// <summary>One physical region: the element, its RuntimeId as a key ("" when it has none, which matches no other),
+        /// and every profile that found it, in search order.</summary>
+        private sealed class Region
+        {
+            public readonly AutomationElement Element;
+            public readonly string Key;
+            public readonly List<Profile> Profiles = new List<Profile>();
+
+            public Region(AutomationElement element, string key)
+            {
+                Element = element;
+                Key = key;
+            }
+        }
 
         public TeamsCaptionSource() : this(TeamsWindows, Profiles, LocateEvery, TeamsRunning) { }
 
-        /// <summary>For the self-test: the windows to look in instead of Teams', the profiles to look for, and how soon a
-        /// search may run again after one that found nothing.</summary>
+        /// <summary>For the self-test: the windows to look in instead of Teams', the profiles to look for, and how soon the
+        /// whole search may run again (zero: at every read).</summary>
         internal TeamsCaptionSource(Func<IReadOnlyList<AutomationElement>> windows, IReadOnlyList<Profile> profiles, TimeSpan locateEvery)
             : this(windows, profiles, locateEvery, delegate { return false; }) { }
 
         /// <summary>The same, with whether a Teams process runs at all, which tells "no window" from "not running".</summary>
         internal TeamsCaptionSource(Func<IReadOnlyList<AutomationElement>> windows, IReadOnlyList<Profile> profiles, TimeSpan locateEvery,
-            Func<bool> teamsRunning)
+            Func<bool> teamsRunning) : this(windows, profiles, locateEvery, teamsRunning, null) { }
+
+        /// <summary>The same, with the clock the locate interval is measured on, so the self-test can step it rather than
+        /// wait it out. Null is the source's own stopwatch.</summary>
+        internal TeamsCaptionSource(Func<IReadOnlyList<AutomationElement>> windows, IReadOnlyList<Profile> profiles, TimeSpan locateEvery,
+            Func<bool> teamsRunning, Func<TimeSpan> clock)
         {
             _windows = windows ?? TeamsWindows;
             _teamsRunning = teamsRunning ?? TeamsRunning;
             _profiles = profiles ?? Profiles;
             _locateEvery = locateEvery;
+            _now = clock;
         }
+
+        private TimeSpan Now() { return _now != null ? _now() : _clock.Elapsed; }
 
         public CaptionRead Read()
         {
-            string profileName = _containerProfile != null ? _containerProfile.Name : "";
+            string profileName = _held != null ? _held.Profiles[0].Name : "";
             try
             {
                 IReadOnlyList<AutomationElement> windows = _windows();
                 if (windows == null || windows.Count == 0)
                 {
-                    _container = null;
-                    _containerProfile = null;
+                    _held = null;
+                    _ambiguous = false;
                     _lastLocate = null;
                     // A Teams process with no window UI Automation can see is not "Teams is not running" (lane bl/f review).
                     return CaptionRead.NoClient(_teamsRunning() ? CaptionRead.NoWindowWhy : "");
                 }
                 if (!HasLayoutProfile) return CaptionRead.Unreadable(CaptionRead.NoProfileWhy, "");
-                if (_container != null)
+                bool due = !_lastLocate.HasValue || Now() - _lastLocate.Value >= _locateEvery;
+                if (_held != null)
                 {
-                    CaptionRead held = ReadRegion(_container, _containerProfile);
-                    // AN EMPTY REGION IS CONFIRMED, at most once a locate interval. A provider may keep answering for an
-                    // element taken out of its window, with no children rather than an error (WPF does: measured on the
-                    // self-test's synthetic window), and a closed captions pane would then read as captions on with
-                    // nobody talking, for the rest of the meeting. Lines on screen need no such check.
-                    bool confirm = held != null && held.Kind == CaptionReadKind.Lines && held.Lines.Count == 0 &&
-                                   (!_lastLocate.HasValue || _clock.Elapsed - _lastLocate.Value >= _locateEvery);
-                    if (held != null && !confirm) return held;
-                    // Gone (re-rendered or closed), or empty and due a check: look again now.
-                    _container = null;
-                    _containerProfile = null;
-                    _lastLocate = null;
-                }
-                if (_lastLocate.HasValue && _clock.Elapsed - _lastLocate.Value < _locateEvery) return CaptionRead.NoneShowing();
-                _lastLocate = _clock.Elapsed;
-                foreach (AutomationElement window in windows)
-                    foreach (Profile profile in _profiles)
+                    // THE WHOLE SEARCH RUNS AGAIN ONCE A LOCATE INTERVAL, even while a region is held and has lines: a second
+                    // region that appeared since (a panel a profile also matches, a popped-out captions window) is found
+                    // within one interval, and the read turns ambiguous rather than going on with the first. The same
+                    // search is what CONFIRMS AN EMPTY REGION: a provider may keep answering for an element taken out of
+                    // its window, with no children rather than an error (WPF does: measured on the self-test's synthetic
+                    // window), and a closed captions pane would then read as captions on with nobody talking, for the rest
+                    // of the meeting. Between searches the held region alone is read.
+                    if (!due)
                     {
-                        AutomationElement found = Locate(window, profile);
-                        if (found == null) continue;
-                        CaptionRead read = ReadRegion(found, profile);
-                        if (read == null) continue;
-                        _container = found;
-                        _containerProfile = profile;
-                        return read;
+                        CaptionRead held = ReadRegion(_held);
+                        if (held != null)
+                        {
+                            if (IsAmbiguous(held))
+                            {
+                                _held = null;
+                                _ambiguous = true;
+                            }
+                            return held;
+                        }
                     }
-                return CaptionRead.NoneShowing();
+                    // Gone (re-rendered or closed), or due a search: look again now, everywhere.
+                    _held = null;
+                }
+                else if (!due) return _ambiguous ? Ambiguous() : CaptionRead.NoneShowing();
+                return Search(windows);
             }
             catch (Exception ex)
             {
-                _container = null;
-                _containerProfile = null;
+                _held = null;
                 return CaptionRead.Unreadable(ex.GetType().Name, profileName);
             }
+        }
+
+        /// <summary>
+        /// Every region every profile finds in every window, one per RuntimeId, and the read of it only when exactly one
+        /// remains. Two or more are ambiguous before any of them is read, so no caption text is fetched at all.
+        /// </summary>
+        private CaptionRead Search(IReadOnlyList<AutomationElement> windows)
+        {
+            _lastLocate = Now();
+            _ambiguous = false;
+            var regions = new List<Region>();
+            foreach (AutomationElement window in windows)
+                foreach (Profile profile in _profiles)
+                    foreach (AutomationElement found in Locate(window, profile))
+                        AddRegion(regions, found, profile);
+            if (regions.Count == 0) return CaptionRead.NoneShowing();
+            if (regions.Count > 1)
+            {
+                _ambiguous = true;
+                return Ambiguous();
+            }
+            CaptionRead read = ReadRegion(regions[0]);
+            if (read == null) return CaptionRead.NoneShowing();   // gone between the search and the read
+            if (IsAmbiguous(read)) _ambiguous = true;
+            else _held = regions[0];
+            return read;
+        }
+
+        /// <summary>A found element joined to the region it already is (the same RuntimeId), or added as a new one. One gone
+        /// before its id could be read is left out, as a region gone before its read always was.</summary>
+        private static void AddRegion(List<Region> regions, AutomationElement found, Profile profile)
+        {
+            int[] id;
+            try { id = found.GetRuntimeId(); }
+            catch (ElementNotAvailableException) { return; }
+            string key = id == null || id.Length == 0 ? "" : string.Join(".", id);
+            foreach (Region region in regions)
+            {
+                if (key.Length == 0 || region.Key != key) continue;
+                if (!region.Profiles.Contains(profile)) region.Profiles.Add(profile);
+                return;
+            }
+            var added = new Region(found, key);
+            added.Profiles.Add(profile);
+            regions.Add(added);
+        }
+
+        private static CaptionRead Ambiguous() { return CaptionRead.Unreadable(CaptionRead.AmbiguousWhy, ""); }
+
+        private static bool IsAmbiguous(CaptionRead read)
+        {
+            return read.Kind == CaptionReadKind.Unreadable && read.Why == CaptionRead.AmbiguousWhy;
         }
 
         /// <summary>The top-level windows of every ms-teams process, through UI Automation's root.</summary>
@@ -177,21 +263,23 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
             return windows;
         }
 
-        /// <summary>The first element under <paramref name="window"/> that is this profile's container, or null.</summary>
-        private static AutomationElement Locate(AutomationElement window, Profile profile)
+        /// <summary>EVERY element under <paramref name="window"/> that is this profile's container, never only the first: a
+        /// second match must be seen, so that it makes the read ambiguous instead of tree order choosing one.</summary>
+        private static List<AutomationElement> Locate(AutomationElement window, Profile profile)
         {
+            var found = new List<AutomationElement>();
             var conditions = new List<Condition>();
             if (profile.ContainerType != null) conditions.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, profile.ContainerType));
             if (!string.IsNullOrEmpty(profile.ContainerAutomationId))
                 conditions.Add(new PropertyCondition(AutomationElement.AutomationIdProperty, profile.ContainerAutomationId));
             if (!string.IsNullOrEmpty(profile.ContainerName))
                 conditions.Add(new PropertyCondition(AutomationElement.NameProperty, profile.ContainerName));
-            if (conditions.Count == 0) return null;   // a profile that names nothing would match everything
+            if (conditions.Count == 0) return found;   // a profile that names nothing would match everything
             Condition condition = conditions.Count == 1 ? conditions[0] : new AndCondition(conditions.ToArray());
-            if (string.IsNullOrEmpty(profile.ContainerClassToken)) return window.FindFirst(TreeScope.Descendants, condition);
             foreach (AutomationElement candidate in window.FindAll(TreeScope.Descendants, condition))
-                if (HasClassToken(candidate.Current.ClassName, profile.ContainerClassToken)) return candidate;
-            return null;
+                if (string.IsNullOrEmpty(profile.ContainerClassToken) || HasClassToken(candidate.Current.ClassName, profile.ContainerClassToken))
+                    found.Add(candidate);
+            return found;
         }
 
         /// <summary>Test seam: a cache request for the region's own element only, so reading its children fails as a cache
@@ -209,17 +297,35 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
             return request;
         }
 
-        /// <summary>One read of a found region: its lines, "not readable (layout)" when it has items and none parses, or
-        /// null when the element is gone.</summary>
-        private static CaptionRead ReadRegion(AutomationElement container, Profile profile)
+        /// <summary>One read of a found region, through one cache request whatever the number of profiles that found it: its
+        /// lines, "not readable (layout)" when it has items and none parses, "not readable (ambiguous)" when the profiles
+        /// that found it do not make the same of it, or null when the element is gone. The first profile names the read.</summary>
+        private static CaptionRead ReadRegion(Region region)
         {
             AutomationElement root;
-            try { root = container.GetUpdatedCache(RegionRequest()); }
+            try { root = region.Element.GetUpdatedCache(RegionRequest()); }
             catch (ElementNotAvailableException) { return null; }
-            List<CaptionLine> lines;
-            return Parse(root, profile, out lines)
-                ? CaptionRead.Showing(lines, profile.Name)
-                : CaptionRead.Unreadable(CaptionRead.LayoutWhy, profile.Name);
+            CaptionRead first = null;
+            foreach (Profile profile in region.Profiles)
+            {
+                List<CaptionLine> lines;
+                CaptionRead read = Parse(root, profile, out lines)
+                    ? CaptionRead.Showing(lines, profile.Name)
+                    : CaptionRead.Unreadable(CaptionRead.LayoutWhy, profile.Name);
+                if (first == null) first = read;
+                else if (!SameParse(first, read)) return Ambiguous();
+            }
+            return first;
+        }
+
+        /// <summary>Whether two profiles made the same of one region: both not parsing, or the same lines, speaker and text,
+        /// in the same order.</summary>
+        private static bool SameParse(CaptionRead a, CaptionRead b)
+        {
+            if (a.Kind != b.Kind || a.Why != b.Why || a.Lines.Count != b.Lines.Count) return false;
+            for (int i = 0; i < a.Lines.Count; i++)
+                if (a.Lines[i].Speaker != b.Lines[i].Speaker || a.Lines[i].Text != b.Lines[i].Text) return false;
+            return true;
         }
 
         /// <summary>

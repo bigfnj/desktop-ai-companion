@@ -8655,6 +8655,12 @@ Decisions a later reader could take for defects:
 - A held captions region that reads empty is confirmed by a fresh search at most every 5 seconds. A provider can answer
   for an element taken out of its window with no children instead of an error (WPF does, on the self-test's synthetic
   window), and a closed pane would otherwise read as captions on with nobody talking for the rest of the meeting.
+  Since marathon-1201 (lane captions-matcher) that search runs every 5 seconds for a held region with lines too.
+- One region or none (marathon-1201, lane captions-matcher). A search takes every match of every profile in every Teams
+  window, reduced to physical regions by RuntimeId, and returns text only when exactly one remains. Two or more, in one
+  window or across windows, are "not readable (ambiguous)" with no lines, and so is one region that the profiles finding
+  it parse differently. A profile that also matches the chat therefore reads nothing rather than whichever panel comes
+  first in tree order, and a second matching region that appears while one is held is found within one 5-second search.
 - One bad read is not a gap: two in a row are (three for "not readable", one for a read still running at 10 seconds),
   back-dated to the first.
 - A read that lands after the switch went off and came back on is dropped by the generation counter. After a stop the
