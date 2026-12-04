@@ -50,7 +50,7 @@ internal static class CodexQueueChecks
                     recipient = (await ToolAsync<BrokerSession[]>(client, "list_sessions", new { })).SingleOrDefault(session =>
                         session.Address.SessionId == "codex:" + engine.Thread.ToString("D"));
                     return recipient is not null;
-                });
+                }, "CODEX_QUEUE_WAIT_DIRECTORY: the synthetic Codex recipient was not listed");
                 check(recipient is { Adapter: "codex-native", Activity: SessionActivity.Unknown } &&
                     recipient.Capabilities.HasFlag(SessionCapabilities.Receive | SessionCapabilities.WakeIdle | SessionCapabilities.NativeIdleGuard),
                     "Production Codex adapter publishes fresh Unknown activity with its verified native idle guard");
@@ -65,13 +65,15 @@ internal static class CodexQueueChecks
                 check(accepted.Message is { Text: null } && accepted.Message with { Text = message.Text } == message && accepted.Status == MessageStatus.Accepted,
                     "MCP enqueues the immutable message for an Unknown session through the real Codex adapter boundary");
                 await UntilAsync(async () => engine.AttemptsFor(message.Id).Length == 1 &&
-                    (await ReceiptAsync(client, message.Id)).Status != MessageStatus.Submitting);
+                    (await ReceiptAsync(client, message.Id)).Status != MessageStatus.Submitting,
+                    "CODEX_QUEUE_WAIT_DEFERRAL: the first native attempt did not settle after the busy deferral");
                 var deferred = await ReceiptAsync(client, message.Id);
                 check(deferred.Status == MessageStatus.Accepted && deferred.Reason == "native_context_busy" &&
                     deferred.Attempts == 0 && engine.AdmittedFor(message.Id) == 0,
                     "Typed pre-input native busy deferral returns the durable message to Accepted without consuming admission");
                 engine.MarkIdle();
-                await UntilAsync(async () => (await ReceiptAsync(client, message.Id)).Status == MessageStatus.Submitted);
+                await UntilAsync(async () => (await ReceiptAsync(client, message.Id)).Status == MessageStatus.Submitted,
+                    "CODEX_QUEUE_WAIT_SUBMITTED: the idle retry did not reach Submitted");
                 var submitted = await ReceiptAsync(client, message.Id);
                 var attempts = engine.AttemptsFor(message.Id);
                 check(attempts.Length == 2 && attempts[0].Outcome == DesktopSubmissionOutcome.DeferredNotSubmitted &&
@@ -89,12 +91,14 @@ internal static class CodexQueueChecks
                 var uncertainMessage = message with { Id = Guid.NewGuid(), Text = "Synthetic outcome-unknown request." };
                 engine.MakeUncertain(uncertainMessage.Id);
                 await ToolAsync<MessageReceipt>(client, "send_message", new { message = uncertainMessage });
-                await UntilAsync(async () => (await ReceiptAsync(client, uncertainMessage.Id)).Status == MessageStatus.Uncertain);
+                await UntilAsync(async () => (await ReceiptAsync(client, uncertainMessage.Id)).Status == MessageStatus.Uncertain,
+                    "CODEX_QUEUE_WAIT_UNCERTAIN: the ambiguous native request did not reach Uncertain");
                 check(engine.AttemptsFor(uncertainMessage.Id).Length == 1,
                     "Native ambiguity becomes an Uncertain receipt after one attempt");
                 var laterMessage = message with { Id = Guid.NewGuid(), Text = "Synthetic later request." };
                 await ToolAsync<MessageReceipt>(client, "send_message", new { message = laterMessage });
-                await UntilAsync(async () => (await ReceiptAsync(client, laterMessage.Id)).Status == MessageStatus.Submitted);
+                await UntilAsync(async () => (await ReceiptAsync(client, laterMessage.Id)).Status == MessageStatus.Submitted,
+                    "CODEX_QUEUE_WAIT_LATER_SUBMITTED: the later distinct message did not reach Submitted");
                 check(engine.AdmittedFor(laterMessage.Id) == 1,
                     "An uncertain earlier native request does not prevent a later distinct queue message");
                 var duplicateSubmitted = await ToolAsync<MessageReceipt>(client, "send_message", new { message });
@@ -178,12 +182,12 @@ internal static class CodexQueueChecks
     private static Func<string>? storeDiagnostics;
     private static readonly Queue<string> RecentRpcs = new();
 
-    private static async Task UntilAsync(Func<Task<bool>> condition)
+    private static async Task UntilAsync(Func<Task<bool>> condition, string failure)
     {
         var elapsed = Stopwatch.StartNew();
         while (!await condition())
         {
-            if (elapsed.Elapsed > TimeSpan.FromSeconds(15)) throw new TimeoutException("Synthetic Codex queue did not settle.");
+            if (elapsed.Elapsed > TimeSpan.FromSeconds(15)) throw new InvalidOperationException(failure);
             await Task.Delay(30);
         }
     }

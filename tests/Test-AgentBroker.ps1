@@ -332,6 +332,9 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # The full Worker includes the strict older reader. Worker 2831 is the higher parent minimum.
 # The AgentBroker 1.10.17 release run on 571e757c measured Core 836, Network 417 and Worker 2849; Network and
 # Worker count the same elevated (as CI's administrator runner runs them) and unelevated.
+# Lane F-A85/F-A87 (60d56884) adds five Worker checks that distinguish child observation, timeout and reaping; it
+# measured Worker 2835 on its own base 341a7d69. INTEGRATION: the Worker floor below is still 1.10.17's 2849 until
+# the merged tree's full Worker run is measured.
 $assertionFloors = @{ Core = 836; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 417; Worker = 2849 }
 $assertions = 0
 foreach ($harness in $harnesses) {

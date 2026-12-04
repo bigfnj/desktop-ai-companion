@@ -2,7 +2,6 @@ using AgentBroker.ClaudeAdapter;
 using AgentBroker.Core;
 using AgentBroker.Worker;
 using AgentBroker.Worker.Adapters;
-using System.Diagnostics;
 using System.Text;
 
 internal static class ClaudeSubmissionBoundaryChecks
@@ -171,7 +170,8 @@ internal static class ClaudeSubmissionBoundaryChecks
         {
             using var stop = new CancellationTokenSource();
             fixture.Runtime.Start(stop.Token);
-            await UntilAsync(() => fixture.Store.Directory().Count(row => row.Adapter == adapter.Id) == 2);
+            await WorkerTestWait.UntilAsync(() => fixture.Store.Directory().Count(row => row.Adapter == adapter.Id) == 2,
+                "CLAUDE_BOUNDARY_WAIT_DIRECTORY: both synthetic adapter sessions were not listed", seconds: 5, pollMilliseconds: 10);
             var rows = fixture.Store.Directory().Where(row => row.Adapter == adapter.Id).ToArray();
             var sender = fixture.Register("Synthetic cancel sender");
             var entered = Guid.NewGuid();
@@ -229,16 +229,6 @@ internal static class ClaudeSubmissionBoundaryChecks
             return result;
         }
         public ValueTask DisposeAsync() => inner.DisposeAsync();
-    }
-
-    private static async Task UntilAsync(Func<bool> predicate)
-    {
-        var elapsed = Stopwatch.StartNew();
-        while (!predicate())
-        {
-            if (elapsed.Elapsed > TimeSpan.FromSeconds(5)) throw new TimeoutException("Synthetic Claude boundary did not reach its witness.");
-            await Task.Delay(10);
-        }
     }
 
     private sealed class Provider(params ClaudeNativeCandidate[] candidates) : IClaudeNativeProvider

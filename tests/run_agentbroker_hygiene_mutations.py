@@ -2430,7 +2430,7 @@ V1109_CASES = (
     ("cancel-running", "CodexNoticeProcess",
      "WaitHandle.WaitAny([ready, stop.WaitHandle]",
      "WaitHandle.WaitAny([ready, CancellationToken.None.WaitHandle]",
-     "CODEX_WAKE_CANCEL_AFTER_START: cancelling a running fixture reaps it before the longer execution deadline"),
+     "CODEX_WAKE_CANCEL_RESPONSE: cancellation completes before the longer execution deadline"),
     ("bridge-self-image", "WindowsCodexEnrollmentEvidence",
      '"image_mismatch_or_gone" => "bridge_outdated"',
      '"image_mismatch_or_gone" => "bridge_unverified"',
@@ -2554,7 +2554,7 @@ V1109_CASES = (
     ("timeout", "CodexNoticeProcess",
      "if (wait != 0) return new(CodexQueueRunState.TimedOut",
      "if (wait != 0) return new(CodexQueueRunState.Indeterminate",
-     "CODEX_WAKE_DEADLINE: the resumed timed-out fixture is reaped before returning"),
+     "CODEX_WAKE_DEADLINE_STATE: the natural execution deadline returns TimedOut"),
     ("spent-lease", "WindowsCodexQueueImageGate",
      "false, \"lease_spent\"",
      "false, \"image_identity_unavailable\"",
@@ -2565,7 +2565,7 @@ WITNESSES += tuple(
             ((original, mutant, 1),), label)
     for name, file, original, mutant, label in V1109_CASES
 )
-EXPECTED_COUNTS.update({("worker", V1109_GROUP): 67})
+EXPECTED_COUNTS.update({("worker", V1109_GROUP): 72})
 WITNESSES += (
     Witness("v1109-unconfirmed-termination", "tools/AgentBroker.Worker/Adapters/CodexNoticeProcess.cs",
             "worker", V1109_GROUP,

@@ -184,8 +184,6 @@ FOCUSED_COUNTS = {"worker": 92, "desktop": 23}  # desktop 15 -> 23: installed-ve
 FILE_ONLY_FAILURES = {
     "codex-adapter-capability-observation":
         "DesktopAdapterException (owner_capability_mismatch) stops the fixture before its named assertion.",
-    "runtime-completed-pass-reporting":
-        "TaskCanceledException in AdapterDiagnosticChecks.UntilAsync while waiting for the adapter error precedes the versions assertion.",
 }
 CLAUDE_OTHER_REPORTING_CHECKS = {
     "hash-mismatch": "Claude supported public version with an unverified full image hash is refused with its distinct reason",
@@ -288,7 +286,7 @@ WITNESSES = (
                 if (diagnostics.Length == 0) adapterErrors.TryRemove(adapter.Id, out _);
                 else adapterErrors[adapter.Id] = string.Join("; ", diagnostics);""",
         "                adapterErrors.TryRemove(adapter.Id, out _);",
-    ),)),
+    ),), failure_check="AdapterDiagnosticChecks.cs: WAIT_COMPLETED_DISCOVERY_ERROR: the completed discovery pass did not publish its adapter error"),
     Witness("runtime-specific-exception-reporting", "runtime", "worker", ("--codex-pin-diagnostics-only",), "CodexPinDiagnosticChecks.cs", ((
         """                adapterErrors[adapter.Id] = e is AdapterDiscoveryException diagnostic ? diagnostic.Diagnostic.ToStatusText()
                     : e is BrokerException b ? b.Code : "adapter_unavailable";""",

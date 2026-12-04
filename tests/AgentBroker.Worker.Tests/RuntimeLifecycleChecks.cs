@@ -1568,9 +1568,18 @@ internal static partial class RuntimeLifecycleChecks
         internal async Task DrainAsync()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            while (Active != 0) await Task.Delay(10, deadline.Token);
-            await Task.WhenAll(lookups.Select(lookup => lookup.ContinueWith(_ => { }, CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default))).WaitAsync(deadline.Token);
+            string failure = "RUNTIME_DRAIN_ACTIVE: peer directory lookups remained active";
+            try
+            {
+                while (Active != 0) await Task.Delay(10, deadline.Token);
+                failure = "RUNTIME_DRAIN_TASKS: released lookup tasks did not finish";
+                await Task.WhenAll(lookups.Select(lookup => lookup.ContinueWith(_ => { }, CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default))).WaitAsync(deadline.Token);
+            }
+            catch (OperationCanceledException error) when (deadline.IsCancellationRequested)
+            {
+                throw new InvalidOperationException(failure, error);
+            }
         }
         public async ValueTask DisposeAsync() { ReleasePending(); await DrainAsync(); }
     }

@@ -469,14 +469,16 @@ internal static class TombstoneChecks
             try { future.Deserialize<AgentBrokerRollback104.BrokerMessage>(strictPeer); }
             catch (JsonException error) when (error.Path == "$.futureField") { refusedExtra = true; }
             check(refusedExtra, "the 1.0.4 reader identifies an unrecognized ordinary wire member");
-            await Until(() => b.Runtime.Store.FindReceipt(id) is not null && a.Runtime.Store.FindReceipt(id)?.Status == MessageStatus.Submitted, 15);
+            await Until(() => b.Runtime.Store.FindReceipt(id) is not null && a.Runtime.Store.FindReceipt(id)?.Status == MessageStatus.Submitted,
+                15, "TOMBSTONE_WAIT_FORWARD: the recipient did not receive the message or the sender did not record Submitted");
             b.Runtime.Store.RecordRecipientReceipt(id, recipient.Address, b.Runtime.Store.BrokerId, MessageStatus.Delivered);
             check(FilesContain(Path.Combine(root, "b", "store"), text) && b.Runtime.Store.FindReceipt(id)?.Message.Text == text,
                 "a message from a paired broker keeps its text after acknowledgement, for its sender's receipt check");
             var fetched = await a.Runtime.Federation.GetReceiptAsync(peerB, id, default);
             check(fetched is { Status: MessageStatus.Delivered } && fetched.Message == sentCopy,
                 "the receipts route answers the sender's broker with the whole message, text included, which is what a 1.0.4 sender compares");
-            await Until(() => a.Runtime.Store.FindReceipt(id)?.Status == MessageStatus.Delivered, 20);
+            await Until(() => a.Runtime.Store.FindReceipt(id)?.Status == MessageStatus.Delivered,
+                20, "TOMBSTONE_WAIT_DELIVERED: the sender did not reconcile the delivered receipt");
             check(a.Runtime.Store.FindReceipt(id) is { Status: MessageStatus.Delivered } settled && settled.Message.Text.Length == 0 &&
                 !FilesContain(Path.Combine(root, "a", "store"), text),
                 "the sender's broker settles Delivered through its own reconciliation and then keeps only a tombstone");
@@ -489,7 +491,8 @@ internal static class TombstoneChecks
             check(tombstoned && unknown,
                 "the receipts route answers a tombstoned ID as it answers an unknown one, so no empty text is ever sent to a peer");
             b.Runtime.Store.AcceptReply(id, replyId, "Synthetic federated reply.", b.Runtime.Store.BrokerId);
-            await Until(() => a.Runtime.Store.FindReceipt(replyId) is not null, 15);
+            await Until(() => a.Runtime.Store.FindReceipt(replyId) is not null,
+                15, "TOMBSTONE_WAIT_REPLY: the original sender did not receive the paired reply");
             check(a.Runtime.Store.FindReceipt(replyId) is { } reply && reply.Message.ReplyTo == id && reply.Message.Recipient == sender.Address &&
                 reply.Message.Text == "Synthetic federated reply.",
                 "a paired broker's reply to a tombstoned original is admitted and routed to the original sender");
@@ -568,11 +571,8 @@ internal static class TombstoneChecks
         worker.Application.Urls.Single(url => url.StartsWith("https://", StringComparison.Ordinal)) + "/";
 
     // Returns at the deadline without throwing: the check after it then fails with its own label.
-    private static async Task Until(Func<bool> condition, int seconds)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(seconds);
-        while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(100);
-    }
+    private static Task Until(Func<bool> condition, int seconds, string failure) =>
+        WorkerTestWait.UntilAsync(condition, failure, seconds, pollMilliseconds: 100);
 
     private static void DeleteKeys(IEnumerable<string> names)
     {
