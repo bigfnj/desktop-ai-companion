@@ -250,6 +250,12 @@
             Reason = 'the host''s --shimeji-window-selftest walks up from its build to tools/ShimejiParity/policy, grades REGISTRY.json against the embedded copy and runs the parity legs on inputs/** (src/dotNet/Shimeji/ShimejiWindowSelfTest.Policy.cs, PolicyInstalledFolder and the copy after it)'
         }
         @{
+            Name   = 'changed-path-map-workflow'
+            Paths  = @('.github/workflows/changed-path-map.yml')
+            Select = @('changed-path-map')
+            Reason = 'only CI reads it, to run tests/Test-ChangedPathMap.ps1; running that check is the nearest local test of a change to it'
+        }
+        @{
             Name   = 'manual-probes'
             Paths  = @('docs/agentflow/*.py', 'tests/agentbroker-vscode-editor-probe.test.cjs', 'tests/check_module_update_boundaries.py',
                        'tests/difftest-prompt-options.py', 'tests/run_claude_image_path_mutations.py', 'tests/shimeji-behaviour-soak.py',

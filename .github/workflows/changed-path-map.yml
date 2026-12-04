@@ -1,0 +1,54 @@
+name: changed-path-map
+
+# The changed-path map's own check (tests/Test-ChangedPathMap.ps1) under both PowerShell editions, run only when the
+# files that decide the selection change. It is not in tests/run-gate.ps1 (review Q6 of N-tests-changed-path-map-01):
+# its live case derives the map from every tracked file, so in the gate it would fail on any new file the derivation
+# does not reach. Here a new unmapped or blanket-only file shows up at the next change to these paths, or on demand
+# through workflow_dispatch.
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - tests/ChangedPathMap.ps1
+      - tests/Invoke-ChangedPathSuites.ps1
+      - tests/Test-ChangedPathMap.ps1
+      - tests/changed-path-suites.psd1
+      - tests/OwnedTestTree.ps1
+      - tests/run-gate.ps1
+      - .github/workflows/changed-path-map.yml
+  pull_request:
+    branches: [main, master]
+    paths:
+      - tests/ChangedPathMap.ps1
+      - tests/Invoke-ChangedPathSuites.ps1
+      - tests/Test-ChangedPathMap.ps1
+      - tests/changed-path-suites.psd1
+      - tests/OwnedTestTree.ps1
+      - tests/run-gate.ps1
+      - .github/workflows/changed-path-map.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Changed-path map check, PowerShell 7 and Windows PowerShell 5.1
+    runs-on: windows-2025
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Test-ChangedPathMap.ps1 under PowerShell 7
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/Test-ChangedPathMap.ps1
+
+      - name: Test-ChangedPathMap.ps1 under Windows PowerShell 5.1
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-ChangedPathMap.ps1
