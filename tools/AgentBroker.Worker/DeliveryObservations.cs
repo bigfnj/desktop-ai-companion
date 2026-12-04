@@ -27,10 +27,10 @@ internal sealed class DeliveryObservations(TimeProvider clock)
     // UUIDs become reusable after store retention. Match the admitted lifetime as well as its routing metadata,
     // without retaining message text, so report-only state cannot attach to a later admission of the same UUID.
     private readonly record struct MessageEpoch(SessionAddress Sender, SessionAddress Recipient, Guid ConversationId,
-        Guid? ReplyTo, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, int RemainingReplies)
+        Guid? ReplyTo, Guid? AmendsMessageId, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, int RemainingReplies)
     {
         internal static MessageEpoch From(BrokerMessage message) => new(message.Sender, message.Recipient,
-            message.ConversationId, message.ReplyTo, message.CreatedAt, message.ExpiresAt, message.RemainingReplies);
+            message.ConversationId, message.ReplyTo, message.AmendsMessageId, message.CreatedAt, message.ExpiresAt, message.RemainingReplies);
     }
     private sealed record BusyObservation(MessageEpoch Epoch, Guid Admission, DateTimeOffset Since, DateTimeOffset LastObservedAt,
         long LastObservedTimestamp)

@@ -125,6 +125,15 @@ internal static class ChannelBridgeChecks
                 "ADMISSION_CHANNEL_WIRE: a restricted message preceding the pushed message remains readable and unpushed");
 
             var acknowledged = await client.CallToolAsync("acknowledge", new { message_id = first.ToString("D"), outcome = "Delivered" });
+            var correction = store.Send(sender.Address, self, Guid.NewGuid(), "Synthetic channel correction", null, 0,
+                brokerId, new LocalSenderAssessment(SenderPrincipal.BrokerToken), first);
+            var linked = await client.NextNotificationAsync(TimeSpan.FromSeconds(10)) ?? throw new IOException("No amendment notification arrived.");
+            var linkedParameters = linked.GetProperty("params");
+            check(linkedParameters.GetProperty("meta").TryGetProperty("amends_message_id", out var reference) && reference.GetString() == first.ToString("D") &&
+                linkedParameters.GetProperty("meta").GetProperty("message_id").GetString() == correction.Message.Id.ToString("D") &&
+                linkedParameters.GetProperty("content").GetString() == correction.Message.Text && !meta.TryGetProperty("amends_message_id", out _),
+                "AMENDMENT_CHANNEL_REFERENCE");
+            await client.CallToolAsync("acknowledge", new { message_id = correction.Message.Id.ToString("D"), outcome = "Delivered" });
             check(!acknowledged.IsError && store.FindReceipt(first) is { Status: MessageStatus.Delivered, Reason: "recipient_receipt" },
                 "acknowledge records the explicit Delivered recipient receipt in the broker");
             var missing = await client.CallToolAsync("acknowledge", new { message_id = Guid.NewGuid().ToString("D") });

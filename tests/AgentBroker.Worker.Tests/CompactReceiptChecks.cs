@@ -20,12 +20,35 @@ internal static class CompactReceiptChecks
         // Age first: the compact checks' retry comparison also depends on readAt, and READ_AT_NOW names that rule.
         await AgeAsync(check);
         await CompactAsync(check);
+        await AmendmentViewsAsync(check);
         ObservationRules(check);
         await BusyDeliveryAsync(check);
     }
 
     private static JsonObject FirstBlock(IEnumerable<ContentBlock> blocks) =>
         JsonNode.Parse(((TextContentBlock)blocks.First()).Text)!.AsObject();
+
+    private static async Task AmendmentViewsAsync(Action<bool, string> check)
+    {
+        await using var fixture = new ToolFixture("amendment-receipts");
+        var sender = fixture.Register("Synthetic author");
+        var reader = fixture.Register("Synthetic reader");
+        var parent = fixture.Tools.Send(sender.Address, reader.Address, Guid.NewGuid(), "First message");
+        Guid id = Guid.NewGuid();
+        var compact = FirstBlock(fixture.Tools.SendTool(sender.Address, reader.Address, id, "Updated date", amendsMessageId: parent.Message.Id));
+        check(compact["message"]?["amendsMessageId"]?.GetValue<Guid>() == parent.Message.Id && compact["message"]?["text"] is null &&
+            fixture.Tools.GetMessageReceipt(id, includeText: true)?.Message is { Text: "Updated date" } viewed && viewed.AmendsMessageId == parent.Message.Id,
+            "AMENDMENT_COMPACT_AND_FULL_REFERENCE");
+        var received = fixture.Tools.ReadInbox(reader.Address).Single(r => r.Message.Id == id);
+        check(received.Message.Text == "Updated date" && received.Message.AmendsMessageId == parent.Message.Id &&
+            fixture.Store.ReadPendingInbox(reader.Address).Entries.Any(r => r.Receipt.Message == received.Message),
+            "AMENDMENT_RECEIVER_INBOX_REFERENCE");
+        string envelope = PeerMessageFormatter.Format(received.Message);
+        using var parsed = JsonDocument.Parse(envelope[(envelope.LastIndexOf('\n') + 1)..]);
+        check(parsed.RootElement.GetProperty("amendsMessageId").GetGuid() == parent.Message.Id &&
+            parsed.RootElement.GetProperty("text").GetString() == "Updated date" &&
+            !PeerMessageFormatter.Format(parent.Message).Contains("amendsMessageId", StringComparison.Ordinal), "AMENDMENT_NATIVE_ENVELOPE_REFERENCE");
+    }
 
     private static async Task CompactAsync(Action<bool, string> check)
     {

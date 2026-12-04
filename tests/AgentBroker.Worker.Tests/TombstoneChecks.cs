@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AgentBroker.Core;
 using AgentBroker.Worker;
 using AgentBroker.Worker.Security;
@@ -434,14 +435,11 @@ internal static class TombstoneChecks
     private static async Task WireAsync(Action<bool, string> check)
     {
         check(Shape(typeof(MessageReceipt)) == Shape(typeof(AgentBrokerRollback104.MessageReceipt)) &&
-            Shape(typeof(BrokerMessage)) == Shape(typeof(AgentBrokerRollback104.BrokerMessage)) &&
             Shape(typeof(SessionAddress)) == Shape(typeof(AgentBrokerRollback104.SessionAddress)) &&
             Shape(typeof(BrokerSession)) == Shape(typeof(AgentBrokerRollback104.BrokerSession)) &&
             Shape(typeof(PeerTrust)) == Shape(typeof(AgentBrokerRollback104.PeerTrust)) &&
             string.Join(",", Enum.GetNames<MessageStatus>()) == string.Join(",", Enum.GetNames<AgentBrokerRollback104.MessageStatus>()),
-            "every record a peer is sent has exactly the 1.0.4 members, so a 1.0.4 peer's disallowed-member reader accepts it");
-        check(Shape(typeof(AgentBrokerRollback104.BrokerMessage)).Contains("Text:String", StringComparison.Ordinal),
-            "WITNESS the record shape comparison sees each member and its type");
+            "peer receipts, addresses, sessions, trust and status retain their 1.0.4 members and types");
         string root = Scratch("tombstone-wire");
         var keys = new List<string>();
         var workers = new List<WorkerApplication>();
@@ -458,6 +456,19 @@ internal static class TombstoneChecks
             Guid id = Guid.NewGuid(), replyId = Guid.NewGuid();
             const string text = "Synthetic federated text 7d03e9 for the receipt comparison.";
             var sentCopy = a.Runtime.Store.Send(sender.Address, recipient.Address, id, text, null, 0, a.Runtime.Store.BrokerId).Message;
+            var strictPeer = new JsonSerializerOptions(JsonSerializerDefaults.Web) {
+                MaxDepth = 16, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+                RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true };
+            var wire = JsonSerializer.SerializeToElement(sentCopy, strictPeer);
+            var downlevel = wire.Deserialize<AgentBrokerRollback104.BrokerMessage>(strictPeer);
+            check(downlevel is not null && JsonElement.DeepEquals(wire, JsonSerializer.SerializeToElement(downlevel, strictPeer)),
+                "the strict 1.0.4 reader round-trips every ordinary peer message member and value");
+            var future = JsonSerializer.SerializeToNode(sentCopy, strictPeer)!.AsObject();
+            future["futureField"] = true;
+            bool refusedExtra = false;
+            try { future.Deserialize<AgentBrokerRollback104.BrokerMessage>(strictPeer); }
+            catch (JsonException error) when (error.Path == "$.futureField") { refusedExtra = true; }
+            check(refusedExtra, "the 1.0.4 reader identifies an unrecognized ordinary wire member");
             await Until(() => b.Runtime.Store.FindReceipt(id) is not null && a.Runtime.Store.FindReceipt(id)?.Status == MessageStatus.Submitted, 15);
             b.Runtime.Store.RecordRecipientReceipt(id, recipient.Address, b.Runtime.Store.BrokerId, MessageStatus.Delivered);
             check(FilesContain(Path.Combine(root, "b", "store"), text) && b.Runtime.Store.FindReceipt(id)?.Message.Text == text,

@@ -82,6 +82,12 @@ try
         Console.WriteLine($"AgentBroker reply lifetime smoke: {passed} assertions passed.");
         return 0;
     }
+    if (args.SequenceEqual(["--amendments-only"]))
+    {
+        passed += AmendmentChecks.Run(root);
+        Console.WriteLine($"AgentBroker amendment smoke: {passed} assertions passed.");
+        return 0;
+    }
     if (args.SequenceEqual(["--reply-receipt-only"]))
     {
         passed += ReplyReceiptChecks.Run(root);
@@ -235,6 +241,7 @@ try
     AuditAtomicReplyRetries();
     passed += ReplyReceiptChecks.Run(root);
     passed += ReplyLifetimeChecks.Run(root);
+    passed += AmendmentChecks.Run(root);
     passed += SenderNoticeChecks.Run(root);
     passed += WaitingMailChecks.Run(root);
     passed += UncertainNoticeChecks.Run(root);

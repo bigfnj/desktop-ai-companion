@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace AgentBroker.Core;
@@ -10,6 +11,9 @@ public sealed partial class BrokerStore
     private bool publicationOnDisk;
     private bool publicationCleanupPending;
     private PublicationBatch? inFlightPublication;
+    private sealed record PrivateFileFingerprint(long Length, byte[] Hash);
+    // A null entry means the store observed an absent file. No entry means its state is unknown.
+    private readonly Dictionary<string, PrivateFileFingerprint?> publishedPrivateFiles = new(StringComparer.Ordinal);
     private string PublicationPath => Path.Combine(Path.GetDirectoryName(path)!, "broker-publishing.json");
 
     public string? SenderVerificationDiagnostic
@@ -25,6 +29,13 @@ public sealed partial class BrokerStore
                     issues.Add("The last admission was saved. New verified mail must wait until AgentBroker can remove broker-publishing.json.");
                 if (evidence.Failure is { } problem)
                     issues.Add($"{problem}. Automatic delivery is paused. Read or acknowledge messages in the inbox.");
+                var amendmentConflict = amendmentConflicts.Values.FirstOrDefault(row => row.ConflictUntil > Now);
+                if (amendmentConflict is not null)
+                {
+                    bool retained = (amendmentConflict.Full?.Message.ExpiresAt ?? amendmentConflict.History?.ExpiresAt) + RecordGrace > Now;
+                    issues.Add($"{IdentityConflict}. A restored message shares an amendment ID. " +
+                        (retained ? $"See {AmendmentFile} for the retained amendment record." : "The amendment record's retention period has ended."));
+                }
                 var conflict = rollbackIds.Values.FirstOrDefault(row => row.Conflict && row.RetainUntil > Now);
                 if (conflict is not null)
                 {
@@ -65,8 +76,9 @@ public sealed partial class BrokerStore
     private bool PreparePublicSnapshot(State next, string temporary)
     {
         var ordinary = next.Messages.Where(r => !r.InPrivateMailbox && !Tombstoned(r)).ToList();
+        ordinary.RemoveAll(r => r.Message.AmendsMessageId.HasValue);
         if (File.Exists(path) && ReferenceEquals(next.Peers, state.Peers) &&
-            ordinary.SequenceEqual(state.Messages.Where(r => !r.InPrivateMailbox))) return false;
+            ordinary.SequenceEqual(state.Messages.Where(r => r.Message.AmendsMessageId is null && !r.InPrivateMailbox))) return false;
         using var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
         JsonSerializer.Serialize(stream, next with { Messages = ordinary }, Json);
         stream.Flush(true);
@@ -86,7 +98,7 @@ public sealed partial class BrokerStore
         var settled = next.Messages.Where(r => r.Status == MessageStatus.Delivered && r.Reason == "reply_receipt" &&
             before.TryGetValue(r.Message.Id, out var previous) && previous.Status != MessageStatus.Delivered)
             .Select(r => r.Message.Id).ToHashSet();
-        var entries = next.Messages.Where(r => r.CanActuate &&
+        var entries = next.Messages.Where(r => r.Message.AmendsMessageId is null && r.CanActuate &&
                 (!before.TryGetValue(r.Message.Id, out var existing) || existing.IncompletePublication))
             .Select(r => new StagedAdmission(r, r.Principal, SenderAdmission.Fingerprint(state.BrokerId, r.Message),
                 r.Message.ReplyTo is Guid parent && settled.Contains(parent))).ToList();
@@ -124,16 +136,17 @@ public sealed partial class BrokerStore
     {
         byte[] data;
         try { data = ReadBounded(PublicationPath); }
-        catch (FileNotFoundException) { return; }
+        catch (FileNotFoundException) { publishedPrivateFiles[PublicationPath] = null; return; }
         var batch = JsonSerializer.Deserialize<PublicationBatch>(data, JournalJson);
         if (batch is not { Version: 1 } || batch.BrokerId != state.BrokerId || batch.Entries is not { Count: > 0 } ||
             batch.Entries.Count > limits.MaximumMessages) throw InvalidPrivateMailbox();
+        publishedPrivateFiles[PublicationPath] = new(data.LongLength, SHA256.HashData(data));
         publicationOnDisk = true;
         var messages = state.Messages.ToList();
         var seen = new HashSet<Guid>();
         foreach (var entry in batch.Entries)
         {
-            if (entry?.Receipt is not { Status: MessageStatus.Accepted } fresh || !ValidReceipt(fresh) ||
+            if (entry?.Receipt is not { Status: MessageStatus.Accepted } fresh || !ValidReceipt(fresh) || fresh.Message.AmendsMessageId.HasValue ||
                 !SenderAdmission.CanActuate(entry.Principal) || !seen.Add(fresh.Message.Id) ||
                 !string.Equals(entry.Identity, SenderAdmission.Fingerprint(state.BrokerId, fresh.Message), StringComparison.Ordinal))
                 throw InvalidPrivateMailbox();
@@ -176,6 +189,7 @@ public sealed partial class BrokerStore
     private void RetirePublication()
     {
         File.Delete(PublicationPath);
+        publishedPrivateFiles[PublicationPath] = null;
         publicationCleanupPending = false;
         publicationOnDisk = false;
         inFlightPublication = null;
@@ -196,7 +210,7 @@ public sealed partial class BrokerStore
         {
             var persisted = JsonSerializer.Deserialize<State>(ReadBounded(path), Json);
             return persisted is not null && persisted.Version == state.Version && persisted.BrokerId == state.BrokerId &&
-                persisted.Peers.SequenceEqual(state.Peers) && persisted.Messages.SequenceEqual(state.Messages.Where(r => !r.InPrivateMailbox));
+                persisted.Peers.SequenceEqual(state.Peers) && persisted.Messages.SequenceEqual(state.Messages.Where(r => r.Message.AmendsMessageId is null && !r.InPrivateMailbox));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
         { return false; }
@@ -222,22 +236,60 @@ public sealed partial class BrokerStore
         return Stored(eligible.Message.Id, null, out _)!;
     }
 
+    private T? ReadPrivateSnapshot<T>(string file, Func<InvalidDataException> invalid) where T : class
+    {
+        FileStream input;
+        try { input = File.OpenRead(file); }
+        catch (FileNotFoundException) { publishedPrivateFiles[file] = null; return null; }
+        using (input)
+        {
+            if (input.Length > maximumStateBytes + (long)limits.MaximumTombstones * MaximumJournalLineBytes) throw invalid();
+            using var hash = SHA256.Create();
+            using var reader = new CryptoStream(input, hash, CryptoStreamMode.Read, leaveOpen: true);
+            var result = JsonSerializer.Deserialize<T>(reader, JournalJson) ?? throw invalid();
+            reader.CopyTo(Stream.Null);
+            publishedPrivateFiles[file] = new(input.Length, hash.Hash!);
+            return result;
+        }
+    }
+
+    private bool OriginalPrivateFileStillPublished(string file)
+    {
+        if (!publishedPrivateFiles.TryGetValue(file, out var previous)) return false;
+        try
+        {
+            using var current = File.OpenRead(file);
+            return previous is not null && current.Length == previous.Length &&
+                SHA256.HashData(current).AsSpan().SequenceEqual(previous.Hash);
+        }
+        catch (FileNotFoundException) { return previous is null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     private void WritePrivateFile<T>(string file, T value)
     {
         string temporary = file + ".next";
         try
         {
+            PrivateFileFingerprint replacement;
             using (var output = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
-                JsonSerializer.Serialize(output, value, JournalJson);
+                using var hash = SHA256.Create();
+                using var writer = new CryptoStream(output, hash, CryptoStreamMode.Write, leaveOpen: true);
+                JsonSerializer.Serialize(writer, value, JournalJson);
+                writer.FlushFinalBlock();
                 output.Flush(true);
+                replacement = new(output.Length, hash.Hash!);
             }
+            CommitStageProbe?.Invoke("private-file-ready");
             try { ReplaceFile(temporary, file); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                reopenRequired = true;
+                // A missing scratch file can mean the replacement took effect before the error.
+                if (!File.Exists(temporary) || !OriginalPrivateFileStillPublished(file)) reopenRequired = true;
                 throw;
             }
+            publishedPrivateFiles[file] = replacement;
         }
         finally
         {

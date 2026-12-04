@@ -15,8 +15,15 @@ public sealed partial class BrokerStore
         IsMailboxOnlyOutbound(receipt) && !IsConflicted(receipt.Message.Id) &&
         (receipt.InPrivateMailbox || evidence.Failure is null);
 
-    private bool MayStartDelivery(MessageReceipt receipt) =>
-        MayDispatch(receipt) || MayForwardMailbox(receipt) && MailboxPeerSupported(receipt.Message.Recipient.BrokerId);
+    private bool MayStartDelivery(MessageReceipt receipt)
+    {
+        if (receipt.Message.AmendsMessageId.HasValue && receipt.Message.Recipient.BrokerId != state.BrokerId &&
+            receipt.Status == MessageStatus.Accepted && receipt.Reason is
+                ("peer_amendment_required" or "amendment_predecessor_unavailable" or "amendment_evidence_unavailable") &&
+            Now - receipt.UpdatedAt < TimeSpan.FromMinutes(1))
+            return false;
+        return MayDispatch(receipt) || MayForwardMailbox(receipt) && MailboxPeerSupported(receipt.Message.Recipient.BrokerId);
+    }
 
     private bool MailboxPeerSupported(Guid peer) =>
         mailboxForwardSupport.TryGetValue(peer, out var observation) &&
@@ -44,12 +51,15 @@ public sealed partial class BrokerStore
         }
     }
 
-    public MessageReceipt? PeerReceiptWithText(Guid id, Guid peer)
+    public MessageReceipt? PeerReceiptWithText(Guid id, Guid peer) => PeerReceiptWithText(id, peer, amendment: false);
+
+    public MessageReceipt? PeerReceiptWithText(Guid id, Guid peer, bool amendment)
     {
         lock (gate)
         {
             var receipt = FindReceiptWithText(id);
             if (receipt is null || IsConflicted(id) || receipt.IncompletePublication) return null;
+            if (receipt.Message.AmendsMessageId.HasValue != amendment) return null;
             // A remote sender already knows its message and may reconcile the recipient's manual acknowledgement.
             // A remote recipient must never retrieve the held outbound text through the old receipt endpoint.
             return receipt.Message.Sender.BrokerId == peer || receipt.Message.Recipient.BrokerId == peer &&

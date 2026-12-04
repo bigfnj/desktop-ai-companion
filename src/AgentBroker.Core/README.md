@@ -26,7 +26,9 @@ request that may already have reached an adapter. Late completion for that revok
 Explicit recipient receipts can reconcile uncertainty; ambiguous native input is never blindly replayed.
 `ReleaseUnsubmittedClaim` is reserved for an adapter's authoritative proof that no model input was
 submitted, including the exact typed native busy guard. It restores the same accepted message/UUID and
-unconsumed submission attempt, or expires it when its deadline passed. Generic failures/timeouts must
+unconsumed submission attempt, or expires it when its deadline passed. For a paired correction, the
+last allowed missing-predecessor reply can instead settle the claim as `Refused` with reason
+`amendment_predecessor_missing_at_peer`. Generic failures/timeouts must
 complete `Uncertain`. Callers must serialize claim/submission/release per message and back off deferred
 claims; this API does not provide a native reservation or an automatic retry loop.
 
@@ -34,7 +36,7 @@ Expired queued/held messages cannot start. An authenticated duplicate retains th
 session disconnection or expiry. Durable receipts are retained until 24 hours after message expiry, then
 removed during journal maintenance. Deduplication is bounded by that retention, not a lifetime guarantee.
 
-A message this broker sent leaves `broker-state.json` once it is `Delivered` or `Refused` and is kept as a
+An ordinary public message this broker sent leaves `broker-state.json` once it is `Delivered` or `Refused` and is kept as a
 tombstone in `broker-tombstones.jsonl`: every field except the text, plus the text's SHA-256. A retry
 carrying the original text recovers the original receipt; any other text collides. `FindReceipt` and
 `Messages` answer a tombstone with an empty `Text`, which real text never is, and `FindReceiptWithText`
@@ -44,7 +46,16 @@ only messages with text, and `MaximumTombstones` bounds tombstones and those mes
 acknowledgement always has room. The journal is appended (tombstone first, then the snapshot without the
 message, so a crash between them leaves the snapshot authoritative), ignores a torn last line, refuses any
 other malformed line, and is compacted once its dead lines outnumber live ones by 4,096. The snapshot keeps
-schema 1 exactly, so a 1.0.4 worker still loads it and loses only the tombstoned IDs.
+schema 1, so a 1.0.4 Worker can read the full ordinary public messages in it. That Worker reports an
+unknown receipt for an ordinary public ID held only in the tombstone journal.
+
+`broker-amendments-v1.json` holds corrections and their later tombstones. Each child refers to its
+predecessor by ID and binds that link to the child's original identity. The store counts corrections
+together with ordinary mail for queue and history limits. The 1.10.16 Worker continues to forward
+ordinary mail after rollback. Full corrections and their tombstones stay on disk through rollback.
+After upgrade the Worker can read records still within retention and deliver an eligible correction
+with its link. Preserve the entire store directory when copying it offline.
+
 Since 1.10.6 the same directory holds the report-only `broker-events.jsonl` (`BrokerEventLog`), rotated once
 to `broker-events.1.jsonl` at 1 MiB. The store appends an `advisory_withheld` line, never message text, after
 a commit that cancels an unadmitted uncertainty advisory because its source settled. A commit that admits

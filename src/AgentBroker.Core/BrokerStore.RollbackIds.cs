@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace AgentBroker.Core;
@@ -12,27 +11,24 @@ public sealed partial class BrokerStore
     private sealed record RollbackIds(int Version, Guid BrokerId, List<RollbackId> Entries);
     private readonly Dictionary<Guid, RollbackId> rollbackIds = new();
     private string ConflictPath => Path.Combine(Path.GetDirectoryName(path)!, ConflictFile);
-    private bool IsConflicted(Guid id) => rollbackIds.TryGetValue(id, out var retained) && retained.Conflict && retained.RetainUntil > Now;
+    private bool IsConflicted(Guid id) =>
+        rollbackIds.TryGetValue(id, out var retained) && retained.Conflict && retained.RetainUntil > Now ||
+        amendmentConflicts.TryGetValue(id, out var amendment) && amendment.ConflictUntil > Now;
 
     private IEnumerable<MessageReceipt> AlternativeMessages() => rollbackIds.Values
         .Where(row => row.PrivateMessage is not null && row.PrivateMessage.Receipt.Message.ExpiresAt + RecordGrace > Now)
-        .Select(row => row.PrivateMessage!.Receipt);
+        .Select(row => row.PrivateMessage!.Receipt)
+        .Concat(amendmentConflicts.Values.Where(row => row.Full?.Message.ExpiresAt + RecordGrace > Now).Select(row => row.Full!));
     private int AlternativeTextCount => AlternativeMessages().Count();
-    private int AlternativeRecordCount => AlternativeTextCount + rollbackIds.Values.Count(row => row.PrivateTombstone?.Receipt.ExpiresAt + RecordGrace > Now);
+    private int AlternativeRecordCount => AlternativeTextCount + rollbackIds.Values.Count(row => row.PrivateTombstone?.Receipt.ExpiresAt + RecordGrace > Now) +
+        amendmentConflicts.Values.Count(row => row.ConflictUntil > Now && !(row.Full?.Message.ExpiresAt + RecordGrace > Now));
     private int AlternativePending(SessionAddress recipient) =>
         AlternativeMessages().Count(r => r.Message.Recipient == recipient && r.Message.ExpiresAt > Now && IsOutstanding(r.Status));
 
     private void LoadRollbackIds()
     {
-        FileStream stream;
-        try { stream = new FileStream(ConflictPath, FileMode.Open, FileAccess.Read, FileShare.Read); }
-        catch (FileNotFoundException) { return; }
-        RollbackIds? saved;
-        using (stream)
-        {
-            if (stream.Length > maximumStateBytes + (long)limits.MaximumTombstones * MaximumJournalLineBytes) throw InvalidPrivateMailbox();
-            saved = JsonSerializer.Deserialize<RollbackIds>(stream, JournalJson);
-        }
+        var saved = ReadPrivateSnapshot<RollbackIds>(ConflictPath, InvalidPrivateMailbox);
+        if (saved is null) return;
         if (saved is not { Version: 1 } || saved.BrokerId != state.BrokerId || saved.Entries is null ||
             saved.Entries.Count > limits.MaximumTombstones) throw InvalidPrivateMailbox();
         foreach (var row in saved.Entries)
@@ -40,8 +36,8 @@ public sealed partial class BrokerStore
             if (row is null || row.Id == Guid.Empty || row.OrdinaryIdentity is not { Length: 64 } || !row.OrdinaryIdentity.All(Uri.IsHexDigit) ||
                 (!row.Conflict || row.PrivateTombstone is not null) && row.PrivateMessage is not null ||
                 !row.Conflict && row.PrivateTombstone is not null ||
-                row.PrivateMessage is { } full && (full.Receipt is null || !ValidReceipt(full.Receipt) || full.Receipt.Message.Id != row.Id) ||
-                row.PrivateTombstone is { } history && (history.Receipt is null || !ValidTombstone(history.Receipt) || history.Receipt.Id != row.Id) ||
+                row.PrivateMessage is { } full && (full.Receipt is null || !ValidReceipt(full.Receipt) || full.Receipt.Message.AmendsMessageId.HasValue || full.Receipt.Message.Id != row.Id) ||
+                row.PrivateTombstone is { } history && (history.Receipt is null || !ValidTombstone(history.Receipt) || history.Receipt.AmendsMessageId.HasValue || history.Receipt.Id != row.Id) ||
                 !rollbackIds.TryAdd(row.Id, row)) throw InvalidPrivateMailbox();
         }
         PruneRollbackIds();

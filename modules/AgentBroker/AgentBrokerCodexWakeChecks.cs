@@ -371,7 +371,11 @@ public sealed partial class AgentBrokerModule
             "CODEX_WAKE_UNKNOWN_KIND_NOT_A_STOP: a current worker's unknown or legacy grant kind is never listed or offered as a stop");
         var unreadable = Attached(Current(true, 1, [], [], false, false, GrantsUnavailable: true));
         var healthy = Attached(Current(true, 1, [], [], false, false, false));
-        check(unreadable.CodexWakeGrantsText() == CodexWakeStopsUnreadable && healthy.CodexWakeGrantsText() == "No chats are stopped.",
+        const string unreadableReason = "saved stops could not be read";
+        string unreadableText = unreadable.CodexWakeGrantsText();
+        check(unreadableText.Contains(unreadableReason, StringComparison.Ordinal) &&
+            unreadableText.Contains("See the Codex line for how to recover", StringComparison.Ordinal) &&
+            healthy.CodexWakeGrantsText() == "No chats are stopped.",
             "CODEX_WAKE_UNREADABLE_NOT_EMPTY: an unreadable stop list says so and points at the recovery, never that no chats are stopped");
 
         // Round 5, Codex's second code review. M: the unreadable list is reported with both switches off too (and on).
@@ -380,7 +384,8 @@ public sealed partial class AgentBrokerModule
         var onUnreadable = Attached(Current(true, 1, [], [], false, false, GrantsUnavailable: true));
         var offHealthy = Attached(Current(false, 1, [], [], false, false, false));
         offHealthy.settings = offHealthy.settings with { CodexQueueWake = false };
-        check(offUnreadable.CodexWakeGrantsText() == CodexWakeStopsUnreadable && onUnreadable.CodexWakeGrantsText() == CodexWakeStopsUnreadable &&
+        check(offUnreadable.CodexWakeGrantsText().Contains(unreadableReason, StringComparison.Ordinal) &&
+            onUnreadable.CodexWakeGrantsText().Contains(unreadableReason, StringComparison.Ordinal) &&
             offHealthy.CodexWakeGrantsText() == "Off.",
             "CODEX_WAKE_UNREADABLE_WHEN_OFF: with both switches off or on, an unreadable stop list is reported, and a healthy one with wake off reads Off.");
         // H1: the lost-reply refresh follows the main list's rules, for Stop and for Allow.
