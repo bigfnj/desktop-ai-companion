@@ -81,10 +81,10 @@ internal static class CodexPinDiagnosticChecks
                 runtime.AdapterErrors["codex-native"].Contains(DesktopCompatibilityProfile.VerifiedVersions, StringComparison.Ordinal),
                 "Real broker runtime exposes the Codex pin rejection with its specific code and installed and verified versions");
             engine.ClearFailure();
-            await UntilAsync(() => !runtime.AdapterErrors.ContainsKey("codex-native") &&
-                store.Directory().Any(session => session.Adapter == "codex-native"),
+            using var recoveryDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            check(await WorkerTestWait.MetAsync(() => !runtime.AdapterErrors.ContainsKey("codex-native") &&
+                store.Directory().Any(session => session.Adapter == "codex-native"), recoveryDeadline.Token, pollMilliseconds: 20),
                 "CODEX_PIN_WAIT_RECOVERY: supported discovery did not clear the error and list the Codex session");
-            check(true, "Real broker runtime clears the stale Codex pin diagnostic when supported discovery succeeds");
         }
         finally
         {

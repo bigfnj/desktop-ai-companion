@@ -83,7 +83,8 @@ internal static class ObservationPruningChecks
             runtime.DeliverySettled = (id, _) => { if (id == messageId) settled.TrySetResult(); };
             var sent = store.Send(sender.Address, adapter.Address!, messageId, "Synthetic typed busy episode.", null, 0,
                 store.BrokerId);
-            await settled.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            await WorkerTestWait.WithinAsync(settled.Task,
+                "BUSY_CENSUS_WAIT_SETTLED: the busy delivery did not settle", seconds: 4);
             DateTimeOffset? BusySince() => runtime.View(store.FindReceipt(sent.Message.Id)!).BusySince;
             check(BusySince() is not null, "BUSY_CENSUS_RUNTIME_TYPED: actual native deferral starts the receipt's busy observation");
             adapter.Mode = 1;

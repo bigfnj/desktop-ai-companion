@@ -178,6 +178,8 @@ def mutation_artifact(source: str) -> str:
 # --existing-tests-only measured 988 (exit 0) on the lane's build.
 # The 48 Codex provenance checks and two late-directory checks brought the existing subset to 1038.
 # The broker API lane measured 1065. The post-1.15.0 --existing-tests-only run measured 1066.
+# The Worker pin rose to 1068 at 77f9d83d and 1070 at 6e3aafcc. F-A85/F-A87
+# slot01 on 60d56884 measured 1075 in both baseline and restored --existing-tests-only runs.
 # Test-AgentBroker.ps1 checks the full Worker's existing-suite marker against the same pin.
 EXISTING_COUNTS = json.loads(Path(__file__).with_name("agentbroker-pin-existing-counts.json").read_text(encoding="utf-8"))
 FOCUSED_COUNTS = {"worker": 92, "desktop": 23}  # desktop 15 -> 23: installed-version image-mismatch witnesses and layout controls

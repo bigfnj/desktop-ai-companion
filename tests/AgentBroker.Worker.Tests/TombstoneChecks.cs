@@ -559,7 +559,7 @@ internal static class TombstoneChecks
     private static string LanEndpoint(WorkerApplication worker) =>
         worker.Application.Urls.Single(url => url.StartsWith("https://", StringComparison.Ordinal)) + "/";
 
-    // Returns at the deadline without throwing: the check after it then fails with its own label.
+    // A missed deadline throws with the label supplied by this wait's caller.
     private static Task Until(Func<bool> condition, int seconds, string failure) =>
         WorkerTestWait.UntilAsync(condition, failure, seconds, pollMilliseconds: 100);
 

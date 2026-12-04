@@ -50,10 +50,9 @@ internal static partial class RuntimeLifecycleChecks
                     AgentBroker.Worker.Federation.PeerDirectoryPolicy.ListingMaximumSessions) && late.Sessions.Count == 1 &&
                     late.Sessions[0].Address.BrokerId == late.BrokerId && !late.Sessions[0].IsPrivate && late.Sessions[0].LeaseUntil > DateTimeOffset.UtcNow),
                 "RUNTIME_DIRECTORY_LATE_WITNESS: every abandoned lookup completes late with a live public session of its own peer");
-            await federation.DrainAsync();
+            check(await federation.DrainAsync(), SlowDirectoryFederation.WaitActive);
             check(heldWriter.IsCompletedSuccessfully && heldWriter.Result,
                 "RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER: a late writer still running 300 ms after its lookup completed has finished before the directory is compared");
-            check(federation.Active == 0, "late transport completions drain");
             check(System.Text.Json.JsonSerializer.Serialize(directory) == published,
                 "RUNTIME_DIRECTORY_LATE_IMMUTABLE: late peer completions do not alter the already published directory");
             federation.UnavailablePeersReturnEmpty = true;
@@ -1565,22 +1564,26 @@ internal static partial class RuntimeLifecycleChecks
         // The abandoned lookups and their synchronous continuations already finished inside ReleasePending; this waits for the
         // counter and for every other lookup task (a cancelled ready-peer lookup ends on its own). A continuation the runtime
         // queued to the thread pool is not joined here or anywhere else in this fixture.
-        internal async Task DrainAsync()
+        internal const string WaitActive = "RUNTIME_DRAIN_WAIT_ACTIVE: peer directory lookups remained active";
+        internal async Task<bool> DrainAsync()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            string failure = "RUNTIME_DRAIN_ACTIVE: peer directory lookups remained active";
+            if (!await WorkerTestWait.MetAsync(() => Active == 0, deadline.Token, pollMilliseconds: 10)) return false;
             try
             {
-                while (Active != 0) await Task.Delay(10, deadline.Token);
-                failure = "RUNTIME_DRAIN_TASKS: released lookup tasks did not finish";
                 await Task.WhenAll(lookups.Select(lookup => lookup.ContinueWith(_ => { }, CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default))).WaitAsync(deadline.Token);
+                return true;
             }
             catch (OperationCanceledException error) when (deadline.IsCancellationRequested)
             {
-                throw new InvalidOperationException(failure, error);
+                throw new InvalidOperationException("RUNTIME_DRAIN_WAIT_TASKS: released lookup tasks did not finish", error);
             }
         }
-        public async ValueTask DisposeAsync() { ReleasePending(); await DrainAsync(); }
+        public async ValueTask DisposeAsync()
+        {
+            ReleasePending();
+            if (!await DrainAsync()) throw new InvalidOperationException(WaitActive);
+        }
     }
 }

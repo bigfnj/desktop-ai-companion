@@ -2565,6 +2565,57 @@ WITNESSES += tuple(
     for name, file, original, mutant, label in V1109_CASES
 )
 EXPECTED_COUNTS.update({("worker", V1109_GROUP): 72})
+
+
+def observe_live_controller(observer: str) -> tuple:
+    # Keep the fixture's image comparison and PID. Only the selected test observer
+    # gets a wait-only handle for the controller, which is still alive at assertion time.
+    return (
+        ("private sealed class ObservedChild : IDisposable",
+         "private sealed class ObservedChild(bool observeController = false) : IDisposable", 1),
+        ("if (DuplicateHandle(currentProcess, child, currentProcess, out var copy, synchronize, false, 0))",
+         "using var controller = Process.GetCurrentProcess();\n"
+         "                if (DuplicateHandle(currentProcess, observeController ? controller.SafeHandle : child, "
+         "currentProcess, out var copy, synchronize, false, 0))", 1),
+        (observer + " = new ObservedChild()", observer + " = new ObservedChild(true)", 1),
+    )
+
+
+_wake_fixture = "tests/AgentBroker.Worker.Tests/CodexProvenanceChecks.cs"
+_queue_wait_group = ("--codex-queue-only",)
+_wire_wait_group = ("--tombstone-case", "wire")
+# F-A85/F-A87 slot01 on 60d56884, measured before and after the fixture controls.
+EXPECTED_COUNTS.update({("worker", _queue_wait_group): 13, ("worker", _wire_wait_group): 7})
+WITNESSES += (
+    Witness("fa87-natural-child-unobserved", _wake_fixture, "worker", V1109_GROUP,
+            (("deadlineChild.CompareAndObserve);", "CodexImageFile.Compare);", 1),),
+            "CODEX_WAKE_DEADLINE_CHILD: the verified deadline fixture was observed before resume"),
+    # Both REAPED checks guard the ordering in CodexNoticeProcess.ObserveAsync (lines 120-121):
+    # TimedOut is returned only after the same process object has signalled.
+    Witness("fa87-natural-wrong-live-handle", _wake_fixture, "worker", V1109_GROUP,
+            observe_live_controller("deadlineChild"),
+            "CODEX_WAKE_DEADLINE_REAPED: the observed deadline fixture has exited when the run returns"),
+    Witness("fa87-cancel-wrong-live-handle", _wake_fixture, "worker", V1109_GROUP,
+            observe_live_controller("cancelledChild"),
+            "CODEX_WAKE_CANCEL_REAPED: the observed cancelled fixture has exited when the run returns"),
+    Witness("fa87-slow-entry-marker-withheld", _wake_fixture, "worker", V1109_GROUP,
+            (("File.Move(writing, ready, overwrite: true);",
+              "if (thread != Slow) File.Move(writing, ready, overwrite: true);", 1),),
+            "CODEX_WAKE_CANCEL_ENTERED: the observed fixture published its own PID before cancellation"),
+    Witness("fa87-wrong-cancel-result", "tools/AgentBroker.Worker/Adapters/CodexNoticeProcess.cs", "worker", V1109_GROUP,
+            (("if (wait != 0) return new(CodexQueueRunState.TimedOut",
+              "if (wait == WaitHandle.WaitTimeout) return new(CodexQueueRunState.TimedOut", 1),),
+            "CODEX_WAKE_CANCEL_STATE: cancelling the running fixture returns TimedOut"),
+    Witness("fa85-async-queue-unmet", "tests/AgentBroker.Worker.Tests/CodexQueueChecks.cs", "worker", _queue_wait_group,
+            (("await UntilAsync(async () => (await ReceiptAsync(client, message.Id)).Status == MessageStatus.Submitted,",
+              "await UntilAsync(async () => (await ReceiptAsync(client, message.Id)).Status == MessageStatus.Expired,", 1),),
+            "CODEX_QUEUE_WAIT_SUBMITTED: the idle retry did not reach Submitted"),
+    Witness("fa85-wire-forward-unmet", "tests/AgentBroker.Worker.Tests/TombstoneChecks.cs", "worker", _wire_wait_group,
+            (("await Until(() => b.Runtime.Store.FindReceipt(id) is not null && a.Runtime.Store.FindReceipt(id)?.Status == MessageStatus.Submitted,",
+              "await Until(() => b.Runtime.Store.FindReceipt(id) is not null && a.Runtime.Store.FindReceipt(id)?.Status == MessageStatus.Uncertain,", 1),),
+            "TOMBSTONE_WAIT_FORWARD: the recipient did not receive the message or the sender did not record Submitted"),
+)
+
 WITNESSES += (
     Witness("v1109-unconfirmed-termination", "tools/AgentBroker.Worker/Adapters/CodexNoticeProcess.cs",
             "worker", V1109_GROUP,

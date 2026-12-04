@@ -182,8 +182,13 @@ internal static class CodexProvenanceChecks
         using var afterStart = new CancellationTokenSource();
         var running = CodexNoticeProcess.RunAsync(image, Slow, home, cwd, TimeSpan.FromSeconds(18), afterStart.Token,
             cancelledChild.CompareAndObserve);
-        bool entered = SpinWait.SpinUntil(() => File.Exists(ran), 5000) &&
-            uint.TryParse(File.ReadAllText(ran), out uint markerPid) && cancelledChild.Seen && markerPid == cancelledChild.ProcessId;
+        bool entered;
+        try
+        {
+            entered = SpinWait.SpinUntil(() => File.Exists(ran), 5000) &&
+                uint.TryParse(File.ReadAllText(ran), out uint markerPid) && cancelledChild.Seen && markerPid == cancelledChild.ProcessId;
+        }
+        catch (IOException) { entered = false; }
         afterStart.Cancel();
         bool responded = await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(4))) == running;
         var stopped = await running;

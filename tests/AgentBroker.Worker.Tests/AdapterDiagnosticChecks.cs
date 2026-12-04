@@ -15,6 +15,8 @@ internal static class AdapterDiagnosticChecks
             var adapter = new MixedAdapter();
             await using var runtime = new BrokerRuntime(store, federation, [adapter]);
             runtime.Start(default);
+            await UntilAsync(() => adapter.Calls >= 1,
+                "AdapterDiagnosticChecks.cs: WAIT_FIRST_DISCOVERY_PASS: the runtime did not call the adapter's discovery method");
             await UntilAsync(() => runtime.AdapterErrors.ContainsKey(adapter.Id),
                 "AdapterDiagnosticChecks.cs: WAIT_COMPLETED_DISCOVERY_ERROR: the completed discovery pass did not publish its adapter error");
             check(runtime.AdapterErrors.TryGetValue(adapter.Id, out string? error) &&
