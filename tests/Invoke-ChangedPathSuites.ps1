@@ -22,7 +22,8 @@
 
     FAIL LOUD on the map's own problems, whatever the range: a tracked path nothing places, a path placed by blanket
     rules alone that the table's BlanketOnly list leaves out, a pinned (Expect) placement that no longer holds, a
-    degraded derivation, a gate step no suite runs, an unused hand rule, a reader no suite runs. Each is printed as a
+    degraded derivation, a gate step no suite runs, an unused hand rule, a reader no suite runs, or a map that could
+    not be derived at all (MAP-NOT-DERIVED, with the first line of the reason). Each is printed as a
     PATHMAP-PROBLEM line naming its path, rule or step; the selection is unchanged, the selected suites still run, and
     the run then exits 1. They are the lines tests\Test-ChangedPathMap.ps1's live case fails on, so the lane that causes
     one is told, not the next person to touch the selector.

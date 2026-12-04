@@ -1408,8 +1408,12 @@ function Get-PathMapDecision([string]$RepoRoot, [string]$Base) {
     $map = $null
     try { $map = Get-ChangedPathMap $RepoRoot }
     catch {
-        $decision = New-PathMapDecision $null 'full' ('the map could not be derived: ' + $_.Exception.Message)
+        $message = [string]$_.Exception.Message
+        $decision = New-PathMapDecision $null 'full' ('the map could not be derived: ' + $message)
         $decision.Range = $range
+        # A map that was not derived was not checked, so it is a problem: the run fails, -ListOnly included, rather than
+        # passing on a map it could not judge.
+        $decision.Problems = @('MAP-NOT-DERIVED the map could not be derived, so it was not checked: ' + $message.Split([char]10)[0].TrimEnd([char]13))
         return $decision
     }
     # Assigned, not wrapped in @(): the function returns its list as one object.

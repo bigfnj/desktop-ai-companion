@@ -766,6 +766,25 @@ try {
         if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
         Write-CaseResult 'runner-docs-only-stays-green' $problems ('exit ' + $run.Exit + ' ran [' + ($markers -join ',') + ']')
     }
+    if (Test-Wanted 'runner-red-when-map-not-derived') {
+        # A table the library refuses (two suites share an id) leaves no map: the answer is the full set, and since
+        # nothing was checked the run fails, -ListOnly included, naming the reason instead of passing (lead, after R1).
+        Reset-Fixture $base
+        Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("@{ Id = 'data'; Entries", "@{ Id = 'tool'; Entries")
+        $problemLine = '\APATHMAP-PROBLEM MAP-NOT-DERIVED the map could not be derived, so it was not checked: the suite id tool appears twice\z'
+        $listed = Invoke-FixtureChild $fixtureRunner @('-Base', $base, '-ListOnly')
+        $run = Invoke-FixtureChild $fixtureRunner @('-Base', $base)
+        $problems = @()
+        if ($listed.Exit -ne 1) { $problems += ('-ListOnly exit ' + $listed.Exit + ', expected 1') }
+        if ((Test-Lines $listed '\APATHMAP-SCOPE=full reason=the map could not be derived: the suite id tool appears twice\z') -ne 1) { $problems += 'no full scope naming the reason' }
+        if ((Test-Lines $listed $problemLine) -ne 1) { $problems += '-ListOnly: no PATHMAP-PROBLEM line names the reason' }
+        if (@(Get-Markers $listed).Count -gt 0) { $problems += '-ListOnly ran suites' }
+        if ($run.Exit -ne 1) { $problems += ('full run exit ' + $run.Exit + ', expected 1') }
+        if ((Test-Lines $run $problemLine) -ne 1) { $problems += 'full run: no PATHMAP-PROBLEM line names the reason' }
+        if ((Test-Lines $run '\APATHMAP-FAILURE the map: MAP-NOT-DERIVED .*the suite id tool appears twice\z') -ne 1) { $problems += 'full run: no PATHMAP-FAILURE line for the map' }
+        if ($problems.Count -gt 0) { foreach ($line in ($listed.Lines + $run.Lines)) { Write-Output ('  child: ' + $line) } }
+        Write-CaseResult 'runner-red-when-map-not-derived' $problems ('list-only exit ' + $listed.Exit + ', full exit ' + $run.Exit)
+    }
     if (Test-Wanted 'only-filter-names-no-case') {
         # This file with an -Only that names no case must fail and name the filter, not pass having checked nothing
         # (review R6).
