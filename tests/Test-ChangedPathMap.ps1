@@ -34,6 +34,8 @@
     one 'CASE <id> PASS|FAIL' line per case, and 'ChangedPathMapChecks=<n> failed=<m>'. Throws after the last case when
     any failed, and removes the scratch repository either way.
 
+    -Workflow points the case unfiltered-problems-workflow at another copy of .github/workflows/changed-path-map-problems.yml
+    (a mutation run hands in a mutant); that case reads the file's text, with no fixture, and runs unless -LiveOnly.
     -Library and -Runner point at other copies (a mutation run hands in a mutant). -LiveOnly and -FixtureOnly run one
     half; -RepoRoot points the live half at another repository (the fixture's coverage case runs this file that way).
     -Only runs the named fixture cases, for iterating; a real run takes them all. A name that matches no case fails the
@@ -48,6 +50,7 @@ param(
     [string]$Library = '',
     [string]$Runner = '',
     [string]$RepoRoot = '',
+    [string]$Workflow = '',
     [switch]$LiveOnly,
     [switch]$FixtureOnly,
     [string[]]$Only = @()
@@ -62,6 +65,8 @@ if ([string]::IsNullOrEmpty($RepoRoot)) { $RepoRoot = Split-Path -Parent $PSScri
 $Library = [IO.Path]::GetFullPath($Library)
 $Runner = [IO.Path]::GetFullPath($Runner)
 $RepoRoot = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
+if ([string]::IsNullOrEmpty($Workflow)) { $Workflow = Join-Path $RepoRoot '.github\workflows\changed-path-map-problems.yml' }
+$Workflow = [IO.Path]::GetFullPath($Workflow)
 foreach ($required in @($Library, $Runner)) {
     if (-not [IO.File]::Exists($required)) { throw ('Test-ChangedPathMap.ps1: no file at ' + $required) }
 }
@@ -139,6 +144,38 @@ if ($LiveOnly) {
     return
 }
 
+# Every case id this run offered, wanted or not, so an -Only name that matches none fails the run (review R6). Defined
+# before the first case that is not a fixture case.
+$offeredCases = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+function Test-Wanted([string]$Id) {
+    [void]$script:offeredCases.Add($Id)
+    return ($script:Only.Count -eq 0 -or $script:Only -contains $Id)
+}
+
+# ---- source: the CI job that fails on the map's problems for every push and pull request (review T1) ----
+if (Test-Wanted 'unfiltered-problems-workflow') {
+    $workflowProblems = @()
+    $workflowObserved = 'no file'
+    if (-not [IO.File]::Exists($Workflow)) { $workflowProblems += ('no workflow at ' + $Workflow) }
+    else {
+        Write-Output ('WORKFLOW=' + $Workflow + ' SHA256=' + (Get-FileSha256 $Workflow))
+        $workflowLines = @([IO.File]::ReadAllLines($Workflow))
+        $workflowObserved = '' + $workflowLines.Count + ' lines'
+        # The condition is an absence: a paths or paths-ignore key anywhere filters the trigger, and a lane that adds a
+        # file under no filtered path would then land its problem on master unchecked.
+        $filters = @($workflowLines | Where-Object { $_ -match '\A\s*-?\s*(?:paths|paths-ignore|branches-ignore)\s*:' })
+        if ($filters.Count -gt 0) { $workflowProblems += ('a filter on the trigger: ' + $filters[0].Trim()) }
+        foreach ($eventName in @('push', 'pull_request')) {
+            if (@($workflowLines | Where-Object { $_ -cmatch ('\A  ' + $eventName + ':\s*\z') }).Count -ne 1) { $workflowProblems += ('no ' + $eventName + ' trigger') }
+        }
+        if (@($workflowLines | Where-Object { $_ -cmatch '\A    branches: \[main, master\]\s*\z' }).Count -ne 2) { $workflowProblems += 'push and pull_request do not both name main and master' }
+        if (@($workflowLines | Where-Object { $_ -cmatch '\A\s+run: pwsh -NoProfile -File tests/Invoke-ChangedPathSuites\.ps1 -ListOnly\s*\z' }).Count -ne 1) {
+            $workflowProblems += 'no step runs tests/Invoke-ChangedPathSuites.ps1 -ListOnly (with no -Base, so it needs no history)'
+        }
+    }
+    Write-CaseResult 'unfiltered-problems-workflow' $workflowProblems $workflowObserved
+}
+
 # ---- fixture ----
 $parent = Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts'
 $scratch = Join-Path $parent ('changed-path-map-' + [guid]::NewGuid().ToString('N'))
@@ -199,13 +236,6 @@ function New-FixtureProject([string[]]$Items) {
     # A project file with one ItemGroup holding the given item elements.
     $lines = @('<Project Sdk="Microsoft.NET.Sdk">', '  <ItemGroup>') + @($Items | ForEach-Object { '    ' + $_ }) + @('  </ItemGroup>', '</Project>', '')
     return ($lines -join "`n")
-}
-
-# Every case id this run offered, wanted or not, so an -Only name that matches none fails the run (review R6).
-$offeredCases = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-function Test-Wanted([string]$Id) {
-    [void]$script:offeredCases.Add($Id)
-    return ($script:Only.Count -eq 0 -or $script:Only -contains $Id)
 }
 
 function Test-DecisionCase([string]$Id, [string]$Reset, [string]$Base, [scriptblock]$Arrange, [string]$Scope,
@@ -778,6 +808,7 @@ try {
         if ($listed.Exit -ne 1) { $problems += ('-ListOnly exit ' + $listed.Exit + ', expected 1') }
         if ((Test-Lines $listed '\APATHMAP-SCOPE=full reason=the map could not be derived: the suite id tool appears twice\z') -ne 1) { $problems += 'no full scope naming the reason' }
         if ((Test-Lines $listed $problemLine) -ne 1) { $problems += '-ListOnly: no PATHMAP-PROBLEM line names the reason' }
+        if ((Test-Lines $listed '\APATHMAP-SELECTED=FULL \(') -ne 1) { $problems += '-ListOnly: PATHMAP-SELECTED does not say FULL (review T4)' }
         if (@(Get-Markers $listed).Count -gt 0) { $problems += '-ListOnly ran suites' }
         if ($run.Exit -ne 1) { $problems += ('full run exit ' + $run.Exit + ', expected 1') }
         if ((Test-Lines $run $problemLine) -ne 1) { $problems += 'full run: no PATHMAP-PROBLEM line names the reason' }

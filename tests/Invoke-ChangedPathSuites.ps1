@@ -39,7 +39,7 @@
         PATHMAP-SCOPE=<partial|full> reason=<text>
         PATHMAP-CHANGED <path> -> <suites|FULL (...)|ALWAYS-ONLY>      (the first 200)
         PATHMAP-SUITE <id> selected=<yes|no> why=<text>
-        PATHMAP-SELECTED=<ids in gate order>
+        PATHMAP-SELECTED=<ids in gate order, or FULL (...) when there is no suite table>
         PATHMAP-PROBLEM <problem naming its path, rule or step>         (one per problem in the map)
         PATHMAP-PROBLEMS=<n> <text>                                     (when there is any)
     The exit code is 0 for either answer (the answer is the PATHMAP-SCOPE line), and 1 when the map has a problem.
@@ -127,7 +127,9 @@ if ($null -ne $table) {
         Write-Output ('PATHMAP-SUITE ' + $suite.Id + ' selected=' + $(if ($isSelected) { 'yes' } else { 'no' }) + ' why=' + $reason)
     }
 }
-Write-Output ('PATHMAP-SELECTED=' + (@($decision.Selected) -join ','))
+# With no map there is no table to name the suites, so a full answer says so rather than print an empty list (review T4).
+if ($decision.Scope -eq 'full' -and $null -eq $table) { Write-Output 'PATHMAP-SELECTED=FULL (every suite; the suite table could not be read, so none is named)' }
+else { Write-Output ('PATHMAP-SELECTED=' + (@($decision.Selected) -join ',')) }
 # The map's problems, every one naming its path (review R1). They leave the selection as it is: the selected suites still
 # run, and the run fails after them, so the lane that caused a problem is the one told.
 $problems = @($decision.Problems)

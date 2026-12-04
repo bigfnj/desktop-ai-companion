@@ -1,0 +1,32 @@
+name: changed-path-map-problems
+
+# Every push and pull request to main or master, with no paths filter: lists the changed-path map's problems for the
+# commit and fails on any. A lane that adds a file the map does not place and runs only tests/run-gate.ps1 is told here,
+# before the file lands; changed-path-map.yml checks the selector's own rules, and only when its files change (review T1
+# of N-tests-changed-path-map-01). No -Base, so the runner reads no range and needs no history beyond this commit.
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  problems:
+    name: Changed-path map problems
+    runs-on: windows-2025
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: List the map's problems (exit 1 on any)
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/Invoke-ChangedPathSuites.ps1 -ListOnly

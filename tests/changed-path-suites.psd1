@@ -241,7 +241,10 @@
         }
         @{
             Name   = 'shimeji-parity-oracle'
-            Paths  = @('tools/ShimejiParity/**')
+            # By file type, not the whole folder (review T3): a .ps1 here is left to every-powershell-script alone, so a
+            # new script is judged by BlanketOnly like any other, and a new file type is UNMAPPED until placed on purpose.
+            Paths  = @('tools/ShimejiParity/**/*.java', 'tools/ShimejiParity/**/*.js', 'tools/ShimejiParity/**/*.json',
+                       'tools/ShimejiParity/**/*.md', 'tools/ShimejiParity/**/*.py')
             Select = @('ALWAYS-ONLY')
             Reason = 'the Java oracle, its verifiers and the recording tools run only in the parity lane; the files a gate script does name (the comparer, the scenario packs) are placed by the derivation first, and the policy folder the host reads is placed by shimeji-parity-policy'
         }
@@ -253,9 +256,9 @@
         }
         @{
             Name   = 'changed-path-map-workflow'
-            Paths  = @('.github/workflows/changed-path-map.yml')
+            Paths  = @('.github/workflows/changed-path-map.yml', '.github/workflows/changed-path-map-problems.yml')
             Select = @('changed-path-map')
-            Reason = 'only CI reads it, to run tests/Test-ChangedPathMap.ps1; running that check is the nearest local test of a change to it'
+            Reason = 'only CI reads them, to run tests/Test-ChangedPathMap.ps1 and the runner''s -ListOnly; that check, whose case unfiltered-problems-workflow reads the second, is the nearest local test of a change to them'
         }
         @{
             Name   = 'manual-probes'
@@ -282,6 +285,10 @@
         'tests/Test-InstallerCompilerEnvironment.ps1'
         'tests/module-window-soak.ps1'
         'tools/AgentBroker.McpTransportProbe/AgentBroker.McpTransportProbe.csproj'
+        # Run only in the parity lane; judged here since shimeji-parity-oracle stopped matching .ps1 (review T3).
+        'tools/ShimejiParity/oracle/Invoke-Oracle.ps1'
+        'tools/ShimejiParity/oracle/Test-OracleIsolation.ps1'
+        'tools/ShimejiParity/oracle/Test-OraclePaths.ps1'
         'tools/agentbroker/Get-CodexTransportSummary.ps1'
         'tools/agentbroker/Inspect-CodexCodeEngine.ps1'
         'tools/agentbroker/Measure-TestArtifacts.ps1'
