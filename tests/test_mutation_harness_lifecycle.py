@@ -191,7 +191,8 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
     def test_mutate_selftest_guards_serializes_the_aibrain_hotkey_across_processes(self):
         context = multiprocessing.get_context("spawn")
         suffix = uuid.uuid4().hex
-        name = "Local\\DesktopAICompanion.SelfTest.CtrlAltF24." + suffix
+        resource = self.harness.desktop_resource("--aibrain-selftest")
+        name = resource + "." + suffix
         with tempfile.TemporaryDirectory() as held, tempfile.TemporaryDirectory() as contender, _keep_mutex_object(name):
             second_tests = Path(held, "checkout", "tests").resolve()
             second_tests.mkdir(parents=True)
@@ -211,7 +212,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                 # Check contention immediately while the first command waits for us to release it.
                 report, why, leak = _catalogue_probe(self.harness, "--aibrain-selftest", contender, suffix, 0)
                 self.assertIsNone(report, "mutate-selftest-guards.py launched a second process sharing Ctrl+Alt+F24")
-                self.assertIn("CtrlAltF24", why)
+                self.assertIn(resource, why)
                 self.assertIsNone(leak)
                 self.assertFalse(Path(contender, "launched").exists())
                 other = _catalogue_probe(self.harness, "--module-selftest=aibrain", contender, suffix, 0)
@@ -235,6 +236,10 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Abandonment belongs to a Windows mutex.")
     def test_abandoned_desktop_mutex_warns_and_allows_the_next_run(self):
         name = "Local\\DesktopAICompanion.Test.Abandoned." + uuid.uuid4().hex
+        quiet = io.StringIO()
+        with contextlib.redirect_stderr(quiet), self.harness.session_mutex(name + ".normal", 0) as acquired:
+            self.assertTrue(acquired)
+        self.assertEqual(quiet.getvalue(), "", "mutation_desktop_lock.py warned on an ordinary acquisition")
         with _keep_mutex_object(name):
             owner = multiprocessing.get_context("spawn").Process(target=_exit_owning_mutex, args=(name,))
             owner.start()
