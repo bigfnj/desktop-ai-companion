@@ -101,6 +101,9 @@ internal static class AmendmentChecks
         CheckRestrictedStorage();
         CheckPartialPrivateWrite();
         CheckPartialStagedWrite();
+        CheckLocalEvidenceOutage();
+        CheckMissingPeerReplies();
+        CheckPeerRetention();
         CheckEvidenceRecovery();
         CheckProofWriteFailure();
         CheckNoticeRecovery();
@@ -195,7 +198,11 @@ internal static class AmendmentChecks
                     File.ReadAllBytes(publicPath).SequenceEqual(publicBefore), "AMENDMENT_PARTIAL_PRIVATE_WRITE_REQUIRES_REOPEN");
             }
             using var reopened = new BrokerStore(directory, clock: clock);
-            Check(reopened.FindReceipt(ordinary.Id) is null && reopened.FindReceipt(correction.Id) is null,
+            using var saved = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "broker-amendments-v1.json")));
+            bool prunedOnDisk = !saved.RootElement.GetProperty("Rows").EnumerateArray().Any(row =>
+                row.GetProperty("Id").GetGuid() == correction.Id);
+            Check(prunedOnDisk && !File.ReadAllText(Path.Combine(directory, "broker-private-mail.json")).Contains(ordinary.Text) &&
+                reopened.FindReceipt(ordinary.Id) is null && reopened.FindReceipt(correction.Id) is null,
                 "AMENDMENT_PARTIAL_PRIVATE_WRITE_RECOVERS");
         }
 
@@ -234,8 +241,9 @@ internal static class AmendmentChecks
                     File.ReadAllBytes(privatePath).SequenceEqual(privateBefore), "AMENDMENT_PARTIAL_STAGED_WRITE_REQUIRES_REOPEN");
             }
             using var reopened = new BrokerStore(directory, clock: clock);
-            Check(reopened.FindReceipt(correction.Id)?.Status == MessageStatus.Expired &&
-                reopened.FindReceipt(ordinary.Id) is { InPrivateMailbox: true, CanActuate: false } recovered && recovered.Message == ordinary,
+            Check(!File.Exists(publication) && reopened.FindReceipt(correction.Id)?.Status == MessageStatus.Expired &&
+                reopened.FindReceipt(ordinary.Id) is { InPrivateMailbox: true, IncompletePublication: true, CanActuate: false,
+                    Reason: SenderAdmission.IncompleteReason } recovered && recovered.Message == ordinary,
                 "AMENDMENT_PARTIAL_STAGED_WRITE_RECOVERS");
         }
 
@@ -252,6 +260,100 @@ internal static class AmendmentChecks
         {
             try { _ = store.BrokerId; return false; }
             catch (IOException error) { return error.Message == "Reopen the broker store to recover an interrupted publication."; }
+        }
+
+        void CheckLocalEvidenceOutage()
+        {
+            string directory = Path.Combine(root, "amendment-local-evidence-outage");
+            using var store = new BrokerStore(directory, clock: clock);
+            var author = Participant(store, "local-author"); var reader = Participant(store, "local-reader");
+            store.Register(author); store.Register(reader);
+            var original = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Local original").Message;
+            var id = Guid.NewGuid();
+            using (File.Open(Path.Combine(directory, "broker-admission.jsonl"), FileMode.Open, FileAccess.Read, FileShare.None))
+                Refused("amendment_evidence_unavailable", () => Send(store, author.Address, reader.Address, id, "Local correction", original.Id),
+                    "AMENDMENT_LOCAL_EVIDENCE_OUTAGE_REFUSED");
+            Check(store.FindReceipt(id) is null && !File.Exists(Path.Combine(directory, "broker-amendments-v1.json")) &&
+                Send(store, author.Address, reader.Address, id, "Local correction", original.Id) is { CanActuate: true } retry &&
+                retry.Message.Id == id && retry.Message.AmendsMessageId == original.Id,
+                "AMENDMENT_LOCAL_EVIDENCE_RECOVERY_ADMITS_SAME_ID");
+        }
+
+        void CheckMissingPeerReplies()
+        {
+            string directory = Path.Combine(root, "amendment-missing-replies");
+            var peer = new PeerTrust(Guid.NewGuid(), "Synthetic peer", "https://192.0.2.3/", new string('B', 64), clock.GetUtcNow());
+            var remote = new SessionAddress(peer.BrokerId, "remote-reader", Guid.NewGuid());
+            BrokerMessage parent, pending;
+            MessageReceipt PeerAnswer(BrokerStore store, BrokerMessage correction, string reason)
+            {
+                store.ObserveMailboxPeer(store.CapturePeerAuthorization(peer)!, true);
+                var claim = store.BeginDeliveryClaim();
+                if (claim?.Message != correction || !store.TryReleaseUnsubmittedClaim(claim, reason, out var released))
+                    throw new InvalidOperationException("Expected an outbound correction claim for the peer reply.");
+                clock.Advance(TimeSpan.FromMinutes(1));
+                return released!;
+            }
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                store.AuthorizePeer(peer);
+                var author = Participant(store, "pending-author");
+                store.Register(author);
+                parent = Send(store, author.Address, remote, Guid.NewGuid(), "Pending original").Message;
+                pending = store.Send(author.Address, remote, Guid.NewGuid(), "Mailbox correction", null, 60, store.BrokerId,
+                    new LocalSenderAssessment(SenderPrincipal.Unverified), parent.Id).Message;
+                using (File.Open(Path.Combine(directory, "broker-admission.jsonl"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    store.FindReceipt(parent.Id);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        var answer = PeerAnswer(store, pending, "amendment_predecessor_unavailable");
+                        if (answer.Status != MessageStatus.Accepted) break;
+                    }
+                    Check(store.FindReceipt(parent.Id)?.Status == MessageStatus.Accepted &&
+                        store.FindReceipt(pending.Id) is { Status: MessageStatus.Accepted, MissingPredecessorReplies: 0 },
+                        "AMENDMENT_PENDING_PARENT_PRESERVES_RETRY_BUDGET");
+                }
+                store.FindReceipt(parent.Id);
+                var claim = store.BeginDeliveryClaim();
+                if (claim?.Message != parent || !store.TryCompleteDelivery(claim, MessageStatus.Submitted, null, out _))
+                    throw new InvalidOperationException("Expected the original to resume after evidence recovery.");
+                PeerAnswer(store, pending, "amendment_predecessor_unavailable");
+                PeerAnswer(store, pending, "amendment_evidence_unavailable");
+            }
+            using (var reopened = new BrokerStore(directory, clock: clock))
+            {
+                var second = PeerAnswer(reopened, pending, "amendment_predecessor_unavailable");
+                Check(second is { Status: MessageStatus.Accepted, MissingPredecessorReplies: 2 } &&
+                    PeerAnswer(reopened, pending, "amendment_predecessor_unavailable") is
+                        { Status: MessageStatus.Refused, Reason: "amendment_predecessor_missing_at_peer" },
+                    "AMENDMENT_MISSING_BUDGET_SURVIVES_REOPEN_AND_EVIDENCE_WAIT");
+            }
+        }
+
+        void CheckPeerRetention()
+        {
+            using var store = new BrokerStore(Path.Combine(root, "amendment-peer-retention"), clock: clock);
+            var peer = new PeerTrust(Guid.NewGuid(), "Synthetic peer", "https://192.0.2.3/", new string('B', 64), clock.GetUtcNow());
+            store.AuthorizePeer(peer);
+            var author = Participant(store, "retention-author");
+            var reader = new SessionAddress(peer.BrokerId, "reader", Guid.NewGuid());
+            store.Register(author);
+            var parent = Send(store, author.Address, reader, Guid.NewGuid(), "Short admitted original", ttl: 1).Message;
+            var claim = store.BeginDeliveryClaim()!;
+            if (claim.Message != parent || !store.TryCompleteDelivery(claim, MessageStatus.Held, null, out _))
+                throw new InvalidOperationException("Expected the remote original to be held after submission.");
+            clock.Advance(TimeSpan.FromDays(1));
+            store.Register(author with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+            var expired = store.FindReceipt(parent.Id);
+            var late = Send(store, author.Address, reader, Guid.NewGuid(), "Correction before retention ends", parent.Id);
+            Check(expired is { Status: MessageStatus.Expired, Attempts: 1 } && late.Status == MessageStatus.Accepted,
+                "AMENDMENT_ATTEMPTED_EXPIRY_REMAINS_ELIGIBLE");
+            clock.Advance(TimeSpan.FromMinutes(2));
+            store.BeginDeliveryClaim();
+            Check(store.FindReceipt(parent.Id) is null && store.FindReceipt(late.Message.Id) is
+                { Status: MessageStatus.Refused, Reason: "amendment_predecessor_unavailable", Attempts: 0 },
+                "AMENDMENT_QUEUED_AFTER_RETENTION_REFUSED");
         }
 
         void CheckEvidenceRecovery()

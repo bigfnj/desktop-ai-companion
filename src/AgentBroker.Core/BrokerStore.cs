@@ -514,12 +514,8 @@ public sealed partial class BrokerStore : IDisposable
             if (message.AmendsMessageId is Guid predecessorId)
             {
                 var predecessor = Stored(predecessorId, null, out _);
-                if (predecessor is null || predecessor.Message.ExpiresAt <= Now - RecordGrace)
-                    Fail("amendment_predecessor_unavailable");
-                if (IsConflicted(predecessorId) || predecessor.Message.Sender != message.Sender ||
-                    predecessor.Message.Recipient != message.Recipient || predecessor.Message.ConversationId != message.ConversationId)
-                    Fail("amendment_predecessor_mismatch");
-                protectedAmendment = !predecessor.CanActuate;
+                if (AmendmentPredecessorFailure(message, predecessor) is { } failure) Fail(failure);
+                protectedAmendment = !predecessor!.CanActuate;
                 if (SenderAdmission.CanActuate(principal))
                 {
                     evidence.CheckAvailability();
@@ -751,16 +747,27 @@ public sealed partial class BrokerStore : IDisposable
             // messages (2026-10-28), because the old pick took the first Accepted message outside the backoff set.
             var waiting = new HashSet<(SessionAddress Sender, SessionAddress Recipient)>();
             var waitingCorrections = new HashSet<(SessionAddress Sender, SessionAddress Recipient)>();
+            Dictionary<Guid, MessageReceipt>? predecessors = null;
             int index = -1;
             for (int i = 0; i < messages.Count; i++)
             {
                 var r = messages[i];
                 if (r.Status != MessageStatus.Accepted) continue;
                 var pair = (r.Message.Sender, r.Message.Recipient);
-                // The first queued correction reserves its pair for corrections, even if its peer
-                // cannot accept it yet. An ordinary message can still pass that held correction.
-                if (r.Message.AmendsMessageId.HasValue && r.Message.Recipient.BrokerId != state.BrokerId &&
-                    !waitingCorrections.Add(pair)) continue;
+                // Settle an impossible link before it can reserve its pair. A later correction
+                // can then start in this same pass.
+                if (r.Message.AmendsMessageId is Guid parentId && r.Message.Recipient.BrokerId != state.BrokerId)
+                {
+                    predecessors ??= messages.ToDictionary(row => row.Message.Id);
+                    if (!predecessors.TryGetValue(parentId, out var parent) && tombstones.TryGetValue(parentId, out var history))
+                        parent = Render(history, "");
+                    if (AmendmentPredecessorFailure(r.Message, parent) is { } failure)
+                    {
+                        messages[i] = predecessors[r.Message.Id] = r with { Status = MessageStatus.Refused, Reason = failure, UpdatedAt = Now };
+                        continue;
+                    }
+                    if (!waitingCorrections.Add(pair)) continue;
+                }
                 if (!MayStartDelivery(r) || waiting.Contains(pair)) continue;
                 if (excludedMessageIds?.Contains(r.Message.Id) != true && !inflight.Contains(r.Message.Recipient) &&
                     (r.Message.Recipient.BrokerId != state.BrokerId || Ready(r.Message.Recipient))) { index = i; break; }
@@ -985,6 +992,9 @@ public sealed partial class BrokerStore : IDisposable
             var next = previous.Message.ExpiresAt <= Now
                 ? previous with { Status = MessageStatus.Expired, UpdatedAt = Now, Reason = "expired" }
                 : previous with { Status = MessageStatus.Accepted, UpdatedAt = Now, Reason = reason, Attempts = 0 };
+            if (next.Status == MessageStatus.Accepted && reason == "amendment_predecessor_unavailable" &&
+                next.Message.AmendsMessageId is Guid parentId && next.Message.Recipient.BrokerId != state.BrokerId)
+                next = AfterMissingPredecessor(next, parentId);
             messages[index] = next; Commit(state with { Messages = messages });
             ObserveAdapterWait(next, reason);
             return next;

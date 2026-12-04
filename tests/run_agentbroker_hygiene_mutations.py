@@ -3548,8 +3548,8 @@ AMENDMENT_CORE = ("--amendments-only",)
 AMENDMENT_ROLLBACK = ("--amendment-rollback-only",)
 AMENDMENT_FORWARD = ("--amendment-forward-only",)
 CORE_SUMMARIES[AMENDMENT_CORE] = "AgentBroker amendment smoke"
-EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 33
-EXPECTED_COUNTS[("network", AMENDMENT_FORWARD)] = 18
+EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 39
+EXPECTED_COUNTS[("network", AMENDMENT_FORWARD)] = 24
 EXPECTED_COUNTS[("network", AMENDMENT_ROLLBACK)] = 5
 EXPECTED_COUNTS[("worker", ("--compact-receipts-only",))] = 28
 EXPECTED_COUNTS[("worker", ("--channel-only",))] = 41
@@ -3558,8 +3558,8 @@ WITNESSES += (
             (("System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]\n    public Guid? AmendsMessageId",
               "System.Text.Json.Serialization.JsonIgnoreCondition.Always)]\n    public Guid? AmendsMessageId", 1),),
             "AMENDMENT_REFERENCE_ROUND_TRIP"),
-    Witness("amendment-mismatch-reports-missing", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
-            (('Fail("amendment_predecessor_mismatch");', 'Fail("amendment_predecessor_unavailable");', 1),),
+    Witness("amendment-mismatch-reports-missing", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
+            (('return "amendment_predecessor_mismatch";', 'return "amendment_predecessor_unavailable";', 1),),
             "AMENDMENT_SENDER_MISMATCH"),
     Witness("amendment-full-reports-recipient-limit", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
             (('AlternativeTextCount >= limits.MaximumMessages) Fail("message_limit");',
@@ -3618,6 +3618,46 @@ WITNESSES += (
             (("catch when (publicationOnDisk && !publicationCleanupPending) { reopenRequired = true; throw; }",
               "catch when (publicationOnDisk && !publicationCleanupPending) { throw; }", 1),),
             "AMENDMENT_PARTIAL_STAGED_WRITE_REQUIRES_REOPEN"),
+    Witness("amendment-fresh-unsent-expiry-accepted", "src/AgentBroker.Core/BrokerStore.cs", "network", AMENDMENT_FORWARD,
+            (("if (AmendmentPredecessorFailure(message, predecessor) is { } failure) Fail(failure);",
+              "if (AmendmentPredecessorFailure(message, predecessor) is { } failure && failure != \"amendment_predecessor_not_delivered\") Fail(failure);", 1),),
+            "AMENDMENT_FRESH_UNSENT_EXPIRY_REFUSED"),
+    Witness("amendment-queued-unsent-expiry-reserves", "src/AgentBroker.Core/BrokerStore.cs", "network", AMENDMENT_FORWARD,
+            (("if (AmendmentPredecessorFailure(r.Message, parent) is { } failure)",
+              "if (AmendmentPredecessorFailure(r.Message, parent) is { } failure && failure != \"amendment_predecessor_not_delivered\")", 1),),
+            "AMENDMENT_QUEUED_UNSENT_EXPIRY_RELEASES_PAIR"),
+    Witness("amendment-queued-retention-ignored", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("if (AmendmentPredecessorFailure(r.Message, parent) is { } failure)",
+              "if (AmendmentPredecessorFailure(r.Message, parent) is { } failure && failure != \"amendment_predecessor_unavailable\")", 1),),
+            "AMENDMENT_QUEUED_AFTER_RETENTION_REFUSED"),
+    Witness("amendment-refused-parent-guessed-missing", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "network", AMENDMENT_FORWARD,
+            (("if (child.Recipient.BrokerId != state.BrokerId && parent.Attempts == 0 &&",
+              "if (child.Recipient.BrokerId != state.BrokerId && parent.Status == MessageStatus.Refused) return \"amendment_predecessor_not_delivered\";\n        if (child.Recipient.BrokerId != state.BrokerId && parent.Attempts == 0 &&", 1),),
+            "AMENDMENT_AMBIGUOUS_REFUSAL_WAITS_FOR_PEER"),
+    Witness("amendment-missing-bound-too-late", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "network", AMENDMENT_FORWARD,
+            (("private const int MissingPredecessorReplyLimit = 3;",
+              "private const int MissingPredecessorReplyLimit = 4;", 1),),
+            "AMENDMENT_MISSING_PEER_RELEASES_PAIR_AFTER_THREE_REPLIES"),
+    Witness("amendment-missing-budget-counts-pending", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
+            (("parent is { Status: MessageStatus.Accepted or MessageStatus.Submitting }",
+              "parent is { Status: MessageStatus.Submitting }", 1),),
+            "AMENDMENT_PENDING_PARENT_PRESERVES_RETRY_BUDGET"),
+    Witness("amendment-missing-budget-lost-on-open", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
+            (("MissingPredecessorReplies = row.MissingPredecessorReplies",
+              "MissingPredecessorReplies = 0", 1),),
+            "AMENDMENT_MISSING_BUDGET_SURVIVES_REOPEN_AND_EVIDENCE_WAIT"),
+    Witness("amendment-local-evidence-check-peer-only", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("if (SenderAdmission.CanActuate(principal))\n                {\n                    evidence.CheckAvailability();",
+              "if (authenticatedBroker != state.BrokerId && SenderAdmission.CanActuate(principal))\n                {\n                    evidence.CheckAvailability();", 1),),
+            "AMENDMENT_LOCAL_EVIDENCE_OUTAGE_REFUSED"),
+    Witness("amendment-reopen-omits-history-prune", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
+            (("        WriteAmendments(restored, []);",
+              "        // Fault control: omit the recovery write.", 1),),
+            "AMENDMENT_PARTIAL_PRIVATE_WRITE_RECOVERS"),
+    Witness("amendment-reopen-leaves-staging-file", "src/AgentBroker.Core/BrokerStore.Publication.cs", "core", AMENDMENT_CORE,
+            (("        RetirePublication();\n    }\n\n    private void CompletePublication()",
+              "        // Fault control: keep the recovered staging file.\n    }\n\n    private void CompletePublication()", 1),),
+            "AMENDMENT_PARTIAL_STAGED_WRITE_RECOVERS"),
 )
 
 

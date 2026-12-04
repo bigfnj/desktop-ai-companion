@@ -54,6 +54,8 @@ public sealed record MessageReceipt(BrokerMessage Message, MessageStatus Status,
     internal SenderPrincipal Principal { get; init; }
     // Persisted as an amendment's claimed class. Only Principal, checked against the separate proof, can authorize delivery.
     internal SenderPrincipal? AmendmentOrigin { get; init; }
+    // Local retry state persisted only in the versioned corrections file.
+    internal int MissingPredecessorReplies { get; init; }
     internal LocalSenderAssessment LocalAssessment { get; init; }
     internal bool ProtectedConversation { get; init; }
     internal bool InPrivateMailbox { get; init; }

@@ -406,7 +406,7 @@ drive-relative, and current-drive-rooted overrides are rejected or ignored. Data
   **Sign out of Zoom** deletes it.
 - AgentBroker versions with the `amendsMessageId` field keep corrections in `broker-amendments-v1.json`
   in the store directory. Each correction carries its text, sender and recipient addresses, timestamps,
-  receipt, sender verification class and earlier message ID.
+  receipt, sender verification class and earlier message ID. For an outbound correction, this file also keeps the number of missing-predecessor replies counted toward its retry limit.
   When AgentBroker saves this file with at least one full correction, it records the store-wide order of the full messages present at that time, including ordinary mail, by message ID and SHA-256 identity digest.
   Delivery or refusal of a locally sent correction replaces the text with a tombstone and text hash.
   Corrections received from a paired broker retain their text until one day after expiry. If rollback produces
