@@ -41,6 +41,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = ROOT / "tools/agentbroker/Invoke-DeveloperTool.ps1"
+TEST_TIMEOUT_SECONDS = 180
+HEALTHY_FULL_WORKER_TIMEOUT_SECONDS = 600
 SOURCES = {
     "claude": "tools/AgentBroker.Worker/Adapters/ClaudeNativeProvider.cs",
     "codex": "tools/AgentBroker.Worker/Adapters/CodexNativeAdapter.cs",
@@ -1367,11 +1369,12 @@ class Runner:
 
     def test(self, family: str, label: str, args: tuple[str, ...], *, failure_file: str | None = None,
              existing: bool = False, focused: bool = False, expected_assertions: int | None = None,
-             named_failures: tuple[str, ...] = (), failure_check: str | None = None) -> dict:
+             named_failures: tuple[str, ...] = (), failure_check: str | None = None,
+             timeout: int = TEST_TIMEOUT_SECONDS) -> dict:
         expected_artifacts = self.built_artifacts.get(family)
         if expected_artifacts is None or artifact_snapshot(family) != expected_artifacts:
             raise RuntimeError("PIN_EXECUTION_ARTIFACTS_DIFFER_FROM_BUILD: " + label)
-        result = self.invoke(label, ["dotnet", str(ASSEMBLIES[family].relative_to(ROOT)), *args], 180)
+        result = self.invoke(label, ["dotnet", str(ASSEMBLIES[family].relative_to(ROOT)), *args], timeout)
         output = result["output"]
         if artifact_snapshot(family) != expected_artifacts:
             raise RuntimeError("PIN_EXECUTION_ARTIFACTS_CHANGED_DURING_TEST: " + label)
@@ -1439,7 +1442,10 @@ class Runner:
             if group in seen:
                 continue
             seen.add(group)
-            healthy = self.test(witness.family, prefix + "-witness-group-" + str(len(seen)), witness.test_args)
+            # The healthy, unfiltered Worker took 396 seconds on the post-release checkout.
+            timeout = HEALTHY_FULL_WORKER_TIMEOUT_SECONDS if group == ("worker", ()) else TEST_TIMEOUT_SECONDS
+            healthy = self.test(witness.family, prefix + "-witness-group-" + str(len(seen)), witness.test_args,
+                                timeout=timeout)
             if not healthy.get("assertions") or healthy["assertions"] < 1:
                 raise RuntimeError("Selected witness group proved no healthy assertions: " + witness.name)
 

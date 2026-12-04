@@ -1,7 +1,9 @@
 """Synthetic selection/baseline checks; never build or mutate product sources."""
+from dataclasses import replace
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -51,6 +53,23 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
         runner, _ = self.runner(broken=('--metadata-only',))
         with self.assertRaisesRegex(RuntimeError, 'synthetic unhealthy selected group'):
             runner.healthy('baseline', ('worker',), (self.witness(),))
+
+    def test_only_the_full_worker_group_gets_the_longer_healthy_timeout(self):
+        focused = self.witness()
+        full = replace(focused, test_args=())
+        groups = (focused, full, replace(full, family='desktop'))
+        for phase in ('baseline', 'restored'):
+            with self.subTest(phase=phase):
+                runner, _ = self.runner()
+                runner.test = Mock(wraps=runner.test)
+                runner.healthy(phase, ('worker', 'desktop'), groups)
+                exceptions = []
+                for call in runner.test.call_args_list:
+                    family, _, args = call.args
+                    seconds = call.kwargs.get('timeout', 180)
+                    if seconds != 180:
+                        exceptions.append((family, args, seconds))
+                self.assertEqual(exceptions, [('worker', (), 600)])
 
     def test_empty_selected_group_refuses_healthy_phase(self):
         runner, _ = self.runner(empty=('--metadata-only',))
@@ -164,6 +183,36 @@ class PinArtifactWitnessTests(unittest.TestCase):
         self.assertEqual(result['executedArtifactProof'], proof,
                          'run_agentbroker_pin_diagnostic_mutations.py: PIN_EXECUTION_BINDS_BUILD')
         self.assertEqual(len(proof), 1 + len(self.harness.ARTIFACT_NAMES['worker']))
+
+    def test_overdue_full_worker_stops_at_healthy_and_mutated_deadlines(self):
+        self.install_fake_sdk()
+        self.runner.build('worker', 'synthetic-build')
+        del self.runner.invoke  # Use the real process launcher with just its child replaced.
+        self.runner.serial = 0
+        self.runner.evidence = self.root
+        full = self.harness.Witness('synthetic', 'runtime', 'worker', (), 'Fixture.cs', ())
+        child = Mock(pid=1234)
+
+        def finish_after_601_seconds(timeout=None):
+            if timeout is None or timeout >= 601:
+                self.fail('run_agentbroker_pin_diagnostic_mutations.py: the 601-second child reached completion')
+            raise subprocess.TimeoutExpired('synthetic-worker', timeout)
+
+        child.wait.side_effect = finish_after_601_seconds
+        with patch.object(self.harness, 'WRAPPER', self.root / 'wrapper.ps1'), \
+                patch.object(subprocess, 'Popen', return_value=child), \
+                patch.object(self.runner, 'stop_owned_tree') as stop:
+            for phase, expected in (('healthy', 600), ('mutated', 180)):
+                with self.subTest(phase=phase):
+                    stop.reset_mock()
+                    with self.assertRaises(subprocess.TimeoutExpired) as expired:
+                        if phase == 'healthy':
+                            self.runner.healthy('baseline', (), (full,))
+                        else:
+                            self.runner.test('worker', 'synthetic-mutated', (), failure_file='Fixture.cs')
+                    self.assertEqual(expired.exception.timeout, expected)
+                    stop.assert_called_once_with(child)
+                    self.assertTrue(self.runner.steps[-1]['interrupted'])
 
     def test_changed_artifacts_refuse_before_test_launch(self):
         self.install_fake_sdk()
