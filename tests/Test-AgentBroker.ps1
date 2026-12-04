@@ -325,7 +325,7 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # unelevated: CheckRunningProcess (SenderImageChecks.cs) runs one more check unelevated since d60e069b. The floor
 # is the elevated count, with a single-check removal mutation run elevated and the pin.
 # After host 1.15.0, the elevated held-image refusal and cache check brings both real Worker runs to 2824.
-# Linked corrections add 29 Core and 11 Network checks. The full Worker includes the strict older reader.
+# The Core and Network floors include linked corrections. The full Worker includes the strict older reader.
 $assertionFloors = @{ Core = 818; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 404; Worker = 2831 }
 $assertions = 0
 foreach ($harness in $harnesses) {

@@ -3548,8 +3548,8 @@ AMENDMENT_CORE = ("--amendments-only",)
 AMENDMENT_ROLLBACK = ("--amendment-rollback-only",)
 AMENDMENT_FORWARD = ("--amendment-forward-only",)
 CORE_SUMMARIES[AMENDMENT_CORE] = "AgentBroker amendment smoke"
-EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 29
-EXPECTED_COUNTS[("network", AMENDMENT_FORWARD)] = 11
+EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 33
+EXPECTED_COUNTS[("network", AMENDMENT_FORWARD)] = 18
 EXPECTED_COUNTS[("network", AMENDMENT_ROLLBACK)] = 5
 EXPECTED_COUNTS[("worker", ("--compact-receipts-only",))] = 28
 EXPECTED_COUNTS[("worker", ("--channel-only",))] = 41
@@ -3587,7 +3587,7 @@ WITNESSES += (
             (('waiting.Code is "amendment_predecessor_unavailable" or "amendment_evidence_unavailable"',
               'waiting.Code == "amendment_evidence_unavailable"', 1),), "AMENDMENT_PEER_NEEDS_RETAINED_PREDECESSOR"),
     Witness("amendment-scratch-failure-requires-reopen", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
-            (("catch when (writePublic || wrotePrivate || staged)", "catch when (writePublic || wrotePrivate || staged || amendmentsLoaded)", 1),),
+            (("catch when (writePublic || wrotePrivate)", "catch when (writePublic || wrotePrivate || amendmentsLoaded)", 1),),
             "AMENDMENT_FAILED_WRITE_KEEPS_STORE_OPEN"),
     Witness("amendment-maintenance-forgets-verified-class", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
             (("receipt.AmendmentOrigin ?? receipt.Principal, receipt.InPrivateMailbox,\n        receipt.ProtectedConversation, receipt",
@@ -3599,6 +3599,25 @@ WITNESSES += (
     Witness("amendment-saved-row-reported-refused", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
             (("Reason = SenderAdmission.EvidenceReason };", "Reason = SenderAdmission.EvidenceReason, Status = MessageStatus.Refused };", 1),),
             "AMENDMENT_SAVED_BEFORE_PROOF_REMAINS_READABLE"),
+    Witness("amendment-following-revision-overtakes", "src/AgentBroker.Core/BrokerStore.cs", "network", AMENDMENT_FORWARD,
+            (("!waitingCorrections.Add(pair)", "waitingCorrections.Contains(pair)", 1),),
+            "AMENDMENT_HELD_CORRECTIONS_KEEP_ORDER"),
+    Witness("amendment-predecessor-hold-omitted", "src/AgentBroker.Core/BrokerStore.MailboxForwarding.cs", "network", AMENDMENT_FORWARD,
+            (('"amendment_predecessor_unavailable" or "amendment_evidence_unavailable"', '"amendment_evidence_unavailable"', 1),),
+            "AMENDMENT_PREDECESSOR_HOLDS_DURING_RETRY"),
+    Witness("amendment-evidence-hold-omitted", "src/AgentBroker.Core/BrokerStore.MailboxForwarding.cs", "network", AMENDMENT_FORWARD,
+            (('"amendment_predecessor_unavailable" or "amendment_evidence_unavailable"', '"amendment_predecessor_unavailable"', 1),),
+            "AMENDMENT_EVIDENCE_HOLDS_DURING_RETRY"),
+    Witness("amendment-mailbox-wait-allows-overtake", "src/AgentBroker.Core/BrokerStore.cs", "network", AMENDMENT_FORWARD,
+            (("!waitingCorrections.Add(pair)", "r.Reason != SenderAdmission.PeerSupportRequired && !waitingCorrections.Add(pair)", 1),),
+            "AMENDMENT_MAILBOX_CAPABILITY_HOLD_PRESERVES_ORDER"),
+    Witness("amendment-private-write-forgets-reopen", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("catch when (writePublic || wrotePrivate)", "catch when (writePublic)", 1),),
+            "AMENDMENT_PARTIAL_PRIVATE_WRITE_REQUIRES_REOPEN"),
+    Witness("amendment-staged-write-forgets-reopen", "src/AgentBroker.Core/BrokerStore.CommitTimings.cs", "core", AMENDMENT_CORE,
+            (("catch when (publicationOnDisk && !publicationCleanupPending) { reopenRequired = true; throw; }",
+              "catch when (publicationOnDisk && !publicationCleanupPending) { throw; }", 1),),
+            "AMENDMENT_PARTIAL_STAGED_WRITE_REQUIRES_REOPEN"),
 )
 
 

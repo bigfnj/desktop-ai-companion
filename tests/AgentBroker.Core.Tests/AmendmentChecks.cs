@@ -99,6 +99,8 @@ internal static class AmendmentChecks
         }
         CheckFailedWrite();
         CheckRestrictedStorage();
+        CheckPartialPrivateWrite();
+        CheckPartialStagedWrite();
         CheckEvidenceRecovery();
         CheckProofWriteFailure();
         CheckNoticeRecovery();
@@ -167,6 +169,89 @@ internal static class AmendmentChecks
             Check(reopened.FindReceipt(manual.Id) is { InPrivateMailbox: true, CanActuate: false } m && m.Message == manual &&
                 reopened.FindReceipt(protectedChild.Id) is { ProtectedConversation: true, CanActuate: false } p && p.Message == protectedChild,
                 "AMENDMENT_RESTRICTED_REOPEN");
+        }
+
+        void CheckPartialPrivateWrite()
+        {
+            string directory = Path.Combine(root, "amendment-partial-private-write");
+            BrokerMessage ordinary, correction;
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                var author = Participant(store, "private-write-author"); var reader = Participant(store, "private-write-reader");
+                store.Register(author); store.Register(reader);
+                var manual = new LocalSenderAssessment(SenderPrincipal.Unverified);
+                ordinary = store.Send(author.Address, reader.Address, Guid.NewGuid(), "Temporary ordinary fixture", null, 1,
+                    store.BrokerId, manual).Message;
+                correction = store.Send(author.Address, reader.Address, Guid.NewGuid(), "Temporary linked fixture", null, 1,
+                    store.BrokerId, manual, ordinary.Id).Message;
+                var publicPath = Path.Combine(directory, "broker-state.json");
+                var publicBefore = File.ReadAllBytes(publicPath);
+                var privatePath = Path.Combine(directory, "broker-private-mail.json");
+                bool hadPrivate = File.ReadAllText(privatePath).Contains(ordinary.Text);
+                clock.Advance(TimeSpan.FromDays(1) + TimeSpan.FromMinutes(2));
+                bool failed = BlockCorrectionWrite(directory, () => store.Messages(reader.Address));
+                Check(failed && NeedsReopen(store) && hadPrivate && !File.ReadAllText(privatePath).Contains(ordinary.Text) &&
+                    File.ReadAllText(Path.Combine(directory, "broker-amendments-v1.json")).Contains(correction.Text) &&
+                    File.ReadAllBytes(publicPath).SequenceEqual(publicBefore), "AMENDMENT_PARTIAL_PRIVATE_WRITE_REQUIRES_REOPEN");
+            }
+            using var reopened = new BrokerStore(directory, clock: clock);
+            Check(reopened.FindReceipt(ordinary.Id) is null && reopened.FindReceipt(correction.Id) is null,
+                "AMENDMENT_PARTIAL_PRIVATE_WRITE_RECOVERS");
+        }
+
+        void CheckPartialStagedWrite()
+        {
+            string directory = Path.Combine(root, "amendment-partial-staged-write");
+            string journal = Path.Combine(directory, "broker-admission.jsonl");
+            string publication = Path.Combine(directory, "broker-publishing.json");
+            string privatePath = Path.Combine(directory, "broker-private-mail.json");
+            string publicPath = Path.Combine(directory, "broker-state.json");
+            BrokerMessage correction, ordinary;
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                var author = Participant(store, "staged-author"); var reader = Participant(store, "staged-reader");
+                store.Register(author); store.Register(reader);
+                var first = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Long-lived original");
+                correction = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Brief correction", first.Message.Id, ttl: 1).Message;
+                using var readOnly = File.Open(journal, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var incomplete = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Ordinary retry fixture");
+                if (!incomplete.IncompletePublication || !incomplete.InPrivateMailbox)
+                    throw new InvalidOperationException("Expected an incomplete ordinary admission for the retry.");
+                ordinary = incomplete.Message;
+            }
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                var publicBefore = File.ReadAllBytes(publicPath);
+                var privateBefore = File.ReadAllBytes(privatePath);
+                bool freshStage = !File.Exists(publication);
+                clock.Advance(TimeSpan.FromMinutes(2));
+                // The ordinary retry stages again. Its journal is still read-only, so its persisted
+                // private row stays identical. Expiry of the correction needs a separate file write.
+                using var readOnly = File.Open(journal, FileMode.Open, FileAccess.Read, FileShare.Read);
+                bool failed = BlockCorrectionWrite(directory, () => Send(store, ordinary.Sender, ordinary.Recipient, ordinary.Id, ordinary.Text));
+                Check(failed && NeedsReopen(store) && freshStage && File.Exists(publication) &&
+                    File.ReadAllText(publication).Contains(ordinary.Text) && File.ReadAllBytes(publicPath).SequenceEqual(publicBefore) &&
+                    File.ReadAllBytes(privatePath).SequenceEqual(privateBefore), "AMENDMENT_PARTIAL_STAGED_WRITE_REQUIRES_REOPEN");
+            }
+            using var reopened = new BrokerStore(directory, clock: clock);
+            Check(reopened.FindReceipt(correction.Id)?.Status == MessageStatus.Expired &&
+                reopened.FindReceipt(ordinary.Id) is { InPrivateMailbox: true, CanActuate: false } recovered && recovered.Message == ordinary,
+                "AMENDMENT_PARTIAL_STAGED_WRITE_RECOVERS");
+        }
+
+        static bool BlockCorrectionWrite(string directory, Action commit)
+        {
+            string scratch = Path.Combine(directory, "broker-amendments-v1.json.next");
+            Directory.CreateDirectory(scratch);
+            try { commit(); return false; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
+            finally { Directory.Delete(scratch); }
+        }
+
+        static bool NeedsReopen(BrokerStore store)
+        {
+            try { _ = store.BrokerId; return false; }
+            catch (IOException error) { return error.Message == "Reopen the broker store to recover an interrupted publication."; }
         }
 
         void CheckEvidenceRecovery()

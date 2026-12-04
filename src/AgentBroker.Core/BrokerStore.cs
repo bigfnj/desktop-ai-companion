@@ -750,15 +750,21 @@ public sealed partial class BrokerStore : IDisposable
             // Other senders to the same recipient are not held. Agents on another workstation saw replies overtake earlier
             // messages (2026-10-28), because the old pick took the first Accepted message outside the backoff set.
             var waiting = new HashSet<(SessionAddress Sender, SessionAddress Recipient)>();
+            var waitingCorrections = new HashSet<(SessionAddress Sender, SessionAddress Recipient)>();
             int index = -1;
             for (int i = 0; i < messages.Count; i++)
             {
                 var r = messages[i];
-                if (r.Status != MessageStatus.Accepted || !MayStartDelivery(r) ||
-                    waiting.Contains((r.Message.Sender, r.Message.Recipient))) continue;
+                if (r.Status != MessageStatus.Accepted) continue;
+                var pair = (r.Message.Sender, r.Message.Recipient);
+                // The first queued correction reserves its pair for corrections, even if its peer
+                // cannot accept it yet. An ordinary message can still pass that held correction.
+                if (r.Message.AmendsMessageId.HasValue && r.Message.Recipient.BrokerId != state.BrokerId &&
+                    !waitingCorrections.Add(pair)) continue;
+                if (!MayStartDelivery(r) || waiting.Contains(pair)) continue;
                 if (excludedMessageIds?.Contains(r.Message.Id) != true && !inflight.Contains(r.Message.Recipient) &&
                     (r.Message.Recipient.BrokerId != state.BrokerId || Ready(r.Message.Recipient))) { index = i; break; }
-                waiting.Add((r.Message.Sender, r.Message.Recipient));
+                waiting.Add(pair);
             }
             MessageReceipt? next = null;
             if (index >= 0)
@@ -1257,7 +1263,8 @@ public sealed partial class BrokerStore : IDisposable
             try { wrotePrivate = WritePrivateMailbox(next.Messages, added); }
             catch when (writePublic) { reopenRequired = true; throw; }
             try { WriteAmendments(next.Messages, added); }
-            catch when (writePublic || wrotePrivate || staged) { reopenRequired = true; throw; }
+            // Commit in BrokerStore.CommitTimings.cs requires reopen when publicationOnDisk && !publicationCleanupPending.
+            catch when (writePublic || wrotePrivate) { reopenRequired = true; throw; }
             ConfirmNewAmendments(next.Messages, previousIds);
             if (staged)
             {

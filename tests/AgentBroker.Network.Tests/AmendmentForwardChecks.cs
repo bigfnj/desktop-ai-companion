@@ -92,8 +92,12 @@ internal static class AmendmentForwardChecks
         check(target.Store.FindReceipt(early.Message.Id) is null && source.Store.FindReceipt(early.Message.Id) is
             { Status: MessageStatus.Accepted, Reason: "amendment_predecessor_unavailable", Attempts: 0 },
             "AMENDMENT_PEER_NEEDS_RETAINED_PREDECESSOR");
+        // A fresh selector has no process-local five-second exclusion. The stored retry time still applies.
+        var selector = new DeferredDeliveryClaims(source.Store);
+        Advance(TimeSpan.FromSeconds(6));
+        check(selector.BeginDelivery() is null, "AMENDMENT_PREDECESSOR_HOLDS_DURING_RETRY");
         await source.Federation.SubmitAsync(peer, laterParent.Message, default);
-        Advance(TimeSpan.FromMinutes(1));
+        Advance(TimeSpan.FromSeconds(54));
         await runtime.DeliverAsync(source.Store.BeginDeliveryClaim()!, default);
         check(target.Store.FindReceipt(early.Message.Id)?.Message == early.Message, "AMENDMENT_AFTER_PREDECESSOR_ARRIVES");
 
@@ -103,8 +107,39 @@ internal static class AmendmentForwardChecks
             await runtime.DeliverAsync(source.Store.BeginDeliveryClaim()!, default);
         check(target.Store.FindReceipt(waitingEvidence.Message.Id) is null && source.Store.FindReceipt(waitingEvidence.Message.Id) is
             { Status: MessageStatus.Accepted, Reason: "amendment_evidence_unavailable", Attempts: 0 }, "AMENDMENT_PEER_EVIDENCE_OUTAGE");
-        Advance(TimeSpan.FromMinutes(1));
-        await runtime.DeliverAsync(source.Store.BeginDeliveryClaim()!, default);
+        Advance(TimeSpan.FromSeconds(6));
+        check(selector.BeginDelivery() is null, "AMENDMENT_EVIDENCE_HOLDS_DURING_RETRY");
+        var newest = source.Store.Send(sender.Address, recipient.Address, Guid.NewGuid(), "Final wording", null, 0,
+            source.Store.BrokerId, trusted, laterParent.Message.Id);
+        var unrelated = source.Store.Send(sender.Address, recipient.Address, Guid.NewGuid(), "Ordinary while waiting", null, 0,
+            source.Store.BrokerId, trusted);
+        var ordinaryClaim = selector.BeginDelivery();
+        check(ordinaryClaim?.Message == unrelated.Message, "AMENDMENT_HELD_CORRECTIONS_KEEP_ORDER");
+        await runtime.DeliverAsync(ordinaryClaim!, default);
+        check(selector.BeginDelivery() is null && target.Store.FindReceipt(unrelated.Message.Id)?.Message == unrelated.Message,
+            "AMENDMENT_SECOND_CORRECTION_STILL_WAITING");
+        Advance(TimeSpan.FromSeconds(54));
+        await runtime.DeliverAsync(selector.BeginDelivery()!, default);
         check(target.Store.FindReceipt(waitingEvidence.Message.Id)?.Message == waitingEvidence.Message, "AMENDMENT_AFTER_EVIDENCE_RECOVERS");
+        await runtime.DeliverAsync(selector.BeginDelivery()!, default);
+        var corrections = target.Store.Messages(recipient.Address).Select(r => r.Message.Id)
+            .Where(id => id == waitingEvidence.Message.Id || id == newest.Message.Id);
+        check(corrections.SequenceEqual(new[] { waitingEvidence.Message.Id, newest.Message.Id }),
+            "AMENDMENT_PEER_RECEIVES_CORRECTIONS_IN_ORDER");
+
+        // A fresh mailbox-only batch also waits until the peer's capability has been checked.
+        var mailboxFirst = source.Store.Send(sender.Address, recipient.Address, Guid.NewGuid(), "Mailbox-only wording", null, 0,
+            source.Store.BrokerId, new LocalSenderAssessment(SenderPrincipal.Unverified), laterParent.Message.Id);
+        var mailboxNext = source.Store.Send(sender.Address, recipient.Address, Guid.NewGuid(), "Following wording", null, 0,
+            source.Store.BrokerId, trusted, laterParent.Message.Id);
+        check(mailboxFirst.Reason == SenderAdmission.PeerSupportRequired && selector.BeginDelivery() is null,
+            "AMENDMENT_MAILBOX_CAPABILITY_HOLD_PRESERVES_ORDER");
+        await runtime.RefreshMailboxPeersAsync(source.Federation, default);
+        await runtime.DeliverAsync(selector.BeginDelivery()!, default);
+        await runtime.DeliverAsync(selector.BeginDelivery()!, default);
+        var afterCapability = target.Store.Messages(recipient.Address).Select(r => r.Message.Id)
+            .Where(id => id == mailboxFirst.Message.Id || id == mailboxNext.Message.Id);
+        check(afterCapability.SequenceEqual(new[] { mailboxFirst.Message.Id, mailboxNext.Message.Id }),
+            "AMENDMENT_MAILBOX_CAPABILITY_RESUMES_IN_ORDER");
     }
 }
