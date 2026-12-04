@@ -224,7 +224,8 @@ internal static class PeerDiagnosticsChecks
             "peer diagnostics never assigns an authenticated zero count or checked timestamp to skipped peers");
         string before = JsonSerializer.Serialize(rows, ControlProtocol.Json);
         foreach (var request in pending) request.Completion.TrySetResult(DirectoryFor(request.Peer, true));
-        await Until(() => federation.Active == 0);
+        await WorkerTestWait.UntilAsync(() => federation.Active == 0,
+            "PEER_DIAGNOSTICS_WAIT_LATE_LOOKUPS: the late peer lookups did not finish", seconds: 2, pollMilliseconds: 5);
         check(JsonSerializer.Serialize(rows, ControlProtocol.Json) == before && rows.All(row => !row.Success),
             "late peer directory completions cannot turn a published timeout batch into successful sessions");
     }
@@ -246,13 +247,8 @@ internal static class PeerDiagnosticsChecks
         catch (OperationCanceledException) { observed = true; }
         finally { release.TrySetResult(DirectoryFor(peer)); }
         check(observed, "peer diagnostics propagates caller cancellation instead of returning a success-shaped diagnostic batch");
-        await Until(() => federation.Active == 0);
-    }
-
-    private static async Task Until(Func<bool> condition)
-    {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        while (!condition()) await Task.Delay(5, deadline.Token);
+        await WorkerTestWait.UntilAsync(() => federation.Active == 0,
+            "PEER_DIAGNOSTICS_WAIT_CANCELLED_LOOKUP: the caller's cancelled lookup did not finish", seconds: 2, pollMilliseconds: 5);
     }
 
     private sealed record LegacyControlResponse(bool Success, string Code, JsonElement? Snapshot, JsonElement? Connection);

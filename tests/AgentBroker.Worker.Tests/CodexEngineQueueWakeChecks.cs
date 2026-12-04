@@ -775,8 +775,8 @@ internal static class CodexEngineQueueWakeChecks
             await using var worker = await WorkerApplication.CreateAsync(options, [adapter]);
             await worker.StartAsync();
             var expected = new SessionAddress(worker.Runtime.Store.BrokerId, "codex:" + t.ToString("D"), CodexQueueAdapter.Incarnation(e, t, HomeA));
-            using (var wait = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
-                while (!worker.Runtime.Store.Directory().Any(row => row.Address == expected)) await Task.Delay(50, wait.Token);
+            await WorkerTestWait.UntilAsync(() => worker.Runtime.Store.Directory().Any(row => row.Address == expected),
+                "CODEX_QUEUE_WAKE_WAIT_DIRECTORY: the expected synthetic recipient was not listed", seconds: 15, pollMilliseconds: 50);
             string endpoint = worker.Application.Urls.Single(url => url.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
             using var client = new HttpClient { BaseAddress = new Uri(endpoint + "/mcp"), Timeout = TimeSpan.FromSeconds(10) };
             client.DefaultRequestHeaders.Accept.ParseAdd("application/json, text/event-stream");

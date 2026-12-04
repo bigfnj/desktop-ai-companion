@@ -789,7 +789,8 @@ try
         Check(!registered.GetProperty("result").TryGetProperty("isError", out isError) || !isError.GetBoolean(), "generic MCP registration works through the real HTTP tool schema");
         await ReplyToolChecks.RunStandaloneAsync(Check);
 
-        await Until(() => worker.Runtime.Store.Directory().Any(s => s.Adapter == adapter.Id));
+        await Until(() => worker.Runtime.Store.Directory().Any(s => s.Adapter == adapter.Id),
+            "WORKER_WAIT_DIRECTORY: the synthetic adapter session was not listed");
         var recipient = worker.Runtime.Store.Directory().Single(s => s.Adapter == adapter.Id);
         var sender = worker.Runtime.RegisterPollingAgent(Guid.NewGuid(), Guid.NewGuid(), "Synthetic sender", false);
         Check((await Control(options, new("session-private", SessionId: recipient.Address.SessionId, Value: true))).Success,
@@ -804,7 +805,8 @@ try
         Check(adapter.Submissions == 0 && worker.Runtime.Store.FindReceipt(message.Id)?.Status == MessageStatus.Accepted,
             "muted session cannot be awakened by a queued message");
         await Control(options, new("session-muted", SessionId: recipient.Address.SessionId, Value: false));
-        await Until(() => worker.Runtime.Store.FindReceipt(message.Id)?.Status == MessageStatus.Submitted);
+        await Until(() => worker.Runtime.Store.FindReceipt(message.Id)?.Status == MessageStatus.Submitted,
+            "WORKER_WAIT_SUBMISSION: the unmuted recipient's message did not reach Submitted");
         Check(adapter.Submissions == 1, "runtime submits once to the exact recipient after unmuting");
         Check(adapter.LastSender == new PeerSenderInfo("Synthetic sender", "local"),
             "LABEL_RUNTIME: the runtime hands the adapter the local sender's own label and scope");
@@ -829,10 +831,12 @@ try
                 : read.Result is { } r ? $"{r.Status}/{r.Reason}, attempts {r.Attempts}, updated {r.UpdatedAt:HH:mm:ss.fff}" : "missing";
             return $"deferred message {receipt}; adapter submissions {adapter.Submissions}; {worker.Runtime.Store.CommitTimings()}";
         }
-        await Until(() => adapter.Submissions >= 2 && worker.Runtime.Store.FindReceipt(deferredMessage.Id)?.Status == MessageStatus.Accepted, DescribeDeferred);
+        await Until(() => adapter.Submissions >= 2 && worker.Runtime.Store.FindReceipt(deferredMessage.Id)?.Status == MessageStatus.Accepted,
+            "WORKER_WAIT_DEFERRAL: the adapter did not defer the message back to Accepted", DescribeDeferred);
         await Task.Delay(700);
         Check(adapter.Submissions == 2, "proven pre-input busy deferral has a bounded retry delay");
-        await Until(() => worker.Runtime.Store.FindReceipt(deferredMessage.Id)?.Status == MessageStatus.Submitted, DescribeDeferred);
+        await Until(() => worker.Runtime.Store.FindReceipt(deferredMessage.Id)?.Status == MessageStatus.Submitted,
+            "WORKER_WAIT_DEFERRED_SUBMISSION: the deferred message did not reach Submitted", DescribeDeferred);
         Check(adapter.Submissions == 3, "only proven unsubmitted input is retried and later admitted once");
         var formatted = PeerMessageFormatter.Format(message);
         var body = JsonDocument.Parse(formatted[(formatted.IndexOf('\n') + 1)..]);
@@ -923,13 +927,8 @@ static async Task<JsonElement> Rpc(HttpClient client, string method, object para
     AdvisoryKindChecks.ObserveResponse(document.RootElement);
     return document.RootElement.Clone();
 }
-static async Task Until(Func<bool> condition, Func<string>? describe = null)
-{
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-    try { while (!condition()) await Task.Delay(50, deadline.Token); }
-    catch (OperationCanceledException timeout) when (describe is not null)
-    { throw new TimeoutException("Until timed out after 10 s: " + describe(), timeout); }
-}
+static Task Until(Func<bool> condition, string failure, Func<string>? describe = null) =>
+    WorkerTestWait.UntilAsync(condition, failure, seconds: 10, pollMilliseconds: 50, describe: describe);
 sealed class FakeAdapter : ILocalAgentAdapter
 {
     public string Id => "synthetic";

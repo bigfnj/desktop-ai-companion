@@ -167,18 +167,30 @@ internal static class CodexProvenanceChecks
             flood.StandardOutput.Length == 4096 && flood.StandardOutput.All(c => c == 'o'),
             "CODEX_WAKE_OUTPUT_BOUND: both full pipes drain and retained stdout stops at 4096 bytes");
         File.Delete(ran);
-        var slow = await Run(Slow, TimeSpan.FromSeconds(3));
-        check(slow.State == CodexQueueRunState.TimedOut && File.Exists(ran) && Gone(int.Parse(File.ReadAllText(ran))),
-            "CODEX_WAKE_DEADLINE: the resumed timed-out fixture is reaped before returning");
+        // Observe the exact child during the real image comparison. Its managed entry point
+        // may not get CPU time before this short deadline. The next run proves managed entry.
+        using (var deadlineChild = new ObservedChild())
+        {
+            var slow = await CodexNoticeProcess.RunAsync(image, Slow, home, cwd, TimeSpan.FromSeconds(3), default,
+                deadlineChild.CompareAndObserve);
+            check(deadlineChild.Seen, "CODEX_WAKE_DEADLINE_CHILD: the verified deadline fixture was observed before resume");
+            check(slow.State == CodexQueueRunState.TimedOut, "CODEX_WAKE_DEADLINE_STATE: the natural execution deadline returns TimedOut");
+            check(deadlineChild.HasExited, "CODEX_WAKE_DEADLINE_REAPED: the observed deadline fixture has exited when the run returns");
+        }
         File.Delete(ran);
+        using var cancelledChild = new ObservedChild();
         using var afterStart = new CancellationTokenSource();
-        var running = Run(Slow, TimeSpan.FromSeconds(18), afterStart.Token);
-        bool entered = SpinWait.SpinUntil(() => File.Exists(ran), 5000);
+        var running = CodexNoticeProcess.RunAsync(image, Slow, home, cwd, TimeSpan.FromSeconds(18), afterStart.Token,
+            cancelledChild.CompareAndObserve);
+        bool entered = SpinWait.SpinUntil(() => File.Exists(ran), 5000) &&
+            uint.TryParse(File.ReadAllText(ran), out uint markerPid) && cancelledChild.Seen && markerPid == cancelledChild.ProcessId;
         afterStart.Cancel();
         bool responded = await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(4))) == running;
         var stopped = await running;
-        check(entered && responded && stopped.State == CodexQueueRunState.TimedOut && Gone(int.Parse(File.ReadAllText(ran))),
-            "CODEX_WAKE_CANCEL_AFTER_START: cancelling a running fixture reaps it before the longer execution deadline");
+        check(entered, "CODEX_WAKE_CANCEL_ENTERED: the observed fixture published its own PID before cancellation");
+        check(responded, "CODEX_WAKE_CANCEL_RESPONSE: cancellation completes before the longer execution deadline");
+        check(stopped.State == CodexQueueRunState.TimedOut, "CODEX_WAKE_CANCEL_STATE: cancelling the running fixture returns TimedOut");
+        check(cancelledChild.HasExited, "CODEX_WAKE_CANCEL_REAPED: the observed cancelled fixture has exited when the run returns");
         await CheckAttemptDirectoriesAsync(check, exe, home);
         await CheckLeaseAsync(check, exe, home, cwd);
 
@@ -420,11 +432,38 @@ internal static class CodexProvenanceChecks
         }
     }
 
-    private static bool Gone(int pid)
+    private sealed class ObservedChild : IDisposable
     {
-        try { using var process = Process.GetProcessById(pid); return process.HasExited; }
-        catch (ArgumentException) { return true; }
+        private SafeProcessHandle? handle;
+        internal uint ProcessId { get; private set; }
+        internal bool Seen => handle is { IsInvalid: false } && ProcessId != 0;
+        internal bool HasExited => handle is { IsInvalid: false } child &&
+            CodexNoticeNative.WaitForSingleObject(child, 0) == CodexNoticeNative.Signaled;
+
+        internal string CompareAndObserve(SafeProcessHandle child, SafeFileHandle image)
+        {
+            string match = CodexImageFile.Compare(child, image);
+            if (match == "ok")
+            {
+                // A wait-only duplicate keeps the kernel identity stable even after the runner
+                // closes its own handle. The PID associates this object with the fixture's marker.
+                const uint synchronize = 0x00100000;
+                IntPtr currentProcess = new(-1);
+                if (DuplicateHandle(currentProcess, child, currentProcess, out var copy, synchronize, false, 0))
+                {
+                    handle = copy;
+                    ProcessId = GetProcessId(child);
+                }
+                else copy?.Dispose();
+            }
+            return match;
+        }
+
+        public void Dispose() => handle?.Dispose();
     }
+    [DllImport("kernel32.dll")] private static extern uint GetProcessId(SafeProcessHandle process);
+    [DllImport("kernel32.dll")] private static extern bool DuplicateHandle(IntPtr sourceProcess, SafeProcessHandle source,
+        IntPtr targetProcess, out SafeProcessHandle target, uint access, bool inherit, uint options);
     [DllImport("kernelbase.dll")] private static extern bool CompareObjectHandles(IntPtr first, IntPtr second);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,

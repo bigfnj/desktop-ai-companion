@@ -15,7 +15,8 @@ internal static class AdapterDiagnosticChecks
             var adapter = new MixedAdapter();
             await using var runtime = new BrokerRuntime(store, federation, [adapter]);
             runtime.Start(default);
-            await UntilAsync(() => runtime.AdapterErrors.ContainsKey(adapter.Id));
+            await UntilAsync(() => runtime.AdapterErrors.ContainsKey(adapter.Id),
+                "AdapterDiagnosticChecks.cs: WAIT_COMPLETED_DISCOVERY_ERROR: the completed discovery pass did not publish its adapter error");
             check(runtime.AdapterErrors.TryGetValue(adapter.Id, out string? error) &&
                 error.Contains("unsupported_public_version", StringComparison.Ordinal) &&
                 error.Contains("2.1.310 installed", StringComparison.Ordinal) &&
@@ -24,31 +25,36 @@ internal static class AdapterDiagnosticChecks
             check(store.Directory().Count == 1 && store.Directory()[0].Label == "Supported synthetic session",
                 "AdapterDiagnosticChecks.cs: a stale process warning does not discard the supported session");
             adapter.Recovered = true;
-            await UntilAsync(() => adapter.Calls >= 2 && !runtime.AdapterErrors.ContainsKey(adapter.Id));
+            await UntilAsync(() => adapter.Calls >= 2 && !runtime.AdapterErrors.ContainsKey(adapter.Id),
+                "AdapterDiagnosticChecks.cs: WAIT_DISCOVERY_RECOVERY: the next discovery pass did not clear the adapter error");
             check(store.Directory().Count == 1 && store.Directory()[0].LeaseUntil > DateTimeOffset.UtcNow,
                 "AdapterDiagnosticChecks.cs: the next supported-only pass clears the warning and renews its session");
             // Lane broker-163 (review finding 5): a note about some sessions is kept apart from the adapter's errors, so Status
             // keeps the healthy sessions' line, and it clears with the next pass that has none.
             adapter.Noting = true;
-            await UntilAsync(() => runtime.AdapterNotes.ContainsKey(adapter.Id));
+            await UntilAsync(() => runtime.AdapterNotes.ContainsKey(adapter.Id),
+                "AdapterDiagnosticChecks.cs: WAIT_DISCOVERY_NOTE: the discovery pass did not publish its note");
             check(runtime.AdapterNotes[adapter.Id].Contains("synthetic_note", StringComparison.Ordinal) && !runtime.AdapterErrors.ContainsKey(adapter.Id),
                 "AdapterDiagnosticChecks.cs: RUNTIME_NOTE_APART: a note is reported as a note and never as the adapter's error");
             // Lane claude-update-tolerant: two notes (elevated sessions and update-tolerant delivery, say) are each carried
             // whole, one per line, so the module shows each on its own line instead of one shared cut.
             adapter.TwoNotes = true;
-            await UntilAsync(() => runtime.AdapterNotes.TryGetValue(adapter.Id, out string? two) && two.Contains("second_note", StringComparison.Ordinal));
+            await UntilAsync(() => runtime.AdapterNotes.TryGetValue(adapter.Id, out string? two) && two.Contains("second_note", StringComparison.Ordinal),
+                "AdapterDiagnosticChecks.cs: WAIT_SECOND_DISCOVERY_NOTE: the discovery pass did not publish its second note");
             check(runtime.AdapterNotes[adapter.Id].Split(AgentBroker.Protocol.ControlProtocol.NoteSeparator) is [var first, var second] &&
                 first == "synthetic_note: 1 synthetic session is noted." && second == "second_note: 2 synthetic sessions are noted too; each is whole.",
                 "AdapterDiagnosticChecks.cs: RUNTIME_NOTES_SEPARATED: two notes are carried whole, one per line, never joined into one");
             adapter.TwoNotes = false;
             // Review of d9c2967, item 4: an unexpected failure (adapter_failed) completed nothing to note either.
             adapter.Fails = true;
-            await UntilAsync(() => runtime.AdapterErrors.TryGetValue(adapter.Id, out string? failed) && failed == "adapter_failed");
+            await UntilAsync(() => runtime.AdapterErrors.TryGetValue(adapter.Id, out string? failed) && failed == "adapter_failed",
+                "AdapterDiagnosticChecks.cs: WAIT_DISCOVERY_FAILURE: the adapter failure was not reported");
             check(!runtime.AdapterNotes.ContainsKey(adapter.Id),
                 "AdapterDiagnosticChecks.cs: RUNTIME_NOTE_CLEARED_ON_FAILURE: an unexpected discovery failure clears the last pass's note");
             adapter.Fails = false;
             adapter.Noting = false;
-            await UntilAsync(() => !runtime.AdapterNotes.ContainsKey(adapter.Id) && !runtime.AdapterErrors.ContainsKey(adapter.Id));
+            await UntilAsync(() => !runtime.AdapterNotes.ContainsKey(adapter.Id) && !runtime.AdapterErrors.ContainsKey(adapter.Id),
+                "AdapterDiagnosticChecks.cs: WAIT_DISCOVERY_CLEAN: recovery did not clear both the adapter note and error");
         }
         finally
         {
@@ -58,11 +64,8 @@ internal static class AdapterDiagnosticChecks
         }
     }
 
-    private static async Task UntilAsync(Func<bool> condition)
-    {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        while (!condition()) await Task.Delay(10, deadline.Token);
-    }
+    private static Task UntilAsync(Func<bool> condition, string failure) =>
+        WorkerTestWait.UntilAsync(condition, failure, seconds: 15, pollMilliseconds: 10);
 
     private sealed class MixedAdapter : ILocalAgentAdapter
     {

@@ -325,8 +325,8 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # unelevated: CheckRunningProcess (SenderImageChecks.cs) runs one more check unelevated since d60e069b. The floor
 # is the elevated count, with a single-check removal mutation run elevated and the pin.
 # After host 1.15.0, the elevated held-image refusal and cache check brings both real Worker runs to 2824.
-# Combined receipt, event-stream and scratch checks measured Core 790 and Worker 2830.
-$assertionFloors = @{ Core = 790; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 393; Worker = 2830 }
+# Five additional Worker checks distinguish child observation, timeout and reaping.
+$assertionFloors = @{ Core = 790; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 393; Worker = 2835 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')

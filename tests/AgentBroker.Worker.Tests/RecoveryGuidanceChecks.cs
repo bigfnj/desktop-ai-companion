@@ -168,9 +168,11 @@ internal static class RecoveryGuidanceChecks
                 "RECOVERY_GUIDANCE_WIRE_HINT_CODE: an unverified declaration refusal reaches the client with list_sessions guidance");
 
             var destination = adapter.Address(worker.Runtime.Store.BrokerId);
-            await UntilAsync(() => worker.Runtime.Store.IsAddressable(destination));
+            await UntilAsync(() => worker.Runtime.Store.IsAddressable(destination),
+                "RECOVERY_GUIDANCE_WAIT_ADDRESS: the synthetic recipient did not become addressable");
             var dispatched = worker.Runtime.Store.Send(owner.Address, destination, Guid.NewGuid(), "Synthetic uncertain receipt", null, 1, worker.Runtime.Store.BrokerId);
-            await UntilAsync(() => worker.Runtime.Store.FindReceipt(dispatched.Message.Id)?.Status == MessageStatus.Uncertain);
+            await UntilAsync(() => worker.Runtime.Store.FindReceipt(dispatched.Message.Id)?.Status == MessageStatus.Uncertain,
+                "RECOVERY_GUIDANCE_WAIT_UNCERTAIN: the dispatched receipt did not become uncertain");
             await CheckReceiptHintAsync(dispatched.Message.Id, "synthetic_uncertain", true, "RECOVERY_GUIDANCE_WIRE_UNCERTAIN");
 
             string nativeId = "codex:" + Guid.NewGuid().ToString("D");
@@ -362,11 +364,8 @@ internal static class RecoveryGuidanceChecks
         if (Directory.Exists(scratch)) Directory.Delete(scratch, true);
     }
 
-    private static async Task UntilAsync(Func<bool> condition)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (!condition()) await Task.Delay(20, timeout.Token);
-    }
+    private static Task UntilAsync(Func<bool> condition, string failure) =>
+        WorkerTestWait.UntilAsync(condition, failure, seconds: 5, pollMilliseconds: 20);
 
     private sealed class UncertainAdapter : ILocalAgentAdapter
     {

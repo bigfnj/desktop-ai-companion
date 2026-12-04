@@ -70,7 +70,8 @@ internal static class McpActivityChecks
 
             var initialized = await Send(client, Initialize("claude-code"));
             check(initialized.GetProperty("result").TryGetProperty("protocolVersion", out _), "real HTTP MCP initialize still negotiates normally with observation filters");
-            await Until(() => Row(worker.McpStatus, McpClientFamily.Claude).LastInitializeUtc is not null);
+            await Until(() => Row(worker.McpStatus, McpClientFamily.Claude).LastInitializeUtc is not null,
+                "MCP_ACTIVITY_WAIT_CLAUDE_INITIALIZE: Claude initialization was not recorded");
             var claude = worker.McpStatus;
             check(Row(claude, McpClientFamily.Claude).LastSuccessfulRequestUtc is not null &&
                 Row(claude, McpClientFamily.Codex).LastSuccessfulRequestUtc is null && claude.LastToolsListUtc is null,
@@ -82,7 +83,8 @@ internal static class McpActivityChecks
             {
                 var tools = await Rpc(other, "tools/list", new { });
                 check(tools.GetProperty("result").GetProperty("tools").GetArrayLength() == 19, "passive MCP observation preserves all current tool schemas");
-                await Until(() => worker.McpStatus.LastToolsListUtc is not null);
+                await Until(() => worker.McpStatus.LastToolsListUtc is not null,
+                    "MCP_ACTIVITY_WAIT_TOOLS_LIST: the tools list request was not recorded");
                 check(Row(worker.McpStatus, McpClientFamily.Other).LastToolsListUtc is not null &&
                     Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc is null,
                     "a stateless tools request on another connection stays Other instead of inheriting any initialize family");
@@ -95,7 +97,8 @@ internal static class McpActivityChecks
 
             using var codexClient = NewClient(connection.McpEndpoint, connection.BearerToken!);
             await Send(codexClient, Initialize("codex-mcp-client"));
-            await Until(() => Row(worker.McpStatus, McpClientFamily.Codex).LastInitializeUtc is not null);
+            await Until(() => Row(worker.McpStatus, McpClientFamily.Codex).LastInitializeUtc is not null,
+                "MCP_ACTIVITY_WAIT_CODEX_INITIALIZE: Codex initialization was not recorded");
             check(Row(worker.McpStatus, McpClientFamily.Claude).LastInitializeUtc == Row(claude, McpClientFamily.Claude).LastInitializeUtc,
                 "Codex initialize evidence does not overwrite Claude's independent timestamp");
 
@@ -104,7 +107,8 @@ internal static class McpActivityChecks
                 var perRequest = await Rpc(fresh, "tools/list", Metadata("codex-mcp-client"), modern: true);
                 check(perRequest.GetProperty("result").GetProperty("tools").GetArrayLength() == 19,
                     "2026 per-request MCP client metadata works without adding a session or initialize handshake");
-                await Until(() => Row(worker.McpStatus, McpClientFamily.Codex).LastToolsListUtc is not null);
+                await Until(() => Row(worker.McpStatus, McpClientFamily.Codex).LastToolsListUtc is not null,
+                    "MCP_ACTIVITY_WAIT_CODEX_TOOLS_LIST: the Codex tools list request was not recorded");
                 check(Row(worker.McpStatus, McpClientFamily.Claude).LastToolsListUtc == claudeTools,
                     "SDK-validated per-request client info attributes only the actual Codex tools request");
             }
@@ -155,7 +159,8 @@ internal static class McpActivityChecks
                 var registered = await Rpc(anonymous, "tools/call", new { name = "register_agent", arguments = new {
                     clientId = Guid.NewGuid(), incarnation = Guid.NewGuid(), label = "synthetic-private-tool-content", isPrivate = true } });
                 check(!IsError(registered), "successful real broker tool is still executable through the observation filters");
-                await Until(() => Row(worker.McpStatus, McpClientFamily.Other).LastSuccessfulToolUtc is not null);
+                await Until(() => Row(worker.McpStatus, McpClientFamily.Other).LastSuccessfulToolUtc is not null,
+                    "MCP_ACTIVITY_WAIT_OTHER_TOOL: the other client's successful tool call was not recorded");
             }
 
             const string privateName = "synthetic-private-client-name";
@@ -240,11 +245,8 @@ internal static class McpActivityChecks
         }
         return true;
     }
-    private static async Task Until(Func<bool> condition)
-    {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        while (!condition()) await Task.Delay(10, deadline.Token);
-    }
+    private static Task Until(Func<bool> condition, string failure) =>
+        WorkerTestWait.UntilAsync(condition, failure, seconds: 3, pollMilliseconds: 10);
     private static async Task<ControlResponse> Control(WorkerOptions options, ControlRequest request)
     {
         var watch = ControlRoundTrip.Start();

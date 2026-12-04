@@ -75,7 +75,8 @@ internal static class ObservationPruningChecks
             await using var runtime = new BrokerRuntime(store, new CensusFederation(), [adapter], clock: clock)
             { DiscoveryInterval = TimeSpan.FromMilliseconds(20) };
             runtime.Start(default);
-            await UntilAsync(() => adapter.Address is not null && store.Directory().Any(row => row.Address == adapter.Address));
+            await UntilAsync(() => adapter.Address is not null && store.Directory().Any(row => row.Address == adapter.Address),
+                "BUSY_CENSUS_WAIT_DIRECTORY: the synthetic adapter session was not listed");
             var sender = runtime.RegisterPollingAgent(Guid.NewGuid(), Guid.NewGuid(), "Synthetic episode sender", false);
             var messageId = Guid.NewGuid();
             var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -86,11 +87,13 @@ internal static class ObservationPruningChecks
             DateTimeOffset? BusySince() => runtime.View(store.FindReceipt(sent.Message.Id)!).BusySince;
             check(BusySince() is not null, "BUSY_CENSUS_RUNTIME_TYPED: actual native deferral starts the receipt's busy observation");
             adapter.Mode = 1;
-            await UntilAsync(() => runtime.AdapterErrors.ContainsKey(adapter.Id));
+            await UntilAsync(() => runtime.AdapterErrors.ContainsKey(adapter.Id),
+                "BUSY_CENSUS_WAIT_ERROR: the failed census did not publish an adapter error");
             check(BusySince() is not null,
                 "BUSY_CENSUS_FAILED_PASS_PRESERVES: an unavailable directory pass cannot claim the native recipient disappeared");
             adapter.Mode = 4;
-            await UntilAsync(() => !runtime.AdapterErrors.ContainsKey(adapter.Id));
+            await UntilAsync(() => !runtime.AdapterErrors.ContainsKey(adapter.Id),
+                "BUSY_CENSUS_WAIT_RECOVERY: the partial census did not clear the adapter error");
             check(BusySince() is not null,
                 "BUSY_CENSUS_PARTIAL_PASS_PRESERVES: an incomplete successful pass cannot claim the native recipient disappeared");
             adapter.Mode = 2;
@@ -103,12 +106,8 @@ internal static class ObservationPruningChecks
         await ClaudeObservationChecks.RunCensusAsync(check);
     }
 
-    private static async Task UntilAsync(Func<bool> condition, string failure = "BUSY_CENSUS_RUNTIME_SETUP: expected discovery or receipt transition did not complete")
-    {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-        try { while (!condition()) await Task.Delay(10, deadline.Token); }
-        catch (OperationCanceledException) { throw new InvalidOperationException(failure); }
-    }
+    private static Task UntilAsync(Func<bool> condition, string failure) =>
+        WorkerTestWait.UntilAsync(condition, failure, seconds: 4, pollMilliseconds: 10);
 
     private sealed class CensusAdapter(TimeProvider clock) : ILocalAgentAdapter
     {

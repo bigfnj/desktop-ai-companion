@@ -74,7 +74,7 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
                         exceptions.append((family, args, seconds))
                 self.assertEqual(exceptions, [('worker', (), 600)])
 
-    def test_worker_existing_deadline_covers_the_measured_1070_checks(self):
+    def test_worker_existing_deadline_applies_to_healthy_and_named_failure_runs(self):
         runner = object.__new__(self.harness.Runner)
         runner.built_artifacts = {"worker": {}, "desktop": {}}
         suite = ("--existing-tests-only",)

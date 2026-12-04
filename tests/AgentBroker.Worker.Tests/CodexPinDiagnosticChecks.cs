@@ -74,14 +74,16 @@ internal static class CodexPinDiagnosticChecks
             await using var federation = new DiagnosticFederation();
             await using var runtime = new BrokerRuntime(store, federation, [new CodexNativeAdapter(engine)]);
             runtime.Start(default);
-            await UntilAsync(() => runtime.AdapterErrors.ContainsKey("codex-native"));
+            await UntilAsync(() => runtime.AdapterErrors.ContainsKey("codex-native"),
+                "CODEX_PIN_WAIT_ERROR: the runtime did not publish the Codex adapter error");
             check(runtime.AdapterErrors["codex-native"].Contains("unsupported_desktop_version", StringComparison.Ordinal) &&
                 runtime.AdapterErrors["codex-native"].Contains("26.1020.1.0 installed", StringComparison.Ordinal) &&
                 runtime.AdapterErrors["codex-native"].Contains(DesktopCompatibilityProfile.VerifiedVersions, StringComparison.Ordinal),
                 "Real broker runtime exposes the Codex pin rejection with its specific code and installed and verified versions");
             engine.ClearFailure();
             await UntilAsync(() => !runtime.AdapterErrors.ContainsKey("codex-native") &&
-                store.Directory().Any(session => session.Adapter == "codex-native"));
+                store.Directory().Any(session => session.Adapter == "codex-native"),
+                "CODEX_PIN_WAIT_RECOVERY: supported discovery did not clear the error and list the Codex session");
             check(true, "Real broker runtime clears the stale Codex pin diagnostic when supported discovery succeeds");
         }
         finally
@@ -93,11 +95,8 @@ internal static class CodexPinDiagnosticChecks
         check(engine.Disposed, "Pin diagnostic fixture closes its synthetic native provider without launching any vendor process");
     }
 
-    private static async Task UntilAsync(Func<bool> ready)
-    {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        while (!ready()) await Task.Delay(20, deadline.Token);
-    }
+    private static Task UntilAsync(Func<bool> ready, string failure) =>
+        WorkerTestWait.UntilAsync(ready, failure, seconds: 15, pollMilliseconds: 20);
 
     private sealed class DiagnosticNativeProvider(DesktopAdapterException failure, bool failOwnerResolution = false) : ICodexNativeProvider
     {

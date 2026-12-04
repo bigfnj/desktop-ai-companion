@@ -48,8 +48,8 @@ internal static class LocalSnapshotMappingChecks
             check(snapshot?.PeerClocks is null,
                 "LOCAL_CONTROL_CLOCK_ABSENT: actual status omits peer-clock data while no peer is paired");
             Volatile.Write(ref interfaceFailure, 0);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            while (federation.DiscoveryStatus != "discovery_waiting_for_private_lan") await Task.Delay(25, timeout.Token);
+            await WorkerTestWait.UntilAsync(() => federation.DiscoveryStatus == "discovery_waiting_for_private_lan",
+                "LOCAL_CONTROL_WAIT_DISCOVERY_OFFLINE: peer discovery did not report waiting for a private LAN", seconds: 20, pollMilliseconds: 25);
             var offline = await control.HandleAsync(new("status"), default);
             check(offline.Snapshot?.AdapterNotes?.TryGetValue("peer-discovery", out string? waitingNote) == true &&
                 waitingNote.StartsWith("discovery_waiting_for_private_lan: ", StringComparison.Ordinal),
