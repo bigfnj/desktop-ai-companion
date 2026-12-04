@@ -78,6 +78,27 @@ namespace DesktopAICompanion
                       out parsed, out error) && Contains(error, "feature 'actions'"),
                 "extension gate: a host that runs some features but not 'actions' refuses by that name (" + error + ")", ref failures, output);
 
+            // The ORDER (F-A83): the feature gate runs BEFORE the schema (CompanionXmlValidator.TryParse), so a companion
+            // written for a newer host is told which feature it needs instead of failing on an element this schema has never
+            // heard of. The checks above carry no such element, so they pass whichever runs first; each fixture here carries
+            // one beside the feature, and the witness proves that element alone is a schema refusal.
+            const string futureElement = "<teleport><to>elsewhere</to></teleport>";
+            string tickWithElement = WithElementAfterHeader(tickDoc, futureElement);
+            Check(!CompanionXmlValidator.TryParseWithFeatures(tickWithElement, AllExtensionFeatures, out parsed, out error)
+                  && Contains(error, "XSD validation failed: ") && Contains(error, "teleport"),
+                "extension gate: WITNESS an element this schema does not know is a schema refusal on its own (" + error + ")",
+                ref failures, output);
+            Check(!CompanionXmlValidator.TryParseWithFeatures(WithElementAfterHeader(unknown, futureElement), AllExtensionFeatures, out parsed, out error)
+                  && error == "This companion needs a newer Desktop AI Companion (feature 'teleport').",
+                "extension gate: an unknown feature beside an element this schema does not know is told to update by the feature's name, not refused by the schema (" + error + ")",
+                ref failures, output);
+            Check(!CompanionXmlValidator.TryParseWithFeatures(tickWithElement,
+                      new[] { CompanionFormatFeatures.Tick, CompanionFormatFeatures.Behaviours, CompanionFormatFeatures.Expressions },
+                      out parsed, out error)
+                  && error == "This companion uses feature 'actions', which this version of Desktop AI Companion does not run yet.",
+                "extension gate: a host without 'actions' refuses a companion carrying an element this schema does not know by the feature's name, not the schema's (" + error + ")",
+                ref failures, output);
+
             int tiles = classic.Image.TilesX * classic.Image.TilesY;
             ExpectRefused(classic, r => StandAct(r).Class = "Teleport", "embedded class 'Teleport'",
                 "an unknown embedded class is refused", ref failures, output, r => StandAct(r).Type = "Embedded");
@@ -840,6 +861,18 @@ namespace DesktopAICompanion
             using (var writer = new StringWriter(sb))
                 serializer.Serialize(writer, root);
             return sb.ToString();
+        }
+
+        /// <summary>The serialized document with <paramref name="element"/> inserted right after its header, the way a
+        /// companion written for a newer host carries its feature's own section. The header must end exactly once, so an
+        /// insertion that found no place throws (a named [FAIL] line, F298) instead of passing a document without it.</summary>
+        private static string WithElementAfterHeader(string doc, string element)
+        {
+            const string headerEnd = "</header>";
+            int at = doc.IndexOf(headerEnd, StringComparison.Ordinal);
+            if (at < 0 || doc.IndexOf(headerEnd, at + headerEnd.Length, StringComparison.Ordinal) >= 0)
+                throw new InvalidOperationException("the fixture does not end its header exactly once");
+            return doc.Insert(at + headerEnd.Length, element);
         }
 
         private static bool Contains(string text, string expected)
