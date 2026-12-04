@@ -161,6 +161,14 @@ namespace DesktopAICompanion.Plugins
 
         public CompanionHost(StartUp startUp) { _startUp = startUp; }
 
+        // The pane fixture loads real modules. Record their hotkeys without opening a desktop listener.
+        internal Func<string, string, Action> RecordHotkeyForSelfTest { get; private set; }
+        internal static CompanionHost ForPaneAttribution(Func<string, string, Action> recordHotkey)
+        {
+            if (recordHotkey == null) throw new ArgumentNullException(nameof(recordHotkey));
+            return new CompanionHost(null) { RecordHotkeyForSelfTest = recordHotkey };
+        }
+
         public string HostVersion { get { return Application.ProductVersion; } }
         public bool SpeechEnabled { get { return Program.MyData != null && Program.MyData.GetSpeechEnabled(); } }
         public double Volume { get { return Program.MyData != null ? Program.MyData.GetVolume() : 0.0; } }
@@ -463,6 +471,9 @@ namespace DesktopAICompanion.Plugins
                 refusal = HotkeyRefused(combo, "does not parse: it needs at least one of Ctrl, Alt, Shift or Win and exactly one key");
                 return new RefusedHotkey(refusal);
             }
+            if (RecordHotkeyForSelfTest != null)
+                return TrackHotkey(RecordHotkeyForSelfTest(_initialisingModuleId, combo));
+
             HotkeyListener listener = null;
             try
             {
@@ -485,7 +496,12 @@ namespace DesktopAICompanion.Plugins
                 return new RefusedHotkey(refusal);
             }
             HotkeyListener registered = listener;
-            var remover = new LiveHotkey(() => { try { registered.Dispose(); } catch { } });
+            return TrackHotkey(() => { try { registered.Dispose(); } catch { } });
+        }
+
+        private IDisposable TrackHotkey(Action release)
+        {
+            var remover = new LiveHotkey(release);
             if (_initLedger != null) _initLedger.Registrations.Add(remover);   // undone if this Init throws (F344)
             return remover;
         }

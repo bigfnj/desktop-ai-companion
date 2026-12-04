@@ -7520,6 +7520,19 @@ CASES = (
      b"",
      "w2-packaging-ci-1: release test step runs core tests, self-tests, module self-tests and invariants, and throws on a failure"),
 
+    # Source-only. Either change lets the pane test request real desktop hotkeys.
+    ("1201-fa: F-A89: the pane hotkey recorder branch is absent",
+     COMPANION_HOST_CS,
+     b"            if (RecordHotkeyForSelfTest != null)\n"
+     b"                return TrackHotkey(RecordHotkeyForSelfTest(_initialisingModuleId, combo));\n",
+     b"",
+     "F-A89 hotkey recorder returns before native registration"),
+    ("1201-fa: F-A89: the pane hotkey recorder falls through to a native listener",
+     COMPANION_HOST_CS,
+     b"                return TrackHotkey(RecordHotkeyForSelfTest(_initialisingModuleId, combo));\n",
+     b"                TrackHotkey(RecordHotkeyForSelfTest(_initialisingModuleId, combo));\n",
+     "F-A89 hotkey recorder returns before native registration"),
+
     # ---- lane bl/c ----
     # A catalog companion's tick variant (N-shipped-shimeji-tick-01): the pane's download, uninstall and unfinished-download
     # wiring and the --catalog-parse-file verdict, pinned in runtime-hardening-selftest.ps1, after Codex's reviews (messages

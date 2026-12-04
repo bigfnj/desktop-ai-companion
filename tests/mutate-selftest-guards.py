@@ -31982,6 +31982,12 @@ CASES = (
      b"        $null = $warningLog\n",
      None, None, MUTATION_UNITTESTS, None,
      "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
+    ("1201-fa: F-A89: the pane attribution fixture uses a real desktop hotkey registrar",
+     MODULE_HOST_SELFTEST,
+     b"            var real = CompanionHost.ForPaneAttribution(recordHotkey);\n",
+     b"            var real = new CompanionHost(null);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "PANE_HOTKEY_RECORDER_ATTACHED before loading any module"),
     # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
     # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
     # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.
