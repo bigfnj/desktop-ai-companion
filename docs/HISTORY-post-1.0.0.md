@@ -1960,6 +1960,156 @@ Each module's `Version` line carries its changelog for the campaign, in the file
 self-tests, invariants or projects is repeated here: the gate asserts those against the documents that
 state them.
 
+## 🚢 Released: v1.15.0, AgentBroker 1.10.15, AgentFlow 1.13.1, Fortunes 1.3.0 and Companion Studio 1.6.3 (2026-12-03)
+
+Host 1.15.0 is a minor release: a module can now ask the host to run a catalog operation for one of its own buttons. The
+new optional interface `IPaneCatalogActions` (Contracts) binds a button a module contributes during Init to a catalog
+listing or to a download of the rows ticked on its list card. The host starts the bound operation only when it
+dispatches that module's own button, snapshots the ticked ids at the press, and may send the Windows sign-in to an
+authenticating proxy for it, as it does for its own Check, Install and Update buttons; every other module-initiated
+catalog call still withholds the sign-in, as since 1.13.0 (`6c253149`, `4d4c809b`, `456a0a50`, `594085e2`;
+N-host-module-proxy-optin-01). The host also knows the companion feature `hex-literals`, which Companion Studio now
+declares on a converted member that keeps a Java hexadecimal number spelling, so that hosts before 1.15.0 refuse that
+member by name instead of reading the number differently (`165a37d3`, `45b3952f`, `8555c32f`;
+N-studio-literal-feature-01).
+
+AgentBroker 1.10.15. list_sessions takes an optional sessionId that matches a whole session ID exactly, letter case
+included, and is applied before the page is cut (`30347e98`, `fc8009fd`). acknowledge_message says whether that call
+changed the receipt, decided in the same store lock as the change (`6827b07a`, `909b27a5`). The MCP initialize reply
+names the build that answered under `capabilities.experimental["agentbroker/build"]`: the worker, or the channel bridge
+for itself, with the release's source digest and parent commit, or unavailable for an unstamped build (`efcca47e`,
+`da54ca19`). When the broker keeps a local sender's mail mailbox-only because the sender could not be verified, its own
+admission event records the local reason and whether the verified-sender cache was used, with nothing new on the wire
+(`d60e069b`, `13200d75`, `e8508530`). get_message_receipt's description says what an empty result means (`0f70026f`),
+and the guide explains what a receipt establishes, how to read a multi-block send, and receipt timestamp precision and
+UTC offsets (`71d9d9ea`, `cb3a2a00`, `b313d5ce`, `c3f07eec`). The release check that reads the Worker's version now reads
+it through long Windows paths (F-A67, `f3e388aa`, `dd0a7878`), and a release candidate now passes a stamped initialize
+check over HTTP, stdio and the channel before it is installed or published (`3345b9db`, `e8831b92`).
+
+The modules. AgentFlow 1.13.1 checks that the Windows listening-port table's buffer has room for its header and every
+row it claims, including a row count large enough to overflow, before it reads a row (`cc0588b8`, `daa11c71`), and its self-test covers a session
+census with unreadable cards (`b326b02f`). Fortunes 1.3.0 binds Check online and Download selected through the new
+interface on host 1.15.0, keeping the old path on older hosts (`7447105e`, `95ba4190`). When a batch finishes, the pane
+reports how many packs downloaded and how many failed; when it stops early, or the pane closes first, the pane shows no
+such status, but Fortunes still logs how far it got and rebuilds the smart index for the packs already written.
+Companion Studio 1.6.3 declares `hex-literals` as above and loads again on host 1.10.0. On hosts 1.13.0 through 1.14.x,
+Studio 1.6.2 could convert these members; with Studio 1.6.3 those hosts refuse a member that declares `hex-literals`
+until the host is 1.15.0 (accepted as designed, DECISIONS 116). Its import refuses a non-hex numeric literal with
+surrounding Unicode whitespace above U+0020, such as a no-break space, which hosts through 1.12.x read as a number and
+1.13.0 and later as text (`84f074f8`, `72ab8e84`, `d039d644`; DECISIONS 109, 112, 113), and it reads classic sprite
+images through a file stream, so a path of 260 characters or more imports (F-A68, `811a4a88`).
+
+Inside the repository. The parity comparer and oracle admit the same starters as the host (CONTRACT countersigned at
+blob `ac188b89`, DECISIONS 104; `f67ca21e`, `4625908c`); the AgentFlow WebSocket harness requires both upgrade tokens
+(`d16977b5`, `9fa57746`); the criteria suite returns its own verdict to exit-code-forwarding callers (F-A60,
+`12b92687`); the privacy checker bounds each git batch response (F-A63, `cecaa8df`, `d7b847c2`); and the release
+checklist says where the catalog's app version comes from (F-A59, `5356dd77`).
+
+How it was built. One integration branch, integration/1201-host1150, from master `4e4dd366`, because merging any of
+these module changes alone would leave its ZIP stale and master's freshness check red (DECISIONS 106). It merged the
+proxy opt-in, Studio literal, small-fixes, long-paths, broker API and witness lanes, then `519a8fae`, the census lane
+and the Studio padded-number lane, each reviewed independently before it merged; one conflict, in the offline dispatch
+fixture's expected rows, kept both sides (`db4949d0`). The integration caught one defect no lane review had: the broker
+API lane failed master's hardening invariant that every AgentBroker check class is run from another file, and `519a8fae`
+renamed the entry point (DECISIONS 108). The version chain: floors `3bebb43b` (Worker 2,802 -> 2,823, the count CI
+measures; the removal of one shared check, run elevated as CI runs it, failing exactly that floor at 2,822, and the pin
+refusing 2,822), the records commit `5cbfe71f`, then AgentFlow `1491360e`, Fortunes `ef49ea05`, Companion Studio
+`3376081b` and AgentBroker `dda922e9` last, the stamped candidate's parent (trees `ad421fc7` to `f99c93dd`). Codex A
+approved the floors tree and, after one fix to its message (new shas, same trees), the head by its full sha (DECISIONS
+124, 125). The floor was first committed at 2,824, the unelevated count, and two version chains were cut on it; the
+elevated leg, run before any candidate was built, counted 2,823, because CheckRunningProcess in the Worker tests runs
+one more check unelevated than elevated (SENDER_REFUSAL_HELD_IMAGE, since `d60e069b`). GitHub's runner is elevated, so
+that floor would have failed build.yml and release.yml. The release agent stopped, Codex B verified the count
+independently, and the lead ruled the floor down to the elevated count and a re-cut from `a4c4d313`, with the records
+diff and every module file byte-identical. Giving SENDER_REFUSAL_HELD_IMAGE an elevated counterpart, so that CI runs it
+at all, is a follow-up after 1.15.0.
+
+Verification before publishing, every run with a private data root and a short TEMP. On tree `f99c93dd` (run on
+`4477adf3`, the same tree as `dda922e9`): the AgentBroker harnesses 4,948 assertions over seven harnesses (Worker 2,824
+unelevated) and, elevated as CI runs them, Worker 2,823 and Network 393, each at its floor; hardening 1,450 under
+PowerShell 7 and 5.1 with the 828 count; on `dda922e9` itself the harness contract check, HarnessOutputChecks=46 under
+both editions. Carried over from `b5d49dc5` by a raw tree diff naming only the two uncompiled floor files: build 0
+warnings and 0 errors; --catalog-selftest 237, --wpf-options-selftest 538, --module-host-selftest 310; and every module's
+self-test through the real loader (8 covered modules passed, 1 known gap, and the 2 checks that press a real key withheld
+by request), where Remembrance twice failed on a held file and then passed (F-A70). CoreTests 288 groups, the patterns
+4,245 / 819 / 254 / 420 / 15, the converter's 13 suites (two file-link cases DEGRADED for want of the symbolic-link
+privilege; the junction leg ran) and the offline script checks 52 of 52 first ran on `f5b4daa1` and carried through
+`b5d49dc5`.
+
+The candidates and publishes. One build.ps1 -Release on `dda922e9` compiled the three modules, and New-ModuleDistZip.ps1
+wrote each ZIP, each differing from its predecessor only in the module's DLL, .deps.json and ModuleKit.dll. The AgentBroker ZIP (357 entries, source digest
+`E01616F1`, parent `dda922e9`) passed the stamped initialize check over HTTP, stdio and the channel, and Codex B's blind
+build from its own checkout was byte-identical (DECISIONS 126, 128). Its payload `cf5c1434` and catalog `896dc5d9` were
+committed only on those retained lines. Codex A's replacement module publisher (F-A65), checked first against its
+approved `4721995B`, made its first publication: AgentFlow `c4d07092`, Fortunes `b550c28e`, Companion Studio `a2b48434`
+and catalog `c766684a`. On merge `479e1b19` every module was current, the offline script checks passed 52 of 52, and
+Codex B verified each ZIP against its candidate (DECISIONS 129, 130). build.yml run 47203046985 on M, pushed by 1:16 PM,
+passed. From raw.githubusercontent.com at M each ZIP equalled its git blob and catalog entry: AgentBroker 1.10.15,
+51,817,540 bytes, SHA-256 prefix `c19edf66`; AgentFlow 1.13.1, 282,199, `2945af17`; Fortunes 1.3.0, 30,535,812,
+`a4369dc4`; Companion Studio 1.6.3, 580,412, `19b5da10` (DECISIONS 135).
+
+Host 1.15.0. The version commit `a6237999`, on M, changes only ProductVersion.props; 94 commits (78 non-merge) separate
+it from v1.14.0. It is a MINOR under docs/VERSIONING.md section 1, and no module's MinHostVersion names 1.15.0, so no
+publish waited on this tag. On the light tier its gates (237, 538, 310) and extra checks passed, read by a new reader
+that wants positive evidence: Codex A found the old one exiting 0 after printing MISSING (DECISIONS 131-134).
+
+build.yml on `a6237999` passed (push run 47210791790). The leak soak, build.yml's manual job 144627418107 in run
+47210817438 at `a6237999`, passed over 121 cycles. Its `SettledGrowth` over cycles 40 to 120 was GDI 0, USER +1 and
+handles -5, against limits of 32 each (16 per settled interval, two intervals); private bytes grew 9,551,872 (`Growth`;
+at most 64 MiB, 67,108,864; DECISIONS 136, 137).
+
+The module-window soak did not run: on December 3 the owner ruled it runs only when a release changes how a module
+window opens, closes, decodes images or runs timers; the CI leak soak stays on every release. Neither 1.15.0 change
+does: the catalog buttons are in module panes, and Studio's editor change is that it accepts `hex-literals` when it
+analyzes existing XML, which holds no window resource. The pre-1.0.0 finding behind the soak was Studio re-decoding its
+sprite sheet after edits, with flat handles and no rooted window (DECISIONS 140, 142). The checklist change
+(lane/1201-docs-soak) lands after the post-tag commit.
+
+Tag v1.15.0 went to `a6237999` at 2:37 PM, after the leak soak and the push run had passed. release.yml run 47219229158 published release
+468473318 at 23:11:51Z (3:11 PM local), unsigned, neither a draft nor a pre-release; its job log shows refs/tags/v1.15.0
+checked out at `a6237999` and "Version 1.15.0 confirmed for tag v1.15.0." once. Its five assets, with GitHub's asset
+ids, sizes and SHA-256:
+- DesktopAICompanion-Portable-v1150.zip, 829498590, 9,926,543 bytes,
+  11609fae95809ee1e9b1eeabce92c94f7aece7b9411d8f9730191222d4104272;
+- DesktopAICompanion-v1150.msi, 829498601, 2,682,880 bytes,
+  cdb85e7cd04ead27f903b3f8ddb656a091a9119d3a6c81085ecf3831961aa889;
+- DesktopAICompanion.Contracts.1.15.0.nupkg, 829498600, 26,361 bytes,
+  e0c206a26704e4de8c0ad2dbdc62fd28bae30650351b54937e2b59a86c273ea6;
+- DesktopAICompanion.ModuleKit.1.15.0.nupkg, 829498594, 42,040 bytes,
+  4561dbfa59d4eb25398b059f1511463344c12419211e179527538d067b0e04ec;
+- SHA256SUMS.txt, 829498596, 415 bytes, 9e8073452431d879871ec9aed1c18312574230ae93e45849476527741d9138cb, four rows.
+Each download equalled GitHub's size and digest; every asset was created and updated during that run.
+
+The asset check against a local build of `a6237999` passed on its first attempt: PAYLOAD OK (32 checks), ASSETS OK. 185
+of the 186 ZIP entries are byte-identical. Contracts.dll differs by design, as in 1.14.0: its embedded PDB records the
+compiler's runtime (10.0.15 on the runner, 10.0.10 locally), and this time the runner's compressed PDB was one byte
+shorter (8,744 against 8,745), so SizeOfData and the .text VirtualSize are each one lower and the 271 IL bodies are
+identical. The MSI is 1.15.0 with the production UpgradeCode and 16 files; both author packages are 1.15.0, ModuleKit
+depending on Contracts 1.15.0. The prune kept v1.13.1, v1.14.0 and v1.15.0. The verifier recorded 34 checks (32 payload,
+2 retention); Codex B approved after its own package, checksum and method-body comparison (DECISIONS 141, 142).
+
+The notes were applied at 3:25 PM and read back equal to the approved text, release.yml's managed line first: 4,725
+characters with the final line feed, 4,724 in apply-notes' comparison, SHA-256
+3928402df1b14f6a487b69b03850a2d91624458950dd94f339850d5da9f19e8f. Codex A, whose review had corrected the soak limit
+(first quoted as 16) and the Studio line, fetched release 468473318 itself at 23:26:01Z (3:26 PM local) and found the
+public body equal byte for byte (DECISIONS 137, 142).
+
+The post-tag commit `13bcfcf8` moved catalog.json's app.version and the template's packageVersion default from 1.14.0 to
+1.15.0, with freshness, catalog integrity and the template passing before it and the privacy range check after; it was
+pushed as `a6237999..13bcfcf8`. Its CI (build.yml push run 47227402641) passed, and its freshness step read
+"catalog.json app.version 1.15.0 matches the newest published release of bigfnj/desktop-ai-companion (gh api, every
+page) and the declared build version". The catalog on raw.githubusercontent.com at
+`13bcfcf8` and on master had git blob `260e3c84`, equal to the commit's, at 3:31 PM, so installed apps that check now
+see 1.15.0.
+
+The owner's acceptance is still pending: the in-app update offers for the app on a 1.14.0 install and for the published
+modules, the MSI installed over 1.14.0, the SMOKETEST walk and the fullscreen stand-down probe. Its results and a
+SMOKETEST.md Walk log row will be recorded when it is walked.
+
+Still open. N-broker-amendment-field-01 and N-broker-session-authority-01 wait for the owner (DECISIONS 87, 89). F-A69:
+the AgentBroker pin-diagnostic harness's existing-suite count drifted from its measured value; its Worker pin is
+scheduled for remeasurement and correction after this release (DECISIONS 114, 117). F-A70: the Remembrance file-lock failures above.
+
 ## 🚢 Released: v1.14.0 (2026-12-03)
 
 Host 1.14.0 is a minor release: the app gains user-visible capabilities, and no module API signature changed. Catalog
