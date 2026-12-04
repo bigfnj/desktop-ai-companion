@@ -356,7 +356,11 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # Lane F-A85/F-A87 (60d56884) adds five Worker checks that distinguish child observation, timeout and reaping; it
 # measured Worker 2835 unelevated on its own base 341a7d69. Its merge with master (integration/1201-pin, cda3fee0)
 # measured Worker 2854 elevated (2026-12-04, marathon-1201 DECISIONS 257): 1.10.17's 2849 plus those five.
-$assertionFloors = @{ Core = 836; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 417; Worker = 2854 }
+# Lane attach-pairing (2026-12-04, the owner's decision that pairing is the attachment permission) retires the
+# per-pairing allow list: Worker loses its twelve allow-list checks and gains three (2854 - 12 + 3), Network loses
+# eight and gains three (417 - 8 + 3). Measured elevated on that lane's tree: Worker 2845, Network 412; each floor
+# refused a single-check removal mutant run elevated.
+$assertionFloors = @{ Core = 836; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 412; Worker = 2845 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')

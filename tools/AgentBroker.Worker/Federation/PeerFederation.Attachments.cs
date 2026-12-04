@@ -160,8 +160,10 @@ public sealed partial class PeerFederation
         if (attachments is not null) RequireOneText(key, textSha256, attachments);
         if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, principal), Json);
         var peer = store.Peers().SingleOrDefault(candidate => candidate.BrokerId == caller);
-        // R3, before anything else: a broker the owner has not allowed learns only that.
-        if (attachments is not { Enabled: true } || !attachments.Policy.Allows(peer))
+        // R3, before anything else. Lane attach-pairing (the owner's decision of 2026-12-04): pairing itself grants file
+        // permission, so a paired broker may send files whenever attachments are on in this running broker. Off here, or a
+        // broker no longer paired, learns only that.
+        if (attachments is not { Enabled: true } || peer is null)
             throw new BrokerException(AttachmentCodes.RefusedByPolicy, "This broker does not accept attachments from that broker.");
         if (parse == AttachmentParse.Invalid)
             throw new BrokerException(AttachmentCodes.EnvelopeInvalid, "The attachment envelope is invalid.");
@@ -179,9 +181,9 @@ public sealed partial class PeerFederation
             case PullOutcome.Verified:
                 // F-1: a finished pull is a claim about files on disk; check them again now. A sweep (or a hand) may have
                 // removed them since, and a message must never be admitted with files missing. The next forward pulls afresh.
-                // Round 2b: the recheck, the allow and the admission run under the store's admission gate, which the sweep
-                // takes for each received folder too, so nothing can delete the files between the recheck and the admission;
-                // and an allow the owner withdrew during the pull refuses the message here.
+                // Round 2b: the recheck, the pairing check and the admission run under the store's admission gate, which the
+                // sweep takes for each received folder too, so nothing can delete the files between the recheck and the
+                // admission; and a pairing revoked during the pull refuses the message here.
                 MessageReceipt? admitted = null;
                 bool present, allowed, otherText;
                 lock (attachments.AdmissionGate)
@@ -189,10 +191,10 @@ public sealed partial class PeerFederation
                     present = envelope!.Attachments.All(entry => attachments.HasVerified(caller, message.Id, entry));
                     BeforeAdmission?.Invoke();
                     // Round 6 (S-018, item 10): another forward of this message may have admitted it while this one waited for
-                    // the gate. The R0 test again, before the allow check: the store's idempotent path answers this forward
-                    // too, so an allow withdrawn since that admission can neither refuse it nor delete its files.
+                    // the gate. The R0 test again, before the pairing check: the store's idempotent path answers this forward
+                    // too (after a revoke it answers unpaired_peer), and the admitted folder stays.
                     bool known = store.FindReceipt(message.Id) is not null;
-                    allowed = known || attachments.Policy.Allows(store.Peers().SingleOrDefault(candidate => candidate.BrokerId == caller));
+                    allowed = known || StillPaired(peer!);
                     // Round 7 (S-019 residue, DECISIONS 127): the admitted text is the envelope the folder's manifest records. A
                     // text that passed RequireOneText before the first text's pull or manifest existed, and got here after that
                     // pull's state was dropped or cleaned up, meets the first text's manifest now and is refused.
@@ -229,8 +231,8 @@ public sealed partial class PeerFederation
                 Abandon(key, attachments);
                 throw new BrokerException(AttachmentCodes.Unavailable, "The sender has no such attachment.");
             case PullOutcome.Revoked:
-                // F-22 and round 2b: the pairing ended, or the owner withdrew the allow, during the pull; nothing was published
-                // after that and nothing was admitted, so the sender ends Refused by policy.
+                // F-22 and round 2b: the pairing ended during the pull; nothing was published after that and nothing was
+                // admitted, so the sender ends Refused by policy.
                 Abandon(key, attachments);
                 throw new BrokerException(AttachmentCodes.RefusedByPolicy, "This broker no longer accepts attachments from that broker.");
             case PullOutcome.QuarantineUnavailable:
@@ -244,6 +246,12 @@ public sealed partial class PeerFederation
                 return Defer(key, message, caller, principal);
         }
     }
+
+    // Lane attach-pairing: the pairing a forward started under is still the store's: the same broker, pinned certificate and
+    // PairedAt (an endpoint refresh keeps the pairing). A revoke, or a revoke and a new pairing since, ends it.
+    private bool StillPaired(PeerTrust pairing) =>
+        store.Peers().SingleOrDefault(candidate => candidate.BrokerId == pairing.BrokerId) is { } current &&
+        current.PairedAt == pairing.PairedAt && current.CertificateSha256.Equals(pairing.CertificateSha256, StringComparison.OrdinalIgnoreCase);
 
     // F-15 / round 2b: the text this broker already holds for a message ID (a running pull's, or the received folder's manifest).
     private void RequireOneText((Guid Peer, Guid Message) key, string textSha256, AttachmentStore attachments)
@@ -484,9 +492,9 @@ public sealed partial class PeerFederation
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException) { return PullOutcome.Transient; }
         // P6: verified in memory; unverified bytes never reach the disk.
         if (Convert.ToHexStringLower(SHA256.HashData(buffer)) != entry.Sha256) return PullOutcome.Mismatch;
+        // Round 2b and lane attach-pairing: the pairing, checked once more before the file is published, is the whole permission;
+        // a revoke during the body publishes nothing (PullAsync turns the refusal into Revoked).
         Current(authorization);
-        // Round 2b: the owner may have stopped this broker's attachments during the pull; nothing more is published then.
-        if (!attachments.Policy.Allows(store.Peers().SingleOrDefault(candidate => candidate.BrokerId == peer.BrokerId))) return PullOutcome.Revoked;
         try { attachments.PublishVerified(peer.BrokerId, messageId, entry, buffer, envelopeText); }
         // F-6: a quarantine that is not a plain local NTFS folder (or denies access) will not heal on a retry.
         catch (Exception error) when (error is InvalidDataException or UnauthorizedAccessException) { return PullOutcome.QuarantineUnavailable; }

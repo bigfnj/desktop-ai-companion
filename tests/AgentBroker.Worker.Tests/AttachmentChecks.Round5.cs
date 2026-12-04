@@ -12,7 +12,6 @@ internal static partial class AttachmentChecks
         await SweepLockedFileAloneAsync(check);
         await SenderBoundWithoutStampAsync(check);
         await BusyManifestDefersAsync(check);
-        FailedAllowNotUnsaved(check);
         await RecountStoredFilesOnlyAsync(check);
     }
 
@@ -88,32 +87,6 @@ internal static partial class AttachmentChecks
         last?.Dispose();
         check(parsed && ready == OutgoingState.Ready && whileHeld == OutgoingState.Busy && gone == OutgoingState.Missing,
             "ATTACHMENT_BUSY_MANIFEST_DEFERS: a staged manifest another program holds open answers busy (a deferral), not the 404 that ends the message; a missing manifest is still a 404");
-    }
-
-    // Item 14: an allow whose save failed changed nothing: it is not reported as an unsaved change in force.
-    private static void FailedAllowNotUnsaved(Action<bool, string> check)
-    {
-        string data = Path.Combine(Path.GetTempPath(), "agentbroker-r5-policy-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(data);
-        try
-        {
-            var policy = new AttachmentPolicy(data);
-            var peer = new PeerTrust(Guid.NewGuid(), "Synthetic allow broker", "https://192.0.2.31/", new string('B', 64), DateTimeOffset.UtcNow);
-            policy.WriteFault = () => new IOException("Synthetic policy write fault.");
-            bool threw = false;
-            try { policy.Set(peer, true); }
-            catch (IOException) { threw = true; }
-            bool allowFailedClean = threw && !policy.Dirty && !policy.Allows(peer);
-            // The removal path keeps its round-2b behaviour: memory denies at once and the change is reported unsaved.
-            policy.WriteFault = null;
-            policy.Set(peer, true);
-            policy.WriteFault = () => new IOException("Synthetic policy write fault.");
-            try { policy.Remove(peer.BrokerId); } catch (IOException) { }
-            bool removalUnsaved = policy.Dirty && !policy.Allows(peer);
-            check(allowFailedClean && removalUnsaved,
-                "ATTACHMENT_FAILED_ALLOW_NOT_UNSAVED: an allow whose save failed is a failure, not an unsaved change in force; a removal whose save failed is still denied at once and reported unsaved");
-        }
-        finally { try { Directory.Delete(data, true); } catch (IOException) { } }
     }
 
     // Item 15: the quarantine counts only stored attachments, never the manifest or a LocalOutputFile temporary beside them.

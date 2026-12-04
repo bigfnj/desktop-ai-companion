@@ -14,7 +14,8 @@ public sealed record AttachmentView(string Name, long Bytes, string Sha256, stri
 // QuarantineBytes is the pool for received files; PerPeerAdmittedBytes caps what one broker's ADMITTED files may hold inside
 // it; PerPeerInFlightBytes caps one broker's bytes that are not admitted: reserved by its running pulls plus its finished but
 // never-admitted folders (round 2b, M4). The pull-state and deferral tables have a global bound and a per-broker share; the
-// globals are AttachmentPolicy.MaximumPeers times the share, so one broker can only ever defer itself.
+// globals are the store's default peer limit (BrokerLimits.MaximumPeers, 32) times the share, so one broker can only ever
+// defer itself.
 public sealed record AttachmentLimits(
     long QuarantineBytes = 512L * 1024 * 1024,
     long OutboxBytes = 512L * 1024 * 1024,
@@ -96,7 +97,9 @@ public sealed class AttachmentStore
 
     public bool Enabled { get; }
     public AttachmentLimits Limits { get; }
-    public AttachmentPolicy Policy { get; }
+    // Lane attach-pairing (the owner's decision of 2026-12-04): pairing itself grants file permission, so there is no
+    // per-pairing allow list any more. The attachment-peers.json sidecar that 1.10.5 to 1.10.17 kept in the data folder is
+    // never read, written or deleted; one left on disk is ignored (AttachmentChecks.RetiredSidecarIgnoredAsync).
     private readonly string configuredDirectory;
     private volatile string? resolvedDirectory;
     public string DataDirectory => resolvedDirectory ?? configuredDirectory;
@@ -157,7 +160,6 @@ public sealed class AttachmentStore
         Enabled = enabled;
         Limits = limits ?? new AttachmentLimits();
         TryResolveDirectory();
-        Policy = new AttachmentPolicy(DataDirectory);
         TryRecount();
     }
 
@@ -684,8 +686,6 @@ public sealed class AttachmentStore
     // they go when the record is gone (after the orphan grace), when the message was Refused or Expired, or after 48 h.
     internal void Sweep()
     {
-        // Round 2b: an allow removal whose save failed is retried here until it holds on disk too.
-        Policy.RetryIfDirty();
         if (!TryResolveDirectory()) return;
         string? refused = Volatile.Read(ref refusedDirectory);
         if (Enabled && refused == Root) WriteReadme();
@@ -957,9 +957,12 @@ public sealed class AttachmentStore
     {
         (int Count, long Bytes) usage;
         lock (gate) usage = (inboxFiles, inboxFolderBytes.Values.Sum());
-        return new(Enabled, Policy.Allowed(store.Peers()).ToArray(), usage.Count, usage.Bytes,
+        // Lane attach-pairing: the view keeps its 1.10.5 shape, because a module that predates this lane disallows unmapped
+        // members and reads AllowedBrokers. AllowedBrokers is now what pairing grants: every paired broker while attachments
+        // are on in this running broker, none while they are off. Nothing can be unreadable or unsaved any more, so
+        // PolicyUnreadable is always false and PolicyUnsaved is never set.
+        return new(Enabled, Enabled ? store.Peers().Select(peer => peer.BrokerId).ToArray() : [], usage.Count, usage.Bytes,
             Enabled && resolvedDirectory is not null && File.Exists(ReadmePath) ? ReadmePath : null,
-            Policy.Unreadable, QuarantineUnavailable ? true : null,
-            Policy.Dirty ? true : null);
+            false, QuarantineUnavailable ? true : null);
     }
 }

@@ -254,10 +254,7 @@ public sealed partial class PeerFederation : IPeerFederation
     public void RejectPair(Guid requestId) { lock (gate) { if (pending.Remove(requestId, out var item)) Remember(item); } }
     public void RevokePeer(Guid brokerId)
     {
-        // D-9 / round 2 F-14: the attachment permission goes FIRST. If its sidecar cannot be written, the policy already denies
-        // the broker in memory, nothing below is committed, the peer stays paired and the owner can retry; pairing again never
-        // restores it (the allow is pinned to the pairing's PairedAt).
-        Attachments?.Policy.Remove(brokerId);
+        // Lane attach-pairing: the pairing is the attachment permission, so removing it here ends both at once.
         lock (gate) { foreach (var item in pending.Values.Where(p => p.Offer.Peer.BrokerId == brokerId).ToArray()) { Remember(item); pending.Remove(item.Offer.RequestId); } store.RevokePeer(brokerId); }
     }
     public async Task<PeerDirectory> GetDirectoryAsync(PeerTrust peer, CancellationToken token)

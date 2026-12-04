@@ -45,13 +45,19 @@ public sealed record NoticeDropView(int SenderUnavailable, int StoreFull, int Qu
 public sealed record PeerClockView(Guid BrokerId, string State, double? OffsetSeconds, double? UncertaintySeconds,
     double? RoundTripSeconds, DateTimeOffset? CheckedUtc, double? AgeSeconds, bool Warning);
 public sealed record ApprovalPromptView(string State, int? VisiblePromptCount, DateTimeOffset? ObservedAtUtc);
-// File attachments (lane F, 1.10.5): the master switch, the paired brokers allowed to send files, what the quarantine
-// holds (counts only), and the README the pane reveals. Local control pipe only; never sent to a peer.
+// File attachments (lane F, 1.10.5): the master switch, the paired brokers that may send files, what the quarantine holds
+// (counts only), and the README the pane reveals. Local control pipe only; never sent to a peer.
+// Lane attach-pairing (the owner's decision of 2026-12-04): pairing grants file permission and the per-broker allow list is
+// gone, but the shape is unchanged in both directions, because both readers disallow unmapped members. A module that
+// predates the lane reads this worker's view: AllowedBrokers is every paired broker while Enabled (none while off), which
+// is what pairing grants, PolicyUnreadable is false and PolicyUnsaved is absent. This module reads an older worker's view
+// and ignores AllowedBrokers, PolicyUnreadable and PolicyUnsaved; that worker still enforces its own list until it
+// restarts, which can only refuse more than the pane says, never admit more.
 public sealed record AttachmentsView(bool Enabled, Guid[] AllowedBrokers, int InboxFiles, long InboxBytes, string? ReadmePath,
     bool PolicyUnreadable,
     // Round 2 (F-6): the quarantine could not hold a received file (its folder is not a plain local NTFS folder).
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? QuarantineUnavailable = null,
-    // Round 2b: a change to the allow list is in force but not yet saved; the worker retries every minute.
+    // Round 2b: an older worker's allow-list change in force but not yet saved. Never set since lane attach-pairing.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PolicyUnsaved = null);
 // Lane 1109-q (AgentBroker 1.10.9): queued Codex wake for the pane. Rows are the discovered codex: chats (host "vscode" or
 // "desktop", the index of the Codex home their lock is in: 0 the default home, 1 the configured additional one). Grants were

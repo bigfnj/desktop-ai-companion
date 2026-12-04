@@ -103,16 +103,11 @@ public sealed class LocalControlServer : IAsyncDisposable
                 worker.Runtime.Federation.RejectPair(request.Id); break;
             case "peer-revoke" when request.Id != Guid.Empty:
                 worker.Runtime.Federation.RevokePeer(request.Id); break;
-            // Lane F (D-9): the owner's per-broker attachment choice, for a currently paired broker and its current certificate.
-            // DECISIONS 41 (F-23): allowing a broker needs the master switch on; removing an allow never does, so the owner
-            // can withdraw one while attachments are off. A removal needs no pairing either: it only ever narrows.
-            case "peer-attachments" when request.Id != Guid.Empty:
-                if (worker.Runtime.Attachments is not { } attachments || (request.Value && !attachments.Enabled))
-                    throw new BrokerException(AttachmentCodes.Disabled, "File attachments are off.");
-                if (!request.Value) { attachments.Policy.Remove(request.Id); break; }
-                attachments.Policy.Set(worker.Runtime.Store.Peers().SingleOrDefault(peer => peer.BrokerId == request.Id)
-                    ?? throw new BrokerException("unpaired_peer", "That broker is not paired."), true);
-                break;
+            // Lane attach-pairing (the owner's decision of 2026-12-04): pairing grants file permission, so the per-broker choice
+            // is gone. A pane that predates this lane still sends this operation from its "Allow or stop attachments" action; it
+            // gets this answer, never "ok", and its own failure text, so nothing reads as a saved change. Nothing is read or
+            // written, whatever the Id or Value.
+            case PeerAttachmentsOperation: return new(false, PeerAttachmentsRetired);
             case "session-private" when request.SessionId is not null:
                 worker.Runtime.SetSessionPreference(request.SessionId, request.Value, null); break;
             case "session-muted" when request.SessionId is not null:
@@ -195,10 +190,13 @@ public sealed class LocalControlServer : IAsyncDisposable
             AttachmentsSnapshot(runtime), runtime.CodexQueue?.View());
     }
 
+    // The retired per-broker attachment choice (lane attach-pairing) and the code that answers it.
+    internal const string PeerAttachmentsOperation = "peer-attachments";
+    internal const string PeerAttachmentsRetired = "attachments_follow_pairing";
+
     // Absent while attachments are off and leave nothing behind, so that snapshot is exactly the one before lane F.
     private static AttachmentsView? AttachmentsSnapshot(BrokerRuntime runtime) =>
-        runtime.Attachments?.View() is { } view && (view.Enabled || view.AllowedBrokers.Length > 0 || view.InboxFiles > 0 ||
-            view.PolicyUnreadable || view.QuarantineUnavailable == true || view.PolicyUnsaved == true)
+        runtime.Attachments?.View() is { } view && (view.Enabled || view.InboxFiles > 0 || view.QuarantineUnavailable == true)
             ? view : null;
 
     // Absent while none was dropped, so the snapshot is unchanged for a worker that has nothing to report.

@@ -22,7 +22,6 @@ internal static partial class AttachmentFederationChecks
         await DeferralTableAsync(scratch, identity, check);
         await PullStatesAsync(scratch, identity, check);
         await GetGuardsAsync(scratch, identity, check);
-        await RevokeOrderAsync(scratch, identity, check);
         await EnvelopeSwapAsync(scratch, identity, check);
         await BusyStagingAsync(scratch, identity, check);
         await PreValidationAsync(scratch, identity, check);
@@ -74,7 +73,6 @@ internal static partial class AttachmentFederationChecks
         {
             b = await Node.Create(Path.Combine(scratch, "att-r2-" + tag + "-b"), clock, identity, attachments: true, attachmentLimits: recipientLimits);
             await Pair(a, b);
-            Allow(b, a);
             return (a, b);
         }
         catch
@@ -359,35 +357,6 @@ internal static partial class AttachmentFederationChecks
     private static AttachmentEnvelopeData AttachmentEnvelopeOf(BrokerMessage message) =>
         AttachmentEnvelope.TryParse(message.Text, out var envelope) == AttachmentParse.Valid ? envelope! : throw new InvalidOperationException("not an envelope");
 
-    // F-14: the allow goes BEFORE the trust, so a failed sidecar write leaves the broker paired and the revoke retryable; a
-    // broker paired again starts denied.
-    private static async Task RevokeOrderAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
-    {
-        var clock = new TestClock();
-        var (a, b) = await PairedAsync(scratch, "revoke", clock, identity);
-        await using (a)
-        await using (b)
-        {
-            b.Attachments!.Policy.WriteFault = () => new IOException("Synthetic sidecar write failure.");
-            bool threw = false;
-            try { b.Federation.RevokePeer(a.Store.BrokerId); }
-            catch (IOException) { threw = true; }
-            bool stillPaired = b.Store.Peers().Any(peer => peer.BrokerId == a.Store.BrokerId);
-            b.Attachments.Policy.WriteFault = null;
-            b.Federation.RevokePeer(a.Store.BrokerId);
-            bool revoked = b.Store.Peers().All(peer => peer.BrokerId != a.Store.BrokerId);
-            check(threw && stillPaired && revoked,
-                "ATTACHMENT_REVOKE_POLICY_FIRST: a revoke whose allow removal fails leaves the broker paired, and the owner's retry revokes it");
-            a.Federation.RevokePeer(b.Store.BrokerId);
-            await Pair(a, b);
-            var sender = a.Register("att-r2-revoke-sender");
-            var recipient = b.Register("att-r2-revoke-recipient");
-            var message = SendAttached(a, sender, recipient, Source(scratch, "r2-revoke", "data.txt", "Synthetic re-paired content."u8.ToArray()));
-            check(await Submit(a, b, message) == AttachmentCodes.RefusedByPolicy,
-                "ATTACHMENT_REPAIR_STARTS_DENIED: a broker paired again after a revoke is refused by policy until the owner allows it again");
-        }
-    }
-
     // F-15: one message ID carries one envelope; a different text under the same ID during its pull is refused.
     private static async Task EnvelopeSwapAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
@@ -594,7 +563,6 @@ internal static partial class AttachmentFederationChecks
         await using (var c = await Node.Create(Path.Combine(scratch, "att-r2-caps-c"), clock, identity, attachments: true))
         {
             await Pair(c, b);
-            Allow(b, c);
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var fromA = new Requests(a) { Behaviour = async (_, _) => { await gate.Task; return false; } };
             var fromC = new Requests(c) { Behaviour = async (_, _) => { await gate.Task; return false; } };
@@ -632,15 +600,18 @@ internal static partial class AttachmentFederationChecks
         }
     }
 
-    // T-12: an envelope that claims the kind but breaks a rule: refused as invalid for an allowed sender, by policy (first)
-    // for one that is not allowed.
+    // T-12: an envelope that claims the kind but breaks a rule: refused as invalid by a broker with attachments on, and by
+    // policy (first) by one with attachments off. Lane attach-pairing: no paired broker is refused by policy while attachments
+    // are on, so the policy half uses a second recipient broker with attachments off.
     private static async Task InvalidEnvelopeAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
         var clock = new TestClock();
         var (a, b) = await PairedAsync(scratch, "invalid", clock, identity);
         await using (a)
         await using (b)
+        await using (var off = await Node.Create(Path.Combine(scratch, "att-r2-invalid-off"), clock, identity, attachments: false))
         {
+            await Pair(a, off);
             var requests = new Requests(a);
             var sender = a.Register("att-r2-invalid-sender");
             var recipient = b.Register("att-r2-invalid-recipient");
@@ -648,15 +619,15 @@ internal static partial class AttachmentFederationChecks
                 "{\"index\":" + index + ",\"name\":\"file" + index + ".txt\",\"bytes\":1,\"sha256\":\"" + new string('a', 64) + "\"}"));
             string text = "{\"kind\":\"" + AttachmentEnvelope.Kind + "\",\"text\":\"Synthetic five files.\",\"attachments\":[" + entries + "]}";
             var now = clock.GetUtcNow();
-            BrokerMessage Message() => new(Guid.NewGuid(), Guid.NewGuid(), null, sender.Address, recipient.Address, text, now, now.AddMinutes(10));
-            var allowed = Message();
-            string invalid = await Submit(a, b, allowed);
-            b.Attachments!.Policy.Remove(a.Store.BrokerId);
-            var unallowed = Message();
-            string policy = await Submit(a, b, unallowed);
+            var offRecipient = off.Register("att-r2-invalid-off-recipient");
+            BrokerMessage Message(BrokerSession to) => new(Guid.NewGuid(), Guid.NewGuid(), null, sender.Address, to.Address, text, now, now.AddMinutes(10));
+            var accepting = Message(recipient);
+            string invalid = await Submit(a, b, accepting);
+            var refusing = Message(offRecipient);
+            string policy = await Submit(a, off, refusing);
             check(AttachmentEnvelope.TryParse(text, out _) == AttachmentParse.Invalid && invalid == AttachmentCodes.EnvelopeInvalid &&
-                policy == AttachmentCodes.RefusedByPolicy && requests.For(allowed.Id) == 0 && requests.For(unallowed.Id) == 0,
-                "ATTACHMENT_INVALID_ENVELOPE_REFUSED: an allowed sender's five-entry envelope is refused attachment_envelope_invalid; an unallowed sender's is refused by policy first");
+                policy == AttachmentCodes.RefusedByPolicy && requests.For(accepting.Id) == 0 && requests.For(refusing.Id) == 0,
+                "ATTACHMENT_INVALID_ENVELOPE_REFUSED: a five-entry envelope is refused attachment_envelope_invalid by a broker with attachments on, and by policy first by one with attachments off");
         }
     }
 

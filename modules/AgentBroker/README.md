@@ -24,8 +24,8 @@ Both workstations must still compare and approve the complete code. **This broke
 broker's short ID and name as the other workstation's Brokers list shows them.
 
 File attachments (1.10.5) are another opt-in, off by default: "Allow file attachments with paired brokers" under
-Connections, then "Allow or stop attachments" on one ticked Paired row of the Brokers card for each broker that may send
-files here. The worker gets `--attachments true` only when the switch is on. Received files are verified, quarantined
+Connections. While it is on, every paired broker that has attachments on too may send files here; pairing is the
+permission, and revoking sharing ends it. The worker gets `--attachments true` only when the switch is on. Received files are verified, quarantined
 under the DataDirectory's `attachments\inbox` and marked as downloaded from the internet; "Show attachments folder"
 reveals its README. Details: `docs/agentbroker.md`, File attachments.
 

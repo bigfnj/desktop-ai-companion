@@ -21,8 +21,6 @@ internal static partial class AttachmentChecks
         await ZoneKeptAsync(check);
         await FetchNoJunctionAsync(check);
         await TextTooLongAsync(check);
-        PolicyRoundTwo(check);
-        await ControlWhileOffAsync(check);
         await SenderBoundAsync(check);
         await ForwardOffLoopAsync(check);
         await RoundTwoBAsync(check);
@@ -298,60 +296,6 @@ internal static partial class AttachmentChecks
         catch (ArgumentException) { refused = false; }
         check(refused && !Directory.Exists(fixture.Attachments!.OutboxFolder(id)),
             "ATTACHMENT_TEXT_TOO_LONG: a note that leaves no room for its file list in 16 KiB is refused attachment_text_too_long, with nothing staged");
-    }
-
-    // F-14 and T-4: an allow belongs to one pairing; a failed removal still denies; the sidecar has a peer bound.
-    private static void PolicyRoundTwo(Action<bool, string> check)
-    {
-        using var scratchOwner = OwnedScratch.Create("attachments-policy-r2");
-        string root = scratchOwner.Root;
-        var peer = new PeerTrust(Guid.NewGuid(), "Synthetic", "https://192.0.2.16/", new string('C', 64), DateTimeOffset.UtcNow);
-        var policy = new AttachmentPolicy(root);
-        policy.Set(peer, true);
-        check(policy.Allows(peer) && new AttachmentPolicy(root).Allows(peer) && !policy.Allows(peer with { PairedAt = peer.PairedAt.AddSeconds(1) }),
-            "ATTACHMENT_POLICY_PAIRING: an allow belongs to one pairing; the same broker and certificate paired again start denied");
-        policy.WriteFault = () => new IOException("Synthetic sidecar write failure.");
-        bool threw = false;
-        try { policy.Remove(peer.BrokerId); }
-        catch (IOException) { threw = true; }
-        bool deniedAtOnce = !policy.Allows(peer) && policy.Dirty && new AttachmentPolicy(root).Allows(peer);
-        policy.WriteFault = null;
-        policy.Remove(peer.BrokerId);
-        check(threw && deniedAtOnce && !policy.Dirty && !new AttachmentPolicy(root).Allows(peer),
-            "ATTACHMENT_POLICY_REMOVE_FIRST: a removal whose write fails denies the broker at once, marks the sidecar dirty, and the retry brings the file in line");
-        var bounded = new AttachmentPolicy(Path.Combine(root, "bounded"));
-        Directory.CreateDirectory(Path.Combine(root, "bounded"));
-        var peers = Enumerable.Range(0, AttachmentPolicy.MaximumPeers + 1)
-            .Select(index => new PeerTrust(Guid.NewGuid(), "Synthetic " + index, "https://192.0.2.17/", new string('D', 64), DateTimeOffset.UtcNow)).ToArray();
-        foreach (var each in peers.Take(AttachmentPolicy.MaximumPeers)) bounded.Set(each, true);
-        bool limited = false;
-        try { bounded.Set(peers[^1], true); }
-        catch (BrokerException error) { limited = error.Code == "attachment_policy_limit"; }
-        check(limited && !bounded.Allows(peers[^1]) && bounded.Allows(peers[0]),
-            "ATTACHMENT_POLICY_LIMIT: the sidecar holds at most 32 brokers; the next allow is refused attachment_policy_limit and the others stay");
-    }
-
-    // F-23 (DECISIONS 41): with the master switch off an allow can be removed through the control operation, never added.
-    private static async Task ControlWhileOffAsync(Action<bool, string> check)
-    {
-        await using var fixture = new ToolFixture("attachments-control-off", attachments: false);
-        Guid peerId = Guid.NewGuid();
-        fixture.Store.AuthorizePeer(new(peerId, "Synthetic paired broker", "https://192.0.2.18/", new string('E', 64), fixture.Clock.GetUtcNow()));
-        var trust = fixture.Store.Peers().Single(peer => peer.BrokerId == peerId);
-        fixture.Attachments!.Policy.Set(trust, true);
-        await using var worker = new AttachmentControlWorker(fixture);
-        await using var control = new LocalControlServer(worker);
-        bool addRefused = false;
-        try { await control.HandleAsync(new("peer-attachments", peerId, Value: true), default); }
-        catch (BrokerException error) { addRefused = error.Code == AttachmentCodes.Disabled; }
-        bool keptWhileOff = control.Snapshot().Attachments?.AllowedBrokers.Contains(peerId) == true;
-        // A removal refused while off is exactly the regression this guards; it must fail by name, not escape.
-        bool removedOk;
-        try { removedOk = (await control.HandleAsync(new("peer-attachments", peerId, Value: false), default)).Success; }
-        catch (BrokerException) { removedOk = false; }
-        check(addRefused && keptWhileOff && removedOk && !fixture.Attachments.Policy.Allows(trust) &&
-            !new AttachmentPolicy(fixture.Attachments.DataDirectory).Allows(trust),
-            "ATTACHMENT_ALLOW_REMOVAL_WHILE_OFF: with attachments off an allow persists and can be removed, but a new one is refused attachments_disabled");
     }
 
     // F-7: the recipient keeps answering attachment_fetch_pending (as one that lost its own clock to a restart would), so
