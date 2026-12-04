@@ -761,7 +761,10 @@ public sealed partial class BrokerStore : IDisposable
                     predecessors ??= messages.ToDictionary(row => row.Message.Id);
                     if (!predecessors.TryGetValue(parentId, out var parent) && tombstones.TryGetValue(parentId, out var history))
                         parent = Render(history, "");
-                    if (AmendmentPredecessorFailure(r.Message, parent) is { } failure)
+                    // An older policy can leave more replies on disk than today's budget permits.
+                    string? failure = r.MissingPredecessorReplies >= MissingPredecessorReplyLimit
+                        ? "amendment_predecessor_missing_at_peer" : AmendmentPredecessorFailure(r.Message, parent);
+                    if (failure is not null)
                     {
                         messages[i] = predecessors[r.Message.Id] = r with { Status = MessageStatus.Refused, Reason = failure, UpdatedAt = Now };
                         continue;
@@ -1667,6 +1670,10 @@ public sealed partial class BrokerStore : IDisposable
             ? $"\"{recipient.Label}\" ({m.Recipient.SessionId})" : m.Recipient.SessionId;
         var lifetime = m.ExpiresAt - m.CreatedAt;
         string span = lifetime.TotalMinutes < 120 ? $"{Math.Round(lifetime.TotalMinutes)}-minute" : $"{Math.Round(lifetime.TotalHours)}-hour";
+        // A peer can also report a predecessor mismatch. Its refusal retains the submitted attempt.
+        bool locallyRefusedCorrection = m.AmendsMessageId.HasValue && ended.Attempts == 0 &&
+            ended.Reason is "amendment_predecessor_unavailable" or "amendment_predecessor_mismatch" or
+                "amendment_predecessor_not_delivered" or "amendment_predecessor_missing_at_peer";
         // Expired means no Delivered receipt, not unseen: a generic recipient can read a message it never acknowledges.
         string outcome = ended.Status == MessageStatus.Expired && IsMailboxOnlyOutbound(ended) && ended.Attempts == 0
             ? $"expired at {m.ExpiresAt:u} before the paired broker admitted it for delivery."
@@ -1685,6 +1692,8 @@ public sealed partial class BrokerStore : IDisposable
                   "receipt (peer_expired). The broker cannot tell whether the recipient read it."
             : ended.Reason?.StartsWith("peer_", StringComparison.Ordinal) == true
                 ? $"ended at the recipient's paired broker without a Delivered receipt ({ended.Reason})."
+            : locallyRefusedCorrection
+                ? $"was refused by this broker before delivery ({ended.Reason}). Check the earlier message before sending another correction."
             // A definite refusal a paired broker reported (its admission answer or a reconciled receipt) is that broker's, not
             // this one's (X2, AgentBroker next campaign 2026-11-08; reasons passed through since 1003063b).
             : m.Recipient.BrokerId != state.BrokerId

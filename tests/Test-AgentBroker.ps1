@@ -326,9 +326,10 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # is the elevated count, with a single-check removal mutation run elevated and the pin.
 # After host 1.15.0, the elevated held-image refusal and cache check brings both real Worker runs to 2824.
 # Combined receipt, event-stream and scratch checks measured Core 790 and Worker 2830.
-# Linked corrections contribute 39 Core and 24 paired-forwarding checks. The full Worker includes the strict older reader.
+# The correction lane at 5f03b23b measured Core 828 and Network 417. The integration at 649a90d9 measured 829 and 417.
+# The refusal notice and saved retry checks in AmendmentChecks.cs (blob a2f19a2c) brought the measured Core count to 832.
 # Worker 2831 is the higher parent minimum. The elevated release run measures the combined Worker suite.
-$assertionFloors = @{ Core = 829; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 417; Worker = 2831 }
+$assertionFloors = @{ Core = 832; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 417; Worker = 2831 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')

@@ -1,5 +1,6 @@
 using AgentBroker.Core;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 internal static class AmendmentChecks
 {
@@ -103,6 +104,7 @@ internal static class AmendmentChecks
         CheckPartialStagedWrite();
         CheckLocalEvidenceOutage();
         CheckMissingPeerReplies();
+        CheckPairedRefusalNotices();
         CheckPeerRetention();
         CheckEvidenceRecovery();
         CheckProofWriteFailure();
@@ -321,6 +323,36 @@ internal static class AmendmentChecks
                 PeerAnswer(store, pending, "amendment_predecessor_unavailable");
                 PeerAnswer(store, pending, "amendment_evidence_unavailable");
             }
+            // Each copy starts at the same durable, still-queued correction with one counted reply.
+            var checkpoint = Directory.GetFiles(directory).ToDictionary(file => Path.GetFileName(file), File.ReadAllBytes);
+            bool CheckSavedCount(int count)
+            {
+                string copy = Directory.CreateDirectory(Path.Combine(root, "saved-amendment-count-" + count)).FullName;
+                foreach (var (name, contents) in checkpoint)
+                    File.WriteAllBytes(Path.Combine(copy, name), contents);
+                string ledger = Path.Combine(copy, "broker-amendments-v1.json");
+                var snapshot = JsonNode.Parse(File.ReadAllText(ledger))!;
+                var row = snapshot["Rows"]!.AsArray().Single(item => item!["Id"]!.GetValue<Guid>() == pending.Id)!;
+                if (row["MissingPredecessorReplies"]!.GetValue<int>() != 1)
+                    throw new InvalidOperationException("Expected a persisted, counted missing-predecessor reply.");
+                row["MissingPredecessorReplies"] = count;
+                File.WriteAllText(ledger, snapshot.ToJsonString());
+                try
+                {
+                    using (var restored = new BrokerStore(copy, clock: clock))
+                    {
+                        if (count < 0 || restored.BeginDeliveryClaim()?.Message.Id == pending.Id ||
+                            restored.FindReceipt(pending.Id) is not { Status: MessageStatus.Refused, Attempts: 0,
+                                Reason: "amendment_predecessor_missing_at_peer" }) return false;
+                    }
+                    using var again = new BrokerStore(copy, clock: clock);
+                    return again.FindReceipt(pending.Id)?.Status == MessageStatus.Refused;
+                }
+                catch (InvalidDataException error)
+                {
+                    return count < 0 && error.Message.StartsWith("Amendment storage is incompatible", StringComparison.Ordinal);
+                }
+            }
             using (var reopened = new BrokerStore(directory, clock: clock))
             {
                 var second = PeerAnswer(reopened, pending, "amendment_predecessor_unavailable");
@@ -329,6 +361,39 @@ internal static class AmendmentChecks
                         { Status: MessageStatus.Refused, Reason: "amendment_predecessor_missing_at_peer" },
                     "AMENDMENT_MISSING_BUDGET_SURVIVES_REOPEN_AND_EVIDENCE_WAIT");
             }
+            Check(CheckSavedCount(3) && CheckSavedCount(int.MaxValue), "AMENDMENT_SAVED_MISSING_BUDGET_EXHAUSTED");
+            Check(CheckSavedCount(-1), "AMENDMENT_SAVED_NEGATIVE_COUNT_REFUSED");
+        }
+
+        void CheckPairedRefusalNotices()
+        {
+            bool NoticeNamesDecidingBroker(bool local)
+            {
+                using var store = new BrokerStore(Path.Combine(root, local ? "local-correction-refusal" : "remote-correction-refusal"), clock: clock);
+                var peer = new PeerTrust(Guid.NewGuid(), "Synthetic peer", "https://192.0.2.3/", new string('B', 64), clock.GetUtcNow());
+                store.AuthorizePeer(peer);
+                var author = Participant(store, "notice-author");
+                store.Register(author);
+                var reader = new SessionAddress(peer.BrokerId, "reader", Guid.NewGuid());
+                var original = Send(store, author.Address, reader, Guid.NewGuid(), "Short-lived original", ttl: 1).Message;
+                if (!local && (store.BeginDeliveryClaim() is not { } first || first.Message != original ||
+                    !store.TryCompleteDelivery(first, MessageStatus.Submitted, null, out _))) return false;
+                var child = Send(store, author.Address, reader, Guid.NewGuid(), "Correction", original.Id).Message;
+                if (local)
+                {
+                    clock.Advance(TimeSpan.FromMinutes(2));
+                    store.Register(author with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+                }
+                else if (store.BeginDeliveryClaim() is not { } submitted || submitted.Message != child ||
+                    !store.TryCompleteDelivery(submitted, MessageStatus.Refused, "amendment_predecessor_mismatch", out _)) return false;
+                _ = store.BeginDeliveryClaim();
+                _ = store.BeginDeliveryClaim();
+                var notice = store.FindReceipt(BrokerStore.NoticeId(child.Id))?.Message.Text;
+                string expected = local ? "was refused by this broker before delivery (amendment_predecessor_not_delivered)" :
+                    $"was refused by the recipient's paired broker {peer.BrokerId} before delivery (amendment_predecessor_mismatch)";
+                return notice?.Contains(expected, StringComparison.Ordinal) == true;
+            }
+            Check(NoticeNamesDecidingBroker(true) && NoticeNamesDecidingBroker(false), "AMENDMENT_REFUSAL_NOTICE_NAMES_DECIDING_BROKER");
         }
 
         void CheckPeerRetention()
@@ -346,7 +411,9 @@ internal static class AmendmentChecks
             clock.Advance(TimeSpan.FromDays(1));
             store.Register(author with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
             var expired = store.FindReceipt(parent.Id);
-            var late = Send(store, author.Address, reader, Guid.NewGuid(), "Correction before retention ends", parent.Id);
+            MessageReceipt late;
+            try { late = Send(store, author.Address, reader, Guid.NewGuid(), "Correction before retention ends", parent.Id); }
+            catch (BrokerException error) { throw new InvalidOperationException("AMENDMENT_ATTEMPTED_EXPIRY_REMAINS_ELIGIBLE", error); }
             Check(expired is { Status: MessageStatus.Expired, Attempts: 1 } && late.Status == MessageStatus.Accepted,
                 "AMENDMENT_ATTEMPTED_EXPIRY_REMAINS_ELIGIBLE");
             clock.Advance(TimeSpan.FromMinutes(2));

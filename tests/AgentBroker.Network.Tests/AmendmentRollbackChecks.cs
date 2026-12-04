@@ -9,9 +9,9 @@ using AgentBroker.Worker.Security;
 
 internal static class AmendmentRollbackChecks
 {
-    private const string ReleasedArchive = "820cd30d8449b97cf36a28fce9a553af30263de1";
-    private const string ArchiveHash = "07dc66c415b709074243a84964bc2a25151b1a0018957c4f87315a214ab96a9e";
-    private const string WorkerHash = "94bb1f65d3eb75c21888035b96c53f3e7aa4928294f26865a7548a324804e399";
+    private const string ReleasedArchive = "eb3e4d7a49229bb83cfbde508b69910c6eb426f9";
+    private const string ArchiveHash = "ebabff9d0c349077786b3320bd58dcbeb99934655174c10f702a88155ebd519e";
+    private const string WorkerHash = "e212b180b80caa1241f5e750162f9e44486b2b28442a88feeb66eef6fa888260";
 
     internal static async Task RunAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
@@ -74,7 +74,7 @@ internal static class AmendmentRollbackChecks
                     await Task.Delay(100, deadline.Token);
                 check(!released.HasExited && destination.Store.FindReceipt(ordinary.Id)?.Message == ordinary && ordinaryPosts == 2 &&
                     destination.Store.FindReceipt(correction.Id) is null,
-                    "AMENDMENT_RELEASED_11014_FORWARDS_ORDINARY_ONLY");
+                    "AMENDMENT_RELEASED_11016_FORWARDS_ORDINARY_ONLY");
             }
             finally
             {
@@ -83,7 +83,7 @@ internal static class AmendmentRollbackChecks
             }
         }
         check(archiveBefore.SequenceEqual(File.ReadAllBytes(Path.Combine(data, "store", "broker-amendments-v1.json"))),
-            "AMENDMENT_RELEASED_11014_PRESERVES_LEDGER");
+            "AMENDMENT_RELEASED_11016_PRESERVES_LEDGER");
         await using (var upgraded = await Node.Create(data, TimeProvider.System, identity, workerDataLayout: true))
         {
             await using var runtime = new BrokerRuntime(upgraded.Store, upgraded.Federation, []);
@@ -96,14 +96,14 @@ internal static class AmendmentRollbackChecks
         }
     }
 
-    // Read the published 1.10.14 package from Git history. The digest covers every byte we extract and execute.
+    // Read the published 1.10.16 package from Git history. The digest covers every byte we extract and execute.
     private static async Task<string> ExtractReleasedWorker(string scratch)
     {
-        string archive = Path.Combine(scratch, "released-1.10.14.zip");
+        string archive = Path.Combine(scratch, "released-1.10.16.zip");
         var start = new ProcessStartInfo("git") { UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8, RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8 };
         foreach (string arg in new[] { "-C", AppContext.BaseDirectory, "cat-file", "blob", ReleasedArchive }) start.ArgumentList.Add(arg);
-        using (var reader = Process.Start(start) ?? throw new IOException("Could not read the 1.10.14 release from Git history."))
+        using (var reader = Process.Start(start) ?? throw new IOException("Could not read the 1.10.16 release from Git history."))
         {
             var errors = reader.StandardError.ReadToEndAsync();
             using (var file = new FileStream(archive, FileMode.CreateNew, FileAccess.Write))
@@ -112,12 +112,12 @@ internal static class AmendmentRollbackChecks
             if (reader.ExitCode != 0) throw new IOException("A complete release history is required: " + await errors);
         }
         static string Digest(string file) { using var stream = File.OpenRead(file); return Convert.ToHexStringLower(SHA256.HashData(stream)); }
-        if (Digest(archive) != ArchiveHash) throw new InvalidDataException("Released 1.10.14 archive hash differs.");
+        if (Digest(archive) != ArchiveHash) throw new InvalidDataException("Released 1.10.16 archive hash differs.");
         string payload = Path.Combine(scratch, "released-worker");
         ZipFile.ExtractToDirectory(archive, payload);
         string worker = Path.Combine(payload, "worker", "AgentBroker.Worker.exe");
-        if (Digest(Path.ChangeExtension(worker, ".dll")) != WorkerHash) throw new InvalidDataException("Released 1.10.14 Worker hash differs.");
-        Console.WriteLine($"AMENDMENT_ROLLBACK_PACKAGE version=1.10.14 zip={ArchiveHash} worker={WorkerHash}");
+        if (Digest(Path.ChangeExtension(worker, ".dll")) != WorkerHash) throw new InvalidDataException("Released 1.10.16 Worker hash differs.");
+        Console.WriteLine($"AMENDMENT_ROLLBACK_PACKAGE version=1.10.16 zip={ArchiveHash} worker={WorkerHash}");
         return worker;
     }
 }

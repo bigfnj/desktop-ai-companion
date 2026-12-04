@@ -36,7 +36,7 @@ public sealed partial class BrokerStore
         // A predecessor still waiting to leave this broker can arrive later. Count only definite
         // missing replies after it leaves the queue. Other peer and evidence waits spend no retries.
         var parent = Stored(parentId, null, out _);
-        if (parent is { Status: MessageStatus.Accepted or MessageStatus.Submitting } && parent.Message.ExpiresAt > Now)
+        if (parent is { Status: MessageStatus.Accepted } && parent.Message.ExpiresAt > Now)
             return pending;
         int replies = pending.MissingPredecessorReplies + 1;
         return replies >= MissingPredecessorReplyLimit
@@ -90,7 +90,7 @@ public sealed partial class BrokerStore
             if (row is null || !seen.Add(row.Id) || row.Id == Guid.Empty || row.Identity is not { Length: 64 } ||
                 !row.Identity.All(Uri.IsHexDigit) || !Enum.IsDefined(row.Principal) ||
                 (row.Full is not null && row.History is not null) || row.ProtectedConversation && !row.MailboxOnly ||
-                row.MissingPredecessorReplies is < 0 or >= MissingPredecessorReplyLimit ||
+                row.MissingPredecessorReplies < 0 ||
                 row.MissingPredecessorReplies != 0 && (row.Full?.Message?.Recipient is not { } recipient || recipient.BrokerId == state.BrokerId))
                 throw InvalidAmendments();
             if (row.Full is null && row.History is null)

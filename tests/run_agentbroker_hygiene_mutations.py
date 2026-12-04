@@ -2227,6 +2227,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    ("worker", ("--directory-stop-core-only",)): 3, ("worker", ("--directory-host-stop-only",)): 3,
                    ("worker", ("--directory-stop-only",)): 6, ("worker", ("--reply-only",)): 21,
                    ("worker", ("--reply-runtime-only",)): 4,
+                   # Base 40, plus CHANNEL_PARENT_RECEIPT_ABSENT (6e3aafcc) and AMENDMENT_CHANNEL_REFERENCE (9b16545c).
                    ("worker", ("--channel-only",)): 42,
                    # 1.10.1: 80 at e398eba2 plus UNCERTAIN_NOTICE_REOPEN_PAST_RETENTION (measured 81 on the fixed source).
                    # 1.10.6 lane N round 1: 81 plus the 18 Grace checks (17 graded labels and the clean-reopen witness),
@@ -3575,7 +3576,7 @@ AMENDMENT_CORE = ("--amendments-only",)
 AMENDMENT_ROLLBACK = ("--amendment-rollback-only",)
 AMENDMENT_FORWARD = ("--amendment-forward-only",)
 CORE_SUMMARIES[AMENDMENT_CORE] = "AgentBroker amendment smoke"
-EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 39
+EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 42
 EXPECTED_COUNTS[("network", AMENDMENT_FORWARD)] = 24
 EXPECTED_COUNTS[("network", AMENDMENT_ROLLBACK)] = 5
 EXPECTED_COUNTS[("worker", ("--compact-receipts-only",))] = 28
@@ -3649,12 +3650,12 @@ WITNESSES += (
               "if (AmendmentPredecessorFailure(message, predecessor) is { } failure && failure != \"amendment_predecessor_not_delivered\") Fail(failure);", 1),),
             "AMENDMENT_FRESH_UNSENT_EXPIRY_REFUSED"),
     Witness("amendment-queued-unsent-expiry-reserves", "src/AgentBroker.Core/BrokerStore.cs", "network", AMENDMENT_FORWARD,
-            (("if (AmendmentPredecessorFailure(r.Message, parent) is { } failure)",
-              "if (AmendmentPredecessorFailure(r.Message, parent) is { } failure && failure != \"amendment_predecessor_not_delivered\")", 1),),
+            (("if (failure is not null)\n                    {\n                        messages[i] = predecessors",
+              "if (failure is not null && failure != \"amendment_predecessor_not_delivered\")\n                    {\n                        messages[i] = predecessors", 1),),
             "AMENDMENT_QUEUED_UNSENT_EXPIRY_RELEASES_PAIR"),
     Witness("amendment-queued-retention-ignored", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
-            (("if (AmendmentPredecessorFailure(r.Message, parent) is { } failure)",
-              "if (AmendmentPredecessorFailure(r.Message, parent) is { } failure && failure != \"amendment_predecessor_unavailable\")", 1),),
+            (("if (failure is not null)\n                    {\n                        messages[i] = predecessors",
+              "if (failure is not null && failure != \"amendment_predecessor_unavailable\")\n                    {\n                        messages[i] = predecessors", 1),),
             "AMENDMENT_QUEUED_AFTER_RETENTION_REFUSED"),
     Witness("amendment-refused-parent-guessed-missing", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "network", AMENDMENT_FORWARD,
             (("if (child.Recipient.BrokerId != state.BrokerId && parent.Attempts == 0 &&",
@@ -3665,9 +3666,24 @@ WITNESSES += (
               "private const int MissingPredecessorReplyLimit = 4;", 1),),
             "AMENDMENT_MISSING_PEER_RELEASES_PAIR_AFTER_THREE_REPLIES"),
     Witness("amendment-missing-budget-counts-pending", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
-            (("parent is { Status: MessageStatus.Accepted or MessageStatus.Submitting }",
-              "parent is { Status: MessageStatus.Submitting }", 1),),
+            (("parent is { Status: MessageStatus.Accepted } && parent.Message.ExpiresAt > Now",
+              "parent is { Status: MessageStatus.Submitting } && parent.Message.ExpiresAt > Now", 1),),
             "AMENDMENT_PENDING_PARENT_PRESERVES_RETRY_BUDGET"),
+    Witness("amendment-notice-blames-peer", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("m.AmendsMessageId.HasValue && ended.Attempts == 0 &&", "m.AmendsMessageId.HasValue && ended.Attempts < 0 &&", 1),),
+            "AMENDMENT_REFUSAL_NOTICE_NAMES_DECIDING_BROKER"),
+    Witness("amendment-notice-blames-sender-for-peer", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("m.AmendsMessageId.HasValue && ended.Attempts == 0 &&", "m.AmendsMessageId.HasValue &&", 1),),
+            "AMENDMENT_REFUSAL_NOTICE_NAMES_DECIDING_BROKER"),
+    Witness("amendment-expired-attempt-ignored", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
+            (("child.Recipient.BrokerId != state.BrokerId && parent.Attempts == 0 &&", "child.Recipient.BrokerId != state.BrokerId &&", 1),),
+            "AMENDMENT_ATTEMPTED_EXPIRY_REMAINS_ELIGIBLE"),
+    Witness("amendment-saved-limit-tries-again", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("string? failure = r.MissingPredecessorReplies >= MissingPredecessorReplyLimit",
+              "string? failure = r.MissingPredecessorReplies > MissingPredecessorReplyLimit", 1),),
+            "AMENDMENT_SAVED_MISSING_BUDGET_EXHAUSTED"),
+    Witness("amendment-saved-negative-accepted", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
+            (("row.MissingPredecessorReplies < 0 ||", "", 1),), "AMENDMENT_SAVED_NEGATIVE_COUNT_REFUSED"),
     Witness("amendment-missing-budget-lost-on-open", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
             (("MissingPredecessorReplies = row.MissingPredecessorReplies",
               "MissingPredecessorReplies = 0", 1),),

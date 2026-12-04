@@ -48,7 +48,7 @@ $floorNodes = @($syntax.FindAll({ param($node) $node -is [Management.Automation.
 Check ($errors.Count -eq 0 -and $floorNodes.Count -eq 1) 'BROKER_FLOORS_HAVE_ONE_AUTHORITY'
 $tables = @($floorNodes[0].Right.FindAll({ param($node) $node -is [Management.Automation.Language.HashtableAst] }, $true))
 $assertionFloors = $tables[0].SafeGetValue()
-Check ($assertionFloors.Count -eq 7 -and $assertionFloors.Core -eq 829 -and $assertionFloors.Relay -eq 40 -and
+Check ($assertionFloors.Count -eq 7 -and $assertionFloors.Core -eq 832 -and $assertionFloors.Relay -eq 40 -and
     $assertionFloors.Claude -eq 212 -and $assertionFloors.Desktop -eq 606 -and $assertionFloors.Adapter -eq 84 -and
     $assertionFloors.Network -eq 417 -and $assertionFloors.Worker -eq 2831) 'BROKER_FINAL_INVENTORY_FLOORS'
 $calls = @($syntax.FindAll({ param($node)
