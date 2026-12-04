@@ -3272,7 +3272,7 @@ WITNESSES += tuple(
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 107
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 108
 
 # A denied private-file replacement is recoverable only while the previous generation is proven intact.
 PRIVATE_WRITER = "src/AgentBroker.Core/BrokerStore.Publication.cs"
@@ -3291,6 +3291,13 @@ WITNESSES += tuple(
          "catch (FileNotFoundException) { return previous is null; }\n        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }",
          "catch (FileNotFoundException) { return previous is null; }\n        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }",
          "PRIVATE_FILE_UNREADABLE: a destination the broker cannot read after a failed replacement requires reopen"),
+        ("private-file-previous-missing-assumed-intact", PRIVATE_WRITER,
+         "catch (FileNotFoundException) { return previous is null; }",
+         "catch (FileNotFoundException) { return true; }",
+         "PRIVATE_FILE_PREVIOUS_NOW_MISSING: losing a committed private file requires reopen and restoring it recovers the original receipt"),
+        ("private-file-load-prune-omitted", "src/AgentBroker.Core/BrokerStore.RollbackIds.cs",
+         "        PruneRollbackIds();", "",
+         "ADMISSION_CONFLICT_PURGED: after the private grace period Status identifies the still-conflicted ID without claiming that its private payload is recoverable"),
         ("private-file-prune-before-publication", "src/AgentBroker.Core/BrokerStore.Amendments.cs",
          "WritePrivateFile(AmendmentPath, new AmendmentSnapshot(1, state.BrokerId, rows, order));\n        if (pruned is not null) amendmentConflicts = pruned;",
          "if (pruned is not null) amendmentConflicts = pruned;\n        WritePrivateFile(AmendmentPath, new AmendmentSnapshot(1, state.BrokerId, rows, order));",

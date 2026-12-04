@@ -14,6 +14,7 @@ internal static class SenderRollbackChecks
         AmbiguousReplacement(check);
         StagedReplaceRecovery(check);
         UnknownPrivateReplacement(check);
+        MissingPrivateReplacement(check);
         AmendmentReplaceRecovery(check);
         AmendmentPruneRecovery(check);
     }
@@ -298,6 +299,38 @@ internal static class SenderRollbackChecks
         }
     }
 
+    private static void MissingPrivateReplacement(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-private-missing");
+        string folder = Path.Combine(scratch.Root, "store");
+        string file = Path.Combine(folder, "broker-private-mail.json");
+        string saved = Path.Combine(scratch.Root, "previous-mail.json");
+        var clock = new ToolFixture.ManualClock();
+        Guid id = Guid.NewGuid();
+        BrokerMessage original;
+        bool requiresReopen;
+        using (var store = new BrokerStore(folder, clock: clock))
+        {
+            var sender = Register(store, "sender", clock).Address;
+            var reader = Register(store, "reader", clock).Address;
+            original = store.Send(sender, reader, id, "Committed private mail", null, 0, store.BrokerId, SenderPrincipal.Unverified).Message;
+            FileStream? held = null;
+            store.CommitStageProbe = stage => {
+                if (stage != "private-file-ready" || !File.Exists(file + ".next")) return;
+                File.Move(file, saved);
+                held = File.Open(file + ".next", FileMode.Open, FileAccess.Read, FileShare.Read);
+            };
+            bool denied;
+            try { denied = WriteDenied(() => store.RecordRecipientReceipt(id, reader, store.BrokerId, MessageStatus.Delivered, SenderPrincipal.BrokerToken)); }
+            finally { store.CommitStageProbe = null; held?.Dispose(); }
+            requiresReopen = held is not null && denied && !File.Exists(file) && File.Exists(file + ".next") && MustReopen(store);
+        }
+        File.Move(saved, file);
+        using var reopened = new BrokerStore(folder, clock: clock);
+        check(requiresReopen && reopened.FindReceipt(id) is { InPrivateMailbox: true, Status: MessageStatus.Accepted } prior && prior.Message == original,
+            "PRIVATE_FILE_PREVIOUS_NOW_MISSING: losing a committed private file requires reopen and restoring it recovers the original receipt");
+    }
+
     private static void AmendmentReplaceRecovery(Action<bool, string> check)
     {
         using var scratch = OwnedScratch.Create("sender-private-amendment-replace");
@@ -396,13 +429,14 @@ internal static class SenderRollbackChecks
         string directory = Path.Combine(scratch.Root, "store");
         var clock = new ToolFixture.ManualClock();
         Guid peer = Guid.NewGuid(), id = Guid.NewGuid(), interrupted = Guid.NewGuid();
+        var seedTime = clock.GetUtcNow();
         BrokerSession sender, target;
         using (var current = new BrokerStore(directory, clock: clock))
         {
             sender = Register(current, "sender", clock); target = Register(current, "target", clock);
             current.AuthorizePeer(new(peer, "Fixture", "https://192.0.2.7/", new string('D', 64), clock.GetUtcNow()));
             current.Send(sender.Address, target.Address, id, "Private variant", null, 1, current.BrokerId, SenderPrincipal.Unverified);
-            current.Send(sender.Address, target.Address, interrupted, "Private interrupted variant", null, 1, current.BrokerId, SenderPrincipal.Unverified);
+            current.Send(sender.Address, target.Address, interrupted, "Private interrupted variant", null, 3, current.BrokerId, SenderPrincipal.Unverified);
         }
         using (var old = new Older.BrokerStore(directory, clock: clock))
         {
@@ -416,7 +450,7 @@ internal static class SenderRollbackChecks
             old.Accept(new(id, id, null, new(peer, "peer-sender", Guid.NewGuid()), OlderAddress(target.Address),
                 "Ordinary variant", now, now.AddHours(23)), peer);
         }
-        clock.Advance(TimeSpan.FromMinutes(2));
+        clock.Advance(TimeSpan.FromMinutes(4));
         using (var current = new BrokerStore(directory, clock: clock))
         {
             current.RevokePeer(peer);
@@ -427,6 +461,8 @@ internal static class SenderRollbackChecks
             check(recovered is { Status: MessageStatus.Uncertain, Attempts: 1, Reason: "restart_during_submission" } &&
                 current.FindReceipt(interrupted)?.Reason == "sender_identity_conflict" && current.BeginDeliveryClaim()?.Message.Id == next.Message.Id,
                 "ADMISSION_CONFLICT_OPEN: reopening an interrupted conflicting receipt releases its recipient while preserving the read-only conflict");
+            // Complete the independent claim so its restart recovery cannot commit and prune the conflict file.
+            current.RecordRecipientReceipt(next.Message.Id, target.Address, current.BrokerId, MessageStatus.Delivered);
             var ordinary = current.Messages(target.Address).Single(r => r.Message.Id == id);
             string variants = Path.Combine(directory, "broker-mail-conflicts.json");
             check(ordinary is { Status: MessageStatus.Accepted, Reason: "sender_identity_conflict", Message.Text: "Ordinary variant" } &&
@@ -434,7 +470,8 @@ internal static class SenderRollbackChecks
                 current.SenderVerificationDiagnostic?.Contains("broker-mail-conflicts.json", StringComparison.Ordinal) == true,
                 "ADMISSION_CONFLICT_GRACE: an already-expired private variant is recoverable while its ordinary counterpart stays read-only through peer revocation");
             var before = File.ReadAllBytes(variants);
-            clock.Advance(TimeSpan.FromHours(24));
+            // Only the one-minute variant has crossed its 24-hour retention deadline.
+            clock.Advance(seedTime.AddDays(1).AddMinutes(2) - clock.GetUtcNow());
             var another = new PeerTrust(Guid.NewGuid(), "Synthetic probe", "https://192.0.2.8/", new string('E', 64), clock.GetUtcNow());
             bool denied;
             using (File.Open(variants, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -443,15 +480,19 @@ internal static class SenderRollbackChecks
                 current.Peers().All(row => row.BrokerId != another.BrokerId),
                 "PRIVATE_FILE_CONFLICT_INTACT: a refused conflict-file prune keeps the published rows and the same store available");
             current.AuthorizePeer(another);
+            string livePruned = File.ReadAllText(variants);
             check(current.Peers().Any(row => row.BrokerId == another.BrokerId) &&
-                !File.ReadAllText(variants).Contains("Private variant", StringComparison.Ordinal),
+                !livePruned.Contains("Private variant", StringComparison.Ordinal) && livePruned.Contains("Private interrupted variant", StringComparison.Ordinal),
                 "PRIVATE_FILE_CONFLICT_RETRY: releasing the file permits both pruning and the original commit");
         }
+        // The three-minute variant expires while the store is closed. Read the file before calling any other store operation.
+        clock.Advance(TimeSpan.FromMinutes(2));
         using var reopened = new BrokerStore(directory, clock: clock);
+        string afterOpen = File.ReadAllText(Path.Combine(directory, "broker-mail-conflicts.json"));
         string? diagnostic = reopened.SenderVerificationDiagnostic;
         check(diagnostic?.Contains("retention period has ended", StringComparison.Ordinal) == true &&
             !diagnostic.Contains("broker-mail-conflicts.json", StringComparison.Ordinal) &&
-            !File.ReadAllText(Path.Combine(directory, "broker-mail-conflicts.json")).Contains("Private variant", StringComparison.Ordinal),
+            !afterOpen.Contains("Private variant", StringComparison.Ordinal) && !afterOpen.Contains("Private interrupted variant", StringComparison.Ordinal),
             "ADMISSION_CONFLICT_PURGED: after the private grace period Status identifies the still-conflicted ID without claiming that its private payload is recoverable");
     }
 }
