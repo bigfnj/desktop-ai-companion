@@ -5514,8 +5514,18 @@ $tiWaitAt = $tiInvoke.IndexOf('Invoke-SelfTestChild -ExecutablePath $exe -Flag "
 $tiChild = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\SelfTestDesktopResource.ps1') -Raw)
 Assert-True ([regex]::Matches($tiRunner, '(?m)^\$ModuleTimeoutSeconds = @\{ ''fortunes'' = 300 \}\s*$').Count -eq 1 -and
     $tiRunner.Contains('if ($ModuleTimeoutSeconds.ContainsKey($Id)) { return [Math]::Max([int]$ModuleTimeoutSeconds[$Id], $TimeoutSeconds) }') -and
-    $tiLimitAt -ge 0 -and $tiWaitAt -gt $tiLimitAt -and $tiChild.Contains('$exited = $process.WaitForExit($TimeoutSeconds * 1000)')) (
+    $tiLimitAt -ge 0 -and $tiWaitAt -gt $tiLimitAt) (
     "test-infra: Test-ModuleSelfTests.ps1 gives fortunes, and only fortunes, its own 300 s limit, never below the shared one, and waits each module for its own limit (found at $tiLimitAt, $tiWaitAt)")
+# Check the first wait and launch, including an extra unbounded wait before the intended one.
+$tiWaits = [regex]::Matches($tiChild, '(?i)(?:\.|::)Wait\w*\s*\(|\b(?:Wait-[\w-]+|Start-Sleep)\b')
+$tiFirstLaunch = [regex]::Match($tiChild, '(?i)\bStart-Process\b')
+$tiMutexAt = $tiChild.IndexOf('.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))', [StringComparison]::Ordinal)
+$tiLaunchAt = $tiChild.IndexOf('Start-Process -FilePath $ExecutablePath ', [StringComparison]::Ordinal)
+$tiExitWaitAt = $tiChild.IndexOf('.WaitForExit($TimeoutSeconds * 1000)', [StringComparison]::Ordinal)
+Assert-True ($tiWaits.Count -ge 2 -and $tiWaits[0].Index -eq $tiMutexAt -and
+    $tiFirstLaunch.Success -and $tiFirstLaunch.Index -eq $tiLaunchAt -and $tiLaunchAt -gt $tiMutexAt -and
+    $tiWaits[1].Index -eq $tiExitWaitAt -and $tiExitWaitAt -gt $tiLaunchAt) (
+    'test-infra: the bounded desktop mutex wait precedes launch and the first child wait uses its execution limit')
 Assert-True ($tiInvoke.Contains('Reasons = @("$Id did not exit within its ${limit}s limit ($whose)")')) (
     'test-infra: a module self-test TIMEOUT names the module, the limit it ran under and whose limit that was')
 # ---- lane feature/cli-runner-aibrain ----

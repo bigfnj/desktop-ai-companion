@@ -4539,6 +4539,20 @@ CASES = (
         "test-infra: Test-ModuleSelfTests.ps1 gives fortunes",
     ),
     (
+        "test-infra: an unbounded wait precedes the desktop mutex budget",
+        os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+        b"                $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))\n",
+        b"                [void]$mutex.WaitOne()\n                $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))\n",
+        "test-infra: the bounded desktop mutex wait precedes launch",
+    ),
+    (
+        "test-infra: a child wait precedes its execution budget",
+        os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+        b"            $exited = $process.WaitForExit($TimeoutSeconds * 1000)\n",
+        b"            [void]$process.WaitForExit(-1)\n            $exited = $process.WaitForExit($TimeoutSeconds * 1000)\n",
+        "test-infra: the bounded desktop mutex wait precedes launch",
+    ),
+    (
         "test-infra: a module's own self-test limit can undercut the caller's",
         os.path.join(REPO, "tests", "Test-ModuleSelfTests.ps1"),
         b"    if ($ModuleTimeoutSeconds.ContainsKey($Id)) { return [Math]::Max([int]$ModuleTimeoutSeconds[$Id], $TimeoutSeconds) }\n",
@@ -4548,8 +4562,8 @@ CASES = (
     (
         "test-infra: a module self-test TIMEOUT stops naming the module and its limit",
         os.path.join(REPO, "tests", "Test-ModuleSelfTests.ps1"),
-        b"                                  Reasons = @(\"$Id did not exit within its ${limit}s limit ($whose)\") }\n",
-        b"                                  Reasons = @(\"did not exit in ${TimeoutSeconds}s\") }\n",
+        b'"$Id did not exit within its ${limit}s limit ($whose)"',
+        b'"did not exit in ${TimeoutSeconds}s"',
         "test-infra: a module self-test TIMEOUT names",
     ),
     # ---- lane feature/cli-runner-aibrain ----

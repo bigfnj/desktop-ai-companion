@@ -31862,16 +31862,51 @@ CASES = (
      b"                $owned = $true\n",
      None, None, MUTATION_UNITTESTS, None,
      "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
+    ("1201-fa: F-A82: a contended PowerShell launcher refuses immediately",
+     os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+     b"                $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))\n",
+     b"                $owned = $mutex.WaitOne(0)\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
+    ("1201-fa: F-A82: a denied PowerShell launcher starts its child",
+     os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+     b'                throw "Access denied to desktop resource $name for $Flag. Use the same account and privilege level."\n',
+     b'                $owned = $true\n',
+     None, None, MUTATION_UNITTESTS, None,
+     "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
+    ("1201-fa: F-A82: a checkout renames the established Scroll Lock mutex",
+     os.path.join(REPO, "tests", "selftest-desktop-resources.json"),
+     b"DesktopAICompanion.SelfTest.ScrollLock", b"DesktopAICompanion.SelfTest.ScrollLock2",
+     None, None, MUTATION_UNITTESTS, None, "test_committed_mutex_names_match_existing_checkouts"),
+    ("1201-fa: F-A82: Python accepts a nonboolean real-input setting",
+     os.path.join(REPO, "tests", "mutation_desktop_lock.py"),
+     b'        if not isinstance(entry["realInputOnly"], bool):\n', b'        if False:\n',
+     None, None, MUTATION_UNITTESTS, None, "test_invalid_resource_maps_name_the_bad_entry_without_powershell_strict_mode"),
+    ("1201-fa: F-A82: PowerShell accepts a nonboolean real-input setting",
+     os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+     b"        if ($entry.realInputOnly -isnot [bool]) { throw ", b"        if ($false) { throw ",
+     None, None, MUTATION_UNITTESTS, None, "test_invalid_resource_maps_name_the_bad_entry_without_powershell_strict_mode"),
+    ("1201-fa: F-A82: nested desktop contention reaches the mutation grader",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b"            if re.fullmatch(resource_timeout, problem):\n",
+     b"            if False:\n",
+     None, None, MUTATION_UNITTESTS, None, "test_nested_desktop_timeout_has_no_mutation_verdict"),
+    ("1201-fa: F-A82: unconfirmed process termination loses its warning",
+     os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+     b"                Write-SelfTestResourceWarning $stopProblem $WarningLogDirectory\n",
+     b"                $null = $stopProblem\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
     ("1201-fa: F-A82: PowerShell suppresses the abandoned resource warning on stderr",
      os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
-     b"                [Console]::Error.WriteLine($warning)\n",
-     b"                $null = $warning\n",
+     b"    [Console]::Error.WriteLine($warning)\n",
+     b"    $null = $warning\n",
      None, None, MUTATION_UNITTESTS, None,
      "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
     ("1201-fa: F-A82: PowerShell omits the abandoned resource warning from the run log",
      os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
-     b"                    [IO.File]::AppendAllText($warningLog, $warning + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))\n",
-     b"                    $null = $warningLog\n",
+     b"        [IO.File]::AppendAllText($warningLog, $warning + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))\n",
+     b"        $null = $warningLog\n",
      None, None, MUTATION_UNITTESTS, None,
      "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
     # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
@@ -36969,8 +37004,8 @@ def desktop_resource(flag):
 
 
 def watched_selftest(flag, marker):
-    # Shards and catalogue halves run in different checkouts with private TEMP folders.
-    # Wait before opening the Documents watch or starting the self-test's timing budget.
+    # A direct run waits before its Documents watch and execution budget. MODULE-SELFTESTS delegates
+    # acquisition to each PowerShell child inside this watch and the aggregate runner's time limit.
     resource = desktop_resource(flag)
     with session_mutex(resource, BACKSTOP_SECONDS) as acquired:
         if not acquired:
@@ -37174,7 +37209,8 @@ def selftest(flag, marker):
             result = run(marker, bound)
         except subprocess.TimeoutExpired:
             return None, timed_out(flag, bound)
-        BASELINE_SECONDS.setdefault(flag, time.monotonic() - started)
+        if result[0] is not None:
+            BASELINE_SECONDS.setdefault(flag, time.monotonic() - started)
         return result
     path = os.path.join(RUN_TEMP, marker)
     try:
@@ -37284,8 +37320,8 @@ def module_selftests_runner(timeout):
     """tests\\Test-ModuleSelfTests.ps1 in the marker vocabulary the ladder grades (MODULE_SELFTESTS).
 
     The runner prints one "  PROBLEM: <text>" line per problem before it throws (each module's verdict, and with
-    DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1 the real-input rules), so each becomes "FAIL: <text>" and a case names
-    the problem's words as its fragment; its OK lines carry no verdict prefix and stay as they are. The exit code becomes
+    DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1 the real-input rules). A resource-wait timeout returns no report.
+    The other problems become "FAIL: <text>" for the grader. OK lines retain their text. The exit code becomes
     the column-0 RESULT= line. Run under Windows PowerShell with its own module path, as template_selftest() does, and with
     this harness's CHILD_ENV, so the runner's private TEMP sits under RUN_TEMP and the variable is whatever this harness
     was started with. And under Set-StrictMode -Version Latest, as tests\\run-gate.ps1 runs it (the gate sets it and the
@@ -37303,10 +37339,20 @@ def module_selftests_runner(timeout):
     proc = run_text(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
                      "Set-StrictMode -Version Latest; & '%s'" % MODULE_SELFTESTS_PS1],
                     capture_output=True, timeout=timeout, env=env, cwd=REPO)
+    # A module that could not acquire its resource did not run. Only the launcher's complete
+    # contention diagnostic suppresses grading. An ordinary module failure can mention the same words.
+    resource_timeout = (r"(\S+) : expected PASS, got LAUNCHFAILED -- Timed out after [0-9]+s waiting "
+                        r"for desktop resource Local\\[^\\\r\n]+ for --module-selftest=\1\.")
     lines = []
     for line in ((proc.stdout or "") + (proc.stderr or "")).splitlines():
         stripped = line.strip()
-        lines.append("FAIL: " + stripped[len("PROBLEM: "):] if stripped.startswith("PROBLEM: ") else line)
+        if stripped.startswith("PROBLEM: "):
+            problem = stripped[len("PROBLEM: "):]
+            if re.fullmatch(resource_timeout, problem):
+                return None, problem
+            lines.append("FAIL: " + problem)
+        else:
+            lines.append(line)
     lines.append("RESULT=PASS" if proc.returncode == 0 else "RESULT=FAIL")
     return "\n".join(lines) + "\n", proc.returncode
 

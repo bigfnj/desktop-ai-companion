@@ -294,7 +294,7 @@ function Invoke-ModuleSelfTest([string]$Id) {
         # are read differently (the first may be load, the second is past a margin that was measured for it).
         $whose = if ($ModuleTimeoutSeconds.ContainsKey($Id)) { "its own limit; the shared one is ${TimeoutSeconds}s" } else { 'the shared limit' }
         return [pscustomobject]@{ Id = $Id; Result = 'TIMEOUT'; Lines = @(); Skips = @(); RealInputSkips = @(); RealInputRecord = $null
-                                  Reasons = @("$Id did not exit within its ${limit}s limit ($whose)") }
+                                  Reasons = @("$Id did not exit within its ${limit}s limit ($whose)") + @($child.StopProblem | Where-Object { $_ }) }
     }
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
         # The marker is the ONLY evidence the module was actually loaded and exercised. An exit code

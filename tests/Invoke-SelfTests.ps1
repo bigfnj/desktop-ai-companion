@@ -279,7 +279,8 @@ try {
         }
         if (-not $child.Exited) {
             $anyFailure = $true
-            Write-Output ($FailurePrefix + ('{0} (did not exit in {1} s; killed)' -f $flag, $TimeoutSeconds))
+            $stopStatus = if ($child.StopProblem) { $child.StopProblem } else { 'killed' }
+            Write-Output ($FailurePrefix + ('{0} (did not exit in {1} s; {2})' -f $flag, $TimeoutSeconds, $stopStatus))
             Write-Host ('  FAIL  {0} -- did not exit in {1} s' -f $flag, $TimeoutSeconds) -ForegroundColor Red
             foreach ($logPath in @($log, "$log.err")) {
                 if (-not (Test-Path -LiteralPath $logPath)) { continue }

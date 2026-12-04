@@ -100,7 +100,7 @@ def _hold_catalogue_probe(folder, suffix, tests, released, finish):
 
 
 @contextlib.contextmanager
-def _keep_mutex_object(name):
+def _keep_mutex_object(name, security_attributes=None):
     """Keep the same kernel object alive while other threads release handles or exit."""
     import ctypes
     from ctypes import wintypes
@@ -110,7 +110,7 @@ def _keep_mutex_object(name):
     kernel.CreateMutexW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel.CloseHandle.restype = wintypes.BOOL
-    handle = kernel.CreateMutexW(None, False, name)
+    handle = kernel.CreateMutexW(security_attributes, False, name)
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
