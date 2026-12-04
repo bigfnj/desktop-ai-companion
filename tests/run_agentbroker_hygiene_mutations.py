@@ -2585,8 +2585,10 @@ def observe_live_controller(observer: str) -> tuple:
 _wake_fixture = "tests/AgentBroker.Worker.Tests/CodexProvenanceChecks.cs"
 _queue_wait_group = ("--codex-queue-only",)
 _wire_wait_group = ("--tombstone-case", "wire")
-# F-A85/F-A87 slot01 on 60d56884, measured before and after the fixture controls.
-EXPECTED_COUNTS.update({("worker", _queue_wait_group): 13, ("worker", _wire_wait_group): 7})
+# Queue group 13: F-A85/F-A87 slot01 on 60d56884, measured before and after the fixture controls. Wire group 8:
+# master's wire fixture (1b4e95bd on) drops one counted shape witness and adds two strict-reader checks; measured in
+# the healthy baseline of the F-A85 round-2 landing (RESULT=PASS assertions=8), which refused the earlier pin of 7.
+EXPECTED_COUNTS.update({("worker", _queue_wait_group): 13, ("worker", _wire_wait_group): 8})
 WITNESSES += (
     Witness("fa87-natural-child-unobserved", _wake_fixture, "worker", V1109_GROUP,
             (("deadlineChild.CompareAndObserve);", "CodexImageFile.Compare);", 1),),
