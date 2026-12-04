@@ -650,12 +650,18 @@ WITNESSES = (
         "when (allowPublisherSigned && DesktopCompatibilityProfile.IsExactPinMismatch(pinned.Code))",
         "when (DesktopCompatibilityProfile.IsExactPinMismatch(pinned.Code))",
     ),),
-        failure_check_provenance="disputed_source_review"),
+        # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (the strict call returns under the mutant, so RouterFallback throws at CodexObservationChecks.cs:286 before the refusal check at :290-291);
+        # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
+        failure_check="CodexObservationChecks.cs: strict router verification accepted an unpinned build.",
+        failure_check_provenance="source_review"),
     Witness("codex-router-identity-fallback", "desktop", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "when (allowPublisherSigned && DesktopCompatibilityProfile.IsExactPinMismatch(pinned.Code))",
         "when (allowPublisherSigned)",
     ),),
-        failure_check_provenance="disputed_source_review"),
+        # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (the first identity refusal falls back under the mutant, so RouterFallback throws at CodexObservationChecks.cs:305 before the check at :309-310);
+        # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
+        failure_check="CodexObservationChecks.cs: an identity refusal fell back to publisher trust.",
+        failure_check_provenance="source_review"),
     Witness("codex-publisher-router-location", "desktop", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "        RequirePublisher(verify(image, WindowsPublisherImageTrust.OpenAIPublisher, true), version);",
         "        RequirePublisher(verify(image, WindowsPublisherImageTrust.OpenAIPublisher, false), version);",
@@ -686,7 +692,10 @@ WITNESSES = (
         "            || !binding.SupportsUntrustedAppInput || binding.RouterTrust != connection.Trust)",
         "            || !binding.SupportsUntrustedAppInput)",
     ),),
-        failure_check_provenance="disputed_source_review"),
+        # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (the forged binding is submitted under the mutant, so AdapterGateAsync throws at CodexObservationChecks.cs:467 before the stale check at :470-471);
+        # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
+        failure_check="CodexObservationChecks.cs: forged trust accepted.",
+        failure_check_provenance="source_review"),
     Witness("codex-adapter-capability-observation", "desktopadapter", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "        if (!capability && connection.Trust != DesktopRouterTrust.PublisherSigned)",
         "        if (!capability)",
@@ -1208,7 +1217,10 @@ WITNESSES = (
         "                return Refused(\"native_publisher_unverified\");\n",
         "",
     ),),
-        failure_check_provenance="disputed_source_review"),
+        # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (NativePeerAdapter.cs:57 is the only publisher-check call, so the positive control at ClaudeUpdateTolerantChecks.cs:270-273 sees no trust call and fails first; the refusal check at :283-285 is not reached while mutated);
+        # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
+        failure_check="ClaudeUpdateTolerantChecks.cs: an unpinned target whose connected image passes the publisher check gets the credential frame and one plain user frame",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-send-hash-unbound", "nativepeer", "worker", ("--claude-update-tolerant-case", "send"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            string.Equals(identity.ImageSha256, target.ImageSha256, StringComparison.OrdinalIgnoreCase) &&\n",
