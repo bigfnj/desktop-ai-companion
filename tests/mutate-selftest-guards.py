@@ -36422,6 +36422,14 @@ CASES += (
      "catalog button: unbound actions without delegates stay hidden in groups and lists"),
 )
 
+CASES += (
+    ("a1150-fortunes: treat tokenless cancellation as a retired click",
+     FORTUNES_MODULE, b"ex.CancellationToken.IsCancellationRequested && !(ex.InnerException is TimeoutException))",
+     b"!(ex.InnerException is TimeoutException))",
+     FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "catalog listing: cancellation without a token clears the selection and shows the failure"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

@@ -2224,7 +2224,7 @@ namespace DesktopAICompanion.FortunesModule
         }
 
         /// <summary>
-        /// Summarize the batch for diagnostic reports after the pane closes. Count each failed item
+        /// Log one line per batch because selecting all 158 packs is normal. Count each failed item
         /// under one cause, including an existing file left in place. The summary omits pack IDs
         /// so the user's content choices stay private.
         /// </summary>

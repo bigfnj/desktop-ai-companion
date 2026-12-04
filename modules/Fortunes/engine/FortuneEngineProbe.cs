@@ -2425,6 +2425,17 @@ namespace DesktopAICompanion.FortunesModule
 
                         check.InvokeAsync().GetAwaiter().GetResult();
                         available.SetChecked(id, true);
+                        var offered = available.LoadItems();
+                        bool hadSelectedPack = offered.Count == 1 && offered[0].Id == id && offered[0].Checked;
+                        var withoutToken = new OperationCanceledException();
+                        var cancelledListing = AwaitListing(Task.FromException<CatalogListing>(withoutToken));
+                        module.ShowPackListingAsync(cancelledListing).GetAwaiter().GetResult();
+                        ok &= Check(sb, "catalog listing: cancellation without a token clears the selection and shows the failure",
+                            hadSelectedPack && cancelledListing.IsCanceled && available.LoadItems().Count == 0 &&
+                            available.EmptyHint.Contains("Couldn't reach the catalog"));
+
+                        check.InvokeAsync().GetAwaiter().GetResult();
+                        available.SetChecked(id, true);
                         string occupied = Path.Combine(folder, id + ".txt");
                         File.WriteAllText(occupied, " ", utf8);
                         string left = download.InvokeAsync().GetAwaiter().GetResult();
