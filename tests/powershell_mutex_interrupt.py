@@ -14,6 +14,14 @@ PROBE = r"""
 param([string]$Helper, [string]$Name)
 $ErrorActionPreference = 'Stop'
 try {
+    # Git Bash can leave native descendants ignoring Ctrl+C. Enable it only in this private host.
+    Add-Type -Namespace DesktopMutexProbe -Name ConsoleControl -MemberDefinition @'
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetConsoleCtrlHandler(System.IntPtr handler, bool add);
+'@
+    if (-not [DesktopMutexProbe.ConsoleControl]::SetConsoleCtrlHandler([IntPtr]::Zero, $false)) {
+        throw [ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())
+    }
     . $Helper
     $fn = (Get-Command Enter-SelfTestDesktopMutex).ScriptBlock.Ast
     $calls = @($fn.FindAll({ param($n)
@@ -87,7 +95,9 @@ def interrupt_wait(shell, helper):
         script.write_text(PROBE, encoding="utf-8-sig")
         env = dict(os.environ, TEMP=folder, TMP=folder)
         args = [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), str(helper), name]
-        with subprocess.Popen(args, cwd=root, env=env, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
+        # A new group starts with Ctrl+C ignored, exercising the Git Bash case from every test runner.
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        with subprocess.Popen(args, cwd=root, env=env, creationflags=flags) as proc:
             try:
                 if not saw_marker(proc, root / "wait-1", 10):
                     error = root / "probe-error"
