@@ -117,12 +117,9 @@ namespace DesktopAICompanion
             if (!string.Equals(realFixture, realTemp.TrimEnd('\\') + "\\" + Path.GetFileName(fixture), StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(realLibrary, realFixture + "\\library", StringComparison.OrdinalIgnoreCase))
                 return false;
-            // The library's lease lives in "<library>.locks" (CatalogTickInstall.AcquireLease; Codex B's review of 536c5d35):
-            // a folder there must really be in the fixture too, so a link to elsewhere, or one that cannot be resolved, is
-            // refused. Absent, the lease makes it there.
-            string locks = lib + ".locks", wantLocks = realFixture + "\\library.locks";
-            string realLocks = Directory.Exists(locks) || File.Exists(locks) ? CatalogFiles.RealPath(locks) : wantLocks;
-            return string.Equals(realLocks, wantLocks, StringComparison.OrdinalIgnoreCase);
+            // Admission checks the entries as they stand. A replacement between this check and the later
+            // CrossSessionLock open is outside this test peer's preflight.
+            return CatalogFiles.PeerLeaseConfined(lib + ".locks", realFixture + "\\library.locks");
         }
 
         /// <summary>Start the peer process (this executable, with the run's own TEMP and data root inherited, the run's TEMP as
@@ -697,7 +694,8 @@ namespace DesktopAICompanion
             Directory.CreateDirectory(Path.Combine(locksProbe, "library"));
             Directory.CreateDirectory(locksTarget);
             bool locksLinked = MakeJunction(Path.Combine(locksProbe, "library.locks"), locksTarget);
-            string locksPeer = locksLinked ? RunPeer("hold", Path.Combine(locksProbe, "library"), "100", Path.Combine(locksProbe, "hold.txt")) : "no junction";
+            // A bad duration would return 2 after admission; a refusal must return 3 before then.
+            string locksPeer = locksLinked ? RunPeer("hold", Path.Combine(locksProbe, "library"), "invalid", Path.Combine(locksProbe, "hold.txt")) : "no junction";
             bool locksClean = !File.Exists(Path.Combine(locksTarget, "library.lock"));
             try { if (locksLinked) Directory.Delete(Path.Combine(locksProbe, "library.locks"), false); } catch (Exception) { }
             try { if (File.Exists(Path.Combine(locksTarget, "library.lock"))) File.Delete(Path.Combine(locksTarget, "library.lock")); } catch (Exception) { }
@@ -707,6 +705,30 @@ namespace DesktopAICompanion
             try { Directory.Delete(locksProbe, false); } catch (Exception) { }
             check("catalog install: R3 the peer's confinement covers the library's lease folder: a link there is refused (" + locksPeer + ")",
                   locksLinked && locksPeer == "exit 3" && locksClean && !Directory.Exists(locksProbe));
+
+            // Exercise admission directly. None of these probes should open the lease for writing or create a result.
+            string leafFixture = Path.Combine(Path.GetTempPath(), "dp-tickvariant-" + Guid.NewGuid().ToString("N"));
+            string leafLibrary = Path.Combine(leafFixture, "library"), leafOutput = Path.Combine(leafFixture, "peer.txt");
+            string leaseFolder = leafLibrary + ".locks", leaseFile = Path.Combine(leaseFolder, "library.lock");
+            Directory.CreateDirectory(leafLibrary);
+            try
+            {
+                bool missingFolder = PeerConfined(leafLibrary, leafOutput);
+                Directory.CreateDirectory(leaseFolder);
+                bool missingFile = PeerConfined(leafLibrary, leafOutput);
+                File.WriteAllText(leaseFile, "existing lease");
+                bool ordinary = PeerConfined(leafLibrary, leafOutput) && File.ReadAllText(leaseFile) == "existing lease";
+                File.Delete(leaseFile);
+                Directory.CreateDirectory(leaseFile);
+                check("catalog install: the peer admits a missing or ordinary lease file and refuses a directory at its name",
+                      missingFolder && missingFile && ordinary && !PeerConfined(leafLibrary, leafOutput) && !File.Exists(leafOutput));
+                check("catalog install: the peer refuses a redirected, multiply linked or unresolved lease file",
+                      !CatalogFiles.PeerLeaseEntryMatches(FileAttributes.ReparsePoint, 1, false, leaseFile, leaseFile) &&
+                      !CatalogFiles.PeerLeaseEntryMatches(FileAttributes.Normal, 2, false, leaseFile, leaseFile) &&
+                      !CatalogFiles.PeerLeaseEntryMatches(FileAttributes.Normal, 1, false, leafOutput, leaseFile) &&
+                      !CatalogFiles.PeerLeaseEntryMatches(FileAttributes.Normal, 1, false, null, leaseFile));
+            }
+            finally { Directory.Delete(leafFixture, true); }
 
             // ---- round three, Codex B's review of ee875b4f ---------------------------------------------------------------
             // An undone set-aside says nothing was set aside and nothing was written only when its copy is confirmed gone: a
@@ -779,6 +801,26 @@ namespace DesktopAICompanion
                   textAt(Path.Combine(movedDir, CatalogTickInstall.UnreleasedRecordFileName + ".damaged")) == "{ \"schema\": 2 }" &&
                   textAt(Path.Combine(movedDir, CatalogTickInstall.UnreleasedRecordFileName)) == "{ \"schema\": 2 }" &&
                   !File.Exists(Path.Combine(movedDir, CatalogTickInstall.RecordFileName)) && !Directory.Exists(mainDir));
+
+            // Repeat the backup-open failure with an occupied entry name. The original copy and the new file must both survive.
+            const string placeholder = "entry name occupied";
+            TickInstallOutcome replacedFolder = undoWith(delegate (string entry)
+            {
+                Directory.Move(mainDir, movedDir);
+                File.WriteAllText(mainDir, placeholder);
+            }, null);
+            try
+            {
+                string reason = refusalOf(replacedFolder);
+                check("catalog install: a file in place of the backup folder leaves the named copy and the replacement intact (" + reason + ")",
+                      notComplete(replacedFolder) && replacedFolder.SetAsideLeft == copyShown &&
+                      reason.Contains("the app could not verify or remove the copy created as " + copyShown + " (" + CatalogFiles.LinkReason + ")") &&
+                      !reason.Contains("still there") && textAt(mainDir) == placeholder &&
+                      textAt(Path.Combine(movedDir, CatalogTickInstall.UnreleasedRecordFileName + ".damaged")) == "{ \"schema\": 2 }" &&
+                      textAt(Path.Combine(movedDir, CatalogTickInstall.UnreleasedRecordFileName)) == "{ \"schema\": 2 }" &&
+                      !File.Exists(Path.Combine(movedDir, CatalogTickInstall.RecordFileName)));
+            }
+            finally { File.Delete(mainDir); }
 
             // Execute compares the files the operation would leave with the approved plan's: a note that appears in a dropped
             // helper's folder while the replace question is open stops the update before any write; on the retry the note is

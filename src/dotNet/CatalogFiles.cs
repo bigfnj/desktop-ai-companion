@@ -1137,6 +1137,41 @@ namespace DesktopAICompanion
             return null;
         }
 
+        // A missing lease folder or leaf is created by CrossSessionLock. Inspect an existing entry without
+        // following it, so a dangling link and a denied metadata read cannot be mistaken for a missing file.
+        internal static bool PeerLeaseConfined(string locks, string expectedFolder)
+        {
+            bool missing;
+            if (!PeerLeasePart(locks, expectedFolder, true, out missing)) return false;
+            return missing || PeerLeasePart(Path.Combine(locks, "library.lock"),
+                Path.Combine(expectedFolder, "library.lock"), false, out missing);
+        }
+
+        private static bool PeerLeasePart(string path, string expected, bool directory, out bool missing)
+        {
+            missing = false;
+            using (SafeFileHandle probe = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete,
+                       IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero))
+            {
+                if (probe.IsInvalid)
+                {
+                    missing = Marshal.GetLastWin32Error() == ErrorFileNotFound;
+                    return missing;
+                }
+                ByHandleFileInformation info;
+                if (!GetFileInformationByHandle(probe, out info)) return false;
+                return PeerLeaseEntryMatches((FileAttributes)info.FileAttributes, info.NumberOfLinks, directory,
+                    RealPathOf(probe), expected);
+            }
+        }
+
+        internal static bool PeerLeaseEntryMatches(FileAttributes attributes, uint links, bool directory, string resolved, string expected)
+        {
+            return (attributes & FileAttributes.ReparsePoint) == 0 &&
+                ((attributes & FileAttributes.Directory) != 0) == directory && (directory || links == 1) &&
+                string.Equals(resolved, expected, StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>The real path of what <paramref name="path"/> names, read through a handle that FOLLOWS links, without
         /// the "\\?\" prefix; null when it cannot be opened. Two paths name the same place only when their real paths do.</summary>
         internal static string RealPath(string path)
@@ -1144,13 +1179,17 @@ namespace DesktopAICompanion
             using (SafeFileHandle probe = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting,
                        FileFlagBackupSemantics, IntPtr.Zero))
             {
-                if (probe.IsInvalid) return null;
-                string final = FinalPathOf(probe);
-                if (final == null) return null;
-                if (final.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + final.Substring(8);
-                if (final.StartsWith(@"\\?\", StringComparison.Ordinal)) return final.Substring(4);
-                return final;
+                return probe.IsInvalid ? null : RealPathOf(probe);
             }
+        }
+
+        private static string RealPathOf(SafeFileHandle handle)
+        {
+            string final = FinalPathOf(handle);
+            if (final == null) return null;
+            if (final.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + final.Substring(8);
+            if (final.StartsWith(@"\\?\", StringComparison.Ordinal)) return final.Substring(4);
+            return final;
         }
 
         internal static string Win32Message(int error)
