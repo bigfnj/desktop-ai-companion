@@ -29,7 +29,7 @@ internal static class PeerAdmissionRefusal
             // BrokerRuntime.DeliverAsync defers attachment_fetch_pending and records every other one as Refused.
             if (code is not ("recipient_unavailable" or "recipient_cannot_receive" or "private_session" or
                 "recipient_queue_full" or "message_limit" or "amendment_predecessor_unavailable" or
-                "amendment_predecessor_mismatch" or AgentBroker.Core.PeerReceiptPolicy.SenderClockAhead) &&
+                "amendment_predecessor_mismatch" or "amendment_evidence_unavailable" or AgentBroker.Core.PeerReceiptPolicy.SenderClockAhead) &&
                 !AgentBroker.Core.AttachmentCodes.IsAdmissionCode(code)) return false;
             refusal = new(brokerId, code);
             return true;

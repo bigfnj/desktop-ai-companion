@@ -16,23 +16,27 @@ public sealed partial class BrokerStore
     private static InvalidDataException InvalidAmendments() =>
         new("Amendment storage is incompatible or invalid. Its files were preserved for recovery.");
 
-    // The ordinary sender journal holds only an identity digest. An older worker has no envelope
-    // from which it could deliver this child. A failed proof write leaves the request unacknowledged.
+    // The complete child is durable before confirmation, so a failed store write cannot reserve
+    // its ID against a retry with fresh timestamps. A crash before proof leaves a restricted row.
     private void ConfirmNewAmendments(List<MessageReceipt> messages, HashSet<Guid> previousIds)
     {
-        foreach (var receipt in messages)
+        for (int i = 0; i < messages.Count; i++)
+        {
+            var receipt = messages[i];
             if (receipt.Message.AmendsMessageId.HasValue && !previousIds.Contains(receipt.Message.Id) &&
                 SenderAdmission.CanActuate(receipt.Principal) && !evidence.Confirm(receipt.Message, receipt.Principal))
-                throw new IOException("Could not save amendment sender evidence. Retry after sender verification recovers.");
+                messages[i] = receipt with { AmendmentOrigin = receipt.Principal, Principal = SenderPrincipal.Legacy,
+                    Reason = SenderAdmission.EvidenceReason };
+        }
     }
 
     private AmendmentRow AmendmentFull(MessageReceipt receipt) => new(receipt.Message.Id,
-        SenderAdmission.Fingerprint(state.BrokerId, receipt.Message), receipt.Principal, receipt.InPrivateMailbox,
+        SenderAdmission.Fingerprint(state.BrokerId, receipt.Message), receipt.AmendmentOrigin ?? receipt.Principal, receipt.InPrivateMailbox,
         receipt.ProtectedConversation, receipt, null, null);
 
     private AmendmentRow AmendmentHistory(Tombstone receipt) => new(receipt.Id,
         SenderAdmission.Fingerprint(state.BrokerId, Render(receipt, "").Message, receipt.TextSha256),
-        receipt.Principal, receipt.InPrivateMailbox, receipt.ProtectedConversation, null, receipt, null);
+        receipt.AmendmentOrigin ?? receipt.Principal, receipt.InPrivateMailbox, receipt.ProtectedConversation, null, receipt, null);
 
     private void LoadAmendments()
     {
@@ -92,10 +96,10 @@ public sealed partial class BrokerStore
             if (SenderAdmission.CanActuate(principal) && evidence.Lookup(message, row.History?.TextSha256) != principal)
                 principal = SenderPrincipal.Legacy;
             if (row.Full is not null)
-                messages.Add(row.Id, row.Full with { Principal = principal, InPrivateMailbox = row.MailboxOnly,
+                messages.Add(row.Id, row.Full with { Principal = principal, AmendmentOrigin = row.Principal, InPrivateMailbox = row.MailboxOnly,
                     ProtectedConversation = row.ProtectedConversation });
             else
-                AddTombstone(row.History! with { Principal = principal, InPrivateMailbox = row.MailboxOnly,
+                AddTombstone(row.History! with { Principal = principal, AmendmentOrigin = row.Principal, InPrivateMailbox = row.MailboxOnly,
                     ProtectedConversation = row.ProtectedConversation });
         }
 

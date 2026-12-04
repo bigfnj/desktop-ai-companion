@@ -33,6 +33,7 @@ public sealed partial class BrokerStore : IDisposable
         public Guid? AmendsMessageId { get; init; }
         internal Guid AdmissionEpoch { get; init; } = Guid.NewGuid();
         internal SenderPrincipal Principal { get; init; }
+        internal SenderPrincipal? AmendmentOrigin { get; init; }
         internal bool ProtectedConversation { get; init; }
         internal bool InPrivateMailbox { get; init; }
     }
@@ -519,6 +520,11 @@ public sealed partial class BrokerStore : IDisposable
                     predecessor.Message.Recipient != message.Recipient || predecessor.Message.ConversationId != message.ConversationId)
                     Fail("amendment_predecessor_mismatch");
                 protectedAmendment = !predecessor.CanActuate;
+                if (SenderAdmission.CanActuate(principal))
+                {
+                    evidence.CheckAvailability();
+                    if (evidence.Failure is not null) Fail("amendment_evidence_unavailable");
+                }
             }
             if (message.ReplyTo is Guid replyId)
             {
@@ -1225,7 +1231,6 @@ public sealed partial class BrokerStore : IDisposable
             // The schema-1 scratch file is not published. A failed serialization or a denied scratch
             // file has admitted nothing. Save the complete private record and its evidence before replacing state.
             var proposed = next;
-            ConfirmNewAmendments(next.Messages, previousIds);
             bool staged = StagePublication(ref next);
             if (!ReferenceEquals(proposed, next)) writePublic = PreparePublicSnapshot(next, temporary);
             added = next.Messages.Where(Tombstoned).Select(ToTombstone).ToList();
@@ -1248,10 +1253,12 @@ public sealed partial class BrokerStore : IDisposable
                     throw;
                 }
             }
-            try { WritePrivateMailbox(next.Messages, added); }
+            bool wrotePrivate;
+            try { wrotePrivate = WritePrivateMailbox(next.Messages, added); }
             catch when (writePublic) { reopenRequired = true; throw; }
             try { WriteAmendments(next.Messages, added); }
-            catch { reopenRequired = true; throw; }
+            catch when (writePublic || wrotePrivate || staged) { reopenRequired = true; throw; }
+            ConfirmNewAmendments(next.Messages, previousIds);
             if (staged)
             {
                 CommitStageProbe?.Invoke("admission-published");
@@ -1362,6 +1369,9 @@ public sealed partial class BrokerStore : IDisposable
         foreach (var (id, source) in owing.OrderBy(p => p.Value.UpdatedAt).ToArray())
         {
             if (ids.Contains(id) || tombstones.ContainsKey(id) || IsConflicted(source.Message.Id)) { owing.Remove(id); continue; }
+            // A correction and its notice live in different files. The following commit (or RebuildOwed
+            // after a restart) can publish the notice once the terminal correction has reached its file.
+            if (source.Message.AmendsMessageId.HasValue && !owed.ContainsKey(id)) continue;
             var owner = source.Message.Sender;
             // A notice is sent only while its source is retained, so it never arrives after its evidence has gone.
             if (source.Message.ExpiresAt + RecordGrace <= Now)
@@ -1678,13 +1688,14 @@ public sealed partial class BrokerStore : IDisposable
         receipt.Message.CreatedAt, receipt.Message.ExpiresAt, receipt.Message.RemainingReplies,
         receipt.Status, receipt.UpdatedAt, receipt.Reason, receipt.Attempts)
         { AmendsMessageId = receipt.Message.AmendsMessageId, AdmissionEpoch = receipt.AdmissionEpoch, Principal = receipt.Principal,
+            AmendmentOrigin = receipt.AmendmentOrigin,
             ProtectedConversation = receipt.ProtectedConversation || receipt.IncompletePublication,
             InPrivateMailbox = receipt.InPrivateMailbox };
 
     private static MessageReceipt Render(Tombstone tombstone, string text) => new(new(tombstone.Id, tombstone.ConversationId,
         tombstone.ReplyTo, tombstone.Sender, tombstone.Recipient, text, tombstone.CreatedAt, tombstone.ExpiresAt,
         tombstone.RemainingReplies) { AmendsMessageId = tombstone.AmendsMessageId }, tombstone.Status, tombstone.UpdatedAt, tombstone.Reason, tombstone.Attempts)
-        { AdmissionEpoch = tombstone.AdmissionEpoch, Principal = tombstone.Principal, ProtectedConversation = tombstone.ProtectedConversation,
+        { AdmissionEpoch = tombstone.AdmissionEpoch, Principal = tombstone.Principal, AmendmentOrigin = tombstone.AmendmentOrigin, ProtectedConversation = tombstone.ProtectedConversation,
             InPrivateMailbox = tombstone.InPrivateMailbox };
 
     private static string HashText(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));

@@ -15,8 +15,15 @@ public sealed partial class BrokerStore
         IsMailboxOnlyOutbound(receipt) && !IsConflicted(receipt.Message.Id) &&
         (receipt.InPrivateMailbox || evidence.Failure is null);
 
-    private bool MayStartDelivery(MessageReceipt receipt) =>
-        MayDispatch(receipt) || MayForwardMailbox(receipt) && MailboxPeerSupported(receipt.Message.Recipient.BrokerId);
+    private bool MayStartDelivery(MessageReceipt receipt)
+    {
+        if (receipt.Message.AmendsMessageId.HasValue && receipt.Message.Recipient.BrokerId != state.BrokerId &&
+            receipt.Status == MessageStatus.Accepted && receipt.Reason is
+                ("peer_amendment_required" or "amendment_predecessor_unavailable" or "amendment_evidence_unavailable") &&
+            Now - receipt.UpdatedAt < TimeSpan.FromMinutes(1))
+            return false;
+        return MayDispatch(receipt) || MayForwardMailbox(receipt) && MailboxPeerSupported(receipt.Message.Recipient.BrokerId);
+    }
 
     private bool MailboxPeerSupported(Guid peer) =>
         mailboxForwardSupport.TryGetValue(peer, out var observation) &&

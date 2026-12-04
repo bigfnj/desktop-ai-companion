@@ -25,8 +25,13 @@ public sealed partial class BrokerStore
                     issues.Add("The last admission was saved. New verified mail must wait until AgentBroker can remove broker-publishing.json.");
                 if (evidence.Failure is { } problem)
                     issues.Add($"{problem}. Automatic delivery is paused. Read or acknowledge messages in the inbox.");
-                if (amendmentConflicts.Values.Any(row => row.ConflictUntil > Now))
-                    issues.Add($"{IdentityConflict}. A restored message shares an amendment ID. See {AmendmentFile} for the retained amendment record.");
+                var amendmentConflict = amendmentConflicts.Values.FirstOrDefault(row => row.ConflictUntil > Now);
+                if (amendmentConflict is not null)
+                {
+                    bool retained = (amendmentConflict.Full?.Message.ExpiresAt ?? amendmentConflict.History?.ExpiresAt) + RecordGrace > Now;
+                    issues.Add($"{IdentityConflict}. A restored message shares an amendment ID. " +
+                        (retained ? $"See {AmendmentFile} for the retained amendment record." : "The amendment record's retention period has ended."));
+                }
                 var conflict = rollbackIds.Values.FirstOrDefault(row => row.Conflict && row.RetainUntil > Now);
                 if (conflict is not null)
                 {

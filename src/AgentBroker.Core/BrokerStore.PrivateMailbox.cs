@@ -102,11 +102,11 @@ public sealed partial class BrokerStore
     private static InvalidDataException InvalidPrivateMailbox() =>
         new("Protected mailbox state is incompatible or invalid. Its files were preserved for recovery.");
 
-    private void WritePrivateMailbox(List<MessageReceipt> messages, List<Tombstone> added, bool force = false)
+    private bool WritePrivateMailbox(List<MessageReceipt> messages, List<Tombstone> added, bool force = false)
     {
         var retained = messages.Where(r => r.Message.AmendsMessageId is null && r.InPrivateMailbox).ToList();
         var acknowledged = added.Where(t => t.AmendsMessageId is null && t.InPrivateMailbox).ToList();
-        if (!force && acknowledged.Count == 0 && retained.SequenceEqual(state.Messages.Where(r => r.Message.AmendsMessageId is null && r.InPrivateMailbox))) return;
+        if (!force && acknowledged.Count == 0 && retained.SequenceEqual(state.Messages.Where(r => r.Message.AmendsMessageId is null && r.InPrivateMailbox))) return false;
         var snapshot = new PrivateSnapshot(1, state.BrokerId,
             retained.Select(r => new PrivateFull(r, r.Principal, r.ProtectedConversation, r.IncompletePublication, r.SettleParentOnRetry)).ToList(),
             tombstones.Values.Where(t => t.AmendsMessageId is null && t.InPrivateMailbox && t.ExpiresAt > Now - RecordGrace).Concat(acknowledged)
@@ -115,5 +115,6 @@ public sealed partial class BrokerStore
 
         if (!FitsPrivateFile(limits, retained.Count, snapshot.History.Count, snapshot.Order.Count)) throw InvalidPrivateMailbox();
         WritePrivateFile(PrivateMailboxPath, snapshot);
+        return true;
     }
 }

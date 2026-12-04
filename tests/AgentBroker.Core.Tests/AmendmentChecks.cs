@@ -98,6 +98,10 @@ internal static class AmendmentChecks
                 "AMENDMENT_FRESH_SEND_AFTER_PREDECESSOR_RETENTION");
         }
         CheckFailedWrite();
+        CheckRestrictedStorage();
+        CheckEvidenceRecovery();
+        CheckProofWriteFailure();
+        CheckNoticeRecovery();
         CheckRollbackCollision();
         return passed;
 
@@ -121,12 +125,117 @@ internal static class AmendmentChecks
                     !File.ReadAllText(Path.Combine(directory, "broker-state.json")).Contains("Retry after write"),
                     "AMENDMENT_WRITE_FAILURE_NOT_PUBLISHED");
                 Directory.Delete(scratchFile);
+                try
+                {
+                    Check(store.FindReceipt(first.Id)?.Message == first && store.FindReceipt(pendingId) is null,
+                        "AMENDMENT_FAILED_WRITE_KEEPS_STORE_OPEN");
+                }
+                catch (IOException error)
+                { throw new InvalidOperationException("AMENDMENT_FAILED_WRITE_KEEPS_STORE_OPEN", error); }
             }
+            clock.Advance(TimeSpan.FromSeconds(15));
             using var reopened = new BrokerStore(directory, clock: clock);
             reopened.Register(author); reopened.Register(reader);
-            var retry = Send(reopened, author.Address, reader.Address, pendingId, "Retry after write", first.Id);
-            Check(retry.Message.AmendsMessageId == first.Id && reopened.Messages(reader.Address).Count == 2,
+            MessageReceipt retry;
+            try { retry = Send(reopened, author.Address, reader.Address, pendingId, "Retry after write", first.Id); }
+            catch (IOException error) { throw new InvalidOperationException("AMENDMENT_WRITE_FAILURE_EXACT_RETRY", error); }
+            Check(retry.Message.AmendsMessageId == first.Id && retry.CanActuate && retry.Principal == SenderPrincipal.StdioOrigin &&
+                reopened.Messages(reader.Address).Count == 2,
                 "AMENDMENT_WRITE_FAILURE_EXACT_RETRY");
+        }
+
+        void CheckRestrictedStorage()
+        {
+            string directory = Path.Combine(root, "amendment-private-storage");
+            BrokerMessage manual, protectedChild;
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                var author = Participant(store, "manual-author"); var reader = Participant(store, "manual-reader");
+                store.Register(author); store.Register(reader);
+                var unverified = new LocalSenderAssessment(SenderPrincipal.Unverified);
+                var ordinary = store.Send(author.Address, reader.Address, Guid.NewGuid(), "Private ordinary fixture", null, 5,
+                    store.BrokerId, unverified);
+                manual = store.Send(author.Address, reader.Address, Guid.NewGuid(), "Private amendment fixture", null, 5,
+                    store.BrokerId, unverified, ordinary.Message.Id).Message;
+                protectedChild = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Protected amendment fixture", ordinary.Message.Id).Message;
+                string privatePath = Path.Combine(directory, "broker-private-mail.json");
+                var privateFile = File.Exists(privatePath) ? File.ReadAllText(privatePath) : "";
+                Check(privateFile.Contains(ordinary.Message.Text) && !privateFile.Contains(manual.Text) && !privateFile.Contains(protectedChild.Text),
+                    "AMENDMENT_RESTRICTED_FILE_OWNERSHIP");
+            }
+            using var reopened = new BrokerStore(directory, clock: clock);
+            Check(reopened.FindReceipt(manual.Id) is { InPrivateMailbox: true, CanActuate: false } m && m.Message == manual &&
+                reopened.FindReceipt(protectedChild.Id) is { ProtectedConversation: true, CanActuate: false } p && p.Message == protectedChild,
+                "AMENDMENT_RESTRICTED_REOPEN");
+        }
+
+        void CheckEvidenceRecovery()
+        {
+            string directory = Path.Combine(root, "amendment-evidence-recovery");
+            BrokerMessage pending, second;
+            BrokerSession reader;
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                var author = Participant(store, "archive-author"); reader = Participant(store, "archive-reader");
+                store.Register(author); store.Register(reader);
+                var first = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Original before maintenance");
+                pending = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Pending through maintenance", first.Message.Id).Message;
+                second = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Manually acknowledged", first.Message.Id).Message;
+            }
+            using (File.Open(Path.Combine(directory, "broker-admission.jsonl"), FileMode.Open, FileAccess.Read, FileShare.None))
+            using (var locked = new BrokerStore(directory, clock: clock))
+            {
+                locked.Register(reader);
+                Check(locked.FindReceipt(pending.Id) is { CanActuate: false }, "AMENDMENT_UNAVAILABLE_PROOF_RESTRICTS");
+                locked.RecordRecipientReceipt(second.Id, second.Recipient, locked.BrokerId, MessageStatus.Delivered, SenderPrincipal.Unverified);
+            }
+            using var recovered = new BrokerStore(directory, clock: clock);
+            Check(recovered.FindReceipt(pending.Id) is { Principal: SenderPrincipal.StdioOrigin } receipt && receipt.Message == pending,
+                "AMENDMENT_VERIFIED_CLASS_SURVIVES_MAINTENANCE");
+        }
+
+        void CheckProofWriteFailure()
+        {
+            string directory = Path.Combine(root, "amendment-proof-write-failure");
+            MessageReceipt admitted;
+            BrokerSession reader;
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                var author = Participant(store, "writer");
+                reader = Participant(store, "reader");
+                store.Register(author); store.Register(reader);
+                var first = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Original for journal check");
+                // Existing proof can be read, but the new proof cannot be appended.
+                using var journal = File.Open(Path.Combine(directory, "broker-admission.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read);
+                admitted = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Manual inbox fixture", first.Message.Id);
+            }
+            using var reopened = new BrokerStore(directory, clock: clock);
+            reopened.Register(reader);
+            Check(admitted is { Status: MessageStatus.Accepted, CanActuate: false, Reason: SenderAdmission.EvidenceReason } &&
+                reopened.Messages(reader.Address).Single(r => r.Message.Id == admitted.Message.Id) is { CanActuate: false } recovered &&
+                recovered.Message == admitted.Message, "AMENDMENT_SAVED_BEFORE_PROOF_REMAINS_READABLE");
+        }
+
+        void CheckNoticeRecovery()
+        {
+            string directory = Path.Combine(root, "amendment-notice-order");
+            BrokerMessage correction;
+            BrokerSession author;
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                author = Participant(store, "notice-author"); var reader = Participant(store, "notice-reader");
+                store.Register(author); store.Register(reader);
+                var first = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Original notice fixture");
+                correction = Send(store, author.Address, reader.Address, Guid.NewGuid(), "Correction notice fixture", first.Message.Id).Message;
+                store.RecordRecipientReceipt(correction.Id, reader.Address, store.BrokerId, MessageStatus.Refused, SenderPrincipal.StdioOrigin);
+                Check(!File.ReadAllText(Path.Combine(directory, "broker-state.json")).Contains(BrokerStore.NoticeSessionId) &&
+                    store.FindReceipt(correction.Id)?.Status == MessageStatus.Refused, "AMENDMENT_NOTICE_WAITS_FOR_DURABLE_SOURCE");
+            }
+            using var reopened = new BrokerStore(directory, clock: clock);
+            reopened.Register(author);
+            _ = reopened.BeginDeliveryClaim();
+            Check(reopened.Messages(author.Address).Count(r => r.Message.Sender.SessionId == BrokerStore.NoticeSessionId &&
+                r.Message.Text.Contains(correction.Id.ToString("D"))) == 1, "AMENDMENT_NOTICE_RECOVERS_ONCE");
         }
 
         void CheckRollbackCollision()
@@ -163,7 +272,7 @@ internal static class AmendmentChecks
             }
             clock.Advance(TimeSpan.FromDays(1) + TimeSpan.FromMinutes(2));
             using var aged = new BrokerStore(directory, clock: clock);
-            Check(aged.SenderVerificationDiagnostic?.Contains("sender_identity_conflict") == true &&
+            Check(aged.SenderVerificationDiagnostic?.Contains("amendment record's retention period has ended") == true &&
                 !File.ReadAllText(Path.Combine(directory, "broker-amendments-v1.json")).Contains("Short correction"),
                 "AMENDMENT_CONFLICT_PRUNES_TEXT_BEFORE_LONGER_RECORD");
         }

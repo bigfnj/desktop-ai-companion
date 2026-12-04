@@ -639,7 +639,7 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
         }
         catch (AgentBroker.Worker.Federation.PeerAdmissionRefusedException waiting) when
             (receipt.Message.AmendsMessageId.HasValue && waiting.BrokerId == receipt.Message.Recipient.BrokerId &&
-             waiting.Code == "amendment_predecessor_unavailable")
+             waiting.Code is "amendment_predecessor_unavailable" or "amendment_evidence_unavailable")
         { result = new(AdapterAdmission.DeferredNotSubmitted, waiting.Code); }
         catch (AgentBroker.Worker.Federation.PeerSubmissionNotStartedException notStarted) when
             (receipt.Message.Recipient.BrokerId != store.BrokerId && notStarted.BrokerId == receipt.Message.Recipient.BrokerId)

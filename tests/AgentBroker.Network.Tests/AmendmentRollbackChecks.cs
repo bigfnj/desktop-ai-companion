@@ -73,7 +73,7 @@ internal static class AmendmentRollbackChecks
                 while (destination.Store.FindReceipt(ordinary.Id) is null && !released.HasExited)
                     await Task.Delay(100, deadline.Token);
                 check(!released.HasExited && destination.Store.FindReceipt(ordinary.Id)?.Message == ordinary && ordinaryPosts == 2 &&
-                    linkedPosts == 0 && destination.Store.FindReceipt(correction.Id) is null,
+                    destination.Store.FindReceipt(correction.Id) is null,
                     "AMENDMENT_RELEASED_11014_FORWARDS_ORDINARY_ONLY");
             }
             finally

@@ -14,11 +14,18 @@ internal static class AmendmentForwardChecks
 
     internal static async Task RunAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
-        await using var source = await Node.Create(Path.Combine(scratch, "amend-source"), TimeProvider.System, identity);
-        await using var target = await Node.Create(Path.Combine(scratch, "amend-target"), TimeProvider.System, identity);
+        var clock = new TestClock();
+        await using var source = await Node.Create(Path.Combine(scratch, "amend-source"), clock, identity);
+        await using var target = await Node.Create(Path.Combine(scratch, "amend-target"), clock, identity);
         await PairAsync(source, target);
         var sender = source.Register("revision-author");
         var recipient = target.Register("revision-reader");
+        void Advance(TimeSpan elapsed)
+        {
+            clock.Advance(elapsed);
+            source.Store.Register(sender with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+            target.Store.Register(recipient with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+        }
         var trusted = new LocalSenderAssessment(SenderPrincipal.StdioOrigin);
         await using var runtime = new BrokerRuntime(source.Store, source.Federation, []);
         var peer = source.Store.Peers().Single();
@@ -44,8 +51,17 @@ internal static class AmendmentForwardChecks
             source.Store.FindReceipt(revision.Message.Id) is { Status: MessageStatus.Accepted, Reason: "peer_amendment_required", Attempts: 0 },
             "AMENDMENT_UNSUPPORTED_PEER_HOLDS");
         supportsAmendments = true;
+        var following = source.Store.Send(sender.Address, recipient.Address, Guid.NewGuid(), "Ordinary follow-up", null, 0,
+            source.Store.BrokerId, trusted);
+        Advance(TimeSpan.FromSeconds(6));
+        var followingClaim = source.Store.BeginDeliveryClaim();
+        check(followingClaim?.Message == following.Message, "AMENDMENT_HELD_PEER_ALLOWS_FOLLOWING_MAIL");
+        await runtime.DeliverAsync(followingClaim!, default);
+        check(target.Store.FindReceipt(following.Message.Id)?.Message == following.Message && source.Store.BeginDeliveryClaim() is null,
+            "AMENDMENT_HELD_PEER_BACKOFF");
+        Advance(TimeSpan.FromSeconds(54));
         await runtime.DeliverAsync(source.Store.BeginDeliveryClaim()!, default);
-        check(ordinaryPosts == 1 && linkedPosts == 2 && target.Store.FindReceipt(revision.Message.Id)?.Message == revision.Message &&
+        check(ordinaryPosts == 2 && linkedPosts == 2 && target.Store.FindReceipt(revision.Message.Id)?.Message == revision.Message &&
             source.Store.FindReceipt(revision.Message.Id)?.Status == MessageStatus.Submitted, "AMENDMENT_PAIRED_LINKED_SUBMISSION");
         check(await source.Federation.GetReceiptAsync(peer, revision.Message.Id, default) is null &&
             (await source.Federation.GetAmendmentReceiptAsync(peer, revision.Message, default))?.Message == revision.Message,
@@ -54,7 +70,7 @@ internal static class AmendmentForwardChecks
             source.Store.BrokerId, new LocalSenderAssessment(SenderPrincipal.Unverified), first.Message.Id);
         await runtime.RefreshMailboxPeersAsync(source.Federation, default);
         await runtime.DeliverAsync(source.Store.BeginDeliveryClaim()!, default);
-        check(mailboxPosts == 1 && ordinaryPosts == 1 && linkedPosts == 2 &&
+        check(mailboxPosts == 1 && ordinaryPosts == 2 && linkedPosts == 2 &&
             target.Store.FindReceipt(restricted.Message.Id) is { Reason: SenderAdmission.PairedMailboxReason } manual &&
             manual.Message == restricted.Message && !target.Store.AcceptedForDelivery(recipient.Address, 16).Any(r => r.Message.Id == restricted.Message.Id),
             "AMENDMENT_PAIRED_MAILBOX_ONLY");
@@ -67,15 +83,28 @@ internal static class AmendmentForwardChecks
             source.Store.BrokerId, trusted);
         var early = source.Store.Send(sender.Address, recipient.Address, Guid.NewGuid(), "Updated next topic", null, 0,
             source.Store.BrokerId, trusted, laterParent.Message.Id);
-        // A peer can see a request before it has the referenced message. Exercise its real admission response.
-        bool missing = false;
-        try { await source.Federation.SubmitAmendmentAsync(peer, early.Message, false, default); }
-        catch (PeerAdmissionRefusedException e) when (e.Code == "amendment_predecessor_unavailable" && e.BrokerId == peer.BrokerId)
-        { missing = true; }
-        check(missing && target.Store.FindReceipt(early.Message.Id) is null && source.Store.FindReceipt(early.Message.Id)?.Status == MessageStatus.Accepted,
-            "AMENDMENT_PEER_NEEDS_RETAINED_PREDECESSOR");
+        // Model a submitted predecessor absent from the receiver's restored store. Run the child
+        // through the real delivery loop and the peer, then restore the parent by its normal route.
+        var parentClaim = source.Store.BeginDeliveryClaim()!;
+        if (parentClaim.Message != laterParent.Message || !source.Store.TryCompleteDelivery(parentClaim, MessageStatus.Submitted, null, out _))
+            throw new InvalidOperationException("Could not establish the submitted predecessor fixture.");
         await runtime.DeliverAsync(source.Store.BeginDeliveryClaim()!, default);
+        check(target.Store.FindReceipt(early.Message.Id) is null && source.Store.FindReceipt(early.Message.Id) is
+            { Status: MessageStatus.Accepted, Reason: "amendment_predecessor_unavailable", Attempts: 0 },
+            "AMENDMENT_PEER_NEEDS_RETAINED_PREDECESSOR");
+        await source.Federation.SubmitAsync(peer, laterParent.Message, default);
+        Advance(TimeSpan.FromMinutes(1));
         await runtime.DeliverAsync(source.Store.BeginDeliveryClaim()!, default);
         check(target.Store.FindReceipt(early.Message.Id)?.Message == early.Message, "AMENDMENT_AFTER_PREDECESSOR_ARRIVES");
+
+        var waitingEvidence = source.Store.Send(sender.Address, recipient.Address, Guid.NewGuid(), "Wait for storage", null, 0,
+            source.Store.BrokerId, trusted, laterParent.Message.Id);
+        using (File.Open(Path.Combine(target.Directory, "broker-admission.jsonl"), FileMode.Open, FileAccess.Read, FileShare.None))
+            await runtime.DeliverAsync(source.Store.BeginDeliveryClaim()!, default);
+        check(target.Store.FindReceipt(waitingEvidence.Message.Id) is null && source.Store.FindReceipt(waitingEvidence.Message.Id) is
+            { Status: MessageStatus.Accepted, Reason: "amendment_evidence_unavailable", Attempts: 0 }, "AMENDMENT_PEER_EVIDENCE_OUTAGE");
+        Advance(TimeSpan.FromMinutes(1));
+        await runtime.DeliverAsync(source.Store.BeginDeliveryClaim()!, default);
+        check(target.Store.FindReceipt(waitingEvidence.Message.Id)?.Message == waitingEvidence.Message, "AMENDMENT_AFTER_EVIDENCE_RECOVERS");
     }
 }
