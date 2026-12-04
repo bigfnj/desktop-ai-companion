@@ -160,7 +160,8 @@ internal static class PeerDiagnosticsChecks
             await using var federation = new DiagnosticFederation((_, _) => { entered.TrySetResult(); return release.Task; });
             await using var runtime = new BrokerRuntime(store, federation, []);
             var pending = PeerDiagnostics.CollectAsync(runtime, default);
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await WorkerTestWait.WithinAsync(entered.Task,
+                "PEER_DIAGNOSTICS_WAIT_REPAIR_LOOKUP: the peer lookup did not start before re-pairing", seconds: 2);
             store.RevokePeer(peer.BrokerId); store.AuthorizePeer(peer);
             release.SetResult(DirectoryFor(peer, true));
             var row = (await pending.WaitAsync(TimeSpan.FromSeconds(2))).Single();
@@ -182,7 +183,8 @@ internal static class PeerDiagnosticsChecks
             });
             await using var runtime = new BrokerRuntime(store, federation, []);
             var pending = PeerDiagnostics.CollectAsync(runtime, default);
-            await Task.WhenAll(firstEntered.Task, secondEntered.Task).WaitAsync(TimeSpan.FromSeconds(2));
+            await WorkerTestWait.WithinAsync(Task.WhenAll(firstEntered.Task, secondEntered.Task),
+                "PEER_DIAGNOSTICS_WAIT_BATCH_LOOKUPS: the batch did not enter both peer lookups", seconds: 2);
             firstRelease.SetResult(DirectoryFor(first, true));
             store.RevokePeer(first.BrokerId); store.AuthorizePeer(first);
             secondRelease.SetResult(DirectoryFor(second));
@@ -240,7 +242,8 @@ internal static class PeerDiagnosticsChecks
         await using var runtime = new BrokerRuntime(store, federation, []);
         using var cancelled = new CancellationTokenSource();
         var pending = PeerDiagnostics.CollectAsync(runtime, cancelled.Token);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await WorkerTestWait.WithinAsync(entered.Task,
+            "PEER_DIAGNOSTICS_WAIT_CANCELLATION_ENTRY: the peer lookup did not start before cancellation", seconds: 2);
         cancelled.Cancel();
         bool observed = false;
         try { await pending.WaitAsync(TimeSpan.FromSeconds(2)); }

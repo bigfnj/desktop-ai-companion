@@ -775,7 +775,8 @@ try
         {
             Task<int> bridge = McpStdioBridge.RunAsync(scratch, bridgeInput, bridgeOutput);
             await stdioInput.Writer.WriteAsync("{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"tools/list\",\"params\":{}}\n"u8.ToArray());
-            string line = await bridgeReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) ?? throw new IOException("Missing stdio response.");
+            string line = await WorkerTestWait.WithinAsync(bridgeReader.ReadLineAsync(),
+                "STDIO_WAIT_TOOL_LIST: the bridge did not return the tool list", seconds: 10) ?? throw new IOException("Missing stdio response.");
             using var reply = JsonDocument.Parse(line);
             Check(reply.RootElement.GetProperty("id").GetInt32() == 77 && reply.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength() == 19,
                 "stdio bridge discovers authenticated broker tools without persisting a token");

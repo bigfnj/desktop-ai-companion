@@ -36,7 +36,8 @@ internal static class ClaudeSubmissionBoundaryChecks
         var first = adapter.SubmitAsync(Message(row.Address), default);
         try
         {
-            await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await WorkerTestWait.WithinAsync(provider.Entered.Task,
+                "CLAUDE_GATE_WAIT_FIRST_SUBMISSION: the first delivery did not enter the provider", seconds: 5);
             using var cancel = new CancellationTokenSource();
             var second = adapter.SubmitAsync(Message(row.Address), cancel.Token);
             check(!second.IsCompleted && provider.Submissions == 1,
@@ -176,7 +177,8 @@ internal static class ClaudeSubmissionBoundaryChecks
             var sender = fixture.Register("Synthetic cancel sender");
             var entered = Guid.NewGuid();
             fixture.Store.Send(sender.Address, rows[0].Address, entered, "Synthetic entered submission.", null, 0, fixture.Store.BrokerId);
-            await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await WorkerTestWait.WithinAsync(provider.Entered.Task,
+                "RUNTIME_GATE_WAIT_FIRST_SUBMISSION: the runtime's first delivery did not enter the provider", seconds: 5);
             fixture.Store.Send(sender.Address, rows[1].Address, waiting, "Synthetic gate waiter.", null, 0, fixture.Store.BrokerId);
             // A claim records Submitting before calling the adapter. Its incomplete task, with the first provider
             // still held, witnesses the real adapter waiting at its semaphore before shutdown starts.
