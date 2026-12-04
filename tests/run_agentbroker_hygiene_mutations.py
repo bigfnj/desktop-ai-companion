@@ -3604,7 +3604,7 @@ AMENDMENT_CORE = ("--amendments-only",)
 AMENDMENT_ROLLBACK = ("--amendment-rollback-only",)
 AMENDMENT_FORWARD = ("--amendment-forward-only",)
 CORE_SUMMARIES[AMENDMENT_CORE] = "AgentBroker amendment smoke"
-EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 42
+EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 45
 EXPECTED_COUNTS[("network", AMENDMENT_FORWARD)] = 24
 EXPECTED_COUNTS[("network", AMENDMENT_ROLLBACK)] = 5
 EXPECTED_COUNTS[("worker", ("--compact-receipts-only",))] = 28
@@ -3698,11 +3698,20 @@ WITNESSES += (
               "parent is { Status: MessageStatus.Submitting } && parent.Message.ExpiresAt > Now", 1),),
             "AMENDMENT_PENDING_PARENT_PRESERVES_RETRY_BUDGET"),
     Witness("amendment-notice-blames-peer", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
-            (("m.AmendsMessageId.HasValue && ended.Attempts == 0 &&", "m.AmendsMessageId.HasValue && ended.Attempts < 0 &&", 1),),
+            (("m.AmendsMessageId.HasValue && ended.Attempts == 0", "m.AmendsMessageId.HasValue && ended.Attempts < 0", 1),),
             "AMENDMENT_REFUSAL_NOTICE_NAMES_DECIDING_BROKER"),
     Witness("amendment-notice-blames-sender-for-peer", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
-            (("m.AmendsMessageId.HasValue && ended.Attempts == 0 &&", "m.AmendsMessageId.HasValue &&", 1),),
+            (("m.AmendsMessageId.HasValue && ended.Attempts == 0", "m.AmendsMessageId.HasValue", 1),),
             "AMENDMENT_REFUSAL_NOTICE_NAMES_DECIDING_BROKER"),
+    Witness("amendment-unavailable-notice-blames-peer", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("\"amendment_predecessor_unavailable\" or \"amendment_predecessor_not_delivered\" =>", "\"amendment_predecessor_not_delivered\" =>", 1),),
+            "AMENDMENT_UNAVAILABLE_NOTICE"),
+    Witness("amendment-missing-at-peer-notice-blames-peer", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("\"amendment_predecessor_missing_at_peer\" =>\n                    \"Check that the recipient has the earlier message before sending another correction.\",", "", 1),),
+            "AMENDMENT_MISSING_AT_PEER_NOTICE"),
+    Witness("amendment-deadline-release-defers", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("var next = previous.Message.ExpiresAt <= Now", "var next = previous.Message.ExpiresAt < Now", 1),),
+            "AMENDMENT_RELEASE_AT_DEADLINE_RETAINS_ATTEMPT"),
     Witness("amendment-expired-attempt-ignored", "src/AgentBroker.Core/BrokerStore.Amendments.cs", "core", AMENDMENT_CORE,
             (("child.Recipient.BrokerId != state.BrokerId && parent.Attempts == 0 &&", "child.Recipient.BrokerId != state.BrokerId &&", 1),),
             "AMENDMENT_ATTEMPTED_EXPIRY_REMAINS_ELIGIBLE"),

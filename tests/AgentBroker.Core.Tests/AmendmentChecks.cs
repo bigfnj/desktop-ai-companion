@@ -103,9 +103,10 @@ internal static class AmendmentChecks
         CheckPartialPrivateWrite();
         CheckPartialStagedWrite();
         CheckLocalEvidenceOutage();
-        CheckMissingPeerReplies();
         CheckPairedRefusalNotices();
+        CheckMissingPeerReplies();
         CheckPeerRetention();
+        CheckReleaseAtDeadline();
         CheckEvidenceRecovery();
         CheckProofWriteFailure();
         CheckNoticeRecovery();
@@ -287,6 +288,7 @@ internal static class AmendmentChecks
             var peer = new PeerTrust(Guid.NewGuid(), "Synthetic peer", "https://192.0.2.3/", new string('B', 64), clock.GetUtcNow());
             var remote = new SessionAddress(peer.BrokerId, "remote-reader", Guid.NewGuid());
             BrokerMessage parent, pending;
+            BrokerSession author;
             MessageReceipt PeerAnswer(BrokerStore store, BrokerMessage correction, string reason)
             {
                 store.ObserveMailboxPeer(store.CapturePeerAuthorization(peer)!, true);
@@ -299,7 +301,7 @@ internal static class AmendmentChecks
             using (var store = new BrokerStore(directory, clock: clock))
             {
                 store.AuthorizePeer(peer);
-                var author = Participant(store, "pending-author");
+                author = Participant(store, "pending-author");
                 store.Register(author);
                 parent = Send(store, author.Address, remote, Guid.NewGuid(), "Pending original").Message;
                 pending = store.Send(author.Address, remote, Guid.NewGuid(), "Mailbox correction", null, 60, store.BrokerId,
@@ -360,6 +362,10 @@ internal static class AmendmentChecks
                     PeerAnswer(reopened, pending, "amendment_predecessor_unavailable") is
                         { Status: MessageStatus.Refused, Reason: "amendment_predecessor_missing_at_peer" },
                     "AMENDMENT_MISSING_BUDGET_SURVIVES_REOPEN_AND_EVIDENCE_WAIT");
+                reopened.Register(author with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+                _ = reopened.BeginDeliveryClaim();
+                Check(LocalRefusalNotice(reopened, pending.Id, "amendment_predecessor_missing_at_peer",
+                    "Check that the recipient has the earlier message"), "AMENDMENT_MISSING_AT_PEER_NOTICE");
             }
             Check(CheckSavedCount(3) && CheckSavedCount(int.MaxValue), "AMENDMENT_SAVED_MISSING_BUDGET_EXHAUSTED");
             Check(CheckSavedCount(-1), "AMENDMENT_SAVED_NEGATIVE_COUNT_REFUSED");
@@ -388,12 +394,27 @@ internal static class AmendmentChecks
                     !store.TryCompleteDelivery(submitted, MessageStatus.Refused, "amendment_predecessor_mismatch", out _)) return false;
                 _ = store.BeginDeliveryClaim();
                 _ = store.BeginDeliveryClaim();
+                if (local)
+                    return LocalRefusalNotice(store, child.Id, "amendment_predecessor_not_delivered", "Send a new ordinary message") &&
+                        FreshCorrectionFailure(store, author.Address, reader, original.Id) == "amendment_predecessor_not_delivered";
                 var notice = store.FindReceipt(BrokerStore.NoticeId(child.Id))?.Message.Text;
-                string expected = local ? "was refused by this broker before delivery (amendment_predecessor_not_delivered)" :
-                    $"was refused by the recipient's paired broker {peer.BrokerId} before delivery (amendment_predecessor_mismatch)";
-                return notice?.Contains(expected, StringComparison.Ordinal) == true;
+                return notice?.Contains($"was refused by the recipient's paired broker {peer.BrokerId} before delivery " +
+                    "(amendment_predecessor_mismatch)", StringComparison.Ordinal) == true;
             }
             Check(NoticeNamesDecidingBroker(true) && NoticeNamesDecidingBroker(false), "AMENDMENT_REFUSAL_NOTICE_NAMES_DECIDING_BROKER");
+        }
+
+        static bool LocalRefusalNotice(BrokerStore store, Guid id, string reason, string advice)
+        {
+            var text = store.FindReceipt(BrokerStore.NoticeId(id))?.Message.Text;
+            return text is not null && text.Contains($"was refused by this broker before delivery ({reason}).", StringComparison.Ordinal) &&
+                text.Contains(advice, StringComparison.Ordinal);
+        }
+
+        string? FreshCorrectionFailure(BrokerStore store, SessionAddress author, SessionAddress reader, Guid parent)
+        {
+            try { Send(store, author, reader, Guid.NewGuid(), "A fresh correction", parent); return null; }
+            catch (BrokerException error) { return error.Code; }
         }
 
         void CheckPeerRetention()
@@ -421,6 +442,30 @@ internal static class AmendmentChecks
             Check(store.FindReceipt(parent.Id) is null && store.FindReceipt(late.Message.Id) is
                 { Status: MessageStatus.Refused, Reason: "amendment_predecessor_unavailable", Attempts: 0 },
                 "AMENDMENT_QUEUED_AFTER_RETENTION_REFUSED");
+            store.Register(author with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+            _ = store.BeginDeliveryClaim();
+            Check(LocalRefusalNotice(store, late.Message.Id, "amendment_predecessor_unavailable", "Send a new ordinary message") &&
+                FreshCorrectionFailure(store, author.Address, reader, parent.Id) == "amendment_predecessor_unavailable",
+                "AMENDMENT_UNAVAILABLE_NOTICE");
+        }
+
+        void CheckReleaseAtDeadline()
+        {
+            const string label = "AMENDMENT_RELEASE_AT_DEADLINE_RETAINS_ATTEMPT";
+            using var store = new BrokerStore(Path.Combine(root, "amendment-release-at-deadline"), clock: clock);
+            var peer = new PeerTrust(Guid.NewGuid(), "Synthetic peer", "https://192.0.2.3/", new string('B', 64), clock.GetUtcNow());
+            store.AuthorizePeer(peer);
+            var author = Participant(store, "deadline-author");
+            var reader = new SessionAddress(peer.BrokerId, "reader", Guid.NewGuid());
+            store.Register(author);
+            var parent = Send(store, author.Address, reader, Guid.NewGuid(), "Expiring original", ttl: 1).Message;
+            var claim = store.BeginDeliveryClaim();
+            if (claim?.Message != parent) throw new InvalidOperationException(label);
+            clock.Advance(parent.ExpiresAt - clock.GetUtcNow());
+            bool released = store.TryReleaseUnsubmittedClaim(claim, "deferred_not_submitted", out var ended);
+            store.Register(author with { LeaseUntil = clock.GetUtcNow().AddMinutes(1) });
+            Check(released && ended is { Status: MessageStatus.Expired, Attempts: 1 } &&
+                FreshCorrectionFailure(store, author.Address, reader, parent.Id) is null, label);
         }
 
         void CheckEvidenceRecovery()

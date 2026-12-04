@@ -1671,9 +1671,17 @@ public sealed partial class BrokerStore : IDisposable
         var lifetime = m.ExpiresAt - m.CreatedAt;
         string span = lifetime.TotalMinutes < 120 ? $"{Math.Round(lifetime.TotalMinutes)}-minute" : $"{Math.Round(lifetime.TotalHours)}-hour";
         // A peer can also report a predecessor mismatch. Its refusal retains the submitted attempt.
-        bool locallyRefusedCorrection = m.AmendsMessageId.HasValue && ended.Attempts == 0 &&
-            ended.Reason is "amendment_predecessor_unavailable" or "amendment_predecessor_mismatch" or
-                "amendment_predecessor_not_delivered" or "amendment_predecessor_missing_at_peer";
+        string? correctionAdvice = m.AmendsMessageId.HasValue && ended.Attempts == 0
+            ? ended.Reason switch
+            {
+                "amendment_predecessor_unavailable" or "amendment_predecessor_not_delivered" =>
+                    "The earlier message can no longer be corrected. Send a new ordinary message if you still need to share this information.",
+                "amendment_predecessor_mismatch" =>
+                    "Check the earlier message ID, sender, recipient and conversation before sending a correction.",
+                "amendment_predecessor_missing_at_peer" =>
+                    "Check that the recipient has the earlier message before sending another correction.",
+                _ => null,
+            } : null;
         // Expired means no Delivered receipt, not unseen: a generic recipient can read a message it never acknowledges.
         string outcome = ended.Status == MessageStatus.Expired && IsMailboxOnlyOutbound(ended) && ended.Attempts == 0
             ? $"expired at {m.ExpiresAt:u} before the paired broker admitted it for delivery."
@@ -1692,8 +1700,8 @@ public sealed partial class BrokerStore : IDisposable
                   "receipt (peer_expired). The broker cannot tell whether the recipient read it."
             : ended.Reason?.StartsWith("peer_", StringComparison.Ordinal) == true
                 ? $"ended at the recipient's paired broker without a Delivered receipt ({ended.Reason})."
-            : locallyRefusedCorrection
-                ? $"was refused by this broker before delivery ({ended.Reason}). Check the earlier message before sending another correction."
+            : correctionAdvice is not null
+                ? $"was refused by this broker before delivery ({ended.Reason}). {correctionAdvice}"
             // A definite refusal a paired broker reported (its admission answer or a reconciled receipt) is that broker's, not
             // this one's (X2, AgentBroker next campaign 2026-11-08; reasons passed through since 1003063b).
             : m.Recipient.BrokerId != state.BrokerId
