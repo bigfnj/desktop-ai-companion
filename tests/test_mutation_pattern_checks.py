@@ -240,6 +240,77 @@ class GuardsPatternCheck(ScratchCase):
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("cannot be combined with --only", proc.stderr)
 
+    # F-A84: two rows that write one mutant and grade it through one self-test are one row declaring the union of their
+    # labels. check_patterns refuses the set (same_route_duplicates): each row past the first counts as not matching, so
+    # the exit code and the gate's summary line both fail. The real catalogue is clean, so only these cases show the
+    # refusal can still happen. Each refusal case fails with same_route_duplicates gutted to return [].
+    @staticmethod
+    def route_case(name, path, old, new, flag="--synthetic", marker="synthetic.txt"):
+        return (name, str(path), old, new, None, None, flag, marker, name + " label")
+
+    def test_GUARDS_PATTERN_SAME_ROUTE_DUPLICATE_FAILS(self):
+        path = self.source("a.cs", b"alpha\nbeta\n")
+        code, out = self.check_cases([self.route_case("first row", path, b"alpha\n", b"gamma\n"),
+                                      self.route_case("second row", path, b"alpha\n", b"gamma\n")])
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.count("SAME-ROUTE DUPLICATE"), 1, out)
+        self.assertIn("2 rows write one mutant to", out)
+        self.assertIn("line unknown (not this file's CASES)  first row", out)
+        self.assertIn("line unknown (not this file's CASES)  second row", out)
+        self.assertIn("1 same-route duplicate set(s)", out)
+        self.assertIn("2 cases, 1 not matching exactly once.", out)
+
+    def test_GUARDS_PATTERN_SAME_FILE_TWO_SPELLINGS_FAILS(self):
+        # Review F1: one edit spelled with and without its trailing newline leaves the same file, so it is one mutant.
+        # The key is the file the mutant leaves, not the (original, mutant) pattern pair.
+        path = self.source("a.cs", b"alpha\nbeta\n")
+        code, out = self.check_cases([self.route_case("bare", path, b"alpha", b"gamma"),
+                                      self.route_case("with newline", path, b"alpha\n", b"gamma\n")])
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.count("SAME-ROUTE DUPLICATE"), 1, out)
+        self.assertIn("2 cases, 1 not matching exactly once.", out)
+
+    def test_GUARDS_PATTERN_DIFFERENT_ROUTE_PASSES(self):
+        # WITNESS: the same mutant through another self-test is no duplicate, since each route reports its own check.
+        # Both arms, so the pass is not a check that refuses nothing.
+        path = self.source("a.cs", b"alpha\nbeta\n")
+        first = self.route_case("module one", path, b"alpha\n", b"gamma\n", "--module-selftest=one", "m.txt")
+        same = self.route_case("module one again", path, b"alpha\n", b"gamma\n", "--module-selftest=one", "m.txt")
+        other = self.route_case("module two", path, b"alpha\n", b"gamma\n", "--module-selftest=two", "m.txt")
+        code, out = self.check_cases([first, same])
+        self.assertEqual(code, 1, out)
+        code, out = self.check_cases([first, other])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("SAME-ROUTE DUPLICATE", out)
+        self.assertIn("2 cases, 0 not matching exactly once.", out)
+
+    def test_GUARDS_PATTERN_SHIMEJI_OTHER_GROUP_PASSES(self):
+        # Review F2: for SHIMEJI the marker selects the converter group (shimeji_selftest), so one mutant through two
+        # groups is two routes, and through one group a duplicate. Both arms.
+        path = self.source("a.cs", b"alpha\nbeta\n")
+        shimeji = self.guards.SHIMEJI
+        group_a = self.route_case("group a", path, b"alpha\n", b"gamma\n", shimeji, "group-a")
+        again_a = self.route_case("group a again", path, b"alpha\n", b"gamma\n", shimeji, "group-a")
+        group_b = self.route_case("group b", path, b"alpha\n", b"gamma\n", shimeji, "group-b")
+        code, out = self.check_cases([group_a, again_a])
+        self.assertEqual(code, 1, out)
+        code, out = self.check_cases([group_a, group_b])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("SAME-ROUTE DUPLICATE", out)
+
+    def test_GUARDS_PATTERN_MODULE_FLAG_CASE_FAILS(self):
+        # Review F8: the host reads --module-selftest= and the module id ignoring case, the id trimmed of spaces and
+        # quotes (src/dotNet/Program.cs; ModuleConventionSelfTest.FindRequestedId and Run), so these run one self-test.
+        path = self.source("a.cs", b"alpha\nbeta\n")
+        code, out = self.check_cases([
+            self.route_case("lower", path, b"alpha\n", b"gamma\n", "--module-selftest=remembrance", "m.txt"),
+            self.route_case("mixed", path, b"alpha\n", b"gamma\n", "--Module-SelfTest=Remembrance", "m.txt"),
+            self.route_case("quoted", path, b"alpha\n", b"gamma\n", '--module-selftest= "Remembrance"', "m.txt")])
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.count("SAME-ROUTE DUPLICATE"), 1, out)
+        self.assertIn("3 rows write one mutant to", out)
+        self.assertIn("3 cases, 2 not matching exactly once.", out)
+
 
 class HardeningPatternCheck(ScratchCase):
     """tests/mutate-hardening-guards.py --check-patterns (N-guards-hardening-check-patterns-01), fed sources it must refuse."""

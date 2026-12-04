@@ -10365,7 +10365,9 @@ CASES = (
      "the persona audition's header names the CLI and the model and effort on screen"),
 
     # ---- round 2 (2026-10-09), R1: the plain model labels, and a value under a former label still mapping. Named
-    # "cli-model-effort: round 2:" like the round's other cases, so one prefix runs them all.
+    # "cli-model-effort: round 2:" like the round's other cases, so one prefix runs them all, except one label: "a pane
+    # open starts no Codex" is declared on round 3's two "... a pane open reads the CLI not saved, seen by the privacy-row
+    # check" rows, which apply the same mutants as round 2's pane-open cases did (F-A84).
     ("cli-model-effort: round 2: AI Brain: the Haiku label explains the model again",
      AIBRAIN_MODULE,
      b"            new[] { \"Haiku\", \"haiku\" },\n",
@@ -10618,6 +10620,8 @@ CASES = (
     # G4 (the review of round 2): the "starts no read" clause of the Codex privacy-row check now waits for a start on the
     # pool, so a pane open that reads the CLI not saved fails it, the text clause being blind to a read in flight.
     # F-A84: one row for this mutant on this route; it replaces "cli-model-effort: round 2: AI Brain: a pane open reads the details of a CLI not saved" (:10434) at 73c74dc2. The union of labels is PREDICTED until measured.
+    # Its name keeps its ID and names one witness, the privacy row; the row declares round 2's "a pane open starts no
+    # Codex" too.
     ('cli-model-effort: round 3: AI Brain: a pane open reads the CLI not saved, seen by the privacy-row check',
      AIBRAIN_MODULE,
      b"            CodingAgentCli.CliDetails details = isSaved ? _cli.CachedDetails(agent) : _cli.KeptDetails(agent);\n",
@@ -10628,6 +10632,8 @@ CASES = (
       'a pane open starts no Codex')),
 
     # F-A84: one row for this mutant on this route; it replaces "cli-model-effort: round 2: Remembrance: a pane open reads the details of a CLI not saved" (:10467) at 73c74dc2. The union of labels is PREDICTED until measured.
+    # Its name keeps its ID and names one witness, the privacy row; the row declares round 2's "a pane open starts no
+    # Codex" too.
     ('cli-model-effort: round 3: Remembrance: a pane open reads the CLI not saved, seen by the privacy-row check',
      REMEMBRANCE_MODULE,
      b"            CodingAgentCli.CliDetails details = isSaved ? cli.CachedDetails(agent) : cli.KeptDetails(agent);\n",
@@ -11243,7 +11249,10 @@ CASES = (
     # line); clap's "unexpected argument" family (not recognised; a flag the call never passed named); the Status row
     # with its advice back ahead of the time, or without it; the screenshot path (-i back to the absolute path, the call
     # started in the work folder, the missing-image check gone, the fake reading -i in the test's own folder); and the
-    # skills key (dropped, on a probe, and dropped under Remembrance).
+    # skills key (dropped, on a probe, and dropped under Remembrance). A codex-config-refusal --only misses one label: the
+    # default-model sentence's ("Validate's answer for a refused setting is that sentence, ...") is declared on
+    # "cli-model-effort: review (modules): any outcome on the default is said to be a refusal of it", which applies the
+    # same mutant (F-A84).
     ("codex-config-refusal: the classifier no longer recognises Codex's 'Unknown feature flag'",
      CLI_RUNNER,
      b'            const string unknownFeature = "Error: Unknown feature flag: ";\n',
@@ -11731,7 +11740,10 @@ CASES = (
     # These cases now always run with DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1. The lane's first build ran
     # without that pin and both fix rounds ran every case with it. `&& _host ==
     # null` keeps a condition compiling and never true after Init, with no unreachable-code warning (CS0162), the device
-    # the burn/blinkingled cases use. Named "blinkingled-resume: ..." so one --only=blinkingled-resume: run covers the lane.
+    # the burn/blinkingled cases use. Named "blinkingled-resume: ..." so one --only=blinkingled-resume: run covers the lane,
+    # except one label: the Caps Lock stop's failed write ("...and the settings still read enabled") is declared on
+    # "followups: the fake settings keep a failed Save()'s values again (BlinkingLed reads them back)", which applies the
+    # same mutant (F-A84).
 
     # The decision itself: with the box ticked a Caps Lock stop saves nothing. Each mutation puts back 1.0.6's saved off
     # for one path, and two checks see each: the save count, and the next start.
@@ -11765,6 +11777,7 @@ CASES = (
      "...and a fresh instance over the same settings starts blinking, as the standalone app did"),
 
     # F-A84: one row for this mutant on this route; it replaces "blinkingled-resume: a refused enable saves the off with the box ticked (1.0.6's shape), seen by a pane speed change during a stop" (:12349) at 73c74dc2. The union of labels is PREDICTED until measured.
+    # Its name keeps its ID and names one witness, the save count; the row declares the pane speed change's WITNESS too.
     ("blinkingled-resume: a refused enable saves the off with the box ticked (1.0.6's shape), seen by the save count",
      BLINKINGLED_MODULE,
      b'            if (ResumesOnRestart(s))\n'
@@ -12087,6 +12100,7 @@ CASES = (
     # Fix 1: with the box unticked, a saved Caps Lock off keeps its reason across restarts, and the user's own on/off
     # clears it; a file 1.0.6 wrote, with no reason, reads as a plain off.
     # F-A84: one row for this mutant on this route; it replaces "blinkingled-resume: an unticked Caps Lock stop saves no reason, seen by the startup line" (:12074) at 73c74dc2. The union of labels is PREDICTED until measured.
+    # Its name keeps its ID and names one witness, the tray row after a restart; the row declares the startup line too.
     ("blinkingled-resume: an unticked Caps Lock stop saves no reason, seen by the tray row after a restart",
      BLINKINGLED_MODULE,
      b'                s.Set(StoppedByKey, StoppedByCapsLock);\n'
@@ -12169,6 +12183,7 @@ CASES = (
     # Fix 2: a pane Apply ends a ticked Caps Lock stop only on a changed on/off or speed. One mutation, seen with Caps
     # Lock off and with it on; and each half of the comparison taken away.
     # F-A84: one row for this mutant on this route; it replaces "blinkingled-resume: a pane Apply ends a Caps Lock stop whatever it changed, seen with Caps Lock off" (:12154) at 73c74dc2. The union of labels is PREDICTED until measured.
+    # Its name keeps its ID and says Caps Lock on; the row declares the Caps Lock off check too.
     ("blinkingled-resume: a pane Apply ends a Caps Lock stop whatever it changed, seen with Caps Lock on",
      BLINKINGLED_MODULE,
      b'            if (_stoppedByCaps && !choiceChanged) return ok;',
@@ -12595,6 +12610,8 @@ CASES = (
      "stale-pet-xml: localxml= comes first and is saved as a custom XML"),
 
     # F-A84: one row for this mutant on this route; it replaces "stale-pet-xml: a custom XML with no companion file stops running (fakes)" (:12706) and "stale-pet-xml: a custom XML with no companion file stops running (real library)" (:12714) at 73c74dc2. The union of labels is PREDICTED, not measurable here (window route).
+    # The replaced rows' note (73c74dc2 :12705): the review's 'unreadable' mutant (Xml = null) also failed the two
+    # custom-XML checks, which the last two labels record.
     ("stale-pet-xml: an unreadable companion file stops the settings copy running",
      os.path.join(REPO, "src", "dotNet", "ActiveCompanionSource.cs"),
      b'                    Xml = cached, Source = cachedSource ?? "", Kind = Kind.SettingsCopy,\n',
@@ -13089,13 +13106,16 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      'a capture one of whose files fails is put back whole'),
+    # F-A84: one row for this mutant on this route; it replaces "bd-w2-remembrance-1: the rename overwrites a raced target, so no ERROR_ALREADY_EXISTS is met (N-shimeji-1106-06)" (:24231) at 55519824, which wrote the same file with a trailing newline on both patterns (review F1). The union of labels is PREDICTED until measured.
+    # Its second label is N-shimeji-1106-06's: the rename overwrites a raced target, and the refusal it must meet never comes.
     ('names-2.6.0: the rename overwrites a file in its way',
      os.path.join(REPO, "modules", "Remembrance", "CaptureStore.Rename.cs"),
      b'            else File.Move(from, to);',
      b'            else File.Move(from, to, true);',
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     'a target that appeared after the plan is never overwritten'),
+     ('a target that appeared after the plan is never overwritten',
+      'refused by the move itself, because the target exists (ERROR_ALREADY_EXISTS)')),
     ('names-2.6.0: a move a held file refuses is never tried again',
      os.path.join(REPO, "modules", "Remembrance", "CaptureStore.Rename.cs"),
      b'(ex is IOException || ex is UnauthorizedAccessException) && attempt < MoveAttempts',
@@ -17341,7 +17361,10 @@ CASES = (
     # (N-measure-model-02); a details read that tells the open pane when it lands (N-remembrance-backlog-01). The runner's
     # cases are graded by AI Brain's self-test; then AI Brain's Haiku note (N-measure-model-03, "Warn on the Haiku choice")
     # and its wiring of the landing; then Remembrance's settings switch (lane feature/cli-runner-aibrain's hand-off) and its
-    # wiring. Names carry "cli-followups:" so one --only runs the lane.
+    # wiring. Names carry "cli-followups:" so one --only runs the lane, except one label: the ignored-key WITNESS ("...the
+    # same notice on a command line that does not set the key leaves the answer standing") is declared on
+    # "cli-runner-aibrain: a key the call did not set fails the call when Codex ignores it", which applies the same mutant
+    # (F-A84).
     ("cli-followups: Codex is started with its own analytics on",
      CLI_RUNNER,
      b'                args.Add("-c");\n                args.Add("analytics.enabled=false");\n',
@@ -18079,7 +18102,9 @@ CASES = (
      "speech bubble never sets Form.TopMost"),
     # ---- lane feature/host-abi-180 ----
     # Host 1.8.0's additive ABI: AI Brain's Haiku note on SettingField.VisibleWhen (BACKLOG N-coordinator-02), and the shared
-    # Claude Code sign-in store (N-cli-token-02). Names carry "abi180:" so one --only runs the lane.
+    # Claude Code sign-in store (N-cli-token-02). Names carry "abi180:" so one --only runs the lane, except one label:
+    # "abi180: store: the uninstall check runs only against this run's own data root" is declared on "--module-host-selftest
+    # runs module Inits against the real data root again", which applies the same mutant (F-A84).
     ("abi180: AI Brain: the Haiku note greys under other models again (N-coordinator-02)",
      AIBRAIN_MODULE,
      b'Group = CliCardGroup, VisibleWhen = HaikuNoteWhen, EnabledWhen = OnClaudeCliOnly },\n',
@@ -19194,6 +19219,8 @@ CASES = (
     # calendar copy the filter rejects too, or an invite declined in Outlook is announced from Zoom. Caught
     # end to end through the module's own filter, where "skip declined" is on by default.
     # F-A84: one row for this mutant on this route; it replaces "zoom: an invited Zoom copy yields only to a kept calendar copy, so a declined invite asks Join" (:19246) at 73c74dc2. The union of labels is PREDICTED until measured.
+    # The replaced row's note (73c74dc2 :19244-19245): the join question's label is the @join coverage Codex asked for
+    # beside the leads, because a guard is only proved on the check that names it.
     ("zoom: an invited Zoom copy yields only to a kept calendar copy, so a declined invite comes back",
      os.path.join(REPO, "modules", "Reminder", "AggregateCalendarSource.cs"),
      b'                    || (string.IsNullOrEmpty(e.ResponseStatus) && anyOwners.TryGetValue(key, out owner))))\n',
@@ -24306,7 +24333,9 @@ CASES = (
      SECURITY, None, 'overlapping ICO payloads are rejected before decoding'),
     # ---- burndown/w2-remembrance-1 ----
     # Wave 2's Remembrance entries of the 2026-11-06 audit, each the defect as it stood put back. Named
-    # "bd-w2-remembrance-1: ..." so --only=bd-w2-remembrance-1: runs exactly these.
+    # "bd-w2-remembrance-1: ..." so --only=bd-w2-remembrance-1: runs exactly these, except one label: the raced rename's
+    # ("refused by the move itself, because the target exists (ERROR_ALREADY_EXISTS)", N-shimeji-1106-06) is declared on
+    # "names-2.6.0: the rename overwrites a file in its way", which writes the same file (F-A84).
 
     # N-audit-1106-036: a capture that ends under a running recording records no live failure again, so the tick has
     # nothing to put on the Status line until the Stop logs it.
@@ -24382,14 +24411,6 @@ CASES = (
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "the next start says on the Status line which recordings have audio and no transcript"),
 
-    # N-shimeji-1106-06: the rename overwrites a raced target, and the refusal it must meet never comes.
-    ("bd-w2-remembrance-1: the rename overwrites a raced target, so no ERROR_ALREADY_EXISTS is met (N-shimeji-1106-06)",
-     os.path.join(REPO, "modules", "Remembrance", "CaptureStore.Rename.cs"),
-     b"            else File.Move(from, to);\n",
-     b"            else File.Move(from, to, true);\n",
-     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
-     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "refused by the move itself, because the target exists (ERROR_ALREADY_EXISTS)"),
     # ---- burndown/w2-reminder-1 ----
     # N-audit-1106-042: each feed's window back on the START, the shape that dropped a meeting two minutes after it began.
     ('bd-w2-reminder-1: the Outlook window floors on [Start] again',
@@ -24699,6 +24720,7 @@ CASES = (
     # so its one row declares both legs (F-A84). M2 builds through the current type (L2). M3 keys the construction
     # settings by the holding type, which only L6 (TestTickSettingsFallbackCause's hotspot-press leg) can see.
     # F-A84: one row for this mutant on this route; it replaces "bd-host-mute-1: the hotspot press judges eligibility in the holding type (M1, L4)" (:24730) at 73c74dc2. The union of labels is PREDICTED until measured.
+    # Its name keeps its ID and says L3; the row declares L4's leg too.
     ("bd-host-mute-1: the hotspot press judges eligibility in the holding type (M1, L3)",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'_world.IsBehaviourEnabledByName(_mascot.Type, h.Behaviour, _mascot)',
@@ -30508,7 +30530,9 @@ CASES = (
     # N-parity-1107-03 C6, graded through --shimeji-window-selftest (ShimejiWindowSelfTest.Policy.cs): K5, the named
     # diagnostic scenario-input-unreadable (detail read, syntax, schema-string or, from round 6, string) for scenario input the legacy route
     # cannot read, parse or decode, exit 2 and no trace (signed revision H step 3, :45, :49). Named
-    # "bd-host-policy-1: input". Each guarded decode site has its own case, so each fails its own leg.
+    # "bd-host-policy-1: input". Each guarded decode site has its own case, so each fails its own leg, except the pack
+    # value's decode at the claim: one site that two legs check (input, and the registry step), so its one row below
+    # declares both (F-A84).
     # F-A84: one row for this mutant on this route; it replaces "bd-host-policy-1: registry candidate pack value decoded bare at the claim" (:30710) at 73c74dc2. The union of labels is PREDICTED, not measurable here (window route).
     ('bd-host-policy-1: input pack value decoded bare at the claim',
      os.path.join(REPO, "src", "dotNet", "Shimeji", 'ParityRun.cs'),
@@ -30643,7 +30667,8 @@ CASES = (
     # N-parity-1107-03 C7, graded through --shimeji-window-selftest (ShimejiWindowSelfTest.Policy.cs): the scenario/2
     # candidate route to the registry drift self-test and, from C8, the full-SHA lookup under the adopted table (H :45,
     # :56-64, :230-232), and the drift self-test's own checks on the pure Verify. Named "bd-host-policy-1: registry" for
-    # one --only.
+    # one --only, except one label: the candidate whose pack value is a surrogate ("...still reaches the registry step") is
+    # declared on "bd-host-policy-1: input pack value decoded bare at the claim", which applies the same mutant (F-A84).
     ('bd-host-policy-1: registry routes by the parsed schema, whose last member wins',
      os.path.join(REPO, "src", "dotNet", "Shimeji", 'ParityRun.cs'),
      b'            if (scenarioFile.Scan != null && scenarioFile.Scan.Candidate)\n',
@@ -43075,27 +43100,57 @@ def repair_stranded_mutant():
     return None
 
 
+MODULE_SELFTEST_PREFIX = "--module-selftest="
+
+
+def selftest_route(flag, marker):
+    """The self-test a case grades through, told apart as the host and this harness tell runs apart (F-A84 review F2,
+    F8). The flag is compared as the host compares it: --module-selftest= and its module id ignoring case, the id
+    trimmed of spaces and then quotes (src/dotNet/Program.cs, ModuleConventionSelfTest.FindRequestedId and Run's
+    OrdinalIgnoreCase id match), and every other flag exactly, as Program.cs's Array.IndexOf matches it. The marker goes
+    with it, because baselines_for already counts (flag, marker) as one route and, for SHIMEJI, the marker selects the
+    converter group that runs (shimeji_selftest)."""
+    if isinstance(flag, str) and flag[:len(MODULE_SELFTEST_PREFIX)].casefold() == MODULE_SELFTEST_PREFIX:
+        flag = MODULE_SELFTEST_PREFIX + flag[len(MODULE_SELFTEST_PREFIX):].strip().strip('"').casefold()
+    route = (flag, marker)
+    try:
+        hash(route)
+    except TypeError:
+        route = repr(route)
+    return route
+
+
 def same_route_duplicates(cases, skip=()):
     """The sets of two or more cases that write one mutant and grade it through one self-test (F-A84), each a list of
-    indices into `cases` in order: the same file, the same original and mutant bytes as score() applies them (through
-    line_ending_variant), and the same runner flag. Such a set pays a build and a run per row for nothing: every row sees
+    indices into `cases` in order. One mutant is one FILE: the bytes score() leaves in the target, base.replace(old_v,
+    new_v) with line_ending_variant's pair, so two spellings of one edit (a pattern with and without its trailing
+    newline, say) are the same mutant (review F1). A row whose pattern does not match exactly once writes no mutant; it
+    is keyed on its pattern pair instead, and check_patterns refuses it on its own. One self-test is selftest_route():
+    the flag as the host reads it, with the marker. Such a set pays a build and a run per row for nothing: every row sees
     the same failing labels, so rows declaring different labels each read the others' as extras and grade COLLATERAL or
-    FIRED-IN-GROUP, never FIRED. The shape is one row declaring the union. The same mutant through DIFFERENT flags is no
-    duplicate, since each route reports its own check. Rows in `skip`, too short to name a flag, or naming no file are
-    left to check_patterns' own refusals."""
+    FIRED-IN-GROUP, never FIRED. The shape is one row declaring the union. The same mutant through DIFFERENT routes is
+    no duplicate, since each route reports its own check. Rows in `skip` (the ID loop's refusals) and rows naming no
+    file are left to check_patterns, which refuses both. A row under 8 fields carries no route and is skipped here, and
+    check_patterns refuses only rows under 4 fields, so a row of 4 to 7 fields is checked by neither (a gap older than
+    F-A84)."""
     groups = {}
     bases = {}
     for index, case in enumerate(cases):
-        if index in skip or not isinstance(case, (tuple, list)) or len(case) < 7:
+        if index in skip or not isinstance(case, (tuple, list)) or len(case) < 8:
             continue
-        path, old, new, flag = case[1], case[2], case[3], case[6]
+        path, old, new = case[1], case[2], case[3]
         if not isinstance(path, str) or not os.path.isfile(path):
             continue
         where = os.path.normcase(os.path.abspath(path))
         if where not in bases:
             bases[where] = read(path)
-        old_v, new_v = line_ending_variant(bases[where], old, new)
-        groups.setdefault((where, old_v, new_v, flag), []).append(index)
+        base = bases[where]
+        old_v, new_v = line_ending_variant(base, old, new)
+        if base.count(old_v) == 1:
+            mutant = ("file", hashlib.sha256(base.replace(old_v, new_v)).hexdigest())
+        else:
+            mutant = ("pattern", old_v, new_v)
+        groups.setdefault((where, mutant, selftest_route(case[6], case[7])), []).append(index)
     return [indices for indices in groups.values() if len(indices) > 1]
 
 
@@ -43191,8 +43246,9 @@ def check_patterns(cases):
             where = os.path.relpath(first[1], REPO)
         except ValueError:
             where = first[1]
+        route = first[6] if first[7] is None else "%s (marker %s)" % (first[6], first[7])
         print("  SAME-ROUTE DUPLICATE  %d rows write one mutant to %s and grade it through %s: merge them into one row"
-              " declaring the union of their labels" % (len(indices), where, first[6]))
+              " declaring the union of their labels" % (len(indices), where, route))
         for index in indices:
             print("      %s  %s" % (":%d" % lines[index] if lines else "line unknown (%s)" % unknown, cases[index][0]))
         bad += len(indices) - 1
