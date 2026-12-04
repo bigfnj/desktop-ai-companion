@@ -44,7 +44,26 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.16", // Clients and receipts: the stdio bridge, the Claude Code channel bridge and the one-shot AgentBroker.Worker.exe
+        Version = "1.10.17", // Corrections: the send tool takes a new optional amendsMessageId, so an earlier message can be corrected by a
+                             //        new message with its own messageId, text, deadline and receipt, from the same exact sender to the same
+                             //        exact recipient; without a conversationId it joins the earlier message's conversation, and the earlier
+                             //        message's receipt is left as it was. The link shows as message.amendsMessageId in receipts and inbox
+                             //        entries, as amendsMessageId in a native chat's envelope and as amends_message_id in a Claude channel
+                             //        notification, and the guide's Mail that is waiting section explains it. Corrections are saved in a new
+                             //        store file, broker-amendments-v1.json. A correction to a paired broker that does not support
+                             //        corrections waits with peer_amendment_required until that broker is upgraded or the correction's
+                             //        deadline passes, and later ordinary mail between the same two sessions can still go through. Rolling
+                             //        the Worker back to 1.10.16 keeps ordinary mail flowing and leaves pending corrections on disk;
+                             //        upgrading again resumes each eligible one with its original ID and link. If this broker refuses a
+                             //        queued correction before its first delivery attempt because of a problem with the earlier message, the
+                             //        sender's delivery notice now says whether to send a new ordinary message, check the earlier message's
+                             //        ID, sender, recipient and conversation, or check that the recipient has the earlier message. Private
+                             //        store files: if another program prevents AgentBroker from replacing one of its private store files, the
+                             //        store can keep serving mail when it confirms the saved state is intact and no part of the change was
+                             //        committed, and the failed request can be retried once the file is free; in 1.10.16 this replacement
+                             //        error left the message store refusing every request until the Worker restarted (the backlog marathon of
+                             //        2026-12-01).
+                             // 1.10.16: Clients and receipts: the stdio bridge, the Claude Code channel bridge and the one-shot AgentBroker.Worker.exe
                              //        --mcp-call client now read the broker's streamed responses with one shared reader, so a
                              //        text/event-stream response is recognized in any letter case and its lines may end in CR, LF or CRLF;
                              //        before, such a response could reach the client as an error or not at all. The channel's reply tool now
