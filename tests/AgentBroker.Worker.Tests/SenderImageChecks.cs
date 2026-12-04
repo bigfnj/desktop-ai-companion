@@ -99,9 +99,25 @@ internal static class SenderImageChecks
             // the real publisher verifier, without giving a refused process any sender identity.
             string path = Environment.ProcessPath ?? throw new InvalidOperationException("Missing current executable path.");
             using var held = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            bool fileAccepted = WindowsClaudePublicImageTrust.VerifyHeldCodeImage(path, held, out var signer);
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            bool hasFileId = CodexImageFile.TryReadId(held, out var fileId);
+            var key = new CodexEnrollmentPublisherCache.Key((uint)self.Id, (ulong)self.StartTime.ToFileTimeUtc(),
+                path, fileId.Volume, fileId.IdLow, fileId.IdHigh);
+            var fileCache = CodexEnrollmentPublisherCache.ForSenders(new PeerObservationChecks.Clock());
+            var signer = ClaudePublicImageTrust.Unavailable;
+            int signatureChecks = 0;
+            bool CheckFileSigner()
+            {
+                signatureChecks++;
+                return WindowsClaudePublicImageTrust.VerifyHeldCodeImage(path, held, out signer);
+            }
+            bool fileAccepted = fileCache.Verify(key, CheckFileSigner, out var firstLookup);
             check(!fileAccepted && (signer is ClaudePublicImageTrust.UnexpectedPublisher or ClaudePublicImageTrust.UntrustedSignature),
                 "ADMISSION_SENDER_FILE_SIGNER_ELEVATED: the held test host file fails the Claude publisher check");
+            bool cachedAccepted = fileCache.Verify(key, CheckFileSigner, out var secondLookup);
+            check(hasFileId && !fileAccepted && !cachedAccepted && signatureChecks == 1 &&
+                firstLookup == SenderPublisherCache.Miss && secondLookup == SenderPublisherCache.Hit,
+                "SENDER_REFUSAL_HELD_IMAGE_ELEVATED: the held test host file reports a fresh and a cached publisher refusal");
             return;
         }
 

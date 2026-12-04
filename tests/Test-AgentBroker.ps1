@@ -324,7 +324,8 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # 103, 108) and F-A61's parked-waiter check measured Worker 2823 elevated, as CI and release.yml run it, and 2824
 # unelevated: CheckRunningProcess (SenderImageChecks.cs) runs one more check unelevated since d60e069b. The floor
 # is the elevated count, with a single-check removal mutation run elevated and the pin.
-$assertionFloors = @{ Core = 789; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 393; Worker = 2823 }
+# After host 1.15.0, the elevated held-image refusal and cache check brings both real Worker runs to 2824.
+$assertionFloors = @{ Core = 789; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 393; Worker = 2824 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
