@@ -225,6 +225,7 @@ foreach ($candidate in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.candi
     [pscustomobject]@{ Case = $candidate.BaseName; Error = $errorText } | ConvertTo-Json -Compress
 }
 """, encoding="utf-8")
+            reader_errors = []
             for shell in POWERSHELL_EDITIONS:
                 if shell == "pwsh" and not shutil.which(shell):
                     with self.subTest(shell=shell):
@@ -237,9 +238,11 @@ foreach ($candidate in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.candi
                 outcomes = {row["Case"]: row["Error"] for row in map(json.loads, result.stdout.splitlines())}
                 self.assertEqual(outcomes["valid"], "")
                 for case, _, reason in cases:
-                    with self.subTest(reader=shell, case=case):
-                        self.assertIn(MAP, outcomes[case])
-                        self.assertIn(reason.lower(), outcomes[case].lower())
+                    error = outcomes.get(case, "<no row printed>")
+                    if MAP not in error or reason.lower() not in error.lower():
+                        reader_errors.append(f"{shell} {case}: expected {MAP} and {reason!r} in {error!r}")
+            if reader_errors:
+                self.fail("\n".join(reader_errors))
 
     def test_nested_desktop_timeout_has_no_mutation_verdict(self):
         harness = load("mutate-selftest-guards")
