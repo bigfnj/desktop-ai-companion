@@ -1,9 +1,12 @@
 name: changed-path-map-problems
 
 # Every push and pull request to main or master, with no paths filter: lists the changed-path map's problems for the
-# commit and fails on any. A lane that adds a file the map does not place and runs only tests/run-gate.ps1 is told here,
-# before the file lands; changed-path-map.yml checks the selector's own rules, and only when its files change (review T1
-# of N-tests-changed-path-map-01). No -Base, so the runner reads no range and needs no history beyond this commit.
+# commit and fails on any. A lane that adds a file the map does not place and runs only tests/run-gate.ps1 is told by
+# the run on its push to master, which names the path on the commit that landed it, or before it lands when it comes
+# through a pull request. changed-path-map.yml checks the selector's own rules, and only when its files change (review
+# T1 of N-tests-changed-path-map-01). No -Base, so the runner reads no range and needs no history beyond this commit.
+# Nothing here may switch the check off: case unfiltered-problems-workflow in tests/Test-ChangedPathMap.ps1 fails on a
+# paths filter, on an if, continue-on-error or types key, and on a runner other than windows-2025 (review F2).
 on:
   push:
     branches: [main, master]

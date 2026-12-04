@@ -165,6 +165,13 @@ if (Test-Wanted 'unfiltered-problems-workflow') {
         # file under no filtered path would then land its problem on master unchecked.
         $filters = @($workflowLines | Where-Object { $_ -match '\A\s*-?\s*(?:paths|paths-ignore|branches-ignore)\s*:' })
         if ($filters.Count -gt 0) { $workflowProblems += ('a filter on the trigger: ' + $filters[0].Trim()) }
+        # Nor may anything switch the job or its step off while the lines below stay in place: a condition, a
+        # continue-on-error, or an event types list (pull_request types: [closed] checks no pull request before it
+        # merges). The job must name windows-2025, so a label no runner serves cannot leave it queued (review F2).
+        $switches = @($workflowLines | Where-Object { $_ -match '\A\s*-?\s*(?:if|continue-on-error|types)\s*:' })
+        if ($switches.Count -gt 0) { $workflowProblems += ('a key that can switch the check off: ' + $switches[0].Trim()) }
+        $runsOn = @($workflowLines | Where-Object { $_ -match '\A\s*-?\s*runs-on\s*:' })
+        if ($runsOn.Count -ne 1 -or $runsOn[0] -cnotmatch '\A    runs-on: windows-2025\s*\z') { $workflowProblems += 'the job does not run on windows-2025 alone (one runs-on line expected)' }
         foreach ($eventName in @('push', 'pull_request')) {
             if (@($workflowLines | Where-Object { $_ -cmatch ('\A  ' + $eventName + ':\s*\z') }).Count -ne 1) { $workflowProblems += ('no ' + $eventName + ' trigger') }
         }
@@ -719,6 +726,7 @@ try {
         $problems = @()
         if ($run.Exit -ne 0) { $problems += ('exit ' + $run.Exit) }
         if ((Test-Lines $run '\APATHMAP-SCOPE=full reason=no -Base was given') -ne 1) { $problems += 'no full scope for a missing -Base' }
+        if ((Test-Lines $run '\APATHMAP-RANGE base=\(none\) plus=nothing ') -ne 1) { $problems += 'no PATHMAP-RANGE line saying nothing was read (review F4)' }
         if ((Test-Lines $run '\AFAKE-GATE-RAN\z') -ne 1) { $problems += 'the gate did not run' }
         $markers = @(Get-Markers $run)
         if (($markers -join ',') -cne 'offgate') { $problems += 'expected the gate, then exactly the suite the gate does not run' }

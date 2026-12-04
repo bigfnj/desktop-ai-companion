@@ -33,7 +33,7 @@
     the gate runs them, and every run says so.
 
     -ListOnly prints the selection and why, and runs nothing. Output, one line each:
-        PATHMAP-RANGE base=<sha|(none)|(unreadable)> head=<sha> commits=<n> plus=working-tree
+        PATHMAP-RANGE base=<sha> head=<sha> commits=<n> plus=working-tree, or base=(none)|(unreadable) plus=nothing (...)
         PATHMAP-WARN <text>                                             (when -Base leaves out lane commits)
         PATHMAP-NOTE <text>                                             (the CI-only steps; an unchecked base)
         PATHMAP-SCOPE=<partial|full> reason=<text>
@@ -111,7 +111,8 @@ if ($null -ne $range) {
     if ($range.Note) { Write-Output ('PATHMAP-NOTE ' + $range.Note) }
 }
 else {
-    Write-Output ('PATHMAP-RANGE base=' + $(if ([string]::IsNullOrWhiteSpace($Base)) { '(none)' } else { '(unreadable)' }) + ' plus=working-tree')
+    # No range means no change was read, the working tree included (review F4).
+    Write-Output ('PATHMAP-RANGE base=' + $(if ([string]::IsNullOrWhiteSpace($Base)) { '(none)' } else { '(unreadable)' }) + ' plus=nothing (no range, so no change was read, the working tree included)')
 }
 Write-Output 'PATHMAP-NOTE the CI-only steps of .github/workflows/build.yml are not in the suite table: neither this runner nor tests/run-gate.ps1 runs them'
 Write-Output ('PATHMAP-SCOPE=' + $decision.Scope + ' reason=' + $decision.Reason)

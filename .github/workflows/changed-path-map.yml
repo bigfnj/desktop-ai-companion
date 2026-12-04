@@ -15,6 +15,7 @@ on:
       - tests/OwnedTestTree.ps1
       - tests/run-gate.ps1
       - .github/workflows/changed-path-map.yml
+      - .github/workflows/changed-path-map-problems.yml
   pull_request:
     branches: [main, master]
     paths:
@@ -25,6 +26,7 @@ on:
       - tests/OwnedTestTree.ps1
       - tests/run-gate.ps1
       - .github/workflows/changed-path-map.yml
+      - .github/workflows/changed-path-map-problems.yml
   workflow_dispatch:
 
 permissions:
