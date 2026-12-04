@@ -463,13 +463,17 @@ CASES = (
 
     # The embedded welcome corpus. "welcome speaks + is personalized" passes on a corpus of one,
     # so the payload assertion has to be its own. The code under test is in the MODULE.
+    # A documented two-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): a corpus that
+    # fails to load is empty, and PickWelcome answers null on an empty corpus (FortunesModule.cs:3459-3460), so the
+    # welcome on the first spawn says nothing either.
     ("the embedded welcome corpus fails to load",
      FORTUNES_MODULE,
      b'            return EmbeddedResources.LoadJson<string[]>(typeof(FortunesModule).Assembly, "welcome.json")\n'
      b"                ?? Array.Empty<string>();",
      b"            return Array.Empty<string>();",
      FORTUNES_CSPROJ, FORTUNES_DLL,
-     "--fortunes-selftest", "dp-fortunes-selftest.txt", "welcome corpus loaded"),
+     "--fortunes-selftest", "dp-fortunes-selftest.txt",
+     ("welcome corpus loaded", "welcome speaks + is personalized")),
 
     # The writable-folder cache must invalidate on a change. Pin the fingerprint and the cache
     # answers from a stale parse forever, which is the whole failure this test exists for.
@@ -532,13 +536,27 @@ CASES = (
     # Four modules log through a wrapper or a static sink rather than calling IHost.Log directly, so
     # the mutation is to break the WIRING, not a call site: that is the single point where all of a
     # module's lines disappear at once, and it is the failure the assertions exist to catch.
+    # A documented ten-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): with the wrapper
+    # cut, no line Fortunes logs arrives, so every probe check that needs a line in host.LoggedLines fails with this one
+    # (FortuneEngineProbe.cs:920-929, 2143, 2306, 2345, 2360, 2443, 3436), and so does the host's fold of the probe's
+    # verdict (FortunesEngineSelfTest.cs:112). Nine were measured at b0dcd234 (catalogue strat-1-of-2-r3); the batch-log
+    # check at :2443 came with a1150, after that run.
     ("Fortunes' log wrapper stops reaching IHost.Log",
      FORTUNES_MODULE,
      b"            try { host.Log(Info.Id, message); } catch { }",
      b"            try { if (message == null) host.Log(Info.Id, message); } catch { }",
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--fortunes-engine-selftest", "dp-fortunes-engine-selftest.txt",
-     "engine line reached IHost.Log"),
+     ("engine line reached IHost.Log",
+      "Init produces exactly one diagnostic line",
+      "the line is tagged with this module's id",
+      "the folder parse after that import logs the dropped count once",
+      "an import whose batch fails after its first pack landed removes that pack and logs one line",
+      "an import's backup deletes are logged in one line",
+      "a fortunes folder that cannot be watched is recorded, logged once",
+      "publishing logs that the picker was constructed and is warming",
+      "pack download: the first pack left on disk is counted as a failure in the batch log",
+      "engine self-test passed inside the module's load context")),
 
     ("BlinkingLed's engine sink is never wired",
      BLINKINGLED_MODULE,
@@ -616,15 +634,26 @@ CASES = (
 
     # The OTHER direction of the writable-folder cache (F134). The case above pins the fingerprint so
     # the cache never invalidates; this one makes it unique per read so the cache never CACHES. Every
-    # freshness line still passes on that -- a stateless re-read is always fresh -- and only the
-    # parse-counter assertion added 2026-09-29 tells the two apart.
+    # freshness line still passes on that -- a stateless re-read is always fresh -- and when this was
+    # written only the parse-counter assertion added 2026-09-29 told the two apart; the checks added
+    # since tell them apart too, as the declaration below records.
+    # A documented six-label owner since the per-file cache and the list memo were checked (lane 1201-cattriage, from
+    # source; N-guards-catalogue-collateral-01): every read of the unchanged folder re-parses, and the source and genre
+    # memo keys on the snapshot object (FortuneProvider.cs:1287-1289), so each later check that counts parses or
+    # aggregations over repeat reads fails too (FortuneProvider.cs:2888, 2909, 2943, 2953), with the host's fold of the
+    # cache test's verdict (FortunesModuleSelfTest.cs:570).
     ("the custom-corpus cache never caches (a fresh fingerprint on every read)",
      FORTUNE_PROVIDER,
      b"            string signature = CustomDirSignature(directory);",
      b'            string signature = Guid.NewGuid().ToString("N");',
      FORTUNES_CSPROJ, FORTUNES_DLL,
      "--fortunes-selftest", "dp-fortunes-selftest.txt",
-     "unchanged folder is served from the cache"),
+     ("unchanged folder is served from the cache",
+      "an unchanged folder serves the source and genre lists from one memo",
+      "WITNESS two more reads of the unchanged folder re-read no pack file",
+      "WITNESS the next unfaulted walk heals it",
+      "the remove re-parsed exactly once",
+      "the custom-corpus cache reflects add/edit/remove without a restart")),
 
     # The tidy-up assertions added 2026-09-29 beside the two %TEMP% leaks in --hardening-selftest
     # and the registry leak in --pettyperegistry-selftest (F294, F290). Each mutation puts the
@@ -3323,12 +3352,17 @@ CASES = (
 
     # R-068: the validator's 256-sound count cap. Lifted out of reach, the 328-embedding fixture writes 328 nodes
     # and the validator refuses the document on the 257th.
+    # A documented three-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): the three are
+    # the cap's own checks on the one fixture (EmitterSelfTest.cs:1420-1433). With no count budget the emitter writes all
+    # 328 clips, the validator refuses the document, and no residue note names the cap.
     ("burn-tools: the sound loop stops budgeting the validator's count cap",
      PET_EMITTER,
      b"                if (soundNodes.Count >= DesktopAICompanion.CompanionXmlValidator.MaximumSounds) { soundNoSlot++; continue; }",
      b"                if (soundNodes.Count >= int.MaxValue) { soundNoSlot++; continue; }",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, None, "more sounded animations than the format allows sounds was not accepted"),
+     SHIMEJI, None, ("more sounded animations than the format allows sounds was not accepted",
+                     "embedded sounds on the count-capped skin",
+                     "the residue does not name the sound count cap")),
 
     # R-069: a Group2 wall action on a left-out region belongs to the left-out note, not to Degraded. The mutant files
     # the region-skipped action as Degraded before it continues, so the fixture's Group2 ClimbWall is listed as
@@ -16033,13 +16067,36 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'CODEX_WAKE_UNKNOWN_KIND_NOT_A_STOP'),
+    # Re-pointed by lane 1201-cattriage (N-audit-1201-F-A78, DECISIONS 185). It changed only :233's ternary, which cannot
+    # run: :225-226 already return the unreadable text under the same conditions, so the case SURVIVED as an equivalent
+    # mutant. Deleting the early return alone is the r5 case below, and :233 then still reports the list unreadable. This
+    # mutant drops both guards, so an unreadable list reads as empty with wake on. It is not the only mutant that does:
+    # changing :226's return alone to "No chats are stopped." should fail the same two labels (46c15a10 review, traced
+    # from source, unmeasured), while this one also carries r5's defect, since WHEN_OFF's wake-off half now reads "Off.".
+    # Kept because it is non-equivalent and measured: the one case that fails CODEX_WAKE_UNREADABLE_NOT_EMPTY (FIRED with
+    # these two labels, lane 1201-cattriage). A documented two-label owner: WHEN_OFF's wake-on half reads the identical
+    # fixture (AgentBrokerCodexWakeChecks.cs:372 and :380).
     ('lane 1129-wake r3: an unreadable list reads as empty',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.CodexWake.cs"),
-     b'return view.GrantsUnavailable ? CodexWakeStopsUnreadable : "No chats are stopped.";',
-     b'return "No chats are stopped.";',
+     b'        if (CodexWakeStopsPolicy(view) && view!.GrantsUnavailable && !view.Grants.Any(grant => grant is not null && CodexWakeStopKind(grant.Kind)))\n'
+     b'            return CodexWakeStopsUnreadable;\n'
+     b'        // P8: "Off." only when neither the saved switch nor the running worker wakes chats and nothing is granted.\n'
+     b'        if (!settings.CodexQueueWake && view is not { Enabled: true } && (view is null || view.Grants.Length == 0)) return "Off.";\n'
+     b'        if (view is null) return "Unknown until the broker reports.";\n'
+     b'        if (!CodexWakeStopsPolicy(view)) return CodexWakeOlderWorker;\n'
+     b'        var grants = view.Grants.Where(grant => grant is not null && CodexWakeStopKind(grant.Kind)).ToArray();\n'
+     b"        // Codex code review, finding 2: an unreadable list is not an empty one; the Codex line keeps the worker's recovery advice.\n"
+     b'        if (grants.Length == 0) return view.GrantsUnavailable ? CodexWakeStopsUnreadable : "No chats are stopped.";\n',
+     b'        // P8: "Off." only when neither the saved switch nor the running worker wakes chats and nothing is granted.\n'
+     b'        if (!settings.CodexQueueWake && view is not { Enabled: true } && (view is null || view.Grants.Length == 0)) return "Off.";\n'
+     b'        if (view is null) return "Unknown until the broker reports.";\n'
+     b'        if (!CodexWakeStopsPolicy(view)) return CodexWakeOlderWorker;\n'
+     b'        var grants = view.Grants.Where(grant => grant is not null && CodexWakeStopKind(grant.Kind)).ToArray();\n'
+     b"        // Codex code review, finding 2: an unreadable list is not an empty one; the Codex line keeps the worker's recovery advice.\n"
+     b'        if (grants.Length == 0) return "No chats are stopped.";\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'CODEX_WAKE_UNREADABLE_NOT_EMPTY'),
+     ('CODEX_WAKE_UNREADABLE_NOT_EMPTY', 'CODEX_WAKE_UNREADABLE_WHEN_OFF')),
     # ---- lane 1129-wake round 5 ---- Codex's second code review (H1, H2, M). Run with --only='lane 1129-wake r5:'.
     ('lane 1129-wake r5: a lost reply reads an older worker',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.CodexWake.cs"),
@@ -19227,24 +19284,41 @@ CASES = (
     # The Shimeji runtime extensions' gate (grimoire/06): each case removes one rule of ShimejiFormatValidator /
     # CompanionXmlValidator or NodeCopy's independence and must be caught by the --security-selftest check written
     # for it. Synthetic fixtures built from the bundled pet; nothing reads the user's data.
+    # A documented four-label owner (lane 1201-cattriage, measured by name at 46c15a10: these 4 labels and no
+    # other; N-guards-catalogue-collateral-01). PreCheckFeatures (CompanionXmlValidator.cs:544) is the only feature gate:
+    # Validate proves usage is declared but never reads the supported set. So never calling it lets every feature refusal
+    # go: an unknown feature (SecuritySelfTest.ShimejiGate.cs:63), a host without 'actions' (:79), a host without 'wav'
+    # (:593), and the same 'wav' refusal ahead of the size limits, which then refuse the clip by size instead
+    # (SecuritySelfTest.HostLimits.cs:100). This row owns "every feature refusal goes".
     ('shimeji-format: the feature pre-check is never called',
      os.path.join(REPO, "src", "dotNet", "CompanionXmlValidator.cs"),
      b'                ShimejiFormatValidator.PreCheckFeatures(xml, supportedFeatures);\n',
      b'                // pre-check removed\n',
      HOST_CSPROJ, HOST_DLL,
-     SECURITY, None, "a host that runs some features but not 'actions' refuses by that name"),
+     SECURITY, None, ("a host that runs some features but not 'actions' refuses by that name",
+                      "an unknown feature asks for a newer app",
+                      "wav clips: a host that does not run 'wav' refuses the companion by that name",
+                      "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name")),
     ('shimeji-format: this build claims a feature whose classes do not run',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickWindowFamily.cs"),
      b'                case "WalkWithIE": return new TickWalkWithIE(world, def, incoming);\n',
      b'                case "WalkWithIE_": return new TickWalkWithIE(world, def, incoming);\n',
      HOST_CSPROJ, HOST_DLL,
      SECURITY, None, "every class supported feature 'windows' gates runs in this build"),
+    # A documented three-label owner (lane 1201-cattriage, measured by name at 46c15a10: these 3 labels and no
+    # other; N-guards-catalogue-collateral-01). The mutant disables the unsupported-feature refusal
+    # (ShimejiFormatValidator.cs:175) and keeps the unknown-feature one (:173), so every check of a defined feature the
+    # host does not run fails: 'actions' (SecuritySelfTest.ShimejiGate.cs:79), 'wav' (:593), and 'wav' ahead of the size
+    # limits, which then refuse the clip by size instead (SecuritySelfTest.HostLimits.cs:100). The unknown-feature check
+    # (ShimejiGate.cs:63) stays green, which is what tells this row from the one above.
     ('shimeji-format: the pre-check lets an unsupported feature through',
      os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
      b'                if (!supportedSet.Contains(token))\n',
      b'                if (false && !supportedSet.Contains(token))\n',
      HOST_CSPROJ, HOST_DLL,
-     SECURITY, None, "a host that runs some features but not 'actions' refuses by that name"),
+     SECURITY, None, ("a host that runs some features but not 'actions' refuses by that name",
+                      "wav clips: a host that does not run 'wav' refuses the companion by that name",
+                      "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name")),
     ('shimeji-format: an unknown feature is not told to update',
      os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
      b'                if (!CompanionFormatFeatures.IsDefined(token))\n',
@@ -19568,12 +19642,27 @@ CASES = (
      b'return new TickBirthRoom(limit, active, pending, active < limit);',
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, 'Tick engine Breed queues and names lineage'),
+    # A documented twelve-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): each other
+    # label is a CoreTests group whose fixture transforms or hatches a companion, and each fails on its own premise that
+    # the type changed ("did not transform", "the failed Transform did not leave ... a Beta", "did not hatch into the
+    # Alpha of its OWN pack"), so each is a witness of this Transform, not a second guard.
     ('shimeji-host: Transform keeps the old type',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'            mascot.Type = target;\n',
      b'            mascot.Type = from == target.Name ? target : mascot.Type;\n',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, 'Tick engine Transform in place'),
+     CORETESTS, None, ('Tick engine Transform in place',
+                       "Tick sound apply: the current type's Sounds setting gates it",
+                       'Tick Mute read: the activation is the Mute action',
+                       "Tick settings transform: a transformed companion reads its new type's switches",
+                       'Tick settings retained state: a root candidate',
+                       'Tick settings retained state: a next-list candidate',
+                       'Tick settings fallback: a turned-off behaviour entered by name',
+                       'Tick hotspot receiver: L2 retained',
+                       'Tick hotspot receiver: L3 retained',
+                       'Tick hotspot receiver: L4 retained',
+                       'Tick hotspot receiver: controls L0, L1 and L5',
+                       'Tick packs resolution: a member key resolves inside its own pack')),
     ('shimeji-host: Move does not clamp to its target',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'Mascot.Anchor = new TickPoint(targetX, Mascot.Anchor.Y);',
@@ -21704,13 +21793,32 @@ CASES = (
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--module-selftest=petstudio", "dp-module-petstudio-selftest.txt",
      'Studio accepts a tick-clock companion that uses only features the app runs'),
+    # A documented twelve-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01). Studio refuses
+    # every tick companion, so the verdicts disagree, TickStudioSelfCheck's acceptance, premise, debugger-message and WAV
+    # checks fail, and so do the host's fold of that check (PetStudioModuleSelfTest.cs:117-119) and the set comparison
+    # (:376). Not narrowable while the mutant removes 'tick', as this case's name requires: its walk, map, Fall, frames
+    # and report checks (TickStudioSelfCheck.cs:44-62) read the same refused report, which has no nodes, so any mutant
+    # that makes Studio refuse the companion fails them too. A mutant that drops another feature could fire the host's
+    # verdict comparison on fewer labels (46c15a10 review, finding 2, unmeasured). Not a duplicate of the row above: the
+    # same mutant, graded on the host's --petstudio-selftest route instead of --module-selftest=petstudio.
     ("shimeji-studio: Studio's set loses 'tick' (the host's verdict comparison)",
      os.path.join(REPO, "modules", "PetStudio", "StudioFeatures.cs"),
      b'            supported.Add(Tick);\n',
      b'',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--petstudio-selftest", "dp-petstudio-selftest.txt",
-     'verdicts agree on a tick-clock companion'),
+     ('verdicts agree on a tick-clock companion',
+      'Studio accepts a tick-clock companion that uses only features the app runs',
+      'WITNESS the analysis knows it is a tick-clock companion',
+      'the tick walk reports exactly the orphan action as never running',
+      'the map draws the tick edges: route, runs, composite and hotspot',
+      'Fall is a root and an engine entry on the map',
+      "an action's frames are its first variant's poses",
+      "the report explains a dead node in the Shimeji runtime's terms",
+      'the behaviour debugger refuses a tick-clock companion with its message',
+      'Studio accepts a tick-clock companion with a WAV clip',
+      'a tick-clock companion validates in Studio, walks with the tick edges, and the debugger refuses it by name',
+      "Studio's supported feature set is the app's")),
     ("shimeji-studio: Studio's set drifts from the app's (loses 'windows')",
      os.path.join(REPO, "modules", "PetStudio", "StudioFeatures.cs"),
      b'            supported.Add(Windows);\n',
@@ -23589,10 +23697,59 @@ CASES = (
      b'            return MaximumDeclaredAudioBytesPerSound;\n',
      HOST_CSPROJ, HOST_DLL,
      SECURITY, None, "host limits: an undeclared clip one byte past 2 MiB is refused"),
+    # Narrowed by lane 1201-cattriage (N-guards-catalogue-collateral-01). The case deleted the pre-check, so every feature
+    # refusal went with it and three more labels failed (a host without 'wav', an unknown feature, a host without
+    # 'actions'). The pre-check now runs after Validate, as the name says: still the only feature gate, so those three
+    # are refused by name as before, while a clip past every size limit meets the size check first. Deleting the call is
+    # 'shimeji-format: the feature pre-check is never called', which owns those labels.
     ("host-limits: the feature gate does not run before the size checks",
      os.path.join(REPO, "src", "dotNet", "CompanionXmlValidator.cs"),
+     b'                ShimejiFormatValidator.PreCheckFeatures(xml, supportedFeatures);\n'
+     b'\n'
+     b'                XmlSchemaSet schemas = LoadSchema();\n'
+     b'                string schemaError = null;\n'
+     b'                XmlReaderSettings settings = CreateReaderSettings();\n'
+     b'                settings.ValidationType = ValidationType.Schema;\n'
+     b'                settings.Schemas = schemas;\n'
+     b'                settings.ValidationFlags = XmlSchemaValidationFlags.ReportValidationWarnings;\n'
+     b'                settings.ValidationEventHandler += delegate(object sender, ValidationEventArgs args)\n'
+     b'                {\n'
+     b'                    if (schemaError == null) schemaError = args.Message;\n'
+     b'                };\n'
+     b'\n'
+     b'                var serializer = new XmlSerializer(typeof(XmlData.RootNode));\n'
+     b'                using (var text = new StringReader(xml))\n'
+     b'                using (XmlReader reader = XmlReader.Create(text, settings))\n'
+     b'                    root = (XmlData.RootNode)serializer.Deserialize(reader);\n'
+     b'                cancellationToken.ThrowIfCancellationRequested();\n'
+     b'\n'
+     b'                if (!string.IsNullOrEmpty(schemaError))\n'
+     b'                    throw new InvalidDataException("XSD validation failed: " + schemaError);\n'
+     b'\n'
+     b'                Validate(root, cancellationToken, out spriteBytes, out iconBytes, out soundBytes, supportedFeatures, runsClass);\n',
+     b'\n'
+     b'                XmlSchemaSet schemas = LoadSchema();\n'
+     b'                string schemaError = null;\n'
+     b'                XmlReaderSettings settings = CreateReaderSettings();\n'
+     b'                settings.ValidationType = ValidationType.Schema;\n'
+     b'                settings.Schemas = schemas;\n'
+     b'                settings.ValidationFlags = XmlSchemaValidationFlags.ReportValidationWarnings;\n'
+     b'                settings.ValidationEventHandler += delegate(object sender, ValidationEventArgs args)\n'
+     b'                {\n'
+     b'                    if (schemaError == null) schemaError = args.Message;\n'
+     b'                };\n'
+     b'\n'
+     b'                var serializer = new XmlSerializer(typeof(XmlData.RootNode));\n'
+     b'                using (var text = new StringReader(xml))\n'
+     b'                using (XmlReader reader = XmlReader.Create(text, settings))\n'
+     b'                    root = (XmlData.RootNode)serializer.Deserialize(reader);\n'
+     b'                cancellationToken.ThrowIfCancellationRequested();\n'
+     b'\n'
+     b'                if (!string.IsNullOrEmpty(schemaError))\n'
+     b'                    throw new InvalidDataException("XSD validation failed: " + schemaError);\n'
+     b'\n'
+     b'                Validate(root, cancellationToken, out spriteBytes, out iconBytes, out soundBytes, supportedFeatures, runsClass);\n'
      b'                ShimejiFormatValidator.PreCheckFeatures(xml, supportedFeatures);\n',
-     b'                // the feature pre-check is gone\n',
      HOST_CSPROJ, HOST_DLL,
      SECURITY, None, "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name"),
     # Review N1: a classic pet sound's decode failure (the 60 s cap included) is reported once, as a clip's is.
@@ -23692,13 +23849,17 @@ CASES = (
      "--audio-selftest", "dp-audio-selftest.txt",
      "a stop of the default output that carries an error still mutes for the retry interval"),
     # N-audit-1106-020: the chosen device's death mutes ALL sound, which the case passed while it ignored the result.
+    # A documented two-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): a second clean
+    # stop of the chosen device within the retry interval takes the same chosen-device branch (AudioOutput.cs:715-723),
+    # so the mutant mutes that route as well (AudioOutputSelfTest.cs:597-600).
     ("bd-audio-1: N-audit-1106-020 the chosen device's death mutes all sound",
      AUDIO_OUTPUT,
      b"                    _chosenDeviceFailed = true;\n                    _chosenRetryAfterUtc = UtcNow() + RetryInterval;\n                    next = ",
      b"                    _chosenDeviceFailed = true;\n                    _chosenRetryAfterUtc = UtcNow() + RetryInterval;\n                    MarkUnavailable();\n                    next = ",
      HOST_CSPROJ, HOST_DLL,
      "--audio-selftest", "dp-audio-selftest.txt",
-     "after the chosen device died, the next sound starts the output on the default device"),
+     ("after the chosen device died, the next sound starts the output on the default device",
+      "a second clean stop of the chosen device soon after moves the next sound to the default")),
     # ---- burndown/host-1 ----
     # N-audit-1106-021: a tick window opens the classic debug menu again on a right press with the debug window open.
     ("bd-host-1: a tick window's right press opens the classic debug menu",
@@ -23725,13 +23886,17 @@ CASES = (
      "--fullscreen-selftest", "dp-fullscreen-selftest.txt",
      "maximized-framed-no-taskbar-primary"),
     # N-audit-1106-024: the registrar hands out a live-looking handle for a combo Windows refused.
+    # A documented two-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): the refused
+    # second registration comes back as a live handle, so that same handle also says it registered, with no reason
+    # (AiBrainModuleSelfTest.cs:260-267).
     ("bd-host-1: the hotkey registrar ignores a refusal",
      os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
      b"                if (!listener.Register(combo))\n",
      b"                if (!(listener.Register(combo) || true))\n",
      HOST_CSPROJ, HOST_DLL,
      "--aibrain-selftest", "dp-aibrain-selftest.txt",
-     "hotkey registrar refuses a second registration"),
+     ("hotkey registrar refuses a second registration",
+      "hotkey registrar: a refused handle tells the module it did not register")),
     # N-audit-1106-025: a partial type load is refused before the MinHostVersion gate again (no IModule type found).
     ("bd-host-1: a partial type load is refused before the host-version gate",
      os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHost.cs"),
@@ -26278,6 +26443,8 @@ CASES = (
      "audit-1106-312: a pack root inside the extraction tree"),
     # N-audit-1106-308: the looped debug chain stops building. Graded through the HOST's --petstudio-selftest, which reads only
     # RunChecks' bool: before the fix this run wrote the FAIL line under exit 0 and RESULT=PASS (a plumbing fault).
+    # A documented two-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): the second label
+    # is the host's fold of RunChecks' bool (PetStudioModuleSelfTest.cs:253-257, 286), the line this case exists to grade.
     ("bd-w3-studio-1: the looped debug chain stops building, graded by the host (N-audit-1106-308)",
      BEHAVIOUR_CHAIN,
      b"            return BuildDebugXml(sourceXml, steps, loop, false, out error);\n",
@@ -26285,7 +26452,7 @@ CASES = (
      b"            return BuildDebugXml(sourceXml, steps, loop, false, out error);\n",
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL,
      "--petstudio-selftest", "dp-petstudio-selftest.txt",
-     "a looped chain builds"),
+     ("a looped chain builds", "behaviour timeline compiles deterministic, host-valid debug pets")),
     # ---- burndown/w3-tests-core-1 ----
     # N-audit-1106-051. The legacy importer drops Volume, or never reads userSettings (user.config). Both left the
     # importer's own default, 0.3, which is what the migration groups expected until their legacy volumes became 0.55.
@@ -26507,13 +26674,22 @@ CASES = (
     # N-audit-1106-231: the smoke's catches are gone because RegisterHotkey answers any exception from the listener
     # with the no-op. This proves the corrected comment: a listener that throws (here a NullReferenceException, the
     # case the old comment named) is a FAIL of the live-registration check, never a SKIP.
+    # A documented five-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): every
+    # registration builds a listener, so all three registrations throw and answer the no-op (CompanionHost.cs:481-486).
+    # The first handle's two claims are witnesses of this behaviour. The 1409 refusal and the re-registration
+    # (AiBrainModuleSelfTest.cs:260-263, 278-280) test behaviours that need a working listener, so no listener that
+    # cannot make its window passes them. The case's point holds: five FAIL lines and no SKIP.
     ('bd-w4-host-1: the hotkey listener throws a NullReferenceException (N-audit-1106-231)',
      os.path.join(REPO, "src", "dotNet", "Ai", "HotkeyListener.cs"),
      b'            CreateHandle(new CreateParams());\n',
      b'            throw new NullReferenceException();\n',
      HOST_CSPROJ, HOST_DLL,
      "--aibrain-selftest", "dp-aibrain-selftest.txt",
-     "hotkey registrar registers a valid combo as a live registration, not the no-op"),
+     ("hotkey registrar registers a valid combo as a live registration, not the no-op",
+      "hotkey registrar: a live handle says it registered, with no reason",
+      "hotkey registrar refuses a second registration of a combo the first still holds",
+      "hotkey registrar: a live handle says it is no longer registered once disposed",
+      "hotkey registrar's disposed handle releases the combo, so it registers again")),
     # N-shimeji-host-05: a tick frame resizes and moves its window in four steps again (Width, Height, Left, Top).
     ('bd-w4-host-1: a tick frame moves its window in four steps (N-shimeji-host-05)',
      os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
@@ -27520,12 +27696,16 @@ CASES = (
      b"            if (ClassIs(a, \"no such class\"))\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
      SHIMEJI, "classifier", "G3_Transform: expected Group3 but got Group2"),
+    # A documented three-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): the group, the
+    # reason and the classifier-emitter contract are the classifier self-test's three checks of the one fixture action
+    # G2_Teleport (ClassifierSelfTest.cs:58, 74, 126-128), all wrong once it falls through to Group1.
     ("bd-w7-converter-1: the classifier's unknown-embedded-class guard is deleted (N-audit-1106-154)",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "ActionClassifier.cs"),
      b"            if (a.Class != null)\n",
      b"            if (a.Class == \"no such class\")\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, "classifier", "G2_Teleport: expected Group2 but got Group1"),
+     SHIMEJI, "classifier", ("G2_Teleport: expected Group2 but got Group1", "reason: G2_Teleport gave",
+                             "contract: classifier grades 'G2_Teleport'")),
     ("bd-w7-converter-1: the classifier's target-relative gate is deleted (N-audit-1106-154)",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "ActionClassifier.cs"),
      b"                if (Has(a.SubtreeBlob, \"TargetX\") || Has(a.SubtreeBlob, \"TargetY\"))\n",
@@ -28476,12 +28656,17 @@ CASES = (
     # N-bd-w9-tests-harness-1-03: the diagnostics harness reads the invariant script's output one physical line at a time
     # again, so a gate fragment the console word-wrapped never matches and its case reads WRONG whatever its mutation
     # did, and a word-wrapped doc-count baseline is refused as not green or tolerated without its line being shown.
+    # A documented three-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): the gate test
+    # fails once per subTest width, so each width is its own fragment, and the doc-count test grades the same wrapped
+    # gate case through this grader after its tolerated baseline (test_mutation_diagnostics_driver.py:250-255).
     ('bd-w10-tests-harness-1: the diagnostics gate grader matches the wrapped lines again (N-bd-w9-tests-harness-1-03)',
      MUTATE_DIAGNOSTICS_PY,
      b'                lines = unwrapped_lines(text)\n',
      b'                lines = text.splitlines()\n',
      None, None,
-     MUTATION_UNITTESTS, None, 'test_a_word_wrapped_gate_failure_fires'),
+     MUTATION_UNITTESTS, None, ("test_a_word_wrapped_gate_failure_fires) (width='84')",
+                                "test_a_word_wrapped_gate_failure_fires) (width='60')",
+                                'test_a_wrapped_doc_count_baseline_is_still_tolerated')),
     ('bd-w10-tests-harness-1: the diagnostics doc-count tolerance looks line by line again (N-bd-w9-tests-harness-1-03)',
      MUTATE_DIAGNOSTICS_PY,
      b'               for ln in unwrapped_lines(text))\n',
@@ -29913,12 +30098,27 @@ CASES = (
      b"                            if (equal && _pos < _bytes.Length && (_bytes[_pos] == (byte)',' || _bytes[_pos] == (byte)'}')) Candidate = true;\n",
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "Parity scan vector completed-marker-before-eof: vector:"),
+    # A documented twelve-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01): the twelve are
+    # exactly the shared controls whose expected stop is lexical (tools/ShimejiParity/policy/SCANNER-CONTROLS.json), and
+    # each vector is its own CoreTests group (ParityScanTests.cs:40-41), so a scanner that steps past a lexical stop fails
+    # every one of them.
     ("bd-host-policy-1: scan recovers past a lexical stop",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityScenarioScan.cs"),
      b"                while (Step()) { }\n",
      b"                while (Step() || (Reason == ReasonLexical && _pos++ < _bytes.Length)) { }\n",
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, "Parity scan vector before-marker-NaN: vector:"),
+     CORETESTS, None, ("Parity scan vector before-marker-NaN: vector:",
+                       "Parity scan vector before-marker-Infinity: vector:",
+                       "Parity scan vector before-marker--Infinity: vector:",
+                       "Parity scan vector before-marker-01: vector:",
+                       "Parity scan vector after-marker-minus-infinity: vector:",
+                       "Parity scan vector after-root-nonascii-scalar: vector:",
+                       "Parity scan vector after-root-ascii-junk: vector:",
+                       "Parity scan vector earlier-json-stop-before-later-utf8: vector:",
+                       "Parity scan vector depth64-number-then-forbidden-array: vector:",
+                       "Parity scan vector depth64-object-forbidden-array-name: vector:",
+                       "Parity scan vector marker-before-depth64-forbidden-array: vector:",
+                       "Parity scan vector host-after-marker-NaN: vector:")),
     ("bd-host-policy-1: scan reports empty input as none",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityScenarioScan.cs"),
      b"                if (_expect == Expect.AfterRoot) return Stop(ReasonNone, _bytes.Length);\n",
