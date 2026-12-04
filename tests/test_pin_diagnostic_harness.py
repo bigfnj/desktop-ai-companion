@@ -3,6 +3,7 @@ from dataclasses import replace
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -99,13 +100,19 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
         runner = object.__new__(self.harness.Runner)
         runner.built_artifacts = {"worker": {}}
         fail_at = None
+        expected = {
+            "unsupported-version": "Claude stale public version is refused with its specific compatibility diagnostic",
+            "hash-mismatch": "Claude supported public version with an unverified full image hash is refused with its distinct reason",
+            "mixed": "Claude mixed discovery retains its exactly pinned supported session and reports a stale peer in the same pass",
+            "recovery": "Claude stale-version diagnostic clears when the same process becomes an exactly verified supported candidate",
+            "bounded-snapshot": "Claude discovery diagnostics retain the sorted 128-process scan and an explicit incomplete-census note",
+        }
 
         def invoke(label, args, deadline):
             scenario = args[-1]
             if scenario == "early-reject" and scenario != fail_at:
                 return {"exitCode": 0, "output": "RESULT=PASS assertions=1"}
-            expected = {"unsupported-version": witness.failure_check, **self.harness.CLAUDE_OTHER_REPORTING_CHECKS}
-            reported = witness.failure_check if scenario == fail_at else expected[scenario]
+            reported = expected["unsupported-version"] if scenario == fail_at else expected[scenario]
             return {"exitCode": 1, "output": f"System.InvalidOperationException: {reported}\n{witness.failure_file}\nRESULT=FAIL"}
 
         runner.invoke = invoke
@@ -127,7 +134,7 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
     def test_static_check_names_a_removed_failure_label_and_discloses_the_fixture_exception(self):
         complete = replace(self.witness(), failure_check="the synthetic named assertion")
         exception = self.witness("codex-adapter-capability-observation")
-        for label, expected in ((complete.failure_check, 0), (None, 1), ("", 1), ("two\nlines", 1), (42, 1)):
+        for label, expected in ((complete.failure_check, 0), (None, 1), ("", 1), (" padded ", 1), ("two\nlines", 1), (42, 1)):
             candidate = replace(complete, failure_check=label)
             output = io.StringIO()
             with patch.object(self.harness, "WITNESSES", (candidate, exception)), \
@@ -137,6 +144,57 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
             anchors.assert_called_once()
             self.assertIn("FILE_ONLY codex-adapter-capability-observation: DesktopAdapterException", output.getvalue())
             self.assertEqual("MISSING_FAILURE_CHECK synthetic:" in output.getvalue(), expected == 1)
+
+    def test_apply_rejects_a_missing_label_before_touching_the_output(self):
+        output = io.StringIO()
+        candidate = self.witness()
+        with patch.object(self.harness, "WITNESSES", (candidate,)), \
+                patch.object(sys, "argv", ["synthetic", "--apply", "--case", candidate.name]), \
+                patch.object(self.harness, "refuse_links", side_effect=AssertionError("accessed output before validation")), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(self.harness.main(), 1)
+        self.assertIn("MISSING_FAILURE_CHECK synthetic:", output.getvalue())
+
+    def test_a_new_named_label_invalidates_its_file_only_exception(self):
+        witness = replace(self.witness("synthetic"), failure_check="newly named assertion")
+        output = io.StringIO()
+        with patch.object(self.harness, "FILE_ONLY_FAILURES", {witness.name: "generic exception"}), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(self.harness.check_failure_labels((witness,)), 1)
+        self.assertEqual(output.getvalue().strip(), "STALE_FILE_ONLY_EXCEPTION synthetic: a named assertion is now provided")
+
+    def test_disputed_label_preflight_refuses_apply_and_discloses_the_missing_evidence(self):
+        witness = replace(self.witness(), failure_check_provenance="disputed_source_review")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.harness.check_failure_labels((witness,)), 0)
+            self.assertEqual(self.harness.check_failure_labels((witness,), applying=True), 1)
+        self.assertEqual(output.getvalue().count("DISPUTED_FAILURE_CHECK synthetic:"), 2)
+
+    def test_apply_prints_catalogue_and_selection_counts_and_persists_the_summary(self):
+        named = replace(self.witness(), failure_check="first", failure_check_provenance="source_review")
+        other = replace(named, name="unselected", failure_check_provenance="fixture_only")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = io.StringIO()
+            destination = root / "artifacts" / "pin-diagnostic-mutations-synthetic"
+            args = ["synthetic", "--apply", "--case", named.name, "--output", str(destination)]
+            with patch.object(self.harness, "WITNESSES", (named, other)), patch.object(self.harness, "ROOT", root), \
+                    patch.object(sys, "argv", args), patch.object(self.harness, "Runner") as create, \
+                    patch.object(self.harness, "finish_run", return_value=False), contextlib.redirect_stdout(output):
+                runner = create.return_value
+                runner.original = {}
+                runner.built_artifacts = {"worker": {}}
+                runner.witness.return_value = {"name": named.name, "verdict": "FIRED"}
+                self.assertEqual(self.harness.main(), 0)
+            report = json.loads((destination / "results.json").read_text(encoding="utf-8"))
+            initial, final = output.getvalue().split("\n", 1)
+            self.assertEqual(json.loads(initial)["catalogueWithoutOriginalRun"], 2)
+            self.assertEqual(json.loads(initial)["selectedWithoutOriginalRun"], 1)
+            counts = json.loads(final)["failureEvidence"]
+            self.assertEqual(counts, report["failureEvidence"])
+            self.assertEqual(counts["remainingWithoutOriginalRun"], 0)
+            self.assertEqual(counts["catalogueRemainingWithoutOriginalRun"], 1)
+            self.assertEqual(report["catalogueFailureCheckProvenance"], {"synthetic": "source_review"})
 
     def test_empty_selected_group_refuses_healthy_phase(self):
         runner, _ = self.runner(empty=('--metadata-only',))
@@ -352,6 +410,33 @@ class PinArtifactWitnessTests(unittest.TestCase):
                 self.runner.witness(witness)
         self.runner.test.assert_not_called()
         self.assertEqual(source.read_bytes(), b'before')
+
+    def test_completed_file_only_result_keeps_its_reason_and_has_its_own_verdict(self):
+        relative = "tools/AgentBroker.Worker/synthetic-input.txt"
+        source = self.root / relative
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"hello")
+        self.runner.original = {relative: b"hello"}
+        self.runner.owned_current = dict(self.runner.original)
+        self.install_fake_sdk()
+        candidate = self.harness.Witness("synthetic-file", "codex", "worker", (), "SyntheticChecks.cs", (("hello", "world"),))
+        self.runner.test = Mock(side_effect=[{"exitCode": 1, "expectedOutcome": "new_test_failed"},
+                                             {"exitCode": 0, "assertions": 7}])
+        reason = "synthetic wait timed out before the assertion"
+        with patch.object(self.harness, "SOURCES", {"codex": relative}), \
+                patch.object(self.harness, "FILE_ONLY_FAILURES", {candidate.name: reason}):
+            row = self.runner.witness(candidate)
+        self.assertEqual(row["verdict"], "FILE_ONLY")
+        self.assertEqual(row["assertionOutcome"], "not_graded")
+        self.assertEqual(row["unnamedFailureReason"], reason)
+        self.assertEqual(source.read_bytes(), b"hello")
+        observed = replace(candidate, name="named", failure_check="known", failure_check_provenance="source_review")
+        unrun = replace(observed, name="unrun", failure_check_provenance="fixture_only")
+        counts = self.harness.failure_evidence_summary((candidate, observed, unrun), [row, {"name": "named", "verdict": "FIRED"}])
+        self.assertEqual(counts["fileOnly"], 1)
+        self.assertEqual(counts["fired"], 1)
+        self.assertEqual(counts["selectedWithoutOriginalRun"], 2)
+        self.assertEqual(counts["remainingWithoutOriginalRun"], 1)
 
 
 if __name__ == '__main__':
