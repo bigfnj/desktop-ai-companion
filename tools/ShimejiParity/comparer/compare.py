@@ -439,21 +439,32 @@ def validate_scenario(s):
             bad(f"lacks {k!r}")
     if not isinstance(s["screens"], list) or not s["screens"]:
         bad("screens is not a list of one or more screens")
-    if not isinstance(s["ticks"], int) or s["ticks"] < 0:
+    # A tick is a JSON integer, never a boolean, which Python counts as an int (audit-1150 A4): the host's ScenarioInvalid
+    # requires a JSON number for both (ParityRun.cs, Integer), and a false event tick earned an exact verdict here.
+    if type(s["ticks"]) is not int or s["ticks"] < 0:
         bad("ticks is not a non-negative integer")
     if not isinstance(s["rng"], dict) or s["rng"].get("kind") not in ("none", "tape", "splitmix64"):
         bad("rng.kind is not none, tape or splitmix64")
-    sids = [m.get("sid") for m in s["mascots"]]
-    if not sids or len(set(sids)) != len(sids) or not all(isinstance(x, str) and x for x in sids):
+    # Each container is checked for its kind before a member is read (audit-1150 A3), in the host's order: mascots a list
+    # of objects whose sids are non-empty strings, then unique. A null member, a list or object sid, or a timeline that is
+    # null or holds a null entry ended the CLI in an unhandled exception, exit 1 and no report, where an unjudgeable
+    # scenario is exit 2 with a scenario-invalid report.
+    mascots = s["mascots"]
+    shaped = isinstance(mascots, list) and all(isinstance(m, dict) for m in mascots)
+    sids = [m.get("sid") for m in mascots] if shaped else []
+    if not sids or not all(isinstance(x, str) and x for x in sids) or len(set(sids)) != len(sids):
         bad("mascots need one or more unique sids")
-    for m in s["mascots"]:
+    for m in mascots:
         if not isinstance(m.get("behavior"), str) or not m.get("behavior"):
             bad(f"start companion {m.get('sid')!r} names no behavior (a directed start runs no selection draw)")
     for timeline in ("input", "activeWindow"):
+        entries = s.get(timeline, [])
+        if not isinstance(entries, list):
+            bad(f"{timeline} is not a list of entries")
         last = -1
-        for e in s.get(timeline, []):
-            t = e.get("tick")
-            if not isinstance(t, int) or t < 0 or t > s["ticks"] or t < last:
+        for e in entries:
+            t = e.get("tick") if isinstance(e, dict) else None
+            if type(t) is not int or t < 0 or t > s["ticks"] or t < last:
                 bad(f"{timeline} entry tick {t!r} is out of order or outside 0..{s['ticks']}")
             last = t
             if timeline == "input" and t == 0 and any(k in e for k in BUTTON_EDGES):
@@ -1730,6 +1741,7 @@ BURNDOWN_CHECKS += tuple("T2 CC" + str(number) for number in range(1, 18)) + (
     "T2 timeout snapshot", "T2 trace1 freeze", "T2 lookahead", "T2 occurrence")
 BURNDOWN_CHECKS += ("Screens containers", "Screens precedence", "Screens physical CLI")
 BURNDOWN_CHECKS += ("Starter and scale admission",)
+BURNDOWN_CHECKS += ("Scenario member kinds", "Scenario integer ticks")
 
 
 def _case_require(value, name, detail):
@@ -2874,6 +2886,100 @@ def _screens_check(name):
         raise ValueError("unknown screens check " + name)
 
 
+def _scenario_kind_check(name):
+    """audit-1150 A3 and A4: a scenario container, member or tick of the wrong JSON kind is scenario-invalid, both in
+    process and through the physical CLI (exit 2 with its JSON report), never an exception out of the validator and never
+    a verdict. An exception is reported as an escape, by the convention of _trace2_check."""
+    import contextlib
+    import io
+    import tempfile
+
+    def mascots(**changes):
+        return [dict(_scenario()["mascots"][0], **changes)]
+
+    if name == "Scenario member kinds":
+        # The two object timelines come first: the unfixed validator iterated them as empty and judged the run.
+        cases = (
+            ("object input", {"input": {}}, "input is not a list of entries"),
+            ("object activeWindow", {"activeWindow": {}}, "activeWindow is not a list of entries"),
+            ("null mascot", {"mascots": [None]}, "mascots need one or more unique sids"),
+            ("string mascot", {"mascots": ["m1"]}, "mascots need one or more unique sids"),
+            ("null mascots", {"mascots": None}, "mascots need one or more unique sids"),
+            ("string mascots", {"mascots": "m1"}, "mascots need one or more unique sids"),
+            ("object mascots", {"mascots": {"m1": mascots()[0]}}, "mascots need one or more unique sids"),
+            ("object sid", {"mascots": mascots(sid={})}, "mascots need one or more unique sids"),
+            ("list sid", {"mascots": mascots(sid=["m1"])}, "mascots need one or more unique sids"),
+            ("null input", {"input": None}, "input is not a list of entries"),
+            ("string input", {"input": "x"}, "input is not a list of entries"),
+            ("null input entry", {"input": [None]}, "input entry tick None"),
+            ("string input entry", {"input": ["x"]}, "input entry tick None"),
+            ("null activeWindow", {"activeWindow": None}, "activeWindow is not a list of entries"),
+            ("null activeWindow entry", {"activeWindow": [None]}, "activeWindow entry tick None"))
+    elif name == "Scenario integer ticks":
+        cases = (
+            ("false input tick", {"input": [{"tick": False, "cursor": [1, 1]}]}, "input entry tick False"),
+            ("true input tick", {"input": [{"tick": True, "cursor": [1, 1]}]}, "input entry tick True"),
+            ("false activeWindow tick", {"activeWindow": [{"tick": False, "visible": False}]},
+             "activeWindow entry tick False"),
+            ("true ticks", {"ticks": True}, "ticks is not a non-negative integer"),
+            ("false ticks", {"ticks": False}, "ticks is not a non-negative integer"))
+    else:
+        raise ValueError("unknown scenario kind check " + name)
+    # WITNESS: integer ticks in both timelines, and both timelines empty, still compare exact.
+    valid = (("WITNESS integer timelines", {"input": [{"tick": 0, "cursor": [1, 1]}, {"tick": 3, "cursor": [2, 2]}],
+                                            "activeWindow": [{"tick": 0, "visible": False}, {"tick": 2, "visible": True}]}),
+             ("WITNESS empty timelines", {"input": [], "activeWindow": []}))
+
+    def judged(label, call):
+        try:
+            return call()
+        except Exception as error:
+            raise RuntimeError("bd-codex-parity: " + name + ": " + label + " escaped validation as "
+                               + type(error).__name__) from error
+
+    for label, changes in tuple((label, changes) for label, changes, _ in cases) + valid:
+        scenario = dict(_scenario(), **copy.deepcopy(changes))
+        report = judged(label, lambda: compare(*_reference(), scenario=scenario))
+        outcome = (report["verdict"], report["class"])
+        expected = ("exact", None) if label.startswith("WITNESS") else ("unjudgeable", "scenario-invalid")
+        _case_require(outcome == expected, name, label + ": " + repr(outcome))
+        if not label.startswith("WITNESS"):
+            fragment = next(fragment for case, _, fragment in cases if case == label)
+            _case_require(fragment in report["findings"][0]["message"], name, label + " diagnostic")
+    with tempfile.TemporaryDirectory(prefix="scenario-kinds-") as directory:
+        folder = Path(directory)
+        pack = folder / "pack"
+        pack.mkdir()
+        (pack / "synthetic.txt").write_text("scenario kind CLI pack binding witness", encoding="utf-8")
+        pack_digest = pack_sha256(pack)
+        paths = [folder / (runtime + ".jsonl") for runtime in ("oracle", "host")]
+        scenario_path, report_path = folder / "scenario.json", folder / "report.json"
+        for label, changes in tuple((label, changes) for label, changes, _ in cases) + valid:
+            scenario = dict(_scenario(), pack="pack", **copy.deepcopy(changes))
+            raw = json.dumps(scenario).encode("utf-8")
+            scenario_path.write_bytes(raw)
+            for trace, path in zip(_reference(), paths):
+                trace[0]["scenario"].update(sha256=sha256_bytes(raw), packSha256=pack_digest)
+                path.write_text("\n".join(json.dumps(row) for row in trace) + "\n", encoding="utf-8")
+            if report_path.exists():
+                report_path.unlink()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = judged("CLI " + label, lambda: main(["compare.py", str(paths[0]), str(paths[1]), "--scenario",
+                                                              str(scenario_path), "--json", str(report_path)]))
+            accepted = label.startswith("WITNESS")
+            report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else {}
+            outcome = (report.get("verdict"), report.get("class"))
+            _case_require(outcome == (("exact", None) if accepted else ("unjudgeable", "scenario-invalid")), name,
+                          "CLI report " + label + ": " + repr(outcome))
+            _case_require(status == (0 if accepted else 2), name, "CLI exit " + label + ": " + repr(status))
+            if not accepted:
+                fragment = next(fragment for case, _, fragment in cases if case == label)
+                _case_require("unjudgeable (scenario-invalid)" in output.getvalue() and fragment in output.getvalue(),
+                              name, "CLI diagnostic " + label)
+    _case_require(not folder.exists(), name, "physical CLI scratch removed")
+
+
 def burndown_check(name):
     """Focused public-comparer witnesses, also callable by the small source-mutation runner."""
     if name == "Starter and scale admission":
@@ -2894,6 +3000,8 @@ def burndown_check(name):
         return
     if name.startswith("Screens "):
         return _screens_check(name)
+    if name.startswith("Scenario "):
+        return _scenario_kind_check(name)
     if name.startswith("T2 "):
         return _trace2_check(name)
     if name.startswith("F3 "):

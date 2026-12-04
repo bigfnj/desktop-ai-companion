@@ -647,6 +647,26 @@ CASES += (
     ("starter-scale-admission: allow an overflowing exponent", "Starter and scale admission",
      "and math.isfinite(scale)", "and not math.isnan(scale)",
      "overflow: ('unjudgeable', 'missing-field')", "unjudgeable", "missing-field"),
+    # ---- audit-1150 A3 and A4 ----
+    # The mutants that crash the validator (a null mascot, an object sid, a null timeline entry) escape as exceptions,
+    # which this harness does not count as a graded firing; compare.py --self-test names each as "<leg> escaped
+    # validation as <type>". These are the mutants that let a malformed scenario reach a verdict instead.
+    ("audit-1150 scenario-kinds: a timeline object is iterated as empty", "Scenario member kinds",
+     'if not isinstance(entries, list):\n            bad(', 'if False:\n            bad(',
+     "object input: ('exact', None)", "exact", None),
+    ("audit-1150 scenario-kinds: a malformed mascot is refused as malformed", "Scenario member kinds",
+     'bad("mascots need one or more unique sids")',
+     'raise Unjudgeable("malformed", "mascots need one or more unique sids")',
+     "null mascot: ('unjudgeable', 'malformed')", "unjudgeable", "malformed"),
+    ("audit-1150 scenario-kinds: an empty timeline is refused", "Scenario member kinds",
+     'if not isinstance(entries, list):\n            bad(', 'if not isinstance(entries, list) or not entries:\n            bad(',
+     "WITNESS empty timelines: ('unjudgeable', 'scenario-invalid')", "unjudgeable", "scenario-invalid"),
+    ("audit-1150 scenario-kinds: a boolean event tick is an integer", "Scenario integer ticks",
+     'if type(t) is not int or t < 0', 'if not isinstance(t, int) or t < 0',
+     "false input tick: ('exact', None)", "exact", None),
+    ("audit-1150 scenario-kinds: boolean total ticks are an integer", "Scenario integer ticks",
+     'if type(s["ticks"]) is not int or s["ticks"] < 0:', 'if not isinstance(s["ticks"], int) or s["ticks"] < 0:',
+     "true ticks: ('unjudgeable', 'tick-count-mismatch')", "unjudgeable", "tick-count-mismatch"),
     # ---- lane bl/a ----
     ("bl-a P3-C: ignore a wrong host engine when its EXE is unreadable", "P3-C artifact binding",
      'if owner == runtime and evidence[key]["matched"] is False:',
