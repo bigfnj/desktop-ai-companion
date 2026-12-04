@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace AgentBroker.Core;
@@ -11,7 +10,7 @@ public sealed partial class BrokerStore
         bool ProtectedConversation, MessageReceipt? Full, Tombstone? History, DateTimeOffset? ConflictUntil,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int MissingPredecessorReplies = 0);
     private sealed record AmendmentSnapshot(int Version, Guid BrokerId, List<AmendmentRow> Rows, List<MailOrder> Order);
-    private readonly Dictionary<Guid, AmendmentRow> amendmentConflicts = new();
+    private Dictionary<Guid, AmendmentRow> amendmentConflicts = new();
     private bool amendmentsLoaded;
     private bool amendmentHistoryDirty;
     private string AmendmentPath => Path.Combine(Path.GetDirectoryName(path)!, AmendmentFile);
@@ -69,16 +68,8 @@ public sealed partial class BrokerStore
     private void LoadAmendments()
     {
         amendmentsLoaded = true;
-        FileStream stream;
-        try { stream = new FileStream(AmendmentPath, FileMode.Open, FileAccess.Read, FileShare.Read); }
-        catch (FileNotFoundException) { return; }
-        AmendmentSnapshot? saved;
-        using (stream)
-        {
-            if (stream.Length > maximumStateBytes + (long)limits.MaximumTombstones * MaximumJournalLineBytes)
-                throw InvalidAmendments();
-            saved = JsonSerializer.Deserialize<AmendmentSnapshot>(stream, JournalJson);
-        }
+        var saved = ReadPrivateSnapshot<AmendmentSnapshot>(AmendmentPath, InvalidAmendments);
+        if (saved is null) return;
         if (saved is not { Version: 1 } || saved.BrokerId != state.BrokerId || saved.Rows is null || saved.Order is null ||
             saved.Rows.Count > limits.MaximumTombstones || saved.Order.Count > 3L * limits.MaximumMessages ||
             saved.Rows.Count(row => row?.Full is not null) > limits.MaximumMessages) throw InvalidAmendments();
@@ -157,27 +148,27 @@ public sealed partial class BrokerStore
     {
         if (!amendmentsLoaded) return;
         var retainedAfter = Now - RecordGrace;
-        foreach (var (id, row) in amendmentConflicts.ToArray())
+        Dictionary<Guid, AmendmentRow>? pruned = null;
+        foreach (var (id, row) in amendmentConflicts)
         {
-            if (row.ConflictUntil <= Now) { amendmentConflicts.Remove(id); amendmentHistoryDirty = true; }
+            if (row.ConflictUntil <= Now)
+                (pruned ??= new(amendmentConflicts)).Remove(id);
             else if ((row.Full?.Message.ExpiresAt ?? row.History?.ExpiresAt) <= retainedAfter)
-            {
-                amendmentConflicts[id] = row with { Full = null, History = null, MissingPredecessorReplies = 0 };
-                amendmentHistoryDirty = true;
-            }
+                (pruned ??= new(amendmentConflicts))[id] = row with { Full = null, History = null, MissingPredecessorReplies = 0 };
         }
         var retained = messages.Where(r => r.Message.AmendsMessageId.HasValue).ToList();
         var acknowledged = added.Where(t => t.AmendsMessageId.HasValue).ToList();
-        if (!amendmentHistoryDirty && acknowledged.Count == 0 &&
+        if (!amendmentHistoryDirty && pruned is null && acknowledged.Count == 0 &&
             retained.SequenceEqual(state.Messages.Where(r => r.Message.AmendsMessageId.HasValue))) return;
         var rows = retained.Select(AmendmentFull).Concat(tombstones.Values.Where(t =>
                 t.AmendsMessageId.HasValue && t.ExpiresAt > retainedAfter).Concat(acknowledged).Select(AmendmentHistory))
-            .Concat(amendmentConflicts.Values).ToList();
+            .Concat((pruned ?? amendmentConflicts).Values).ToList();
         var order = retained.Count == 0 ? new List<MailOrder>() :
             messages.Select(r => new MailOrder(r.Message.Id, SenderAdmission.Fingerprint(state.BrokerId, r.Message))).ToList();
         if (rows.Count > limits.MaximumTombstones || rows.Count(r => r.Full is not null) > limits.MaximumMessages ||
             order.Count > 3L * limits.MaximumMessages) throw InvalidAmendments();
         WritePrivateFile(AmendmentPath, new AmendmentSnapshot(1, state.BrokerId, rows, order));
+        if (pruned is not null) amendmentConflicts = pruned;
         amendmentHistoryDirty = false;
     }
 }

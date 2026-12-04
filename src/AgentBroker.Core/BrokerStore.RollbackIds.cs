@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace AgentBroker.Core;
@@ -28,15 +27,8 @@ public sealed partial class BrokerStore
 
     private void LoadRollbackIds()
     {
-        FileStream stream;
-        try { stream = new FileStream(ConflictPath, FileMode.Open, FileAccess.Read, FileShare.Read); }
-        catch (FileNotFoundException) { return; }
-        RollbackIds? saved;
-        using (stream)
-        {
-            if (stream.Length > maximumStateBytes + (long)limits.MaximumTombstones * MaximumJournalLineBytes) throw InvalidPrivateMailbox();
-            saved = JsonSerializer.Deserialize<RollbackIds>(stream, JournalJson);
-        }
+        var saved = ReadPrivateSnapshot<RollbackIds>(ConflictPath, InvalidPrivateMailbox);
+        if (saved is null) return;
         if (saved is not { Version: 1 } || saved.BrokerId != state.BrokerId || saved.Entries is null ||
             saved.Entries.Count > limits.MaximumTombstones) throw InvalidPrivateMailbox();
         foreach (var row in saved.Entries)

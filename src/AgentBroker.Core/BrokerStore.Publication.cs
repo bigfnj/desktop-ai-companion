@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace AgentBroker.Core;
@@ -10,6 +11,9 @@ public sealed partial class BrokerStore
     private bool publicationOnDisk;
     private bool publicationCleanupPending;
     private PublicationBatch? inFlightPublication;
+    private sealed record PrivateFileFingerprint(long Length, byte[] Hash);
+    // A null entry means the store observed an absent file. No entry means its state is unknown.
+    private readonly Dictionary<string, PrivateFileFingerprint?> publishedPrivateFiles = new(StringComparer.Ordinal);
     private string PublicationPath => Path.Combine(Path.GetDirectoryName(path)!, "broker-publishing.json");
 
     public string? SenderVerificationDiagnostic
@@ -132,10 +136,11 @@ public sealed partial class BrokerStore
     {
         byte[] data;
         try { data = ReadBounded(PublicationPath); }
-        catch (FileNotFoundException) { return; }
+        catch (FileNotFoundException) { publishedPrivateFiles[PublicationPath] = null; return; }
         var batch = JsonSerializer.Deserialize<PublicationBatch>(data, JournalJson);
         if (batch is not { Version: 1 } || batch.BrokerId != state.BrokerId || batch.Entries is not { Count: > 0 } ||
             batch.Entries.Count > limits.MaximumMessages) throw InvalidPrivateMailbox();
+        publishedPrivateFiles[PublicationPath] = new(data.LongLength, SHA256.HashData(data));
         publicationOnDisk = true;
         var messages = state.Messages.ToList();
         var seen = new HashSet<Guid>();
@@ -184,6 +189,7 @@ public sealed partial class BrokerStore
     private void RetirePublication()
     {
         File.Delete(PublicationPath);
+        publishedPrivateFiles[PublicationPath] = null;
         publicationCleanupPending = false;
         publicationOnDisk = false;
         inFlightPublication = null;
@@ -230,22 +236,60 @@ public sealed partial class BrokerStore
         return Stored(eligible.Message.Id, null, out _)!;
     }
 
+    private T? ReadPrivateSnapshot<T>(string file, Func<InvalidDataException> invalid) where T : class
+    {
+        FileStream input;
+        try { input = File.OpenRead(file); }
+        catch (FileNotFoundException) { publishedPrivateFiles[file] = null; return null; }
+        using (input)
+        {
+            if (input.Length > maximumStateBytes + (long)limits.MaximumTombstones * MaximumJournalLineBytes) throw invalid();
+            using var hash = SHA256.Create();
+            using var reader = new CryptoStream(input, hash, CryptoStreamMode.Read, leaveOpen: true);
+            var result = JsonSerializer.Deserialize<T>(reader, JournalJson) ?? throw invalid();
+            reader.CopyTo(Stream.Null);
+            publishedPrivateFiles[file] = new(input.Length, hash.Hash!);
+            return result;
+        }
+    }
+
+    private bool OriginalPrivateFileStillPublished(string file)
+    {
+        if (!publishedPrivateFiles.TryGetValue(file, out var previous)) return false;
+        try
+        {
+            using var current = File.OpenRead(file);
+            return previous is not null && current.Length == previous.Length &&
+                SHA256.HashData(current).AsSpan().SequenceEqual(previous.Hash);
+        }
+        catch (FileNotFoundException) { return previous is null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     private void WritePrivateFile<T>(string file, T value)
     {
         string temporary = file + ".next";
         try
         {
+            PrivateFileFingerprint replacement;
             using (var output = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
-                JsonSerializer.Serialize(output, value, JournalJson);
+                using var hash = SHA256.Create();
+                using var writer = new CryptoStream(output, hash, CryptoStreamMode.Write, leaveOpen: true);
+                JsonSerializer.Serialize(writer, value, JournalJson);
+                writer.FlushFinalBlock();
                 output.Flush(true);
+                replacement = new(output.Length, hash.Hash!);
             }
+            CommitStageProbe?.Invoke("private-file-ready");
             try { ReplaceFile(temporary, file); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                reopenRequired = true;
+                // A missing scratch file can mean the replacement took effect before the error.
+                if (!File.Exists(temporary) || !OriginalPrivateFileStillPublished(file)) reopenRequired = true;
                 throw;
             }
+            publishedPrivateFiles[file] = replacement;
         }
         finally
         {

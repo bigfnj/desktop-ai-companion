@@ -12,6 +12,10 @@ internal static class SenderRollbackChecks
         ConflictRetention(check);
         RecoverInterruptedStatus(check);
         AmbiguousReplacement(check);
+        StagedReplaceRecovery(check);
+        UnknownPrivateReplacement(check);
+        AmendmentReplaceRecovery(check);
+        AmendmentPruneRecovery(check);
     }
 
     private static BrokerSession Register(BrokerStore store, string label, TimeProvider clock)
@@ -186,24 +190,185 @@ internal static class SenderRollbackChecks
             var target = Register(current, "target", clock).Address;
             current.Send(sender, target, privateId, "Private receipt", null, 0, current.BrokerId, SenderPrincipal.Unverified);
             bool error = false;
-            using (var held = new FileStream(Path.Combine(directory, "broker-private-mail.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            string mailbox = Path.Combine(directory, "broker-private-mail.json");
+            var before = File.ReadAllBytes(mailbox);
+            using (var held = new FileStream(mailbox, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 try { current.RecordRecipientReceipt(privateId, target, current.BrokerId, MessageStatus.Delivered, SenderPrincipal.BrokerToken); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { error = true; }
             }
-            check(error && MustReopen(current),
-                "ADMISSION_AMBIGUOUS_PRIVATE: a failed replacement of only the private destination requires reopen");
+            check(error && !MustReopen(current) && File.ReadAllBytes(mailbox).SequenceEqual(before) &&
+                current.FindReceipt(privateId) is { InPrivateMailbox: true, Status: MessageStatus.Accepted },
+                "PRIVATE_FILE_INTACT: a denied private-only replacement leaves the original receipt readable without reopening");
+            check(current.RecordRecipientReceipt(privateId, target, current.BrokerId, MessageStatus.Delivered, SenderPrincipal.BrokerToken)
+                .Status == MessageStatus.Delivered, "PRIVATE_FILE_RETRY: the same store can commit the recipient receipt after the lock is released");
         }
         using var reopened = new BrokerStore(directory, clock: clock);
-        check(reopened.Peers().Single().BrokerId == peer && reopened.FindReceipt(privateId) is { InPrivateMailbox: true, Status: MessageStatus.Accepted },
-            "ADMISSION_AMBIGUOUS_RELOAD: reopening reads the published public change and the surviving original private receipt");
+        check(reopened.Peers().Single().BrokerId == peer && reopened.FindReceipt(privateId) is { InPrivateMailbox: true, Status: MessageStatus.Delivered },
+            "ADMISSION_AMBIGUOUS_RELOAD: reopening reads the published public change and the retried private settlement");
+    }
 
-        static bool MustReopen(BrokerStore store)
+    private static bool MustReopen(BrokerStore store)
+    {
+        try { _ = store.BrokerId; }
+        catch (IOException error) when (error.Message == "Reopen the broker store to recover an interrupted publication.") { return true; }
+        return false;
+    }
+
+    private static bool WriteDenied(Action write)
+    {
+        try { write(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
+        return false;
+    }
+
+    private static void StagedReplaceRecovery(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-private-stage-replace");
+        string folder = Path.Combine(scratch.Root, "store");
+        string staged = Path.Combine(folder, "broker-publishing.json");
+        var clock = new ToolFixture.ManualClock();
+        Guid retry = Guid.NewGuid(), interrupted = Guid.NewGuid();
+        using (var store = new BrokerStore(folder, clock: clock))
         {
-            try { store.Peers(); }
-            catch (IOException error) when (error.Message.Contains("Reopen", StringComparison.Ordinal)) { return true; }
-            return false;
+            var from = Register(store, "sender", clock).Address;
+            var to = Register(store, "reader", clock).Address;
+            MessageReceipt Send(Guid id) => store.Send(from, to, id, "Staged private write", null, 0, store.BrokerId, SenderPrincipal.BrokerToken);
+            FileStream? held = null;
+            store.CommitStageProbe = stage => {
+                if (stage == "private-file-ready" && File.Exists(staged + ".next"))
+                    held = File.Open(staged + ".next", FileMode.Open, FileAccess.Read, FileShare.Read);
+            };
+            bool denied;
+            try { denied = WriteDenied(() => Send(retry)); }
+            finally { store.CommitStageProbe = null; held?.Dispose(); }
+            check(held is not null && denied && !File.Exists(staged) && !MustReopen(store) && store.FindReceipt(retry) is null &&
+                Send(retry).Status == MessageStatus.Accepted && !File.Exists(staged),
+                "PRIVATE_FILE_STAGING_ABSENT: a failed first publication leaves no batch and the same verified send can retry");
+            store.CommitStageProbe = stage => {
+                if (stage == "private-file-ready" && File.Exists(staged + ".next")) File.Move(staged + ".next", staged);
+            };
+            check(WriteDenied(() => Send(interrupted)) && File.Exists(staged) && MustReopen(store),
+                "PRIVATE_FILE_STAGING_PUBLISHED: a consumed replacement and newly present batch require reopen");
         }
+        using var rebuilt = new BrokerStore(folder, clock: clock);
+        check(rebuilt.FindReceipt(retry)?.Status == MessageStatus.Accepted &&
+            rebuilt.FindReceipt(interrupted) is { InPrivateMailbox: true, IncompletePublication: true } && !File.Exists(staged),
+            "PRIVATE_FILE_STAGING_RECOVERED: reopening recovers the interrupted verified batch and retires its file");
+    }
+
+    private static void UnknownPrivateReplacement(Action<bool, string> check)
+    {
+        foreach (bool readable in new[] { true, false })
+        {
+            using var scratch = OwnedScratch.Create(readable ? "sender-private-changed" : "sender-private-unreadable");
+            string folder = Path.Combine(scratch.Root, "store");
+            string file = Path.Combine(folder, "broker-private-mail.json");
+            var clock = new ToolFixture.ManualClock();
+            Guid id = Guid.NewGuid();
+            BrokerSession reader;
+            using (var seed = new BrokerStore(folder, clock: clock))
+            {
+                var from = Register(seed, "sender", clock);
+                reader = Register(seed, "reader", clock);
+                seed.Send(from.Address, reader.Address, id, "Private bytes", null, 0, seed.BrokerId, SenderPrincipal.Unverified);
+            }
+            using var store = new BrokerStore(folder, clock: clock);
+            store.Register(reader);
+            var before = File.ReadAllBytes(file);
+            if (readable)
+            {
+                bool intact;
+                using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    intact = WriteDenied(() => store.RecordRecipientReceipt(id, reader.Address, store.BrokerId, MessageStatus.Delivered, SenderPrincipal.BrokerToken));
+                check(intact && !MustReopen(store) && store.FindReceipt(id)?.Status == MessageStatus.Accepted,
+                    "PRIVATE_FILE_LOADED_INTACT: the validated snapshot read during startup proves an intact failed replacement");
+                string original = File.ReadAllText(file);
+                string changed = original.Replace("Private bytes", "Private BYTES", StringComparison.Ordinal);
+                if (changed == original) throw new InvalidOperationException("Missing private payload in the fixture.");
+                File.WriteAllText(file, changed);
+                if (new FileInfo(file).Length != before.Length) throw new InvalidOperationException("Expected an equal-length replacement.");
+            }
+            bool denied;
+            using (var held = File.Open(file, FileMode.Open, FileAccess.Read, readable ? FileShare.Read : FileShare.None))
+                denied = WriteDenied(() => store.RecordRecipientReceipt(id, reader.Address, store.BrokerId, MessageStatus.Delivered, SenderPrincipal.BrokerToken));
+            check(denied && MustReopen(store), readable
+                ? "PRIVATE_FILE_CHANGED: equal-length bytes different from the loaded generation require reopen"
+                : "PRIVATE_FILE_UNREADABLE: a destination the broker cannot read after a failed replacement requires reopen");
+        }
+    }
+
+    private static void AmendmentReplaceRecovery(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-private-amendment-replace");
+        string folder = Path.Combine(scratch.Root, "store");
+        string file = Path.Combine(folder, "broker-amendments-v1.json");
+        var clock = new ToolFixture.ManualClock();
+        using var store = new BrokerStore(folder, clock: clock);
+        var from = Register(store, "sender", clock).Address;
+        var to = Register(store, "reader", clock).Address;
+        var original = store.Send(from, to, Guid.NewGuid(), "Original", null, 0, store.BrokerId, SenderPrincipal.BrokerToken);
+        MessageReceipt Correct(Guid id) => store.Send(from, to, id, "Correction", null, 0, store.BrokerId,
+            new LocalSenderAssessment(SenderPrincipal.BrokerToken), original.Message.Id);
+        var prior = Correct(Guid.NewGuid());
+        var before = File.ReadAllBytes(file);
+        Guid id = Guid.NewGuid();
+        bool denied;
+        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read)) denied = WriteDenied(() => Correct(id));
+        check(denied && !MustReopen(store) && File.ReadAllBytes(file).SequenceEqual(before) && store.FindReceipt(id) is null &&
+            store.FindReceipt(prior.Message.Id)?.Message == prior.Message && Correct(id).Message.AmendsMessageId == original.Message.Id,
+            "PRIVATE_FILE_AMENDMENT_INTACT: an uncommitted correction can retry against the original versioned store");
+    }
+
+    private static void AmendmentPruneRecovery(Action<bool, string> check)
+    {
+        using var scratch = OwnedScratch.Create("sender-amendment-prune-recovery");
+        string folder = Path.Combine(scratch.Root, "current");
+        string older = Directory.CreateDirectory(Path.Combine(scratch.Root, "ordinary")).FullName;
+        string ledger = Path.Combine(folder, "broker-amendments-v1.json");
+        var clock = new ToolFixture.ManualClock();
+        Guid originalId = Guid.NewGuid(), collision = Guid.NewGuid(), child = Guid.NewGuid();
+        BrokerSession sender, reader;
+        using (var seed = new BrokerStore(folder, clock: clock))
+        {
+            sender = Register(seed, "sender", clock); reader = Register(seed, "reader", clock);
+            seed.Send(sender.Address, reader.Address, originalId, "Paired histories", null, 0, seed.BrokerId, SenderPrincipal.BrokerToken);
+            File.Copy(Path.Combine(folder, "broker-state.json"), Path.Combine(older, "broker-state.json"));
+            seed.Send(sender.Address, reader.Address, collision, "Short correction", null, 1, seed.BrokerId,
+                new LocalSenderAssessment(SenderPrincipal.BrokerToken), originalId);
+        }
+        using (var ordinary = new BrokerStore(older, clock: clock))
+        {
+            ordinary.Register(sender); ordinary.Register(reader);
+            ordinary.Send(sender.Address, reader.Address, collision, "Longer ordinary record", null, 90, ordinary.BrokerId, SenderPrincipal.BrokerToken);
+        }
+        File.Copy(Path.Combine(older, "broker-state.json"), Path.Combine(folder, "broker-state.json"), overwrite: true);
+        using var store = new BrokerStore(folder, clock: clock);
+        store.Register(sender); store.Register(reader);
+        MessageReceipt Correct() => store.Send(sender.Address, reader.Address, child, "Another correction", null, 0, store.BrokerId,
+            new LocalSenderAssessment(SenderPrincipal.BrokerToken), originalId);
+        var before = File.ReadAllBytes(ledger);
+        var elapsed = TimeSpan.FromDays(1) + TimeSpan.FromMinutes(2);
+        // Move past retention for the write and return to the previous time before inspecting the live store.
+        bool advanced = false, denied;
+        store.CommitStageProbe = stage =>
+        {
+            if (stage == "snapshot-write" && !advanced) { clock.Advance(elapsed); advanced = true; }
+        };
+        try
+        {
+            using var held = File.Open(ledger, FileMode.Open, FileAccess.Read, FileShare.Read);
+            denied = WriteDenied(() => Correct());
+        }
+        finally
+        {
+            store.CommitStageProbe = null;
+            if (advanced) clock.Advance(-elapsed);
+        }
+        check(advanced && denied && !MustReopen(store) && before.SequenceEqual(File.ReadAllBytes(ledger)) &&
+            store.SenderVerificationDiagnostic?.Contains("broker-amendments-v1.json", StringComparison.Ordinal) == true &&
+            Correct().Message.Id == child && File.ReadAllText(ledger).Contains("Short correction", StringComparison.Ordinal),
+            "PRIVATE_FILE_PRUNE_INTACT: after a failed amendment prune the retained conflict can still be read and republished before its deadline");
     }
 
     private static void RecoverInterruptedStatus(Action<bool, string> check)
@@ -268,8 +433,20 @@ internal static class SenderRollbackChecks
                 File.ReadAllText(variants).Contains("Private variant", StringComparison.Ordinal) &&
                 current.SenderVerificationDiagnostic?.Contains("broker-mail-conflicts.json", StringComparison.Ordinal) == true,
                 "ADMISSION_CONFLICT_GRACE: an already-expired private variant is recoverable while its ordinary counterpart stays read-only through peer revocation");
+            var before = File.ReadAllBytes(variants);
+            clock.Advance(TimeSpan.FromHours(24));
+            var another = new PeerTrust(Guid.NewGuid(), "Synthetic probe", "https://192.0.2.8/", new string('E', 64), clock.GetUtcNow());
+            bool denied;
+            using (File.Open(variants, FileMode.Open, FileAccess.Read, FileShare.Read))
+                denied = WriteDenied(() => current.AuthorizePeer(another));
+            check(denied && !MustReopen(current) && File.ReadAllBytes(variants).SequenceEqual(before) &&
+                current.Peers().All(row => row.BrokerId != another.BrokerId),
+                "PRIVATE_FILE_CONFLICT_INTACT: a refused conflict-file prune keeps the published rows and the same store available");
+            current.AuthorizePeer(another);
+            check(current.Peers().Any(row => row.BrokerId == another.BrokerId) &&
+                !File.ReadAllText(variants).Contains("Private variant", StringComparison.Ordinal),
+                "PRIVATE_FILE_CONFLICT_RETRY: releasing the file permits both pruning and the original commit");
         }
-        clock.Advance(TimeSpan.FromHours(24));
         using var reopened = new BrokerStore(directory, clock: clock);
         string? diagnostic = reopened.SenderVerificationDiagnostic;
         check(diagnostic?.Contains("retention period has ended", StringComparison.Ordinal) == true &&

@@ -3272,7 +3272,35 @@ WITNESSES += tuple(
          "ADMISSION_EMPTY_FIRST_WRITE: an empty first journal grants nothing and accepts the first durable proof after restart"),
     )
 )
-EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 94
+EXPECTED_COUNTS[("worker", SENDER_REVIEW_GROUP)] = 107
+
+# A denied private-file replacement is recoverable only while the previous generation is proven intact.
+PRIVATE_WRITER = "src/AgentBroker.Core/BrokerStore.Publication.cs"
+WITNESSES += tuple(
+    Witness(name, source, "worker", SENDER_REVIEW_GROUP, ((before, after, 1),), expected)
+    for name, source, before, after, expected in (
+        ("private-file-intact-reopens", PRIVATE_WRITER,
+         "if (!File.Exists(temporary) || !OriginalPrivateFileStillPublished(file)) reopenRequired = true;",
+         "reopenRequired = true;",
+         "PRIVATE_FILE_CONFLICT_INTACT: a refused conflict-file prune keeps the published rows and the same store available"),
+        ("private-file-length-only", PRIVATE_WRITER,
+         "SHA256.HashData(current).AsSpan().SequenceEqual(previous.Hash);",
+         "true;",
+         "PRIVATE_FILE_CHANGED: equal-length bytes different from the loaded generation require reopen"),
+        ("private-file-unreadable-assumed-intact", PRIVATE_WRITER,
+         "catch (FileNotFoundException) { return previous is null; }\n        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }",
+         "catch (FileNotFoundException) { return previous is null; }\n        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }",
+         "PRIVATE_FILE_UNREADABLE: a destination the broker cannot read after a failed replacement requires reopen"),
+        ("private-file-prune-before-publication", "src/AgentBroker.Core/BrokerStore.Amendments.cs",
+         "WritePrivateFile(AmendmentPath, new AmendmentSnapshot(1, state.BrokerId, rows, order));\n        if (pruned is not null) amendmentConflicts = pruned;",
+         "if (pruned is not null) amendmentConflicts = pruned;\n        WritePrivateFile(AmendmentPath, new AmendmentSnapshot(1, state.BrokerId, rows, order));",
+         "PRIVATE_FILE_PRUNE_INTACT: after a failed amendment prune the retained conflict can still be read and republished before its deadline"),
+        ("private-file-mixed-skips-reopen", STORE,
+         "catch when (writePublic) { reopenRequired = true; throw; }",
+         "catch when (writePublic) { throw; }",
+         "PRIVATE_FILE_MIXED_REOPEN: publishing a peer removal requires recovery even when its private file is proven intact"),
+    )
+)
 
 MAILBOX_NETWORK_GROUP = ("--mailbox-forward-only",)
 WITNESSES += (

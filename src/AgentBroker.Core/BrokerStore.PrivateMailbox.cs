@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace AgentBroker.Core;
 
 public sealed partial class BrokerStore
@@ -18,16 +16,8 @@ public sealed partial class BrokerStore
     // admitted later append in that file's original order. Deleted records and reused IDs do not inherit an ordinal.
     private void LoadPrivateMailbox()
     {
-        FileStream stream;
-        try { stream = new FileStream(PrivateMailboxPath, FileMode.Open, FileAccess.Read, FileShare.Read); }
-        catch (FileNotFoundException) { return; }
-        PrivateSnapshot? snapshot;
-        using (stream)
-        {
-            if (stream.Length > maximumStateBytes + (long)limits.MaximumTombstones * MaximumJournalLineBytes)
-                throw InvalidPrivateMailbox();
-            snapshot = JsonSerializer.Deserialize<PrivateSnapshot>(stream, JournalJson);
-        }
+        var snapshot = ReadPrivateSnapshot<PrivateSnapshot>(PrivateMailboxPath, InvalidPrivateMailbox);
+        if (snapshot is null) return;
         if (snapshot is not { Version: 1 } || snapshot.BrokerId != state.BrokerId || snapshot.Messages is null ||
             snapshot.History is null || snapshot.Order is null ||
             !FitsPrivateFile(limits, snapshot.Messages.Count, snapshot.History.Count, snapshot.Order.Count))
