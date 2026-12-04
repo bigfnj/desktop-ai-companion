@@ -23,6 +23,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -298,8 +299,81 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                     patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected real child")):
                 self.assertEqual(harness.coretests(5), ("PASS: synthetic layout\nRESULT=PASS\n", 0))
             self.assertEqual(len(seen), 1)
-            self.assertTrue(seen[0].exists())
             self.assertIn("DESKTOP_AI_COMPANION_DATA_ROOT", caller)
+
+    def test_guards_releases_only_successful_child_scratch(self):
+        harness = self.harness
+        mismatches = []
+        with tempfile.TemporaryDirectory(dir=TESTS) as folder, \
+                patch.object(harness, "RUN_TEMP", folder), patch.object(harness, "RUN_DATA", folder), \
+                patch.object(harness, "CHILD_ENV", {}):
+            for command in ([harness.CORETESTS_EXE], ["ordinary"]):
+                for outcome in (0, 1, OSError("capture failed")):
+                    with self.subTest(command=command, outcome=outcome):
+                        before = set(Path(folder).iterdir())
+                        launched = []
+                        result = subprocess.CompletedProcess(command, outcome if isinstance(outcome, int) else 1)
+
+                        def launch(argv, **kwargs):
+                            private, = set(Path(folder).iterdir()) - before
+                            evidence = private / "evidence"
+                            evidence.touch()
+                            launched.append(evidence)
+                            if isinstance(outcome, OSError):
+                                raise outcome
+                            return result
+
+                        if isinstance(outcome, OSError):
+                            with self.assertRaises(OSError) as raised:
+                                harness.run_isolated_child(launch, command)
+                            self.assertIs(raised.exception, outcome)
+                        else:
+                            self.assertIs(harness.run_isolated_child(launch, command), result)
+                        if (launched[0].parent.exists(), launched[0].exists()) != (outcome != 0, outcome != 0):
+                            mismatches.append((command, str(outcome)))
+        self.assertEqual(mismatches, [], "release scratch only on a successful child exit")
+
+    def test_guards_cleanup_continues_past_a_held_file_and_removes_readonly(self):
+        with tempfile.TemporaryDirectory(dir=TESTS) as folder:
+            root = Path(folder, "child")
+            root.mkdir()
+            ordinary = [root / "one", root / "two"]
+            for path in ordinary:
+                path.touch()
+            readonly = root / "readonly"
+            readonly.touch()
+            readonly.chmod(stat.S_IREAD)
+            held = []
+            unlink = os.unlink
+
+            def deny_first_ordinary(path, *args, **kwargs):
+                target = root / Path(path).name
+                if target in ordinary:
+                    if not held:
+                        held.append(target)
+                    if target == held[0]:
+                        raise PermissionError("synthetic holder")
+                if target == readonly and not readonly.stat().st_mode & stat.S_IWRITE:
+                    raise PermissionError("read-only file")
+                return unlink(path, *args, **kwargs)
+
+            errors = io.StringIO()
+            try:
+                with patch.object(os, "unlink", side_effect=deny_first_ordinary), contextlib.redirect_stderr(errors):
+                    self.harness.finish_run_directory(str(root), False, "child scratch")
+                self.assertEqual(len(held), 1)
+                self.assertEqual(list(root.iterdir()), held)
+                self.assertIn("SCRATCH CLEANUP FAILED: " + str(held[0]), errors.getvalue())
+                self.assertIn("synthetic holder", errors.getvalue())
+                self.assertNotIn(str(readonly), errors.getvalue())
+            finally:
+                if readonly.exists():
+                    readonly.chmod(stat.S_IWRITE)
+
+    def test_guards_documents_child_scratch_locations(self):
+        for example in ("RUN_DATA/d-*", "RUN_TEMP/c-*"):
+            with self.subTest(example=example):
+                self.assertIn(example, self.harness.__doc__)
 
     def test_guards_child_refuses_launch_without_run_scratch(self):
         harness = self.harness
@@ -590,6 +664,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
 
     def test_guards_main_repairs_before_it_scores(self):
         harness = self.harness
+        previous_run_data = harness.RUN_DATA
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder, "Source.cs")
             target.write_bytes(b"mutant left behind")
@@ -600,6 +675,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
             with patch.object(harness, "journal_path", return_value=journal_file), \
                  patch.object(harness, "JOURNAL", None), \
                  patch.object(harness, "RUN_TEMP", None), \
+                 patch.object(harness, "RUN_DATA", None), \
                  patch.object(harness, "CHILD_ENV", None), \
                  patch.object(harness, "documents_folder", return_value=None), \
                  patch.object(harness, "plan_arguments", return_value=plan), \
@@ -610,6 +686,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                 code = harness.main()
             self.assertEqual(seen, [b"original"], "guard harness: main() repairs a stranded mutant before it scores")
             self.assertEqual(code, 0)
+            self.assertIs(harness.RUN_DATA, previous_run_data, "the repair test must restore the caller's RUN_DATA")
 
     def test_a_pseudo_flag_takes_the_mutant_ceiling(self):
         harness = self.harness
