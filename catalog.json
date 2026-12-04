@@ -2369,10 +2369,10 @@
       "id": "agentbroker",
       "name": "AgentBroker",
       "desc": "Local MCP messaging with discovery, mutual LAN pairing, and controls for waking eligible chats.",
-      "version": "1.10.15",
+      "version": "1.10.16",
       "url": "https://raw.githubusercontent.com/bigfnj/desktop-ai-companion/master/modules-dist/agentbroker.zip",
-      "sha256": "c19edf668aecd001c588de6ffcf8a2da0323992a4bc3cc98dd902a0fb9a1be11",
-      "bytes": 51817540,
+      "sha256": "ebabff9d0c349077786b3320bd58dcbeb99934655174c10f702a88155ebd519e",
+      "bytes": 51818417,
       "permissions": "Network, Storage, LaunchProcess, AgentTranscripts",
       "minHostVersion": "1.6.1"
     }
