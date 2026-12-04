@@ -45,7 +45,7 @@ Restore is byte-exact from a copy read into memory first, never from git.
 
 import argparse
 from mutation_caseplan import add_selection_arguments, plan_arguments
-from mutation_desktop_lock import session_mutex
+from mutation_desktop_lock import DESKTOP_RESOURCES, session_mutex
 from mutation_artefacts import ArtefactWatch, artifact_sha256, os_error_text
 import hashlib
 import io
@@ -31856,6 +31856,24 @@ CASES = (
      b"    finally { $process.Dispose() }\n",
      None, None, PRIVACY, None,
      "BLOB_CALL_ROUTED a blob read did not go through the bounded Invoke-IndexedGitProcess in bytes mode"),
+    ("1201-fa: F-A82: PowerShell starts a desktop-owning self-test without waiting",
+     os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+     b"                $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))\n",
+     b"                $owned = $true\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
+    ("1201-fa: F-A82: PowerShell suppresses the abandoned resource warning on stderr",
+     os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+     b"                [Console]::Error.WriteLine($warning)\n",
+     b"                $null = $warning\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
+    ("1201-fa: F-A82: PowerShell omits the abandoned resource warning from the run log",
+     os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+     b"                    [IO.File]::AppendAllText($warningLog, $warning + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))\n",
+     b"                    $null = $warningLog\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
     # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
     # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
     # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.
@@ -36940,13 +36958,14 @@ def documents_watch_notice():
 
 def desktop_resource(flag):
     """Return the Windows resource reserved by this self-test, if it uses one."""
-    flag = flag.casefold()
-    if flag == "--aibrain-selftest":
-        return r"Local\DesktopAICompanion.SelfTest.CtrlAltF24"
+    # MODULE-SELFTESTS delegates each launch to PowerShell, which takes the lock in its own process.
+    resource = DESKTOP_RESOURCES.get(flag.casefold())
+    if resource is None:
+        return None
     env = CHILD_ENV if CHILD_ENV is not None else os.environ
-    if flag in ("--module-selftest=blinkingled", MODULE_SELFTESTS.casefold()) and not real_input_withheld(env):
-        return r"Local\DesktopAICompanion.SelfTest.ScrollLock"
-    return None
+    if resource["realInputOnly"] and real_input_withheld(env):
+        return None
+    return resource["mutex"]
 
 
 def watched_selftest(flag, marker):

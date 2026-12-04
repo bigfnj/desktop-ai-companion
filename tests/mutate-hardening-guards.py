@@ -4534,8 +4534,8 @@ CASES = (
     (
         "test-infra: a module self-test waits for the shared limit again",
         os.path.join(REPO, "tests", "Test-ModuleSelfTests.ps1"),
-        b"    $exited = $process.WaitForExit($limit * 1000)\n",
-        b"    $exited = $process.WaitForExit($TimeoutSeconds * 1000)\n",
+        b' -Flag "--module-selftest=$Id" -TimeoutSeconds $limit -StartOptions ',
+        b' -Flag "--module-selftest=$Id" -TimeoutSeconds $TimeoutSeconds -StartOptions ',
         "test-infra: Test-ModuleSelfTests.ps1 gives fortunes",
     ),
     (

@@ -5510,10 +5510,11 @@ $tiInvoke = if ($tiInvokeAt -ge 0) { $tiRunner.Substring($tiInvokeAt, [Math]::Ma
 Assert-True ($tiInvoke.Length -gt 0 -and $tiRunner -cmatch '\[int\]\$TimeoutSeconds = 180\b') (
     'WITNESS test-infra: the module self-test runner was read, Invoke-ModuleSelfTest was sliced, and the shared limit is still 180 s')
 $tiLimitAt = $tiInvoke.IndexOf('$limit = Get-ModuleTimeoutSeconds $Id', [StringComparison]::Ordinal)
-$tiWaitAt = $tiInvoke.IndexOf('$exited = $process.WaitForExit($limit * 1000)', [StringComparison]::Ordinal)
+$tiWaitAt = $tiInvoke.IndexOf('Invoke-SelfTestChild -ExecutablePath $exe -Flag "--module-selftest=$Id" -TimeoutSeconds $limit ', [StringComparison]::Ordinal)
+$tiChild = Remove-PsLineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'tests\SelfTestDesktopResource.ps1') -Raw)
 Assert-True ([regex]::Matches($tiRunner, '(?m)^\$ModuleTimeoutSeconds = @\{ ''fortunes'' = 300 \}\s*$').Count -eq 1 -and
     $tiRunner.Contains('if ($ModuleTimeoutSeconds.ContainsKey($Id)) { return [Math]::Max([int]$ModuleTimeoutSeconds[$Id], $TimeoutSeconds) }') -and
-    $tiLimitAt -ge 0 -and $tiWaitAt -gt $tiLimitAt -and -not $tiRunner.Contains('WaitForExit($TimeoutSeconds')) (
+    $tiLimitAt -ge 0 -and $tiWaitAt -gt $tiLimitAt -and $tiChild.Contains('$exited = $process.WaitForExit($TimeoutSeconds * 1000)')) (
     "test-infra: Test-ModuleSelfTests.ps1 gives fortunes, and only fortunes, its own 300 s limit, never below the shared one, and waits each module for its own limit (found at $tiLimitAt, $tiWaitAt)")
 Assert-True ($tiInvoke.Contains('Reasons = @("$Id did not exit within its ${limit}s limit ($whose)")')) (
     'test-infra: a module self-test TIMEOUT names the module, the limit it ran under and whose limit that was')

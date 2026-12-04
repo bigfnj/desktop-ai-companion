@@ -76,6 +76,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'SelfTestDesktopResource.ps1')
 
 # Every failure line carries this. See .OUTPUTS for why a sentinel rather than the pipeline.
 $FailurePrefix = 'SELFTEST-FAILURE: '
@@ -108,6 +109,8 @@ $autoLogDirectory = [string]::IsNullOrWhiteSpace($LogDirectory)
 if ($autoLogDirectory) {
     $LogDirectory = Join-Path $env:TEMP ('dp-str-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
 }
+# Keep only the small warning log beside auto-cleaned scratch. An explicit log directory owns its logs.
+$desktopResourceWarningDirectory = if ($autoLogDirectory) { $LogDirectory + '-warnings' } else { $LogDirectory }
 
 # Every module whose self-test can skip-PASS when its folder is absent. blinkingled and agentflow
 # were added 2026-09-17; reminder and remembrance were absent until 2026-08-27, so either could have
@@ -263,36 +266,18 @@ try {
             }
         }
 
-        # A GUI-subsystem exe does not block PowerShell, so wait explicitly: `& $exe` returns
-        # immediately with no exit code. Child output is captured rather than inherited, because these
-        # self-tests print hundreds of PASS lines each and would bury the summary.
-        #
-        # BOUNDED. -PassThru without -Wait, then WaitForExit with the budget: a self-test that never
-        # returns is killed and reported as its own failure line naming the flag, instead of holding
-        # the gate until someone notices (F398). $process.Kill(), not Kill($true): the entire-tree
-        # overload does not exist on the .NET Framework that Windows PowerShell 5.1 runs on. The
-        # redirects stay on files, so the repo's synchronous-drain rule is untouched. A launch that
-        # cannot start at all (exe locked by a concurrent rebuild, a redirect target held open) is a
-        # failure line too, not an escape (F407).
         $log = Join-Path $LogDirectory ('dp-gate-' + $flag.Trim('-') + '.log')
-        $process = $null
         try {
-            $process = Start-Process -FilePath $ExecutablePath -ArgumentList $flag -PassThru -NoNewWindow `
-                -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+            $options = @{ NoNewWindow = $true; RedirectStandardOutput = $log; RedirectStandardError = "$log.err" }
+            $child = Invoke-SelfTestChild -ExecutablePath $ExecutablePath -Flag $flag -TimeoutSeconds $TimeoutSeconds -StartOptions $options -WarningLogDirectory $desktopResourceWarningDirectory
         }
         catch {
             $anyFailure = $true
-            Write-Output ($FailurePrefix + ('{0} (could not start: {1})' -f $flag, $_.Exception.Message))
-            Write-Host ('  FAIL  {0} -- could not start' -f $flag) -ForegroundColor Red
+            Write-Output ($FailurePrefix + ('{0} (could not run: {1})' -f $flag, $_.Exception.Message))
+            Write-Host ('  FAIL  {0} -- could not run' -f $flag) -ForegroundColor Red
             continue
         }
-        # Cache the handle NOW, while the child is alive. Without -Wait, the Process that -PassThru
-        # returns reads ExitCode as $null once the child has gone unless its handle was touched first:
-        # the first run of this shape graded all fifteen flags "(exit )" (measured 2026-09-30).
-        $null = $process.Handle
-        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-            try { $process.Kill() } catch { }
-            try { [void]$process.WaitForExit(5000) } catch { }
+        if (-not $child.Exited) {
             $anyFailure = $true
             Write-Output ($FailurePrefix + ('{0} (did not exit in {1} s; killed)' -f $flag, $TimeoutSeconds))
             Write-Host ('  FAIL  {0} -- did not exit in {1} s' -f $flag, $TimeoutSeconds) -ForegroundColor Red
@@ -303,9 +288,9 @@ try {
             continue
         }
 
-        if ($process.ExitCode -ne 0) {
+        if ($child.ExitCode -ne 0) {
             $anyFailure = $true
-            Write-Output ($FailurePrefix + ('{0} (exit {1})' -f $flag, $process.ExitCode))
+            Write-Output ($FailurePrefix + ('{0} (exit {1})' -f $flag, $child.ExitCode))
             Write-Host ('  FAIL  {0}' -f $flag) -ForegroundColor Red
             # THE FAILING LINES FIRST, then the tail.
             #

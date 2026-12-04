@@ -2,9 +2,14 @@
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+import json
 import os
+from pathlib import Path
 import sys
 import time
+
+
+DESKTOP_RESOURCES = json.loads(Path(__file__).with_name("selftest-desktop-resources.json").read_text(encoding="utf-8"))
 
 
 @contextmanager

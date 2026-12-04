@@ -31,6 +31,7 @@ if __name__ == "__main__":
             "test_mutation_runner_restore",
             "test_mutation_hardening_driver",
             "test_mutation_harness_lifecycle",
+            "test_mutation_powershell_desktop_lock",
             "test_pin_diagnostic_harness",
             "test_installer_witness_grading",
             "test_mutation_pattern_checks",

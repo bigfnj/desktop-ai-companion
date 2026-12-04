@@ -1,0 +1,273 @@
+"""Exercise the desktop-owning PowerShell launch sites with a console stand-in in a private session mutex namespace."""
+from contextlib import ExitStack, contextmanager
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+from unittest.mock import patch
+
+from mutation_desktop_lock import session_mutex
+from test_mutation_harness_lifecycle import _exit_owning_mutex, _keep_mutex_object, load
+
+
+TESTS = Path(__file__).resolve().parent
+MAP = "selftest-desktop-resources.json"
+HELPER = "SelfTestDesktopResource.ps1"
+
+STAND_IN = """
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+public class StandIn {
+    public static int Main(string[] args) {
+        if (args.Length != 1) return 2;
+        var temp = Path.GetTempPath();
+        using (var started = new StreamWriter(new FileStream(Path.Combine(temp, "started"),
+                FileMode.Create, FileAccess.Write, FileShare.None))) {
+            started.Write(args[0]);
+            started.Flush();
+            var budget = Stopwatch.StartNew();
+            while (File.Exists(Path.Combine(temp, "hold"))) {
+                if (budget.Elapsed.TotalSeconds > 15) return 3;
+                Thread.Sleep(10);
+            }
+        }
+        string marker = args[0].StartsWith("--module-selftest=")
+            ? "dp-module-" + args[0].Substring("--module-selftest=".Length) + "-selftest.txt"
+            : "dp-aibrain-selftest.txt";
+        File.WriteAllLines(Path.Combine(temp, marker), new[] { "PASS: stand-in", "RESULT=PASS" });
+        return 0;
+    }
+}
+"""
+
+# Exercise the launcher's own control flow against a console stand-in. Only the flag loop or
+# module function is projected. The top-level setup and TEMP sweep never run.
+PROBE = r"""
+param([string]$Launcher, [string]$FlagName, [int]$TimeoutSeconds)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$Flag = '--' + $FlagName
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile($Launcher, [ref]$tokens, [ref]$errors)
+if ($errors) { throw "Could not parse $Launcher" }
+$imports = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and
+    $n.InvocationOperator -eq 'Dot' -and $n.Extent.Text.Contains('SelfTestDesktopResource.ps1') }, $true))
+if ($imports.Count -ne 1) { throw "Expected one desktop resource import in $Launcher" }
+$warningPaths = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and
+    $n.Left.Extent.Text -ceq '$desktopResourceWarningDirectory' }, $true))
+if ($warningPaths.Count -ne 1) { throw "Expected one run warning directory in $Launcher" }
+$parts = @($imports[0], $warningPaths[0])
+$autoLogDirectory = $false
+$runTemp = $PSScriptRoot
+$exe = Join-Path $PSScriptRoot 'stand-in.exe'
+$module = $Flag.StartsWith('--module-selftest=')
+if ($module) {
+    foreach ($name in 'Get-ModuleTimeoutSeconds', 'Invoke-ModuleSelfTest') {
+        $function = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true))
+        if ($function.Count -ne 1) { throw "Expected one $name in $Launcher" }
+        $parts += $function[0]
+    }
+    $Id = $FlagName.Substring('module-selftest='.Length)
+    $ModuleTimeoutSeconds = @{}
+    $moduleTimings = @{}
+    $script:ModuleIdsRun = New-Object 'System.Collections.Generic.List[string]'
+    $realInputSkipPattern = '^SKIPPED: real input'
+}
+else {
+    $loop = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.ForEachStatementAst] -and
+        $n.Condition.Extent.Text -eq '$SelfTestFlags.Keys' }, $true))
+    if ($loop.Count -ne 1) { throw "Expected one self-test flag loop in $Launcher" }
+    $parts += $loop[0]
+    $ExecutablePath = $exe
+    $SelfTestFlags = [ordered]@{ $Flag = 'dp-aibrain-selftest.txt' }
+    $LogDirectory = $PSScriptRoot
+    $FailurePrefix = 'SELFTEST-FAILURE: '
+    $anyFailure = $false
+}
+$source = @($parts | Sort-Object { $_.Extent.StartOffset } | ForEach-Object { $_.Extent.Text })
+if ($module) { $source += 'Invoke-ModuleSelfTest $Id' }
+$site = Join-Path $PSScriptRoot 'call-site.ps1'
+[IO.File]::WriteAllLines($site, [string[]]$source, (New-Object Text.UTF8Encoding($true)))
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'ready'), 'ready')
+try {
+    $result = @(. $site)
+    if ($module) {
+        if ($result.Count -ne 1) { throw 'The module launcher must return one verdict.' }
+        if ($result[0].Result -ne 'PASS') { throw ($result[0].Reasons -join ' / ') }
+    }
+    elseif ($anyFailure -or $result.Count) { throw ($result -join ' / ') }
+    exit 0
+}
+catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 7
+}
+"""
+
+
+@unittest.skipUnless(os.name == "nt", "Desktop launchers share a Windows session mutex.")
+class PowerShellDesktopResourceTests(unittest.TestCase):
+    def test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child(self):
+        with tempfile.TemporaryDirectory(prefix="fa82-") as folder:
+            root = Path(folder, "run")
+            root.mkdir()
+            env = dict(os.environ, TEMP=str(root), TMP=str(root), DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT="0")
+            resources = json.loads((TESTS / MAP).read_text(encoding="utf-8"))
+            suffix = "." + uuid.uuid4().hex
+            for entry in resources.values():
+                entry["mutex"] += suffix
+            (root / MAP).write_text(json.dumps(resources), encoding="utf-8")
+            shutil.copyfile(TESTS / HELPER, root / HELPER)
+            shutil.copyfile(TESTS / "mutation_desktop_lock.py", root / "mutation_desktop_lock.py")
+            with patch.dict(sys.modules, {"mutation_desktop_lock": load("mutation_desktop_lock", root)}):
+                harness = load("mutate-selftest-guards")
+            harness.CHILD_ENV = env
+
+            def mutex_name(flag):
+                name = harness.desktop_resource(flag)
+                self.assertEqual(name, resources[flag]["mutex"], "The Python launcher must read the renamed mutex.")
+                return name
+
+            (root / "probe.ps1").write_text(PROBE, encoding="utf-8")
+            (root / "stand-in.cs").write_text(STAND_IN, encoding="utf-8")
+            build = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                    "Add-Type -Path ./stand-in.cs -OutputAssembly ./stand-in.exe -OutputType ConsoleApplication -ErrorAction Stop"],
+                                   cwd=root, env=env, capture_output=True, text=True, timeout=45,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            started, ready, hold = (root / key for key in ("started", "ready", "hold"))
+
+            @contextmanager
+            def contender(shell, launcher, flag, timeout):
+                ready.unlink(missing_ok=True)
+                started.unlink(missing_ok=True)
+                args = [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                        str(root / "probe.ps1"), str(TESTS / launcher), flag.removeprefix("--"), str(timeout)]
+                with (root / "probe.stdout").open("wb") as stdout, (root / "probe.stderr").open("wb") as stderr:
+                    with subprocess.Popen(args, cwd=root, env=env, stdout=stdout, stderr=stderr,
+                                          creationflags=subprocess.CREATE_NO_WINDOW) as proc:
+                        try:
+                            yield proc
+                        finally:
+                            hold.unlink(missing_ok=True)
+                            if proc.poll() is None:
+                                try:
+                                    proc.wait(timeout=5)
+                                except subprocess.TimeoutExpired:
+                                    proc.kill()
+                                    proc.wait(timeout=5)
+
+            def diagnostic():
+                return (root / "probe.stderr").read_text(encoding="utf-8", errors="replace")
+
+            def finish(proc):
+                proc.wait(timeout=25)
+                return diagnostic()
+
+            def wait_for(marker, proc):
+                deadline = time.monotonic() + 12
+                while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                if not marker.exists():
+                    self.fail(f"{marker.name} missing, exit={proc.poll()}, stderr={diagnostic()}")
+
+            def check_abandoned(shell, launcher, flag, name):
+                directory = root if launcher == "Invoke-SelfTests.ps1" else root.with_name(root.name + "-warnings")
+                log = directory / "desktop-resource-warnings.log"
+                before = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+                warning = f"Acquired abandoned desktop resource {name}. The previous owner's self-test child may still be running."
+                with _keep_mutex_object(name):
+                    owner = multiprocessing.get_context("spawn").Process(target=_exit_owning_mutex, args=(name,))
+                    owner.start()
+                    owner.join(10)
+                    if owner.is_alive():
+                        owner.terminate()
+                        owner.join(5)
+                    self.assertEqual(owner.exitcode, 0)
+                    with contender(shell, launcher, flag, 5) as proc:
+                        error = finish(proc)
+                        self.assertEqual(proc.returncode, 0, error)
+                        self.assertEqual(started.read_text(encoding="utf-8"), flag, "The abandoned owner must let the child run.")
+                        self.assertEqual(error.splitlines().count(warning), 1, "Missing or repeated abandonment warning on stderr.")
+                        self.assertTrue(log.is_file(), "Missing desktop resource warning log.")
+                        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), before + [warning])
+
+            for shell in ("powershell.exe", "pwsh"):
+                if shell == "pwsh" and not shutil.which(shell):
+                    with self.subTest(shell=shell):
+                        self.skipTest("PowerShell 7 is unavailable in this Windows session.")
+                    continue
+                for launcher, flag in (("Invoke-SelfTests.ps1", "--aibrain-selftest"),
+                                       ("Test-ModuleSelfTests.ps1", "--module-selftest=blinkingled")):
+                    name = mutex_name(flag)
+                    with session_mutex(name, 1) as owner:
+                        self.assertTrue(owner)
+                        with contender(shell, launcher, flag, 1) as proc:
+                            wait_for(ready, proc)
+                            deadline = time.monotonic() + 20
+                            while proc.poll() is None and not started.exists() and time.monotonic() < deadline:
+                                time.sleep(0.02)
+                            self.assertFalse(started.exists(), f"{launcher} launched its child while Python held {flag}")
+                            error = finish(proc)
+                            self.assertEqual(proc.returncode, 7, error)
+                            self.assertIn(f"Timed out after 1s waiting for desktop resource {name} for {flag}.", error)
+
+                    with ExitStack() as children:
+                        with session_mutex(name, 0) as owner:
+                            self.assertTrue(owner)
+                            hold.touch()
+                            proc = children.enter_context(contender(shell, launcher, flag, 10))
+                            wait_for(ready, proc)
+                            self.assertFalse(started.exists())
+                        wait_for(started, proc)
+                        with session_mutex(name, 0) as early:
+                            self.assertFalse(early, f"{launcher} released its resource before the stand-in exited")
+                        hold.unlink()
+                        error = finish(proc)
+                        self.assertEqual(proc.returncode, 0, error)
+                        self.assertEqual(started.read_text(encoding="utf-8"), flag)
+                        with session_mutex(name, 0) as released:
+                            self.assertTrue(released, f"{launcher} did not release its resource")
+                    check_abandoned(shell, launcher, flag, name)
+
+                flag = "--module-selftest=blinkingled"
+                scroll = mutex_name(flag)
+                with session_mutex(scroll, 1) as owner:
+                    self.assertTrue(owner)
+                    env["DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"] = " 1 "
+                    try:
+                        with contender(shell, "Test-ModuleSelfTests.ps1", flag, 5) as proc:
+                            error = finish(proc)
+                            self.assertEqual(proc.returncode, 0, error)
+                            self.assertEqual(started.read_text(encoding="utf-8"), flag)
+                    finally:
+                        env["DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"] = "0"
+
+                # Give the CLR time to start before testing cleanup of a running child.
+                child_timeout = 8
+                hold.touch()
+                with contender(shell, "Test-ModuleSelfTests.ps1", flag, child_timeout) as proc:
+                    wait_for(ready, proc)
+                    wait_for(started, proc)
+                    error = finish(proc)
+                    self.assertEqual(proc.returncode, 7, error)
+                    self.assertIn(f"blinkingled did not exit within its {child_timeout}s limit", error)
+                    # The stand-in holds this file exclusively for as long as its child wait runs.
+                    self.assertEqual(started.read_text(encoding="utf-8"), flag)
+                    with session_mutex(scroll, 0) as released:
+                        self.assertTrue(released, "The timed-out child's resource was not released.")
+
+
+
+if __name__ == "__main__":
+    unittest.main()
