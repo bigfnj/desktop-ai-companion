@@ -6,8 +6,11 @@ internal static class ScratchLifetimeChecks
     internal static async Task<int> HoldRootAsync()
     {
         using var owned = OwnedScratch.Create("audit-peer");
-        Console.WriteLine(owned.Root);
-        await Console.Out.FlushAsync();
+        // The root sits under the checkout, and the parent reads this line as UTF-8; the console code page would
+        // replace a non-ASCII checkout path's characters, so this private stream is written as UTF-8 too.
+        await using var output = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false));
+        await output.WriteLineAsync(owned.Root);
+        await output.FlushAsync();
         await Console.In.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
         return 0;
     }
