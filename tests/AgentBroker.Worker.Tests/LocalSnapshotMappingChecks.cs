@@ -10,7 +10,7 @@ internal static class LocalSnapshotMappingChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         Console.WriteLine("WITNESS: LOCAL_SNAPSHOT_MAPPING_EXECUTED");
-        string root = Path.Combine(AppContext.BaseDirectory, "scratch", "snapshot-mapping-" + Guid.NewGuid().ToString("N"));
+        string root = OwnedScratch.AllocatePath("snapshot-mapping");
         string? keyName = null;
         try
         {

@@ -13,6 +13,9 @@ using System.Text.Json;
 if (args.Length == 3 && args[0] == "--durable-failure-child")
     return await DurableFailureChecks.RunChildAsync(args[1], args[2]);
 
+if (args is ["--scratch-audit-holder"])
+    return await ScratchLifetimeChecks.HoldRootAsync();
+
 if (args is ["--codex-provenance-stdin"] || args is ["queue", ..])
     return await CodexProvenanceChecks.FixtureAsync(args);
 

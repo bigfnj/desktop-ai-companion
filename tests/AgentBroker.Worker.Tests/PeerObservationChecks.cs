@@ -20,7 +20,7 @@ internal static class PeerObservationChecks
             "PEER_REFUSAL_STRICT: unknown, duplicate, extra, malformed and oversized answers remain unconfirmed");
 
         var clock = new Clock();
-        string directory = Path.Combine(AppContext.BaseDirectory, "scratch", "clock-" + Guid.NewGuid().ToString("N"));
+        string directory = OwnedScratch.AllocatePath("clock");
         try
         {
             using var store = new BrokerStore(directory, clock: clock);

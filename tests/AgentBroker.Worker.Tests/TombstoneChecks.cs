@@ -531,7 +531,7 @@ internal static class TombstoneChecks
 
     private static string Scratch(string name)
     {
-        string root = Path.Combine(AppContext.BaseDirectory, "scratch", name + "-" + Guid.NewGuid().ToString("N"));
+        string root = OwnedScratch.AllocatePath(name);
         Directory.CreateDirectory(root);
         return root;
     }

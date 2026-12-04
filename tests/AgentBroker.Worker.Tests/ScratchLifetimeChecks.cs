@@ -1,7 +1,50 @@
 using AgentBroker.TestSupport;
+using System.Diagnostics;
 
 internal static class ScratchLifetimeChecks
 {
+    internal static async Task<int> HoldRootAsync()
+    {
+        using var owned = OwnedScratch.Create("audit-peer");
+        Console.WriteLine(owned.Root);
+        await Console.Out.FlushAsync();
+        await Console.In.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        return 0;
+    }
+
+    private static async Task CheckConcurrentOwnerAsync(Action<bool, string> check)
+    {
+        using var environment = OwnedScratch.Create("audit-peer-environment");
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true,
+        };
+        start.ArgumentList.Add(typeof(ScratchLifetimeChecks).Assembly.Location);
+        start.ArgumentList.Add("--scratch-audit-holder");
+        start.Environment["TEMP"] = start.Environment["TMP"] = Directory.CreateDirectory(Path.Combine(environment.Root, "temp")).FullName;
+        start.Environment["DESKTOP_AI_COMPANION_DATA_ROOT"] = Directory.CreateDirectory(Path.Combine(environment.Root, "data")).FullName;
+        using var audit = new ScratchAudit();
+        using var peer = Process.Start(start) ?? throw new IOException("The scratch audit peer did not start.");
+        string root;
+        bool clean = true;
+        try
+        {
+            root = await peer.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15))
+                ?? throw new IOException("The scratch audit peer exited before allocating its root.");
+            if (!Directory.Exists(root)) throw new IOException("The scratch audit peer did not create its root.");
+            try { audit.Dispose(); }
+            catch (IOException e) when (e.Message.Contains(Path.GetFileName(root), StringComparison.Ordinal)) { clean = false; }
+        }
+        finally
+        {
+            peer.StandardInput.Close();
+            if (!peer.WaitForExit(10000)) { peer.Kill(entireProcessTree: true); throw new IOException("The scratch audit peer did not exit."); }
+        }
+        check(clean && peer.ExitCode == 0 && !Directory.Exists(root),
+            "SCRATCH_CONCURRENT_OWNER: the audit ignores a live root that another process creates and removes");
+    }
+
     internal static async Task RunAsync(Action<bool, string> check)
     {
         Console.WriteLine("WITNESS: POSTPUSH_SCRATCH_LIFETIME_EXECUTED");
@@ -42,6 +85,18 @@ internal static class ScratchLifetimeChecks
             finally { leaked.Dispose(); }
             check(refused, "SCRATCH_AUDIT_FIRES: a newly leaked invocation root fails the actual cleanup audit");
         }
+
+        using (var audit = new ScratchAudit())
+        {
+            string manual = OwnedScratch.AllocatePath("manual-cleanup");
+            Directory.CreateDirectory(manual);
+            bool detected = false;
+            try { audit.Dispose(); }
+            catch (IOException error) when (error.Message.Contains(Path.GetFileName(manual), StringComparison.Ordinal)) { detected = true; }
+            finally { Directory.Delete(manual); }
+            check(detected, "SCRATCH_MANUAL_ROOT: fixtures with their own cleanup remain covered by the audit");
+        }
+        await CheckConcurrentOwnerAsync(check);
 
         using var target = OwnedScratch.Create("link-target");
         using var linked = OwnedScratch.Create("link-root");

@@ -36,7 +36,7 @@ internal static class PendingInboxToolChecks
                 "INBOX_HINT_UNAVAILABLE: lost address is not a false zero and preserves the original block");
         }
         finally { await fixture.DisposeAsync(); CleanupScratch(fixture.Root); }
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "pending-inbox-wire-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("pending-inbox-wire");
         string? keyName = null;
         try
         {
@@ -179,8 +179,7 @@ internal static class PendingInboxToolChecks
         .Single(tool => tool.GetProperty("name").GetString() == "read_inbox_page").GetProperty("outputSchema").Clone();
     private static void CleanupScratch(string scratch)
     {
-        string allowed = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch")) + Path.DirectorySeparatorChar;
-        if (!Path.GetFullPath(scratch).StartsWith(allowed, StringComparison.OrdinalIgnoreCase)) throw new IOException("Pending inbox fixture escaped scratch.");
+        if (!OwnedScratch.IsDirectChild(Path.GetFullPath(scratch))) throw new IOException("Pending inbox fixture escaped scratch.");
         if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
     }
     private static JsonElement Body(JsonElement rpc)

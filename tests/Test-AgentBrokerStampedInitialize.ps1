@@ -13,6 +13,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
     return
 }
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'AgentBrokerStampedInitialize.Support.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repo 'packaging\AgentBrokerReleaseProvenance.ps1') -Mode Library
 $receiptPath = (Resolve-Path -LiteralPath $AgentBrokerOutputReceipt).Path
@@ -25,8 +26,9 @@ $payload = Join-Path $owned 'payload'
 $workerExe = Join-Path $payload 'worker\AgentBroker.Worker.exe'
 $children = [Collections.Generic.List[Diagnostics.Process]]::new()
 $timeout = [TimeSpan]::FromSeconds(15)
+$requestId = [long]1
 $request = @{
-    jsonrpc = '2.0'; id = 1; method = 'initialize'
+    jsonrpc = '2.0'; id = $requestId; method = 'initialize'
     params = @{ protocolVersion = '2025-11-25'; capabilities = @{}; clientInfo = @{name='Stamped initialize test'; version='1'} }
 } | ConvertTo-Json -Depth 5 -Compress
 
@@ -77,12 +79,7 @@ function Read-BridgeInitialize([string]$Mode) {
 
 function Read-HttpInitialize([string]$Uri) {
     $response = Invoke-WebRequest -NoProxy -TimeoutSec 15 -Uri $Uri -Method Post -Headers @{Accept='application/json, text/event-stream'} -ContentType 'application/json' -Body $request
-    $body = [string]$response.Content
-    if ($response.Headers['Content-Type'] -match 'text/event-stream') {
-        $lines = [regex]::Split($body, '\r?\n')
-        $body = ($lines | Where-Object { $_.StartsWith('data: ') } | ForEach-Object { $_.Substring(6) }) -join [Environment]::NewLine
-    }
-    return ($body | ConvertFrom-Json -AsHashtable)
+    return (ConvertFrom-StampedInitializeResponse $response $requestId)
 }
 
 function Remove-OwnedIdentity($Ready) {
@@ -106,6 +103,7 @@ function Remove-OwnedIdentity($Ready) {
 
 $null = New-Item -ItemType Directory -Path $owned
 $ready = $null
+$primaryFailure = $null
 try {
     $null = New-Item -ItemType Directory -Path $data
     $archive = Join-Path $owned 'candidate.zip'
@@ -131,7 +129,7 @@ try {
             $expectedComponent = if ($transport -eq 'CHANNEL') { 'channel-bridge' } else { 'worker' }
             $result = $reply['result']
             $stamp = $result['capabilities']['experimental']['agentbroker/build']
-            if ($reply['id'] -ne 1 -or $result['protocolVersion'] -cne '2025-11-25' -or !$result['serverInfo']['version'] -or
+            if ($reply['id'] -ne $requestId -or $result['protocolVersion'] -cne '2025-11-25' -or !$result['serverInfo']['version'] -or
                 !$stamp -or $stamp['component'] -cne $expectedComponent -or $stamp['status'] -cne 'available' -or
                 $stamp['sourceContentSha256'] -cne $receipt.sourceContentSha256 -or $stamp['sourceParentCommit'] -cne $receipt.parentCommit) {
                 throw 'Initialize response differs from the verified release manifest.'
@@ -143,18 +141,13 @@ try {
         }
     }
     if ($failed.Count) { throw ('Stamped initialization failed: ' + ($failed -join ', ')) }
+} catch {
+    $primaryFailure = $_
+    throw
 } finally {
-    for ($i = $children.Count - 1; $i -ge 0; $i--) {
-        $child = $children[$i]
-        if (!$child.HasExited) { $child.Kill($true) }
-        if (!$child.WaitForExit(10000)) { throw 'Private worker failed to exit.' }
-        $child.Dispose()
+    try { Close-StampedInitializeResources $children $ready $owned $tempRoot }
+    catch {
+        if ($null -eq $primaryFailure) { throw }
+        Write-Warning -WarningAction Continue ("Stamped initialization cleanup also failed: " + $_.Exception.Message)
     }
-    Remove-OwnedIdentity $ready
-    $path = (Resolve-Path -LiteralPath $owned).Path
-    if ([IO.Path]::GetDirectoryName($path) -cne $tempRoot -or [IO.Path]::GetFileName($path) -cnotmatch '^agentbroker-stamped-init-[a-f0-9]{32}$') {
-        throw 'Unexpected stamped initialization scratch path.'
-    }
-    Remove-Item -LiteralPath $path -Recurse -Force
-    if (Test-Path -LiteralPath $path) { throw 'Private initialization files survived cleanup.' }
 }

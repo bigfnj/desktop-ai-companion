@@ -225,7 +225,7 @@ internal static class ChannelBridgeChecks
 
     private static void OptionChecks(Action<bool, string> check)
     {
-        string data = Path.Combine(AppContext.BaseDirectory, "scratch", "channel-options");
+        string data = OwnedScratch.AllocatePath("channel-options");
         var parsed = ChannelBridgeOptions.Parse(["--mcp-channel", "--data", data, "--label", "Synthetic label", "--private"]);
         check(parsed == new ChannelBridgeOptions(data, "Synthetic label", true) &&
             ChannelBridgeOptions.Parse(["--mcp-channel", "--data", data]) == new ChannelBridgeOptions(data, ChannelBridgeOptions.DefaultLabel, false),

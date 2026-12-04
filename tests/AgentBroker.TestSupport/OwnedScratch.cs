@@ -3,23 +3,46 @@ namespace AgentBroker.TestSupport;
 // Invocation-owned test data only. Never enumerate or remove another invocation's scratch directory.
 internal sealed class OwnedScratch : IDisposable
 {
-    private readonly string parent;
+    private static readonly string parent = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch"));
+    private static readonly HashSet<string> allocated = new(StringComparer.OrdinalIgnoreCase);
     private bool disposed;
     internal string Root { get; }
 
     private OwnedScratch(string prefix)
     {
-        if (prefix.Length == 0 || prefix.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
-            throw new ArgumentException("A plain scratch prefix is required.");
-        parent = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch"));
         Directory.CreateDirectory(parent);
         Plain(parent);
-        Root = Path.Combine(parent, prefix + "-" + Guid.NewGuid().ToString("N"));
+        Root = AllocatePath(prefix);
         if (Path.Exists(Root)) throw new IOException("The owned scratch path already exists.");
         Directory.CreateDirectory(Root);
     }
 
     internal static OwnedScratch Create(string prefix) => new(prefix);
+
+    internal static bool IsDirectChild(string path) =>
+        string.Equals(Path.GetDirectoryName(path), parent, StringComparison.OrdinalIgnoreCase);
+
+    // Some fixtures manage their own cleanup or require the path to start absent.
+    internal static string AllocatePath(string prefix)
+    {
+        if (prefix.Length == 0 || prefix.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
+            throw new ArgumentException("A plain scratch prefix is required.");
+        string path = Path.Combine(parent, prefix + "-" + Guid.NewGuid().ToString("N"));
+        lock (allocated) allocated.Add(path);
+        return path;
+    }
+
+    internal static HashSet<string> ExistingRoots()
+    {
+        lock (allocated) return allocated.Where(Exists).ToHashSet(allocated.Comparer);
+
+        static bool Exists(string path)
+        {
+            try { File.GetAttributes(path); return true; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+    }
 
     public void Dispose()
     {
@@ -84,14 +107,11 @@ internal sealed class ScratchAudit : IDisposable
         Console.WriteLine("FAIL: " + (context is null ? detail : context + ": " + detail));
     }
 
-    private readonly string parent = Path.Combine(AppContext.BaseDirectory, "scratch");
     private readonly HashSet<string> before;
-    internal ScratchAudit() => before = Entries();
-    private HashSet<string> Entries() => Directory.Exists(parent)
-        ? Directory.GetDirectories(parent).ToHashSet(StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
+    internal ScratchAudit() => before = OwnedScratch.ExistingRoots();
     public void Dispose()
     {
-        var remaining = Entries().Except(before, StringComparer.OrdinalIgnoreCase).ToArray();
+        var remaining = OwnedScratch.ExistingRoots().Except(before, StringComparer.OrdinalIgnoreCase).ToArray();
         if (remaining.Length != 0)
         {
             string message = "SCRATCH_INVOCATION_CLEAN: test-data roots remain: " + string.Join(", ", remaining.Select(Path.GetFileName));

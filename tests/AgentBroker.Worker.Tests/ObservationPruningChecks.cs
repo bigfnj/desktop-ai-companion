@@ -70,7 +70,7 @@ internal static class ObservationPruningChecks
         {
             var clock = new ToolFixture.ManualClock();
             var adapter = new CensusAdapter(clock);
-            root = Path.Combine(AppContext.BaseDirectory, "scratch", "busy-episode-" + Guid.NewGuid().ToString("N"));
+            root = OwnedScratch.AllocatePath("busy-episode");
             using var store = new BrokerStore(root, clock: clock);
             await using var runtime = new BrokerRuntime(store, new CensusFederation(), [adapter], clock: clock)
             { DiscoveryInterval = TimeSpan.FromMilliseconds(20) };

@@ -88,7 +88,7 @@ internal static class AdapterSafetyChecks
 
     private static async Task MalformedResultsAsync(Action<bool, string> check)
     {
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "adapter-safety-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("adapter-safety");
         try
         {
             using var store = new BrokerStore(scratch);
@@ -168,7 +168,7 @@ internal static class AdapterSafetyChecks
 
     private static async Task DirectoryBusyRuntimeAsync(Action<bool, string> check)
     {
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "directory-busy-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("directory-busy");
         try
         {
             using var store = new BrokerStore(scratch);

@@ -18,8 +18,7 @@ internal static class CodexQueueChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
-        string scratchRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch"));
-        string scratch = Path.Combine(scratchRoot, "codex-queue-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("codex-queue");
         string keyName;
         using (var seed = new BrokerStore(Path.Combine(scratch, "store")))
             keyName = BrokerIdentity.KeyNameFor(scratch, seed.BrokerId);
@@ -117,8 +116,7 @@ internal static class CodexQueueChecks
             storeDiagnostics = null; // Never root the disposed worker or its store for the rest of the harness.
             if (CngKey.Exists(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent))
             { using var key = CngKey.Open(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); key.Delete(); }
-            string allowed = scratchRoot + Path.DirectorySeparatorChar;
-            if (!Path.GetFullPath(scratch).StartsWith(allowed, StringComparison.OrdinalIgnoreCase))
+            if (!OwnedScratch.IsDirectChild(Path.GetFullPath(scratch)))
                 throw new IOException("Synthetic Codex queue fixture escaped its scratch root.");
             if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
         }

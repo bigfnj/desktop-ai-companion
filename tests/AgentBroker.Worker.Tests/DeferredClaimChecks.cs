@@ -5,8 +5,7 @@ internal static class DeferredClaimChecks
 {
     internal static async Task RunAsync(Action<bool, string> check)
     {
-        string scratchRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch"));
-        string scratch = Path.Combine(scratchRoot, "deferred-claim-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("deferred-claim");
         using var selectedSnapshot = new ManualResetEventSlim();
         using var continueSelection = new ManualResetEventSlim();
         using var deferralStarted = new ManualResetEventSlim();
@@ -69,7 +68,7 @@ internal static class DeferredClaimChecks
             continueSelection.Set();
             if (selection is not null) await DrainAsync(selection);
             if (release is not null) await DrainAsync(release);
-            if (!Path.GetFullPath(scratch).StartsWith(scratchRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            if (!OwnedScratch.IsDirectChild(Path.GetFullPath(scratch)))
                 throw new IOException("Synthetic deferred-claim fixture escaped its scratch root.");
             if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
         }

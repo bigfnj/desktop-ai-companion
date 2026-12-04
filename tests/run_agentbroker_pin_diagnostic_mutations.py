@@ -73,6 +73,8 @@ SOURCES = {
     "workeroptions": "tools/AgentBroker.Worker/WorkerOptions.cs",
     "recoveryguidance": "tools/AgentBroker.Worker/BrokerRecoveryGuidance.cs",
     "toolfixture": "tests/AgentBroker.Worker.Tests/ToolFixture.cs",
+    "scratchowner": "tests/AgentBroker.TestSupport/OwnedScratch.cs",
+    "scratchfixture": "tests/AgentBroker.Worker.Tests/ScratchLifetimeChecks.cs",
     # 1.10.1 client hardening (post-push audit of e398eba2): request readers and the handoff codec.
     "handoffpacket": "tools/AgentBroker.Worker/HandoffPacket.cs",
     "handoffprepare": "tools/AgentBroker.Worker/HandoffPrepareClient.cs",
@@ -118,7 +120,7 @@ def require_rebuilt_artifacts(before: dict, after: dict, started_ns: int) -> Non
 
 def mutation_artifact(source: str) -> str:
     relative = SOURCES[source]
-    if relative.startswith("tests/AgentBroker.Worker.Tests/"):
+    if relative.startswith(("tests/AgentBroker.Worker.Tests/", "tests/AgentBroker.TestSupport/")):
         return "AgentBroker.Worker.Tests.dll"
     if relative.startswith("src/AgentBroker.Core/"):
         return "AgentBroker.Core.dll"
@@ -194,6 +196,21 @@ class Witness:
 
 
 WITNESSES = (
+    Witness("scratch-audit-includes-other-process", "scratchowner", "worker", ("--scratch-lifetime-only",), "ScratchLifetimeChecks.cs", ((
+        'allocated.Where(Exists)',
+        '(Directory.Exists(parent) ? Directory.GetDirectories(parent) : Array.Empty<string>()).Where(Exists)',
+    ),), allowed_existing_failures=("SCRATCH_CONCURRENT_OWNER: the audit ignores a live root that another process creates and removes",),
+        failure_check="SCRATCH_CONCURRENT_OWNER: the audit ignores a live root that another process creates and removes"),
+    Witness("scratch-audit-ignores-owned-root", "scratchowner", "worker", ("--scratch-lifetime-only",), "ScratchLifetimeChecks.cs", ((
+        'Root = AllocatePath(prefix);',
+        'Root = Path.Combine(parent, prefix + "-" + Guid.NewGuid().ToString("N"));',
+    ),), allowed_existing_failures=("SCRATCH_AUDIT_FIRES: a newly leaked invocation root fails the actual cleanup audit",),
+        failure_check="SCRATCH_AUDIT_FIRES: a newly leaked invocation root fails the actual cleanup audit"),
+    Witness("scratch-audit-unregistered-manual-root", "scratchfixture", "worker", ("--scratch-lifetime-only",), "ScratchLifetimeChecks.cs", ((
+        'string manual = OwnedScratch.AllocatePath("manual-cleanup");',
+        'string manual = Path.Combine(AppContext.BaseDirectory, "scratch", "manual-cleanup-" + Guid.NewGuid().ToString("N"));',
+    ),), allowed_existing_failures=("SCRATCH_MANUAL_ROOT: fixtures with their own cleanup remain covered by the audit",),
+        failure_check="SCRATCH_MANUAL_ROOT: fixtures with their own cleanup remain covered by the audit"),
     # Re-pointed by lane feature/claude-update-tolerant: both pin refusals now report through ClaudeNativeProvider.Unpinned,
     # one line for the two codes (same intent: the specific compatibility diagnostic is gone).
     # The deleted diagnostic is also asserted by two EXISTING checks (ClaudeObservationChecks.SignedObservationAsync,

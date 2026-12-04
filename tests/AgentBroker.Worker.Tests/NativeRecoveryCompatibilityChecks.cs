@@ -4,7 +4,7 @@ internal static class NativeRecoveryCompatibilityChecks
 {
     internal static void Run(Action<bool, string> check)
     {
-        string root = Path.Combine(AppContext.BaseDirectory, "scratch", "native-recovery-rollback-" + Guid.NewGuid().ToString("N"));
+        string root = OwnedScratch.AllocatePath("native-recovery-rollback");
         Guid incomingId = Guid.NewGuid(), outgoingId = Guid.NewGuid();
         SessionAddress original;
         try
@@ -52,8 +52,7 @@ internal static class NativeRecoveryCompatibilityChecks
         }
         finally
         {
-            string allowed = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch")) + Path.DirectorySeparatorChar;
-            if (!Path.GetFullPath(root).StartsWith(allowed, StringComparison.OrdinalIgnoreCase)) throw new IOException("Native recovery rollback fixture escaped scratch.");
+            if (!OwnedScratch.IsDirectChild(Path.GetFullPath(root))) throw new IOException("Native recovery rollback fixture escaped scratch.");
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }

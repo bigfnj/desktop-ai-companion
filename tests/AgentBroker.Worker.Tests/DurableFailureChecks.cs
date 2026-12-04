@@ -12,7 +12,7 @@ internal static class DurableFailureChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         Console.WriteLine("WITNESS: DURABLE_FAILURE_PRODUCT_EXECUTED");
-        string root = Path.Combine(AppContext.BaseDirectory, "scratch", "durable-" + Guid.NewGuid().ToString("N"));
+        string root = OwnedScratch.AllocatePath("durable");
         try
         {
             using (var store = new BrokerStore(Path.Combine(root, "replace")))

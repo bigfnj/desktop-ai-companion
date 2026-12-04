@@ -12,7 +12,7 @@ internal static class PaginationChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "pagination-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("pagination");
         string storeDirectory = Path.Combine(scratch, "store");
         Directory.CreateDirectory(storeDirectory);
         Guid brokerId = Guid.NewGuid(), senderId = Guid.NewGuid(), recipientId = Guid.NewGuid();
@@ -199,8 +199,7 @@ internal static class PaginationChecks
         {
             if (CngKey.Exists(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent))
             { using var key = CngKey.Open(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); key.Delete(); }
-            string allowed = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch")) + Path.DirectorySeparatorChar;
-            if (!Path.GetFullPath(scratch).StartsWith(allowed, StringComparison.OrdinalIgnoreCase)) throw new IOException("Pagination fixture escaped its scratch root.");
+            if (!OwnedScratch.IsDirectChild(Path.GetFullPath(scratch))) throw new IOException("Pagination fixture escaped its scratch root.");
             Directory.Delete(scratch, recursive: true);
         }
     }

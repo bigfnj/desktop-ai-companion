@@ -7,7 +7,7 @@ internal static class AdapterDiagnosticChecks
 {
     internal static async Task RunAsync(Action<bool, string> check)
     {
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "pin-diagnostics-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("pin-diagnostics");
         try
         {
             using var store = new BrokerStore(scratch);
@@ -52,8 +52,7 @@ internal static class AdapterDiagnosticChecks
         }
         finally
         {
-            string scratchRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch"));
-            if (!Path.GetFullPath(scratch).StartsWith(scratchRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            if (!OwnedScratch.IsDirectChild(Path.GetFullPath(scratch)))
                 throw new IOException("Synthetic adapter diagnostic fixture escaped its scratch root.");
             if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
         }

@@ -66,8 +66,7 @@ internal static class CodexPinDiagnosticChecks
 
     private static async Task CheckRuntimeStatusAsync(Action<bool, string> check)
     {
-        string scratchRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch"));
-        string scratch = Path.Combine(scratchRoot, "codex-pin-diagnostic-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("codex-pin-diagnostic");
         var engine = new DiagnosticNativeProvider(new("unsupported_desktop_version", "26.1020.1.0"));
         try
         {
@@ -87,7 +86,7 @@ internal static class CodexPinDiagnosticChecks
         }
         finally
         {
-            if (!Path.GetFullPath(scratch).StartsWith(scratchRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            if (!OwnedScratch.IsDirectChild(Path.GetFullPath(scratch)))
                 throw new IOException("Synthetic Codex diagnostic fixture escaped its scratch root.");
             if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
         }

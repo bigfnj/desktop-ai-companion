@@ -15,7 +15,7 @@ internal static class PeerDiagnosticsChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         Console.WriteLine("WITNESS: PEER_DIAGNOSTICS_EXECUTED");
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "peer-diagnostics-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("peer-diagnostics");
         try
         {
             await VerifyOutcomesAndWire(scratch, check);

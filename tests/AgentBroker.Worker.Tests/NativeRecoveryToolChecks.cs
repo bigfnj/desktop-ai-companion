@@ -16,7 +16,7 @@ internal static class NativeRecoveryToolChecks
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal static async Task RunAsync(Action<bool, string> check)
     {
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "native-recovery-wire-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("native-recovery-wire");
         string? keyName = null;
         try
         {
@@ -189,8 +189,7 @@ internal static class NativeRecoveryToolChecks
     }
     private static void CleanupScratch(string scratch)
     {
-        string allowed = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch")) + Path.DirectorySeparatorChar;
-        if (!Path.GetFullPath(scratch).StartsWith(allowed, StringComparison.OrdinalIgnoreCase)) throw new IOException("Native recovery fixture escaped scratch.");
+        if (!OwnedScratch.IsDirectChild(Path.GetFullPath(scratch))) throw new IOException("Native recovery fixture escaped scratch.");
         if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
     }
     private static async Task<JsonElement> Rpc(HttpClient client, string method, object parameters)

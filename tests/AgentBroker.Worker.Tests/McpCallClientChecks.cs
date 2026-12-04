@@ -17,7 +17,7 @@ internal static class McpCallClientChecks
         Console.WriteLine("WITNESS: MCP_CALL_CLIENT_EXECUTED");
         await RunRequestValueChecksAsync(check);
         await RequestEnvelopeBoundaryChecksAsync(check);
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "mcp-call-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("mcp-call");
         Directory.CreateDirectory(scratch);
         string request = Path.Combine(scratch, "request.json");
         var parsed = McpCallClient.Options.Parse(["--mcp-call", "--data", scratch, "--list-tools"]);
@@ -232,9 +232,8 @@ internal static class McpCallClientChecks
     internal static async Task RunRequestValueChecksAsync(Action<bool, string> check)
     {
         Console.WriteLine("WITNESS: MCP_CALL_REQUEST_VALUES_LOCAL_EXECUTED");
-        string parent = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch"));
-        string name = "mcp-request-values-" + Guid.NewGuid().ToString("N");
-        string scratch = Path.Combine(parent, name);
+        string scratch = OwnedScratch.AllocatePath("mcp-request-values");
+        string name = Path.GetFileName(scratch);
         Directory.CreateDirectory(scratch);
         try
         {
@@ -301,7 +300,7 @@ internal static class McpCallClientChecks
         }
         finally
         {
-            if (Path.GetDirectoryName(scratch) == parent && Path.GetFileName(scratch) == name && Directory.Exists(scratch))
+            if (OwnedScratch.IsDirectChild(scratch) && Path.GetFileName(scratch) == name && Directory.Exists(scratch))
                 Directory.Delete(scratch, true);
         }
         check(!Directory.Exists(scratch), "MCP_CALL_REQUEST_VALUE_FIXTURE_REMOVED: the local request fixture is removed");

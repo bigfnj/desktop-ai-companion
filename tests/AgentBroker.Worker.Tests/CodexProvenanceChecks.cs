@@ -25,7 +25,7 @@ internal static class CodexProvenanceChecks
         // Admit only this harness's invocation-owned synthetic root. A malformed fixture run
         // never opens a broker, vendor executable, state database or real conversation directory.
         if (home is null || !Path.GetFileName(home).StartsWith("codex-provenance-", StringComparison.Ordinal) ||
-            !string.Equals(Path.GetDirectoryName(home), Path.Combine(AppContext.BaseDirectory, "scratch"), StringComparison.OrdinalIgnoreCase) ||
+            !OwnedScratch.IsDirectChild(home) ||
             !File.Exists(Path.Combine(home, "fixture"))) return 65;
         if (args is not ["queue", "--thread", var id, "--message", var notice] || !Guid.TryParseExact(id, "D", out var thread))
             return 64;

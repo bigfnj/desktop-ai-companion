@@ -144,7 +144,7 @@ internal static class ClaudeTitleHookChecks
 
     private static async Task ProcessAsync(Action<bool, string> check)
     {
-        string root = Path.Combine(AppContext.BaseDirectory, "scratch", "absent-title-broker-" + Guid.NewGuid().ToString("N"));
+        string root = OwnedScratch.AllocatePath("absent-title-broker");
         var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };

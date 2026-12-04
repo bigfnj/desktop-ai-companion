@@ -30,7 +30,7 @@ internal static class CodexTrustPolicyChecks
     // completes the check, and past the bound the queue refuses as before. A verdict stays inert throughout.
     private static async Task TransientDiscoveryAsync(Action<bool, string> check)
     {
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "transient-discovery-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("transient-discovery");
         try
         {
             foreach (bool tolerant in new[] { true, false })

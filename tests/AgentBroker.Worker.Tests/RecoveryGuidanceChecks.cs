@@ -112,7 +112,7 @@ internal static class RecoveryGuidanceChecks
             BrokerRecoveryGuidance.ForError("message_id_collision")!.Advice.Contains("never to replay uncertain work", StringComparison.Ordinal),
             "RECOVERY_GUIDANCE_ID_RESERVED: an ID reserved by a retained notice is explained, and a fresh ID is only for deliberately new work");
 
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "recovery-guidance-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("recovery-guidance");
         string? keyName = null;
         try
         {
@@ -215,7 +215,7 @@ internal static class RecoveryGuidanceChecks
 
     private static async Task RunRecordedRefusalWireChecksAsync(Action<bool, string> check)
     {
-        string scratch = Path.Combine(AppContext.BaseDirectory, "scratch", "recovery-refusal-wire-" + Guid.NewGuid().ToString("N"));
+        string scratch = OwnedScratch.AllocatePath("recovery-refusal-wire");
         string? keyName = null;
         var clock = new GuidanceClock();
         try
@@ -358,8 +358,7 @@ internal static class RecoveryGuidanceChecks
 
     private static void CleanupScratch(string scratch)
     {
-        string allowed = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch")) + Path.DirectorySeparatorChar;
-        if (!Path.GetFullPath(scratch).StartsWith(allowed, StringComparison.OrdinalIgnoreCase)) throw new IOException("Guidance fixture escaped its owned scratch root.");
+        if (!OwnedScratch.IsDirectChild(Path.GetFullPath(scratch))) throw new IOException("Guidance fixture escaped its owned scratch root.");
         if (Directory.Exists(scratch)) Directory.Delete(scratch, true);
     }
 
