@@ -633,8 +633,9 @@ CASES = (
 
     # The OTHER direction of the writable-folder cache (F134). The case above pins the fingerprint so
     # the cache never invalidates; this one makes it unique per read so the cache never CACHES. Every
-    # freshness line still passes on that -- a stateless re-read is always fresh -- and only the
-    # parse-counter assertion added 2026-09-29 tells the two apart.
+    # freshness line still passes on that -- a stateless re-read is always fresh -- and when this was
+    # written only the parse-counter assertion added 2026-09-29 told the two apart; the checks added
+    # since tell them apart too, as the declaration below records.
     # A documented six-label owner since the per-file cache and the list memo were checked (lane 1201-cattriage, from
     # source; N-guards-catalogue-collateral-01): every read of the unchanged folder re-parses, and the source and genre
     # memo keys on the snapshot object (FortuneProvider.cs:1287-1289), so each later check that counts parses or
@@ -16067,10 +16068,13 @@ CASES = (
      'CODEX_WAKE_UNKNOWN_KIND_NOT_A_STOP'),
     # Re-pointed by lane 1201-cattriage (N-audit-1201-F-A78, DECISIONS 185). It changed only :233's ternary, which cannot
     # run: :225-226 already return the unreadable text under the same conditions, so the case SURVIVED as an equivalent
-    # mutant. Deleting the early return alone is the r5 case below, and :233 then still reports the list unreadable, so
-    # only a mutant that drops both guards makes an unreadable list read as empty with wake on; this is the one case that
-    # fails CODEX_WAKE_UNREADABLE_NOT_EMPTY. A documented two-label owner: WHEN_OFF's wake-on half reads the identical
-    # fixture (AgentBrokerCodexWakeChecks.cs:372 and :380), and its wake-off half now reads "Off.".
+    # mutant. Deleting the early return alone is the r5 case below, and :233 then still reports the list unreadable. This
+    # mutant drops both guards, so an unreadable list reads as empty with wake on. It is not the only mutant that does:
+    # changing :226's return alone to "No chats are stopped." should fail the same two labels (46c15a10 review, traced
+    # from source, unmeasured), while this one also carries r5's defect, since WHEN_OFF's wake-off half now reads "Off.".
+    # Kept because it is non-equivalent and measured: the one case that fails CODEX_WAKE_UNREADABLE_NOT_EMPTY (FIRED with
+    # these two labels, lane 1201-cattriage). A documented two-label owner: WHEN_OFF's wake-on half reads the identical
+    # fixture (AgentBrokerCodexWakeChecks.cs:372 and :380).
     ('lane 1129-wake r3: an unreadable list reads as empty',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.CodexWake.cs"),
      b'        if (CodexWakeStopsPolicy(view) && view!.GrantsUnavailable && !view.Grants.Any(grant => grant is not null && CodexWakeStopKind(grant.Kind)))\n'
@@ -19279,24 +19283,41 @@ CASES = (
     # The Shimeji runtime extensions' gate (grimoire/06): each case removes one rule of ShimejiFormatValidator /
     # CompanionXmlValidator or NodeCopy's independence and must be caught by the --security-selftest check written
     # for it. Synthetic fixtures built from the bundled pet; nothing reads the user's data.
+    # A documented four-label owner (lane 1201-cattriage, measured by name at 46c15a10: these 4 labels and no
+    # other; N-guards-catalogue-collateral-01). PreCheckFeatures (CompanionXmlValidator.cs:544) is the only feature gate:
+    # Validate proves usage is declared but never reads the supported set. So never calling it lets every feature refusal
+    # go: an unknown feature (SecuritySelfTest.ShimejiGate.cs:63), a host without 'actions' (:79), a host without 'wav'
+    # (:593), and the same 'wav' refusal ahead of the size limits, which then refuse the clip by size instead
+    # (SecuritySelfTest.HostLimits.cs:100). This row owns "every feature refusal goes".
     ('shimeji-format: the feature pre-check is never called',
      os.path.join(REPO, "src", "dotNet", "CompanionXmlValidator.cs"),
      b'                ShimejiFormatValidator.PreCheckFeatures(xml, supportedFeatures);\n',
      b'                // pre-check removed\n',
      HOST_CSPROJ, HOST_DLL,
-     SECURITY, None, "a host that runs some features but not 'actions' refuses by that name"),
+     SECURITY, None, ("a host that runs some features but not 'actions' refuses by that name",
+                      "an unknown feature asks for a newer app",
+                      "wav clips: a host that does not run 'wav' refuses the companion by that name",
+                      "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name")),
     ('shimeji-format: this build claims a feature whose classes do not run',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickWindowFamily.cs"),
      b'                case "WalkWithIE": return new TickWalkWithIE(world, def, incoming);\n',
      b'                case "WalkWithIE_": return new TickWalkWithIE(world, def, incoming);\n',
      HOST_CSPROJ, HOST_DLL,
      SECURITY, None, "every class supported feature 'windows' gates runs in this build"),
+    # A documented three-label owner (lane 1201-cattriage, measured by name at 46c15a10: these 3 labels and no
+    # other; N-guards-catalogue-collateral-01). The mutant disables the unsupported-feature refusal
+    # (ShimejiFormatValidator.cs:175) and keeps the unknown-feature one (:173), so every check of a defined feature the
+    # host does not run fails: 'actions' (SecuritySelfTest.ShimejiGate.cs:79), 'wav' (:593), and 'wav' ahead of the size
+    # limits, which then refuse the clip by size instead (SecuritySelfTest.HostLimits.cs:100). The unknown-feature check
+    # (ShimejiGate.cs:63) stays green, which is what tells this row from the one above.
     ('shimeji-format: the pre-check lets an unsupported feature through',
      os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
      b'                if (!supportedSet.Contains(token))\n',
      b'                if (false && !supportedSet.Contains(token))\n',
      HOST_CSPROJ, HOST_DLL,
-     SECURITY, None, "a host that runs some features but not 'actions' refuses by that name"),
+     SECURITY, None, ("a host that runs some features but not 'actions' refuses by that name",
+                      "wav clips: a host that does not run 'wav' refuses the companion by that name",
+                      "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name")),
     ('shimeji-format: an unknown feature is not told to update',
      os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
      b'                if (!CompanionFormatFeatures.IsDefined(token))\n',
@@ -21774,8 +21795,11 @@ CASES = (
     # A documented twelve-label owner (lane 1201-cattriage, from source; N-guards-catalogue-collateral-01). Studio refuses
     # every tick companion, so the verdicts disagree, TickStudioSelfCheck's acceptance, premise, debugger-message and WAV
     # checks fail, and so do the host's fold of that check (PetStudioModuleSelfTest.cs:117-119) and the set comparison
-    # (:376). Not narrowable: its walk, map, Fall, frames and report checks (TickStudioSelfCheck.cs:44-62) read the same
-    # refused report, which has no nodes, so any mutant that makes Studio refuse the companion fails them too.
+    # (:376). Not narrowable while the mutant removes 'tick', as this case's name requires: its walk, map, Fall, frames
+    # and report checks (TickStudioSelfCheck.cs:44-62) read the same refused report, which has no nodes, so any mutant
+    # that makes Studio refuse the companion fails them too. A mutant that drops another feature could fire the host's
+    # verdict comparison on fewer labels (46c15a10 review, finding 2, unmeasured). Not a duplicate of the row above: the
+    # same mutant, graded on the host's --petstudio-selftest route instead of --module-selftest=petstudio.
     ("shimeji-studio: Studio's set loses 'tick' (the host's verdict comparison)",
      os.path.join(REPO, "modules", "PetStudio", "StudioFeatures.cs"),
      b'            supported.Add(Tick);\n',
@@ -23675,7 +23699,8 @@ CASES = (
     # Narrowed by lane 1201-cattriage (N-guards-catalogue-collateral-01). The case deleted the pre-check, so every feature
     # refusal went with it and three more labels failed (a host without 'wav', an unknown feature, a host without
     # 'actions'). The pre-check now runs after Validate, as the name says: still the only feature gate, so those three
-    # are refused by name as before, while a clip past every size limit meets the size check first.
+    # are refused by name as before, while a clip past every size limit meets the size check first. Deleting the call is
+    # 'shimeji-format: the feature pre-check is never called', which owns those labels.
     ("host-limits: the feature gate does not run before the size checks",
      os.path.join(REPO, "src", "dotNet", "CompanionXmlValidator.cs"),
      b'                ShimejiFormatValidator.PreCheckFeatures(xml, supportedFeatures);\n'
