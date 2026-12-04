@@ -45,6 +45,7 @@ Restore is byte-exact from a copy read into memory first, never from git.
 
 import argparse
 from functools import partial
+import ast
 from mutation_caseplan import add_selection_arguments, plan_arguments
 from mutation_desktop_lock import DESKTOP_RESOURCES, session_mutex
 from mutation_artefacts import ArtefactWatch, artifact_sha256, os_error_text
@@ -813,21 +814,8 @@ CASES = (
      b'            string dataRoot = Path.Combine(installedRoot, "nested");',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "AppPaths CoreTests data root isolation"),
 
-    # Reminder: the parser's 'at' branch had no case while the detail line claimed it did (F194), and
-    # the "not read on the caller's thread" check passed an inline read (F205).
-    ("the reminder parser loses its 'at' branch",
-     REMINDER_PARSER,
-     b"            else if (headLower == \"at\")\n"
-     b"            {\n"
-     b"                string tok = FirstWord(rest, out string text);\n"
-     b"                if (!QuietHours.TryParseTimeOfDay(tok, out hhmm)) { error = \"After 'at', give a time like 15:00. \" + Help; return false; }\n"
-     b"                r.Kind = PersonalReminder.KindOnce; r.When = TodayOrTomorrowAt(now, hhmm); r.Text = text;\n"
-     b"            }\n",
-     b"",
-     REMINDER_CSPROJ, REMINDER_DLL,
-     "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
-     "PersonalReminderParser"),
-
+    # Reminder: the "not read on the caller's thread" check passed an inline read (F205); F194's 'at' branch case is the
+    # "burn:" row's (F-A84 merged the two rows that applied its mutant).
     # Re-pointed 2026-09-29 by lane fix/reminder: DoRefresh took a generation argument for F186, and the
     # whole-harness run reported this case NO-OP against the old shape.
     ("the calendar feed is read inline on the caller's thread",
@@ -1039,12 +1027,14 @@ CASES = (
      "--module-host-selftest", "dp-module-host-selftest.txt", "no longer hides it"),
 
     # F345: the data root is no longer redirected before the module Inits run.
+    # F-A84: one row for this mutant on this route; it replaces "abi180: review: the store self-test runs on a data root it did not isolate" (:18646) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("--module-host-selftest runs module Inits against the real data root again",
      MODULE_HOST_SELFTEST,
      b"                Environment.SetEnvironmentVariable(AppPaths.DataRootOverrideEnvironmentVariable, dataRootScratch);\n",
      b"",
      HOST_CSPROJ, HOST_DLL,
-     "--module-host-selftest", "dp-module-host-selftest.txt", "data root isolated for this run"),
+     "--module-host-selftest", "dp-module-host-selftest.txt", ('data root isolated for this run',
+                                                               "abi180: store: the uninstall check runs only against this run's own data root")),
 
     # F328: a throwing responder takes the chain down with it instead of being treated as declined.
     ("a throwing responder aborts the chain",
@@ -2724,13 +2714,15 @@ CASES = (
      CORETESTS_CSPROJ, CORETESTS_MODULEKIT_DLL,
      CORETESTS, None, "A failed Save() kept the unsaved value"),
 
+    # F-A84: one row for this mutant on this route; it replaces "blinkingled-resume: the fake settings keep a failed Save()'s values again, seen by the Caps Lock stop's failed write" (:12514) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("followups: the fake settings keep a failed Save()'s values again (BlinkingLed reads them back)",
      MODULEKIT_FAKES,
      b"            if (FailSaves) { RevertToSaved(); return false; }",
      b"            if (FailSaves) { return false; }",
      BLINKINGLED_CSPROJ, BLINKINGLED_MODULEKIT_DLL,
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "leaves the saved values as they were"),
+     ('leaves the saved values as they were',
+      '...and the settings still read enabled, which is what that line warns the next start will act on')),
 
     # N-aibrain-02: a module handed no storage gets the %TEMP%\DesktopAICompanion.<id> folder again, the
     # shape the class shipped with and N-gates-02 removed from AiBrain.
@@ -2865,6 +2857,7 @@ CASES = (
 
     # RA-172: F194's mutation (the parser loses its 'at' branch), graded on the CASE the detail names rather
     # than on the suite's FAIL line; before RA-172 the detail quoted the last must-fail case's refusal text.
+    # F-A84: one row for this mutant on this route; it replaces "the reminder parser loses its 'at' branch" (:764) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("burn: the parser loses its 'at' branch and the detail names the case that broke",
      REMINDER_PARSER,
      b"            else if (headLower == \"at\")\n"
@@ -2876,7 +2869,8 @@ CASES = (
      b"",
      REMINDER_CSPROJ, REMINDER_DLL,
      "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
-     "'at 15:00 Call the vet' was refused"),
+     ("'at 15:00 Call the vet' was refused",
+      'PersonalReminderParser')),
 
     # RA-176: the companion gate moves back in front of the chime, so a tray-only user cannot audition one.
     ("burn: 'Test this reminder' withholds the chime with nobody on screen again",
@@ -4448,40 +4442,26 @@ CASES = (
      "a transcript in a day folder is never purged"),
 
     # Re-pointed by lane feature/remembrance-delete-logging: the removal goes through RemoveEmptyFolder, which counts it.
+    # F-A84: one row for this mutant on this route; it replaces "feature/remembrance-2: an emptied Snapshots folder is left behind" (:4374) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("feature/remembrance-2: an emptied day folder is left behind",
      CAPTURE_STORE,
      b"            if (deleted > 0) RemoveEmptyFolder(sub, report);\n",
      b"",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "a day folder this pass emptied of this module's files is removed"),
+     ("a day folder this pass emptied of this module's files is removed",
+      'a Snapshots folder this pass emptied is removed')),
 
     # Re-pointed by lane feature/remembrance-delete-logging: the removal goes through RemoveEmptyFolder, which counts it.
-    ("feature/remembrance-2: an emptied Snapshots folder is left behind",
-     CAPTURE_STORE,
-     b"            if (deleted > 0) RemoveEmptyFolder(sub, report);\n",
-     b"",
-     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
-     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "a Snapshots folder this pass emptied is removed"),
-
-    # Re-pointed by lane feature/remembrance-delete-logging: the removal goes through RemoveEmptyFolder, which counts it.
+    # F-A84: one row for this mutant on this route; it replaces "feature/remembrance-2: an already-empty Snapshots folder is removed" (:4392) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("feature/remembrance-2: a user's empty date-named folder is removed",
      CAPTURE_STORE,
      b"            if (deleted > 0) RemoveEmptyFolder(sub, report);\n",
      b"            if (deleted >= 0) RemoveEmptyFolder(sub, report);\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "a user's own empty date-named folder survives the purge"),
-
-    # Re-pointed by lane feature/remembrance-delete-logging: the removal goes through RemoveEmptyFolder, which counts it.
-    ("feature/remembrance-2: an already-empty Snapshots folder is removed",
-     CAPTURE_STORE,
-     b"            if (deleted > 0) RemoveEmptyFolder(sub, report);\n",
-     b"            if (deleted >= 0) RemoveEmptyFolder(sub, report);\n",
-     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
-     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "a Snapshots folder that was already empty survives"),
+     ("a user's own empty date-named folder survives the purge",
+      'a Snapshots folder that was already empty survives')),
 
     ("feature/remembrance-2: the Snapshots folder name ignores case",
      CAPTURE_STORE,
@@ -4648,21 +4628,15 @@ CASES = (
     # the per-request republish, the finally clear, the counter or the newest-phase rule goes; a Validate or
     # "Summarize a transcript..." raises nothing; a pull or a recording raises it; either shutdown leaves it set,
     # posts its clear, or lets a later span publish; the value's "at" leaves the round-trip format.
+    # F-A84: one row for this mutant on this route; it replaces "feature/remembrance-2: no flag while whisper-cli runs on the stop path" (:4573) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("feature/remembrance-2: a stop that will transcribe raises no flag",
      REMEMBRANCE_MODULE,
      b"            BusySpan busy = WhisperConfigured(whisperExe, model) ? Busy(BusyTranscribing) : null;\n",
      b"            BusySpan busy = null;\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "a stop that will transcribe raises the flag synchronously"),
-
-    ("feature/remembrance-2: no flag while whisper-cli runs on the stop path",
-     REMEMBRANCE_MODULE,
-     b"            BusySpan busy = WhisperConfigured(whisperExe, model) ? Busy(BusyTranscribing) : null;\n",
-     b"            BusySpan busy = null;\n",
-     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
-     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "...and holds it as transcribing while whisper-cli runs"),
+     ('a stop that will transcribe raises the flag synchronously',
+      '...and holds it as transcribing while whisper-cli runs')),
 
     ("feature/remembrance-2: the flag is posted even from the UI thread",
      REMEMBRANCE_MODULE,
@@ -4689,6 +4663,7 @@ CASES = (
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "...republished before the summary request itself"),
 
+    # F-A84: one row for this mutant on this route; it replaces "feature/remembrance-2: a transcription that throws leaves the flag set" (:4615), "feature/remembrance-2: a summary that fails leaves the flag set" (:4624) and "feature/remembrance-2: the last span ending leaves the flag set" (:4649) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("feature/remembrance-2: the stop pipeline never clears the flag",
      REMEMBRANCE_MODULE,
      b"                    if (busy != null) busy.Dispose();\n"
@@ -4696,25 +4671,10 @@ CASES = (
      b"                    Interlocked.Decrement(ref _stopsInFlight);\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "...and is cleared once the summary is written"),
-
-    ("feature/remembrance-2: a transcription that throws leaves the flag set",
-     REMEMBRANCE_MODULE,
-     b"                    if (busy != null) busy.Dispose();\n"
-     b"                    Interlocked.Decrement(ref _stopsInFlight);\n",
-     b"                    Interlocked.Decrement(ref _stopsInFlight);\n",
-     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
-     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "a transcription that throws still clears the flag"),
-
-    ("feature/remembrance-2: a summary that fails leaves the flag set",
-     REMEMBRANCE_MODULE,
-     b"                    if (busy != null) busy.Dispose();\n"
-     b"                    Interlocked.Decrement(ref _stopsInFlight);\n",
-     b"                    Interlocked.Decrement(ref _stopsInFlight);\n",
-     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
-     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "a summary that fails still clears the flag"),
+     ('...and is cleared once the summary is written',
+      'a transcription that throws still clears the flag',
+      'a summary that fails still clears the flag',
+      '...and clears when the last one ends')),
 
     ("feature/remembrance-2: overlapping spans end together, a bool not a counter",
      REMEMBRANCE_MODULE,
@@ -4731,15 +4691,6 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "two spans at once: the flag names the newest"),
-
-    ("feature/remembrance-2: the last span ending leaves the flag set",
-     REMEMBRANCE_MODULE,
-     b"                    if (busy != null) busy.Dispose();\n"
-     b"                    Interlocked.Decrement(ref _stopsInFlight);\n",
-     b"                    Interlocked.Decrement(ref _stopsInFlight);\n",
-     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
-     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "...and clears when the last one ends"),
 
     ("feature/remembrance-2: the Summary Validate raises no flag",
      REMEMBRANCE_MODULE,
@@ -10278,13 +10229,15 @@ CASES = (
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
      "a refused model that is the module's default ends by saying so"),
 
+    # F-A84: one row for this mutant on this route; it replaces "codex-config-refusal: the default-model sentence's ModelRefused gate is gone, so a refused setting on the default says it is the default" (:11544) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("cli-model-effort: review (modules): any outcome on the default is said to be a refusal of it",
      CLI_RUNNER,
      b"            if (answer == null || answer.Outcome != CliOutcome.ModelRefused || fallback.Length == 0 ||\n",
      b"            if (answer == null || fallback.Length == 0 ||\n",
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "an answer that is no refusal say nothing of a default"),
+     ('an answer that is no refusal say nothing of a default',
+      "Validate's answer for a refused setting is that sentence, with a module default model or none")),
 
     ("cli-model-effort: review (modules): every refused model is said to be the default",
      CLI_RUNNER,
@@ -10456,21 +10409,15 @@ CASES = (
     # ---- round 2, R2 to R4 (the first on-screen walk): what last answered is a real call's, never a Validate's; the
     # card's Validate row is the most recent Validate of either CLI, naming it; the signed-in and Goes through rows are
     # one per CLI, a pane open reads only the saved CLI's details and a Validate reads the one it tested.
+    # F-A84: one row for this mutant on this route; it replaces "cli-model-effort: round 2: AI Brain: a Validate of the screen's choice is said as what last answered" (:10363) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("cli-model-effort: round 2: a Validate is kept as the model that last answered",
      CLI_RUNNER,
      b"                Validation = true,\n",
      b"                Validation = false,\n",
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "a Validate is never kept as the model that last answered"),
-
-    ("cli-model-effort: round 2: AI Brain: a Validate of the screen's choice is said as what last answered",
-     CLI_RUNNER,
-     b"                Validation = true,\n",
-     b"                Validation = false,\n",
-     AIBRAIN_CSPROJ, AIBRAIN_DLL,
-     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "a Validate of a choice on screen is never said as what last answered, in the CLI row or the Status card"),
+     ('a Validate is never kept as the model that last answered',
+      'a Validate of a choice on screen is never said as what last answered, in the CLI row or the Status card')),
 
     ("cli-model-effort: round 2: Remembrance: a Validate of the screen's choice is said as what last answered",
      CLI_RUNNER,
@@ -10535,14 +10482,6 @@ CASES = (
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
      "its signed-in row starts no read"),
 
-    ("cli-model-effort: round 2: AI Brain: a pane open reads the details of a CLI not saved",
-     AIBRAIN_MODULE,
-     b"            CodingAgentCli.CliDetails details = isSaved ? _cli.CachedDetails(agent) : _cli.KeptDetails(agent);\n",
-     b"            CodingAgentCli.CliDetails details = _cli.CachedDetails(agent);\n",
-     AIBRAIN_CSPROJ, AIBRAIN_DLL,
-     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "a pane open starts no Codex"),
-
     ("cli-model-effort: round 2: AI Brain: the Status row is the saved CLI's last Validate",
      AIBRAIN_MODULE,
      b"            string last = _cli == null ? null : _cli.LatestValidation();\n",
@@ -10567,14 +10506,6 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "its signed-in row starts no read"),
-
-    ("cli-model-effort: round 2: Remembrance: a pane open reads the details of a CLI not saved",
-     REMEMBRANCE_MODULE,
-     b"            CodingAgentCli.CliDetails details = isSaved ? cli.CachedDetails(agent) : cli.KeptDetails(agent);\n",
-     b"            CodingAgentCli.CliDetails details = cli.CachedDetails(agent);\n",
-     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
-     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "a pane open starts no Codex"),
 
     ("cli-model-effort: round 2: Remembrance: the Status row is the saved CLI's last Validate",
      REMEMBRANCE_MODULE,
@@ -10642,6 +10573,7 @@ CASES = (
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
      "an update drops the card's details, so the next Validate names the version it updated to"),
 
+    # F-A84: one row for this mutant on this route; it replaces "cli-model-effort: round 3: AI Brain: a Validate on a CLI not installed leaves its row unread" (:10551) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("cli-model-effort: round 3: a Validate on a CLI not installed reads no details",
      CLI_RUNNER,
      b"            if (agent != CodingAgentKind.None &&\n"
@@ -10650,17 +10582,8 @@ CASES = (
      b"                answer.Outcome != CliOutcome.NoPrivateFolder && answer.Outcome != CliOutcome.Busy &&\n",
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "a Validate on a CLI that is not installed keeps that reading for its signed-in row"),
-
-    ("cli-model-effort: round 3: AI Brain: a Validate on a CLI not installed leaves its row unread",
-     CLI_RUNNER,
-     b"            if (agent != CodingAgentKind.None &&\n"
-     b"                answer.Outcome != CliOutcome.NoPrivateFolder && answer.Outcome != CliOutcome.Busy &&\n",
-     b"            if (agent != CodingAgentKind.None && answer.Outcome != CliOutcome.NotInstalled &&\n"
-     b"                answer.Outcome != CliOutcome.NoPrivateFolder && answer.Outcome != CliOutcome.Busy &&\n",
-     AIBRAIN_CSPROJ, AIBRAIN_DLL,
-     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "aibrain cli: a Validate on a CLI chosen on screen that is not installed makes its signed-in row say so"),
+     ('a Validate on a CLI that is not installed keeps that reading for its signed-in row',
+      'aibrain cli: a Validate on a CLI chosen on screen that is not installed makes its signed-in row say so')),
 
     ("cli-model-effort: round 3: Remembrance: a Validate on a CLI not installed leaves its row unread",
      CLI_RUNNER,
@@ -10694,21 +10617,25 @@ CASES = (
 
     # G4 (the review of round 2): the "starts no read" clause of the Codex privacy-row check now waits for a start on the
     # pool, so a pane open that reads the CLI not saved fails it, the text clause being blind to a read in flight.
+    # F-A84: one row for this mutant on this route; it replaces "cli-model-effort: round 2: AI Brain: a pane open reads the details of a CLI not saved" (:10434) at 73c74dc2. The union of labels is PREDICTED until measured.
     ('cli-model-effort: round 3: AI Brain: a pane open reads the CLI not saved, seen by the privacy-row check',
      AIBRAIN_MODULE,
      b"            CodingAgentCli.CliDetails details = isSaved ? _cli.CachedDetails(agent) : _cli.KeptDetails(agent);\n",
      b"            CodingAgentCli.CliDetails details = _cli.CachedDetails(agent);\n",
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     'aibrain cli: with Claude Code saved, the Goes through row for Codex names OpenAI and its signed-in row starts no read'),
+     ('aibrain cli: with Claude Code saved, the Goes through row for Codex names OpenAI and its signed-in row starts no read',
+      'a pane open starts no Codex')),
 
+    # F-A84: one row for this mutant on this route; it replaces "cli-model-effort: round 2: Remembrance: a pane open reads the details of a CLI not saved" (:10467) at 73c74dc2. The union of labels is PREDICTED until measured.
     ('cli-model-effort: round 3: Remembrance: a pane open reads the CLI not saved, seen by the privacy-row check',
      REMEMBRANCE_MODULE,
      b"            CodingAgentCli.CliDetails details = isSaved ? cli.CachedDetails(agent) : cli.KeptDetails(agent);\n",
      b"            CodingAgentCli.CliDetails details = cli.CachedDetails(agent);\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     'remembrance cli: with Claude Code saved, the Goes through row for Codex names OpenAI and its signed-in row starts no read'),
+     ('remembrance cli: with Claude Code saved, the Goes through row for Codex names OpenAI and its signed-in row starts no read',
+      'a pane open starts no Codex')),
 
     # G6 (the second on-screen walk): the words of a signed-in row nothing has read, and G10: no "yet" in the CLI row.
     ('cli-model-effort: round 3: AI Brain: the unread signed-in row says only to press Validate',
@@ -11645,14 +11572,6 @@ CASES = (
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
      "a refused name must end where Codex ends it"),
 
-    ("codex-config-refusal: the default-model sentence's ModelRefused gate is gone, so a refused setting on the default says it is the default",
-     CLI_RUNNER,
-     b"            if (answer == null || answer.Outcome != CliOutcome.ModelRefused || fallback.Length == 0 ||\n",
-     b"            if (answer == null || fallback.Length == 0 ||\n",
-     AIBRAIN_CSPROJ, AIBRAIN_DLL,
-     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "Validate's answer for a refused setting is that sentence, with a module default model or none"),
-
     ("codex-config-refusal: every Codex call, text ones included, starts in the call folder",
      CLI_RUNNER,
      b"                string startFolder = request.Agent == CodingAgentKind.Codex && imageArgument != null ? callDirectory : working;\n",
@@ -11845,6 +11764,7 @@ CASES = (
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
      "...and a fresh instance over the same settings starts blinking, as the standalone app did"),
 
+    # F-A84: one row for this mutant on this route; it replaces "blinkingled-resume: a refused enable saves the off with the box ticked (1.0.6's shape), seen by a pane speed change during a stop" (:12349) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("blinkingled-resume: a refused enable saves the off with the box ticked (1.0.6's shape), seen by the save count",
      BLINKINGLED_MODULE,
      b'            if (ResumesOnRestart(s))\n'
@@ -11855,7 +11775,8 @@ CASES = (
      b"                // The pick's own Save() already wrote",
      BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "a refused enable under Caps Lock saves nothing beyond the pick itself"),
+     ('a refused enable under Caps Lock saves nothing beyond the pick itself',
+      'WITNESS during a ticked Caps Lock stop, a pane Apply that changes the speed under Caps Lock is refused again')),
 
     # Re-pointed in the final round, as its Caps Lock sibling was in the second: the mutation above sends a ticked box down
     # the unticked branch, which saves the off WITH its reason, and a ticked box resumes such an off at the next start, so
@@ -11892,6 +11813,7 @@ CASES = (
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
      "'Resume on application restart' defaults to ticked"),
 
+    # F-A84: one row for this mutant on this route; it replaces "blinkingled-resume: a Caps Lock stop with the box unticked stops writing the off, seen by the F110 section" (:12505) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("blinkingled-resume: a Caps Lock stop with the box unticked stops writing the off",
      BLINKINGLED_MODULE,
      b'                s.Set("enabled", "false");\n'
@@ -11899,7 +11821,8 @@ CASES = (
      b'                saved = s.Save();',
      BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "WITNESS with 'Resume on application restart' unticked, the same Caps Lock stop saves the off"),
+     ("WITNESS with 'Resume on application restart' unticked, the same Caps Lock stop saves the off",
+      "...and with 'Resume on application restart' unticked it really did switch off, saved")),
 
     ("blinkingled-resume: a refused enable with the box unticked stops writing the off",
      BLINKINGLED_MODULE,
@@ -12163,6 +12086,7 @@ CASES = (
 
     # Fix 1: with the box unticked, a saved Caps Lock off keeps its reason across restarts, and the user's own on/off
     # clears it; a file 1.0.6 wrote, with no reason, reads as a plain off.
+    # F-A84: one row for this mutant on this route; it replaces "blinkingled-resume: an unticked Caps Lock stop saves no reason, seen by the startup line" (:12074) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("blinkingled-resume: an unticked Caps Lock stop saves no reason, seen by the tray row after a restart",
      BLINKINGLED_MODULE,
      b'                s.Set(StoppedByKey, StoppedByCapsLock);\n'
@@ -12172,18 +12096,8 @@ CASES = (
      b'                saved = s.Save();',
      BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "...and after the restart the tray row still names the Caps Lock stop"),
-
-    ("blinkingled-resume: an unticked Caps Lock stop saves no reason, seen by the startup line",
-     BLINKINGLED_MODULE,
-     b'                s.Set(StoppedByKey, StoppedByCapsLock);\n'
-     b'                s.Set("enabled", "false");\n'
-     b'                saved = s.Save();',
-     b'                s.Set("enabled", "false");\n'
-     b'                saved = s.Save();',
-     BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
-     "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "...and its startup line says 'off (saved by a Caps Lock stop)'"),
+     ('...and after the restart the tray row still names the Caps Lock stop',
+      "...and its startup line says 'off (saved by a Caps Lock stop)'")),
 
     ("blinkingled-resume: an unticked refusal saves no reason",
      BLINKINGLED_MODULE,
@@ -12254,21 +12168,15 @@ CASES = (
 
     # Fix 2: a pane Apply ends a ticked Caps Lock stop only on a changed on/off or speed. One mutation, seen with Caps
     # Lock off and with it on; and each half of the comparison taken away.
-    ("blinkingled-resume: a pane Apply ends a Caps Lock stop whatever it changed, seen with Caps Lock off",
-     BLINKINGLED_MODULE,
-     b'            if (_stoppedByCaps && !choiceChanged) return ok;',
-     b'            if (_stoppedByCaps && !choiceChanged && _host == null) return ok;',
-     BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
-     "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "during a ticked Caps Lock stop, a pane Apply that changes only another box leaves it stopped"),
-
+    # F-A84: one row for this mutant on this route; it replaces "blinkingled-resume: a pane Apply ends a Caps Lock stop whatever it changed, seen with Caps Lock off" (:12154) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("blinkingled-resume: a pane Apply ends a Caps Lock stop whatever it changed, seen with Caps Lock on",
      BLINKINGLED_MODULE,
      b'            if (_stoppedByCaps && !choiceChanged) return ok;',
      b'            if (_stoppedByCaps && !choiceChanged && _host == null) return ok;',
      BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "...and with Caps Lock still on, an Apply that only unticks 'Resume on application restart' speaks no refusal"),
+     ("...and with Caps Lock still on, an Apply that only unticks 'Resume on application restart' speaks no refusal",
+      'during a ticked Caps Lock stop, a pane Apply that changes only another box leaves it stopped')),
 
     # Re-pointed in the second fix round: the line also counts an unticked "Stop when Caps Lock is on".
     ("blinkingled-resume: a pane Apply misses a changed speed during a Caps Lock stop",
@@ -12408,21 +12316,15 @@ CASES = (
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
      "the off and its reason are cleared, and the row reads 'Blinking LED: on'"),
 
+    # F-A84: one row for this mutant on this route; it replaces "blinkingled-resume: a ticked box resumes every saved off at the next start, a user's tray Off included" (:12316) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("blinkingled-resume: a ticked box resumes every saved off at the next start, a 1.0.6 file's included",
      BLINKINGLED_MODULE,
      b'                if (!ResumesOnRestart(s) || !SavedOffIsCapsLocks(s)) return NothingToResume;',
      b'                if (!ResumesOnRestart(s) || s.GetBool("enabled", true)) return NothingToResume;',
      BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "a settings file 1.0.6 left at off reads as a plain saved off"),
-
-    ("blinkingled-resume: a ticked box resumes every saved off at the next start, a user's tray Off included",
-     BLINKINGLED_MODULE,
-     b'                if (!ResumesOnRestart(s) || !SavedOffIsCapsLocks(s)) return NothingToResume;',
-     b'                if (!ResumesOnRestart(s) || s.GetBool("enabled", true)) return NothingToResume;',
-     BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
-     "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "a tray Off is saved and stays off after a restart, with 'Resume on application restart' ticked"),
+     ('a settings file 1.0.6 left at off reads as a plain saved off',
+      "a tray Off is saved and stays off after a restart, with 'Resume on application restart' ticked")),
 
     ("blinkingled-resume: the startup line drops 'resumed'",
      BLINKINGLED_MODULE,
@@ -12448,19 +12350,8 @@ CASES = (
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
      "ticking 'Resume on application restart' over a saved Caps Lock off keeps it off for this session"),
 
-    # The two WITNESS checks the first fix round left with no case of their own.
-    ("blinkingled-resume: a refused enable saves the off with the box ticked (1.0.6's shape), seen by a pane speed change during a stop",
-     BLINKINGLED_MODULE,
-     b'            if (ResumesOnRestart(s))\n'
-     b'            {\n'
-     b"                // The pick's own Save() already wrote",
-     b'            if (ResumesOnRestart(s) && _host == null)\n'
-     b'            {\n'
-     b"                // The pick's own Save() already wrote",
-     BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
-     "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "WITNESS during a ticked Caps Lock stop, a pane Apply that changes the speed under Caps Lock is refused again"),
-
+    # The two WITNESS checks the first fix round left with no case of their own; the pane speed change's is declared on
+    # the "seen by the save count" row, which applies the same mutant (F-A84).
     ("blinkingled-resume: a tray speed pick during a Caps Lock stop never ends it, whether or not its write lands",
      BLINKINGLED_MODULE,
      b'Returning keeps the stop, and the line true.\n'
@@ -12602,26 +12493,6 @@ CASES = (
      "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
      "WITNESS with the box unticked, a saved Caps Lock off stays off and named"),
 
-    # Checks the second fix round added or relabelled with no case on their own labels. The two relabelled F110 checks: the
-    # unticked stop's saved off (the WITNESS case's mutation, seen by the F110 section's own check), and the failed write's
-    # read-back (the fake's shipped shape, N-blinkingled-02, seen by the Caps Lock stop rather than by a tray pick).
-    ("blinkingled-resume: a Caps Lock stop with the box unticked stops writing the off, seen by the F110 section",
-     BLINKINGLED_MODULE,
-     b'                s.Set("enabled", "false");\n'
-     b'                saved = s.Save();',
-     b'                saved = s.Save();',
-     BLINKINGLED_CSPROJ, BLINKINGLED_DLL,
-     "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "...and with 'Resume on application restart' unticked it really did switch off, saved"),
-
-    ("blinkingled-resume: the fake settings keep a failed Save()'s values again, seen by the Caps Lock stop's failed write",
-     MODULEKIT_FAKES,
-     b"            if (FailSaves) { RevertToSaved(); return false; }",
-     b"            if (FailSaves) { return false; }",
-     BLINKINGLED_CSPROJ, BLINKINGLED_MODULEKIT_DLL,
-     "--module-selftest=blinkingled", "dp-module-blinkingled-selftest.txt",
-     "...and the settings still read enabled, which is what that line warns the next start will act on"),
-
     # The runner's real-input rules the second fix round left with no case: a record in another shape (a field renamed), a
     # SKIPPED line the table does not list (a third one), and a record that counts no instance (its counts written as 0,
     # so started equals shutDown and only the "started < 1" half can see it). Graded through MODULE_SELFTESTS.
@@ -12723,21 +12594,26 @@ CASES = (
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "stale-pet-xml: localxml= comes first and is saved as a custom XML"),
 
+    # F-A84: one row for this mutant on this route; it replaces "stale-pet-xml: a custom XML with no companion file stops running (fakes)" (:12706) and "stale-pet-xml: a custom XML with no companion file stops running (real library)" (:12714) at 73c74dc2. The union of labels is PREDICTED, not measurable here (window route).
     ("stale-pet-xml: an unreadable companion file stops the settings copy running",
      os.path.join(REPO, "src", "dotNet", "ActiveCompanionSource.cs"),
      b'                    Xml = cached, Source = cachedSource ?? "", Kind = Kind.SettingsCopy,\n',
      b'                    Xml = null, Source = cachedSource ?? "", Kind = Kind.SettingsCopy,\n',
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
-     "stale-pet-xml: with the companion file unreadable the copy keeps running"),
+     ('stale-pet-xml: with the companion file unreadable the copy keeps running',
+      'stale-pet-xml: a custom XML with no companion file runs untouched',
+      'stale-pet-xml: through the real library, a custom XML with no companion file runs and stays in settings unchanged')),
 
+    # F-A84: one row for this mutant on this route; it replaces "stale-pet-xml: a current copy is reported replaced again after the real store reopens" (:12722) at 73c74dc2. The union of labels is PREDICTED, not measurable here (window route).
     ("stale-pet-xml: a current copy is reported replaced on every launch",
      os.path.join(REPO, "src", "dotNet", "ActiveCompanionSource.cs"),
      b'                return new Choice { Xml = fileXml, Source = PackPrefix + cachedHash, Kind = Kind.CompanionFile };\n',
      b'                return new Choice { Xml = fileXml, Source = PackPrefix + cachedHash, Kind = Kind.CompanionFile, ReplacedStaleCopy = true };\n',
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
-     "stale-pet-xml: the replacement is said once: the next launch finds the copy current"),
+     ('stale-pet-xml: the replacement is said once: the next launch finds the copy current',
+      'stale-pet-xml: through the real store, the next launch finds the copy current and replaces nothing')),
 
     # Re-pointed in the fix round: the clause now says the copy DIFFERED (Resolve never proves it older) and is said
     # only once the write succeeded, so the case deletes the new clause and expects the new label.
@@ -12804,31 +12680,6 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "stale-pet-xml: no copy, or a copy equal to the file, runs the file, marked a copy of it"),
-
-    # The review's 'unreadable' mutant (Xml = null) also failed the two custom-XML checks; these record that it does.
-    ("stale-pet-xml: a custom XML with no companion file stops running (fakes)",
-     os.path.join(REPO, "src", "dotNet", "ActiveCompanionSource.cs"),
-     b'                    Xml = cached, Source = cachedSource ?? "", Kind = Kind.SettingsCopy,\n',
-     b'                    Xml = null, Source = cachedSource ?? "", Kind = Kind.SettingsCopy,\n',
-     HOST_CSPROJ, HOST_DLL,
-     "--hardening-selftest", "dp-hardening-selftest.txt",
-     "stale-pet-xml: a custom XML with no companion file runs untouched"),
-
-    ("stale-pet-xml: a custom XML with no companion file stops running (real library)",
-     os.path.join(REPO, "src", "dotNet", "ActiveCompanionSource.cs"),
-     b'                    Xml = cached, Source = cachedSource ?? "", Kind = Kind.SettingsCopy,\n',
-     b'                    Xml = null, Source = cachedSource ?? "", Kind = Kind.SettingsCopy,\n',
-     HOST_CSPROJ, HOST_DLL,
-     "--hardening-selftest", "dp-hardening-selftest.txt",
-     "stale-pet-xml: through the real library, a custom XML with no companion file runs and stays in settings unchanged"),
-
-    ("stale-pet-xml: a current copy is reported replaced again after the real store reopens",
-     os.path.join(REPO, "src", "dotNet", "ActiveCompanionSource.cs"),
-     b'                return new Choice { Xml = fileXml, Source = PackPrefix + cachedHash, Kind = Kind.CompanionFile };\n',
-     b'                return new Choice { Xml = fileXml, Source = PackPrefix + cachedHash, Kind = Kind.CompanionFile, ReplacedStaleCopy = true };\n',
-     HOST_CSPROJ, HOST_DLL,
-     "--hardening-selftest", "dp-hardening-selftest.txt",
-     "stale-pet-xml: through the real store, the next launch finds the copy current and replaces nothing"),
 
     # Two lines, because the same delete at a deeper indent sits in the freshness probe above it.
     ("stale-pet-xml: the probe companion is left behind",
@@ -14151,13 +14002,15 @@ CASES = (
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
      "a key the call sets that Codex says it ignored fails the call closed"),
+    # F-A84: one row for this mutant on this route; it replaces "cli-followups: an ignored key fails the call whoever set it" (:17428) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("cli-runner-aibrain: a key the call did not set fails the call when Codex ignores it",
      CLI_RUNNER,
      b'                    if (!CallSetsKey(arguments, key) || IsTokenOnlyFeatureKey(key)) continue;\n',
      b'                    if (IsTokenOnlyFeatureKey(key)) continue;\n',
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "a key Codex ignored that the call did not set leaves the answer standing"),
+     ('a key Codex ignored that the call did not set leaves the answer standing',
+      'WITNESS cli runner: ...the same notice on a command line that does not set the key leaves the answer standing')),
     ("cli-runner-aibrain: an ignored token-only features key fails the call",
      CLI_RUNNER,
      b'                    if (!CallSetsKey(arguments, key) || IsTokenOnlyFeatureKey(key)) continue;\n',
@@ -17510,13 +17363,6 @@ CASES = (
      AIBRAIN_CSPROJ, AIBRAIN_DLL,
      "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
      "a Codex that says it ignored analytics.enabled fails the call closed"),
-    ("cli-followups: an ignored key fails the call whoever set it",
-     CLI_RUNNER,
-     b'                    if (!CallSetsKey(arguments, key) || IsTokenOnlyFeatureKey(key)) continue;\n',
-     b'                    if (IsTokenOnlyFeatureKey(key)) continue;\n',
-     AIBRAIN_CSPROJ, AIBRAIN_DLL,
-     "--module-selftest=aibrain", "dp-module-aibrain-selftest.txt",
-     "WITNESS cli runner: ...the same notice on a command line that does not set the key leaves the answer standing"),
     ("cli-followups: a server error is quoted without the parameter it names",
      CLI_RUNNER,
      b'                return param.Length > 0 ? said + " (" + param + ")" : said;\n',
@@ -18749,13 +18595,6 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "abi180: review: an Allow that could not be recorded is said on a second card"),
-    ("abi180: review: the store self-test runs on a data root it did not isolate",
-     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHostSelfTest.cs"),
-     b'                Environment.SetEnvironmentVariable(AppPaths.DataRootOverrideEnvironmentVariable, dataRootScratch);\n',
-     b'',
-     HOST_CSPROJ, HOST_DLL,
-     "--module-host-selftest", "dp-module-host-selftest.txt",
-     "abi180: store: the uninstall check runs only against this run's own data root"),
     ("abi180: review: Remove of an unusable value answers NothingToRemove",
      os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
      # Re-pointed by lane fix/final-host-1029: Remove's write path answers Removed outright (N-audit-runner-02), so the
@@ -19354,23 +19193,15 @@ CASES = (
     # Review of the invited delta (2026-11-03): an invited Zoom copy knows no answer, so it must yield to a
     # calendar copy the filter rejects too, or an invite declined in Outlook is announced from Zoom. Caught
     # end to end through the module's own filter, where "skip declined" is on by default.
+    # F-A84: one row for this mutant on this route; it replaces "zoom: an invited Zoom copy yields only to a kept calendar copy, so a declined invite asks Join" (:19246) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("zoom: an invited Zoom copy yields only to a kept calendar copy, so a declined invite comes back",
      os.path.join(REPO, "modules", "Reminder", "AggregateCalendarSource.cs"),
      b'                    || (string.IsNullOrEmpty(e.ResponseStatus) && anyOwners.TryGetValue(key, out owner))))\n',
      b'                    || (e == null && anyOwners.TryGetValue(key, out owner))))\n',
      REMINDER_CSPROJ, REMINDER_DLL,
      "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
-     "not brought back by the Zoom card's invited read"),
-
-    # The same regression, graded on the join question instead of the lead: Codex asked for @join coverage
-    # beside the leads, and a guard is only proved on the check that names it.
-    ("zoom: an invited Zoom copy yields only to a kept calendar copy, so a declined invite asks Join",
-     os.path.join(REPO, "modules", "Reminder", "AggregateCalendarSource.cs"),
-     b'                    || (string.IsNullOrEmpty(e.ResponseStatus) && anyOwners.TryGetValue(key, out owner))))\n',
-     b'                    || (e == null && anyOwners.TryGetValue(key, out owner))))\n',
-     REMINDER_CSPROJ, REMINDER_DLL,
-     "--module-selftest=reminder", "dp-module-reminder-selftest.txt",
-     "an invite declined in Outlook asks no Join"),
+     ("not brought back by the Zoom card's invited read",
+      'an invite declined in Outlook asks no Join')),
 
     # Review of the invited delta (Codex, 2026-11-03): an invited row with no readable time passed ParseList
     # (which demands a time of type 2 only) and vanished in Expand, a healthy partial list for the prune.
@@ -22038,12 +21869,14 @@ CASES = (
      b'public int ImageWidth(bool right) { return right ? Width : Width; }',
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "Tick geometry: a pose's own anchor and size make the bounds, mirrored as the source mirrors an image"),
+    # F-A84: one row for this mutant on this route; it replaces "shimeji-geometry: Dragged's offset reads the type's anchor" (:21986) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("shimeji-geometry: the image anchor is the type's, as before per-pose geometry",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'return Pose.ImageCenter(PoseRight);',
      b'return new TickPoint(PoseRight ? Type.CellWidth - Type.AnchorX : Type.AnchorX, Type.AnchorY);',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, "Tick geometry: a pose's own anchor and size make the bounds, mirrored as the source mirrors an image"),
+     CORETESTS, None, ("Tick geometry: a pose's own anchor and size make the bounds, mirrored as the source mirrors an image",
+                       "Tick geometry: Dragged's Origin offset reads the image the last pose set, facing and all")),
     ("shimeji-geometry: the bounds are the cell's size",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'return new TickRect(Anchor.X - c.X, Anchor.Y - c.Y, Pose.ImageWidth(PoseRight), Pose.ImageHeight(PoseRight));',
@@ -22128,12 +21961,6 @@ CASES = (
      b'h.Contains(_mascot.CursorPosition.Value, _mascot.LookRight, _mascot.Type.CellWidth)',
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "Tick geometry: a right-facing hotspot mirrors across the pose image's width, pressed and held"),
-    ("shimeji-geometry: Dragged's offset reads the type's anchor",
-     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
-     b'return Pose.ImageCenter(PoseRight);',
-     b'return new TickPoint(PoseRight ? Type.CellWidth - Type.AnchorX : Type.AnchorX, Type.AnchorY);',
-     CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, "Tick geometry: Dragged's Origin offset reads the image the last pose set, facing and all"),
     ("shimeji-geometry: Regist's offset reads the type's anchor",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickMotionFamily.cs"),
      b'offsetX = 0 - offsetX + Mascot.ImageCenter.X;',
@@ -22218,20 +22045,15 @@ CASES = (
      b'',
      HOST_CSPROJ, HOST_DLL,
      SECURITY, None, 'WITNESS a pose using all six geometry attributes at their edges validates'),
+    # F-A84: one row for this mutant on this route; it replaces "shimeji-geometry: an alpha window shows the whole cell" (:22083) at 73c74dc2. The union of labels is PREDICTED, not measurable here (window route).
     ('shimeji-geometry: a window shows the whole cell',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickPoseImage.cs"),
      b'Bitmap frame = sprites.GetSpriteRegion(index, flipped, region, out exact);',
      b'Bitmap frame = sprites.GetSpriteFrame(index, flipped); exact = region.Width > 0;',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
-     'geometry: facing left, a window is its pose image'),
-    ('shimeji-geometry: an alpha window shows the whole cell',
-     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickPoseImage.cs"),
-     b'Bitmap frame = sprites.GetSpriteRegion(index, flipped, region, out exact);',
-     b'Bitmap frame = sprites.GetSpriteFrame(index, flipped); exact = region.Width > 0;',
-     HOST_CSPROJ, HOST_DLL,
-     '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
-     "geometry: on the alpha path a mirrored pose's window is its image too"),
+     ('geometry: facing left, a window is its pose image',
+      "geometry: on the alpha path a mirrored pose's window is its image too")),
     # Re-pointed 2026-11-24 (pf/guard-repoint): 61b8405d (paged sheets) mirrors a frame about its OWN cell's width,
     # cellWidth(index), since a paged sheet's cells differ by page.
     # A documented three-label owner (measured with --only at 3167c3cd: COLLATERAL, these 3 labels and no other). Region is
@@ -24873,21 +24695,17 @@ CASES = (
      CORETESTS, None, 'The parity hook was not told of exactly the button edges'),
     # ---- burndown/host-mute-1 ----
     # N-bd-parity-host-1-04: the hotspot press receivers (anchor packet A1-A4, legs L0-L6). M1 reads eligibility from the
-    # holding type; it is registered twice because L3 (Beta has no H) and L4 (Beta's H switched off) each kill it on their
-    # own, and each group stops at its first failure. M2 builds through the current type (L2). M3 keys the construction
+    # holding type; L3 (Beta has no H) and L4 (Beta's H switched off) each kill it on their own, in groups of their own,
+    # so its one row declares both legs (F-A84). M2 builds through the current type (L2). M3 keys the construction
     # settings by the holding type, which only L6 (TestTickSettingsFallbackCause's hotspot-press leg) can see.
+    # F-A84: one row for this mutant on this route; it replaces "bd-host-mute-1: the hotspot press judges eligibility in the holding type (M1, L4)" (:24730) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("bd-host-mute-1: the hotspot press judges eligibility in the holding type (M1, L3)",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'_world.IsBehaviourEnabledByName(_mascot.Type, h.Behaviour, _mascot)',
      b'_world.IsBehaviourEnabledByName(Type, h.Behaviour, _mascot)',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, "Tick hotspot receiver: L3 retained, Beta.H absent, drags through the holding type"),
-    ("bd-host-mute-1: the hotspot press judges eligibility in the holding type (M1, L4)",
-     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
-     b'_world.IsBehaviourEnabledByName(_mascot.Type, h.Behaviour, _mascot)',
-     b'_world.IsBehaviourEnabledByName(Type, h.Behaviour, _mascot)',
-     CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, "Tick hotspot receiver: L4 retained, Beta.H switched off, drags through the holding type"),
+     CORETESTS, None, ('Tick hotspot receiver: L3 retained, Beta.H absent, drags through the holding type',
+                       'Tick hotspot receiver: L4 retained, Beta.H switched off, drags through the holding type')),
     ("bd-host-mute-1: the hotspot press builds through the current type (M2, L2)",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'\n                _world.EnterBehaviourByName(_mascot, Type, h.Behaviour, "forced");\n',
@@ -24945,18 +24763,14 @@ CASES = (
      b'if (local) return TickParamSelection.Absent;',
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "Tick Mute read: a local is reported Local, not absent"),
+    # F-A84: one row for this mutant on this route; it replaces "bd-host-mute-1: the Sounds-off null Mute read is not observed (the local-null control)" (:24799) at 73c74dc2. The union of labels is PREDICTED until measured.
     ("bd-host-mute-1: the Sounds-off null Mute read is not observed",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickInstantFamily.cs"),
      b'            else World.Observer.MuteReadNoEvent(Mascot, this, read);\n',
      b'',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, "Tick Mute read: every read reaches the observer once, a Sounds-off null through the no-event site"),
-    ("bd-host-mute-1: the Sounds-off null Mute read is not observed (the local-null control)",
-     os.path.join(REPO, "src", "dotNet", "Shimeji", "TickInstantFamily.cs"),
-     b'            else World.Observer.MuteReadNoEvent(Mascot, this, read);\n',
-     b'',
-     CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, "Tick Mute read: a Sounds-off local null is observed once with no event"),
+     CORETESTS, None, ('Tick Mute read: every read reaches the observer once, a Sounds-off null through the no-event site',
+                       'Tick Mute read: a Sounds-off local null is observed once with no event')),
     ("bd-host-mute-1: a post-read observation exception is swallowed without a provenance defect",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickRuntime.cs"),
      b'catch (Exception e) { if (read.ObservationFault == null) read.ObservationFault = TickParamRead.Defect(e); }',
@@ -30695,13 +30509,15 @@ CASES = (
     # diagnostic scenario-input-unreadable (detail read, syntax, schema-string or, from round 6, string) for scenario input the legacy route
     # cannot read, parse or decode, exit 2 and no trace (signed revision H step 3, :45, :49). Named
     # "bd-host-policy-1: input". Each guarded decode site has its own case, so each fails its own leg.
+    # F-A84: one row for this mutant on this route; it replaces "bd-host-policy-1: registry candidate pack value decoded bare at the claim" (:30710) at 73c74dc2. The union of labels is PREDICTED, not measurable here (window route).
     ('bd-host-policy-1: input pack value decoded bare at the claim',
      os.path.join(REPO, "src", "dotNet", "Shimeji", 'ParityRun.cs'),
      b'                    string packText;\n                    try\n                    {\n                        packText = pack.GetString();\n                    }\n                    catch (InvalidOperationException)\n                    {\n                        return null;\n                    }\n                    return PackFolder(scenario.Argument, packText);\n',
      b'                    return PackFolder(scenario.Argument, pack.GetString());\n',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
-     'parity policy: a surrogate pack value is no usable pack folder at the claim and the run still refuses it, exit 2, no trace ('),
+     ('parity policy: a surrogate pack value is no usable pack folder at the claim and the run still refuses it, exit 2, no trace (',
+      'parity policy: a candidate with a surrogate pack value still reaches the registry step (')),
     ('bd-host-policy-1: input schema value decoded bare',
      os.path.join(REPO, "src", "dotNet", "Shimeji", 'ParityRun.cs'),
      b'                || RootSchemaText(e) != (admission != null ? AdmittedScenarioSchema : ScenarioSchema))\n',
@@ -30863,13 +30679,6 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      'parity policy: an occupied trace path plus a candidate gives the occupied refusal only, no registry-integrity line, sentinel bytes unchanged ('),
-    ('bd-host-policy-1: registry candidate pack value decoded bare at the claim',
-     os.path.join(REPO, "src", "dotNet", "Shimeji", 'ParityRun.cs'),
-     b'                    string packText;\n                    try\n                    {\n                        packText = pack.GetString();\n                    }\n                    catch (InvalidOperationException)\n                    {\n                        return null;\n                    }\n                    return PackFolder(scenario.Argument, packText);\n',
-     b'                    return PackFolder(scenario.Argument, pack.GetString());\n',
-     HOST_CSPROJ, HOST_DLL,
-     '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
-     'parity policy: a candidate with a surrogate pack value still reaches the registry step ('),
     # Not the lost BOM rule: without it the scanner stops on U+FEFF as lexical at 0, still no candidate, so the route
     # cannot see it (CoreTests' leading-complete-bom vector kills that shape on the reason). This one skips the mark.
     ('bd-host-policy-1: registry scan skips an initial BOM and reads on, so a marked scenario/2 is a candidate',
@@ -43266,12 +43075,67 @@ def repair_stranded_mutant():
     return None
 
 
+def same_route_duplicates(cases, skip=()):
+    """The sets of two or more cases that write one mutant and grade it through one self-test (F-A84), each a list of
+    indices into `cases` in order: the same file, the same original and mutant bytes as score() applies them (through
+    line_ending_variant), and the same runner flag. Such a set pays a build and a run per row for nothing: every row sees
+    the same failing labels, so rows declaring different labels each read the others' as extras and grade COLLATERAL or
+    FIRED-IN-GROUP, never FIRED. The shape is one row declaring the union. The same mutant through DIFFERENT flags is no
+    duplicate, since each route reports its own check. Rows in `skip`, too short to name a flag, or naming no file are
+    left to check_patterns' own refusals."""
+    groups = {}
+    bases = {}
+    for index, case in enumerate(cases):
+        if index in skip or not isinstance(case, (tuple, list)) or len(case) < 7:
+            continue
+        path, old, new, flag = case[1], case[2], case[3], case[6]
+        if not isinstance(path, str) or not os.path.isfile(path):
+            continue
+        where = os.path.normcase(os.path.abspath(path))
+        if where not in bases:
+            bases[where] = read(path)
+        old_v, new_v = line_ending_variant(bases[where], old, new)
+        groups.setdefault((where, old_v, new_v, flag), []).append(index)
+    return [indices for indices in groups.values() if len(indices) > 1]
+
+
+def case_lines(source, cases):
+    """(lines, None): the line of each row of `cases` in `source`, when `cases` is the CASES that source builds; or (None,
+    why). The rows are the tuple literals of CASES = (...) and of every CASES += (...), in order, read with ast, and each
+    literal's first field must be its row's name, so a list the source does not build one to one gets no lines at all
+    rather than wrong ones."""
+    try:
+        tree = ast.parse(read(source))
+    except (OSError, SyntaxError, ValueError) as error:
+        return None, "the source could not be parsed (%s)" % type(error).__name__
+    literals = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and [getattr(target, "id", None) for target in node.targets] == ["CASES"]:
+            value = node.value
+        elif isinstance(node, ast.AugAssign) and getattr(node.target, "id", None) == "CASES":
+            value = node.value
+        else:
+            continue
+        if not isinstance(value, ast.Tuple) or not all(isinstance(elt, ast.Tuple) and elt.elts for elt in value.elts):
+            return None, "a CASES row at line %d is not a tuple literal" % node.lineno
+        literals.extend(value.elts)
+    if len(literals) != len(cases):
+        return None, "the source builds %d rows, not these %d" % (len(literals), len(cases))
+    for elt, case in zip(literals, cases):
+        first = elt.elts[0]
+        if not isinstance(case, (tuple, list)) or not case or (isinstance(first, ast.Constant) and first.value != case[0]):
+            return None, "the row at line %d is not the row at that place in this list" % elt.lineno
+    return [elt.lineno for elt in literals], None
+
+
 def check_patterns(cases):
     """Every case's pattern counted against its file; nothing is built or mutated (AgentBroker 1.10.5 marathon, lane T;
     the port of tests/mutate-agentflow.py's check_patterns). A NO-OP prints among two thousand other lines in a full run,
     and an --only or --shard run never reaches a case outside its selection, so a case can guard nothing for a release
     without anyone reading it (N-audit-1106-344). Counted exactly as score() counts: read() bytes, line_ending_variant,
-    exactly once. NEEDS_REAL_INPUT cases are counted too; only their run is withheld. 1 on any case not matching once."""
+    exactly once. NEEDS_REAL_INPUT cases are counted too; only their run is withheld. 1 on any case not matching once.
+    Since F-A84 it also refuses a same-route duplicate (same_route_duplicates): each set is printed with its rows' lines
+    and every row past the first counts as one not matching, so the summary line and the exit code both fail."""
     bad = 0
     # The same case-ID rule make_plan applies to every run (round 2, T2-4; mutation_caseplan.make_plan): a blank ID, or one equal
     # to an earlier ID ignoring case (casefold, round 3), is a broken inventory.
@@ -43316,6 +43180,23 @@ def check_patterns(cases):
             print("  APPHOST ARTEFACT  %s (%s): name the assembly that carries the code (a self-contained single-file host would"
                   " need this rule changed, since its .exe does carry the code)" % (name, os.path.basename(case[5])))
             bad += 1
+    # F-A84: one mutant through one self-test is one row. Lines are read from this file only for the CASES it builds.
+    duplicates = same_route_duplicates(cases, rejected)
+    lines, unknown = None, "not this file's CASES"
+    if duplicates and cases is CASES:
+        lines, unknown = case_lines(os.path.abspath(__file__), cases)
+    for indices in duplicates:
+        first = cases[indices[0]]
+        try:
+            where = os.path.relpath(first[1], REPO)
+        except ValueError:
+            where = first[1]
+        print("  SAME-ROUTE DUPLICATE  %d rows write one mutant to %s and grade it through %s: merge them into one row"
+              " declaring the union of their labels" % (len(indices), where, first[6]))
+        for index in indices:
+            print("      %s  %s" % (":%d" % lines[index] if lines else "line unknown (%s)" % unknown, cases[index][0]))
+        bad += len(indices) - 1
+    print("%d same-route duplicate set(s): rows that write one mutant and grade it through one self-test." % len(duplicates))
     print("%d cases, %d not matching exactly once." % (len(cases), bad))
     return 1 if bad else 0
 
