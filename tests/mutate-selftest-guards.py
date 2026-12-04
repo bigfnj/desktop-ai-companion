@@ -19284,12 +19284,14 @@ CASES = (
     # The Shimeji runtime extensions' gate (grimoire/06): each case removes one rule of ShimejiFormatValidator /
     # CompanionXmlValidator or NodeCopy's independence and must be caught by the --security-selftest check written
     # for it. Synthetic fixtures built from the bundled pet; nothing reads the user's data.
-    # A documented four-label owner (lane 1201-cattriage, measured by name at 46c15a10: these 4 labels and no
-    # other; N-guards-catalogue-collateral-01). PreCheckFeatures (CompanionXmlValidator.cs:544) is the only feature gate:
-    # Validate proves usage is declared but never reads the supported set. So never calling it lets every feature refusal
-    # go: an unknown feature (SecuritySelfTest.ShimejiGate.cs:63), a host without 'actions' (:79), a host without 'wav'
-    # (:593), and the same 'wav' refusal ahead of the size limits, which then refuse the clip by size instead
-    # (SecuritySelfTest.HostLimits.cs:100). This row owns "every feature refusal goes".
+    # A documented six-label owner (lane 1201-cattriage, measured by name at 46c15a10: 4 labels; lane 1201-fa83,
+    # N-audit-1201-F-A83, measured with --only: these 6 labels and no other; N-guards-catalogue-collateral-01).
+    # PreCheckFeatures (CompanionXmlValidator.cs:544) is the only feature gate: Validate proves usage is declared but
+    # never reads the supported set. So never calling it lets every feature refusal go: an unknown feature
+    # (SecuritySelfTest.ShimejiGate.cs:63), a host without 'actions' (:79), a host without 'wav' (:614), the same 'wav'
+    # refusal ahead of the size limits, which then refuse the clip by size instead (SecuritySelfTest.HostLimits.cs:100),
+    # and the two order checks (ShimejiGate.cs:91, :95), whose element the schema does not know is then refused by the
+    # schema instead. This row owns "every feature refusal goes".
     ('shimeji-format: the feature pre-check is never called',
      os.path.join(REPO, "src", "dotNet", "CompanionXmlValidator.cs"),
      b'                ShimejiFormatValidator.PreCheckFeatures(xml, supportedFeatures);\n',
@@ -19298,19 +19300,22 @@ CASES = (
      SECURITY, None, ("a host that runs some features but not 'actions' refuses by that name",
                       "an unknown feature asks for a newer app",
                       "wav clips: a host that does not run 'wav' refuses the companion by that name",
-                      "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name")),
+                      "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name",
+                      "an unknown feature beside an element this schema does not know is told to update by the feature's name",
+                      "a host without 'actions' refuses a companion carrying an element this schema does not know by the feature's name")),
     ('shimeji-format: this build claims a feature whose classes do not run',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickWindowFamily.cs"),
      b'                case "WalkWithIE": return new TickWalkWithIE(world, def, incoming);\n',
      b'                case "WalkWithIE_": return new TickWalkWithIE(world, def, incoming);\n',
      HOST_CSPROJ, HOST_DLL,
      SECURITY, None, "every class supported feature 'windows' gates runs in this build"),
-    # A documented three-label owner (lane 1201-cattriage, measured by name at 46c15a10: these 3 labels and no
-    # other; N-guards-catalogue-collateral-01). The mutant disables the unsupported-feature refusal
-    # (ShimejiFormatValidator.cs:175) and keeps the unknown-feature one (:173), so every check of a defined feature the
-    # host does not run fails: 'actions' (SecuritySelfTest.ShimejiGate.cs:79), 'wav' (:593), and 'wav' ahead of the size
-    # limits, which then refuse the clip by size instead (SecuritySelfTest.HostLimits.cs:100). The unknown-feature check
-    # (ShimejiGate.cs:63) stays green, which is what tells this row from the one above.
+    # A documented four-label owner (lane 1201-cattriage, measured by name at 46c15a10: 3 labels; lane 1201-fa83,
+    # N-audit-1201-F-A83, measured with --only: these 4 labels and no other; N-guards-catalogue-collateral-01). The
+    # mutant disables the unsupported-feature refusal (ShimejiFormatValidator.cs:175) and keeps the unknown-feature one
+    # (:173), so every check of a defined feature the host does not run fails: 'actions' (SecuritySelfTest.ShimejiGate.cs:79),
+    # 'actions' beside an element the schema does not know, which the schema then refuses instead (:95), 'wav' (:614),
+    # and 'wav' ahead of the size limits, which then refuse the clip by size instead (SecuritySelfTest.HostLimits.cs:100).
+    # The unknown-feature checks (ShimejiGate.cs:63, :91) stay green, which is what tells this row from the one above.
     ('shimeji-format: the pre-check lets an unsupported feature through',
      os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
      b'                if (!supportedSet.Contains(token))\n',
@@ -19318,13 +19323,19 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      SECURITY, None, ("a host that runs some features but not 'actions' refuses by that name",
                       "wav clips: a host that does not run 'wav' refuses the companion by that name",
-                      "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name")),
+                      "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name",
+                      "a host without 'actions' refuses a companion carrying an element this schema does not know by the feature's name")),
+    # A documented two-label owner since lane 1201-fa83 (N-audit-1201-F-A83, measured with --only: these 2 labels and no
+    # other). With the unknown-feature refusal (ShimejiFormatValidator.cs:173) disabled, 'teleport' falls to the
+    # supported-set refusal and is told it "does not run yet" instead of to update, in both the plain check
+    # (SecuritySelfTest.ShimejiGate.cs:63) and the order check beside an element the schema does not know (:91).
     ('shimeji-format: an unknown feature is not told to update',
      os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
      b'                if (!CompanionFormatFeatures.IsDefined(token))\n',
      b'                if (false && !CompanionFormatFeatures.IsDefined(token))\n',
      HOST_CSPROJ, HOST_DLL,
-     SECURITY, None, 'an unknown feature asks for a newer app'),
+     SECURITY, None, ('an unknown feature asks for a newer app',
+                      "an unknown feature beside an element this schema does not know is told to update by the feature's name")),
     ('shimeji-format: <clock> needs no declaration',
      os.path.join(REPO, "src", "dotNet", "ShimejiFormatValidator.cs"),
      b'            Require(declared, CompanionFormatFeatures.Tick, h.Clock != null, "header/clock");\n',
@@ -23702,6 +23713,14 @@ CASES = (
     # 'actions'). The pre-check now runs after Validate, as the name says: still the only feature gate, so those three
     # are refused by name as before, while a clip past every size limit meets the size check first. Deleting the call is
     # 'shimeji-format: the feature pre-check is never called', which owns those labels.
+    # A documented three-label owner since lane 1201-fa83 (N-audit-1201-F-A83, measured with --only: these 3 labels and no
+    # other). The same move puts the gate behind the schema pass, which no fixture saw before that lane: the gate's
+    # own fixtures carry no element the schema does not know, so they pass in either order. The two order
+    # checks of SecuritySelfTest.ShimejiGate.cs:91 and :95 do carry one (<teleport>, after the header), so under this
+    # mutant the schema refuses both first ("XSD validation failed: ...") and neither is told the feature: an unknown
+    # 'teleport' that should ask for a newer app, and a host without 'actions' that should refuse by that name. The
+    # witness at :87 (that element alone is a schema refusal) stays green, and so do the plain unknown-feature and
+    # 'actions' checks (:60-63, :75-79).
     ("host-limits: the feature gate does not run before the size checks",
      os.path.join(REPO, "src", "dotNet", "CompanionXmlValidator.cs"),
      b'                ShimejiFormatValidator.PreCheckFeatures(xml, supportedFeatures);\n'
@@ -23751,7 +23770,9 @@ CASES = (
      b'                Validate(root, cancellationToken, out spriteBytes, out iconBytes, out soundBytes, supportedFeatures, runsClass);\n'
      b'                ShimejiFormatValidator.PreCheckFeatures(xml, supportedFeatures);\n',
      HOST_CSPROJ, HOST_DLL,
-     SECURITY, None, "host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name"),
+     SECURITY, None, ("host limits: a host that does not run 'wav' refuses a clip past every size limit by the feature's name",
+                      "an unknown feature beside an element this schema does not know is told to update by the feature's name",
+                      "a host without 'actions' refuses a companion carrying an element this schema does not know by the feature's name")),
     # Review N1: a classic pet sound's decode failure (the 60 s cap included) is reported once, as a clip's is.
     ("host-limits: N1 a classic pet sound's failure is not reported",
      os.path.join(REPO, "src", "dotNet", "AudioOutput.cs"),
