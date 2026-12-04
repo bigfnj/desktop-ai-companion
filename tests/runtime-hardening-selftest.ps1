@@ -766,6 +766,16 @@ function Get-MethodBody {
     return $Source.Substring($start, $next - $start)
 }
 
+# A host that records a hotkey and then falls through would still register it on the user's desktop.
+$fa89Registrar = Get-MethodBody (Remove-LineComments $petHostSource) 'internal IDisposable RegisterHotkey(string combo, Action onPressed, out int win32Error, out string refusal)'
+$fa89ParseRefusal = 'if\s*\(!HotkeyListener\.TryParse\(combo, out modifiers, out key\)\)\s*\{[^{}]*?return new RefusedHotkey\(refusal\);\s*\}'
+$fa89RecordReturn = 'if\s*\(RecordHotkeyForSelfTest != null\)\s*return TrackHotkey\(RecordHotkeyForSelfTest\(_initialisingModuleId, combo\)\);'
+$fa89Dispatch = [regex]::Match($fa89Registrar, $fa89ParseRefusal + '\s*' + $fa89RecordReturn)
+$fa89FirstListener = [regex]::Match($fa89Registrar, '\bnew\s+HotkeyListener\s*\(')
+Assert-True ($fa89Dispatch.Success -and $fa89FirstListener.Success -and
+    $fa89Dispatch.Index + $fa89Dispatch.Length -le $fa89FirstListener.Index) (
+    'F-A89 hotkey recorder returns before native registration')
+
 # A RevealsPath action is scoped to the OWNING MODULE's storage, and the lookup's answer is what
 # gets used. The decision (RevealRootFor) and the attribution (CompanionHost.ModuleOwningPane) are
 # both covered by real assertions in --wpf-options-selftest and --module-host-selftest; the three

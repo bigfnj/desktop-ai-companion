@@ -1571,10 +1571,27 @@ namespace DesktopAICompanion.Plugins
                 return ok;
             }
 
-            var real = new CompanionHost(null);
+            var liveRemembranceHotkeys = new List<string>();
+            Func<string, string, Action> recordHotkey = (moduleId, combo) =>
+            {
+                if (!string.Equals(moduleId, "remembrance", StringComparison.OrdinalIgnoreCase)) return delegate { };
+                liveRemembranceHotkeys.Add(combo);
+                return () => liveRemembranceHotkeys.Remove(combo);
+            };
+            var real = CompanionHost.ForPaneAttribution(recordHotkey);
+            if (!Check(sb, "PANE_HOTKEY_RECORDER_ATTACHED before loading any module",
+                ReferenceEquals(real.RecordHotkeyForSelfTest, recordHotkey))) return false;
+
+            bool bundledRemembrance = Directory.Exists(Path.Combine(modulesRoot, "remembrance"));
             using (var loader = new ModuleHost())
             {
                 loader.LoadFrom(modulesRoot, real, delegate { });
+                if (bundledRemembrance)
+                    ok &= Check(sb, "Remembrance requested Ctrl+Alt+R and Ctrl+Alt+S through the pane fixture registrar",
+                        HasModule(loader, "remembrance") && liveRemembranceHotkeys.Contains("Ctrl+Alt+R") &&
+                        liveRemembranceHotkeys.Contains("Ctrl+Alt+S"));
+                else
+                    sb.AppendLine("SKIP: no bundled Remembrance module for the pane fixture hotkey checks");
                 ok &= Check(sb, "a real host received at least one module pane", real.OptionsPanes.Count >= 1);
                 var owners = new List<string>();
                 foreach (OptionsPane p in real.OptionsPanes) owners.Add(real.ModuleOwningPane(p));
@@ -1622,6 +1639,9 @@ namespace DesktopAICompanion.Plugins
                 ok &= Check(sb, "a handler that throws does not starve the subscribers after it", secondRan);
 
                 loader.ShutdownAll(delegate { });
+                if (bundledRemembrance)
+                    ok &= Check(sb, "Remembrance released its recorded hotkeys at shutdown",
+                        liveRemembranceHotkeys.Count == 0);
             }
             return ok;
         }
