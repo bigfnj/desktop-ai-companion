@@ -79,9 +79,6 @@ def interrupt_wait(shell, helper):
     from mutation_desktop_lock import session_mutex
 
     name = "Local\\DesktopAICompanion.Test.CtrlC-" + uuid.uuid4().hex
-    startup = subprocess.STARTUPINFO()
-    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow = subprocess.SW_HIDE
     with tempfile.TemporaryDirectory(prefix="desktop-cancel-") as folder, session_mutex(name, 1) as held:
         if not held:
             raise RuntimeError("Could not acquire the private fixture mutex")
@@ -90,8 +87,7 @@ def interrupt_wait(shell, helper):
         script.write_text(PROBE, encoding="utf-8-sig")
         env = dict(os.environ, TEMP=folder, TMP=folder)
         args = [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), str(helper), name]
-        with subprocess.Popen(args, cwd=root, env=env, startupinfo=startup,
-                              creationflags=subprocess.CREATE_NEW_CONSOLE) as proc:
+        with subprocess.Popen(args, cwd=root, env=env, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
             try:
                 if not saw_marker(proc, root / "wait-1", 10):
                     error = root / "probe-error"

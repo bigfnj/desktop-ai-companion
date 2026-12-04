@@ -392,6 +392,7 @@ class PowerShellDesktopResourceTests(unittest.TestCase):
                             while proc.poll() is None and not started.exists() and time.monotonic() < deadline:
                                 time.sleep(0.02)
                             self.assertFalse(started.exists(), f"{launcher} launched its child while Python held {flag}")
+                            self.assertIsNotNone(proc.poll(), f"{launcher} did not report its 1s desktop mutex timeout")
                             error = finish(proc)
                             self.assertEqual(proc.returncode, 7, error)
                             self.assertIn(f"Timed out after 1s waiting for desktop resource {name} for {flag}.", error)
