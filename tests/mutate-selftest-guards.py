@@ -45,6 +45,7 @@ Restore is byte-exact from a copy read into memory first, never from git.
 
 import argparse
 from mutation_caseplan import add_selection_arguments, plan_arguments
+from mutation_desktop_lock import session_mutex
 from mutation_artefacts import ArtefactWatch, artifact_sha256, os_error_text
 import hashlib
 import io
@@ -36737,7 +36738,26 @@ def documents_watch_notice():
             "listed again; it reads %s now" % (DOCUMENTS_REMEMBRANCE, folder_footprint(DOCUMENTS_REMEMBRANCE)[1]))
 
 
+def desktop_resource(flag):
+    if flag == "--aibrain-selftest":
+        return r"Local\DesktopAICompanion.SelfTest.CtrlAltF24"
+    env = CHILD_ENV if CHILD_ENV is not None else os.environ
+    if flag in ("--module-selftest=blinkingled", MODULE_SELFTESTS) and not real_input_withheld(env):
+        return r"Local\DesktopAICompanion.SelfTest.ScrollLock"
+    return None
+
+
 def watched_selftest(flag, marker):
+    # Shards and catalogue halves run in different checkouts with private TEMP folders.
+    # Wait before opening the Documents watch or starting the self-test's timing budget.
+    resource = desktop_resource(flag)
+    with session_mutex(resource, BACKSTOP_SECONDS) as acquired:
+        if not acquired:
+            return None, "timed out waiting for desktop resource %s (%s)" % (resource, flag), None
+        return _run_watched_selftest(flag, marker)
+
+
+def _run_watched_selftest(flag, marker):
     """(report, code, leak): selftest() inside the Documents watch. leak is None when nothing changed and all was seen."""
     watch = DocumentsWatch(DOCUMENTS_REMEMBRANCE) if DOCUMENTS_REMEMBRANCE is not None else None
     leak = None

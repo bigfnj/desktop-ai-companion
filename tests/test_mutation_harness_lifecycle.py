@@ -10,8 +10,7 @@ runner script was killed and the host it started kept running. N-bd-w4-agentflow
 "(+1 other failures)", the host's restatement of the module's verdict. N-bd-w7-aibrain-1-03: a FAIL detail quoting a
 check mark ended a run whose stdout was redirected in cp1252.
 
-Synthetic files under a temporary folder only: no product file is read or written and nothing is built. The process
-check starts one synthetic child of this interpreter and stops it by its process ID alone.
+These checks use private scratch folders and harmless child processes. They do not build or launch the product.
 """
 
 import contextlib
@@ -42,6 +41,51 @@ def load(name):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+# A harmless command with the host's marker contract. The owner of hold controls its exit.
+CATALOGUE_PROBE = r"""
+from pathlib import Path
+import sys
+import time
+
+root = Path(sys.argv[1])
+(root / "launched").write_text(sys.argv[2], encoding="utf-8")
+deadline = time.monotonic() + 30
+while (root / "hold").exists():
+    if time.monotonic() >= deadline:
+        raise RuntimeError("The test did not release the holder.")
+    time.sleep(0.02)
+(root / "marker.txt").write_text("RESULT=PASS\n", encoding="utf-8")
+"""
+
+
+def _catalogue_probe(harness, flag, folder, suffix, lock_timeout):
+    """Run the real catalogue launcher and subprocess capture against a harmless command."""
+    acquire = harness.session_mutex
+    run = harness.run_bytes
+    env = dict(os.environ, TEMP=folder, TMP=folder, DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT="1")
+
+    def private_mutex(name, timeout):
+        return acquire(name + "." + suffix if name else None, lock_timeout)
+
+    def launch(argv, **kwargs):
+        return run([sys.executable, "-I", "-c", CATALOGUE_PROBE, folder, argv[1]], **kwargs)
+
+    with patch.object(harness, "session_mutex", side_effect=private_mutex), \
+         patch.object(harness, "DOCUMENTS_REMEMBRANCE", None), \
+         patch.object(harness, "RUN_TEMP", folder), \
+         patch.object(harness, "CHILD_ENV", env), \
+         patch.object(harness, "BASELINE_SECONDS", {}), \
+         patch.object(harness, "run_bytes", side_effect=launch):
+        return harness.watched_selftest(flag, "marker.txt")
+
+
+def _hold_catalogue_probe(folder, suffix):
+    result = _catalogue_probe(load("mutate-selftest-guards"), "--aibrain-selftest", folder, suffix, 15)
+    if result != ("RESULT=PASS\n", 0, None):
+        raise RuntimeError("The holder failed: %r" % (result,))
+
 
 
 class SimulatedKill(BaseException):
@@ -103,6 +147,54 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.harness = load("mutate-selftest-guards")
+
+    @unittest.skipUnless(os.name == "nt", "The hotkey and its named mutex belong to a Windows session.")
+    def test_mutate_selftest_guards_serializes_the_aibrain_hotkey_across_processes(self):
+        import multiprocessing
+        import uuid
+
+        context = multiprocessing.get_context("spawn")
+        suffix = uuid.uuid4().hex
+        with tempfile.TemporaryDirectory() as held, tempfile.TemporaryDirectory() as contender:
+            hold = Path(held, "hold")
+            hold.touch()
+            process = context.Process(target=_hold_catalogue_probe, args=(held, suffix))
+            process.start()
+            try:
+                deadline = time.monotonic() + 30
+                while process.is_alive() and not Path(held, "launched").exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(Path(held, "launched").exists(), "The first command did not start.")
+
+                # Check contention immediately while the first command waits for us to release it.
+                report, why, leak = _catalogue_probe(self.harness, "--aibrain-selftest", contender, suffix, 0)
+                self.assertIsNone(report, "mutate-selftest-guards.py launched a second process sharing Ctrl+Alt+F24")
+                self.assertIn("CtrlAltF24", why)
+                self.assertIsNone(leak)
+                self.assertFalse(Path(contender, "launched").exists())
+                other = _catalogue_probe(self.harness, "--module-selftest=aibrain", contender, suffix, 0)
+                self.assertEqual(other, ("RESULT=PASS\n", 0, None))
+                self.assertEqual(Path(contender, "launched").read_text(encoding="utf-8"), "--module-selftest=aibrain")
+            finally:
+                hold.unlink()
+                process.join(10)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(5)
+            self.assertEqual(process.exitcode, 0)
+            after = _catalogue_probe(self.harness, "--aibrain-selftest", contender, suffix, 0)
+            self.assertEqual(after, ("RESULT=PASS\n", 0, None))
+            self.assertEqual(Path(contender, "launched").read_text(encoding="utf-8"), "--aibrain-selftest")
+
+    def test_mutate_selftest_guards_covers_both_real_scroll_lock_routes(self):
+        harness = self.harness
+        flags = ("--module-selftest=blinkingled", harness.MODULE_SELFTESTS)
+        with patch.object(harness, "CHILD_ENV", {}):
+            names = [harness.desktop_resource(flag) for flag in flags]
+            self.assertIsNotNone(names[0], "mutate-selftest-guards.py did not serialize real Scroll Lock input")
+            self.assertEqual(names[0], names[1], "mutate-selftest-guards.py missed the nested module runner")
+        with patch.object(harness, "CHILD_ENV", {harness.NO_REAL_INPUT_VARIABLE: " 1 "}):
+            self.assertEqual([harness.desktop_resource(flag) for flag in flags], [None, None])
 
     def test_guards_a_hard_kill_mid_case_is_repaired_by_the_next_run(self):
         harness = self.harness
