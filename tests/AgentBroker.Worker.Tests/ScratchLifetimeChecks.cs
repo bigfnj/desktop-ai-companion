@@ -18,7 +18,7 @@ internal static class ScratchLifetimeChecks
         var start = new ProcessStartInfo("dotnet")
         {
             UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8,
         };
         start.ArgumentList.Add(typeof(ScratchLifetimeChecks).Assembly.Location);
         start.ArgumentList.Add("--scratch-audit-holder");
