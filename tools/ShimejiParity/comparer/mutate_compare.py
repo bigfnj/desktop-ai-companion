@@ -665,8 +665,13 @@ CASES += (
      'if type(t) is not int or t < 0', 'if not isinstance(t, int) or t < 0',
      "false input tick: ('exact', None)", "exact", None),
     ("audit-1150 scenario-kinds: boolean total ticks are an integer", "Scenario integer ticks",
-     'if type(s["ticks"]) is not int or s["ticks"] < 0:', 'if not isinstance(s["ticks"], int) or s["ticks"] < 0:',
+     'if type(s["ticks"]) is not int or s["ticks"] < 0 or', 'if not isinstance(s["ticks"], int) or s["ticks"] < 0 or',
      "true ticks: ('unjudgeable', 'tick-count-mismatch')", "unjudgeable", "tick-count-mismatch"),
+    # The A4 residue (lead review of 1201-a1150-tools): the host reads ticks with TryGetInt32, so ticks past Int32 are
+    # refused there; without the bound the comparer judged them.
+    ("audit-1150 scenario-kinds: ticks past Int32 are judged", "Scenario integer ticks",
+     ' or s["ticks"] > 2**31 - 1:', ':',
+     "ticks past Int32: ('unjudgeable', 'tick-count-mismatch')", "unjudgeable", "tick-count-mismatch"),
     # ---- lane bl/a ----
     ("bl-a P3-C: ignore a wrong host engine when its EXE is unreadable", "P3-C artifact binding",
      'if owner == runtime and evidence[key]["matched"] is False:',

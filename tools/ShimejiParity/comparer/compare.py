@@ -440,8 +440,10 @@ def validate_scenario(s):
     if not isinstance(s["screens"], list) or not s["screens"]:
         bad("screens is not a list of one or more screens")
     # A tick is a JSON integer, never a boolean, which Python counts as an int (audit-1150 A4): the host's ScenarioInvalid
-    # requires a JSON number for both (ParityRun.cs, Integer), and a false event tick earned an exact verdict here.
-    if type(s["ticks"]) is not int or s["ticks"] < 0:
+    # requires a JSON number for both (ParityRun.cs, Integer), and a false event tick earned an exact verdict here. That
+    # Integer is JsonElement.TryGetInt32, so the host also refuses ticks past 2147483647, which this accepted and judged
+    # (the A4 residue); an event tick may not exceed ticks, so the one bound covers both.
+    if type(s["ticks"]) is not int or s["ticks"] < 0 or s["ticks"] > 2**31 - 1:
         bad("ticks is not a non-negative integer")
     if not isinstance(s["rng"], dict) or s["rng"].get("kind") not in ("none", "tape", "splitmix64"):
         bad("rng.kind is not none, tape or splitmix64")
@@ -2922,7 +2924,10 @@ def _scenario_kind_check(name):
             ("false activeWindow tick", {"activeWindow": [{"tick": False, "visible": False}]},
              "activeWindow entry tick False"),
             ("true ticks", {"ticks": True}, "ticks is not a non-negative integer"),
-            ("false ticks", {"ticks": False}, "ticks is not a non-negative integer"))
+            ("false ticks", {"ticks": False}, "ticks is not a non-negative integer"),
+            # Past the host's Int32 (TryGetInt32). No 2147483647 WITNESS: the comparer walks every tick of a run, so a
+            # judged run that long does not finish in a self-test (a probe was killed after 30 s).
+            ("ticks past Int32", {"ticks": 2147483648}, "ticks is not a non-negative integer"))
     else:
         raise ValueError("unknown scenario kind check " + name)
     # WITNESS: integer ticks in both timelines, and both timelines empty, still compare exact.
