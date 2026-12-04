@@ -16,6 +16,7 @@ These checks use private scratch folders and harmless child processes. They do n
 import contextlib
 import hashlib
 import importlib.util
+import inspect
 import io
 import json
 import multiprocessing
@@ -186,6 +187,102 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.harness = load("mutate-selftest-guards")
+
+    def test_guards_child_receives_its_private_data_root_before_launch(self):
+        harness = self.harness
+        key = "DESKTOP_AI_COMPANION_DATA_ROOT"
+        seen = []
+        with tempfile.TemporaryDirectory(prefix="guard-env-", dir=TESTS) as folder:
+            scratch = Path(folder) / "run"
+            scratch.mkdir()
+            parent_data = Path(folder) / "caller"
+            parent_data.mkdir()
+            marker = scratch / "synthetic-marker.txt"
+
+            def capture(command, *, env, **options):
+                self.assertTrue(env.get(key), "missing private child data root")
+                private = Path(env[key])
+                self.assertEqual(private.parent, scratch, "child data must be inside this run")
+                self.assertTrue(private.is_dir() and not list(private.iterdir()))
+                self.assertEqual((env["TEMP"], env["TMP"]), (str(scratch), str(scratch)))
+                self.assertEqual(env[harness.NO_REAL_INPUT_VARIABLE], "1")
+                if command[0] == "powershell.exe":
+                    self.assertIn("SyntheticWindowsPowerShellModules", env["PSModulePath"].split(os.pathsep))
+                    self.assertNotIn("OtherModules", env["PSModulePath"].split(os.pathsep))
+                (private / "synthetic-state").touch()
+                if command[0] == harness.EXE:
+                    marker.write_text("RESULT=PASS\n", encoding="utf-8")
+                seen.append(private)
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch.object(harness.mutation_process, "run_bytes", side_effect=capture), \
+                    patch.object(harness.mutation_process, "run_text", side_effect=capture), \
+                    patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected real child")), \
+                    patch.object(harness, "RUN_TEMP", str(scratch)), patch.object(harness, "BASELINE_SECONDS", {}):
+                for inherited in ({}, {key: str(parent_data)}):
+                    base = {"TEMP": str(scratch), "TMP": str(scratch), harness.NO_REAL_INPUT_VARIABLE: "1",
+                            "PSModulePath": os.pathsep.join(("OtherModules", "SyntheticWindowsPowerShellModules")),
+                            **inherited}
+                    with patch.object(harness, "CHILD_ENV", base.copy()):
+                        self.assertEqual(harness.selftest("--synthetic-guards-test", marker.name), ("RESULT=PASS\n", 0))
+                        self.assertEqual(harness.template_selftest(5)[1], 0)
+                        self.assertEqual(harness.build("synthetic.csproj"), (True, ""))
+                        self.assertEqual(harness.CHILD_ENV, base)
+            self.assertEqual(len(set(seen)), 6)
+            self.assertTrue(all(not path.exists() for path in seen))
+            self.assertEqual(list(parent_data.iterdir()), [])
+
+        # Check the order as well as the captured environment. An assignment below the return is unreachable.
+        source = inspect.getsource(harness.run_isolated_child)
+        before_launch, launch, _ = source.partition("return launch(command, env=child_env, **options)")
+        creation = before_launch.find("with tempfile.TemporaryDirectory(")
+        override = before_launch.find('child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = data_root')
+        self.assertTrue(launch and 0 <= creation < override, "private root must be installed before child launch")
+
+    def test_guards_coretests_uses_private_temp_for_its_unoverridden_layout(self):
+        harness = self.harness
+        with tempfile.TemporaryDirectory(prefix="guard-core-", dir=TESTS) as folder:
+            caller = {"DESKTOP_AI_COMPANION_DATA_ROOT": str(Path(folder) / "parent")}
+            seen = []
+
+            def capture(command, *, env, **options):
+                self.assertNotIn("DESKTOP_AI_COMPANION_DATA_ROOT", env)
+                private = Path(env["TEMP"])
+                self.assertEqual(env["TMP"], str(private))
+                self.assertEqual(private.parent, Path(folder))
+                self.assertTrue(private.is_dir())
+                seen.append(private)
+                return subprocess.CompletedProcess(command, 0, "PASS: synthetic layout\n", "")
+
+            with patch.object(harness, "RUN_TEMP", folder), patch.object(harness, "CHILD_ENV", caller), \
+                    patch.object(harness, "CORETESTS_EXE", __file__), \
+                    patch.object(harness.mutation_process, "run_text", side_effect=capture), \
+                    patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected real child")):
+                self.assertEqual(harness.coretests(5), ("PASS: synthetic layout\nRESULT=PASS\n", 0))
+            self.assertEqual(len(seen), 1)
+            self.assertFalse(seen[0].exists())
+            self.assertIn("DESKTOP_AI_COMPANION_DATA_ROOT", caller)
+
+    def test_guards_child_cleanup_on_failure_and_refusal_without_run_scratch(self):
+        harness = self.harness
+        with tempfile.TemporaryDirectory(prefix="guard-clean-", dir=TESTS) as folder, \
+                patch.object(harness, "CHILD_ENV", {}):
+            seen = []
+
+            def fail(command, **options):
+                private, = Path(folder).iterdir()
+                (private / "synthetic-state").touch()
+                seen.append(private)
+                raise subprocess.TimeoutExpired(command, 1)
+
+            with patch.object(harness, "RUN_TEMP", folder), self.assertRaises(subprocess.TimeoutExpired):
+                harness.run_isolated_child(fail, ["synthetic"])
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(list(Path(folder).iterdir()), [])
+            with patch.object(harness, "RUN_TEMP", str(Path(folder) / "missing")), self.assertRaises(FileNotFoundError):
+                harness.run_isolated_child(self.fail, ["must never launch"])
+            with patch.object(harness, "RUN_TEMP", None), self.assertRaisesRegex(RuntimeError, "initialized run scratch"):
+                harness.run_isolated_child(self.fail, ["must never launch"])
 
     @unittest.skipUnless(os.name == "nt", "The hotkey and its named mutex belong to a Windows session.")
     def test_mutate_selftest_guards_serializes_the_aibrain_hotkey_across_processes(self):

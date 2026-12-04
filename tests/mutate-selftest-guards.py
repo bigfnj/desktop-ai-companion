@@ -55,7 +55,9 @@ import shutil
 import stat
 import struct
 import subprocess
-from mutation_process import run_bytes, run_text, read_utf8_marker, utf8_stdio
+import tempfile
+import mutation_process
+from mutation_process import read_utf8_marker, utf8_stdio
 from mutation_journal import JournalError, RestoreJournal, journal_path, repaired_loaded_module
 import sys
 import time
@@ -317,7 +319,7 @@ GUIDE_WAITING_SECTION_END = (
 AGENTBROKER_SETUP = os.path.join(REPO, "modules", "AgentBroker", "AgentClientSetup.cs")
 AGENTBROKER_FIREWALL = os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Firewall.cs")
 
-TEMP = os.environ.get("TEMP", ".")
+TEMP = os.path.abspath(os.environ.get("TEMP", "."))
 # One private TEMP per harness run, created in main() and handed to every child through its environment
 # (Path.GetTempPath() reads TMP, then TEMP). Deleted at the end: the SelfTestScratch sweep inside the child
 # now sweeps THIS directory rather than the real %TEMP%, so nothing else would collect it.
@@ -36745,6 +36747,11 @@ CASES += (
      b"!(ex.InnerException is TimeoutException))",
      FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
      "catalog listing: cancellation without a token clears the selection and shows the failure"),
+    ("F-A86: the guards child inherits the calling shell's application data root",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'            child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = data_root\n',
+     b'            pass\n',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_child_receives_its_private_data_root_before_launch"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
@@ -37118,7 +37125,7 @@ def documents_watch_selfcheck(scratch):
         locked = os.path.join(documents, "Remembrance", "locked")
         os.makedirs(locked)
         write_text(os.path.join(locked, "inside.dat"), "unseen")
-        proc = subprocess.run(["icacls", locked, "/deny", account + ":(RD)"], capture_output=True)
+        proc = run_isolated_child(subprocess.run, ["icacls", locked, "/deny", account + ":(RD)"], capture_output=True)
         if proc.returncode != 0:
             raise OSError("icacls could not deny listing on the scratch subfolder (exit %d)" % proc.returncode)
 
@@ -37156,7 +37163,7 @@ def documents_watch_selfcheck(scratch):
         finally:
             locked = os.path.join(documents, "Remembrance", "locked")
             if os.path.isdir(locked):
-                subprocess.run(["icacls", locked, "/remove:d", account], capture_output=True)
+                run_isolated_child(subprocess.run, ["icacls", locked, "/remove:d", account], capture_output=True)
     shutil.rmtree(scratch, ignore_errors=True)
     return failed
 
@@ -37183,6 +37190,30 @@ def write(path, data):
 # test_GUARDS_CARRYOVER_BUILD_PASSES_RELEASE_PUBLICATION_PROPERTIES (tests/test_mutation_pattern_checks.py) holds this list
 # equal to build.ps1's -p: entries.
 RELEASE_PUBLICATION_PROPERTIES = ("-p:EnableSourceLink=false", "-p:EmbedUntrackedSources=false", "-p:EmbedAllSources=false")
+
+
+def run_isolated_child(launch, command, *, env=None, **options):
+    """Give this process its own app data while preserving the run-level marker directory."""
+    base_env = CHILD_ENV if env is None else env
+    if not RUN_TEMP or base_env is None:
+        raise RuntimeError("The guards child requires an initialized run scratch directory.")
+    with tempfile.TemporaryDirectory(prefix="d-", dir=os.path.abspath(RUN_TEMP)) as data_root:
+        child_env = dict(base_env)
+        if command == [CORETESTS_EXE]:
+            # The anchored legacy-settings check needs the default checkout layout.
+            child_env.pop("DESKTOP_AI_COMPANION_DATA_ROOT", None)
+            child_env["TEMP"] = child_env["TMP"] = data_root
+        else:
+            child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = data_root
+        return launch(command, env=child_env, **options)
+
+
+def run_text(command, **options):
+    return run_isolated_child(mutation_process.run_text, command, **options)
+
+
+def run_bytes(command, **options):
+    return run_isolated_child(mutation_process.run_bytes, command, **options)
 
 
 def build(csproj):
@@ -37298,15 +37329,9 @@ def coretests(timeout):
     """
     if not os.path.isfile(CORETESTS_EXE):
         return None, "CoreTests exe is missing: " + CORETESTS_EXE
-    # WITHOUT the data-root override, on purpose. CoreTests writes only under its own directory in
-    # TEMP (which CHILD_ENV already redirects) and never touches the real data root, and its
-    # current-directory-independence group has two arms: the one with content -- the anchored
-    # legacy-settings list -- runs only when DESKTOP_AI_COMPANION_DATA_ROOT is unset, exactly as CI
-    # runs it. A harness that inherited the override from an isolated shell would score the F383
-    # mutation SURVIVED against the empty arm.
-    env = dict(CHILD_ENV)
-    env.pop("DESKTOP_AI_COMPANION_DATA_ROOT", None)
-    proc = run_text([CORETESTS_EXE], capture_output=True, timeout=timeout, env=env)
+    # run_isolated_child gives CoreTests private TEMP and clears the data-root override
+    # so its current-directory test checks both anchored legacy paths (F383).
+    proc = run_text([CORETESTS_EXE], capture_output=True, timeout=timeout, env=CHILD_ENV)
     lines = (proc.stdout or "").splitlines()
     in_failures = False
     for line in (proc.stderr or "").splitlines():
