@@ -12,6 +12,18 @@ function Assert-HarnessSummary([string[]]$Output, [string]$Name, [string]$Summar
     return $count
 }
 
+function Assert-WorkerExistingSuiteCount([string[]]$Output, $Expected) {
+    if (($Expected -isnot [int] -and $Expected -isnot [long]) -or $Expected -lt 1) {
+        throw 'HarnessOutput.ps1: agentbroker-pin-existing-counts.json must give Worker a positive integer.'
+    }
+    $markers = @($Output | Where-Object { $_ -clike 'WORKER_EXISTING_SUITE_ASSERTIONS*' })
+    $expectedMarker = "WORKER_EXISTING_SUITE_ASSERTIONS=$Expected"
+    if ($markers.Count -ne 1 -or $markers[0] -cne $expectedMarker) {
+        $observed = if ($markers.Count) { $markers -join ', ' } else { '<missing>' }
+        throw "HarnessOutput.ps1: agentbroker-pin-existing-counts.json expects exactly one $expectedMarker, observed $observed."
+    }
+}
+
 function Get-ModuleAssertionCount([string[]]$Lines, [string]$Id, [int]$Minimum = 0) {
     # Host convention checks are deliberately excluded from the module's own evidence.
     $tag = '^\s*\[' + [regex]::Escape($Id) + '\]\s*'

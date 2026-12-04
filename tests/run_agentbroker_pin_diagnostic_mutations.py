@@ -168,10 +168,10 @@ def mutation_artifact(source: str) -> str:
 # runs, asserts which startup cleanup failed; --existing-tests-only measured 987 (exit 0, 131 s) on the lane's build.
 # 987 -> 988 (same lane, N-bd-int-w3-31): ScratchLifetimeChecks asserts a throwing ToolFixture constructor removes its scratch;
 # --existing-tests-only measured 988 (exit 0) on the lane's build.
-# The worker's existing-suite cut now runs 48 Codex provenance checks and two late-directory checks
-# (RUNTIME_DIRECTORY_LATE_WITNESS and RUNTIME_DIRECTORY_DRAIN_JOINS_HELD_WRITER). Measured 1038.
-# The broker API lane's baseline and restored --existing-tests-only runs both reported 1065.
-EXISTING_COUNTS = {"worker": 1065, "desktop": 157}
+# The 48 Codex provenance checks and two late-directory checks brought the existing subset to 1038.
+# The broker API lane measured 1065. The post-1.15.0 --existing-tests-only run measured 1066.
+# Test-AgentBroker.ps1 checks the full Worker's existing-suite marker against the same pin.
+EXISTING_COUNTS = json.loads(Path(__file__).with_name("agentbroker-pin-existing-counts.json").read_text(encoding="utf-8"))
 FOCUSED_COUNTS = {"worker": 92, "desktop": 23}  # desktop 15 -> 23: installed-version image-mismatch witnesses and layout controls
 CLAUDE_SCENARIOS = ("early-reject", "unsupported-version", "hash-mismatch", "mixed", "recovery", "bounded-snapshot")
 

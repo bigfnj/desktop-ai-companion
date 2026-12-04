@@ -341,6 +341,10 @@ foreach ($harness in $harnesses) {
         foreach ($line in $output) { Write-Host $line }
         if ($harnessExit -ne 0) { throw "Harness failed (exit $harnessExit)." }
         $assertions += Assert-HarnessSummary $output $harness.Name $harness.Summary $assertionFloors[$harness.Name]
+        if ($harness.Name -ceq 'Worker') {
+            $pins = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'agentbroker-pin-existing-counts.json') | ConvertFrom-Json
+            Assert-WorkerExistingSuiteCount $output $pins.worker
+        }
     }
     catch { $failures.Add($harness.Name + ': ' + $_.Exception.Message) }
 }

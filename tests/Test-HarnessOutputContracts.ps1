@@ -21,6 +21,14 @@ Refuses { Assert-HarnessSummary @('PASS: unrelated') 'synthetic' $pattern 40 } '
 foreach ($line in @('FAIL: synthetic','RESULT=FAIL','SKIP: synthetic')) {
     Refuses { Assert-HarnessSummary @('RESULT=PASS assertions=40',$line) 'synthetic' $pattern 40 } 'HARNESS_FAILURE_OR_SKIP_REFUSED'
 }
+$marker = 'WORKER_EXISTING_SUITE_ASSERTIONS=40'
+Assert-WorkerExistingSuiteCount @('PASS: other', $marker, 'RESULT=PASS assertions=41') 40
+$checks++
+Refuses { Assert-WorkerExistingSuiteCount @('RESULT=PASS assertions=40') 40 } 'WORKER_EXISTING_MARKER_REQUIRED'
+Refuses { Assert-WorkerExistingSuiteCount @($marker, $marker) 40 } 'WORKER_EXISTING_DUPLICATE_REFUSED'
+Refuses { Assert-WorkerExistingSuiteCount @($marker, 'WORKER_EXISTING_SUITE_ASSERTIONS=invalid') 40 } 'WORKER_EXISTING_MALFORMED_DUPLICATE_REFUSED'
+Refuses { Assert-WorkerExistingSuiteCount @('WORKER_EXISTING_SUITE_ASSERTIONS=41') 40 } 'WORKER_EXISTING_STALE_PIN_REFUSED'
+Refuses { Assert-WorkerExistingSuiteCount @($marker) 40.1 } 'WORKER_EXISTING_PIN_INTEGER_REQUIRED'
 $hostOnly = @('PASS: module loaded','PASS: registrations disposed','RESULT=PASS')
 Check ((Get-ModuleAssertionCount $hostOnly 'agentbroker') -eq 0) 'MODULE_HOST_ASSERTIONS_DO_NOT_COUNT'
 Check ((Get-ModuleAssertionCount ($hostOnly + '  [other] PASS: different module') 'agentbroker') -eq 0) 'MODULE_FOREIGN_ASSERTIONS_DO_NOT_COUNT'
