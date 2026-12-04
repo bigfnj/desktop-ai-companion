@@ -304,6 +304,20 @@ JOURNAL = None
 # (name, source file, find, replace, csproj to build, artifact that must advance,
 #  flag, marker, fragment of the assertion that must fail)
 CASES = (
+    ("a1150-fortunes: treat a retired listing as a network failure",
+     FORTUNES_MODULE, b"clickedListing?.IsCanceled == true", b"clickedListing?.IsCanceled == false",
+     FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "catalog listing: retiring a pending click preserves the offered pack, selection and hint"),
+    ("a1150-fortunes: treat an HTTP timeout as a retired click",
+     FORTUNES_MODULE, b"ex.CancellationToken.IsCancellationRequested && !(ex.InnerException is TimeoutException))",
+     b"ex.CancellationToken.IsCancellationRequested)",
+     FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "catalog listing: an HTTP timeout on a bound click still shows its network failure"),
+    ("a1150-fortunes: omit occupied pack files from the failure total",
+     FORTUNES_MODULE, b"rejectedId + emptyPayload + malformed + threw + leftOnDisk;",
+     b"rejectedId + emptyPayload + malformed + threw;",
+     FORTUNES_CSPROJ, FORTUNES_DLL, "--module-selftest=fortunes", "dp-module-fortunes-selftest.txt",
+     "pack download: the first pack left on disk is counted as a failure in the batch log"),
     # ---- lane bl/a ----
     ("bl-a trace diagnostics: hide all input-side shares [trace-path spellings]",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityTracePaths.cs"),

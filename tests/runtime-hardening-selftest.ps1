@@ -5008,7 +5008,7 @@ Assert-True ($watchPattern.Groups[1].Value -ceq $loaderPattern.Groups[1].Value -
 # red block, and answers nothing beside the button; the module self-test now drives a fetch that throws, and this
 # stays as the second layer on the catch's shape: its ARGUMENT and its empty answer are asserted, and the old blanket
 # prefix is gone from the method; comment-stripped, method-scoped, -cmatch.
-$catalogCheckBody = Get-MethodBody $fortunesIndexCode 'private async Task<string> ShowPackListingAsync(Task<CatalogListing> clickedListing)' $indexStops
+$catalogCheckBody = Get-MethodBody $fortunesIndexCode 'internal async Task<string> ShowPackListingAsync(Task<CatalogListing> clickedListing)' $indexStops
 Assert-True ($catalogCheckBody.Length -gt 0) 'CheckPacksOnlineAsync exists and could be sliced out for its failure wording'
 Assert-True (
     $catalogCheckBody -cmatch 'catch \(Exception ex\)\s*\{\s*ShowCatalogFailure\(ex, DateTime\.Now\);\s*return "";\s*\}' -and

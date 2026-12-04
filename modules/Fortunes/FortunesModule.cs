@@ -1849,7 +1849,7 @@ namespace DesktopAICompanion.FortunesModule
         /// (<see cref="ShowCatalogFailure"/>), so this answers nothing beside the button then.</summary>
         private Task<string> CheckPacksOnlineAsync() { return ShowPackListingAsync(null); }
 
-        private async Task<string> ShowPackListingAsync(Task<CatalogListing> clickedListing)
+        internal async Task<string> ShowPackListingAsync(Task<CatalogListing> clickedListing)
         {
             IHost host = _host;
             if (host == null) return "No host.";
@@ -1890,6 +1890,13 @@ namespace DesktopAICompanion.FortunesModule
                         : (available + (available == 1 ? " pack" : " packs") +
                            " available — tick the ones you want, then “Download selected”.");
                 return notOffered.Length == 0 ? found : found + "\n" + notOffered;
+            }
+            catch (OperationCanceledException ex) when (clickedListing?.IsCanceled == true &&
+                ex.CancellationToken.IsCancellationRequested && !(ex.InnerException is TimeoutException))
+            {
+                // The host retires the click when its pane closes or rebuilds. HttpClient's own
+                // timeout can also cancel its task, but carries a TimeoutException as its cause.
+                return "";
             }
             catch (Exception ex)
             {
@@ -2174,7 +2181,7 @@ namespace DesktopAICompanion.FortunesModule
                 int processed = installed + failed;
                 bool stopped = processed < ids.Count;
                 if (stopped) Log("pack download stopped after " + processed + " of " + ids.Count);
-                Log(DescribeDownload(ids.Count, installed, rejectedId, emptyPayload, malformed, threw, lastCategory));
+                Log(DescribeDownload(ids.Count, installed, rejectedId, emptyPayload, malformed, threw, leftOnDisk, lastCategory));
 
                 if (!stopped || installed > 0)
                 {
@@ -2217,33 +2224,23 @@ namespace DesktopAICompanion.FortunesModule
         }
 
         /// <summary>
-        /// What a download batch actually did, per CAUSE rather than as one total. Pure, so the wording is
-        /// asserted rather than eyeballed.
-        ///
-        /// <para>The reason this is worth a line: the user is told "3 packs failed" and, for three of the
-        /// four ways that happens, nothing else at all. Only the exception branch fills the reason shown
-        /// beside that count, so a catalog id this module refuses to write, a payload the host handed
-        /// back empty (a hash mismatch, a truncated response) and a pack the loader would refuse (F131)
-        /// are indistinguishable from each other and from a disk error — and the status text is gone the
-        /// moment the pane closes, while the log is what goes on the issue.</para>
-        ///
-        /// <para>ONE line per batch, not one per pack: selecting all 158 catalog packs is a normal thing to
-        /// do, and a per-pack line would make a single click the largest thing in the file. Pack ids are
-        /// deliberately absent too — they are the user's content choices, and the counts are what identify
-        /// the fault.</para>
+        /// Summarize the batch for diagnostic reports after the pane closes. Count each failed item
+        /// under one cause, including an existing file left in place. The summary omits pack IDs
+        /// so the user's content choices stay private.
         /// </summary>
         internal static string DescribeDownload(int requested, int installed, int rejectedId,
-            int emptyPayload, int malformed, int threw, string lastCategory)
+            int emptyPayload, int malformed, int threw, int leftOnDisk, string lastCategory)
         {
             string line = "pack download: requested=" + Invariant(requested) +
                           " installed=" + Invariant(installed);
-            int failed = rejectedId + emptyPayload + malformed + threw;
+            int failed = rejectedId + emptyPayload + malformed + threw + leftOnDisk;
             if (failed == 0) return line + " failed=0";
             line += " failed=" + Invariant(failed) +
                     " (rejected-id=" + Invariant(rejectedId) +
                     " empty-payload=" + Invariant(emptyPayload) +
                     " malformed=" + Invariant(malformed) +
-                    " error=" + Invariant(threw) + ")";
+                    " error=" + Invariant(threw) +
+                    " left-on-disk=" + Invariant(leftOnDisk) + ")";
             return string.IsNullOrEmpty(lastCategory) ? line : line + " last=" + lastCategory;
         }
 
