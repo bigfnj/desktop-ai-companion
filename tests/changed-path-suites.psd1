@@ -175,8 +175,9 @@
     # Paths the derivation cannot place, or must not place alone. Select: suite ids, FULL (the full set) or ALWAYS-ONLY
     # (only the suites every range runs). ReadBy: scripts that read the paths in a way no name shows (a glob, a directory
     # walk); every suite that runs one of them is selected. Every rule must match a tracked path, every ReadBy script
-    # must be run by some suite, and every rule says why. Blanket: the rule places a whole file type, so a path it
-    # places alone is one the derivation may have missed; such a path must be listed in BlanketOnly below.
+    # must be run by some suite, and every rule says why. Blanket: the rule places a whole type of file a gate step
+    # reads, so a path it places alone is one the derivation may have missed; such a path must be listed in BlanketOnly
+    # below.
     HandRules = @(
         @{
             Name   = 'the-selection-itself'
@@ -224,12 +225,13 @@
             Reason = 'it reads installer\*.wxs by Get-ChildItem -Filter for the installer source invariants'
         }
         @{
-            # Prose a gate script reads by name is placed by the derivation first; this rule only covers the rest.
-            Name    = 'prose-and-records'
-            Paths   = @('**/*.md', 'docs/**/*.txt', 'docs/**/*.csv', 'docs/images/**')
-            Select  = @('ALWAYS-ONLY')
-            Blanket = $true
-            Reason  = 'documentation, plans and audit records: no gate step reads them by glob (the module watch set excludes *.md), and backlog-criteria, which reads any file a criterion names, runs on every range'
+            # Prose a gate script reads by name is placed by the derivation first; this rule only covers the rest. Not
+            # Blanket: a document no gate step reads cannot cause an under-selection, so a path this rule alone places is
+            # the expected state, not a possible miss (review R2).
+            Name   = 'prose-and-records'
+            Paths  = @('**/*.md', 'docs/**/*.txt', 'docs/**/*.csv', 'docs/images/**')
+            Select = @('ALWAYS-ONLY')
+            Reason = 'documentation, plans and audit records: no gate step reads them by glob (the module watch set excludes *.md), and backlog-criteria, which reads any file a criterion names, runs on every range'
         }
         @{
             Name   = 'installer-artwork'
@@ -266,67 +268,10 @@
         }
     )
 
-    # Paths placed by Blanket rules alone, as recorded when the list was last reviewed. Test-ChangedPathMap.ps1 fails on
-    # any other such path, so a new script, project or document the derivation does not reach is placed on purpose:
-    # derive it (name it from a suite's scripts), give it a hand rule, or add it here.
+    # Paths placed by Blanket rules alone, as recorded when the list was last reviewed. The runner and
+    # Test-ChangedPathMap.ps1 fail on any other such path, so a new script or project the derivation does not reach is
+    # placed on purpose: derive it (name it from a suite's scripts), give it a hand rule, or add it here.
     BlanketOnly = @(
-        'FORTUNE-SHEEP-PLAN.md'
-        'FORTUNE-SOURCES-ASSESSMENT.md'
-        'REMEMBRANCE-PLAN.md'
-        'SECURITY.md'
-        'docs/1.0.0-RENAME-PLAN.md'
-        'docs/FORTUNE-CATEGORIES-PROPOSAL.md'
-        'docs/FORTUNE-SOURCE-TABLE.md'
-        'docs/HISTORY-post-1.0.0.md'
-        'docs/HISTORY-pre-1.0.0.md'
-        'docs/IDEAS.md'
-        'docs/ISSUES-pre-1.0.0.md'
-        'docs/RELEASE-CHECKLIST.md'
-        'docs/VERSIONING.md'
-        'docs/agentbroker-1104-audit-followup.md'
-        'docs/agentbroker-1104-validation.md'
-        'docs/agentbroker-1105-validation.md'
-        'docs/agentbroker-180-validation.md'
-        'docs/agentbroker-claude-title-hook.md'
-        'docs/agentbroker-client-compatibility.md'
-        'docs/agentbroker-client.md'
-        'docs/agentbroker-continuation-2026-10-23.txt'
-        'docs/agentbroker-desktop-reopen.md'
-        'docs/agentbroker-next-validation-20261108.md'
-        'docs/agentbroker-peer-diagnostics.md'
-        'docs/agentflow/README.md'
-        'docs/audits/2026-09-29-findings.csv'
-        'docs/audits/2026-09-29-full-audit.md'
-        'docs/audits/2026-09-30-early-review.md'
-        'docs/audits/2026-09-30-reaudit.md'
-        'docs/audits/2026-10-01-campaign-report.md'
-        'docs/audits/2026-11-06-burndown-ledger.md'
-        'docs/audits/2026-11-06-full-audit-findings.csv'
-        'docs/audits/2026-11-06-full-audit.md'
-        'docs/audits/agentbroker-campaign-dispositions-20261107.md'
-        'docs/audits/agentbroker-certificate-continuity-20261107.md'
-        'docs/audits/agentbroker-postpush-claim-contract-20261107.md'
-        'docs/audits/agentbroker-postpush-core-20261107.md'
-        'docs/audits/agentbroker-postpush-followup-191-20261108.md'
-        'docs/audits/agentbroker-postpush-infrastructure-20261107.md'
-        'docs/audits/agentbroker-postpush-module-20261107.md'
-        'docs/audits/agentbroker-postpush-native-20261107.md'
-        'docs/audits/agentbroker-postpush-tools-20261107.md'
-        'docs/images/agentflow-icon.jpg'
-        'docs/images/showcase.png'
-        'docs/installer-scoped-shutdown.md'
-        'docs/module-authoring.md'
-        'docs/module-ecosystem-roadmap.md'
-        'docs/rights/README.md'
-        'docs/test-artifact-retention.md'
-        'grimoire/01-history-and-lineage.md'
-        'grimoire/02-architecture.md'
-        'grimoire/03-companion-xml-format.md'
-        'grimoire/04-upstream-forks-ecosystem.md'
-        'grimoire/05-glossary-and-faq.md'
-        'grimoire/06-shimeji-runtime.md'
-        'grimoire/README.md'
-        'handoff.md'
         'packaging/Install-LockedWixToolchain.ps1'
         'packaging/New-AgentBrokerIcon.ps1'
         'tests/Measure-AgentBrokerCoordination.ps1'
@@ -337,7 +282,6 @@
         'tests/Test-InstallerCompilerEnvironment.ps1'
         'tests/module-window-soak.ps1'
         'tools/AgentBroker.McpTransportProbe/AgentBroker.McpTransportProbe.csproj'
-        'tools/AgentBroker.McpTransportProbe/README.md'
         'tools/agentbroker/Get-CodexTransportSummary.ps1'
         'tools/agentbroker/Inspect-CodexCodeEngine.ps1'
         'tools/agentbroker/Measure-TestArtifacts.ps1'

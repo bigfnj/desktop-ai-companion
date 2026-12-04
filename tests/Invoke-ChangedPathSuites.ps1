@@ -20,6 +20,13 @@
     selection adds the suites every range runs and each selected suite's prerequisites (the build, for the suites that
     read its output).
 
+    FAIL LOUD on the map's own problems, whatever the range: a tracked path nothing places, a path placed by blanket
+    rules alone that the table's BlanketOnly list leaves out, a pinned (Expect) placement that no longer holds, a
+    degraded derivation, a gate step no suite runs, an unused hand rule, a reader no suite runs. Each is printed as a
+    PATHMAP-PROBLEM line naming its path, rule or step; the selection is unchanged, the selected suites still run, and
+    the run then exits 1. They are the lines tests\Test-ChangedPathMap.ps1's live case fails on, so the lane that causes
+    one is told, not the next person to touch the selector.
+
     The table models tests\run-gate.ps1 and the change-scope and changed-path-map checks. The CI-only steps of
     .github\workflows\build.yml (installer, NuGet packing, CI budget and the rest) are not in it: neither this runner nor
     the gate runs them, and every run says so.
@@ -32,12 +39,15 @@
         PATHMAP-CHANGED <path> -> <suites|FULL (...)|ALWAYS-ONLY>      (the first 200)
         PATHMAP-SUITE <id> selected=<yes|no> why=<text>
         PATHMAP-SELECTED=<ids in gate order>
-    The exit code is 0 for either answer; the answer is the PATHMAP-SCOPE line.
+        PATHMAP-PROBLEM <problem naming its path, rule or step>         (one per problem in the map)
+        PATHMAP-PROBLEMS=<n> <text>                                     (when there is any)
+    The exit code is 0 for either answer (the answer is the PATHMAP-SCOPE line), and 1 when the map has a problem.
 
     Without -ListOnly it runs the selection from the repository root, as run-gate.ps1 does: a partial one suite by suite
     in the gate's order, each judged the way run-gate.ps1 judges it, failures collected and a suite whose prerequisite
     failed reported as not run; the full set by running tests\run-gate.ps1 itself in a child of this PowerShell edition,
-    then the suites the gate does not run. Exit 0 when every selected suite passed, 1 otherwise.
+    then the suites the gate does not run. Exit 0 when every selected suite passed and the map has no problem, 1
+    otherwise; each map problem is also a PATHMAP-FAILURE line.
 
     -PrintMap prints the whole derived map, one tab-separated line per tracked path (exit 1 when the derivation is
     degraded). -Explain <path>[,<path>...] prints how the map places each path, tracked or deleted. Both write nothing.
@@ -117,7 +127,17 @@ if ($null -ne $table) {
     }
 }
 Write-Output ('PATHMAP-SELECTED=' + (@($decision.Selected) -join ','))
-if ($ListOnly) { exit 0 }
+# The map's problems, every one naming its path (review R1). They leave the selection as it is: the selected suites still
+# run, and the run fails after them, so the lane that caused a problem is the one told.
+$problems = @($decision.Problems)
+foreach ($problem in $problems) { Write-Output ('PATHMAP-PROBLEM ' + $problem) }
+if ($problems.Count -gt 0) {
+    Write-Output ('PATHMAP-PROBLEMS=' + $problems.Count + ' this run fails on them; tests/Test-ChangedPathMap.ps1 fails on the same lines, and -Explain <path> shows how a path is placed')
+}
+if ($ListOnly) {
+    if ($problems.Count -gt 0) { exit 1 }
+    exit 0
+}
 
 # WINDOWS POWERSHELL MUST NOT AUTOLOAD PWSH'S MODULES, the block tests\run-gate.ps1 opens with (RA-358), restored below.
 $originalModulePath = $env:PSModulePath
@@ -270,6 +290,7 @@ finally {
 }
 
 Write-Output ('PATHMAP-RAN=' + ($ran -join ','))
+foreach ($problem in $problems) { $failures.Add('the map: ' + $problem) }
 if ($failures.Count -gt 0) {
     Write-Host 'CHANGED-PATH SUITES FAILED:' -ForegroundColor Red
     foreach ($failure in $failures) { Write-Output ('PATHMAP-FAILURE ' + $failure) }

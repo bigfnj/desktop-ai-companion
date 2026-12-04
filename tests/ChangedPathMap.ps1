@@ -49,6 +49,8 @@
     when a placement silently disappears, and only a pinned pair notices.
 
     Nothing is committed: the runner derives the map on every run, and -PrintMap or -Explain shows it to a person.
+    Every decision also lists the map's problems (an unplaced path, an unlisted blanket-only path, a lost pinned
+    placement and the rest of what the check fails on), so the runner fails the lane that causes one.
 
     Windows PowerShell 5.1 and PowerShell 7. Reads files and runs git; writes nothing.
 #>
@@ -1219,7 +1221,8 @@ function ConvertTo-ChangedPathMapText($Map) {
 }
 
 function Get-ChangedPathMapProblems($Map) {
-    # What tests\Test-ChangedPathMap.ps1 fails on, one line each, every one naming its path, rule or step: a degraded
+    # What tests\Test-ChangedPathMap.ps1 fails on and every decision carries (the runner fails on any of them), one line
+    # each, every one naming its path, rule or step: a degraded
     # derivation, a tracked path no rule places, a gate step no suite runs, a hand rule that matches nothing or whose
     # reader no suite runs, a path placed by blanket rules alone that the table does not list, and a pinned placement
     # that no longer holds.
@@ -1312,9 +1315,10 @@ function Resolve-PathMapCommit([string]$RepoRoot, [string]$Name) {
 
 function Get-PathMapRange([string]$RepoRoot, [string]$Base) {
     # -Base resolved, HEAD, and the commits between them, for the runner to print on every run. Warning: -Base is not an
-    # ancestor of the merge-base of HEAD and origin/master (origin/main when there is no master), so the range leaves
-    # out commits the lane made since it branched; a base that is too old only selects more. Note: there is no such
-    # branch here, so the base was not checked. Throws when -Base names no commit.
+    # ancestor of the merge-base of HEAD and origin/master (origin/main when there is no master): inside the lane the
+    # range leaves out commits the lane made since it branched, and off the lane it holds changes the lane did not make.
+    # A base that is too old only selects more. Note: there is no such branch here, so the base was not checked. Throws
+    # when -Base names no commit.
     $baseSha = Resolve-PathMapCommit $RepoRoot $Base
     $headSha = Resolve-PathMapCommit $RepoRoot 'HEAD'
     $countLines = Invoke-PathMapGit $RepoRoot @('rev-list', '--count', ($baseSha + '..' + $headSha))
@@ -1339,8 +1343,17 @@ function Get-PathMapRange([string]$RepoRoot, [string]$Base) {
         if ($null -ne $mergeBase) {
             $answer = Get-PathMapGitExit $RepoRoot @('merge-base', '--is-ancestor', $baseSha, $mergeBase)
             if ($answer -eq 1) {
-                $warning = '-Base ' + $baseSha + ' is not an ancestor of ' + $mergeBase + ', the merge-base of HEAD and ' + $upstreamName +
-                    ', so the range leaves out lane commits; pass the merge-base to test the whole lane'
+                # Inside the lane (an ancestor of HEAD past the merge-base) the range leaves commits out; on another line of
+                # commits it compares against changes the lane did not make, which selects more (review R4).
+                $inLane = Get-PathMapGitExit $RepoRoot @('merge-base', '--is-ancestor', $baseSha, $headSha)
+                if ($inLane -eq 0) {
+                    $warning = '-Base ' + $baseSha + ' is not an ancestor of ' + $mergeBase + ', the merge-base of HEAD and ' + $upstreamName +
+                        ', so the range leaves out lane commits; pass the merge-base to test the whole lane'
+                }
+                else {
+                    $warning = '-Base ' + $baseSha + ' is not on this lane''s history (not an ancestor of HEAD), so the range also holds changes ' +
+                        'the lane did not make and may select more; pass ' + $mergeBase + ', the merge-base of HEAD and ' + $upstreamName
+                }
             }
             elseif ($answer -ne 0) { $warning = 'git merge-base --is-ancestor exited ' + $answer + ', so -Base could not be checked against ' + $upstreamName }
         }
@@ -1376,12 +1389,16 @@ function New-PathMapDecision($Map, [string]$Scope, [string]$Reason) {
         Why      = @{}
         Paths    = (New-Object 'Collections.Generic.List[string]')
         Map      = $Map
+        Problems = @()
     }
 }
 
 function Get-PathMapDecision([string]$RepoRoot, [string]$Base) {
     # Never throws: whatever cannot be decided is the full set, with the reason. The range is read before the map, so the
     # runner prints it whatever the answer, and a full answer for a map reason still lists where each changed path goes.
+    # Problems: what tests\Test-ChangedPathMap.ps1's live case fails on, listed from the map already derived here, so the
+    # lane that causes one is the run that reports it (review R1). They do not change the selection; the runner prints
+    # them and fails after the selected suites.
     $range = $null
     $rangeError = $null
     if (-not [string]::IsNullOrWhiteSpace($Base)) {
@@ -1395,6 +1412,10 @@ function Get-PathMapDecision([string]$RepoRoot, [string]$Base) {
         $decision.Range = $range
         return $decision
     }
+    # Assigned, not wrapped in @(): the function returns its list as one object.
+    $problems = @()
+    try { $problems = Get-ChangedPathMapProblems $map }
+    catch { $problems = @('PROBLEMS-NOT-LISTED the map''s problems could not be listed: ' + $_.Exception.Message) }
     $full = $null
     if ($map.Degraded.Count -gt 0) { $full = 'the map is degraded (' + $map.Degraded.Count + ' problem(s)), first: ' + $map.Degraded[0] }
     elseif ($map.GateGaps.Count -gt 0) { $full = 'the gate and the suite table disagree: ' + $map.GateGaps[0] }
@@ -1405,13 +1426,18 @@ function Get-PathMapDecision([string]$RepoRoot, [string]$Base) {
         try { $changes = Get-PathMapChanges $map.Root $range.Base }
         catch { if ($null -eq $full) { $full = 'the range could not be read: ' + $_.Exception.Message } }
     }
+    # No reason for the full set yet implies the range was read; this holds that, so an edit that breaks it selects the
+    # full set with a reason instead of throwing in Select-PathMapSuites (review R7).
+    if ($null -eq $full -and $null -eq $changes) { $full = 'the range was not read' }
     if ($null -eq $full) {
         $decision = Select-PathMapSuites $map $changes
         $decision.Range = $range
+        $decision.Problems = $problems
         return $decision
     }
     $decision = New-PathMapDecision $map 'full' $full
     $decision.Range = $range
+    $decision.Problems = $problems
     if ($null -ne $range) { $decision.Base = $range.Base }
     if ($null -ne $changes) {
         try { $decision.Paths = (Select-PathMapSuites $map $changes).Paths }

@@ -1,10 +1,9 @@
 name: changed-path-map
 
 # The changed-path map's own check (tests/Test-ChangedPathMap.ps1) under both PowerShell editions, run only when the
-# files that decide the selection change. It is not in tests/run-gate.ps1 (review Q6 of N-tests-changed-path-map-01):
-# its live case derives the map from every tracked file, so in the gate it would fail on any new file the derivation
-# does not reach. Here a new unmapped or blanket-only file shows up at the next change to these paths, or on demand
-# through workflow_dispatch.
+# files that decide the selection change. It is not in tests/run-gate.ps1 (review Q6 of N-tests-changed-path-map-01).
+# A lane that adds an unplaced or unlisted blanket-only file is told by its own tests/Invoke-ChangedPathSuites.ps1 run,
+# which fails on the map's problems whatever the range; this job checks the selector's own rules when they change.
 on:
   push:
     branches: [main, master]

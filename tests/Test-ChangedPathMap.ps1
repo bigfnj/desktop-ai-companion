@@ -9,8 +9,9 @@
     problem: no degraded derivation, no tracked path that maps to no suite (each named, 'UNMAPPED <path>'), no
     disagreement between tests\run-gate.ps1 and the suite table, no hand rule that matches nothing or whose reader no
     suite runs, no path placed by blanket rules alone that the table's BlanketOnly list leaves out, and every Expect
-    placement still holding. It also lists every path placed by blanket rules alone, listed or not. One CASE line;
-    every problem is printed above it.
+    placement still holding. The problems are read from the decision the runner makes (-Base HEAD), so a repository
+    this case passes is one the runner does not fail. It also lists every path placed by blanket rules alone, listed
+    or not. One CASE line; every problem is printed above it.
 
     FIXTURE. A real git repository under artifacts\ (gitignored), built so that each rule is the only way one file is
     placed: projects with a folder they own, a reference, a payload reference, an explicit include, an Import, an
@@ -29,13 +30,14 @@
     'powershell.exe -File' checks Windows PowerShell 5.1 and 'pwsh -File' checks PowerShell 7. No case runs a real
     suite: the fixture's suites are one-line scripts and its gate prints a marker.
 
-    Prints the SHA-256 of the library and the runner it loaded (a mutation run proves which copy it judged), one
-    'CASE <id> PASS|FAIL' line per case, and 'ChangedPathMapChecks=<n> failed=<m>'. Throws after the last case when any
-    failed, and removes the scratch repository either way.
+    Prints the SHA-256 of the library, the runner and this file as loaded (a mutation run proves which copy it judged),
+    one 'CASE <id> PASS|FAIL' line per case, and 'ChangedPathMapChecks=<n> failed=<m>'. Throws after the last case when
+    any failed, and removes the scratch repository either way.
 
     -Library and -Runner point at other copies (a mutation run hands in a mutant). -LiveOnly and -FixtureOnly run one
     half; -RepoRoot points the live half at another repository (the fixture's coverage case runs this file that way).
-    -Only runs the named fixture cases, for iterating; a real run takes them all.
+    -Only runs the named fixture cases, for iterating; a real run takes them all. A name that matches no case fails the
+    run, naming it, so a mistyped filter cannot pass having checked nothing.
 
 .EXAMPLE
     pwsh -NoProfile -File tests/Test-ChangedPathMap.ps1
@@ -65,6 +67,7 @@ foreach ($required in @($Library, $Runner)) {
 }
 # -File passes 'a,b' as one string.
 $Only = @($Only | ForEach-Object { $_.Split(',') } | Where-Object { $_ })
+if ($LiveOnly -and $Only.Count -gt 0) { throw 'Test-ChangedPathMap.ps1: -Only names fixture cases, and -LiveOnly runs none of them' }
 . $Library
 . (Join-Path $PSScriptRoot 'OwnedTestTree.ps1')
 
@@ -77,6 +80,7 @@ function Get-FileSha256([string]$Path) {
 }
 Write-Output ('LIBRARY=' + $Library + ' SHA256=' + (Get-FileSha256 $Library))
 Write-Output ('RUNNER=' + $Runner + ' SHA256=' + (Get-FileSha256 $Runner))
+Write-Output ('TEST=' + $PSCommandPath + ' SHA256=' + (Get-FileSha256 $PSCommandPath))
 Write-Output ('EDITION=' + $edition)
 
 $caseCount = 0
@@ -97,13 +101,15 @@ function Write-CaseResult([string]$Id, [string[]]$Problems, [string]$Observed) {
 if (-not $FixtureOnly) {
     $liveProblems = @()
     try {
+        # The decision the runner makes for -Base HEAD, so the problems are the ones a lane run would fail on (review R1).
         $deriveWatch = [Diagnostics.Stopwatch]::StartNew()
-        $liveMap = Get-ChangedPathMap $RepoRoot
+        $liveDecision = Get-PathMapDecision $RepoRoot 'HEAD'
         $deriveWatch.Stop()
+        $liveMap = $liveDecision.Map
+        if ($null -eq $liveMap) { throw ('the decision holds no map: ' + $liveDecision.Reason) }
         Write-Output ('  LIVE-DERIVED paths=' + $liveMap.Context.Tracked.Count + ' seconds=' + [Math]::Round($deriveWatch.Elapsed.TotalSeconds, 1).ToString([Globalization.CultureInfo]::InvariantCulture))
-        # The function returns its list as one object (a leading comma), so it is added, not wrapped: @() around it
-        # would make a one-element list holding the list, and an empty list would count as one problem.
-        $liveProblems += (Get-ChangedPathMapProblems $liveMap)
+        # Added, not wrapped: @() around the list would make a one-element list holding it.
+        $liveProblems += $liveDecision.Problems
         # Every path placed by blanket rules alone, listed or not, so a reader sees the whole set; a listed path that is
         # now placed otherwise is a note, since the list only has to cover the set, not equal it.
         foreach ($pair in $liveMap.BlanketOnly.GetEnumerator()) {
@@ -195,7 +201,12 @@ function New-FixtureProject([string[]]$Items) {
     return ($lines -join "`n")
 }
 
-function Test-Wanted([string]$Id) { return ($script:Only.Count -eq 0 -or $script:Only -contains $Id) }
+# Every case id this run offered, wanted or not, so an -Only name that matches none fails the run (review R6).
+$offeredCases = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+function Test-Wanted([string]$Id) {
+    [void]$script:offeredCases.Add($Id)
+    return ($script:Only.Count -eq 0 -or $script:Only -contains $Id)
+}
 
 function Test-DecisionCase([string]$Id, [string]$Reset, [string]$Base, [scriptblock]$Arrange, [string]$Scope,
                            [string[]]$Suites = @(), [string]$Reason = '', [switch]$Always) {
@@ -345,6 +356,7 @@ $fixtureFiles = [ordered]@{
     'content/b/keep.xml'             = "<keep />`n"
     'engine-data/table.csv'          = "a,b`n"
     'tests/fixtures/engine-input.txt' = "engine input`n"
+    'scripts/listed-probe.ps1'       = "Write-Output 'a probe run by hand'`n"
     'tests/suite-app.ps1'            = "Write-Output 'SUITE-RAN app'`nWrite-Output ('SUITE-CWD ' + (Get-Location).Path)`n"
     'tests/suite-needer.ps1'         = "Write-Output 'SUITE-RAN needer'`n"
     'tests/suite-offgate.ps1'        = @'
@@ -430,11 +442,12 @@ $fixtureTable = @'
         @{ Name = 'sdk-pin'; Paths = @('global.json'); Select = @('FULL'); Reason = 'fixture: the SDK pin' }
         @{ Name = 'assets'; Paths = @('assets/**'); Select = @('app'); Reason = 'fixture: read by the app at run time' }
         @{ Name = 'py-package'; Paths = @('pyfiles/__init__.py'); Select = @('py'); Reason = 'fixture: the package marker' }
-        @{ Name = 'prose'; Paths = @('docs/**'); Select = @('ALWAYS-ONLY'); Blanket = $true; Reason = 'fixture: prose' }
+        @{ Name = 'prose'; Paths = @('docs/**'); Select = @('ALWAYS-ONLY'); Reason = 'fixture: prose, not Blanket, as in the real table' }
+        @{ Name = 'every-script'; Paths = @('**/*.ps1'); Select = @('ALWAYS-ONLY'); Blanket = $true; Reason = 'fixture: every script, as the real every-powershell-script' }
         @{ Name = 'probes'; Paths = @('probe/**'); Select = @('ALWAYS-ONLY'); Reason = 'fixture: a probe no suite builds' }
         @{ Name = 'logs'; Paths = @('reports/*.log'); ReadBy = @('tests/suite-data.ps1'); Reason = 'fixture: read by a glob' }
     )
-    BlanketOnly = @('docs/guide.md', 'docs/offgate.md')
+    BlanketOnly = @('scripts/listed-probe.ps1')
     Expect = @(
         @{ Path = 'pyfiles/nested.cfg'; Suites = @('tool'); Reason = 'fixture: a nested Join-Path' }
         @{ Path = 'tests/run-gate.ps1'; Select = 'FULL'; Reason = 'fixture: the gate' }
@@ -562,7 +575,7 @@ try {
     }
     if (Test-Wanted 'range-and-ancestor-warning') {
         # Two lane commits on origin/master: a base one commit back leaves out a lane commit and warns; the merge-base
-        # does not (review L2).
+        # does not (review L2); a base off the lane gets its own warning (review R4).
         $problems = @()
         $observed = '(not run)'
         try {
@@ -572,15 +585,19 @@ try {
             $null = Save-FixtureCommit 'lane one'
             Set-FixtureFile 'docs/guide.md' "# Lane two`n"
             $laneHead = Save-FixtureCommit 'lane two'
+            # A commit off the lane: the base's tree on top of the base, on no branch (review R4).
+            $side = [string](@(Invoke-FixtureGit $repo @('commit-tree', ($base + '^{tree}'), '-p', $base, '-m', 'off the lane'))[0]).Trim()
             $recent = (Get-PathMapDecision $repo 'HEAD~1').Range
             $whole = (Get-PathMapDecision $repo $base).Range
-            if ($null -eq $recent -or $null -eq $whole) { $problems += 'a decision carries no range' }
+            $other = (Get-PathMapDecision $repo $side).Range
+            if ($null -eq $recent -or $null -eq $whole -or $null -eq $other) { $problems += 'a decision carries no range' }
             else {
-                $observed = 'recent commits=' + $recent.Commits + ' warning=' + $recent.Warning + '; whole commits=' + $whole.Commits + ' warning=' + $whole.Warning
+                $observed = 'recent commits=' + $recent.Commits + ' warning=' + $recent.Warning + '; whole commits=' + $whole.Commits + ' warning=' + $whole.Warning + '; other warning=' + $other.Warning
                 if ($recent.Commits -ne 1) { $problems += 'expected 1 commit from HEAD~1' }
-                if ($recent.Warning -cnotmatch 'is not an ancestor of [0-9a-f]+, the merge-base of HEAD and origin/master') { $problems += 'no warning for a base inside the lane' }
+                if ($recent.Warning -cnotmatch 'is not an ancestor of [0-9a-f]+, the merge-base of HEAD and origin/master, so the range leaves out lane commits') { $problems += 'no warning for a base inside the lane' }
                 if ($whole.Commits -ne 2 -or $whole.Head -cne $laneHead -or $whole.Base -cne $base) { $problems += 'expected 2 commits from the merge-base to the lane head' }
                 if ($whole.Warning) { $problems += 'the merge-base itself warned' }
+                if ($other.Warning -cnotmatch ('is not on this lane''s history \(not an ancestor of HEAD\).*pass ' + $base + ', the merge-base of HEAD and origin/master')) { $problems += 'no off-lane warning for a base on another line of commits' }
             }
         }
         catch { $problems += ('threw: ' + $_.Exception.Message) }
@@ -593,7 +610,7 @@ try {
     Test-ProblemCase 'check-names-unused-hand-rule' $base {
         Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("    HandRules = @(`n", "    HandRules = @(`n        @{ Name = 'ghost'; Paths = @('nothing/**'); Select = @('ALWAYS-ONLY'); Reason = 'fixture: matches nothing' }`n")
     } 'UNUSED-HAND-RULE ghost'
-    Test-ProblemCase 'check-names-blanket-only-unlisted' $base { Set-FixtureFile 'docs/new.md' "# New`n"; Add-FixturePath 'docs/new.md' } 'BLANKET-ONLY-UNLISTED docs/new\.md \(placed only by hand:prose;'
+    Test-ProblemCase 'check-names-blanket-only-unlisted' $base { Set-FixtureFile 'scripts/new.ps1' "Write-Output 'new'`n"; Add-FixturePath 'scripts/new.ps1' } 'BLANKET-ONLY-UNLISTED scripts/new\.ps1 \(placed only by hand:every-script;'
     Test-ProblemCase 'check-names-lost-placement' $base {
         Set-FixtureFile 'tests/suite-tool.ps1' $fixtureFiles['tests/suite-tool.ps1'].Replace("`$nested = Join-Path (Join-Path `$root 'pyfiles') 'nested.cfg'`n", '')
     } 'EXPECTED-PLACEMENT-LOST pyfiles/nested\.cfg no longer selects tool'
@@ -680,15 +697,20 @@ try {
         Write-CaseResult 'runner-full-runs-the-gate' $problems ('exit ' + $run.Exit + ' ran [' + ($markers -join ',') + ']')
     }
     if (Test-Wanted 'runner-print-map') {
-        # -PrintMap prints the derived map; two lines are pinned by hand, so a rendering that drifts fails here.
+        # -PrintMap prints the derived map; two lines are pinned by hand, so a rendering that drifts fails here. On a
+        # degraded map it names what degraded it and exits 1.
         Reset-Fixture $base
         $run = Invoke-FixtureChild $fixtureRunner @('-PrintMap')
+        Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("Entries = @('engine/Engine.csproj', 'tests/suite-engine.ps1')", "Entries = @('engine/Engine.csproj', 'tests/suite-engine.ps1', 'tests/missing.ps1')")
+        $degraded = Invoke-FixtureChild $fixtureRunner @('-PrintMap')
         $problems = @()
         if ($run.Exit -ne 0) { $problems += ('exit ' + $run.Exit) }
         if ((Test-Lines $run '\Atools/Tool\.cs\ttool\tproject\z') -ne 1) { $problems += 'no line for tools/Tool.cs on the tool suite by its project' }
         if ((Test-Lines $run '\Adocs/guide\.md\tALWAYS-ONLY\thand:prose\z') -ne 1) { $problems += 'no line for docs/guide.md as ALWAYS-ONLY by the prose rule' }
-        if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
-        Write-CaseResult 'runner-print-map' $problems ('exit ' + $run.Exit + ' lines ' + $run.Lines.Count)
+        if ($degraded.Exit -ne 1) { $problems += ('a degraded map: exit ' + $degraded.Exit + ', expected 1') }
+        if ((Test-Lines $degraded '\APATHMAP-DEGRADED suite engine entry tests/missing\.ps1 matches no tracked file') -ne 1) { $problems += 'a degraded map: no PATHMAP-DEGRADED line names tests/missing.ps1' }
+        if ($problems.Count -gt 0) { foreach ($line in ($run.Lines + $degraded.Lines)) { Write-Output ('  child: ' + $line) } }
+        Write-CaseResult 'runner-print-map' $problems ('exit ' + $run.Exit + ' lines ' + $run.Lines.Count + '; degraded exit ' + $degraded.Exit)
     }
     if (Test-Wanted 'runner-explain') {
         # -Explain places a tracked path, and a deleted one by the rules the selection uses for it. Both paths are
@@ -703,6 +725,57 @@ try {
         if ((Test-Lines $run '\APATHMAP-EXPLAIN engine/engine\.cfg tracked=no status=SUITES suites=engine basis=derived\z') -ne 1) { $problems += 'the deleted engine/engine.cfg is not explained as the engine suite' }
         if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
         Write-CaseResult 'runner-explain' $problems ('exit ' + $run.Exit)
+    }
+    if (Test-Wanted 'runner-red-on-map-problem') {
+        # A range that adds a script nothing derives, placed by the blanket rule alone and not listed: the selection is
+        # unchanged and still runs, a PATHMAP-PROBLEM line names the path, and the run fails; -ListOnly fails too. The
+        # lane that added it is the one told (review R1).
+        Reset-Fixture $base
+        Set-FixtureFile 'scripts/new-probe.ps1' "Write-Output 'a new probe'`n"
+        Add-FixturePath 'scripts/new-probe.ps1'
+        $problemLine = '\APATHMAP-PROBLEM BLANKET-ONLY-UNLISTED scripts/new-probe\.ps1 \(placed only by hand:every-script;'
+        $run = Invoke-FixtureChild $fixtureRunner @('-Base', $base)
+        $listed = Invoke-FixtureChild $fixtureRunner @('-Base', $base, '-ListOnly')
+        $problems = @()
+        if ($run.Exit -ne 1) { $problems += ('exit ' + $run.Exit + ', expected 1') }
+        if ((Test-Lines $run '\APATHMAP-SCOPE=partial ') -ne 1) { $problems += 'the problem changed the selection' }
+        if ((Test-Lines $run $problemLine) -ne 1) { $problems += 'no PATHMAP-PROBLEM line names scripts/new-probe.ps1' }
+        $markers = @(Get-Markers $run)
+        if (($markers -join ',') -cne 'always') { $problems += 'the selected suite did not run before the run failed' }
+        if ((Test-Lines $run '\APATHMAP-FAILURE the map: BLANKET-ONLY-UNLISTED scripts/new-probe\.ps1 ') -ne 1) { $problems += 'no PATHMAP-FAILURE line names scripts/new-probe.ps1' }
+        if ($listed.Exit -ne 1) { $problems += ('-ListOnly exit ' + $listed.Exit + ', expected 1') }
+        if ((Test-Lines $listed $problemLine) -ne 1) { $problems += '-ListOnly names no problem' }
+        if (@(Get-Markers $listed).Count -gt 0) { $problems += '-ListOnly ran suites' }
+        if ($problems.Count -gt 0) { foreach ($line in ($run.Lines + $listed.Lines)) { Write-Output ('  child: ' + $line) } }
+        Write-CaseResult 'runner-red-on-map-problem' $problems ('exit ' + $run.Exit + ', list-only exit ' + $listed.Exit + ', ran [' + ($markers -join ',') + ']')
+    }
+    if (Test-Wanted 'runner-docs-only-stays-green') {
+        # A new document is placed by the prose rule alone, which is not Blanket: no problem, a partial selection of the
+        # suite every range runs, and a pass (review R2).
+        Reset-Fixture $base
+        Set-FixtureFile 'docs/added.md' "# Added`n"
+        Add-FixturePath 'docs/added.md'
+        $run = Invoke-FixtureChild $fixtureRunner @('-Base', $base)
+        $problems = @()
+        if ($run.Exit -ne 0) { $problems += ('exit ' + $run.Exit) }
+        if ((Test-Lines $run '\APATHMAP-SCOPE=partial ') -ne 1) { $problems += 'no partial selection' }
+        if ((Test-Lines $run '\APATHMAP-PROBLEM') -ne 0) { $problems += 'a problem for a healthy documents-only range' }
+        $markers = @(Get-Markers $run)
+        if (($markers -join ',') -cne 'always') { $problems += 'expected only the suite every range runs' }
+        if ((Test-Lines $run '\ACHANGED-PATH SUITES PASSED \(partial: ') -ne 1) { $problems += 'no passing summary' }
+        if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
+        Write-CaseResult 'runner-docs-only-stays-green' $problems ('exit ' + $run.Exit + ' ran [' + ($markers -join ',') + ']')
+    }
+    if (Test-Wanted 'only-filter-names-no-case') {
+        # This file with an -Only that names no case must fail and name the filter, not pass having checked nothing
+        # (review R6).
+        $run = Invoke-FixtureChild $PSCommandPath @('-FixtureOnly', '-Only', 'no-such-case', '-Library', $fixtureLibrary, '-Runner', $fixtureRunner)
+        $problems = @()
+        if ($run.Exit -eq 0) { $problems += 'exit 0' }
+        if ((Test-Lines $run '\ACASE only-filter FAIL .*-Only names no case: no-such-case') -ne 1) { $problems += 'no failing only-filter line names no-such-case' }
+        if ((Test-Lines $run '\AChangedPathMapChecks=1 failed=1\z') -ne 1) { $problems += 'expected exactly one check, failed' }
+        if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
+        Write-CaseResult 'only-filter-names-no-case' $problems ('exit ' + $run.Exit)
     }
 
     # ---- states that need their own commit ----
@@ -774,6 +847,11 @@ finally {
 if (Test-Path -LiteralPath $scratch) {
     $failedCases.Add('scratch-cleanup')
     Write-Output ('CASE scratch-cleanup FAIL problems=the scratch repository was not removed: ' + $scratch)
+}
+# A filter that names no case would run nothing and pass (review R6). Skipped when the setup failed, which already fails.
+if ($Only.Count -gt 0 -and -not $failedCases.Contains('fixture-setup')) {
+    $unknown = @($Only | Where-Object { -not $offeredCases.Contains($_) })
+    if ($unknown.Count -gt 0) { Write-CaseResult 'only-filter' @('-Only names no case: ' + ($unknown -join ', ')) ('' + $offeredCases.Count + ' case(s) offered') }
 }
 
 Write-Output ('ChangedPathMapChecks=' + $caseCount + ' failed=' + $failedCases.Count)
