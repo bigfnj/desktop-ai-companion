@@ -12,6 +12,13 @@ function Assert-HarnessSummary([string[]]$Output, [string]$Name, [string]$Summar
     return $count
 }
 
+function Assert-AmendmentRollbackSummary([string[]]$Output) {
+    if ($Output -cnotcontains 'PASS: AMENDMENT_ROLLBACK_RESUMES_ONCE_WITH_LINK') {
+        throw 'HarnessOutput.ps1: released Worker rollback check did not observe linked delivery after re-upgrade.'
+    }
+    return Assert-HarnessSummary $Output 'Released Worker rollback' '^RESULT=PASS assertions=([1-9][0-9]*)$' 5
+}
+
 function Assert-WorkerExistingSuiteCount([string[]]$Output, $Expected) {
     if (($Expected -isnot [int] -and $Expected -isnot [long]) -or $Expected -lt 1) {
         throw 'HarnessOutput.ps1: agentbroker-pin-existing-counts.json must give Worker a positive integer.'

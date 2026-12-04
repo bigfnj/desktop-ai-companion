@@ -21,6 +21,7 @@ public sealed partial class PeerFederation : IMailboxOnlyPeerFederation
             Guid caller = RequirePeer(context);
             var message = await Read<BrokerMessage>(context, MaximumMessageBodyBytes);
             if (RequirePeer(context) != caller) throw new UnauthorizedAccessException();
+            if (message.AmendsMessageId.HasValue) return Results.BadRequest();
             return await AcceptMessageAsync(context, caller, message, SenderPrincipal.PairedMailboxOnly);
         })));
 

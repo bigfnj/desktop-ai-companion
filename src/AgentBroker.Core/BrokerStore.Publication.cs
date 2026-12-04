@@ -25,6 +25,13 @@ public sealed partial class BrokerStore
                     issues.Add("The last admission was saved. New verified mail must wait until AgentBroker can remove broker-publishing.json.");
                 if (evidence.Failure is { } problem)
                     issues.Add($"{problem}. Automatic delivery is paused. Read or acknowledge messages in the inbox.");
+                var amendmentConflict = amendmentConflicts.Values.FirstOrDefault(row => row.ConflictUntil > Now);
+                if (amendmentConflict is not null)
+                {
+                    bool retained = (amendmentConflict.Full?.Message.ExpiresAt ?? amendmentConflict.History?.ExpiresAt) + RecordGrace > Now;
+                    issues.Add($"{IdentityConflict}. A restored message shares an amendment ID. " +
+                        (retained ? $"See {AmendmentFile} for the retained amendment record." : "The amendment record's retention period has ended."));
+                }
                 var conflict = rollbackIds.Values.FirstOrDefault(row => row.Conflict && row.RetainUntil > Now);
                 if (conflict is not null)
                 {
@@ -65,8 +72,9 @@ public sealed partial class BrokerStore
     private bool PreparePublicSnapshot(State next, string temporary)
     {
         var ordinary = next.Messages.Where(r => !r.InPrivateMailbox && !Tombstoned(r)).ToList();
+        ordinary.RemoveAll(r => r.Message.AmendsMessageId.HasValue);
         if (File.Exists(path) && ReferenceEquals(next.Peers, state.Peers) &&
-            ordinary.SequenceEqual(state.Messages.Where(r => !r.InPrivateMailbox))) return false;
+            ordinary.SequenceEqual(state.Messages.Where(r => r.Message.AmendsMessageId is null && !r.InPrivateMailbox))) return false;
         using var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
         JsonSerializer.Serialize(stream, next with { Messages = ordinary }, Json);
         stream.Flush(true);
@@ -86,7 +94,7 @@ public sealed partial class BrokerStore
         var settled = next.Messages.Where(r => r.Status == MessageStatus.Delivered && r.Reason == "reply_receipt" &&
             before.TryGetValue(r.Message.Id, out var previous) && previous.Status != MessageStatus.Delivered)
             .Select(r => r.Message.Id).ToHashSet();
-        var entries = next.Messages.Where(r => r.CanActuate &&
+        var entries = next.Messages.Where(r => r.Message.AmendsMessageId is null && r.CanActuate &&
                 (!before.TryGetValue(r.Message.Id, out var existing) || existing.IncompletePublication))
             .Select(r => new StagedAdmission(r, r.Principal, SenderAdmission.Fingerprint(state.BrokerId, r.Message),
                 r.Message.ReplyTo is Guid parent && settled.Contains(parent))).ToList();
@@ -133,7 +141,7 @@ public sealed partial class BrokerStore
         var seen = new HashSet<Guid>();
         foreach (var entry in batch.Entries)
         {
-            if (entry?.Receipt is not { Status: MessageStatus.Accepted } fresh || !ValidReceipt(fresh) ||
+            if (entry?.Receipt is not { Status: MessageStatus.Accepted } fresh || !ValidReceipt(fresh) || fresh.Message.AmendsMessageId.HasValue ||
                 !SenderAdmission.CanActuate(entry.Principal) || !seen.Add(fresh.Message.Id) ||
                 !string.Equals(entry.Identity, SenderAdmission.Fingerprint(state.BrokerId, fresh.Message), StringComparison.Ordinal))
                 throw InvalidPrivateMailbox();
@@ -196,7 +204,7 @@ public sealed partial class BrokerStore
         {
             var persisted = JsonSerializer.Deserialize<State>(ReadBounded(path), Json);
             return persisted is not null && persisted.Version == state.Version && persisted.BrokerId == state.BrokerId &&
-                persisted.Peers.SequenceEqual(state.Peers) && persisted.Messages.SequenceEqual(state.Messages.Where(r => !r.InPrivateMailbox));
+                persisted.Peers.SequenceEqual(state.Peers) && persisted.Messages.SequenceEqual(state.Messages.Where(r => r.Message.AmendsMessageId is null && !r.InPrivateMailbox));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
         { return false; }

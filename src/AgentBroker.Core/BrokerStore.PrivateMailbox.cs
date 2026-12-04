@@ -38,7 +38,7 @@ public sealed partial class BrokerStore
         bool retireDuplicates = false;
         foreach (var entry in snapshot.Messages)
         {
-            if (entry?.Receipt is not { } receipt || !ValidReceipt(receipt) ||
+            if (entry?.Receipt is not { } receipt || !ValidReceipt(receipt) || receipt.Message.AmendsMessageId.HasValue ||
                 !(ValidPrivateAdmission(entry.Principal, entry.ProtectedConversation) ||
                     entry.IncompletePublication && SenderAdmission.CanActuate(entry.Principal)) || !privateIds.Add(receipt.Message.Id))
                 throw InvalidPrivateMailbox();
@@ -50,7 +50,7 @@ public sealed partial class BrokerStore
 
         foreach (var entry in snapshot.History)
         {
-            if (entry?.Receipt is not { } receipt || !ValidTombstone(receipt) || !ValidPrivateAdmission(entry.Principal, entry.ProtectedConversation) ||
+            if (entry?.Receipt is not { } receipt || !ValidTombstone(receipt) || receipt.AmendsMessageId.HasValue || !ValidPrivateAdmission(entry.Principal, entry.ProtectedConversation) ||
                 !privateIds.Add(receipt.Id)) throw InvalidPrivateMailbox();
             if (ResolveExisting(receipt.Id, null, entry)) { retireDuplicates = true; continue; }
             if (receipt.ExpiresAt > Now - RecordGrace)
@@ -102,18 +102,19 @@ public sealed partial class BrokerStore
     private static InvalidDataException InvalidPrivateMailbox() =>
         new("Protected mailbox state is incompatible or invalid. Its files were preserved for recovery.");
 
-    private void WritePrivateMailbox(List<MessageReceipt> messages, List<Tombstone> added, bool force = false)
+    private bool WritePrivateMailbox(List<MessageReceipt> messages, List<Tombstone> added, bool force = false)
     {
-        var retained = messages.Where(r => r.InPrivateMailbox).ToList();
-        var acknowledged = added.Where(t => t.InPrivateMailbox).ToList();
-        if (!force && acknowledged.Count == 0 && retained.SequenceEqual(state.Messages.Where(r => r.InPrivateMailbox))) return;
+        var retained = messages.Where(r => r.Message.AmendsMessageId is null && r.InPrivateMailbox).ToList();
+        var acknowledged = added.Where(t => t.AmendsMessageId is null && t.InPrivateMailbox).ToList();
+        if (!force && acknowledged.Count == 0 && retained.SequenceEqual(state.Messages.Where(r => r.Message.AmendsMessageId is null && r.InPrivateMailbox))) return false;
         var snapshot = new PrivateSnapshot(1, state.BrokerId,
             retained.Select(r => new PrivateFull(r, r.Principal, r.ProtectedConversation, r.IncompletePublication, r.SettleParentOnRetry)).ToList(),
-            tombstones.Values.Where(t => t.InPrivateMailbox && t.ExpiresAt > Now - RecordGrace).Concat(acknowledged)
+            tombstones.Values.Where(t => t.AmendsMessageId is null && t.InPrivateMailbox && t.ExpiresAt > Now - RecordGrace).Concat(acknowledged)
                 .Select(t => new PrivateHistory(t, t.Principal, t.ProtectedConversation)).ToList(),
-            retained.Count == 0 ? [] : messages.Select(r => new MailOrder(r.Message.Id, SenderAdmission.Fingerprint(state.BrokerId, r.Message))).ToList());
+            retained.Count == 0 ? [] : messages.Where(r => r.Message.AmendsMessageId is null).Select(r => new MailOrder(r.Message.Id, SenderAdmission.Fingerprint(state.BrokerId, r.Message))).ToList());
 
         if (!FitsPrivateFile(limits, retained.Count, snapshot.History.Count, snapshot.Order.Count)) throw InvalidPrivateMailbox();
         WritePrivateFile(PrivateMailboxPath, snapshot);
+        return true;
     }
 }

@@ -38,7 +38,11 @@ public sealed record PeerTrust(Guid BrokerId, string Name, string Endpoint, stri
 
 public sealed record BrokerMessage(Guid Id, Guid ConversationId, Guid? ReplyTo,
     SessionAddress Sender, SessionAddress Recipient, string Text,
-    DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, int RemainingReplies = 8);
+    DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, int RemainingReplies = 8)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? AmendsMessageId { get; init; }
+}
 
 public sealed record MessageReceipt(BrokerMessage Message, MessageStatus Status,
     DateTimeOffset UpdatedAt, string? Reason = null, int Attempts = 0)
@@ -48,6 +52,10 @@ public sealed record MessageReceipt(BrokerMessage Message, MessageStatus Status,
     internal Guid ClaimNonce { get; init; }
     // Local transport evidence. Copying a receipt preserves its first admission, and the wire contract omits it.
     internal SenderPrincipal Principal { get; init; }
+    // Persisted as an amendment's claimed class. Only Principal, checked against the separate proof, can authorize delivery.
+    internal SenderPrincipal? AmendmentOrigin { get; init; }
+    // Local retry state persisted only in the versioned corrections file.
+    internal int MissingPredecessorReplies { get; init; }
     internal LocalSenderAssessment LocalAssessment { get; init; }
     internal bool ProtectedConversation { get; init; }
     internal bool InPrivateMailbox { get; init; }

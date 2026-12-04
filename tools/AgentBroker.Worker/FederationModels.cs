@@ -35,4 +35,8 @@ public interface IPeerFederation : IAsyncDisposable
     Task<PeerDirectory> GetDirectoryAsync(PeerTrust peer, CancellationToken token);
     Task<MessageReceipt> SubmitAsync(PeerTrust peer, BrokerMessage message, CancellationToken token);
     Task<MessageReceipt?> GetReceiptAsync(PeerTrust peer, Guid messageId, CancellationToken token);
+    Task<MessageReceipt?> SubmitAmendmentAsync(PeerTrust peer, BrokerMessage message, bool mailboxOnly, CancellationToken token)
+        => Task.FromResult<MessageReceipt?>(null);
+    Task<MessageReceipt?> GetAmendmentReceiptAsync(PeerTrust peer, BrokerMessage expected, CancellationToken token)
+        => Task.FromResult<MessageReceipt?>(null);
 }
