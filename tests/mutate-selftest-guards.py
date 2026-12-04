@@ -16035,6 +16035,13 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'CODEX_WAKE_UPGRADE_SAVE_FAILS'),
+    ('F-A81: the unreadable Codex stop list loses its recovery instructions',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.CodexWake.cs"),
+     b'no Codex chat is woken. See the Codex line for how to recover.";',
+     b'no Codex chat is woken.";',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'CODEX_WAKE_UNREADABLE_NOT_EMPTY'),
     # ---- lane 1129-wake round 3 ---- Codex code review findings 1 and 2: mixed versions and an unreadable stop list.
     ('lane 1129-wake r3: the pane controls an older worker',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.CodexWake.cs"),
