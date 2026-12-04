@@ -186,12 +186,18 @@ namespace DesktopAICompanion
             var check = new PaneAction { Label = "Check", InvokeAsync = async () =>
                 (await host.FetchCatalogListingAsync(CatalogKinds.Pack)).Items.Count.ToString() };
             var download = new PaneAction { Label = "Download selected", InvokeAsync = () => Task.FromResult("ordinary") };
-            var card = new ListCard { Title = "Packs", Filterable = true, Actions = new[] { check, download },
+            var boundGroup = new PaneAction { Label = "Bound group only" };
+            var boundList = new PaneAction { Label = "Bound list only" };
+            var emptyGroup = new PaneAction { Label = "Empty group action" };
+            var emptyList = new PaneAction { Label = "Empty list action" };
+            var card = new ListCard { Title = "Packs", Filterable = true, Actions = new[] { check, download, boundList, emptyList },
                 LoadItems = () => new[] { new ListItem { Id = "alpha", Checked = true }, new ListItem { Id = "bravo", Checked = true },
                     new ListItem { Id = "charlie" } }, SetChecked = (id, value) => { } };
-            var pane = new OptionsPane { Title = "Fixture", Lists = new[] { card } };
+            var pane = new OptionsPane { Title = "Fixture", Actions = new[] { boundGroup, emptyGroup }, Lists = new[] { card } };
             host.BeginModuleInit("fixture");
             host.AddOptionsPane(pane);
+            host.BindListing(boundGroup, CatalogKinds.Pack, read => Task.FromResult(""));
+            host.BindListing(boundList, CatalogKinds.Pack, read => Task.FromResult(""));
             host.BindListing(check, CatalogKinds.Pack, async read =>
             {
                 CatalogListing listing = await read;
@@ -211,6 +217,12 @@ namespace DesktopAICompanion
                 CollectAll(root, buttons);
                 CollectAll(root, boxes);
                 CollectAll(root, filters);
+                ok &= Check(sb, "catalog button: a bound group action renders without a fallback",
+                    ButtonLabelled(buttons, boundGroup.Label) != null);
+                ok &= Check(sb, "catalog button: a bound list action renders without a fallback",
+                    ButtonLabelled(buttons, boundList.Label) != null);
+                ok &= Check(sb, "catalog button: unbound actions without delegates stay hidden in groups and lists",
+                    ButtonLabelled(buttons, emptyGroup.Label) == null && ButtonLabelled(buttons, emptyList.Label) == null);
                 Button listing = ButtonLabelled(buttons, "Check"), selected = ButtonLabelled(buttons, "Download selected");
                 if (listing == null || selected == null) return Check(sb, "catalog button: both real rendered controls exist", false);
                 void Click(Button button) => button.Dispatcher.Invoke(() =>

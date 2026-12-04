@@ -1713,9 +1713,7 @@ namespace DesktopAICompanion.Wpf
             if (actions != null)
                 foreach (PaneAction a in actions)
                 {
-                    // EITHER delegate makes this a real action. Reading only InvokeAsync here would
-                    // silently drop a module that supplies just the pending-aware one.
-                    if (a == null || (a.InvokeAsync == null && a.InvokeWithPendingAsync == null)) continue;
+                    if (!CanRenderAction(a)) continue;
                     string g = a.Group ?? "";
                     if (!groupFields.ContainsKey(g)) { groupFields[g] = new List<SettingField>(); groupActions[g] = new List<PaneAction>(); order.Add(g); }
                     groupActions[g].Add(a);
@@ -2270,7 +2268,7 @@ namespace DesktopAICompanion.Wpf
             {
                 inner.Children.Add(new Separator { Margin = new Thickness(0, 6, 0, 4) });
                 foreach (PaneAction a in lc.Actions)
-                    if (a != null && (a.InvokeAsync != null || a.InvokeWithPendingAsync != null))
+                    if (CanRenderAction(a))
                         inner.Children.Add(BuildActionRow(a, "list " + (lc.Title ?? ""), null, () =>
                         {
                             var ids = new List<string>();
@@ -2381,6 +2379,10 @@ namespace DesktopAICompanion.Wpf
             return !string.IsNullOrEmpty(haystack) &&
                 haystack.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0;
         }
+
+        private bool CanRenderAction(PaneAction action) =>
+            action != null && (action.InvokeAsync != null || action.InvokeWithPendingAsync != null ||
+                               _catalogHost?.IsBoundCatalogAction(action) == true);
 
         /// <summary>Colour a ✓/✗ result green/red so pass/fail is obvious without reading it.</summary>
         private static void ShowActionStatus(TextBlock status, string result)

@@ -226,8 +226,8 @@ CASES = [
     # pane action. The first draft of this case mutated the list-card renderer and SURVIVED, which is how the
     # two sites were told apart.
     ("an InvokeAsync-only action gets no button", OPTIONSWINDOW,
-     "                    if (a == null || (a.InvokeAsync == null && a.InvokeWithPendingAsync == null)) continue;",
-     "                    if (a == null || a.InvokeWithPendingAsync == null) continue;",
+     "                    if (!CanRenderAction(a)) continue;",
+     "                    if (!CanRenderAction(a) || (a.InvokeWithPendingAsync == null && _catalogHost?.IsBoundCatalogAction(a) != true)) continue;",
      "wpf", "the pane renders a button for its action"),
 
     # ---- lane fix/host ----
