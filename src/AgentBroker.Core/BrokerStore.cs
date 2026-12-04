@@ -29,8 +29,11 @@ public sealed partial class BrokerStore : IDisposable
         string TextSha256, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, int RemainingReplies,
         MessageStatus Status, DateTimeOffset UpdatedAt, string? Reason, int Attempts)
     {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Guid? AmendsMessageId { get; init; }
         internal Guid AdmissionEpoch { get; init; } = Guid.NewGuid();
         internal SenderPrincipal Principal { get; init; }
+        internal SenderPrincipal? AmendmentOrigin { get; init; }
         internal bool ProtectedConversation { get; init; }
         internal bool InPrivateMailbox { get; init; }
     }
@@ -149,6 +152,7 @@ public sealed partial class BrokerStore : IDisposable
             LoadRollbackIds();
             LoadPrivateMailbox();
             RecoverPublication();
+            LoadAmendments();
             foreach (var peer in state.Peers) peerAuthorizations.Add(peer.BrokerId, Guid.NewGuid());
             // Submission interrupted between adapter admission and receipt is ambiguous. Never
             // blindly re-submit a native client prompt after a crash and claim exactly-once delivery.
@@ -418,7 +422,7 @@ public sealed partial class BrokerStore : IDisposable
 
     internal static MessageReceipt RecoverReceiptOnOpen(MessageReceipt receipt, bool conflicted, bool peerRemoved, DateTimeOffset now)
     {
-        if (receipt.InPrivateMailbox && peerRemoved && !conflicted) return RevokedReceipt(receipt, now);
+        if ((receipt.InPrivateMailbox || receipt.Message.AmendsMessageId.HasValue) && peerRemoved && !conflicted) return RevokedReceipt(receipt, now);
         // Recording an interrupted submission never dispatches it. Even a read-only conflict must release its recipient.
         return receipt.Status is MessageStatus.Submitting or MessageStatus.Submitted
             ? receipt with { Status = MessageStatus.Uncertain, UpdatedAt = now, Reason = "restart_during_submission" } : receipt;
@@ -506,6 +510,18 @@ public sealed partial class BrokerStore : IDisposable
                 if (!target!.Capabilities.HasFlag(SessionCapabilities.Receive)) Fail("recipient_cannot_receive");
             }
             MessageReceipt? parentReceipt = null;
+            bool protectedAmendment = false;
+            if (message.AmendsMessageId is Guid predecessorId)
+            {
+                var predecessor = Stored(predecessorId, null, out _);
+                if (AmendmentPredecessorFailure(message, predecessor) is { } failure) Fail(failure);
+                protectedAmendment = !predecessor!.CanActuate;
+                if (SenderAdmission.CanActuate(principal))
+                {
+                    evidence.CheckAvailability();
+                    if (evidence.Failure is not null) Fail("amendment_evidence_unavailable");
+                }
+            }
             if (message.ReplyTo is Guid replyId)
             {
                 // A tombstoned parent keeps every field a reply is checked against; only its text is gone.
@@ -518,7 +534,7 @@ public sealed partial class BrokerStore : IDisposable
             }
             else if (message.RemainingReplies != limits.MaximumReplies) Fail("invalid_reply_budget");
             var retained = Expire(state.Messages);
-            var receipt = PendingMessage(message, Now, principal, parentReceipt is { InPrivateMailbox: true }, assessment);
+            var receipt = PendingMessage(message, Now, principal, protectedAmendment || parentReceipt is { InPrivateMailbox: true }, assessment);
             if (IsMailboxOnlyOutbound(receipt))
             {
                 // A new batch must not inherit a capability reported for an earlier, completed batch.
@@ -528,7 +544,8 @@ public sealed partial class BrokerStore : IDisposable
                 if (!MailboxPeerSupported(peer))
                     receipt = receipt with { Reason = SenderAdmission.PeerSupportRequired };
             }
-            bool separateStores = parentReceipt is not null && receipt.InPrivateMailbox != parentReceipt.InPrivateMailbox;
+            bool separateStores = parentReceipt is not null && (receipt.InPrivateMailbox != parentReceipt.InPrivateMailbox ||
+                receipt.Message.AmendsMessageId.HasValue != parentReceipt.Message.AmendsMessageId.HasValue);
             if (implicitReplyParent is Guid parentId && !separateStores) StageLocalReplyReceipt(retained, parentId);
             // Only messages that still carry their text count here; acknowledged ones are tombstones.
             if (retained.Count(receipt => !Tombstoned(receipt)) + AlternativeTextCount >= limits.MaximumMessages) Fail("message_limit");
@@ -618,6 +635,10 @@ public sealed partial class BrokerStore : IDisposable
 
     public MessageReceipt Send(SessionAddress sender, SessionAddress recipient, Guid messageId, string text,
         Guid? conversationId, int lifetimeMinutes, Guid authenticatedBroker, LocalSenderAssessment assessment)
+        => Send(sender, recipient, messageId, text, conversationId, lifetimeMinutes, authenticatedBroker, assessment, null);
+
+    public MessageReceipt Send(SessionAddress sender, SessionAddress recipient, Guid messageId, string text,
+        Guid? conversationId, int lifetimeMinutes, Guid authenticatedBroker, LocalSenderAssessment assessment, Guid? amendsMessageId)
     {
         lock (gate)
         {
@@ -629,6 +650,7 @@ public sealed partial class BrokerStore : IDisposable
             if (existing is not null)
             {
                 var sent = existing.Message;
+                if (sent.AmendsMessageId != amendsMessageId) Fail("message_id_collision");
                 if (sent.Sender != sender || sent.Recipient != recipient || !sameText || sent.ReplyTo is not null ||
                     conversationId is Guid conversation && sent.ConversationId != conversation)
                     Fail("message_id_collision");
@@ -639,8 +661,10 @@ public sealed partial class BrokerStore : IDisposable
             var now = Now;
             var lifetime = TimeSpan.FromMinutes(lifetimeMinutes == 0 ? limits.DefaultMessageLifetimeMinutes : lifetimeMinutes);
             if (lifetime > BrokerLimits.MaximumLifetime) lifetime = BrokerLimits.MaximumLifetime;
-            return Accept(new(messageId, conversationId ?? messageId, null, sender, recipient, text, now, now + lifetime,
-                limits.MaximumReplies), authenticatedBroker, assessment);
+            var assignedConversation = conversationId ?? (amendsMessageId is Guid predecessor
+                ? Stored(predecessor, null, out _)?.Message.ConversationId : null) ?? messageId;
+            return Accept(new BrokerMessage(messageId, assignedConversation, null, sender, recipient, text, now, now + lifetime,
+                limits.MaximumReplies) { AmendsMessageId = amendsMessageId }, authenticatedBroker, assessment);
         }
     }
 
@@ -722,15 +746,35 @@ public sealed partial class BrokerStore : IDisposable
             // Other senders to the same recipient are not held. Agents on another workstation saw replies overtake earlier
             // messages (2026-10-28), because the old pick took the first Accepted message outside the backoff set.
             var waiting = new HashSet<(SessionAddress Sender, SessionAddress Recipient)>();
+            var waitingCorrections = new HashSet<(SessionAddress Sender, SessionAddress Recipient)>();
+            Dictionary<Guid, MessageReceipt>? predecessors = null;
             int index = -1;
             for (int i = 0; i < messages.Count; i++)
             {
                 var r = messages[i];
-                if (r.Status != MessageStatus.Accepted || !MayStartDelivery(r) ||
-                    waiting.Contains((r.Message.Sender, r.Message.Recipient))) continue;
+                if (r.Status != MessageStatus.Accepted) continue;
+                var pair = (r.Message.Sender, r.Message.Recipient);
+                // Settle an impossible link before it can reserve its pair. A later correction
+                // can then start in this same pass.
+                if (r.Message.AmendsMessageId is Guid parentId && r.Message.Recipient.BrokerId != state.BrokerId)
+                {
+                    predecessors ??= messages.ToDictionary(row => row.Message.Id);
+                    if (!predecessors.TryGetValue(parentId, out var parent) && tombstones.TryGetValue(parentId, out var history))
+                        parent = Render(history, "");
+                    // An older policy can leave more replies on disk than today's budget permits.
+                    string? failure = r.MissingPredecessorReplies >= MissingPredecessorReplyLimit
+                        ? "amendment_predecessor_missing_at_peer" : AmendmentPredecessorFailure(r.Message, parent);
+                    if (failure is not null)
+                    {
+                        messages[i] = predecessors[r.Message.Id] = r with { Status = MessageStatus.Refused, Reason = failure, UpdatedAt = Now };
+                        continue;
+                    }
+                    if (!waitingCorrections.Add(pair)) continue;
+                }
+                if (!MayStartDelivery(r) || waiting.Contains(pair)) continue;
                 if (excludedMessageIds?.Contains(r.Message.Id) != true && !inflight.Contains(r.Message.Recipient) &&
                     (r.Message.Recipient.BrokerId != state.BrokerId || Ready(r.Message.Recipient))) { index = i; break; }
-                waiting.Add((r.Message.Sender, r.Message.Recipient));
+                waiting.Add(pair);
             }
             MessageReceipt? next = null;
             if (index >= 0)
@@ -951,6 +995,9 @@ public sealed partial class BrokerStore : IDisposable
             var next = previous.Message.ExpiresAt <= Now
                 ? previous with { Status = MessageStatus.Expired, UpdatedAt = Now, Reason = "expired" }
                 : previous with { Status = MessageStatus.Accepted, UpdatedAt = Now, Reason = reason, Attempts = 0 };
+            if (next.Status == MessageStatus.Accepted && reason == "amendment_predecessor_unavailable" &&
+                next.Message.AmendsMessageId is Guid parentId && next.Message.Recipient.BrokerId != state.BrokerId)
+                next = AfterMissingPredecessor(next, parentId);
             messages[index] = next; Commit(state with { Messages = messages });
             ObserveAdapterWait(next, reason);
             return next;
@@ -1132,7 +1179,7 @@ public sealed partial class BrokerStore : IDisposable
         if (state.Version != 1 || state.BrokerId == Guid.Empty || state.Peers is null || state.Messages is null ||
             state.Peers.Count > limits.MaximumPeers || state.Messages.Count > limits.MaximumMessages ||
             state.Peers.Any(p => p is null || !ValidPeer(p)) ||
-            state.Messages.Any(r => r is null || !ValidReceipt(r)) ||
+            state.Messages.Any(r => r is null || !ValidReceipt(r) || r.Message.AmendsMessageId.HasValue) ||
             state.Peers.Select(p => p.BrokerId).Distinct().Count() != state.Peers.Count ||
             state.Messages.Select(p => p.Message.Id).Distinct().Count() != state.Messages.Count)
             throw new InvalidDataException("Broker state is incompatible or invalid. It was preserved for recovery.");
@@ -1146,6 +1193,7 @@ public sealed partial class BrokerStore : IDisposable
 
     private bool ValidMessageShape(BrokerMessage? m)
     {
+        if (m?.AmendsMessageId is Guid predecessor && (predecessor == Guid.Empty || predecessor == m.Id || m.ReplyTo.HasValue)) return false;
         if (m is null || m.Sender is null || m.Recipient is null || m.Id == Guid.Empty || m.ConversationId == Guid.Empty ||
             m.Sender == m.Recipient || string.IsNullOrWhiteSpace(m.Text) || m.Text.Contains('\0') ||
             Encoding.UTF8.GetByteCount(m.Text) > limits.MaximumTextBytes || m.ExpiresAt <= m.CreatedAt ||
@@ -1211,7 +1259,7 @@ public sealed partial class BrokerStore : IDisposable
             if (added.Count > 0)
             {
                 BeginCommitStage(TombstonesStage);
-                var publicTombstones = added.Where(t => !t.InPrivateMailbox).ToList();
+                var publicTombstones = added.Where(t => t.AmendsMessageId is null && !t.InPrivateMailbox).ToList();
                 if (publicTombstones.Count != 0) AppendTombstones(publicTombstones);
                 next = next with { Messages = next.Messages.Where(r => !Tombstoned(r)).ToList() };
             }
@@ -1227,8 +1275,13 @@ public sealed partial class BrokerStore : IDisposable
                     throw;
                 }
             }
-            try { WritePrivateMailbox(next.Messages, added); }
+            bool wrotePrivate;
+            try { wrotePrivate = WritePrivateMailbox(next.Messages, added); }
             catch when (writePublic) { reopenRequired = true; throw; }
+            try { WriteAmendments(next.Messages, added); }
+            // Commit in BrokerStore.CommitTimings.cs requires reopen when publicationOnDisk && !publicationCleanupPending.
+            catch when (writePublic || wrotePrivate) { reopenRequired = true; throw; }
+            ConfirmNewAmendments(next.Messages, previousIds);
             if (staged)
             {
                 CommitStageProbe?.Invoke("admission-published");
@@ -1339,6 +1392,9 @@ public sealed partial class BrokerStore : IDisposable
         foreach (var (id, source) in owing.OrderBy(p => p.Value.UpdatedAt).ToArray())
         {
             if (ids.Contains(id) || tombstones.ContainsKey(id) || IsConflicted(source.Message.Id)) { owing.Remove(id); continue; }
+            // A correction and its notice live in different files. The following commit (or RebuildOwed
+            // after a restart) can publish the notice once the terminal correction has reached its file.
+            if (source.Message.AmendsMessageId.HasValue && !owed.ContainsKey(id)) continue;
             var owner = source.Message.Sender;
             // A notice is sent only while its source is retained, so it never arrives after its evidence has gone.
             if (source.Message.ExpiresAt + RecordGrace <= Now)
@@ -1577,6 +1633,7 @@ public sealed partial class BrokerStore : IDisposable
             message.Id, message.ConversationId, message.ReplyTo, message.Sender, message.Recipient,
             CreatedAt = message.CreatedAt.UtcTicks, ExpiresAt = message.ExpiresAt.UtcTicks, message.RemainingReplies
         });
+        if (message.AmendsMessageId is Guid earlier) identity += earlier.ToString("D");
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes("agentbroker-uncertainty-notice-v1:" + identity))[..16];
         NoticeMarker.CopyTo(bytes, 0);
         bytes[7] = (byte)(bytes[7] & 0x0F | 0x80);
@@ -1613,6 +1670,18 @@ public sealed partial class BrokerStore : IDisposable
             ? $"\"{recipient.Label}\" ({m.Recipient.SessionId})" : m.Recipient.SessionId;
         var lifetime = m.ExpiresAt - m.CreatedAt;
         string span = lifetime.TotalMinutes < 120 ? $"{Math.Round(lifetime.TotalMinutes)}-minute" : $"{Math.Round(lifetime.TotalHours)}-hour";
+        // A peer can also report a predecessor mismatch. Its refusal retains the submitted attempt.
+        string? correctionAdvice = m.AmendsMessageId.HasValue && ended.Attempts == 0
+            ? ended.Reason switch
+            {
+                "amendment_predecessor_unavailable" or "amendment_predecessor_not_delivered" =>
+                    "The earlier message can no longer be corrected. Send a new ordinary message if you still need to share this information.",
+                "amendment_predecessor_mismatch" =>
+                    "Check the earlier message ID, sender, recipient and conversation before sending a correction.",
+                "amendment_predecessor_missing_at_peer" =>
+                    "Check that the recipient has the earlier message before sending another correction.",
+                _ => null,
+            } : null;
         // Expired means no Delivered receipt, not unseen: a generic recipient can read a message it never acknowledges.
         string outcome = ended.Status == MessageStatus.Expired && IsMailboxOnlyOutbound(ended) && ended.Attempts == 0
             ? $"expired at {m.ExpiresAt:u} before the paired broker admitted it for delivery."
@@ -1631,6 +1700,8 @@ public sealed partial class BrokerStore : IDisposable
                   "receipt (peer_expired). The broker cannot tell whether the recipient read it."
             : ended.Reason?.StartsWith("peer_", StringComparison.Ordinal) == true
                 ? $"ended at the recipient's paired broker without a Delivered receipt ({ended.Reason})."
+            : correctionAdvice is not null
+                ? $"was refused by this broker before delivery ({ended.Reason}). {correctionAdvice}"
             // A definite refusal a paired broker reported (its admission answer or a reconciled receipt) is that broker's, not
             // this one's (X2, AgentBroker next campaign 2026-11-08; reasons passed through since 1003063b).
             : m.Recipient.BrokerId != state.BrokerId
@@ -1653,14 +1724,15 @@ public sealed partial class BrokerStore : IDisposable
         receipt.Message.ReplyTo, receipt.Message.Sender, receipt.Message.Recipient, HashText(receipt.Message.Text),
         receipt.Message.CreatedAt, receipt.Message.ExpiresAt, receipt.Message.RemainingReplies,
         receipt.Status, receipt.UpdatedAt, receipt.Reason, receipt.Attempts)
-        { AdmissionEpoch = receipt.AdmissionEpoch, Principal = receipt.Principal,
+        { AmendsMessageId = receipt.Message.AmendsMessageId, AdmissionEpoch = receipt.AdmissionEpoch, Principal = receipt.Principal,
+            AmendmentOrigin = receipt.AmendmentOrigin,
             ProtectedConversation = receipt.ProtectedConversation || receipt.IncompletePublication,
             InPrivateMailbox = receipt.InPrivateMailbox };
 
     private static MessageReceipt Render(Tombstone tombstone, string text) => new(new(tombstone.Id, tombstone.ConversationId,
         tombstone.ReplyTo, tombstone.Sender, tombstone.Recipient, text, tombstone.CreatedAt, tombstone.ExpiresAt,
-        tombstone.RemainingReplies), tombstone.Status, tombstone.UpdatedAt, tombstone.Reason, tombstone.Attempts)
-        { AdmissionEpoch = tombstone.AdmissionEpoch, Principal = tombstone.Principal, ProtectedConversation = tombstone.ProtectedConversation,
+        tombstone.RemainingReplies) { AmendsMessageId = tombstone.AmendsMessageId }, tombstone.Status, tombstone.UpdatedAt, tombstone.Reason, tombstone.Attempts)
+        { AdmissionEpoch = tombstone.AdmissionEpoch, Principal = tombstone.Principal, AmendmentOrigin = tombstone.AmendmentOrigin, ProtectedConversation = tombstone.ProtectedConversation,
             InPrivateMailbox = tombstone.InPrivateMailbox };
 
     private static string HashText(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
@@ -1683,7 +1755,7 @@ public sealed partial class BrokerStore : IDisposable
         if (tombstones.Remove(tombstone.Id, out var previous)) Unindex(previous);
         tombstone = Shared(tombstone);
         tombstones.Add(tombstone.Id, tombstone);
-        if (!tombstone.InPrivateMailbox) ordinaryTombstoneCount++;
+        if (tombstone.AmendsMessageId is null && !tombstone.InPrivateMailbox) ordinaryTombstoneCount++;
         foreach (var participant in new[] { tombstone.Sender, tombstone.Recipient })
         {
             if (!tombstonesByParticipant.TryGetValue(participant, out var ids)) tombstonesByParticipant[participant] = ids = new();
@@ -1716,7 +1788,8 @@ public sealed partial class BrokerStore : IDisposable
 
     private void Unindex(Tombstone tombstone)
     {
-        if (!tombstone.InPrivateMailbox) ordinaryTombstoneCount--;
+        if (tombstone.AmendsMessageId is null && !tombstone.InPrivateMailbox) ordinaryTombstoneCount--;
+        if (tombstone.AmendsMessageId.HasValue) amendmentHistoryDirty = true;
         foreach (var participant in new[] { tombstone.Sender, tombstone.Recipient })
             if (tombstonesByParticipant.TryGetValue(participant, out var ids) && ids.Remove(tombstone.Id) && ids.Count == 0)
             {
@@ -1772,7 +1845,7 @@ public sealed partial class BrokerStore : IDisposable
                     continue;
                 }
                 var tombstone = ParseJournal<Tombstone>(record);
-                if (!ValidTombstone(tombstone)) throw MalformedTombstones();
+                if (!ValidTombstone(tombstone) || tombstone.AmendsMessageId.HasValue) throw MalformedTombstones();
                 entries++;
                 // The snapshot wins over a tombstone for the same ID: that is a crash between the append and the
                 // snapshot write, or a rollback worker that admitted the ID again. Either way the full record is current.
@@ -1800,6 +1873,7 @@ public sealed partial class BrokerStore : IDisposable
 
     private bool ValidTombstone(Tombstone tombstone)
     {
+        if (tombstone.AmendsMessageId is Guid predecessor && (predecessor == Guid.Empty || predecessor == tombstone.Id || tombstone.ReplyTo.HasValue)) return false;
         if (tombstone.Sender is null || tombstone.Recipient is null || tombstone.TextSha256 is null ||
             tombstone.Id == Guid.Empty || tombstone.ConversationId == Guid.Empty || tombstone.Sender == tombstone.Recipient ||
             tombstone.Sender.BrokerId != state.BrokerId || tombstone.TextSha256.Length != 64 || !tombstone.TextSha256.All(Uri.IsHexDigit) ||
@@ -1852,7 +1926,7 @@ public sealed partial class BrokerStore : IDisposable
             using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 65536, FileOptions.WriteThrough))
             {
                 WriteJournalLine(stream, new TombstoneJournal(1, state.BrokerId));
-                foreach (var tombstone in tombstones.Values.Where(t => !t.InPrivateMailbox)) WriteJournalLine(stream, tombstone);
+                foreach (var tombstone in tombstones.Values.Where(t => t.AmendsMessageId is null && !t.InPrivateMailbox)) WriteJournalLine(stream, tombstone);
                 stream.Flush(true);
                 length = stream.Length;
             }

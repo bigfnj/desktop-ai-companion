@@ -642,6 +642,12 @@ internal static class SenderAdmissionChecks
 
     private static void InterruptedPeerRevocation(Action<bool, string> check)
     {
+        CheckInterruptedRevocation(check, denyReplacement: true);
+        CheckInterruptedRevocation(check, denyReplacement: false);
+    }
+
+    private static void CheckInterruptedRevocation(Action<bool, string> check, bool denyReplacement)
+    {
         using var scratch = OwnedScratch.Create("sender-revoke-paired");
         string directory = Path.Combine(scratch.Root, "store");
         Guid peer = Guid.NewGuid(), id = Guid.NewGuid(), unaffected = Guid.NewGuid();
@@ -659,19 +665,25 @@ internal static class SenderAdmissionChecks
         {
             bool cut = false, reopen = false;
             if (store.FindReceipt(id) is not { InPrivateMailbox: true, Status: MessageStatus.Accepted }) throw new InvalidOperationException("Missing private peer fixture.");
-            using (var held = new FileStream(Path.Combine(directory, "broker-private-mail.json.next"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            string mailbox = Path.Combine(directory, "broker-private-mail.json");
+            var before = File.ReadAllBytes(mailbox);
+            using (var held = denyReplacement ? File.Open(mailbox, FileMode.Open, FileAccess.Read, FileShare.Read) :
+                new FileStream(Path.Combine(directory, "broker-private-mail.json.next"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
             {
                 try { store.RevokePeer(peer); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { cut = true; }
             }
             try { store.FindReceipt(unaffected); }
             catch (IOException error) when (error.Message.Contains("Reopen", StringComparison.Ordinal)) { reopen = true; }
-            check(cut && reopen, "ADMISSION_REOPEN_REQUIRED: an interrupted private write after publishing the peer removal forces a reopen before further reads");
+            check(cut && reopen && File.ReadAllBytes(mailbox).SequenceEqual(before), denyReplacement
+                ? "PRIVATE_FILE_MIXED_REOPEN: publishing a peer removal requires recovery even when its private file is proven intact"
+                : "ADMISSION_REOPEN_REQUIRED: an interrupted private write after publishing the peer removal forces a reopen before further reads");
         }
         using var recovered = new BrokerStore(directory);
         check(recovered.Peers().Count == 0 && recovered.FindReceipt(id) is { Status: MessageStatus.Refused, Reason: "peer_revoked" } &&
             recovered.FindReceipt(unaffected) is { Status: MessageStatus.Accepted, CanActuate: true },
-            "ADMISSION_REVOKE_RECOVERY: reopening completes a private peer refusal and preserves an unrelated local message");
+            denyReplacement ? "PRIVATE_FILE_MIXED_RECOVERY: reopening finishes a published peer removal after a denied private replacement"
+                : "ADMISSION_REVOKE_RECOVERY: reopening completes a private peer refusal and preserves an unrelated local message");
     }
 
     private static void PeerAdmissionAcrossUpgrade(Action<bool, string> check)

@@ -326,7 +326,13 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # is the elevated count, with a single-check removal mutation run elevated and the pin.
 # After host 1.15.0, the elevated held-image refusal and cache check brings both real Worker runs to 2824.
 # Combined receipt, event-stream and scratch checks measured Core 790 and Worker 2830.
-$assertionFloors = @{ Core = 790; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 393; Worker = 2830 }
+# The correction lane at 5f03b23b measured Core 828 and Network 417. The integration at 649a90d9 measured 829 and 417.
+# The refusal notice and saved retry checks in AmendmentChecks.cs (blob a2f19a2c) brought the measured Core count to 832.
+# The sender-notice and exact-deadline checks bring the measured Core count to 835.
+# The full Worker includes the strict older reader. Worker 2831 is the higher parent minimum.
+# The AgentBroker 1.10.17 release run on 571e757c measured Core 836, Network 417 and Worker 2849; Network and
+# Worker count the same elevated (as CI's administrator runner runs them) and unelevated.
+$assertionFloors = @{ Core = 836; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 417; Worker = 2849 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
@@ -342,6 +348,13 @@ foreach ($harness in $harnesses) {
         foreach ($line in $output) { Write-Host $line }
         if ($harnessExit -ne 0) { throw "Harness failed (exit $harnessExit)." }
         $assertions += Assert-HarnessSummary $output $harness.Name $harness.Summary $assertionFloors[$harness.Name]
+        if ($CheckPayload -and $harness.Name -ceq 'Network') {
+            $rollbackOutput = @(& $executable --amendment-rollback-only)
+            $rollbackExit = $LASTEXITCODE
+            foreach ($line in $rollbackOutput) { Write-Host $line }
+            if ($rollbackExit -ne 0) { throw "Released Worker rollback check failed (exit $rollbackExit)." }
+            $assertions += Assert-AmendmentRollbackSummary $rollbackOutput
+        }
         if ($harness.Name -ceq 'Worker') {
             $pins = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'agentbroker-pin-existing-counts.json') | ConvertFrom-Json
             Assert-WorkerExistingSuiteCount $output $pins.worker

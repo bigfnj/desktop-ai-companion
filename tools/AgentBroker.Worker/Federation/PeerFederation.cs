@@ -160,6 +160,7 @@ public sealed partial class PeerFederation : IPeerFederation
             Guid caller = RequirePeer(c); var message = await Read<BrokerMessage>(c, MaximumMessageBodyBytes);
             // Recheck after body read so revocation during a slow upload cannot authorize admission.
             if (RequirePeer(c) != caller) throw new UnauthorizedAccessException();
+            if (message.AmendsMessageId.HasValue) return Results.BadRequest();
             return await AcceptMessageAsync(c, caller, message);
         })));
         // A tombstoned (acknowledged) ID answers 404 like an unknown one, never a receipt with an empty Text: a 1.0.4
@@ -170,6 +171,7 @@ public sealed partial class PeerFederation : IPeerFederation
                 ? Results.Json(receipt, Json) : Results.NotFound());
         }));
         MapMailboxOnlyEndpoints(application);
+        MapAmendmentEndpoints(application);
         MapAttachmentEndpoints(application);
     }
     private Guid RequirePeer(HttpContext c) => AuthenticatePeer(c) ?? throw new UnauthorizedAccessException("An explicitly paired TLS identity is required.");
@@ -272,6 +274,8 @@ public sealed partial class PeerFederation : IPeerFederation
 
     private async Task<MessageReceipt> SubmitToRouteAsync(PeerTrust peer, BrokerMessage message, string route, CancellationToken token)
     {
+        if (message.AmendsMessageId.HasValue != route.StartsWith(AmendmentRoute + "/", StringComparison.Ordinal))
+            throw new InvalidDataException("The submission route does not match the message's amendment link.");
         var authorization = Current(peer); if (message.Sender.BrokerId != store.BrokerId || message.Recipient.BrokerId != peer.BrokerId) throw new InvalidDataException("Only direct local-to-peer submission is allowed.");
         var attempt = new ConnectionAttempt();
         using var client = Client(Advert(peer), attempt: attempt);
@@ -283,10 +287,13 @@ public sealed partial class PeerFederation : IPeerFederation
         Current(authorization);
         if (receipt.Message != message) throw new InvalidDataException("Peer receipt differs from submitted message."); return receipt;
     }
-    public async Task<MessageReceipt?> GetReceiptAsync(PeerTrust peer, Guid messageId, CancellationToken token)
+    public Task<MessageReceipt?> GetReceiptAsync(PeerTrust peer, Guid messageId, CancellationToken token) =>
+        ReadPeerReceiptAsync(peer, messageId, "federation/receipts/", token);
+
+    private async Task<MessageReceipt?> ReadPeerReceiptAsync(PeerTrust peer, Guid messageId, string route, CancellationToken token)
     {
         var authorization = Current(peer); using var client = Client(Advert(peer));
-        try { var receipt = await Exchange<MessageReceipt>(client, HttpMethod.Get, "federation/receipts/" + messageId, null, token,
+        try { var receipt = await Exchange<MessageReceipt>(client, HttpMethod.Get, route + messageId, null, token,
             maximum: MaximumMessageBodyBytes, authorization: authorization, peerBrokerId: peer.BrokerId); Current(authorization); if (receipt.Message.Id != messageId) throw new InvalidDataException("Wrong receipt identity."); return receipt; }
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return null; }
     }

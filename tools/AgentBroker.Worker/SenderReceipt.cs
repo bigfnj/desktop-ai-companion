@@ -35,7 +35,8 @@ public sealed record SenderReceipt(SenderReceiptMessage Message, MessageStatus S
         // An empty text is always a tombstone: real message text is never empty or whitespace (BrokerStore.FindReceipt).
         bool held = !string.IsNullOrEmpty(message.Text);
         return new(new(message.Id, message.ConversationId, message.ReplyTo, message.Sender, message.Recipient,
-                message.CreatedAt, message.ExpiresAt, message.RemainingReplies, includeText ? message.Text : null),
+                message.CreatedAt, message.ExpiresAt, message.RemainingReplies, includeText ? message.Text : null)
+                { AmendsMessageId = message.AmendsMessageId },
             receipt.Status, receipt.UpdatedAt, receipt.Reason, receipt.Attempts,
             held ? Encoding.UTF8.GetByteCount(message.Text) : null, readAt, busySince, engine, waits);
     }
@@ -44,4 +45,8 @@ public sealed record SenderReceipt(SenderReceiptMessage Message, MessageStatus S
 /// <summary>The receipt's message without its text (see <see cref="SenderReceipt"/>); Text only when asked for.</summary>
 public sealed record SenderReceiptMessage(Guid Id, Guid ConversationId, Guid? ReplyTo, SessionAddress Sender, SessionAddress Recipient,
     DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, int RemainingReplies,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? AmendsMessageId { get; init; }
+}

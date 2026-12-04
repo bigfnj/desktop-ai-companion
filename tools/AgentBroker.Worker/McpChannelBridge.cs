@@ -199,6 +199,7 @@ public static class McpChannelBridge
             ["expires_at"] = message.ExpiresAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
         };
         if (message.ReplyTo is Guid parent) meta["in_reply_to"] = parent.ToString("D");
+        if (message.AmendsMessageId is Guid predecessor) meta["amends_message_id"] = predecessor.ToString("D");
         return new JsonObject
         {
             ["jsonrpc"] = "2.0", ["method"] = NotificationMethod,

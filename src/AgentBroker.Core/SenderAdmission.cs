@@ -52,6 +52,8 @@ public static class SenderAdmission
             writer.WriteNumberValue(message.RemainingReplies);
             writer.WriteStringValue(tombstoneTextHash?.ToUpperInvariant() ??
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(message.Text))));
+            // Ordinary messages retain their original identity bytes across upgrades.
+            if (message.AmendsMessageId is Guid predecessor) writer.WriteStringValue(predecessor);
             writer.WriteEndArray();
 
             void WriteAddress(SessionAddress address)
