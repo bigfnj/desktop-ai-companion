@@ -18,6 +18,8 @@ Reporting-only witnesses require existing regressions to pass while mutated,
 except a witness's own named overlap (Witness.allowed_existing_failures): then
 the existing run must fail at exactly its first named check, and every named
 check must pass by name in each healthy run, including the restored one.
+Several witnesses can share a failure label, and a fixture can emit a label in
+a loop. A healthy assertion alone does not establish which failure comes first.
 The separate concurrency witness intentionally restores the product race and
 runs its deterministic new check; existing regressions run after restoration.
 """
@@ -42,6 +44,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = ROOT / "tools/agentbroker/Invoke-DeveloperTool.ps1"
 TEST_TIMEOUT_SECONDS = 180
+# The unchanged Worker took 186.687 seconds; a named failure occurs at assertion 825 of 1,070.
+WORKER_EXISTING_TIMEOUT_SECONDS = 360
 HEALTHY_FULL_WORKER_TIMEOUT_SECONDS = 600
 SOURCES = {
     "claude": "tools/AgentBroker.Worker/Adapters/ClaudeNativeProvider.cs",
@@ -177,7 +181,18 @@ def mutation_artifact(source: str) -> str:
 # Test-AgentBroker.ps1 checks the full Worker's existing-suite marker against the same pin.
 EXISTING_COUNTS = json.loads(Path(__file__).with_name("agentbroker-pin-existing-counts.json").read_text(encoding="utf-8"))
 FOCUSED_COUNTS = {"worker": 92, "desktop": 23}  # desktop 15 -> 23: installed-version image-mismatch witnesses and layout controls
-CLAUDE_SCENARIOS = ("early-reject", "unsupported-version", "hash-mismatch", "mixed", "recovery", "bounded-snapshot")
+FILE_ONLY_FAILURES = {
+    "codex-adapter-capability-observation":
+        "DesktopAdapterException (owner_capability_mismatch) stops the fixture before its named assertion.",
+    "runtime-completed-pass-reporting":
+        "TaskCanceledException in AdapterDiagnosticChecks.UntilAsync while waiting for the adapter error precedes the versions assertion.",
+}
+CLAUDE_OTHER_REPORTING_CHECKS = {
+    "hash-mismatch": "Claude supported public version with an unverified full image hash is refused with its distinct reason",
+    "mixed": "Claude mixed discovery retains its exactly pinned supported session and reports a stale peer in the same pass",
+    "recovery": "Claude stale-version diagnostic clears when the same process becomes an exactly verified supported candidate",
+    "bounded-snapshot": "Claude discovery diagnostics retain the sorted 128-process scan and an explicit incomplete-census note",
+}
 
 
 @dataclass(frozen=True)
@@ -193,6 +208,9 @@ class Witness:
     # Existing checks this mutation necessarily breaks, by check text in suite order. Empty for most witnesses.
     allowed_existing_failures: tuple[str, ...] = ()
     failure_check: str | None = None
+    # The evidence review marked the rows known to lack an original negative transcript.
+    # None means this field makes no claim about that row's original evidence.
+    failure_check_provenance: str | None = None
 
 
 WITNESSES = (
@@ -222,7 +240,7 @@ WITNESSES = (
     ), allowed_existing_failures=(
         "Claude observation: unsupported native delivery stays diagnosed even when observation succeeds",
         "Claude observation: signed same-version image mismatch never becomes an exact delivery profile",
-    )),
+    ), failure_check="Claude stale public version is refused with its specific compatibility diagnostic"),
     Witness("codex-error-code-reporting", "codex", "worker", ("--codex-pin-diagnostics-only",), "CodexPinDiagnosticChecks.cs", ((
         """        catch (DesktopAdapterException error)
         {
@@ -248,17 +266,20 @@ WITNESSES = (
         ('                diagnostics.Add(profilePinDiagnostic);', "                _ = error;"),
         ('                diagnostics.Add(new("vscode_profile_unavailable",\n'
          '                    $"Codex VS Code compatibility verification could not complete; verified extension {VsCodeCompatibilityProfile.VerifiedVersions}."));', ""),
-    )),
+    ),
+        failure_check="CodexProviderDiagnosticChecks.cs: unsupported_running_vscode_profile reports its exact reason and only already-known version metadata"),
     Witness("desktop-package-version-reporting", "desktop", "desktop", ("--pin-diagnostics-only",), "CodexPinMetadataChecks.cs", (
         ('throw new DesktopAdapterException("unsupported_desktop_version", InstalledApplicationVersion(image));',
          'throw new DesktopAdapterException("unsupported_desktop_version");'),
         ('throw new DesktopAdapterException("desktop_image_mismatch", profile.ApplicationVersion);',
          'throw new DesktopAdapterException("desktop_image_mismatch");'),
-    )),
+    ),
+        failure_check="Rejected desktop package reports its installed version before any image or hash read"),
     Witness("vscode-router-version-reporting", "router", "desktop", ("--pin-diagnostics-only",), "CodexPinMetadataChecks.cs", ((
         'throw new DesktopAdapterException("unsupported_vscode_router", version);',
         'throw new DesktopAdapterException("unsupported_vscode_router");',
-    ),)),
+    ),),
+        failure_check="Rejected VS Code router retains the version already observed by its existing metadata check"),
     # Both re-pointed by lane feature/broker-next-160 (N-agentbroker-native-flicker-01): the pass moved into one loop per
     # adapter (BrokerRuntime.DiscoverLoopAsync), four spaces shallower; same bytes otherwise, same intent.
     Witness("runtime-completed-pass-reporting", "runtime", "worker", ("--runtime-pin-diagnostics-only",), "AdapterDiagnosticChecks.cs", ((
@@ -272,19 +293,25 @@ WITNESSES = (
         """                adapterErrors[adapter.Id] = e is AdapterDiscoveryException diagnostic ? diagnostic.Diagnostic.ToStatusText()
                     : e is BrokerException b ? b.Code : "adapter_unavailable";""",
         '                adapterErrors[adapter.Id] = e is BrokerException b ? b.Code : "adapter_unavailable";',
-    ),)),
+    ),),
+        failure_check="Real broker runtime exposes the Codex pin rejection with its specific code and installed and verified versions"),
     Witness("deferred-claim-atomicity", "claims", "worker", ("--deferred-claim-only",), "DeferredClaimChecks.cs",
-            (("        lock (gate)", "        _ = gate;"),), replacement_counts=(3,), kind="concurrency"),
+            (("        lock (gate)", "        _ = gate;"),), replacement_counts=(3,), kind="concurrency",
+        failure_check="DeferredClaimChecks.cs: returning a busy claim cannot overtake a previously captured selection snapshot"),
     # ---- lane feature/agentbroker-bus ----
     Witness("bus-mailbox-addressable-live", "store", "worker", ("--mailbox-only",), "MailboxChecks.cs", ((
         "sessions.TryGetValue(address, out var s) && (Live(s) || Retained(s));",
         "sessions.TryGetValue(address, out var s) && Live(s);",
-    ),)),
+    ),),
+        failure_check="a lapsed mailbox accepts a send from a lapsed sender and only the sender regains presence",
+        failure_check_provenance="source_review"),
     Witness("bus-away-leaks-peer-directory", "store", "worker", ("--mailbox-only",), "MailboxChecks.cs", ((
         "if (forPeer) return sessions.Values.Where(s => s.LeaseUntil > now && !s.IsPrivate).ToArray();",
         "if (forPeer) return sessions.Values.Where(s => !s.IsPrivate)"
         ".Select(s => s.LeaseUntil > now ? s : s with { Activity = SessionActivity.Away }).ToArray();",
-    ),)),
+    ),),
+        failure_check="Away never appears in the peer directory",
+        failure_check_provenance="source_review"),
     Witness("bus-signal-never-completed", "store", "worker", ("--wait-tools-only",), "WaitToolChecks.cs", ((
         "Interlocked.Exchange(ref changeSignal, NewSignal()).TrySetResult();",
         "Interlocked.Exchange(ref changeSignal, NewSignal());",
@@ -517,11 +544,14 @@ WITNESSES = (
     Witness("bus-instructions-removed", "workerapp", "worker", ("--instructions-only",), "InstructionsChecks.cs", ((
         "                server.ServerInstructions = BrokerInstructions.Text;\n",
         "",
-    ),)),
+    ),), allowed_existing_failures=("MCP_CALL_LIVE_DISCOVERY: actual authenticated worker serves decoded tool schemas",),
+        failure_check="the instructions card is in the initialize result over HTTP"),
     Witness("bus-polling-retained-renewal", "store", "worker", ("--polling-lease-only",), "PollingLeaseChecks.cs", ((
         'session.Adapter != "mcp" || !Addressable(address))',
         'session.Adapter != "mcp" || !Live(address))',
-    ),)),
+    ),),
+        failure_check="PRESENCE_CADENCE_180: a mailbox renewed every 180 s is peer-visible for exactly 60 of each 180 s and accepts a paired peer's send while it is not listed",
+        failure_check_provenance="source_review"),
     # AgentBroker 1.10.5 marathon, lane T (A4, N-broker-mailbox-presence-cadence-01): the renewed presence lease made three
     # minutes long. PRESENCE_CADENCE_180 runs first in PollingLeaseChecks, so it is the one failure; --polling-lease-only is
     # 44 healthy assertions with it (43 before). No harness pins that group's count.
@@ -541,46 +571,59 @@ WITNESSES = (
          "            mailboxActivity[session.Address] = Now;"),
         ('private bool Retained(BrokerSession s) => s.Adapter == "mcp" && s.Activity',
          "private bool Retained(BrokerSession s) => s.Activity"),
-    )),
+    ),
+        failure_check="a lapsed native lease and a lapsed disconnected inbox are gone rather than retained as mailboxes",
+        failure_check_provenance="source_review"),
     # ---- lane feature/agentbroker-backlog-a ----
     # Inbox attribution (N-agentbroker-client-onboarding-01) and the LAN network profile (N-agentbroker-lan-profile-01).
     # The new checks run after the --existing-tests-only cut-off, so the existing pin stays 196.
     Witness("backlog-a-attribution-any-family", "tracker", "worker", ("--inbox-attribution-only",), "OnboardingChecks.cs", ((
         "        if (family is not (McpClientFamily.Claude or McpClientFamily.Codex) || incarnation == Guid.Empty ||",
         "        if (incarnation == Guid.Empty ||",
-    ),)),
+    ),),
+        failure_check="inbox attribution: a stateless registration without its own client identity is never attributed, even right after a Claude initialize",
+        failure_check_provenance="source_review"),
     Witness("backlog-a-attribution-outlives-directory", "localcontrol", "worker", ("--inbox-attribution-only",), "OnboardingChecks.cs", ((
         "        var attributed = mcp.Inboxes?.Where(inbox => listed.Contains((inbox.SessionId, inbox.Incarnation))).ToArray();",
         "        var attributed = mcp.Inboxes; _ = listed;",
-    ),)),
+    ),),
+        failure_check="inbox attribution: an inbox gone from the directory drops out of the snapshot's attributions",
+        failure_check_provenance="source_review"),
     Witness("backlog-a-lan-any-adapter", "lanprofile", "worker", ("--lan-profile-only",), "OnboardingChecks.cs", ((
         "        var categories = connections.Where(item => item.AdapterId == carrier[0]).Select(item => item.Category).ToArray();",
         "        var categories = connections.Select(item => item.Category).ToArray();",
-    ),)),
+    ),),
+        failure_check="lan profile: a missing interface, an unmatched adapter and an unknown category are reported as such, never as Private"),
     Witness("backlog-a-lan-least-restrictive", "lanprofile", "worker", ("--lan-profile-only",), "OnboardingChecks.cs", ((
         "        return categories.Min() switch",
         "        return categories.Max() switch",
-    ),)),
+    ),),
+        failure_check="lan profile: another adapter's Private network cannot hide this adapter's Public one"),
     Witness("backlog-a-lan-rule-any-under-name", "lanprofile", "worker", ("--lan-profile-only",), "OnboardingChecks.cs", ((
         '        return found.Count == 1 && FirewallSetup.Matches(found[0], desired) ? ("configured", profiles) : ("conflicting", profiles);',
         '        return ("configured", profiles);',
-    ),)),
+    ),),
+        failure_check="lan profile: a widened or duplicated rule under this worker's name is conflicting, never configured"),
     Witness("backlog-a-lan-cache-by-reference", "lanprofile", "worker", ("--lan-profile-only",), "OnboardingChecks.cs", ((
         "            if (!Nullable.Equals(key, requested)) { key = requested; reading = null; }",
         "            if (key != requested) { key = requested; reading = null; }",
-    ),)),
+    ),),
+        failure_check="lan profile: status polls inside the reading's lifetime reuse it, including for an equal address instance"),
     Witness("backlog-a-lan-stale-after-address-change", "lanprofile", "worker", ("--lan-profile-only",), "OnboardingChecks.cs", ((
         "            if (!Nullable.Equals(key, requested)) { key = requested; reading = null; }",
         "            if (!Nullable.Equals(key, requested)) { key = requested; }",
-    ),)),
+    ),),
+        failure_check="lan profile: a changed LAN address never shows the previous address's category"),
     Witness("backlog-a-lan-own-address-evidence", "lanprofile", "worker", ("--lan-profile-only",), "OnboardingChecks.cs", ((
         "        if (local is not null && NetworkPolicy.Normalize(local).Equals(NetworkPolicy.Normalize(remote))) return;",
         "        _ = local;",
-    ),)),
+    ),),
+        failure_check="lan profile: loopback, this PC's own LAN address and a public source are not evidence of LAN reachability"),
     Witness("backlog-a-lan-failure-reads-private", "lanprofile", "worker", ("--lan-profile-only",), "OnboardingChecks.cs", ((
         '{ category = "unavailable"; }',
         '{ category = "private"; }',
-    ),)),
+    ),),
+        failure_check="lan profile: a failed category or rule read is unavailable, not Private and not configured"),
     # ---- lane feature/agentbroker-backlog-b ----
     # Codex observation-only discovery: publisher trust, protected location, router fallback, adapter guards.
     # Re-pointed by lane feature/broker-next-160 (N-broker-b-02): the subject parse moved into the linked
@@ -588,45 +631,71 @@ WITNESSES = (
     Witness("codex-publisher-organization", "publishertrust", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "                commonName == expectedPublisher && organization == expectedPublisher;",
         "                commonName == expectedPublisher;",
-    ),)),
+    ),),
+        failure_check="CodexObservationChecks.cs: OpenAI signer policy: wrong, incomplete, substring, duplicate or other-vendor attributes refuse",
+        failure_check_provenance="source_review"),
     Witness("codex-protected-location-owner", "publishertrust", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "        if (descriptor.Owner?.Value is not (LocalSystem or TrustedInstaller) || descriptor.DiscretionaryAcl is null) return false;",
         "        if (descriptor.DiscretionaryAcl is null) return false;",
-    ),)),
+    ),),
+        failure_check="CodexObservationChecks.cs: protected location: a user owner, any foreign write grant, a conditional write or a null DACL refuses",
+        failure_check_provenance="source_review"),
     Witness("codex-protected-location-conditional-write", "publishertrust", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "bool allows = known is QualifiedAce qualified ? qualified.AceQualifier == AceQualifier.AccessAllowed : known is CompoundAce;",
         "bool allows = known is QualifiedAce qualified ? qualified.AceQualifier == AceQualifier.AccessAllowed && !qualified.IsCallback : known is CompoundAce;",
-    ),)),
+    ),),
+        failure_check="CodexObservationChecks.cs: protected location: a user owner, any foreign write grant, a conditional write or a null DACL refuses",
+        failure_check_provenance="source_review"),
     Witness("codex-router-strict-fallback", "desktop", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "when (allowPublisherSigned && DesktopCompatibilityProfile.IsExactPinMismatch(pinned.Code))",
         "when (DesktopCompatibilityProfile.IsExactPinMismatch(pinned.Code))",
-    ),)),
+    ),),
+        # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (the strict call returns under the mutant, so RouterFallback throws at CodexObservationChecks.cs:286 before the refusal check at :290-291);
+        # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
+        failure_check="CodexObservationChecks.cs: strict router verification accepted an unpinned build.",
+        failure_check_provenance="source_review"),
     Witness("codex-router-identity-fallback", "desktop", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "when (allowPublisherSigned && DesktopCompatibilityProfile.IsExactPinMismatch(pinned.Code))",
         "when (allowPublisherSigned)",
-    ),)),
+    ),),
+        # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (the first identity refusal falls back under the mutant, so RouterFallback throws at CodexObservationChecks.cs:305 before the check at :309-310);
+        # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
+        failure_check="CodexObservationChecks.cs: an identity refusal fell back to publisher trust.",
+        failure_check_provenance="source_review"),
     Witness("codex-publisher-router-location", "desktop", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "        RequirePublisher(verify(image, WindowsPublisherImageTrust.OpenAIPublisher, true), version);",
         "        RequirePublisher(verify(image, WindowsPublisherImageTrust.OpenAIPublisher, false), version);",
-    ),)),
+    ),),
+        failure_check="CodexObservationChecks.cs: desktop publisher router: OpenAI signature with the protected WindowsApps location required",
+        failure_check_provenance="source_review"),
     Witness("codex-publisher-router-archive", "desktop", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         '        if (!isProtectedFile(archive)) throw new DesktopAdapterException("public_image_location_unprotected", version);\n',
         "",
-    ),)),
+    ),),
+        failure_check="CodexObservationChecks.cs: desktop publisher router: an archive writable outside the protected location refuses (accepted)",
+        failure_check_provenance="fixture_only"),
     Witness("codex-running-engine-publisher", "vscode", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "            WindowsDesktopConnection.RequirePublisher(verify(engine.Image), version);\n",
         "",
-    ),)),
+    ),),
+        failure_check="CodexObservationChecks.cs: running engines: every same-user Code-owned engine is publisher verified",
+        failure_check_provenance="fixture_only"),
     Witness("codex-adapter-observation-guard", "desktopadapter", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "            if (connection.Trust != DesktopRouterTrust.ExactPinned &&\n"
         "                !(connection.Trust == DesktopRouterTrust.PublisherSigned && options.EnableUpdateTolerantDelivery))\n"
         '                return new(DesktopSubmissionOutcome.Rejected, ErrorCode: "router_observation_only");\n',
         "",
-    ),)),
+    ),),
+        failure_check="CodexObservationChecks.cs: adapter observation guard: a publisher-signed router refuses before any frame, rediscovery or input",
+        failure_check_provenance="source_review"),
     Witness("codex-adapter-binding-trust", "desktopadapter", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "            || !binding.SupportsUntrustedAppInput || binding.RouterTrust != connection.Trust)",
         "            || !binding.SupportsUntrustedAppInput)",
-    ),)),
+    ),),
+        # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (the forged binding is submitted under the mutant, so AdapterGateAsync throws at CodexObservationChecks.cs:467 before the stale check at :470-471);
+        # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
+        failure_check="CodexObservationChecks.cs: forged trust accepted.",
+        failure_check_provenance="source_review"),
     Witness("codex-adapter-capability-observation", "desktopadapter", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         "        if (!capability && connection.Trust != DesktopRouterTrust.PublisherSigned)",
         "        if (!capability)",
@@ -634,68 +703,99 @@ WITNESSES = (
     Witness("codex-probe-trust-guard", "probe", "desktop", ("--codex-observation-only",), "CodexObservationChecks.cs", ((
         " ||\n            connection.Trust is not (DesktopRouterTrust.ExactPinned or DesktopRouterTrust.PublisherSigned))",
         ")",
-    ),)),
+    ),),
+        failure_check="CodexObservationChecks.cs: trust probe accepted an unverified connection.",
+        failure_check_provenance="fixture_only"),
     # Worker provider/adapter: observation refusal, lent trust, unsupported capability, strict profiles, diagnostics.
     Witness("codex-worker-observation-guard", "codex", "worker", ("--codex-trust-policy-only",), "CodexTrustPolicyChecks.cs", ((
         "            if (previous.RouterTrust != DesktopRouterTrust.ExactPinned && !updateTolerant)\n"
         '                return new(AdapterAdmission.Refused, "codex_observation_only");\n',
         "",
-    ),)),
+    ),),
+        failure_check="CodexTrustPolicyChecks.cs: strict observation guard: submission refuses before owner rediscovery, transport or model input",
+        failure_check_provenance="source_review"),
     Witness("codex-worker-lent-exact-trust", "codex", "worker", ("--codex-trust-policy-only",), "CodexTrustPolicyChecks.cs", ((
         "        CodexDeliveryAuthority.ExactPinned when binding.RouterTrust == DesktopRouterTrust.ExactPinned => null,",
         "        CodexDeliveryAuthority.ExactPinned => null,",
-    ),)),
+    ),),
+        failure_check="CodexTrustPolicyChecks.cs: adapter observation guard: a provider claiming the exact path cannot lend it to a publisher-signed binding (codex_observation_only)",
+        failure_check_provenance="source_review"),
     Witness("codex-worker-unsupported-capability", "provider", "worker", ("--codex-trust-policy-only",), "CodexTrustPolicyChecks.cs", ((
         "        return NativeIdleGuard && profileTrust != DesktopRouterTrust.Unverified && binding.SupportsUntrustedAppInput\n",
         "        return NativeIdleGuard && profileTrust != DesktopRouterTrust.Unverified\n",
-    ),)),
+    ),),
+        failure_check="CodexTrustPolicyChecks.cs: changed protocol: an updated owner that stops advertising the native capability refuses with unsupported_capability",
+        failure_check_provenance="source_review"),
     Witness("codex-worker-strict-profiles", "provider", "worker", ("--codex-trust-policy-only",), "CodexTrustPolicyChecks.cs", ((
         "        if (!updateTolerant || !DesktopCompatibilityProfile.IsExactPinMismatch(exact.Code)) return DesktopRouterTrust.Unverified;",
         "        if (!DesktopCompatibilityProfile.IsExactPinMismatch(exact.Code)) return DesktopRouterTrust.Unverified;",
-    ),)),
+    ),),
+        failure_check="CodexTrustPolicyChecks.cs: strict profiles: without the opt-in an updated engine is never publisher-checked and never delivered to",
+        failure_check_provenance="source_review"),
     # Re-pointed by lane feature/broker-next-160 (N-modules-fixes-01): the submission-time publisher check now names its
     # verifier (the fresh one) as a third argument, so the old two-argument bytes matched nothing.
     Witness("codex-worker-fresh-publisher-check", "provider", "worker", ("--codex-trust-policy-only",), "CodexTrustPolicyChecks.cs", ((
         "            profileTrust = VerifyProfilesByPublisher(error, diagnostics: null, verifyProfilesByPublisher);",
         "            profileTrust = DesktopRouterTrust.PublisherSigned;",
-    ),)),
+    ),),
+        failure_check="CodexTrustPolicyChecks.cs: update-tolerant profiles: actual submission repeats the fresh publisher check before model input",
+        failure_check_provenance="source_review"),
     Witness("codex-worker-router-pin-diagnostic", "provider", "worker", ("--codex-trust-policy-only",), "CodexTrustPolicyChecks.cs", ((
         "            diagnostics.Add(routerPinDiagnostic);\n",
         "",
-    ),)),
+    ),),
+        failure_check="CodexTrustPolicyChecks.cs: router diagnostics: a carried publisher-signed router reports a note; strict observation keeps its failed pin (codex_observation_only)"),
     # ---- lane feature/agentbroker-backlog-c ----
     Witness("broker-c-channel-permission-declared", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         '                ["claude/channel"] = new JsonObject(),\n',
         '                ["claude/channel"] = new JsonObject(),\n                ["claude/channel/permission"] = new JsonObject(),\n',
-    ),)),
+    ),),
+        failure_check="the channel bridge never declares claude/channel/permission, so no peer can answer tool-approval prompts",
+        failure_check_provenance="source_review"),
     Witness("broker-c-channel-newer-revision", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         "requested is not null && SupportedProtocolVersions.Contains(requested, StringComparer.Ordinal) ? requested : SupportedProtocolVersions[0];",
         "requested ?? SupportedProtocolVersions[0];",
-    ),)),
+    ),),
+        failure_check="the channel bridge answers a revision it does not speak, 2026-07-28 included, with 2025-11-25",
+        failure_check_provenance="source_review"),
     Witness("broker-c-channel-mute-ignored", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         'if (own.IsMuted) return (ChannelDecision.Defer, "muted");', "",
-    ),)),
+    ),),
+        failure_check="the channel gate defers every push while the channel session is muted",
+        failure_check_provenance="source_review"),
     Witness("broker-c-channel-unpaired-pushed", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         'if (!local && !snapshot.Paired.Any(peer => peer.BrokerId == message.Sender.BrokerId)) return (ChannelDecision.Refuse, "unpaired_sender");', "",
-    ),)),
+    ),),
+        failure_check="the channel gate refuses a sender whose broker is no longer paired",
+        failure_check_provenance="source_review"),
     Witness("broker-c-channel-private-pushed", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         'if (!local && own.IsPrivate) return (ChannelDecision.Refuse, "private_session");', "",
-    ),)),
+    ),),
+        failure_check="the channel gate refuses a paired sender to a private channel and still pushes a local one",
+        failure_check_provenance="source_review"),
     Witness("broker-c-channel-stale-snapshot", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", (
         ("private string? reported;", "private string? reported;\n        private BrokerSnapshot? cached;"),
         ("try { snapshot = await broker.SnapshotAsync(token); }", "try { snapshot = cached ??= await broker.SnapshotAsync(token); }"),
-    )),
+    ),
+        failure_check="a muted channel session is pushed nothing and its message waits Accepted",
+        failure_check_provenance="source_review"),
     Witness("broker-c-channel-repush", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         "fresh = receipts.Where(receipt => !pushed.ContainsKey(receipt.Message.Id)).ToList();", "fresh = receipts.ToList();",
-    ),)),
+    ),),
+        failure_check="an unacknowledged message is pushed once, not again on every wait",
+        failure_check_provenance="source_review"),
     Witness("broker-c-channel-push-delivers", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         "await WriteAsync(Notification(receipt.Message, session));",
         "await WriteAsync(Notification(receipt.Message, session)); "
         "await broker.AcknowledgeAsync(receipt.Message.Id, session, MessageStatus.Delivered, token);",
-    ),)),
+    ),),
+        failure_check="a channel push alone does not settle its pending receipt",
+        failure_check_provenance="source_review"),
     Witness("broker-c-channel-reply-any-session", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         'if (parent.Message.Recipient != session) throw new ChannelBrokerException("not_addressed_to_this_channel");', "",
-    ),)),
+    ),),
+        failure_check="reply refuses a message addressed to another session and admits nothing",
+        failure_check_provenance="source_review"),
     # Re-pointed by lane feature/agentbroker-backlog-d: since N-broker-c-02 the broker refuses a wait on a dropped inbox,
     # which resets the bridge's session, so the timer alone is no longer the only way back. Same intent (a bridge that
     # keeps a dropped inbox), both ways back removed.
@@ -705,26 +805,37 @@ WITNESSES = (
         ("                    Volatile.Write(ref self, null);\n"
          "                    await Task.Delay(Math.Min(tuning.PollMilliseconds, 250), token);",
          "                    await Task.Delay(Math.Min(tuning.PollMilliseconds, 250), token);"),
-    )),
+    ),
+        failure_check="the bridge re-registers the same clientId and incarnation after the broker dropped its inbox, never a second inbox",
+        failure_check_provenance="source_review"),
     Witness("broker-c-channel-error-code-wrapped", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         "if (wrapped >= 0) candidate = candidate[(wrapped + 3)..].Trim();", "_ = wrapped;",
-    ),)),
+    ),),
+        failure_check="a broker refusal reaches the session as its fixed code"),
     Witness("broker-c-channel-options-repeat", "channel", "worker", ("--channel-only",), "ChannelBridgeChecks.cs", ((
         'else if (args[index] == "--private" && !isPrivate) isPrivate = true;', 'else if (args[index] == "--private") isPrivate = true;',
-    ),)),
+    ),),
+        failure_check="the channel bridge refuses a relative directory, repeated, incomplete or unknown options and a control-character label",
+        failure_check_provenance="source_review"),
     # ---- lane feature/agentbroker-backlog-d ----
     # The loopback listener's two authorities (N-bus-04, owner decision 2026-10-27) and a wait on a restart-lost mailbox
     # (N-broker-c-02). The new checks run after the --existing-tests-only cut-off, so the existing pin stays 196.
     Witness("broker-d-host-any-name", "workerapp", "worker", ("--loopback-host-only",), "LoopbackHostChecks.cs", ((
         'bool knownName = host.Host == "127.0.0.1" || string.Equals(host.Host, "localhost", StringComparison.OrdinalIgnoreCase);',
         "bool knownName = true;",
-    ),)),
+    ),),
+        failure_check="an arbitrary host name with the listener's port is refused",
+        failure_check_provenance="source_review"),
     Witness("broker-d-host-localhost-refused", "workerapp", "worker", ("--loopback-host-only",), "LoopbackHostChecks.cs", ((
         ' || string.Equals(host.Host, "localhost", StringComparison.OrdinalIgnoreCase);', ";",
-    ),)),
+    ),),
+        failure_check="localhost with the listener's port is answered on the loopback listener",
+        failure_check_provenance="source_review"),
     Witness("broker-d-host-any-port", "workerapp", "worker", ("--loopback-host-only",), "LoopbackHostChecks.cs", ((
         "return knownName && (host.Port ?? 80) == listenerPort;", "return knownName;",
-    ),)),
+    ),),
+        failure_check="localhost naming another port is refused",
+        failure_check_provenance="source_review"),
     Witness("broker-d-wait-returns-unaddressable", "tools", "worker", ("--wait-tools-only",), "WaitToolChecks.cs", ((
         '                Run(() => { runtime.Store.RequireAddressable(session, availabilitySubject); return true; });\n'
         "                var result = pending();\n",
@@ -743,26 +854,34 @@ WITNESSES = (
     Witness("broker-e-upgrade-not-converted", "store", "worker", ("--tombstone-case", "upgrade"), "TombstoneChecks.cs", ((
         "            bool upgraded = recovered.Any(Tombstoned);",
         "            bool upgraded = false;",
-    ),)),
+    ),),
+        failure_check="opening a state an older worker wrote turns its acknowledged messages into tombstones at once"),
     Witness("broker-e-retry-hash-ignored", "store", "worker", ("--tombstone-case", "retry"), "TombstoneChecks.cs", ((
         "        sameText = candidateText is not null && HashText(candidateText) == tombstone.TextSha256;",
         "        sameText = candidateText is not null;",
-    ),)),
+    ),),
+        failure_check="a send retry of an acknowledged message with different (or empty) text is message_id_collision",
+        failure_check_provenance="source_review"),
     Witness("broker-e-retry-text-not-restored", "store", "worker", ("--tombstone-case", "retry"), "TombstoneChecks.cs", ((
         '        return Render(tombstone, sameText ? candidateText! : "");',
         '        return Render(tombstone, "");',
-    ),)),
+    ),),
+        failure_check="a send retry of an acknowledged message with the same ID and text returns its original receipt, matched by SHA-256"),
     # Hiding tombstones from the store's own lookups (FindReceipt, a reply's parent) also fails the EXISTING check
     # "actual HTTP reply tool permits finishing a delivered task after its original delivery deadline" (its parent is now
     # a tombstone), which a reporting witness may not; measured 2026-10-27. So these two target what only the new checks see.
     Witness("broker-e-receipt-skips-tombstone", "tools", "worker", ("--tombstone-case", "receipt"), "TombstoneChecks.cs", ((
         "        var receipt = runtime.Store.FindReceipt(messageId);",
         "        var receipt = runtime.Store.FindReceiptWithText(messageId);",
-    ),)),
+    ),),
+        failure_check="get_message_receipt answers an acknowledged message's status, addresses and times with empty text",
+        failure_check_provenance="source_review"),
     Witness("broker-e-reply-conversation-lost", "store", "worker", ("--tombstone-case", "reply"), "TombstoneChecks.cs", ((
         "    private static MessageReceipt Render(Tombstone tombstone, string text) => new(new(tombstone.Id, tombstone.ConversationId,",
         "    private static MessageReceipt Render(Tombstone tombstone, string text) => new(new(tombstone.Id, tombstone.Id,",
-    ),)),
+    ),), allowed_existing_failures=(
+        "REPLY_HTTP_PARENT_RECEIPT: actual authenticated reply settles its eligible local parent and removes pending mail",),
+        failure_check="a late reply_to_message to an acknowledged original routes back to its exact sender with the decremented budget"),
     # Re-pointed by lane feature/broker-next-160 (N-modules-fixes-01): wait_for_receipt now reads its original the same
     # way, so the bare lookup line occurs twice; the anchor includes wait_for_reply's own signature (same intent).
     Witness("broker-e-wait-reply-skips-tombstone", "tools", "worker", ("--tombstone-case", "wait-reply"), "TombstoneChecks.cs", ((
@@ -776,15 +895,21 @@ WITNESSES = (
         "    {\n"
         "        ValidateTimeout(timeoutSeconds);\n"
         "        var original = runtime.Store.FindReceiptWithText(messageId)?.Message",
-    ),)),
+    ),),
+        failure_check="wait_for_reply accepts an acknowledged original and blocks until a reply exists",
+        failure_check_provenance="source_review"),
     Witness("broker-e-inbox-omits-acknowledged", "store", "worker", ("--tombstone-case", "inbox"), "TombstoneChecks.cs", ((
         '                history.AddRange(acknowledged.Select(id => Render(tombstones[id], "")));',
         "                _ = acknowledged;",
-    ),)),
+    ),), allowed_existing_failures=(
+        "BENCHMARK_HISTORY_WITNESS: the actual benchmark loads its seeded tombstones before reporting success",),
+        failure_check="read_inbox lists acknowledged messages in keyset order with their status and empty text"),
     Witness("broker-e-held-tombstoned", "store", "worker", ("--tombstone-case", "held"), "TombstoneChecks.cs", ((
         "    private bool Tombstoned(MessageReceipt receipt) => receipt.Status is MessageStatus.Delivered or MessageStatus.Refused &&",
         "    private bool Tombstoned(MessageReceipt receipt) => receipt.Status is MessageStatus.Delivered or MessageStatus.Refused or MessageStatus.Held &&",
-    ),)),
+    ),),
+        failure_check="a Held acknowledgement keeps the text on disk and in the receipt, because Held is not final",
+        failure_check_provenance="source_review"),
     Witness("broker-e-acknowledged-count-toward-limit", "store", "worker", ("--tombstone-case", "capacity"), "TombstoneChecks.cs", ((
         "if (retained.Count(receipt => !Tombstoned(receipt)) + AlternativeTextCount >= limits.MaximumMessages)",
         "if ((long)retained.Count + tombstones.Count + AlternativeTextCount >= limits.MaximumMessages)",
@@ -797,7 +922,9 @@ WITNESSES = (
     Witness("broker-e-grace-shortened", "store", "worker", ("--tombstone-case", "grace"), "TombstoneChecks.cs", ((
         "        var retainedAfter = Now - RecordGrace;",
         "        var retainedAfter = Now - TimeSpan.FromHours(12);",
-    ),)),
+    ),),
+        failure_check="a tombstone stays until one day after its message expires: the receipt and retry de-duplication still answer",
+        failure_check_provenance="source_review"),
     Witness("broker-e-journal-not-loaded", "store", "worker", ("--tombstone-case", "restart"), "TombstoneChecks.cs", ((
         "            LoadTombstones();",
         "            // Skip the ordinary receipt journal in this restart control.",
@@ -811,7 +938,8 @@ WITNESSES = (
         """        if (used > 0) throw MalformedTombstones();
         if (!header) return;
         journalLength = complete;""",
-    ),)),
+    ),),
+        failure_check="a torn last journal line is ignored and every complete line before it loads"),
     Witness("broker-e-journal-wins-over-snapshot", "store", "worker", ("--tombstone-case", "restart"), "TombstoneChecks.cs", ((
         "if (!full.Contains(tombstone.Id)) AddTombstone(tombstone with { Principal =",
         "AddTombstone(tombstone with { Principal =",
@@ -821,7 +949,8 @@ WITNESSES = (
     Witness("broker-e-rollback-snapshot-member-added", "store", "worker", ("--tombstone-case", "rollback"), "TombstoneChecks.cs", ((
         "    private sealed record State(int Version, Guid BrokerId, List<PeerTrust> Peers, List<MessageReceipt> Messages);",
         "    private sealed record State(int Version, Guid BrokerId, List<PeerTrust> Peers, List<MessageReceipt> Messages, int Tombstones = 0);",
-    ),)),
+    ),),
+        failure_check="the published 1.0.4 loader opens the state this build wrote, with pending and paired-broker messages intact"),
     # The publication path only: the paired sender needs the acknowledged record to remain in the public snapshot.
     Witness("broker-e-peer-inbound-tombstoned", "publication", "worker", ("--tombstone-case", "wire"), "TombstoneChecks.cs", ((
         "var ordinary = next.Messages.Where(r => !r.InPrivateMailbox && !Tombstoned(r)).ToList();",
@@ -839,7 +968,8 @@ WITNESSES = (
         """public sealed record MessageReceipt(BrokerMessage Message, MessageStatus Status,
     DateTimeOffset UpdatedAt, string? Reason = null, int Attempts = 0, bool Tombstone = false)
 {""",
-    ),)),
+    ),),
+        failure_check="every record a peer is sent has exactly the 1.0.4 members, so a 1.0.4 peer's disallowed-member reader accepts it"),
     # ---- lane feature/agentbroker-pin-automation ----
     # The exact pins moved into ONE embedded JSON document (lane broker-pins, owner decision 2026-10-27): its strict
     # schema, the bindings between fields, and the fail-closed consumers. Each runs one PinDocumentChecks or
@@ -848,106 +978,128 @@ WITNESSES = (
         "            if (!expected.Contains(property.Name, StringComparer.Ordinal))\n"
         '                throw new PinDocumentException(at + " has an unknown member " + Describe(property.Name));\n',
         "",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: an unknown root member refuses the document (error: none)"),
     Witness("pins-repeated-member-admitted", "pins", "desktop", ("--pin-document-case", "repeated-member"), "PinDocumentChecks.cs", ((
         "            if (!members.TryAdd(property.Name, property.Value))\n"
         '                throw new PinDocumentException(at + " repeats the member " + property.Name);',
         "            members[property.Name] = property.Value;",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: a repeated member refuses the document instead of keeping either value (error: none)"),
     Witness("pins-missing-member-admitted", "pins", "desktop", ("--pin-document-case", "missing-member"), "PinDocumentChecks.cs", ((
         "        foreach (string name in expected)\n"
         '            if (!members.ContainsKey(name)) throw new PinDocumentException(at + " is missing the member " + name);\n',
         "",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: a pin without one of its compared fields refuses the document (the loader threw KeyNotFoundException)"),
     Witness("pins-schema-ignored", "pins", "desktop", ("--pin-document-case", "schema"), "PinDocumentChecks.cs", ((
         '            if (schema.ValueKind != JsonValueKind.Number || schema.GetRawText() != "1")\n'
         '                throw new PinDocumentException("schema must be the number 1");\n',
         "",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: only schema 1 is understood (error: none)"),
     Witness("pins-lowercase-hash-admitted", "pins", "desktop", ("--pin-document-case", "formats"), "PinDocumentChecks.cs", ((
         'private static readonly Regex Hex64 = new(@"\\A[0-9A-F]{64}\\z", RegexOptions.CultureInvariant);',
         'private static readonly Regex Hex64 = new(@"\\A[0-9A-Fa-f]{64}\\z", RegexOptions.CultureInvariant);',
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: a lowercase hash is refused, since the Codex adapters compare uppercase hex exactly (error: none)"),
     Witness("pins-package-name-unbound", "pins", "desktop", ("--pin-document-case", "bindings"), "PinDocumentChecks.cs", ((
         '                if (pin.PackageFullName != "OpenAI.Codex_" + pin.ApplicationVersion + "_x64__" + CodexPublisherId)\n'
         '                    throw new PinDocumentException(at + ".packageFullName is not the OpenAI.Codex x64 package of its applicationVersion");\n',
         "",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: a desktop pin names only the OpenAI.Codex package of its own version and publisher ID (error: none)"),
     Witness("pins-directory-name-unbound", "pins", "desktop", ("--pin-document-case", "bindings"), "PinDocumentChecks.cs", ((
         '                if (directory != "openai.chatgpt-" + version + "-win32-x64")\n'
         '                    throw new PinDocumentException(at + ".directoryName is not the win32-x64 extension folder of its version");\n',
         "",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: a VS Code pin's folder and version cannot disagree (error: none)"),
     Witness("pins-image-path-unchecked", "pins", "desktop", ("--pin-document-case", "image-paths"), "PinDocumentChecks.cs", ((
         "            if (!RelativeImage.IsMatch(property.Name))\n",
         "            if (property.Name.Length == 0)\n",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: an image path that could leave the extension folder is refused: ../out/extension.js (error: none)"),
     Witness("pins-image-path-case-sensitive", "pins", "desktop", ("--pin-document-case", "image-paths"), "PinDocumentChecks.cs", ((
         "        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);",
         "        var names = new HashSet<string>(StringComparer.Ordinal);",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: two spellings of one Windows path are one repeated image (error: none)"),
     Witness("pins-claude-hash-repeats", "pins", "desktop", ("--pin-document-case", "duplicates"), "PinDocumentChecks.cs", ((
         '            Unique(claude.Select(pin => pin.Sha256), "claudeCode", "sha256");\n',
         "",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: one Claude image hash may name only one pin, since discovery selects by hash (error: none)"),
     Witness("pins-desktop-refusal-is-mismatch", "desktop", "desktop", ("--pin-document-case", "fail-closed"), "PinDocumentChecks.cs", ((
         "    internal static IReadOnlyList<PackageProfile> PackagesOf(PinDocument pins) => pins.Error is not null\n"
         '        ? throw new DesktopAdapterException("pin_document_invalid")\n',
         "    internal static IReadOnlyList<PackageProfile> PackagesOf(PinDocument pins) => pins.Error is not null\n"
         "        ? Array.Empty<PackageProfile>()\n",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: a refused document refuses the desktop router as pin_document_invalid (got unsupported_desktop_version)"),
     Witness("pins-router-refusal-is-mismatch", "router", "desktop", ("--pin-document-case", "fail-closed"), "PinDocumentChecks.cs", ((
         "    internal static IReadOnlyList<RouterPin> PinsOf(PinDocument pins) => pins.Error is not null\n"
         '        ? throw new DesktopAdapterException("pin_document_invalid")\n',
         "    internal static IReadOnlyList<RouterPin> PinsOf(PinDocument pins) => pins.Error is not null\n"
         "        ? Array.Empty<RouterPin>()\n",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: a refused document refuses the Code router as pin_document_invalid (got unsupported_vscode_router)"),
     Witness("pins-vscode-refusal-is-mismatch", "vscode", "desktop", ("--pin-document-case", "fail-closed"), "PinDocumentChecks.cs", ((
         "    internal static IReadOnlyList<ExtensionProfile> ProfilesOf(PinDocument pins) => pins.Error is not null\n"
         '        ? throw new DesktopAdapterException("pin_document_invalid")\n',
         "    internal static IReadOnlyList<ExtensionProfile> ProfilesOf(PinDocument pins) => pins.Error is not null\n"
         "        ? Array.Empty<ExtensionProfile>()\n",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: a refused document refuses the VS Code extension profiles as pin_document_invalid (no refusal)"),
     Witness("pins-refusal-lent-publisher-trust", "desktop", "desktop", ("--pin-document-case", "fail-closed"), "PinDocumentChecks.cs", ((
         '        "running_vscode_image_mismatch",\n    };',
         '        "running_vscode_image_mismatch", "pin_document_invalid",\n    };',
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: pin_document_invalid is never an exact-pin mismatch; WITNESS: a version miss is"),
     Witness("pins-claude-status-silent", "claude", "worker", ("--pin-status-case", "claude-refused-document"), "PinStatusChecks.cs", ((
         "        if (pinDocumentError() is { } refused)\n",
         "        if (pinDocumentError() is { } refused && refused.Length < 0)\n",
-    ),)),
+    ),),
+        failure_check="PinStatusChecks.cs: a refused pin document puts its reason and the no-wake consequence in the Claude status"),
     Witness("pins-codex-status-generic", "codex", "worker", ("--pin-status-case", "codex-refused-document"), "PinStatusChecks.cs", ((
         '            "pin_document_invalid" => "AgentBroker\'s pin document was refused ("',
         '            "pin_document_invalid_unmatched" => "AgentBroker\'s pin document was refused ("',
-    ),)),
+    ),),
+        failure_check="PinStatusChecks.cs: a refused pin document is named in the Codex status with the consequence, not as a generic failure"),
     # The Native status names a client newer than every pin, first and within the pane's 160-character line, and says a
     # reviewed re-pin arrives as a module update (lane broker-pins item 4). Reporting only.
     Witness("repin-claude-newer-silent", "claude", "worker", ("--pin-status-case", "claude-newer"), "PinStatusChecks.cs", ((
         '        if (code == "unsupported_public_version" && EngineProfile.IsNewerThanEveryVerified(version))\n',
         '        if (code == "unsupported_public_version" && EngineProfile.IsNewerThanEveryVerified(version) && version is null)\n',
-    ),)),
+    ),),
+        failure_check="PinStatusChecks.cs: a Claude build newer than every pin is named first with the re-pin sentence, the verified list after"),
     Witness("repin-codex-newer-silent", "codex", "worker", ("--pin-status-case", "codex-newer"), "PinStatusChecks.cs", ((
         "        if (newer is not null) return new(error.Code, newer);",
         "        _ = newer;",
-    ),)),
+    ),),
+        failure_check="PinStatusChecks.cs: a Codex client newer than every pin is named first with the re-pin sentence, within the Native line: unsupported_desktop_version"),
     Witness("repin-newer-sentence-last", "diagnostic", "worker", ("--pin-status-case", "claude-newer"), "PinStatusChecks.cs", ((
         '        => client + " " + version + " installed is newer than every verified build; a reviewed re-pin arrives as a module update. Verified " +\n'
         '            verified + ".";',
         '        => client + " " + version + " installed; verified " + verified + ". It is newer than every verified build; a reviewed re-pin arrives as a module update.";',
-    ),)),
+    ),),
+        failure_check="PinStatusChecks.cs: a Claude build newer than every pin is named first with the re-pin sentence, the verified list after"),
     Witness("repin-newer-ignores-zero-revision", "pins", "desktop", ("--pin-document-case", "newer"), "PinDocumentChecks.cs", ((
         "        => new(value.Major, value.Minor, Math.Max(value.Build, 0), Math.Max(value.Revision, 0));",
         "        => value;",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: a zero fourth part is the pinned version itself, never newer"),
     Witness("repin-running-version-dropped", "vscode", "desktop", ("--pin-document-case", "running-version"), "PinDocumentChecks.cs", ((
         '                throw new DesktopAdapterException("unsupported_running_vscode_profile",\n'
         "                    PublisherEngineVersion(engine.Image, root));",
         '                throw new DesktopAdapterException("unsupported_running_vscode_profile");',
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: an unpinned running engine's refusal names the version its extension folder declares (got unsupported_running_vscode_profile )"),
     Witness("repin-installed-version-dropped", "vscode", "desktop", ("--pin-document-case", "running-version"), "PinDocumentChecks.cs", ((
         "            { throw new DesktopAdapterException(error.Code, NewestRunningVersion(engines)); }",
         "            { throw; }",
-    ),)),
+    ),),
+        failure_check="PinDocumentChecks.cs: with no reviewed folder installed, the refusal names the running engine's version (got unsupported_vscode_profile )"),
     # ---- lane feature/claude-update-tolerant ----
     # Update-tolerant Claude delivery (the owner's decision of 2026-11-02). Each runs one ClaudeUpdateTolerantChecks group,
     # after the --existing-tests-only cut-off, so the existing pin stays 234; no mutation here changes a mode-off path.
@@ -955,149 +1107,195 @@ WITNESSES = (
             "ClaudeUpdateTolerantChecks.cs", ((
         "        { Provenance = updateTolerant ? ClaudeDiscoveryProvenance.UpdateTolerant : ClaudeDiscoveryProvenance.PublisherSignedObservation };",
         "        { Provenance = ClaudeDiscoveryProvenance.PublisherSignedObservation };",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: mode on with credentials: an unpinned Anthropic-signed session is carried, with the attested hash, never as an exact pin"),
     Witness("claude-tolerant-provider-ignores-switch", "claude", "worker", ("--claude-update-tolerant-case", "discovery"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        updateTolerant = enablePeerCredentials && updateTolerantDelivery;",
         "        updateTolerant = enablePeerCredentials;",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: mode off with credentials: the same session stays a publisher-signed observation",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-provider-ignores-switch-status", "claude", "worker", ("--claude-update-tolerant-case", "status"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        updateTolerant = enablePeerCredentials && updateTolerantDelivery;",
         "        updateTolerant = enablePeerCredentials;",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: mode off: an unpinned build keeps today's unsupported_public_version error",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-provider-without-credentials", "claude", "worker", ("--claude-update-tolerant-case", "discovery"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        updateTolerant = enablePeerCredentials && updateTolerantDelivery;",
         "        updateTolerant = updateTolerantDelivery;",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: mode on without credentials: the mode is inert and the session stays an observation",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-pinned-takes-signature-path", "claude", "worker", ("--claude-update-tolerant-case", "discovery"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "                if (!EngineProfile.IsSupportedPublicVersion(version))\n",
         "                if (updateTolerant || !EngineProfile.IsSupportedPublicVersion(version))\n",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: WITNESS: a pinned build is unaffected by the mode: exact pinned, no signature read, nothing in status",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-pin-error-kept", "claude", "worker", ("--claude-update-tolerant-case", "status"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            else diagnostics?.Insert(reportAt, CompatibilityDiagnostic(pinRefusal, version));",
         "            diagnostics?.Insert(reportAt, CompatibilityDiagnostic(pinRefusal, version));",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: while the mode carries the session, the failed exact pin is not reported as an adapter error"),
     Witness("claude-tolerant-note-is-error", "claude", "worker", ("--claude-update-tolerant-case", "status"),
             "ClaudeUpdateTolerantChecks.cs", ((
         " is not a reviewed build; it is woken because Windows verified Anthropic's signature.\") { Note = true };",
         " is not a reviewed build; it is woken because Windows verified Anthropic's signature.\");",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: the carried session is one note (BrokerRuntime.AdapterNotes), not an adapter error"),
     Witness("claude-tolerant-note-unnamed", "claude", "worker", ("--claude-update-tolerant-case", "status"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        => new(\"claude_update_tolerant_delivery\", \"Claude Code \" + Installed(DisplayVersion(version)) +",
         "        => new(\"claude_update_tolerant_delivery\", \"Claude Code\" +",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: the note names the build and the signature, no path, session or hash, and fits a 116-character tray label"),
     # The note names the version as people see it (coordinator follow-up, 2026-11-02).
     Witness("claude-tolerant-note-file-version", "claude", "worker", ("--claude-update-tolerant-case", "version"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "\"Claude Code \" + Installed(DisplayVersion(version)) +",
         "\"Claude Code \" + Installed(version) +",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: the note names a file version 2.1.314.0 as 2.1.314"),
     Witness("claude-tolerant-note-drops-nonzero-revision", "claude", "worker", ("--claude-update-tolerant-case", "version"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        => System.Version.TryParse(version, out var parsed) && parsed.Revision == 0\n",
         "        => System.Version.TryParse(version, out var parsed) && parsed.Revision >= 0\n",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: the note keeps a non-zero fourth part, a three-part version and a version that does not parse as they were"),
     # Two notes are carried one per line (coordinator follow-up, 2026-11-02); the runtime's own focused group.
     Witness("claude-tolerant-runtime-notes-joined", "runtime", "worker", ("--runtime-pin-diagnostics-only",),
             "AdapterDiagnosticChecks.cs", ((
         "                else adapterNotes[adapter.Id] = string.Join(AgentBroker.Protocol.ControlProtocol.NoteSeparator, notes);",
         "                else adapterNotes[adapter.Id] = string.Join(\"; \", notes);",
-    ),)),
+    ),),
+        failure_check="AdapterDiagnosticChecks.cs: RUNTIME_NOTES_SEPARATED: two notes are carried whole, one per line, never joined into one"),
     Witness("claude-tolerant-pin-error-order", "claude", "worker", ("--claude-update-tolerant-case", "status"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            else diagnostics?.Insert(reportAt, CompatibilityDiagnostic(pinRefusal, version));",
         "            else diagnostics?.Add(CompatibilityDiagnostic(pinRefusal, version));",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: mode on with a refused signature: both errors stay, the failed pin first, and nothing is a note"),
     Witness("claude-tolerant-adapter-never-carries", "claudeadapter", "worker", ("--claude-update-tolerant-case", "capabilities"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "    private bool Deliverable(ClaudeNativeCandidate candidate) => candidate.CanDeliver ||\n"
         "        updateTolerant && candidate.Provenance == ClaudeDiscoveryProvenance.UpdateTolerant;",
         "    private bool Deliverable(ClaudeNativeCandidate candidate) => candidate.CanDeliver;",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: mode on: the carried row gets Receive, WakeIdle and Reply, as a pinned one does"),
     Witness("claude-tolerant-adapter-ignores-switch", "claudeadapter", "worker", ("--claude-update-tolerant-case", "capabilities"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        updateTolerant && candidate.Provenance == ClaudeDiscoveryProvenance.UpdateTolerant;",
         "        candidate.Provenance == ClaudeDiscoveryProvenance.UpdateTolerant;",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: adapter mode off: a carried row has no capabilities and is refused as observation-only before refresh",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-image-change-unchecked", "claudeadapter", "worker", ("--claude-update-tolerant-case", "image-changed"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            if (!fresh.CanDeliver && !string.Equals(fresh.Target.ImageSha256, previous.Target.ImageSha256, StringComparison.OrdinalIgnoreCase))\n"
         "                return new(AdapterAdmission.Refused, \"claude_image_changed\");\n",
         "",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: a refresh that finds another signed image than discovery attested is refused before any send",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-send-without-trust", "nativepeer", "worker", ("--claude-update-tolerant-case", "send"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        if (!pinned && updateTolerantTrust is null)\n"
         "            return Refused(\"unsupported_engine_profile\");\n",
         "",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: without the publisher check (mode off) an unpinned target is refused before transport or credentials",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-send-publisher-unchecked", "nativepeer", "worker", ("--claude-update-tolerant-case", "send"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            if (!pinned && updateTolerantTrust?.IsExpectedPublisher(connection.Identity.ImagePath, connection.Identity.ImageSha256) != true)\n"
         "                return Refused(\"native_publisher_unverified\");\n",
         "",
-    ),)),
+    ),),
+        # marathon-1201 DECISIONS 247: label from the first statement the mutant breaks (NativePeerAdapter.cs:57 is the only publisher-check call, so the positive control at ClaudeUpdateTolerantChecks.cs:270-273 sees no trust call and fails first; the refusal check at :283-285 is not reached while mutated);
+        # set on the lead's side and confirmed by a Claude runner's --apply transcript, not by the row's author.
+        failure_check="ClaudeUpdateTolerantChecks.cs: an unpinned target whose connected image passes the publisher check gets the credential frame and one plain user frame",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-send-hash-unbound", "nativepeer", "worker", ("--claude-update-tolerant-case", "send"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            string.Equals(identity.ImageSha256, target.ImageSha256, StringComparison.OrdinalIgnoreCase) &&\n",
         "",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: a connected image whose hash is not the attested one is refused before any credential read, even when it is signed",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-send-reinspection-skipped", "nativepeer", "worker", ("--claude-update-tolerant-case", "send"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            if (!Matches(target, connection.Reinspect(), pinned)) return Refused(\"native_identity_changed\");",
         "            if (!Matches(target, connection.Identity, pinned)) return Refused(\"native_identity_changed\");",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: an image that changes after the credential read is refused before the credential frame",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-pinned-consults-trust", "nativepeer", "worker", ("--claude-update-tolerant-case", "send"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            if (!pinned && updateTolerantTrust?.IsExpectedPublisher(",
         "            if (updateTolerantTrust?.IsExpectedPublisher(",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: a pinned target never consults the publisher check and still sends, even with one that would refuse",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-trust-hash-unbound", "claudetrust", "worker", ("--claude-update-tolerant-case", "image-trust"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            trust.ImageSha256 is { Length: 64 } hash && string.Equals(hash, imageSha256, StringComparison.OrdinalIgnoreCase);",
         "            trust.ImageSha256 is { Length: 64 };",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: the send-time check refuses another hash even from the expected publisher",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-trust-case-sensitive", "claudetrust", "worker", ("--claude-update-tolerant-case", "image-trust"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "string.Equals(hash, imageSha256, StringComparison.OrdinalIgnoreCase);",
         "string.Equals(hash, imageSha256, StringComparison.Ordinal);",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: WITNESS: the send-time check accepts the expected publisher with the same hash, in either letter case",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-trust-publisher-unchecked", "claudetrust", "worker", ("--claude-update-tolerant-case", "image-trust"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        return trust.Trust == ClaudePublicImageTrust.ExpectedPublisher &&\n",
         "        return\n",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: the send-time check refuses an untrusted signature, another publisher or an unavailable check with the same hash (UntrustedSignature)",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-trust-lease-kept", "claudetrust", "worker", ("--claude-update-tolerant-case", "image-trust"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        using var trust = observe(imagePath);",
         "        var trust = observe(imagePath);",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: each send-time check releases the image lease it was given",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-send-trust-never-handed", "claude", "worker", ("--claude-update-tolerant-case", "image-trust"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        => updateTolerant ? new ClaudePublisherImageTrust(source.ObserveUnpinnedPublicImage) : null;",
         "        => null;",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: update-tolerant delivery hands NativePeerAdapter the publisher check, observing through the discovery source"),
     Witness("claude-tolerant-send-trust-always-handed", "claude", "worker", ("--claude-update-tolerant-case", "image-trust"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        => updateTolerant ? new ClaudePublisherImageTrust(source.ObserveUnpinnedPublicImage) : null;",
         "        => new ClaudePublisherImageTrust(source.ObserveUnpinnedPublicImage);",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: WITNESS: strict mode hands NativePeerAdapter no publisher check, so only exact pins are sent to",
+        failure_check_provenance="source_review"),
     Witness("claude-tolerant-worker-flag-ignored", "workeroptions", "worker", ("--claude-update-tolerant-case", "options"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "            EnableClaudeUpdateTolerantDelivery = Bool(\"--claude-update-tolerant-delivery\", false),",
         "            EnableClaudeUpdateTolerantDelivery = false,",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: the worker parses --claude-update-tolerant-delivery and keeps strict pins without it"),
     Witness("claude-tolerant-worker-flag-not-wired", "workerapp", "worker", ("--claude-update-tolerant-case", "options"),
             "ClaudeUpdateTolerantChecks.cs", ((
         "        if (options.EnableClaudeNativeDiscovery) adapters.Add(new ClaudeNativeAdapter(options.EnableClaudePeerCredentials,\n"
         "            options.EnableClaudeUpdateTolerantDelivery));",
         "        if (options.EnableClaudeNativeDiscovery) adapters.Add(new ClaudeNativeAdapter(options.EnableClaudePeerCredentials));",
-    ),)),
+    ),),
+        failure_check="ClaudeUpdateTolerantChecks.cs: the worker hands the flag to its Claude adapter"),
     # 1.10.6 lane N round 1 (N-broker-native-confirmation-01): the library's typed pre-frame deferral. The scenarios run after
     # the desktop --existing-tests-only cut-off (DiscoveryTimeoutChecks), so the existing pin stays 157 and each mutant must
     # leave the existing suite passing. The worker half is in run_agentbroker_hygiene_mutations.py (NATIVE_R1_WITNESSES).
@@ -1235,6 +1433,38 @@ def mutated_source(witness: "Witness", raw: bytes) -> bytes:
         expected = witness.replacement_counts[index] if witness.replacement_counts else 1
         changed = replace_exact(changed, before, after, expected)
     return changed
+
+
+def check_failure_labels(selected, *, applying=False) -> int:
+    valid = True
+    for witness in selected:
+        reason = FILE_ONLY_FAILURES.get(witness.name)
+        label = witness.failure_check
+        if witness.failure_check_provenance == "disputed_source_review":
+            print(f"DISPUTED_FAILURE_CHECK {witness.name}: original failure transcript required")
+            if applying or label is not None or reason:
+                valid = False
+        elif reason and label is None:
+            print(f"FILE_ONLY {witness.name}: {reason}")
+        elif reason:
+            print(f"STALE_FILE_ONLY_EXCEPTION {witness.name}: a named assertion is now provided")
+            valid = False
+        elif not isinstance(label, str) or not label or label != label.strip() or len(label.splitlines()) != 1:
+            print(f"MISSING_FAILURE_CHECK {witness.name}: expected one nonempty assertion line")
+            valid = False
+    return 0 if valid else 1
+
+
+def failure_evidence_summary(selected, completed):
+    """Keep catalogue evidence separate from evidence actually produced in this invocation."""
+    pending = {item.name for item in selected if item.failure_check_provenance is not None}
+    fired = {row["name"] for row in completed if row["verdict"] == "FIRED"}
+    corpus = {item.name for item in WITNESSES if item.failure_check_provenance is not None}
+    return {"catalogueWithoutOriginalRun": len(corpus), "catalogueRemainingWithoutOriginalRun": len(corpus - fired),
+            "selected": len(selected), "selectedFileOnly": sum(w.name in FILE_ONLY_FAILURES for w in selected),
+            "completed": len(completed), "fired": len(fired),
+            "fileOnly": sum(row["verdict"] == "FILE_ONLY" for row in completed),
+            "selectedWithoutOriginalRun": len(pending), "remainingWithoutOriginalRun": len(pending - fired)}
 
 
 def check_anchors(selected) -> int:
@@ -1387,10 +1617,13 @@ class Runner:
     def test(self, family: str, label: str, args: tuple[str, ...], *, failure_file: str | None = None,
              existing: bool = False, focused: bool = False, expected_assertions: int | None = None,
              named_failures: tuple[str, ...] = (), failure_check: str | None = None,
-             timeout: int = TEST_TIMEOUT_SECONDS) -> dict:
+             timeout: int | None = None) -> dict:
         expected_artifacts = self.built_artifacts.get(family)
         if expected_artifacts is None or artifact_snapshot(family) != expected_artifacts:
             raise RuntimeError("PIN_EXECUTION_ARTIFACTS_DIFFER_FROM_BUILD: " + label)
+        if timeout is None:
+            full_worker_regression = family == "worker" and args == ("--existing-tests-only",)
+            timeout = WORKER_EXISTING_TIMEOUT_SECONDS if full_worker_regression else TEST_TIMEOUT_SECONDS
         result = self.invoke(label, ["dotnet", str(ASSEMBLIES[family].relative_to(ROOT)), *args], timeout)
         output = result["output"]
         if artifact_snapshot(family) != expected_artifacts:
@@ -1466,8 +1699,23 @@ class Runner:
             if not healthy.get("assertions") or healthy["assertions"] < 1:
                 raise RuntimeError("Selected witness group proved no healthy assertions: " + witness.name)
 
+    def claude_reporting_checks(self, witness: Witness) -> list[dict]:
+        scenarios = {"early-reject": None, "unsupported-version": witness.failure_check, **CLAUDE_OTHER_REPORTING_CHECKS}
+        checks = []
+        for scenario, expected_check in scenarios.items():
+            outcome = self.test("worker", witness.name + "-" + scenario, ("--claude-pin-diagnostics-case", scenario),
+                                failure_file=None if scenario == "early-reject" else witness.failure_file,
+                                failure_check=expected_check)
+            checks.append({"scenario": scenario, "exitCode": outcome["exitCode"], "expectedOutcome": outcome["expectedOutcome"],
+                           "expectedFailureCheck": expected_check, "failedCheck": outcome.get("failedCheck")})
+        return checks
+
     def witness(self, witness: Witness) -> dict:
         record = {"name": witness.name, "classification": witness.kind, "source": SOURCES[witness.source], "checks": []}
+        record["catalogueFailureCheckProvenance"] = witness.failure_check_provenance
+        if witness.name in FILE_ONLY_FAILURES:
+            record["assertionOutcome"] = "not_graded"
+            record["unnamedFailureReason"] = FILE_ONLY_FAILURES[witness.name]
         dependency = mutation_artifact(witness.source)
         prior_artifact = artifact_snapshot(witness.family)[dependency]
         relative = SOURCES[witness.source]
@@ -1484,12 +1732,7 @@ class Runner:
                 raise RuntimeError("PIN_MUTATED_DEPENDENCY_UNCHANGED: " + dependency)
             record["mutatedDependencyProof"] = {"name": dependency, "before": prior_artifact, "after": changed_artifact}
             if witness.name == "claude-reporting":
-                for scenario in CLAUDE_SCENARIOS:
-                    outcome = self.test("worker", witness.name + "-" + scenario,
-                                        ("--claude-pin-diagnostics-case", scenario),
-                                        failure_file=None if scenario == "early-reject" else witness.failure_file)
-                    record["checks"].append({"scenario": scenario, "exitCode": outcome["exitCode"],
-                                             "expectedOutcome": outcome["expectedOutcome"]})
+                record["checks"] = self.claude_reporting_checks(witness)
             else:
                 outcome = self.test(witness.family, witness.name + "-new", witness.test_args,
                                     failure_file=witness.failure_file, failure_check=witness.failure_check)
@@ -1513,7 +1756,7 @@ class Runner:
             else:
                 old = self.test(witness.family, witness.name + "-existing", ("--existing-tests-only",), existing=True)
                 record["existingRegression"] = {"runWhileMutated": True, "exitCode": old["exitCode"], "assertions": old["assertions"]}
-            record["verdict"] = "FIRED"
+            record["verdict"] = "FILE_ONLY" if witness.name in FILE_ONLY_FAILURES else "FIRED"
             return record
         finally:
             self.restore()
@@ -1646,7 +1889,8 @@ def main() -> int:
         # the same summary the offline row accepts for the whole inventory (N-bd-int-w3-16).
         if args.apply or args.case or args.output is not None:
             raise SystemExit("--check reads every witness; it cannot be combined with --apply, --case or --output")
-        return check_anchors(WITNESSES)
+        label_status = check_failure_labels(WITNESSES)
+        return check_anchors(WITNESSES) or label_status
     selected = [item for item in WITNESSES if not args.case or item.name in args.case]
     families = tuple(family for family in PROJECTS if any(item.family == family for item in selected))
     if not args.apply:
@@ -1657,10 +1901,15 @@ def main() -> int:
                                          "replacementCounts": item.replacement_counts,
                                          "classification": item.kind, "newFailureFile": item.failure_file,
                                          "expectedFailureCheck": item.failure_check,
+                                         "catalogueFailureCheckProvenance": item.failure_check_provenance,
                                          "existingAssertions": EXISTING_COUNTS[item.family] if item.kind == "reporting" else None,
                                          "allowedExistingFailures": list(item.allowed_existing_failures)}
                                         for item in selected]}, indent=2))
         return 0
+    initial_counts = failure_evidence_summary(selected, ())
+    print(json.dumps({"phase": "selection", **initial_counts}), flush=True)
+    if check_failure_labels(selected, applying=True):
+        return 1
     artifacts = ROOT / "artifacts"
     evidence = args.output or artifacts / ("pin-diagnostic-mutations-" + uuid.uuid4().hex[:12])
     if not evidence.is_absolute():
@@ -1684,6 +1933,8 @@ def main() -> int:
               "sourceBackupsManifest": "source-backups.json", "focusedAssertions": FOCUSED_COUNTS,
               "existingAssertions": EXISTING_COUNTS, "deferredClaimAssertions": 4, "selectedFamilies": families,
               "expectedFailureExitCode": 1, "witnesses": [], "verdict": "INCOMPLETE"}
+    report["catalogueFailureCheckProvenance"] = {w.name: w.failure_check_provenance for w in selected
+                                                 if w.failure_check_provenance is not None}
     runner = None
     failed = False
     interrupted = False
@@ -1717,10 +1968,12 @@ def main() -> int:
         if failed and report["verdict"] == "PASS":
             report["verdict"] = "FAIL"
         report["finishedUtc"] = utc_now()
+        report["failureEvidence"] = failure_evidence_summary(selected, report["witnesses"])
         if not write_report(evidence, report):
             failed = True
     # The verdict written, printed and returned agree: PASS only when nothing failed, the lock's release included.
     print(json.dumps({"verdict": report["verdict"], "witnesses": len(report["witnesses"]),
+                      "failureEvidence": report["failureEvidence"],
                       "sourceBytesRestored": report.get("sourceBytesRestored", False),
                       "lockReleased": report.get("lockReleased", False),
                       "report": str(evidence / "results.json")}, indent=2), flush=True)
