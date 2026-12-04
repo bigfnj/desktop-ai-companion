@@ -5517,14 +5517,16 @@ Assert-True ([regex]::Matches($tiRunner, '(?m)^\$ModuleTimeoutSeconds = @\{ ''fo
     $tiLimitAt -ge 0 -and $tiWaitAt -gt $tiLimitAt) (
     "test-infra: Test-ModuleSelfTests.ps1 gives fortunes, and only fortunes, its own 300 s limit, never below the shared one, and waits each module for its own limit (found at $tiLimitAt, $tiWaitAt)")
 # Check the first wait and launch, including an extra unbounded wait before the intended one.
-$tiWaits = [regex]::Matches($tiChild, '(?i)(?:\.|::)Wait\w*\s*\(|\b(?:Wait-[\w-]+|Start-Sleep)\b')
+$tiWaits = [regex]::Matches($tiChild, '(?i)(?:\.|::)Wait\w*\s*\(|\b(?:Wait-[\w-]+|Start-Sleep|Enter-SelfTestDesktopMutex(?=\s+\$mutex))\b')
 $tiFirstLaunch = [regex]::Match($tiChild, '(?i)\bStart-Process\b')
-$tiMutexAt = $tiChild.IndexOf('.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))', [StringComparison]::Ordinal)
+$tiSliceAt = $tiChild.IndexOf('.WaitOne([int][Math]::Min([long]250, $remainingMs))', [StringComparison]::Ordinal)
+$tiMutexAt = $tiChild.IndexOf('Enter-SelfTestDesktopMutex $mutex $TimeoutSeconds ([ref]$owned)', [StringComparison]::Ordinal)
 $tiLaunchAt = $tiChild.IndexOf('Start-Process -FilePath $ExecutablePath ', [StringComparison]::Ordinal)
 $tiExitWaitAt = $tiChild.IndexOf('.WaitForExit($TimeoutSeconds * 1000)', [StringComparison]::Ordinal)
-Assert-True ($tiWaits.Count -ge 2 -and $tiWaits[0].Index -eq $tiMutexAt -and
+Assert-True ($tiWaits.Count -ge 3 -and $tiWaits[0].Index -eq $tiSliceAt -and
+    $tiWaits[1].Index -eq $tiMutexAt -and $tiMutexAt -gt $tiSliceAt -and
     $tiFirstLaunch.Success -and $tiFirstLaunch.Index -eq $tiLaunchAt -and $tiLaunchAt -gt $tiMutexAt -and
-    $tiWaits[1].Index -eq $tiExitWaitAt -and $tiExitWaitAt -gt $tiLaunchAt) (
+    $tiWaits[2].Index -eq $tiExitWaitAt -and $tiExitWaitAt -gt $tiLaunchAt) (
     'test-infra: the bounded desktop mutex wait precedes launch and the first child wait uses its execution limit')
 Assert-True ($tiInvoke.Contains('Reasons = @("$Id did not exit within its ${limit}s limit ($whose)")')) (
     'test-infra: a module self-test TIMEOUT names the module, the limit it ran under and whose limit that was')
