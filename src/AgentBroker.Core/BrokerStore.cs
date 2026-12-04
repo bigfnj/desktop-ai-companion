@@ -1042,6 +1042,9 @@ public sealed partial class BrokerStore : IDisposable
             }
             if (previous.Status == outcome)
             {
+                // Full receipts from paired senders expire on the same boundary as a lookup.
+                if (previous.Message.ExpiresAt <= Now - RecordGrace && FindReceipt(messageId) is null)
+                    Fail("recipient_mismatch");
                 changed = false;
                 return previous;
             }

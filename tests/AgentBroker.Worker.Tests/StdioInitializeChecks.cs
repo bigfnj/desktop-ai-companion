@@ -12,6 +12,9 @@ using AgentBroker.Core;
 using AgentBroker.Protocol;
 using AgentBroker.Worker;
 using AgentBroker.Worker.Security;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 internal static class StdioInitializeChecks
 {
@@ -107,6 +110,35 @@ internal static class StdioInitializeChecks
                 check(HasId(denied, 306) && HasError(denied, -32003, "(stage: control_pipe; reason: control_pipe_open_denied)"),
                     "STDIO_INITIALIZE_REFUSAL_STAGE_PIPE_OPEN (McpStdioBridge.cs): a control pipe this user may not open is named as that substage");
             }
+
+            const string first = """{"jsonrpc":"2.0","method":"notifications/first"}""";
+            const string second = """{"jsonrpc":"2.0","method":"notifications/second"}""";
+            const string final = """{"jsonrpc":"2.0","id":307,"result":{"content":[{"type":"text","text":"\"decoded\""}]}}""";
+            const string media = "Text/Event-Stream";
+            string events = "event: message\ndata:" + first + "\n\n" +
+                "event: message\r\ndata: " + second + "\r\n\r\n" +
+                "event: message\rdata: " + final + "\r\r";
+            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = scratch.Root });
+            builder.Logging.ClearProviders();
+            await using var eventServer = builder.Build();
+            eventServer.Urls.Add("http://127.0.0.1:0");
+            eventServer.MapPost("/mcp", () => Results.Text(events, media));
+            await eventServer.StartAsync(stop.Token);
+            Task eventDiscovery = ReplyToDiscoveryAsync(new(true, "ok", Connection: new(eventServer.Urls.Single() + "/mcp", null)), stop.Token);
+            await SendAsync(307, "tools/call");
+            await eventDiscovery;
+            bool notifications = HasMethod(await ReplyAsync(), "notifications/first") &&
+                HasMethod(await ReplyAsync(), "notifications/second");
+            var forwarded = notifications ? await ReplyAsync() : default;
+            using var expected = JsonDocument.Parse(final);
+            bool ordered = forwarded.ValueKind == JsonValueKind.Object && JsonElement.DeepEquals(forwarded, expected.RootElement);
+
+            using var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(events, Encoding.UTF8, media) };
+            string? decoded;
+            try { decoded = await ChannelBrokerClient.ReadResponseAsync<string>("synthetic", response, stop.Token); }
+            catch (Exception error) when (error is JsonException or ChannelBrokerException) { decoded = null; }
+            check(ordered && decoded == "decoded",
+                "BRIDGE_EVENT_FRAMING: stdio forwards ordered events and channel reads the result with mixed-case media and LF, CRLF, CR endings");
         }
         finally
         {
@@ -174,6 +206,9 @@ internal static class StdioInitializeChecks
 
     private static bool HasId(JsonElement reply, int id) =>
         reply.ValueKind == JsonValueKind.Object && reply.TryGetProperty("id", out var value) && value.GetInt32() == id;
+
+    private static bool HasMethod(JsonElement reply, string expected) =>
+        reply.ValueKind == JsonValueKind.Object && reply.TryGetProperty("method", out var method) && method.GetString() == expected;
 
     private static bool HasError(JsonElement reply, int code, string message) =>
         reply.TryGetProperty("error", out var error) && error.GetProperty("code").GetInt32() == code &&

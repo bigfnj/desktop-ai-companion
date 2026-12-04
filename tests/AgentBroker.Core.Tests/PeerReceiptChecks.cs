@@ -117,12 +117,33 @@ internal static class PeerReceiptChecks
         Check(Admit(boundary, out _) is { Status: MessageStatus.Accepted } &&
             Admit(beyond, out var leadReason) is null && leadReason == "sender_clock_ahead" && store.FindReceipt(beyond.Id) is null,
             "PEER_CLOCK_LEAD_BOUND: ten minutes is accepted and one tick beyond it is refused before admission");
+        bool FinalRetryRetires(MessageStatus outcome)
+        {
+            var incoming = Incoming(clock.GetUtcNow());
+            store.Register(sender with { LeaseUntil = clock.GetUtcNow().AddMinutes(2) });
+            store.Accept(incoming, peerId);
+            var first = store.RecordRecipientReceipt(incoming.Id, sender.Address, store.BrokerId, outcome, SenderPrincipal.BrokerToken, out bool changed);
+            var deadline = incoming.ExpiresAt.AddDays(1);
+            clock.Now = deadline.AddTicks(-1);
+            store.Register(sender with { LeaseUntil = deadline.AddMinutes(1) });
+            var retained = store.RecordRecipientReceipt(incoming.Id, sender.Address, store.BrokerId, outcome, SenderPrincipal.BrokerToken, out bool repeated);
+            clock.Now = deadline;
+            try { store.RecordRecipientReceipt(incoming.Id, sender.Address, store.BrokerId, outcome, SenderPrincipal.BrokerToken); }
+            catch (BrokerException error) when (error.Code == "recipient_mismatch")
+            {
+                return changed && !repeated && retained.Status == outcome && retained.UpdatedAt == first.UpdatedAt &&
+                    store.FindReceipt(incoming.Id) is null;
+            }
+            return false;
+        }
+        Check(FinalRetryRetires(MessageStatus.Delivered) && FinalRetryRetires(MessageStatus.Refused),
+            "ACK_FINAL_RETENTION: a paired message's duplicate final acknowledgement is retained one tick before its deadline and absent at the deadline");
         return passed;
     }
 
     private sealed class Clock : TimeProvider
     {
-        private DateTimeOffset now = new(2026, 10, 29, 4, 0, 0, TimeSpan.Zero);
-        public override DateTimeOffset GetUtcNow() => now;
+        public DateTimeOffset Now { get; set; } = new(2026, 10, 29, 4, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 }

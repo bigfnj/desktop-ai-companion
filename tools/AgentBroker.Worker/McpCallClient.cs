@@ -288,17 +288,11 @@ public static class McpCallClient
     {
         var matches = new List<JsonElement>();
         if (bytes.Length > MaximumResponseBytes) throw new InvalidDataException("response_unavailable");
-        string text = new UTF8Encoding(false, true).GetString(bytes);
-        if (mediaType == "application/json") Add(text);
-        else if (mediaType == "text/event-stream")
+        if (string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+            Add(new UTF8Encoding(false, true).GetString(bytes));
+        else if (string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
         {
-            string[] frames = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
-            if (frames.Length > 64) throw new InvalidDataException("response_unavailable");
-            foreach (string frame in frames)
-            {
-                string data = string.Join("\n", frame.Split('\n').Where(line => line.StartsWith("data:", StringComparison.Ordinal)).Select(line => line[5..].TrimStart(' ')));
-                if (data.Length > 0) Add(data);
-            }
+            foreach (string data in McpResponseFrames.ReadEventData(bytes, maximumEvents: 64)) Add(data);
         }
         else throw new InvalidDataException("response_unavailable");
         if (matches.Count != 1) throw new InvalidDataException("response_unavailable");
