@@ -7453,10 +7453,12 @@ CASES = (
      'lane bl/d r2: Download selected binds each repair to the digest shown when it was pressed'),
     # ---- lane bl/f ----
     # The Teams caption reader focuses the region it reads before each read: something a meeting participant could see.
+    # Re-pointed 2026-12-04 (the Remembrance 2.13.0 release, found by --check-patterns): 3a6014b3 reads each region
+    # through region.Element, so the old `container` line it targeted is gone and the row had gone NO-OP.
     ("lane bl/f: the Teams caption reader focuses the region it reads",
      os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
-     b"            try { root = container.GetUpdatedCache(RegionRequest()); }\n",
-     b"            try { container.SetFocus(); root = container.GetUpdatedCache(RegionRequest()); }\n",
+     b"            try { root = region.Element.GetUpdatedCache(RegionRequest()); }\n",
+     b"            try { region.Element.SetFocus(); root = region.Element.GetUpdatedCache(RegionRequest()); }\n",
      "lane bl/f: the Teams caption reader only reads properties"),
     # The normal stop drops the meeting-end trim from the captions: lines after the cut audio would stay in the file.
     ("lane bl/f: the normal stop finishes the captions without the trim",
