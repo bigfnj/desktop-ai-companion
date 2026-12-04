@@ -15,6 +15,12 @@ jobs:
     name: Build, test, and package x64
     runs-on: windows-2025
     timeout-minutes: 90
+    # Skipped only when the scope job below SUCCEEDED and answered records-only (marathon-1201 DECISIONS 174); the
+    # records job runs instead. A failed or skipped scope job builds even if its classify step already wrote records-only
+    # (the runner keeps a failed job's non-empty outputs), and so does any other answer, an empty one included.
+    # !cancelled() lets this job run after a failed dependency. tests\runtime-hardening-selftest.ps1 holds this form.
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.scope != 'records-only') }}
 
     steps:
       - name: Record when the job started
@@ -370,3 +376,87 @@ jobs:
       - name: Run the bounded leak soak
         shell: pwsh
         run: .\tests\runtime-resource-soak.ps1
+
+  scope:
+    # Marathon-1201 DECISIONS 174: a push or pull request whose changes are ONLY backlog records (BACKLOG.md,
+    # docs/BACKLOG-CLOSED.md, docs/BLOCKED.md, docs/backlog-*-ledger.md) skips the x64 job above, 37 to 53 minutes, and
+    # runs the records job below. tools\ci\Get-ChangeScope.ps1 decides, and fails closed: workflow_dispatch, a new
+    # branch, a force push, a base missing from the clone, a git error and an empty range all answer full. Its tests run
+    # first with real git on this runner; if they fail, the classify step is skipped, the answer is empty, and the x64
+    # job runs (and this job's failure marks the run red).
+    name: Decide whether the change is backlog records only
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      scope: ${{ steps.classify.outputs.scope }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: the range's base (a push's before-sha, a pull request's base sha) must be in the clone. A base
+          # that is not is a git error, which the classifier answers with full. Commits and trees only: name-only diffs
+          # with renames off read no blob (tests\Test-ChangeScope.ps1's partial-clone cases prove it with lazy fetch
+          # disabled), so blob:none skips the history of modules-dist's zips; the checked-out tip still has its files.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Test the change-scope classifier
+        shell: pwsh
+        run: .\tests\Test-ChangeScope.ps1
+
+      - name: Classify the changed paths
+        id: classify
+        shell: pwsh
+        # Passed through env rather than spliced into the script text. A pull request's range is its base sha to the merge
+        # commit this run checked out; a push's is before to after.
+        env:
+          SCOPE_EVENT: ${{ github.event_name }}
+          SCOPE_BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          SCOPE_AFTER: ${{ github.sha }}
+        run: .\tools\ci\Get-ChangeScope.ps1 -EventName $env:SCOPE_EVENT -Before $env:SCOPE_BEFORE -After $env:SCOPE_AFTER -GitHubOutput $env:GITHUB_OUTPUT
+
+  records:
+    # Runs instead of the x64 job when the scope job answered records-only, and runs what a backlog record change can
+    # break, each judged as the x64 job judges it: the closing-criteria check (BACKLOG.md and docs/BLOCKED.md), its
+    # synthetic source fixtures, and the source invariants, two of which read the records (BACKLOG.md must not restate
+    # the next bug number; BlockedDetector's recall figure must match docs/BLOCKED.md). No build, so seconds to minutes.
+    # Only after a SUCCESSFUL scope job: a failed one's retained records-only output must not route here, because the x64
+    # job above runs in that case. Exactly one of the two runs on every run that is not cancelled.
+    name: Check backlog records (records-only change)
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.scope == 'records-only' }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the backlog's machine-checkable closing criteria
+        # The x64 job's step of the same name, invoked the same way: the script throws on failure.
+        shell: pwsh
+        run: .\tests\Test-BacklogClosingCriteria.ps1
+
+      - name: Check the closing-criteria sources against synthetic fixtures
+        # In the x64 job this runs inside tests\Invoke-OfflineScriptChecks.ps1: a pwsh child that must exit 0 and print
+        # exactly one CriteriaSourceChecks summary. The same judgement here.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $output = @(& pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BacklogCriteriaSources.ps1)
+          $childExit = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          $output | ForEach-Object { Write-Host $_ }
+          if ($childExit -ne 0) { throw "Test-BacklogCriteriaSources.ps1 failed (exit $childExit)." }
+          if (@($output | Where-Object { "$_" -match '^CriteriaSourceChecks=[1-9][0-9]*$' }).Count -ne 1) {
+            throw 'Test-BacklogCriteriaSources.ps1 did not print exactly one passing CriteriaSourceChecks summary.'
+          }
+
+      - name: Check the source invariants that read the records
+        # The x64 job runs this file inside "Run product self-tests"; it reads source text only and throws on failure.
+        shell: pwsh
+        run: .\tests\runtime-hardening-selftest.ps1
