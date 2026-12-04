@@ -1,6 +1,8 @@
 """Synthetic selection/baseline checks; never build or mutate product sources."""
 from dataclasses import replace
+import contextlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -54,7 +56,7 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'synthetic unhealthy selected group'):
             runner.healthy('baseline', ('worker',), (self.witness(),))
 
-    def test_only_the_full_worker_group_gets_the_longer_healthy_timeout(self):
+    def test_healthy_phase_explicitly_requests_600_seconds_only_for_unfiltered_worker(self):
         focused = self.witness()
         full = replace(focused, test_args=())
         groups = (focused, full, replace(full, family='desktop'))
@@ -70,6 +72,71 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
                     if seconds != 180:
                         exceptions.append((family, args, seconds))
                 self.assertEqual(exceptions, [('worker', (), 600)])
+
+    def test_worker_existing_deadline_covers_the_measured_1070_checks(self):
+        runner = object.__new__(self.harness.Runner)
+        runner.built_artifacts = {"worker": {}, "desktop": {}}
+        suite = ("--existing-tests-only",)
+        cases = [
+            ("worker", suite, {"existing": True}, 360),
+            ("desktop", suite, {"existing": True}, 180),
+            ("worker", suite, {"named_failures": ("expected diagnostic",)}, 360),
+            ("worker", suite, {"named_failures": ("expected diagnostic",), "timeout": 420}, 420),
+            ("worker", ("--pin-diagnostics-only",), {"focused": True}, 180),
+            ("worker", (), {"timeout": 600}, 600),
+        ]
+        with patch.object(self.harness, "artifact_snapshot", return_value={}):
+            for family, args, options, expected in cases:
+                with self.subTest(family=family, args=args, options=options):
+                    runner.invoke = Mock(side_effect=RuntimeError("reached process deadline"))
+                    with self.assertRaisesRegex(RuntimeError, "reached process deadline"):
+                        runner.test(family, "test", args, **options)
+                    seconds = runner.invoke.call_args.args[2]
+                    self.assertEqual(seconds, expected, "run_agentbroker_pin_diagnostic_mutations.py selected the wrong suite deadline")
+
+    def test_claude_reporting_rejects_a_different_scenario_assertion_in_the_same_file(self):
+        witness = next(item for item in self.harness.WITNESSES if item.name == "claude-reporting")
+        runner = object.__new__(self.harness.Runner)
+        runner.built_artifacts = {"worker": {}}
+        fail_at = None
+
+        def invoke(label, args, deadline):
+            scenario = args[-1]
+            if scenario == "early-reject" and scenario != fail_at:
+                return {"exitCode": 0, "output": "RESULT=PASS assertions=1"}
+            expected = {"unsupported-version": witness.failure_check, **self.harness.CLAUDE_OTHER_REPORTING_CHECKS}
+            reported = witness.failure_check if scenario == fail_at else expected[scenario]
+            return {"exitCode": 1, "output": f"System.InvalidOperationException: {reported}\n{witness.failure_file}\nRESULT=FAIL"}
+
+        runner.invoke = invoke
+        with patch.object(self.harness, "artifact_snapshot", return_value={}):
+            checks = runner.claude_reporting_checks(witness)
+            self.assertEqual([row["scenario"] for row in checks],
+                             ["early-reject", "unsupported-version", "hash-mismatch", "mixed", "recovery", "bounded-snapshot"])
+            self.assertEqual(checks[0]["expectedOutcome"], "pass")
+            for row in checks[1:]:
+                self.assertTrue(row["expectedFailureCheck"])
+                self.assertEqual(row["failedCheck"], row["expectedFailureCheck"])
+            fail_at = "mixed"
+            with self.assertRaisesRegex(RuntimeError, "PIN_INTENDED_ASSERTION_REQUIRED: claude-reporting-mixed"):
+                runner.claude_reporting_checks(witness)
+            fail_at = "early-reject"
+            with self.assertRaisesRegex(RuntimeError, "required healthy or existing regression test failed"):
+                runner.claude_reporting_checks(witness)
+
+    def test_static_check_names_a_removed_failure_label_and_discloses_the_fixture_exception(self):
+        complete = replace(self.witness(), failure_check="the synthetic named assertion")
+        exception = self.witness("codex-adapter-capability-observation")
+        for label, expected in ((complete.failure_check, 0), (None, 1), ("", 1), ("two\nlines", 1), (42, 1)):
+            candidate = replace(complete, failure_check=label)
+            output = io.StringIO()
+            with patch.object(self.harness, "WITNESSES", (candidate, exception)), \
+                    patch.object(self.harness, "check_anchors", return_value=0) as anchors, \
+                    patch.object(sys, "argv", ["synthetic", "--check"]), contextlib.redirect_stdout(output):
+                self.assertEqual(self.harness.main(), expected)
+            anchors.assert_called_once()
+            self.assertIn("FILE_ONLY codex-adapter-capability-observation: DesktopAdapterException", output.getvalue())
+            self.assertEqual("MISSING_FAILURE_CHECK synthetic:" in output.getvalue(), expected == 1)
 
     def test_empty_selected_group_refuses_healthy_phase(self):
         runner, _ = self.runner(empty=('--metadata-only',))
