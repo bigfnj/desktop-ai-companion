@@ -31603,6 +31603,34 @@ CASES = (
      b"    finally { $process.Dispose() }\n",
      None, None, PRIVACY, None,
      "GIT_CALL_ROUTED a git call did not go through the bounded Invoke-IndexedGitProcess"),
+    # The lead review of 1201-a1150-tools: Read-IndexedBlobBytes had the same unbounded reads. Its bytes-mode copy runs
+    # outside the deadline again, or the function goes back to its master body, outside the boundary.
+    ("audit-1150-privacy: a blob read copies stdout outside the deadline",
+     PRIVACY_PS1,
+     b"            $stdout = $process.StandardOutput.BaseStream.CopyToAsync($memory)\n",
+     b"            $process.StandardOutput.BaseStream.CopyTo($memory); $stdout = [Threading.Tasks.Task]::CompletedTask\n",
+     None, None, PRIVACY, None,
+     "BLOB_CALL_STDOUT_AFTER_EXIT_BOUND did not reach its bounded refusal"),
+    ("audit-1150-privacy: Read-IndexedBlobBytes runs git itself again, outside the bounded boundary",
+     PRIVACY_PS1,
+     b"    $done = Invoke-IndexedGitProcess $start -Bytes\n"
+     b"    if ($done.ExitCode -ne 0) { throw 'A committed module zip could not be read. No module binary was judged.' }\n"
+     b"    return ,$done.Output\n",
+     b"    $process = [Diagnostics.Process]::new()\n"
+     b"    $process.StartInfo = $start\n"
+     b"    try {\n"
+     b"        [void]$process.Start()\n"
+     b"        $memory = [IO.MemoryStream]::new()\n"
+     b"        $copy = $process.StandardOutput.BaseStream.CopyToAsync($memory)\n"
+     b"        $stderr = $process.StandardError.ReadToEndAsync()\n"
+     b"        if (-not $process.WaitForExit(60000)) { $process.Kill(); $process.WaitForExit(); throw 'The privacy check exceeded its 60-second git bound.' }\n"
+     b"        [void]$copy.GetAwaiter().GetResult(); [void]$stderr.GetAwaiter().GetResult()\n"
+     b"        if ($process.ExitCode -ne 0) { throw 'A committed module zip could not be read. No module binary was judged.' }\n"
+     b"        return ,$memory.ToArray()\n"
+     b"    }\n"
+     b"    finally { $process.Dispose() }\n",
+     None, None, PRIVACY, None,
+     "BLOB_CALL_ROUTED a blob read did not go through the bounded Invoke-IndexedGitProcess in bytes mode"),
     # N-fulltier-1123-05 and -04, graded through the mutation-infrastructure unit tests: the grader's group rule is turned
     # off (in-group extras grade COLLATERAL again) or widened (every extra counts as in-group), or the real-keypress cases
     # lose their NOT RUN outcome. "lane-e-grader:" for one --only. Each mutant fails exactly the named tests.

@@ -202,17 +202,25 @@ function Invoke-IndexedGit([string[]]$Arguments, [string]$Repository = $repoRoot
 # range check waited for as long as that process lived (Codex A measured 70 s under the 60-second bound, with exit 0).
 # Both reads now get what is left of the same deadline and refuse with the bound's message, as Invoke-IndexedBlobProcess
 # does. WaitAny observes a read without throwing, so a read that failed (a strict UTF-8 decode) still raises its own error
-# from GetResult, as before. The boundary lets the self-test drive real children with a short bound; production always
-# uses the 60-second default.
-function Invoke-IndexedGitProcess([Diagnostics.ProcessStartInfo]$Start, [ValidateRange(1, 60000)][int]$TimeoutMilliseconds = 60000) {
+# from GetResult, as before. -Bytes copies stdout's raw bytes instead of decoding it, for Read-IndexedBlobBytes, which
+# had the same unbounded reads (lead review of 1201-a1150-tools). The boundary lets the self-test drive real children
+# with a short bound; production always uses the 60-second default.
+function Invoke-IndexedGitProcess([Diagnostics.ProcessStartInfo]$Start, [ValidateRange(1, 60000)][int]$TimeoutMilliseconds = 60000,
+                                  [switch]$Bytes) {
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $Start
     $started = $false
+    $memory = [IO.MemoryStream]::new()
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
         [void]$process.Start()
         $started = $true
-        $stdout = $process.StandardOutput.ReadToEndAsync()
+        if ($Bytes) {
+            $stdout = $process.StandardOutput.BaseStream.CopyToAsync($memory)
+        }
+        else {
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+        }
         $stderr = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit([int][Math]::Max(1, $TimeoutMilliseconds - $timer.ElapsedMilliseconds))) {
             throw 'The privacy check exceeded its 60-second git bound.'
@@ -224,14 +232,25 @@ function Invoke-IndexedGitProcess([Diagnostics.ProcessStartInfo]$Start, [Validat
             }
         }
         [void]$stderr.GetAwaiter().GetResult()
+        if ($Bytes) {
+            # [void]: the copy's task can be a Task<VoidTaskResult> at run time, whose result would join the output.
+            [void]$stdout.GetAwaiter().GetResult()
+            return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $memory.ToArray() }
+        }
         return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $stdout.GetAwaiter().GetResult() }
     }
     finally {
-        if ($started -and -not $process.HasExited) {
-            $process.Kill()
-            if (-not $process.WaitForExit(5000)) { throw 'The privacy check could not stop its owned Git child.' }
+        # The process is disposed even when its kill fails, and that failure still throws.
+        try {
+            if ($started -and -not $process.HasExited) {
+                $process.Kill()
+                if (-not $process.WaitForExit(5000)) { throw 'The privacy check could not stop its owned Git child.' }
+            }
         }
-        $process.Dispose()
+        finally {
+            $process.Dispose()
+            $memory.Dispose()
+        }
     }
 }
 
@@ -554,19 +573,10 @@ function Read-IndexedBlobBytes([string]$Blob, [string]$Repository) {
     $start.UseShellExecute = $false; $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
     foreach ($argument in @('-c', 'core.fsmonitor=false', '-C', $Repository, 'cat-file', 'blob', $Blob)) { $start.ArgumentList.Add($argument) }
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $start
-    try {
-        [void]$process.Start()
-        $memory = [IO.MemoryStream]::new()
-        $copy = $process.StandardOutput.BaseStream.CopyToAsync($memory)
-        $stderr = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(60000)) { $process.Kill(); $process.WaitForExit(); throw 'The privacy check exceeded its 60-second git bound.' }
-        [void]$copy.GetAwaiter().GetResult(); [void]$stderr.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) { throw 'A committed module zip could not be read. No module binary was judged.' }
-        return ,$memory.ToArray()
-    }
-    finally { $process.Dispose() }
+    # Through the one bounded boundary, its reads included: the copy and the stderr read after WaitForExit had no bound.
+    $done = Invoke-IndexedGitProcess $start -Bytes
+    if ($done.ExitCode -ne 0) { throw 'A committed module zip could not be read. No module binary was judged.' }
+    return ,$done.Output
 }
 
 # Every tracked project, read from the SAME index as the packages (Codex's round-2 review, c85e1e74): its assembly file name
@@ -1571,7 +1581,7 @@ foreach ($arg in '-NoProfile','-NonInteractive','-Command',$helperCommand) { $he
 [Diagnostics.Process]::Start($helper).Dispose()
 [IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER + '.exited', 'exited')
 '@
-        function Assert-GitCallBound([string]$Name, [int]$IsolatedHandle, [string]$IsolatedStream) {
+        function Assert-GitCallBound([string]$Name, [int]$IsolatedHandle, [string]$IsolatedStream, [switch]$Bytes) {
             $marker = Join-Path $fixtureRoot ($Name + '.ready')
             $start = Child-Start $holdGitPipe.Replace('ISOLATED_HANDLE', [string]$IsolatedHandle).Replace('ISOLATED_STREAM', $IsolatedStream)
             # As Invoke-IndexedGit starts git: stdin inherited, stdout and stderr redirected.
@@ -1580,7 +1590,7 @@ foreach ($arg in '-NoProfile','-NonInteractive','-Command',$helperCommand) { $he
             $timer = [Diagnostics.Stopwatch]::StartNew()
             $refusal = ''
             try {
-                try { [void](Invoke-IndexedGitProcess $start 5000) }
+                try { [void](Invoke-IndexedGitProcess $start 5000 -Bytes:$Bytes) }
                 catch { $refusal = $_.Exception.Message }
                 $elapsed = $timer.ElapsedMilliseconds
             } finally {
@@ -1603,6 +1613,9 @@ foreach ($arg in '-NoProfile','-NonInteractive','-Command',$helperCommand) { $he
         $count++
         Assert-GitCallBound 'GIT_CALL_STDOUT_AFTER_EXIT_BOUND' -12 'RedirectStandardError'
         $count++
+        # The module zip scan's blob read copies stdout's raw bytes (-Bytes), a read of its own: the helper holds stdout.
+        Assert-GitCallBound 'BLOB_CALL_STDOUT_AFTER_EXIT_BOUND' -12 'RedirectStandardError' -Bytes
+        $count++
         # And every git call of both modes reaches that bounded boundary: Invoke-IndexedGit, run where a stand-in records
         # the start it is given instead of running it, must hand over its git command line.
         $routed = @(& {
@@ -1617,6 +1630,24 @@ foreach ($arg in '-NoProfile','-NonInteractive','-Command',$helperCommand) { $he
         }
         $count++
         Write-Host 'PASS: GIT_CALL_ROUTED'
+        # The same for Read-IndexedBlobBytes, in bytes mode: the stand-in answers with its command line as the blob.
+        $blobRouted = $null
+        try {
+            $blobRouted = & {
+                function Invoke-IndexedGitProcess([Diagnostics.ProcessStartInfo]$Start, [int]$TimeoutMilliseconds = 60000, [switch]$Bytes) {
+                    $line = $Start.FileName + ' ' + ($Start.ArgumentList -join ' ') + ' bytes=' + $Bytes.IsPresent
+                    return [pscustomobject]@{ ExitCode = 0; Output = [Text.Encoding]::UTF8.GetBytes($line) }
+                }
+                Read-IndexedBlobBytes 'synthetic-blob' 'synthetic-repository'
+            }
+        }
+        catch { $blobRouted = $null }
+        if ($blobRouted -isnot [byte[]] -or
+            [Text.Encoding]::UTF8.GetString($blobRouted) -cne 'git -c core.fsmonitor=false -C synthetic-repository cat-file blob synthetic-blob bytes=True') {
+            throw 'Public privacy process self-test failed: BLOB_CALL_ROUTED a blob read did not go through the bounded Invoke-IndexedGitProcess in bytes mode.'
+        }
+        $count++
+        Write-Host 'PASS: BLOB_CALL_ROUTED'
         function Step([string[]]$Arguments, [string]$Repository = $synthetic) {
             $done = Invoke-IndexedGit $Arguments $Repository
             if ($done.ExitCode -ne 0) { throw ('Synthetic repository step failed: git ' + ($Arguments -join ' ')) }
