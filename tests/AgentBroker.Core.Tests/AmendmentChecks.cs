@@ -104,6 +104,7 @@ internal static class AmendmentChecks
         CheckPartialStagedWrite();
         CheckLocalEvidenceOutage();
         CheckPairedRefusalNotices();
+        CheckLocalMismatchNotice();
         CheckMissingPeerReplies();
         CheckPeerRetention();
         CheckReleaseAtDeadline();
@@ -402,6 +403,42 @@ internal static class AmendmentChecks
                     "(amendment_predecessor_mismatch)", StringComparison.Ordinal) == true;
             }
             Check(NoticeNamesDecidingBroker(true) && NoticeNamesDecidingBroker(false), "AMENDMENT_REFUSAL_NOTICE_NAMES_DECIDING_BROKER");
+        }
+
+        void CheckLocalMismatchNotice()
+        {
+            string directory = Path.Combine(root, "amendment-local-mismatch");
+            string fork = Directory.CreateDirectory(Path.Combine(root, "amendment-other-conversation")).FullName;
+            string state = Path.Combine(directory, "broker-state.json");
+            string forkState = Path.Combine(fork, "broker-state.json");
+            var peer = new PeerTrust(Guid.NewGuid(), "Synthetic peer", "https://192.0.2.3/", new string('B', 64), clock.GetUtcNow());
+            var reader = new SessionAddress(peer.BrokerId, "reader", Guid.NewGuid());
+            Guid originalId = Guid.NewGuid();
+            BrokerSession author;
+            BrokerMessage child;
+            using (var store = new BrokerStore(directory, clock: clock))
+            {
+                store.AuthorizePeer(peer);
+                author = Participant(store, "mismatch-author");
+                store.Register(author);
+                File.Copy(state, forkState);
+                Send(store, author.Address, reader, originalId, "First conversation");
+                child = Send(store, author.Address, reader, Guid.NewGuid(), "Queued correction", originalId).Message;
+            }
+            // The ordinary history is rolled back independently of the queued correction's versioned file.
+            using (var ordinary = new BrokerStore(fork, clock: clock))
+            {
+                ordinary.Register(author);
+                Send(ordinary, author.Address, reader, originalId, "Other conversation", conversation: Guid.NewGuid());
+            }
+            File.Copy(forkState, state, overwrite: true);
+            using var reopened = new BrokerStore(directory, clock: clock);
+            reopened.Register(author);
+            _ = reopened.BeginDeliveryClaim();
+            _ = reopened.BeginDeliveryClaim();
+            Check(reopened.FindReceipt(child.Id) is { Status: MessageStatus.Refused, Attempts: 0, Reason: "amendment_predecessor_mismatch" } &&
+                LocalRefusalNotice(reopened, child.Id, "amendment_predecessor_mismatch", "Check the earlier message ID, sender, recipient and conversation"),
+                "AMENDMENT_LOCAL_MISMATCH_NOTICE");
         }
 
         static bool LocalRefusalNotice(BrokerStore store, Guid id, string reason, string advice)

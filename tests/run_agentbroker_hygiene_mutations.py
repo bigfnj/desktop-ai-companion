@@ -3611,7 +3611,7 @@ AMENDMENT_CORE = ("--amendments-only",)
 AMENDMENT_ROLLBACK = ("--amendment-rollback-only",)
 AMENDMENT_FORWARD = ("--amendment-forward-only",)
 CORE_SUMMARIES[AMENDMENT_CORE] = "AgentBroker amendment smoke"
-EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 45
+EXPECTED_COUNTS[("core", AMENDMENT_CORE)] = 46
 EXPECTED_COUNTS[("network", AMENDMENT_FORWARD)] = 24
 EXPECTED_COUNTS[("network", AMENDMENT_ROLLBACK)] = 5
 EXPECTED_COUNTS[("worker", ("--compact-receipts-only",))] = 28
@@ -3716,6 +3716,10 @@ WITNESSES += (
     Witness("amendment-missing-at-peer-notice-blames-peer", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
             (("\"amendment_predecessor_missing_at_peer\" =>\n                    \"Check that the recipient has the earlier message before sending another correction.\",", "", 1),),
             "AMENDMENT_MISSING_AT_PEER_NOTICE"),
+    Witness("amendment-local-mismatch-advice-generic", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
+            (("Check the earlier message ID, sender, recipient and conversation before sending a correction.",
+              "Check the earlier message.", 1),),
+            "AMENDMENT_LOCAL_MISMATCH_NOTICE"),
     Witness("amendment-deadline-release-defers", "src/AgentBroker.Core/BrokerStore.cs", "core", AMENDMENT_CORE,
             (("var next = previous.Message.ExpiresAt <= Now", "var next = previous.Message.ExpiresAt < Now", 1),),
             "AMENDMENT_RELEASE_AT_DEADLINE_RETAINS_ATTEMPT"),
