@@ -26159,6 +26159,16 @@ CASES = (
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "a snapshot refused before its capture starts is on the Status line"),
 
+    # F-A70: the completion left by Orchard cannot authorize deleting Notes 1.
+    ("fa70: accept the preceding transcript's summarized status for Notes 1",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.FollowUpSelfCheck.cs"),
+     b'                            return outcome.EndsWith(": Notes 1", StringComparison.Ordinal) &&\n'
+     b'                                (outcome.StartsWith("Summarized", StringComparison.Ordinal) || outcome.StartsWith("Summary failed (", StringComparison.Ordinal));\n',
+     b'                            return outcome.StartsWith("Summarized", StringComparison.Ordinal);\n',
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
+     "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "follow-up: waiting for Notes 1 rejects the preceding Orchard completion"),
+
     # N-audit-1106-279: the follow-up looks only for "<name>.transcript.txt" beside the summary again.
     ("bd-w3-remembrance-1: the follow-up forgets the transcript that was picked (N-audit-1106-279)",
      REMEMBRANCE_FOLLOW_UP,
