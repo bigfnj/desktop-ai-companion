@@ -87,7 +87,14 @@ namespace DesktopAICompanion.RemembranceModule
         {
             Id = Id,
             Name = "Remembrance",
-            Version = "2.12.1",  // 2.12.1: The next-meeting and recording-offer questions shorten long meeting names
+            Version = "2.12.2",  // 2.12.2: Nothing changes in what Remembrance does. Its self-test now waits until the
+                                 //        summary of the transcript it picked has finished, whether it succeeded or
+                                 //        failed, before it deletes that transcript, and if the wait runs out it leaves
+                                 //        the file in place instead of deleting it. Before, it could take the previous
+                                 //        transcript's finished status for its own and delete the file while the
+                                 //        summary was still reading it, which made the self-test fail now and then with
+                                 //        a file-in-use error (the backlog marathon of 2026-12-01).
+                                 // 2.12.1: The next-meeting and recording-offer questions shorten long meeting names
                                  //        without splitting a UTF-16 surrogate pair (F-A2). Building a WAV from samples
                                  //        refuses a buffer that ends partway through a frame (F-A16, in the shared
                                  //        ModuleKit) (the backlog marathon of 2026-12-01).
