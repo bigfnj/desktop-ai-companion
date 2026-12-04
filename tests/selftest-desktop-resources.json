@@ -1,0 +1,10 @@
+{
+  "--aibrain-selftest": {
+    "mutex": "Local\\DesktopAICompanion.SelfTest.CtrlAltF24",
+    "realInputOnly": false
+  },
+  "--module-selftest=blinkingled": {
+    "mutex": "Local\\DesktopAICompanion.SelfTest.ScrollLock",
+    "realInputOnly": true
+  }
+}

@@ -100,7 +100,7 @@ def _hold_catalogue_probe(folder, suffix, tests, released, finish):
 
 
 @contextlib.contextmanager
-def _keep_mutex_object(name):
+def _keep_mutex_object(name, security_attributes=None):
     """Keep the same kernel object alive while other threads release handles or exit."""
     import ctypes
     from ctypes import wintypes
@@ -110,7 +110,7 @@ def _keep_mutex_object(name):
     kernel.CreateMutexW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel.CloseHandle.restype = wintypes.BOOL
-    handle = kernel.CreateMutexW(None, False, name)
+    handle = kernel.CreateMutexW(security_attributes, False, name)
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
@@ -198,6 +198,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
             second_tests.mkdir(parents=True)
             for module in ("mutate-selftest-guards", "mutation_desktop_lock"):
                 shutil.copyfile(TESTS / (module + ".py"), second_tests / (module + ".py"))
+            shutil.copyfile(TESTS / "selftest-desktop-resources.json", second_tests / "selftest-desktop-resources.json")
             hold = Path(held, "hold")
             hold.touch()
             released, finish = context.Event(), context.Event()
@@ -256,21 +257,19 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                         self.assertTrue(acquired, "mutation_desktop_lock.py refused the abandoned mutex")
                 except OSError as error:
                     self.fail(f"mutation_desktop_lock.py refused the abandoned mutex: {error}")
-            self.assertEqual(len(message.getvalue().splitlines()), 1, "mutation_desktop_lock.py lost the abandonment warning")
-            self.assertIn(name, message.getvalue())
-            self.assertIn("child may still be running", message.getvalue())
+            expected = f"Acquired abandoned desktop resource {name}. The previous owner's self-test child may still be running."
+            self.assertEqual(message.getvalue().splitlines(), [expected], "The Python abandonment warning must be exact.")
 
-    def test_mutate_selftest_guards_covers_both_real_scroll_lock_routes(self):
+    def test_direct_blinkingled_takes_scroll_lock_and_the_nested_runner_delegates_it(self):
         harness = self.harness
-        flags = ("--module-selftest=blinkingled", harness.MODULE_SELFTESTS)
         with patch.object(harness, "CHILD_ENV", {}):
-            names = [harness.desktop_resource(flag) for flag in flags]
-            self.assertIsNotNone(names[0], "mutate-selftest-guards.py did not serialize real Scroll Lock input")
-            self.assertEqual(names[0], names[1], "mutate-selftest-guards.py missed the nested module runner")
-            self.assertEqual(harness.desktop_resource("--module-selftest=BlinkingLED"), names[0],
-                             "mutate-selftest-guards.py missed mixed-case BlinkingLED")
+            scroll = harness.desktop_resource("--module-selftest=blinkingled")
+            self.assertIsNotNone(scroll, "The direct Blinking LED child needs the Scroll Lock mutex.")
+            self.assertEqual(harness.desktop_resource("--module-selftest=BlinkingLED"), scroll)
+            self.assertIsNone(harness.desktop_resource(harness.MODULE_SELFTESTS),
+                              "Holding Scroll Lock while starting its PowerShell owner would deadlock.")
         with patch.object(harness, "CHILD_ENV", {harness.NO_REAL_INPUT_VARIABLE: " 1 "}):
-            self.assertEqual([harness.desktop_resource(flag) for flag in flags], [None, None])
+            self.assertIsNone(harness.desktop_resource("--module-selftest=blinkingled"))
 
     @unittest.skipUnless(os.name == "nt", "The Windows API reports ERROR_ACCESS_DENIED.")
     def test_desktop_mutex_access_denied_names_the_required_account_and_privilege(self):

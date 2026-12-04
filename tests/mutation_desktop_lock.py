@@ -2,9 +2,36 @@
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+import json
 import os
+from pathlib import Path
+import re
 import sys
 import time
+
+
+def read_desktop_resources(path):
+    try:
+        resources = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid {path.name}: {exc.msg}") from exc
+    if not isinstance(resources, dict) or not resources:
+        raise ValueError(f"Invalid {path.name}: expected a nonempty object of desktop self-test flags")
+    for flag, entry in resources.items():
+        if not re.fullmatch(r"--[a-z0-9][a-z0-9=-]*", flag):
+            raise ValueError(f"Invalid {path.name} flag {flag!r}: expected a lowercase self-test flag")
+        if not isinstance(entry, dict) or set(entry) != {"mutex", "realInputOnly"}:
+            raise ValueError(f"Invalid {path.name} entry {flag}: expected the fields mutex and realInputOnly")
+        name = entry["mutex"]
+        if (not isinstance(name, str) or not name.startswith("Local\\") or not name[6:].strip()
+                or "\\" in name[6:]):
+            raise ValueError(f"Invalid {path.name} entry {flag}: mutex must name a Local\\ resource")
+        if not isinstance(entry["realInputOnly"], bool):
+            raise ValueError(f"Invalid {path.name} entry {flag}: realInputOnly must be a boolean")
+    return resources
+
+
+DESKTOP_RESOURCES = read_desktop_resources(Path(__file__).with_name("selftest-desktop-resources.json"))
 
 
 @contextmanager

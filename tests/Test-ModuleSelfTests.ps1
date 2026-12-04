@@ -64,6 +64,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'HarnessOutput.ps1')
+. (Join-Path $PSScriptRoot 'SelfTestDesktopResource.ps1')
 
 # Resolved AFTER the param block, not as a default. Under Windows PowerShell 5.1 $PSScriptRoot is
 # empty while parameter defaults are being bound, so `Split-Path -Parent $PSScriptRoot` there throws
@@ -278,22 +279,22 @@ function Invoke-ModuleSelfTest([string]$Id) {
     # The module's own limit when it has one, the shared one otherwise; timed, so the OK line and a kept run's
     # environment.txt say how close a module came to it.
     $limit = Get-ModuleTimeoutSeconds $Id
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    $process = Start-Process -FilePath $exe -ArgumentList "--module-selftest=$Id" -PassThru -WindowStyle Hidden
-    # Recorded for the CI evidence only now (Codex's round-3 review, 4ff79e4a): its stale marker and record are gone and its
-    # process has started, so the files under its names are this run's. A run refused as STALEMARKER above never started,
-    # and the stale file it could not delete is not offered as evidence.
+    try {
+        $child = Invoke-SelfTestChild -ExecutablePath $exe -Flag "--module-selftest=$Id" -TimeoutSeconds $limit -StartOptions @{ WindowStyle = 'Hidden' } -WarningLogDirectory $desktopResourceWarningDirectory
+    }
+    catch {
+        return [pscustomobject]@{ Id = $Id; Result = 'LAUNCHFAILED'; Lines = @(); Skips = @(); RealInputSkips = @(); RealInputRecord = $null
+                                  Reasons = @($_.Exception.Message) }
+    }
+    # Only a child that actually ran owns fresh evidence in the private TEMP.
     $script:ModuleIdsRun.Add($Id)
-    $exited = $process.WaitForExit($limit * 1000)
-    $watch.Stop()
-    $moduleTimings[$Id] = [pscustomobject]@{ Seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 1); Limit = $limit; Exited = $exited }
-    if (-not $exited) {
-        try { $process.Kill() } catch { }
+    $moduleTimings[$Id] = [pscustomobject]@{ Seconds = $child.Seconds; Limit = $limit; Exited = $child.Exited }
+    if (-not $child.Exited) {
         # The module AND its limit, and whose limit it is: a timeout under the shared limit and one under a module's own
         # are read differently (the first may be load, the second is past a margin that was measured for it).
         $whose = if ($ModuleTimeoutSeconds.ContainsKey($Id)) { "its own limit; the shared one is ${TimeoutSeconds}s" } else { 'the shared limit' }
         return [pscustomobject]@{ Id = $Id; Result = 'TIMEOUT'; Lines = @(); Skips = @(); RealInputSkips = @(); RealInputRecord = $null
-                                  Reasons = @("$Id did not exit within its ${limit}s limit ($whose)") }
+                                  Reasons = @("$Id did not exit within its ${limit}s limit ($whose)") + @($child.StopProblem | Where-Object { $_ }) }
     }
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
         # The marker is the ONLY evidence the module was actually loaded and exercised. An exit code
@@ -497,6 +498,8 @@ function Copy-RunEvidence([string]$Directory, [string]$Destination, [string[]]$N
 $previousTemp = $env:TEMP
 $previousTmp = $env:TMP
 $runTemp = Join-Path $env:TEMP ('dp-msr-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+# This directory exists only after an abandonment. The usual dp-* age sweep collects it.
+$desktopResourceWarningDirectory = $runTemp + '-warnings'
 New-Item -ItemType Directory -Path $runTemp -Force | Out-Null
 $env:TEMP = $runTemp
 $env:TMP = $runTemp
