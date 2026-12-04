@@ -129,7 +129,17 @@ namespace DesktopAICompanion.FortunesModule
         {
             Id = "fortunes",
             Name = "Fortunes",
-            Version = "1.3.0",   // 1.3.0: On app 1.15.0 or later, Check online for packs and Download selected can use
+            Version = "1.3.1",   // 1.3.1: On app 1.15.0 or later, closing or rebuilding the Fortunes pane while Check
+                                 //        online for packs is still waiting no longer counts as a failed check: the
+                                 //        packs already listed, your ticks and the card's hint stay as they were, where
+                                 //        before the list and ticks were cleared and the card said it could not reach
+                                 //        the catalog. A real failure still empties the list and shows what failed, and
+                                 //        a network timeout still says the catalog could not be reached. The download
+                                 //        summary Fortunes writes to the log now counts a pack it left unwritten,
+                                 //        because the file at that name was not the one listed, among the failed packs
+                                 //        and names it as left-on-disk, so the log's failed count matches the one the
+                                 //        pane reports (the backlog marathon of 2026-12-01).
+                                 // 1.3.0: On app 1.15.0 or later, Check online for packs and Download selected can use
                                  //        your Windows sign-in when a proxy asks for it. On 1.13.x and 1.14.x, these
                                  //        buttons use the earlier module actions without proxy sign-in; earlier apps
                                  //        keep their existing behavior. When a batch finishes, the pane reports how
