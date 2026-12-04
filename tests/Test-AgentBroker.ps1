@@ -330,8 +330,9 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # The refusal notice and saved retry checks in AmendmentChecks.cs (blob a2f19a2c) brought the measured Core count to 832.
 # The sender-notice and exact-deadline checks bring the measured Core count to 835.
 # The full Worker includes the strict older reader. Worker 2831 is the higher parent minimum.
-# The elevated release run measures the combined Worker suite before finalizing its floor.
-$assertionFloors = @{ Core = 835; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 417; Worker = 2831 }
+# The AgentBroker 1.10.17 release run on 571e757c measured Core 836, Network 417 and Worker 2849; Network and
+# Worker count the same elevated (as CI's administrator runner runs them) and unelevated.
+$assertionFloors = @{ Core = 836; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 417; Worker = 2849 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
