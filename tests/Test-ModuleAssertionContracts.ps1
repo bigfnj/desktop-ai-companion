@@ -360,14 +360,21 @@ try {
     # ...and the runner records an id only after its stale files are cleared AND its process has started (Codex's round-3
     # review): the ACTUAL Invoke-ModuleSelfTest, with $env:TEMP on the fixture. A marker, or a real-input record, it cannot
     # delete (held open here) returns STALEMARKER and records nothing, so that earlier run's file is never offered as this
-    # run's evidence; a run whose process started (a stand-in Start-Process that exits at once, writing no marker) is
-    # recorded, NOMARKER and all.
+    # run's evidence; a run whose process started (a stand-in child launch that exits at once, writing no marker) is
+    # recorded, NOMARKER and all. Since F-A82 the runner starts its child through Invoke-SelfTestChild
+    # (SelfTestDesktopResource.ps1), so that is the seam stood in for here; a launch it refuses is LAUNCHFAILED and records
+    # nothing, because a child that never ran owns no evidence.
     $invokeFunction = @($syntax.FindAll({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Invoke-ModuleSelfTest' }, $true))
     Check ($invokeFunction.Count -eq 1) 'MODULE_EVIDENCE_RUNNER_FUNCTION_SINGLE'
     . ([scriptblock]::Create($invokeFunction[0].Extent.Text))
     function Get-ModuleTimeoutSeconds([string]$Id) { return 1 }
-    function Start-Process { [pscustomobject]@{} | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($Milliseconds) $true } -PassThru }
+    $script:ChildLaunchRefused = $false
+    function Invoke-SelfTestChild {
+        if ($script:ChildLaunchRefused) { throw 'synthetic launch refusal' }
+        [pscustomobject]@{ Exited = $true; ExitCode = 0; Seconds = 0.0; StopProblem = $null }
+    }
+    $desktopResourceWarningDirectory = Join-Path $fixture 'desktop-resource-warnings'
     $moduleTimings = [ordered]@{}
     $exe = 'synthetic-host.exe'
     $staleTemp = Join-Path $fixture 'stale-temp'
@@ -384,13 +391,17 @@ try {
             try { $staleResults += @(Invoke-ModuleSelfTest $held[0]) } finally { $lock.Dispose() }
         }
         $startedResult = Invoke-ModuleSelfTest 'started'
+        $script:ChildLaunchRefused = $true
+        $refusedResult = Invoke-ModuleSelfTest 'refused'
     }
-    finally { $env:TEMP = $savedTemp }
+    finally { $env:TEMP = $savedTemp; $script:ChildLaunchRefused = $false }
     Check (@($staleResults | Where-Object { $_.Result -ceq 'STALEMARKER' }).Count -eq 2 -and
            $script:ModuleIdsRun -notcontains 'stalemarker' -and $script:ModuleIdsRun -notcontains 'stalerecord') (
         'MODULE_EVIDENCE_STALE_RUN_NOT_RECORDED ' + (@($script:ModuleIdsRun) -join '|'))
-    Check ($startedResult.Result -ceq 'NOMARKER' -and (@($script:ModuleIdsRun) -join '|') -ceq 'started') (
+    Check ($startedResult.Result -ceq 'NOMARKER' -and $script:ModuleIdsRun -contains 'started') (
         'MODULE_EVIDENCE_STARTED_RUN_RECORDED ' + (@($script:ModuleIdsRun) -join '|'))
+    Check ($refusedResult.Result -ceq 'LAUNCHFAILED' -and (@($script:ModuleIdsRun) -join '|') -ceq 'started') (
+        'MODULE_EVIDENCE_REFUSED_LAUNCH_NOT_RECORDED ' + (@($script:ModuleIdsRun) -join '|'))
     $script:ModuleIdsRun = New-Object 'Collections.Generic.List[string]'
     $script:ModuleIdsRun.Add('remembrance')
     $script:ModuleIdsRun.Add('blinkingled')
