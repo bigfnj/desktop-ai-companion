@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -89,13 +90,17 @@ namespace DesktopAICompanion.RemembranceModule
         public IntPtr Handle { get; private set; }
 
         /// <summary>The window, open and laid out; null with <paramref name="failure"/> saying why (by exception type).</summary>
-        public static SyntheticCaptionsWindow Open(out string failure) { return Open(false, out failure); }
+        public static SyntheticCaptionsWindow Open(out string failure) { return Open(false, false, out failure); }
 
         /// <summary>The same, its captions list inside a panel that <see cref="AddRegion"/> adds further lists to, so the
         /// captions list never moves (a held region stays the element it was).</summary>
-        public static SyntheticCaptionsWindow OpenForSeveralRegions(out string failure) { return Open(true, out failure); }
+        public static SyntheticCaptionsWindow OpenForSeveralRegions(out string failure) { return Open(true, false, out failure); }
 
-        private static SyntheticCaptionsWindow Open(bool several, out string failure)
+        /// <summary>An empty window that <see cref="AddTeamsRegion"/> adds regions built to Teams' own shape to, with no
+        /// captions list of its own.</summary>
+        public static SyntheticCaptionsWindow OpenForTeamsShape(out string failure) { return Open(true, true, out failure); }
+
+        private static SyntheticCaptionsWindow Open(bool several, bool teamsShape, out string failure)
         {
             failure = null;
             var made = new SyntheticCaptionsWindow();
@@ -112,7 +117,7 @@ namespace DesktopAICompanion.RemembranceModule
                     if (several)
                     {
                         made._regions = new StackPanel();
-                        made._regions.Children.Add(made._list);
+                        if (!teamsShape) made._regions.Children.Add(made._list);
                         content = made._regions;
                     }
                     made._window = new Window
@@ -189,6 +194,59 @@ namespace DesktopAICompanion.RemembranceModule
                 list.Items.Add(new ListBoxItem { Content = panel });
                 _regions.Children.Add(list);
             });
+        }
+
+        /// <summary>
+        /// A region built to the shape the owner's selector check saw in Teams 26304 with captions at the bottom (marathon-1201):
+        /// a Group named <paramref name="name"/> holding, in order, a Slider with no children, a list Group, and five Buttons
+        /// with no children; the list holds an empty Group before each item Group, and each item Group exactly two Text
+        /// elements, the speaker then the words. Only the shape and Teams' own label come from Teams; every name and word is
+        /// the caller's, and made up.
+        /// </summary>
+        public void AddTeamsRegion(string name, params string[] speakerThenWords)
+        {
+            Change(delegate
+            {
+                if (_regions == null) throw new InvalidOperationException("the window was not opened for several regions");
+                var region = new Shaped(AutomationControlType.Group);
+                AutomationProperties.SetName(region, name);
+                region.Children.Add(new Shaped(AutomationControlType.Slider));
+                var list = new Shaped(AutomationControlType.Group);
+                for (int i = 0; i + 1 < speakerThenWords.Length; i += 2)
+                {
+                    list.Children.Add(new Shaped(AutomationControlType.Group));
+                    var item = new Shaped(AutomationControlType.Group);
+                    item.Children.Add(new TextBlock { Text = speakerThenWords[i] });
+                    item.Children.Add(new TextBlock { Text = speakerThenWords[i + 1] });
+                    list.Children.Add(item);
+                }
+                region.Children.Add(list);
+                for (int b = 0; b < 5; b++) region.Children.Add(new Shaped(AutomationControlType.Button));
+                _regions.Children.Add(region);
+            });
+        }
+
+        /// <summary>A panel UI Automation sees as one element of a chosen control type, named by AutomationProperties.Name,
+        /// with its children's elements under it. Teams' own Groups, Slider and Buttons are not WPF controls, and a WPF
+        /// control of the same type would bring children of its own template.</summary>
+        private sealed class Shaped : StackPanel
+        {
+            private readonly AutomationControlType _type;
+
+            public Shaped(AutomationControlType type) { _type = type; }
+
+            protected override AutomationPeer OnCreateAutomationPeer() { return new ShapedPeer(this, _type); }
+        }
+
+        private sealed class ShapedPeer : FrameworkElementAutomationPeer
+        {
+            private readonly AutomationControlType _type;
+
+            public ShapedPeer(FrameworkElement owner, AutomationControlType type) : base(owner) { _type = type; }
+
+            protected override AutomationControlType GetAutomationControlTypeCore() { return _type; }
+
+            protected override string GetClassNameCore() { return "SyntheticShaped"; }
         }
 
         /// <summary>An item holding only a speaker, which heads the items after it in a grouped layout.</summary>

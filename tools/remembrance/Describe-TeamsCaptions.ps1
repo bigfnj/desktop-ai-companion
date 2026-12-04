@@ -2,8 +2,9 @@
 #
 # Describes the SHAPE of Microsoft Teams' live captions in a running meeting, and nothing of what they say, so that
 # Remembrance's caption reader can be given the selectors it needs (modules\Remembrance\Captions\TeamsCaptionSource.cs,
-# TeamsCaptionSource.Profiles). Remembrance ships with no Teams profile until this has been run once in a real meeting:
-# guessing the selectors could read the meeting chat into a captions file, which is worse than reading nothing.
+# TeamsCaptionSource.Profiles). Each profile there is written from a real meeting, never guessed: guessing the selectors
+# could read the meeting chat into a captions file, which is worse than reading nothing. One ships, for Teams 26304 with
+# captions at the bottom; run this for another placement, Teams version or display language.
 #
 # WHAT IT READS. The UI Automation tree of every top-level window that belongs to an ms-teams process (new Teams), read
 # twice, a few seconds apart, through the same managed client the app uses (System.Windows.Automation). Properties only:

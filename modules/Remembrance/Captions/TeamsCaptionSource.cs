@@ -27,15 +27,18 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
     /// most one locate interval: the whole search runs again once an interval while it is held, so a second region that
     /// appears later is found within one.
     ///
-    /// NO PROFILE SHIPS YET. Nobody on this side has seen the captions region's tree, and a guessed selector could read the
-    /// wrong panel. Until the owner runs tools\remembrance\Describe-TeamsCaptions.ps1 in a real meeting and the profiles
-    /// are written from its output, <see cref="Profiles"/> is empty and every read with Teams open is "not readable (no
-    /// profile)", which the module shows as the not-readable outcome, never as an empty captions file.
+    /// ONE PROFILE SHIPS (marathon-1201): Teams 26304 with captions at the bottom of the meeting window, written from the
+    /// owner's selector check in a real meeting, never guessed. A placement, a Teams version or a display language it does
+    /// not match reads as no captions found (or "not readable (layout)" when a region it names is there and its items do
+    /// not parse), never as another panel. Each further profile is written the same way, from
+    /// tools\remembrance\Describe-TeamsCaptions.ps1 or a selector check run in a real meeting. A source given no profile
+    /// at all says "not readable (no profile)".
     ///
     /// HOW. Properties only, through one cache request per read of a region (Microsoft's caching guidance: one cross-process
     /// call for every property of every element, not one per property); a search adds only each match's RuntimeId. No
-    /// control pattern, no focus, no input, no window message: nothing a meeting participant could see. Called on a pool thread by the module's single-flight gate, never on the UI
-    /// thread (Microsoft's UI Automation threading guidance), and never throws.
+    /// control pattern, no focus, no input, no window message: nothing a meeting participant could see. Called on a pool
+    /// thread by the module's single-flight gate, never on the UI thread (Microsoft's UI Automation threading guidance),
+    /// and never throws.
     /// </summary>
     internal sealed class TeamsCaptionSource : ICaptionSource
     {
@@ -74,9 +77,39 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
             public bool Grouped { get; set; }
         }
 
-        /// <summary>The shipped profiles: NONE until the owner's probe output arrives (the coordinator's decision Q1 of
-        /// 2026-11-25). Never a guess.</summary>
-        internal static readonly Profile[] Profiles = new Profile[0];
+        /// <summary>
+        /// The shipped profiles, each written from a real meeting and never a guess (the coordinator's decision Q1 of
+        /// 2026-11-25 held none back until then).
+        ///
+        /// TEAMS 26304, CAPTIONS AT THE BOTTOM (marathon-1201), from the owner's selector check on Teams 26304.
+        /// Observed: a Group named exactly "Live Captions" with seven children in order, a Slider (no children), a list
+        /// Group, then five Buttons (no children each). The list holds an empty Group before each item Group, and each item
+        /// Group holds exactly two Text elements with no children. Hence items are the Groups two levels down (the empty
+        /// ones yield no text and add no line), and the speaker and the words are the item's Text elements by position.
+        ///
+        /// LIMITS. Nothing but the localized Name marks the container (no AutomationId, no class token), so a Teams
+        /// display language other than English names it differently and does not match: captions there read as not
+        /// found. Other Teams versions may build the region differently, and other placements (top, the side panel,
+        /// popped out) were not observed. SPEAKER FIRST IS A HYPOTHESIS: in the sample every first Text was 12
+        /// characters and every second 20 to 126, which fits a name then the words; the owner's first real-meeting check
+        /// confirms or swaps it. If, before the first caption, the container still holds its Slider and Buttons around a
+        /// list with no text item, Parse reads it "not readable (layout)", not "no lines": left strict until that empty
+        /// state has been seen.
+        /// </summary>
+        internal static readonly Profile[] Profiles =
+        {
+            new Profile
+            {
+                Name = "Teams 26304, captions at the bottom",
+                ContainerType = ControlType.Group,
+                ContainerName = "Live Captions",
+                ItemType = ControlType.Group,
+                ItemDepth = 2,
+                SpeakerIndex = 0,
+                TextIndex = 1,
+                Grouped = false,
+            },
+        };
 
         private readonly Func<IReadOnlyList<AutomationElement>> _windows;
         private readonly Func<bool> _teamsRunning;

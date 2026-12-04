@@ -505,6 +505,9 @@ namespace DesktopAICompanion.RemembranceModule
                 case CaptionState.NotInCall: return "no captions could be found in Teams, and Teams was not using the microphone";
                 case CaptionState.NoWindow: return "Teams was running, but Remembrance found no Teams window to read";
                 case CaptionState.NotReadable:
+                    if (why == CaptionRead.AmbiguousWhy)
+                        return "Remembrance found more than one place in Teams that looked like captions, or more than one way to " +
+                               "read them, and read none of them";
                     return why == CaptionRead.LayoutWhy
                         ? "Teams' captions were not in a layout Remembrance knows (Teams may have changed how its window is built)"
                         : "Remembrance could not read Teams' captions (the read failed" + (string.IsNullOrEmpty(why) ? "" : ": " + why) + ")";

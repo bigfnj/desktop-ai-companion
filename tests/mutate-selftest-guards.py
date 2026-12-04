@@ -34127,6 +34127,70 @@ CASES += (
      "captions reader: uniqueness: a second region appearing beside a held one"),
 )
 
+# ---- marathon-1201, lane captions-matcher, follow-up: "ambiguous" in words, and the first shipped profile ----
+# Measured with the lane's runner as above. "ambiguous" has its own words at the pane row, the Status line and the
+# captions file; each site falls back to the next wording when its branch is lost, and only that site's check fails.
+CASES += (
+    ("remembrance caption ambiguity: the pane row says the generic failure",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b"            if (why == CaptionRead.AmbiguousWhy)\n                return AmbiguousSentence;\n",
+     b"            if (why == CaptionRead.StalledWhy)\n                return AmbiguousSentence;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions in the module: ambiguous captions are said on the row as more than one place"),
+    ("remembrance caption ambiguity: the Status line says the read failed",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b"                            : why == CaptionRead.AmbiguousWhy\n",
+     b"                            : why == CaptionRead.StalledWhy\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions in the module: ambiguous captions on the Status line say none was read"),
+    ("remembrance caption ambiguity: the captions file gap says the read failed",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "CaptionLog.cs"),
+     b"                    if (why == CaptionRead.AmbiguousWhy)\n",
+     b"                    if (why == CaptionRead.StalledWhy)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions in the module: ambiguous captions in the file are a gap that says none was read"),
+    # The shipped profile, on a synthetic window built to the observed Teams 26304 bottom layout. ItemType null is not a
+    # row: on that shape the Slider and the Buttons have no children, so every element two levels down is a Group anyway
+    # (measured: the mutant builds a different DLL and fails nothing).
+    ("remembrance caption profile: speaker and words swapped",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                SpeakerIndex = 0,\n                TextIndex = 1,\n",
+     b"                SpeakerIndex = 1,\n                TextIndex = 0,\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout"),
+    ("remembrance caption profile: items one level down",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                ItemDepth = 2,\n",
+     b"                ItemDepth = 1,\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout"),
+    ("remembrance caption profile: the container's name misspelt",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                ContainerName = \"Live Captions\",\n",
+     b"                ContainerName = \"Live captions\",\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout",
+      'captions reader: Teams bottom layout: two "Live Captions" groups are ambiguous')),
+    # A loose shipped profile (any list, by type alone) reads the plain synthetic window: the shipped-profiles check,
+    # which before a profile shipped could not fail, now fails, and the Teams-shaped checks lose their region.
+    ("remembrance caption profile: any list by type alone",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                ContainerType = ControlType.Group,\n                ContainerName = \"Live Captions\",\n",
+     b"                ContainerType = ControlType.List,\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: the shipped profiles never read a window that is not Teams' captions as captions",
+      "captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout",
+      'captions reader: Teams bottom layout: two "Live Captions" groups are ambiguous')),
+    ("remembrance caption profile: Locate never tests the container's name",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            if (!string.IsNullOrEmpty(profile.ContainerName))\n"
+     b"                conditions.Add(new PropertyCondition(AutomationElement.NameProperty, profile.ContainerName));\n",
+     b"",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout",
+      "captions reader: Teams bottom layout: negative control")),
+)
+
 CASES += (
     ("remembrance caption transcript: keep words duplicated at the following caption",
      os.path.join(REPO, "modules", "Remembrance", "Captions", "CaptionTranscript.cs"),

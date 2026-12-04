@@ -8636,11 +8636,13 @@ Decisions a later reader could take for defects:
   TextChanged is documented nowhere; a correction can rewrite any visible line, so every read is compared whole anyway;
   a closed captions pane raises no event, so only a timed read notices the gap; and handlers must be added and removed
   on one MTA thread, and one left registered outlives an unloaded module.
-- No layout profile ships (`TeamsCaptionSource.Profiles` is empty, the coordinator's decision Q1). Nobody on this side
-  has seen Teams' captions tree, and a guessed or loose selector ("a list whose items hold a name and a text") also
-  matches the meeting chat. Until the owner runs `tools/remembrance/Describe-TeamsCaptions.ps1` in a real meeting and
-  the profiles are written from its output, every read with Teams open is "not readable (no profile)" and says so on
-  the pane, the Status line and in the file: never an empty captions file.
+- No layout profile shipped until one had been seen in a real meeting (the coordinator's decision Q1): a guessed or loose
+  selector ("a list whose items hold a name and a text") also matches the meeting chat. The first,
+  `TeamsCaptionSource.Profiles[0]` (marathon-1201), is written from the owner's selector check on Teams
+  26304 with captions at the bottom: a Group named exactly "Live Captions", items the Groups two levels
+  down, speaker and words the item's two Text elements by position. Its only marker beyond the control type is that
+  English, localized name, so another Teams display language does not match and reads as no captions found; speaker
+  first is a hypothesis from the sample's lengths. A source with no profile says "not readable (no profile)".
 - The captions file is written BEFORE the audio save on both stop paths (`StopRecording`). A crash, a kill or an app
   exit during the save, which mixes for tens of seconds after a long meeting, must not lose the captions, and writing
   them costs a few milliseconds before the save goes on. The design first put them after the audio on the closing path;

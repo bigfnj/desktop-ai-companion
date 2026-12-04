@@ -5,6 +5,8 @@ using System.Linq;
 
 using DesktopAICompanion.RemembranceModule.CaptionReader;
 
+using UIA = System.Windows.Automation;
+
 namespace DesktopAICompanion.RemembranceModule
 {
     /// <summary>
@@ -42,6 +44,7 @@ namespace DesktopAICompanion.RemembranceModule
             }
             RunReader(check);
             RunUniqueness(check);
+            RunTeamsLayout(check);
             RemembranceModule.SelfCheckCaptionsInModule(check);
         }
 
@@ -85,10 +88,13 @@ namespace DesktopAICompanion.RemembranceModule
                     delegate { return new[] { window.Element() }; };
 
                 CaptionRead shipped = ReadOnPool(new TeamsCaptionSource(windows, TeamsCaptionSource.Profiles, TimeSpan.Zero));
+                // EXACT, NOT MERELY "NOT LINES" (marathon-1201): with a profile shipped, a window holding nothing it names is
+                // "none showing"; a shipped profile loose enough to take this window's list reads it as something else.
                 check("captions reader: the shipped profiles never read a window that is not Teams' captions as captions (" +
                       TeamsCaptionSource.Profiles.Length + " shipped): " + Describe(shipped),
-                    shipped != null && shipped.Kind != CaptionReadKind.Lines &&
-                    (TeamsCaptionSource.Profiles.Length > 0 || shipped.Why == CaptionRead.NoProfileWhy));
+                    shipped != null && (TeamsCaptionSource.Profiles.Length > 0
+                        ? shipped.Kind == CaptionReadKind.NoneShowing
+                        : shipped.Kind == CaptionReadKind.Unreadable && shipped.Why == CaptionRead.NoProfileWhy));
 
                 var source = new TeamsCaptionSource(windows, new[] { SyntheticCaptionsWindow.Profile() }, TimeSpan.Zero);
                 CaptionRead empty = ReadOnPool(source);
@@ -249,6 +255,89 @@ namespace DesktopAICompanion.RemembranceModule
                       Describe(differ) + "; the second profile alone: " + Describe(swappedAlone),
                     IsAmbiguous(differ) && swappedAlone != null && swappedAlone.Kind == CaptionReadKind.Lines && swappedAlone.Lines.Count == 2 &&
                     swappedAlone.Lines[0].Speaker == "in the first window");
+            }
+        }
+
+        /// <summary>A found region's shape as UI Automation's control view gives it: each element's control type, with its
+        /// children in brackets. Names are not part of it.</summary>
+        private static string RegionShape(UIA.AutomationElement window, string name)
+        {
+            UIA.AutomationElement region = window.FindFirst(UIA.TreeScope.Descendants, new UIA.AndCondition(
+                new UIA.PropertyCondition(UIA.AutomationElement.ControlTypeProperty, UIA.ControlType.Group),
+                new UIA.PropertyCondition(UIA.AutomationElement.NameProperty, name)));
+            if (region == null) return "no region named so";
+            var request = new UIA.CacheRequest { TreeScope = UIA.TreeScope.Element | UIA.TreeScope.Descendants };
+            request.Add(UIA.AutomationElement.ControlTypeProperty);
+            return Shape(region.GetUpdatedCache(request));
+        }
+
+        private static string Shape(UIA.AutomationElement element)
+        {
+            var type = element.GetCachedPropertyValue(UIA.AutomationElement.ControlTypeProperty) as UIA.ControlType;
+            string own = type == null ? "?" : type.ProgrammaticName.Replace("ControlType.", "");
+            UIA.AutomationElementCollection children = element.CachedChildren;
+            if (children == null || children.Count == 0) return own;
+            return own + "(" + string.Join(" ", children.Cast<UIA.AutomationElement>().Select(Shape)) + ")";
+        }
+
+        /// <summary>
+        /// The first shipped profile (marathon-1201: Teams 26304, captions at the bottom), on synthetic windows built to the
+        /// shape the owner's selector check saw. Only that shape and Teams' label "Live Captions" come from Teams; every name
+        /// and word here is made up. Labels start "captions reader: Teams bottom layout:".
+        /// </summary>
+        internal static void RunTeamsLayout(Action<string, bool> check)
+        {
+            string failure;
+            using (SyntheticCaptionsWindow captions = SyntheticCaptionsWindow.OpenForTeamsShape(out failure))
+            using (SyntheticCaptionsWindow chat = captions == null ? null : SyntheticCaptionsWindow.OpenForTeamsShape(out failure))
+            {
+                check("captions reader: Teams bottom layout: two synthetic windows opened (never activated, off screen)" + (failure == null ? "" : ": " + failure),
+                    captions != null && chat != null);
+                if (captions == null || chat == null) return;
+
+                captions.AddTeamsRegion("Live Captions",
+                    "Avery Stone", "the first invented caption line",
+                    "Blake Rivers", "a second line, also made up",
+                    "Avery Stone", "and a third to close");
+                string shape = RegionShape(captions.Element(), "Live Captions");
+                check("captions reader: Teams bottom layout: WITNESS the synthetic region has the observed shape: " + shape,
+                    shape == "Group(Slider Group(Group Group(Text Text) Group Group(Text Text) Group Group(Text Text)) " +
+                             "Button Button Button Button Button)");
+
+                CaptionRead bottom = ReadOnPool(new TeamsCaptionSource(WindowsOf(captions), TeamsCaptionSource.Profiles, TimeSpan.Zero));
+                check("captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout, speaker and words in order, " +
+                      "the empty Groups adding nothing: " + Describe(bottom),
+                    bottom != null && bottom.Kind == CaptionReadKind.Lines && bottom.Lines.Count == 3 &&
+                    bottom.Profile == "Teams 26304, captions at the bottom" &&
+                    bottom.Lines[0].Speaker == "Avery Stone" && bottom.Lines[0].Text == "the first invented caption line" &&
+                    bottom.Lines[1].Speaker == "Blake Rivers" && bottom.Lines[1].Text == "a second line, also made up" &&
+                    bottom.Lines[2].Speaker == "Avery Stone" && bottom.Lines[2].Text == "and a third to close" &&
+                    bottom.Lines.All(l => l.Key.Length > 0) && bottom.Lines.Select(l => l.Key).Distinct().Count() == 3);
+
+                chat.AddTeamsRegion("Chat",
+                    "Casey North", "an invented chat message",
+                    "Avery Stone", "another made-up reply");
+                CaptionRead notCaptions = ReadOnPool(new TeamsCaptionSource(WindowsOf(chat), TeamsCaptionSource.Profiles, TimeSpan.Zero));
+                var chatOnPurpose = new TeamsCaptionSource.Profile
+                {
+                    Name = "synthetic-chat-shaped",
+                    ContainerType = UIA.ControlType.Group,
+                    ContainerName = "Chat",
+                    ItemType = UIA.ControlType.Group,
+                    ItemDepth = 2,
+                    SpeakerIndex = 0,
+                    TextIndex = 1,
+                };
+                CaptionRead selected = ReadOnPool(new TeamsCaptionSource(WindowsOf(chat), new[] { chatOnPurpose }, TimeSpan.Zero));
+                check("captions reader: Teams bottom layout: negative control, the same inner shape under a Group not named \"Live Captions\" " +
+                      "is not read: " + Describe(notCaptions) + "; selected on purpose by its own name: " + Describe(selected),
+                    notCaptions != null && notCaptions.Kind == CaptionReadKind.NoneShowing &&
+                    selected != null && selected.Kind == CaptionReadKind.Lines && selected.Lines.Count == 2);
+
+                captions.AddTeamsRegion("Live Captions", "Blake Rivers", "a line in a second captions area");
+                CaptionRead two = ReadOnPool(new TeamsCaptionSource(WindowsOf(captions), TeamsCaptionSource.Profiles, TimeSpan.Zero));
+                check("captions reader: Teams bottom layout: two \"Live Captions\" groups are ambiguous through the shipped profile: " + Describe(two),
+                    IsAmbiguous(two));
             }
         }
 
