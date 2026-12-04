@@ -4541,8 +4541,8 @@ CASES = (
     (
         "test-infra: an unbounded wait precedes the desktop mutex budget",
         os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
-        b"                $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))\n",
-        b"                [void]$mutex.WaitOne()\n                $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))\n",
+        b"                Enter-SelfTestDesktopMutex $mutex $TimeoutSeconds ([ref]$owned)\n",
+        b"                [void]$mutex.WaitOne()\n                Enter-SelfTestDesktopMutex $mutex $TimeoutSeconds ([ref]$owned)\n",
         "test-infra: the bounded desktop mutex wait precedes launch",
     ),
     (

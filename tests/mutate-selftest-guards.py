@@ -31912,15 +31912,32 @@ CASES = (
      b"    finally { $process.Dispose() }\n",
      None, None, PRIVACY, None,
      "BLOB_CALL_ROUTED a blob read did not go through the bounded Invoke-IndexedGitProcess in bytes mode"),
+    ("1201-fa: F-A90: a contended PowerShell wait continues after its deadline",
+     os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+     b"    } while (-not $Owned.Value -and $remainingMs -gt 0)\n",
+     b"    } while (-not $Owned.Value)\n",
+     None, None, MUTATION_UNITTESTS, None,
+     "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
+    ("1201-fa: F-A90: a contended wait blocks Ctrl+C for the whole mutex budget",
+     os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
+     b"    $budgetMs = [long]$TimeoutSeconds * 1000\n"
+     b"    $clock = [Diagnostics.Stopwatch]::StartNew()\n"
+     b"    $remainingMs = $budgetMs\n"
+     b"    do {\n"
+     b"        $Owned.Value = $Mutex.WaitOne([int][Math]::Min([long]250, $remainingMs))\n"
+     b"        $remainingMs = $budgetMs - $clock.ElapsedMilliseconds\n"
+     b"    } while (-not $Owned.Value -and $remainingMs -gt 0)\n",
+     b"    $Owned.Value = $Mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))\n",
+     None, None, MUTATION_UNITTESTS, None, "test_ctrl_c_interrupts_the_contended_powershell_mutex_wait"),
     ("1201-fa: F-A82: PowerShell starts a desktop-owning self-test without waiting",
      os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
-     b"                $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))\n",
+     b"                Enter-SelfTestDesktopMutex $mutex $TimeoutSeconds ([ref]$owned)\n",
      b"                $owned = $true\n",
      None, None, MUTATION_UNITTESTS, None,
      "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),
     ("1201-fa: F-A82: a contended PowerShell launcher refuses immediately",
      os.path.join(REPO, "tests", "SelfTestDesktopResource.ps1"),
-     b"                $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))\n",
+     b"                Enter-SelfTestDesktopMutex $mutex $TimeoutSeconds ([ref]$owned)\n",
      b"                $owned = $mutex.WaitOne(0)\n",
      None, None, MUTATION_UNITTESTS, None,
      "test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child"),

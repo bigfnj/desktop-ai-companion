@@ -270,6 +270,21 @@ foreach ($candidate in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.candi
 
 @unittest.skipUnless(os.name == "nt", "Desktop launchers share a Windows session mutex.")
 class PowerShellDesktopResourceTests(unittest.TestCase):
+    def test_ctrl_c_interrupts_the_contended_powershell_mutex_wait(self):
+        from powershell_mutex_interrupt import interrupt_wait
+
+        problems = []
+        for shell in POWERSHELL_EDITIONS:
+            if shell == "pwsh" and not shutil.which(shell):
+                with self.subTest(shell=shell):
+                    self.skipTest("PowerShell 7 is unavailable in this Windows session.")
+                continue
+            problem = interrupt_wait(shell, TESTS / HELPER)
+            if problem:
+                problems.append(problem)
+        if problems:
+            self.fail("\n".join(problems))
+
     def test_held_desktop_mutex_delays_powershell_launch_and_covers_the_child(self):
         with tempfile.TemporaryDirectory(prefix="fa82-") as folder:
             root = Path(folder, "run")
@@ -377,6 +392,7 @@ class PowerShellDesktopResourceTests(unittest.TestCase):
                             while proc.poll() is None and not started.exists() and time.monotonic() < deadline:
                                 time.sleep(0.02)
                             self.assertFalse(started.exists(), f"{launcher} launched its child while Python held {flag}")
+                            self.assertIsNotNone(proc.poll(), f"{launcher} did not report its 1s desktop mutex timeout")
                             error = finish(proc)
                             self.assertEqual(proc.returncode, 7, error)
                             self.assertIn(f"Timed out after 1s waiting for desktop resource {name} for {flag}.", error)

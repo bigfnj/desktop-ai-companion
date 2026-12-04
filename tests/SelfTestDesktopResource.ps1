@@ -47,6 +47,17 @@ function Write-SelfTestResourceWarning([string]$warning, [string]$WarningLogDire
     }
 }
 
+# Return to the PowerShell engine between waits so its console host can deliver Ctrl+C.
+function Enter-SelfTestDesktopMutex([Threading.Mutex]$Mutex, [int]$TimeoutSeconds, [ref]$Owned) {
+    $budgetMs = [long]$TimeoutSeconds * 1000
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $remainingMs = $budgetMs
+    do {
+        $Owned.Value = $Mutex.WaitOne([int][Math]::Min([long]250, $remainingMs))
+        $remainingMs = $budgetMs - $clock.ElapsedMilliseconds
+    } while (-not $Owned.Value -and $remainingMs -gt 0)
+}
+
 function Invoke-SelfTestChild {
     param(
         [Parameter(Mandatory = $true)][string]$ExecutablePath,
@@ -65,7 +76,7 @@ function Invoke-SelfTestChild {
             $name = $resource.Value.mutex
             try {
                 $mutex = [System.Threading.Mutex]::new($false, $name)
-                $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))
+                Enter-SelfTestDesktopMutex $mutex $TimeoutSeconds ([ref]$owned)
             }
             catch [System.Threading.AbandonedMutexException] {
                 # Windows transfers ownership to the waiter, as it does for the Python launcher.
