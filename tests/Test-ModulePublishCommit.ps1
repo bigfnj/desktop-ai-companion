@@ -18,12 +18,13 @@ $parent = [IO.Path]::GetDirectoryName($fixture)
 $checks = 0
 $checksFailed = $false
 $gitEnvironment = @{}
+$callerCeiling = $env:GIT_CEILING_DIRECTORIES
 try {
-    [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'modules-dist'))
     # Git hooks can export a repository or index that overrides -C. Clear Git's own list of local variables
-    # before initialization, and verify repository discovery before configuring, staging or committing.
-    $localGitVariables = @(& git rev-parse --local-env-vars)
-    if ($LASTEXITCODE -ne 0 -or $localGitVariables -cnotcontains 'GIT_DIR') { throw 'MODULE_COMMIT_GIT_ROOT: cannot isolate Git environment.' }
+    # before querying the outer checkout. Without a ceiling, a missing inner .git would discover that checkout.
+    $env:GIT_CEILING_DIRECTORIES = $parent
+    $localGitVariables = @(Invoke-Git @('rev-parse', '--local-env-vars') 'read Git repository environment')
+    if ($localGitVariables -cnotcontains 'GIT_DIR') { throw 'MODULE_COMMIT_GIT_ROOT: cannot isolate Git environment.' }
     foreach ($name in $localGitVariables) {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($null -ne $value) {
@@ -31,10 +32,13 @@ try {
             Microsoft.PowerShell.Management\Remove-Item -LiteralPath ('Env:' + $name)
         }
     }
-    $null = & git -C $fixture init -q
-    if ($LASTEXITCODE -ne 0 -or -not [IO.Directory]::Exists((Join-Path $fixture '.git'))) { throw 'MODULE_COMMIT_GIT_ROOT: fixture initialization failed.' }
-    $top = & git -C $fixture rev-parse --show-toplevel
-    if ($LASTEXITCODE -ne 0 -or [IO.Path]::GetFullPath([string]$top) -ine $fixture) { throw 'MODULE_COMMIT_GIT_ROOT: Git resolved outside the fixture.' }
+    $checkout = Split-Path -Parent $PSScriptRoot
+    $null = Invoke-Git @('-C', $checkout, 'check-ignore', '-q', '--', $fixture) 'MODULE_COMMIT_GIT_IGNORE: require the checkout to ignore the fixture'
+    $null = Invoke-Git @('-C', $fixture, 'init', '-q') 'initialize synthetic repository'
+    if (-not [IO.Directory]::Exists((Join-Path $fixture '.git'))) { throw 'MODULE_COMMIT_GIT_METADATA: expected a private .git directory.' }
+    $top = Invoke-Git @('-C', $fixture, 'rev-parse', '--show-toplevel') 'resolve synthetic repository'
+    if ([IO.Path]::GetFullPath([string]$top) -ine $fixture) { throw 'MODULE_COMMIT_GIT_TOPLEVEL: Git resolved outside the fixture.' }
+    [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'modules-dist'))
     $null = Invoke-Git @('-C', $fixture, 'config', 'user.name', 'bigfnj') 'configure synthetic identity'
     $null = Invoke-Git @('-C', $fixture, 'config', 'user.email', 'bigfnj@users.noreply.github.com') 'configure synthetic identity'
     [IO.File]::WriteAllText((Join-Path $fixture 'modules-dist/broker.zip'), 'synthetic baseline')
@@ -172,6 +176,7 @@ try {
     $checksFailed = $true
     throw
 } finally {
+    $env:GIT_CEILING_DIRECTORIES = $callerCeiling
     foreach ($entry in $gitEnvironment.GetEnumerator()) { [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value) }
     Complete-ModuleCommitFixture $fixture $parent $checksFailed
 }

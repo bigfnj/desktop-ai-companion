@@ -41,8 +41,11 @@ try {
     # This publisher makes the checker's genuine first commit-path assertion fail without committing a fixture payload.
     $fakeRepo = Join-Path $scratch 'failed-publisher'
     $packaging = [IO.Directory]::CreateDirectory((Join-Path $fakeRepo 'packaging'))
-    [IO.File]::WriteAllText((Join-Path $packaging.FullName 'New-ModulePublish.ps1'), @'
-function Invoke-Git {}
+    # Keep the real Git wrapper, including its 5.1 stderr handling, for setup and repository validation.
+    $publisherFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'packaging\New-ModulePublish.ps1'
+    $publisherAst = [scriptblock]::Create([IO.File]::ReadAllText($publisherFile)).Ast
+    $realGit = $publisherAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-Git' }, $true)
+    [IO.File]::WriteAllText((Join-Path $packaging.FullName 'New-ModulePublish.ps1'), $realGit.Extent.Text + [Environment]::NewLine + @'
 function Invoke-ModulePayloadCommit { return $false }
 function Get-UncommittedPayloadPaths {}
 '@)
@@ -144,6 +147,8 @@ function Get-UncommittedPayloadPaths {}
         Write-Output ('PASS ' + $scenario + ' exit=' + $code + ' warnings=' + $result.Warnings.Count + ' cleanupMs=' + $result.Elapsed)
         $checks++
     }
+    & (Join-Path $PSScriptRoot 'ModuleCommitGitCases.ps1') $scratch
+    $checks++
     $failed = $false
 } finally { Complete-ModuleCommitFixture $scratch $parent $failed -Prefix 'dac-commit-cleanup-' }
 Write-Output "ModuleCommitCleanupChecks=$checks"

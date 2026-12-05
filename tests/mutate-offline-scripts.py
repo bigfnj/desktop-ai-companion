@@ -272,6 +272,28 @@ CASES = (
          b"    $parent = Assert-OwnedTestPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts')\n",
          b"    $parent = Assert-OwnedTestPath ([IO.Path]::GetTempPath())\n",
          MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_ARTIFACTS"),
+        ("a missing inner repository can discover the outer checkout", MODULE_CHECK,
+         b"    $env:GIT_CEILING_DIRECTORIES = $parent\n", b"",
+         MODULE_CLEANUP, "MODULE_COMMIT_GIT_CEILING_CASE:"),
+        ("the checker does not restore the caller discovery ceiling", MODULE_CHECK,
+         b"    $env:GIT_CEILING_DIRECTORIES = $callerCeiling\n", b"",
+         MODULE_CLEANUP, "MODULE_COMMIT_GIT_RESTORE_CASE:"),
+        ("inherited hook routing survives in fixture Git calls", MODULE_CHECK,
+         b"    foreach ($name in $localGitVariables) {\n"
+         b"        $value = [Environment]::GetEnvironmentVariable($name)\n"
+         b"        if ($null -ne $value) {\n"
+         b"            $gitEnvironment[$name] = $value\n"
+         b"            Microsoft.PowerShell.Management\\Remove-Item -LiteralPath ('Env:' + $name)\n"
+         b"        }\n    }\n", b"", MODULE_CLEANUP, "MODULE_COMMIT_GIT_DECOY_CASE:"),
+        ("an unignored fixture is allowed to initialize", MODULE_CHECK,
+         b"    $null = Invoke-Git @('-C', $checkout, 'check-ignore', '-q', '--', $fixture) 'MODULE_COMMIT_GIT_IGNORE: require the checkout to ignore the fixture'\n",
+         b"", MODULE_CLEANUP, "MODULE_COMMIT_GIT_IGNORE_CASE:"),
+        ("fixture initialization accepts external metadata via a gitfile", MODULE_CHECK,
+         b"    if (-not [IO.Directory]::Exists((Join-Path $fixture '.git'))) { throw 'MODULE_COMMIT_GIT_METADATA: expected a private .git directory.' }\n",
+         b"", MODULE_CLEANUP, "MODULE_COMMIT_GIT_METADATA_CASE:"),
+        ("fixture initialization accepts a different worktree root", MODULE_CHECK,
+         b"    if ([IO.Path]::GetFullPath([string]$top) -ine $fixture) { throw 'MODULE_COMMIT_GIT_TOPLEVEL: Git resolved outside the fixture.' }\n",
+         b"", MODULE_CLEANUP, "MODULE_COMMIT_GIT_TOPLEVEL_CASE:"),
     )
     for edition in ("desktop", "pwsh")
 )
