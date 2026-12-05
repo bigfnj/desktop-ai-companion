@@ -21495,6 +21495,8 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      '--wpf-options-selftest', 'dp-wpf-options-selftest.txt',
      "tick switches: a tick companion's card has one switch per row, showing the stored choice"),
+    # The individual switch and both pack-member rows use the same save callback.
+    # Losing that write also fails the check that each member's choice reaches its own id.
     ('shimeji-settings: a switch change is not stored',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
      b'try { saved = Program.MyData != null && Program.MyData.SetCompanionSwitch(addId, r.Key, wanted); } catch { }',
@@ -37469,8 +37471,8 @@ CASES += (
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Settings explicit writes survive stale views"),
     ("w2-hostrt-a: C26 an automatic pet mix reasserts a sibling's removal",
      os.path.join(REPO, "src", "Portable", "LocalData.cs"),
-     b'            return SavePetMix(pets, reapplyUnchanged: false);\n',
-     b'            return SavePetMix(pets, reapplyUnchanged: true);\n',
+     b'                delegate { _settings.Pets = value; }, reapplyUnchanged: false);\n',
+     b'                delegate { _settings.Pets = value; }, reapplyUnchanged: true);\n',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "Settings explicit writes survive stale views: An unchanged observed pet mix must preserve the sibling's removal and both files."),
     ("w2-hostrt-a: C26 an already durable reapply rotates the backup",

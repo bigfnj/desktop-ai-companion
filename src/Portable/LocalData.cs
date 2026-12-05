@@ -137,22 +137,10 @@ namespace DesktopAICompanion
         // on an id another instance removed. A changed observation contributes only its per-id delta.
         internal bool PersistObservedPetMix(List<CompanionCountEntry> pets)
         {
-            return SavePetMix(pets, reapplyUnchanged: false);
-        }
-
-        internal bool SetPetMix(List<CompanionCountEntry> pets)
-        {
-            return SavePetMix(pets, reapplyUnchanged: true);
-        }
-
-        private bool SavePetMix(List<CompanionCountEntry> pets, bool reapplyUnchanged)
-        {
-            System.Collections.Generic.List<CompanionCountEntry> value =
-                AppSettingsDocument.ClonePetMix(pets)
-                ?? new System.Collections.Generic.List<CompanionCountEntry>();
+            var value = AppSettingsDocument.ClonePetMix(pets) ?? new List<CompanionCountEntry>();
             return Update(writes => writes.AddFields(nameof(AppSettingsDocument.Pets)),
                 delegate { return !AppSettingsDocument.PetMixEquals(_settings.Pets, value); },
-                delegate { _settings.Pets = value; }, reapplyUnchanged);
+                delegate { _settings.Pets = value; }, reapplyUnchanged: false);
         }
 
         /// <summary>

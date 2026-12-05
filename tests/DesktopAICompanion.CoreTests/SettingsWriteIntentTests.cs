@@ -115,9 +115,9 @@ namespace DesktopAICompanion
             var store = new AppSettingsStore(path, new string[0]);
             var screen = new LocalData(store);
             var previousScreen = Mix(("alpha", 1), ("bravo", 2));
-            AssertTrue(screen.SetPetMix(previousScreen), "Could not seed the observed mix.");
+            AssertTrue(screen.PersistObservedPetMix(previousScreen), "Could not seed the observed mix.");
             var sibling = new LocalData(new AppSettingsStore(path, new string[0]));
-            AssertTrue(sibling.SetPetMix(Mix(("alpha", 1), ("charlie", 1))), "Could not edit the sibling mix.");
+            AssertTrue(sibling.PersistObservedPetMix(Mix(("alpha", 1), ("charlie", 1))), "Could not save the sibling's observed mix.");
             bool OnDisk(params (string Id, int Count)[] expected)
             {
                 var pets = new AppSettingsStore(path, new string[0]).Load().Pets;
@@ -136,8 +136,9 @@ namespace DesktopAICompanion
             var changedScreen = Mix(("alpha", 2), ("bravo", 2));
             AssertTrue(screen.PersistObservedPetMix(changedScreen) && store.DurableWrites == writes + 1 &&
                 OnDisk(("alpha", 2), ("charlie", 1)), "A changed observed mix must save only its per-id delta.");
-            AssertTrue(screen.SetPetMix(changedScreen) && OnDisk(("alpha", 2), ("bravo", 2), ("charlie", 1)),
-                "An explicit identical mix must reapply its named pets and preserve the sibling's added pet.");
+            var changedSibling = Mix(("alpha", 1), ("charlie", 2), ("delta", 1));
+            AssertTrue(sibling.PersistObservedPetMix(changedSibling) && OnDisk(("alpha", 2), ("charlie", 2), ("delta", 1)),
+                "A later sibling observation must preserve the other screen's changed count when saving its own changes.");
         }
 
         private static void CheckSettingsWriteThroughIntent()

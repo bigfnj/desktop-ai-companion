@@ -1474,8 +1474,8 @@ namespace DesktopAICompanion
                 target.XmlSource = current.XmlSource;
             // The list-valued settings merge PER KEY when another instance has moved the same list since this caller loaded
             // (marathon 2026-12-01, F-A37); see MergeKeyedList.
-            // SetPetMix supplies a whole observed mix. On a changed mix the three-way merge owns its delta.
-            // Reapplying the identical mix reasserts its named pets and preserves newly added sibling keys.
+            // PersistObservedPetMix submits a changed screen snapshot. Merge its per-pet delta so a
+            // concurrent addition or removal by another instance survives.
             if (all || Wrote(nameof(current.Pets)) || !AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets))
                 target.Pets = all || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)
                     ? AppSettingsDocument.ClonePetMix(current.Pets)

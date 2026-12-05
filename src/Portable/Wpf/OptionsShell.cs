@@ -37,15 +37,7 @@ namespace DesktopAICompanion.Wpf
         {
             if (_openWindow != null)
             {
-                try
-                {
-                    _openWindow.Activate();
-                    if (!string.IsNullOrEmpty(initialPaneTitle)) RedirectOpenWindow(_openWindow, initialPaneTitle);
-                }
-                catch (Exception ex)
-                {
-                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.warning, "Could not activate or redirect the open Settings window: " + ex.Message);
-                }
+                RedirectOpenWindow(_openWindow, initialPaneTitle);
                 return;
             }
 
@@ -78,7 +70,18 @@ namespace DesktopAICompanion.Wpf
         /// </summary>
         private static void RedirectOpenWindow(OptionsWindow window, string paneTitle)
         {
-            if (window.ShowPane(paneTitle) || !window.HasPane(paneTitle)) return;
+            try
+            {
+                window.Activate();
+                if (string.IsNullOrEmpty(paneTitle) || window.ShowPane(paneTitle) || !window.HasPane(paneTitle)) return;
+            }
+            catch (Exception ex)
+            {
+                StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.warning, "Could not activate or redirect the open Settings window: " + ex.Message);
+                return;
+            }
+
+            // The question dispatches other UI callbacks while it waits for the user's answer.
             string question = window.IsDirty
                 ? "You have unsaved changes on the " + window.CurrentPaneTitle + " pane.\n\n" +
                   "Discard them and open " + paneTitle + "?"

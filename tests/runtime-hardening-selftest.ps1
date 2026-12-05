@@ -2815,7 +2815,7 @@ Assert-True (
 # the batch's Commit is the write whose result reaches the user; what reads the store back runs after it.
 $prefsSaveBatch = $prefsSaveBody.IndexOf('using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: false))')
 $prefsFirstSet = $prefsSaveBody.IndexOf('data.Set')
-$prefsCommit = $prefsSaveBody.IndexOf('if (ok) ok &= batch.Commit();')
+$prefsCommit = $prefsSaveBody.IndexOf('ok &= batch.Commit();')
 $prefsConfigure = $prefsSaveBody.IndexOf('DiagnosticLog.Configure(')
 Assert-True (
     $prefsSaveBatch -ge 0 -and $prefsFirstSet -gt $prefsSaveBatch -and $prefsCommit -gt $prefsFirstSet -and
@@ -9501,11 +9501,19 @@ foreach ($route in $rtCallbacks.Keys) {
     Assert-True $rtCallbacks[$route] ('w2-hostrt-a: modal callback propagates dispatch exceptions from ' + $route)
 }
 $rtOpen = Get-MethodBody $modalSource 'public static void Open(string initialPaneTitle)' $rtMethodEnd
-Assert-True ($rtOpen -match '(?s)if \(_openWindow != null\)\s*\{\s*try\s*\{\s*_openWindow\.Activate\(\);[^{}]*RedirectOpenWindow\(_openWindow, initialPaneTitle\);\s*\}\s*catch \(Exception ex\)\s*\{\s*StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.warning,[^;]+ex\.Message\);\s*\}\s*return;\s*\}') (
-    'w2-hostrt-a: the existing Settings window logs activation and redirect failures')
+$rtRedirect = Get-MethodBody $modalSource 'private static void RedirectOpenWindow(' $rtMethodEnd
+$rtOpenExisting = '^public static void Open\(string initialPaneTitle\)\s*\{\s*if \(_openWindow != null\)\s*\{\s*RedirectOpenWindow\(_openWindow, initialPaneTitle\);\s*return;\s*\}'
+$rtRedirectLocal = '\{\s*try\s*\{\s*window\.Activate\(\);\s*if \(string\.IsNullOrEmpty\(paneTitle\) \|\| window\.ShowPane\(paneTitle\) \|\| !window\.HasPane\(paneTitle\)\) return;\s*\}\s*catch \(Exception ex\)\s*\{\s*StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.warning,[^;{}]+ex\.Message\);\s*return;\s*\}'
+$rtRedirectQuestion = '\s*string question = [^;{}]+;\s*var choice = System\.Windows\.MessageBox\.Show\(window,\s*question,[^;{}]+;\s*if \(choice == System\.Windows\.MessageBoxResult\.Yes\) window\.ShowPane\(paneTitle, true\);\s*$'
+Assert-True ($rtOpen -cmatch $rtOpenExisting -and $rtRedirect -cmatch ($rtRedirectLocal + $rtRedirectQuestion) -and
+    [regex]::Matches($rtRedirect, '\btry\b').Count -eq 1) (
+    'w2-hostrt-a: Settings logs local redirect failures and lets the discard question and confirmed redirect propagate')
 
 $rtSpeech = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $rtSrc 'dotNet/FormSpeech.cs')))
 $rtPet = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $rtSrc 'dotNet/FormCompanion.cs')))
+$rtTick = Get-MethodBody $rtPet 'internal void RenderTick(' $rtMethodEnd
+Assert-True ($rtTick -cmatch 'if \(blocked != _fullscreenHidden\)\s*\{\s*_fullscreenHidden = blocked;\s*if \(_speech != null && !_speech\.IsDisposed\) _speech\.SetFullscreenSuppressed\(blocked\);\s*if \(!blocked\) ReplayDeferredSpeech\(\);\s*\}') (
+    'w2-hostrt-a: RenderTick applies the changed fullscreen state to speech before replaying a deferred remark')
 $rtSuppress = Get-MethodBody $rtSpeech 'internal void SetFullscreenSuppressed(' $rtMethodEnd
 Assert-True ($rtSuppress -match 'if \(suppressed == _fullscreenSuppressed\) return;\s*_fullscreenSuppressed = suppressed;\s*DismissForFullscreen\(suppressed, Visible, DismissSpeech\);\s*if \(IsHandleCreated\) ApplyZOrder\(') (
     'w2-hostrt-a: changing fullscreen suppression dismisses visible speech before changing its z-order')
@@ -9532,6 +9540,28 @@ Assert-True ($rtDesktop -cmatch 'internal const int MaximumSurfaceWalkHandles = 
     'w2-hostrt-a: the surface scan examines up to 4096 handles and stops at the surface or an occluder')
 Assert-True ($rtSurface -cmatch 'if \(covers\(window\)\) return true;\s*\}\s*if \(System\.Threading\.Interlocked\.Exchange\(ref _surfaceWalkLimitReported, 1\) == 0\)\s*DiagnosticLog\.Write\(LogCategory\.App, "warn", null,\s*"Surface scan stopped after " \+ MaximumSurfaceWalkHandles \+ "[^"]+"\);\s*return false;') (
     'w2-hostrt-a: surface walk exhaustion logs one warning and leaves the pet on its surface')
+
+# A same-value reapply can read back the requested value even when the durable write failed.
+$rtActions = Get-MethodBody $modalSource 'private static List<PaneAction> BuildPreferencesActions()' $rtMethodEnd
+$rtBuiltIn = Get-MethodBody $rtActions 'useBuiltIn.InvokeAsync = delegate' @('PaneAction reset =')
+Assert-True ($rtBuiltIn -cmatch 'bool saved = data\.SetNotificationSoundPath\(""\);' -and
+    $rtBuiltIn -cmatch 'if \(!saved \|\| !string\.IsNullOrEmpty\(data\.GetNotificationSoundPath\(\)\)\)\s*return System\.Threading\.Tasks\.Task\.FromResult\(\s*"[^"]*couldn''t be saved;[^"]*"\);') (
+    'w2-hostrt-a: the built-in sound action reports a refused save even if its readback is already empty')
+$rtSoundChoice = Get-MethodBody $modalSource 'internal static string ApplyNotificationSoundChoice(' $rtMethodEnd
+Assert-True ($rtSoundChoice -cmatch 'bool persisted = data\.SetNotificationSoundPath\(path\);\s*string saved = data\.GetNotificationSoundPath\(\);\s*if \(!persisted \|\| !string\.Equals\(saved, \(path \?\? ""\)\.Trim\(\), StringComparison\.OrdinalIgnoreCase\)\)\s*return "[^"]*couldn''t be saved\.";' ) (
+    'w2-hostrt-a: the notification sound choice reports a refused save even when its normalized path matches')
+Assert-True ($soundClick -cmatch 'saved = Program\.Mainthread != null && Program\.Mainthread\.SetPetSound\(addId, wanted\);' -and
+    $soundClick -cmatch '_status\.Text = !saved \|\| stored != wanted\s*\? "Couldn''t save the sound setting') (
+    'w2-hostrt-a: the per-pet sound link reports refusal even when the stored toggle matches')
+Assert-True ($monitorRowBody -cmatch 'saved = Program\.MyData\.SetPetMonitor\(addId, choice\);' -and
+    $monitorRowBody -cmatch 'if \(!saved \|\| storedChoice != choice\)\s*\{\s*_status\.Text = "Couldn''t save the screen') (
+    'w2-hostrt-a: the monitor selector reports refusal even when the stored monitor matches')
+Assert-True ($usePetBody -cmatch 'if \(!ok && data != null && !data\.SetActivePetId\(previousId\)\)\s*return OpResult\.Fail\("Couldn''t apply the companion or restore the previous active companion choice\."\);') (
+    'w2-hostrt-a: UsePet distinguishes a refused rollback of the previous active companion')
+# F361 independently covers taking the Commit result and ordering it after every setter.
+Assert-True ($prefsSaveBody -cmatch 'if \(ok\) (?:ok &= )?batch\.Commit\(\);' -and
+    [regex]::Matches($prefsSaveBody, '\bbatch\.Commit\(').Count -eq 1) (
+    'w2-hostrt-a: Preferences Apply commits only when every setter succeeded')
 
 # Both type controls read back their actual stored choice. A refused reapply can read back the
 # requested value from this instance, so its save result must also gate the success message.
