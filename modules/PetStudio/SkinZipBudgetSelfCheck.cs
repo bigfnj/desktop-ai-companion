@@ -26,12 +26,18 @@ namespace DesktopAICompanion.PetStudioModule
 
                 string countDir = Path.Combine(root, "too-many");
                 string bytesDir = Path.Combine(root, "too-large");
-                byte[] original = File.ReadAllBytes(archivePath);
+                byte[] original = ReadTinyArchive(archivePath);
                 // Our tiny ZipArchive writer emitted an ordinary 22-byte footer with no comment.
                 int footer = original.Length - 22;
                 int directoryBytes = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(original.AsSpan(footer + 12)));
-                probe.Check("Studio checks the comment length while reading a complete classic ZIP",
-                    () => CheckedField(archivePath, directoryBytes, SkinZipDirectory.CheckedFields.CommentLength));
+                probe.Check("Studio rejects a ZIP end record claiming more comment bytes than remain", () =>
+                    RefusesChangedHeader(original, directoryBytes, bytes =>
+                        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(footer + 20), 1),
+                        "Studio cannot import a ZIP with trailing data or an ambiguous end marker in its comment."));
+                probe.Check("Studio rejects a ZIP directory declared longer than its actual span", () =>
+                    RefusesChangedHeader(original, directoryBytes + 1, bytes =>
+                        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(footer + 12), checked((uint)directoryBytes + 1)),
+                        "The ZIP directory offsets do not match this file. Save the skin as a standalone ZIP."));
                 string metadataDir = Path.Combine(root, "too-much-metadata");
                 probe.Check("Studio refuses oversized ZIP directory metadata before extraction",
                     Refuses(archivePath, metadataDir, 3, 4, "central-directory metadata limit", directoryBytes - 1)
@@ -42,10 +48,26 @@ namespace DesktopAICompanion.PetStudioModule
                 {
                     records.Position = footer - directoryBytes;
                     bool extraRecord = false;
-                    try { SkinZipDirectory.CheckRecords(records, footer, 2); }
+                    try { SkinZipDirectory.CheckRecords(records, footer, 2, directoryBytes); }
                     catch (InvalidDataException ex) { extraRecord = ex.Message.Contains("inconsistent central-directory metadata"); }
                     probe.Check("Studio verifies the ZIP record count against the actual directory", extraRecord);
                 }
+                probe.Check("Studio bounds the physical directory before reading its first record", () =>
+                {
+                    using var records = new MemoryStream(original, writable: false);
+                    long start = footer - directoryBytes;
+                    records.Position = start;
+                    SkinZipDirectory.CheckRecords(records, footer, 3, directoryBytes);
+                    if (records.Position != footer) return false;
+                    records.Position = start;
+                    try { SkinZipDirectory.CheckRecords(records, footer, 3, directoryBytes - 1); }
+                    catch (IOException ex)
+                    {
+                        return ex.Message == "The skin ZIP exceeds the central-directory metadata limit of " + (directoryBytes - 1) + " bytes."
+                            && records.Position == start;
+                    }
+                    return false;
+                });
                 // A nonzero disk number denotes a split archive. Check that header in memory only.
                 byte[] split = (byte[])original.Clone();
                 BinaryPrimitives.WriteUInt16LittleEndian(split.AsSpan(footer + 4), 1);
@@ -67,9 +89,11 @@ namespace DesktopAICompanion.PetStudioModule
                     File.ReadAllBytes(Path.Combine(exact, "two")).AsSpan().SequenceEqual(two));
 
                 string zip64 = Path.Combine(root, "tiny-zip64.zip");
-                WriteSmallZip64(original, footer, directoryBytes, zip64);
-                probe.Check("Studio checks the classic fields against the ZIP64 end record in a complete ZIP64 file",
-                    () => CheckedField(zip64, directoryBytes, SkinZipDirectory.CheckedFields.Zip64Fields));
+                int classicFooter = WriteSmallZip64(original, footer, directoryBytes, zip64);
+                probe.Check("Studio rejects a classic entry count larger than the ZIP64 count in the same file", () =>
+                    RefusesChangedHeader(ReadTinyArchive(zip64), directoryBytes, bytes =>
+                        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(classicFooter + 10), 4),
+                        "The skin ZIP has inconsistent central-directory metadata."));
                 string zip64Dir = Path.Combine(root, "zip64-out");
                 probe.Check("Studio accepts a single-disk ZIP64 skin with a comment", () =>
                     SkinZip.ExtractToDirectory(zip64, zip64Dir, 3, 4, directoryBytes) == 1 &&
@@ -87,8 +111,6 @@ namespace DesktopAICompanion.PetStudioModule
                     (uint)(directoryBytes + signature.Length));
                 string signedPath = Path.Combine(root, "signed-directory.zip"), signedDir = Path.Combine(root, "signed-out");
                 File.WriteAllBytes(signedPath, signedDirectory);
-                probe.Check("Studio checks the actual directory span in a complete ZIP with a directory signature",
-                    () => CheckedField(signedPath, directoryBytes + signature.Length, SkinZipDirectory.CheckedFields.DirectoryLayout));
                 probe.Check("Studio accepts the optional ZIP directory digital-signature record", () =>
                     SkinZip.ExtractToDirectory(signedPath, signedDir, 3, 4, directoryBytes + signature.Length) == 1 &&
                     File.ReadAllBytes(Path.Combine(signedDir, "one")).AsSpan().SequenceEqual(one));
@@ -121,11 +143,30 @@ namespace DesktopAICompanion.PetStudioModule
             }
         }
 
-        private static bool CheckedField(string path, int directoryBytes, SkinZipDirectory.CheckedFields field)
+        private const int MaximumFixtureBytes = 1024;
+
+        private static byte[] ReadTinyArchive(string path)
         {
-            using var file = File.OpenRead(path);
-            var checkedFields = SkinZipDirectory.Check(file, 3, directoryBytes);
-            return (checkedFields & field) == field && file.Position == 0;
+            using var source = File.OpenRead(path);
+            if (source.Length > MaximumFixtureBytes) throw new InvalidDataException("The test ZIP exceeds 1 KiB.");
+            var bytes = new byte[(int)source.Length];
+            source.ReadExactly(bytes);
+            return bytes;
+        }
+
+        // First accept the unmodified file. Inspect the changed header only in memory, through the directory reader.
+        private static bool RefusesChangedHeader(byte[] original, int directoryBudget, Action<byte[]> change, string expected)
+        {
+            if (original.Length > MaximumFixtureBytes) throw new InvalidDataException("The test ZIP exceeds 1 KiB.");
+            using (var intact = new MemoryStream(original, writable: false))
+            {
+                SkinZipDirectory.Check(intact, 3, directoryBudget);
+                if (intact.Position != 0) return false;
+            }
+            var changed = (byte[])original.Clone();
+            change(changed);
+            using var stream = new MemoryStream(changed, writable: false);
+            return RefusesFields(() => SkinZipDirectory.Check(stream, 3, directoryBudget), expected);
         }
 
         private static void CheckEndRecordFields(SelfTestProbe probe)
@@ -177,7 +218,7 @@ namespace DesktopAICompanion.PetStudioModule
         }
 
         // The same three tiny files, with a valid ZIP64 end record and an ordinary archive comment.
-        private static void WriteSmallZip64(byte[] original, int footer, int directoryBytes, string path)
+        private static int WriteSmallZip64(byte[] original, int footer, int directoryBytes, string path)
         {
             long entries = BinaryPrimitives.ReadUInt16LittleEndian(original.AsSpan(footer + 10));
             long directoryStart = BinaryPrimitives.ReadUInt32LittleEndian(original.AsSpan(footer + 16));
@@ -191,12 +232,14 @@ namespace DesktopAICompanion.PetStudioModule
             writer.Write((long)directoryBytes); writer.Write(directoryStart);
             writer.Write(0x07064b50u);
             writer.Write(0u); writer.Write((long)footer); writer.Write(1u);
+            int classicFooter = checked((int)writer.BaseStream.Position);
             writer.Write(0x06054b50u);
             writer.Write((ushort)0); writer.Write((ushort)0);
             writer.Write(ushort.MaxValue); writer.Write(ushort.MaxValue);
             writer.Write(uint.MaxValue); writer.Write(uint.MaxValue);
             byte[] comment = System.Text.Encoding.ASCII.GetBytes("skin fixture");
             writer.Write((ushort)comment.Length); writer.Write(comment);
+            return classicFooter;
         }
 
         private static bool Refuses(string archive, string destination, int entries, long bytes, string expected,

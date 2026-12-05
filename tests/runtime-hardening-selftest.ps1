@@ -2791,6 +2791,18 @@ Assert-True (
     $installTypeBody -cmatch '_startUp\.ReloadPetType\(typeId' -and
     $uninstallTypeBody -cmatch 'CompanionCatalog\.Forget\(typeId\)'
 ) 'a Companion Studio install forgets the cached name and reloads the on-screen copies, and its uninstall forgets too'
+# Editor Install goes through the inspected install route. A partial replacement can invalidate the
+# cache, but only a successful install can refresh the live pets.
+$editorInstallBody = Get-MethodBody $petHostCodeHost 'public bool InstallInspectedType(string typeId, string animationsXml, string expectedSha256, out string keptFile, out string error)' @("`n        private ", "`n        internal ", "`n        public ")
+$editorInstallFlow = $editorInstallBody -replace '\s+', ' '
+$editorInstallFinish = 'byte[] bytes = TypeBytes(typeId, animationsXml, out error); if (bytes == null) return false; string current; ' +
+    'bool installed = StudioTypeFile(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, typeId, bytes, ' +
+    'expectedSha256, out current, out keptFile, out error); if (installed || keptFile != null) CompanionCatalog.Forget(typeId); ' +
+    'if (!installed) return false; if (_startUp != null) { int reloaded; string reloadError; ' +
+    'try { _startUp.ReloadPetType(typeId, out reloaded, out reloadError); } catch { } } return true;'
+Assert-True ($editorInstallFlow.Contains($editorInstallFinish) -and
+    ([regex]::Matches($editorInstallFlow, '\bReloadPetType\s*\(')).Count -eq 1) (
+    'Studio editor reloads on-screen copies only after the inspected install succeeds')
 Assert-True (
     # Re-pointed in marathon-1201's tick round three: the folder goes through the one locked plain-folder delete.
     # Re-pointed in round four: the pane hands RemoveFromScreen to that delete.
@@ -6131,6 +6143,36 @@ Assert-True ($shrStop -cmatch '\.StopModuleOwned\(owner\)' -and $shrStop -cnotma
     "shimeji-host-runtime: a module's StopSound reaches the audio output only through StopModuleOwned")
 
 # ---- lane feature/studio-packs ----
+# The complete-file and scalar checks exercise refusals. Here the reader's operands must still
+# come from the respective wire fields and stream positions, in order, before the record scan.
+$studioZipCode = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'modules/PetStudio/SkinZipDirectory.cs')))
+$studioZipCheck = [regex]::Match($studioZipCode, '(?ms)^        internal static void Check\(Stream file,.*?^        \}').Value
+$studioZipScan = [regex]::Match($studioZipCode, '(?ms)^        internal static void CheckRecords\(Stream file,.*?^        \}').Value
+$studioZipCheck = [regex]::Replace($studioZipCheck, '\s+', ' ')
+$studioZipScan = [regex]::Replace($studioZipScan, '\s+', ' ')
+$studioZipSequence = @(
+    'long tailStart = file.Length - tail.Length; file.Position = tailStart; file.ReadExactly(tail);',
+    'while (end >= 0 && U32(tail, end) != EndSignature) end--;',
+    'ushort commentBytes = U16(tail, end + 20); int remainingBytes = tail.Length - end - endSize; CheckCommentLength(commentBytes, remainingBytes);',
+    'int entriesOnDisk = U16(tail, end + 8), entries = U16(tail, end + 10); long directoryBytes = U32(tail, end + 12), directoryStart = U32(tail, end + 16); long directoryEnd = tailStart + end; long entryCount = entries; long locatorStart = directoryEnd - 20;',
+    'file.Position = locatorStart; file.ReadExactly(locator);',
+    'bool hasZip64 = locatorStart >= 0 && U32(locator, 0) == Zip64LocatorSignature; if (hasZip64) { long zip64Start = I64(locator, 8);',
+    'file.Position = zip64Start; Span<byte> zip64 = stackalloc byte[56]; file.ReadExactly(zip64);',
+    'entryCount = I64(zip64, 32); long fullSize = I64(zip64, 40), fullStart = I64(zip64, 48); CheckZip64Fields((entries, entriesOnDisk, directoryBytes, directoryStart), (entryCount, fullSize, fullStart)); directoryBytes = fullSize; directoryStart = fullStart; directoryEnd = zip64Start; }',
+    'throw SplitArchive(); CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd); if (entryCount > maximumEntries)',
+    'if (directoryBytes > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes); file.Position = directoryStart; CheckRecords(file, directoryEnd, entryCount, maximumDirectoryBytes);'
+)
+$studioZipPosition = 0
+$studioZipOrigins = $true
+foreach ($observation in $studioZipSequence) {
+    $found = $studioZipCheck.IndexOf($observation, $studioZipPosition, [StringComparison]::Ordinal)
+    if ($found -lt 0) { $studioZipOrigins = $false; break }
+    $studioZipPosition = $found + $observation.Length
+}
+Assert-True ($studioZipOrigins -and
+    $studioZipScan.Contains('int maximumDirectoryBytes) { if (directoryEnd - file.Position > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes); Span<byte> header = stackalloc byte[46]; for (long i = 0; i < entryCount; i++)')
+) 'w2-studio R5: the ZIP checks use independently decoded end records and the record reader bounds its physical span'
+
 # Companion Studio 1.3.0 converts a whole Shimeji pack: every member's sprites decoded and composited, seconds of work,
 # so it runs on a pool thread like the single-skin conversion pinned near the top of this file. Thread placement is
 # dispatcher ordering no headless self-test can force, so the SHAPE is asserted on comment-stripped source: the member

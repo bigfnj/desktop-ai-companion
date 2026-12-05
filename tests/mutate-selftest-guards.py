@@ -37332,10 +37332,10 @@ CASES += (
      b'if (pixels > maximumDecodedFramePixels)',
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "compositor",
      "STUDIO_COMBINED_SPRITE_PIXELS"),
-    ("w2-studio: r2 L1 the preflight skips its directory-byte limit",
+    ("w2-studio: r5 the declared directory limit reports an incorrect diagnostic",
      os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
      b'if (directoryBytes > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);',
-     b'if (directoryBytes < 0) throw MetadataLimit(maximumDirectoryBytes);',
+     b'if (directoryBytes > maximumDirectoryBytes) throw new IOException("The declared directory exceeds its limit.");',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "Studio refuses oversized ZIP directory metadata before extraction"),
     ("w2-studio: r2 L1 the preflight ignores extra central records",
@@ -37364,32 +37364,35 @@ CASES += (
      b'if (directoryStart >= directoryEnd || directoryBytes != directoryEnd - directoryStart)',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "Studio checks the ZIP directory size against the span ending at the applicable end record"),
-    # Omit each real call on fields already known to satisfy that validator. Other input still takes
-    # the normal validation path. The complete-file fixtures observe the result returned by each call.
-    ("w2-studio: r4 a valid empty comment skips its whole-file length check",
+    # These controls retain each rejecting condition and throw. The two error-message owners
+    # cover the bounded in-memory directory reader and its independent scalar comparison.
+    ("w2-studio: r5 an overdeclared comment reports an incorrect diagnostic",
      os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
-     b'            checkedFields |= CheckCommentLength(commentBytes, remainingBytes);',
-     b'            if (commentBytes != 0 || remainingBytes != 0)\n'
-     b'                checkedFields |= CheckCommentLength(commentBytes, remainingBytes);',
+     b'if (declaredBytes != availableBytes) throw BadEndComment();',
+     b'if (declaredBytes != availableBytes) throw BadDirectory();',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
-     "Studio checks the comment length while reading a complete classic ZIP"),
-    ("w2-studio: r4 a valid ZIP64 locator skips the classic-field comparison",
+     ("Studio rejects a ZIP end record claiming more comment bytes than remain",
+      "Studio matches the ZIP end-record comment length to the remaining bytes")),
+    ("w2-studio: r5 conflicting ZIP64 metadata reports an incorrect diagnostic",
      os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
-     b'                checkedFields |= CheckZip64Fields((entries, entriesOnDisk, directoryBytes, directoryStart), (entryCount, fullSize, fullStart));',
-     b'                if (entries != ushort.MaxValue || entriesOnDisk != ushort.MaxValue ||\n'
-     b'                    directoryBytes != uint.MaxValue || directoryStart != uint.MaxValue)\n'
-     b'                    checkedFields |= CheckZip64Fields((entries, entriesOnDisk, directoryBytes, directoryStart), (entryCount, fullSize, fullStart));',
+     b'(classic.Start != uint.MaxValue && classic.Start != zip64.Start)) throw BadDirectory();',
+     b'(classic.Start != uint.MaxValue && classic.Start != zip64.Start)) throw BadEndComment();',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
-     "Studio checks the classic fields against the ZIP64 end record in a complete ZIP64 file"),
-    ("w2-studio: r4 a small valid directory skips its whole-file span check",
+     ("Studio rejects a classic entry count larger than the ZIP64 count in the same file",
+      "Studio verifies non-sentinel classic fields against the ZIP64 directory")),
+    ("w2-studio: r5 a directory span mismatch reports an incorrect diagnostic",
      os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
-     b'            checkedFields |= CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd);',
-     b'            bool smallValidSpan = entryCount >= 0 && directoryStart >= 0 && directoryStart < 1024 &&\n'
-     b'                directoryBytes > 0 && directoryBytes < 1024 && directoryStart + directoryBytes == directoryEnd;\n'
-     b'            if (!smallValidSpan)\n'
-     b'                checkedFields |= CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd);',
+     b'throw new InvalidDataException("The ZIP directory offsets do not match this file. Save the skin as a standalone ZIP.");',
+     b'throw BadDirectory();',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
-     "Studio checks the actual directory span in a complete ZIP with a directory signature"),
+     ("Studio rejects a ZIP directory declared longer than its actual span",
+      "Studio checks the ZIP directory size against the span ending at the applicable end record")),
+    ("w2-studio: r5 the physical directory limit reports an incorrect diagnostic",
+     os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     b'if (directoryEnd - file.Position > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);',
+     b'if (directoryEnd - file.Position > maximumDirectoryBytes) throw new IOException("The physical directory exceeds its limit.");',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "Studio bounds the physical directory before reading its first record"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

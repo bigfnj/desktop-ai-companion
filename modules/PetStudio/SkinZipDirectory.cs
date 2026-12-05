@@ -14,20 +14,8 @@ namespace DesktopAICompanion.PetStudioModule
         private const uint FileHeaderSignature = 0x02014b50;
         private const uint DigitalSignature = 0x05054b50;
 
-        [Flags]
-        internal enum CheckedFields
+        internal static void Check(Stream file, int maximumEntries, int maximumDirectoryBytes)
         {
-            None = 0,
-            CommentLength = 1,
-            Zip64Fields = 2,
-            DirectoryLayout = 4
-        }
-
-        // Each validator returns its field only after checking the decoded values. The file-only
-        // diagnostic reads the result to verify which checks an ordinary archive actually reached.
-        internal static CheckedFields Check(Stream file, int maximumEntries, int maximumDirectoryBytes)
-        {
-            var checkedFields = CheckedFields.None;
             const int endSize = 22;
             int tailLength = (int)Math.Min(file.Length, endSize + ushort.MaxValue);
             var tail = new byte[tailLength];
@@ -41,7 +29,7 @@ namespace DesktopAICompanion.PetStudioModule
             if (tail.Length - end < endSize) throw BadEndComment();
             ushort commentBytes = U16(tail, end + 20);
             int remainingBytes = tail.Length - end - endSize;
-            checkedFields |= CheckCommentLength(commentBytes, remainingBytes);
+            CheckCommentLength(commentBytes, remainingBytes);
 
             int disk = U16(tail, end + 4), directoryDisk = U16(tail, end + 6);
             int entriesOnDisk = U16(tail, end + 8), entries = U16(tail, end + 10);
@@ -72,7 +60,7 @@ namespace DesktopAICompanion.PetStudioModule
                     throw SplitArchive();
                 entryCount = I64(zip64, 32);
                 long fullSize = I64(zip64, 40), fullStart = I64(zip64, 48);
-                checkedFields |= CheckZip64Fields((entries, entriesOnDisk, directoryBytes, directoryStart), (entryCount, fullSize, fullStart));
+                CheckZip64Fields((entries, entriesOnDisk, directoryBytes, directoryStart), (entryCount, fullSize, fullStart));
                 directoryBytes = fullSize;
                 directoryStart = fullStart;
                 directoryEnd = zip64Start;
@@ -80,35 +68,32 @@ namespace DesktopAICompanion.PetStudioModule
             if ((disk != 0 && !(hasZip64 && disk == ushort.MaxValue)) ||
                 (directoryDisk != 0 && !(hasZip64 && directoryDisk == ushort.MaxValue)) ||
                 (!hasZip64 && entriesOnDisk != entries)) throw SplitArchive();
-            checkedFields |= CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd);
+            CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd);
             if (entryCount > maximumEntries)
                 throw new IOException("This skin archive contains more than " + maximumEntries + " entries.");
             if (directoryBytes > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);
 
             file.Position = directoryStart;
-            CheckRecords(file, directoryEnd, entryCount);
+            CheckRecords(file, directoryEnd, entryCount, maximumDirectoryBytes);
             file.Position = 0;
-            return checkedFields;
         }
 
-        internal static CheckedFields CheckCommentLength(ushort declaredBytes, int availableBytes)
+        internal static void CheckCommentLength(ushort declaredBytes, int availableBytes)
         {
             if (declaredBytes != availableBytes) throw BadEndComment();
-            return CheckedFields.CommentLength;
         }
 
         // ZIP64 permits sentinel values in the classic end record. Every other field must match.
-        internal static CheckedFields CheckZip64Fields((int Entries, int OnDisk, long Bytes, long Start) classic,
+        internal static void CheckZip64Fields((int Entries, int OnDisk, long Bytes, long Start) classic,
             (long Entries, long Bytes, long Start) zip64)
         {
             if ((classic.Entries != ushort.MaxValue && classic.Entries != zip64.Entries) ||
                 (classic.OnDisk != ushort.MaxValue && classic.OnDisk != zip64.Entries) ||
                 (classic.Bytes != uint.MaxValue && classic.Bytes != zip64.Bytes) ||
                 (classic.Start != uint.MaxValue && classic.Start != zip64.Start)) throw BadDirectory();
-            return CheckedFields.Zip64Fields;
         }
 
-        internal static CheckedFields CheckDirectoryLayout(bool hasZip64, long entryCount, long directoryStart,
+        internal static void CheckDirectoryLayout(bool hasZip64, long entryCount, long directoryStart,
             long directoryBytes, long directoryEnd)
         {
             if (!hasZip64 && (directoryStart == uint.MaxValue || directoryBytes == uint.MaxValue))
@@ -116,13 +101,14 @@ namespace DesktopAICompanion.PetStudioModule
             if (entryCount < 0 || directoryStart < 0 || directoryBytes < 0) throw BadDirectory();
             if (directoryStart > directoryEnd || directoryBytes != directoryEnd - directoryStart)
                 throw new InvalidDataException("The ZIP directory offsets do not match this file. Save the skin as a standalone ZIP.");
-            return CheckedFields.DirectoryLayout;
         }
 
         // Read only the fixed header of each declared entry. The three variable fields must fit
         // exactly in the surveyed range, apart from the ZIP format's optional digital signature.
-        internal static void CheckRecords(Stream file, long directoryEnd, long entryCount)
+        internal static void CheckRecords(Stream file, long directoryEnd, long entryCount, int maximumDirectoryBytes)
         {
+            // Bound the bytes this reader will survey, using its actual start and the applicable end record.
+            if (directoryEnd - file.Position > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);
             Span<byte> header = stackalloc byte[46];
             for (long i = 0; i < entryCount; i++)
             {

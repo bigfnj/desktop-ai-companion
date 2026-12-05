@@ -8115,6 +8115,42 @@ CASES = (
      b"                SetStatus(PackImport.NotAPackLayout);\n",
      b"                HideImportLoss();\n                SetStatus(PackImport.NotAPackLayout);\n",
      "w2-studio r4: pack import refusals preserve the current report"),
+    ("w2-studio r5: UI editor install omits the successful on-screen reload",
+     COMPANION_HOST_CS,
+     b"                if (!installed) return false;\n"
+     b"                if (_startUp != null)\n"
+     b"                {\n"
+     b"                    int reloaded; string reloadError;\n"
+     b"                    try { _startUp.ReloadPetType(typeId, out reloaded, out reloadError); } catch { }\n"
+     b"                }\n",
+     b"                if (!installed) return false;\n",
+     "Studio editor reloads on-screen copies only after the inspected install succeeds"),
+    ("w2-studio r5: UI an absent pack member clears the current import report",
+     PETSTUDIO_WINDOW,
+     b"\n                SetStatus(\"Couldn't list this pack's image sets, so nothing was converted.\");\n",
+     b"\n                HideImportLoss();\n                SetStatus(\"Couldn't list this pack's image sets, so nothing was converted.\");\n",
+     "w2-studio r4: pack import refusals preserve the current report"),
+    ("w2-studio r5: UI a refused pack conversion clears the current import report",
+     PETSTUDIO_WINDOW,
+     b"\n                SetStatus(\"The pack was not converted: \" + refusal);\n",
+     b"\n                HideImportLoss();\n                SetStatus(\"The pack was not converted: \" + refusal);\n",
+     "w2-studio r4: pack import refusals preserve the current report"),
+    ("w2-studio R5 origins: the source sample loses its comment length", HARDENING,
+     b"$studioZipCode = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'modules/PetStudio/SkinZipDirectory.cs')))",
+     b"$studioZipCode = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'modules/PetStudio/SkinZipDirectory.cs')))\n$studioZipCode = $studioZipCode.Replace('U16(tail, end + 20)', '[missing observation]')",
+     "w2-studio R5: the ZIP checks use independently decoded end records and the record reader bounds its physical span"),
+    ("w2-studio R5 origins: the source sample loses its classic directory boundary", HARDENING,
+     b"$studioZipCode = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'modules/PetStudio/SkinZipDirectory.cs')))",
+     b"$studioZipCode = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'modules/PetStudio/SkinZipDirectory.cs')))\n$studioZipCode = $studioZipCode.Replace('tailStart + end', '[missing observation]')",
+     "w2-studio R5: the ZIP checks use independently decoded end records and the record reader bounds its physical span"),
+    ("w2-studio R5 origins: the source sample loses its ZIP64 directory size", HARDENING,
+     b"$studioZipCode = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'modules/PetStudio/SkinZipDirectory.cs')))",
+     b"$studioZipCode = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'modules/PetStudio/SkinZipDirectory.cs')))\n$studioZipCode = $studioZipCode.Replace('I64(zip64, 40)', '[missing observation]')",
+     "w2-studio R5: the ZIP checks use independently decoded end records and the record reader bounds its physical span"),
+    ("w2-studio R5 origins: the source sample loses its record-reader byte span", HARDENING,
+     b"$studioZipCode = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'modules/PetStudio/SkinZipDirectory.cs')))",
+     b"$studioZipCode = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'modules/PetStudio/SkinZipDirectory.cs')))\n$studioZipCode = $studioZipCode.Replace('directoryEnd - file.Position > maximumDirectoryBytes', '[missing observation]')",
+     "w2-studio R5: the ZIP checks use independently decoded end records and the record reader bounds its physical span"),
 )
 
 
