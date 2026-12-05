@@ -2719,23 +2719,16 @@ namespace DesktopAICompanion
                 NativeMethods.TITLEBARINFO titleBarInfo = new NativeMethods.TITLEBARINFO();
                 titleBarInfo.cbSize = Marshal.SizeOf(titleBarInfo);
 
-                //Debug.WriteLine("Window TREE");
-                
-                // Get the handle to the first window (from user visual, in Z-order), or the self-test's fixed list
                 IntPtr[] walk = ZOrderWalkForSelfTest;
                 int walked = 0;
-                IntPtr hwnd2 = walk == null ? NativeMethods.GetTopWindow((IntPtr)0)
-                    : walked < walk.Length ? walk[walked++] : IntPtr.Zero;
-                    // Loop until there are windows over the current window (in Z-Order)
-                while (hwnd2 != (IntPtr)0)
+                IntPtr NextWindow(IntPtr previous)
                 {
-						// All windows up to the current window was parsed, now window is overlapping the current window
-					if (hwnd2 == hwndWindow)
-					{
-                        //Debug.WriteLine("--XX Parsed all windows");
-						return false;
-					}
+                    if (walk != null) return walked < walk.Length ? walk[walked++] : IntPtr.Zero;
+                    return previous == IntPtr.Zero ? NativeMethods.GetTopWindow(IntPtr.Zero) : NativeMethods.GetWindow(previous, 2);
+                }
 
+                bool CoversSurface(IntPtr hwnd2)
+                {
                     // A CLOAKED window is not on screen, though IsWindowVisible is true for it: a suspended UWP app (the
                     // Xbox app), the Windows Input Experience surface, a window on another virtual desktop. Counted, it
                     // knocked a pet standing on a window off it under a window nobody could see (measured: the Xbox app's
@@ -2782,10 +2775,9 @@ namespace DesktopAICompanion
                             }
                         }
                     }
-                        // Get the handle to the next window (to user visual, in Z-order)
-                    hwnd2 = walk == null ? NativeMethods.GetWindow(hwnd2, 2)
-                        : walked < walk.Length ? walk[walked++] : IntPtr.Zero;
+                    return false;
                 }
+                return DesktopWindows.IsSurfaceCovered(hwndWindow, NextWindow, CoversSurface);
             }
             return false;
         }
@@ -3218,11 +3210,9 @@ namespace DesktopAICompanion
             if (string.IsNullOrWhiteSpace(text)) return;
 
             // A companion stood down for a fullscreen window does not open a bubble NOW. The bubble is its
-            // own top-level window: SetFullscreenSuppressed only drops its TopMost, and a window created
-            // at this moment lands above a borderless game in the z-order regardless -- "something
-            // visible over a fullscreen game" with the pet itself already hidden. Found while completing
-            // the scan's exclusion set (F278): nothing between DefaultSpeaker, CompanionHost.Say and here
-            // asked whether the pet was stood down. The LATEST line is kept and said when the monitor
+            // own top-level window. Entering stand-down dismisses the visible remark before the pet hides
+            // or relocates. Opening another bubble here could cover the game again.
+            // The LATEST line is kept and said when the monitor
             // clears (ClearFullscreenStandDown), so a reminder that fires mid-game is late rather than lost;
             // an earlier deferred line is replaced, because two stale announcements in a row read as a bug.
             // Ahead of the repeat guard on purpose: recording the line as "said" here would make its own

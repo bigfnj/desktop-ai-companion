@@ -97,6 +97,24 @@ namespace DesktopAICompanion
         /// Well past any real session; a machine with more than this open has bigger problems.</summary>
         private const int MaximumWindows = 64;
 
+        // The standing pet examines raw handles, including invisible and untitled windows. One recorded
+        // desktop had 686. A changing z-order must still yield the UI thread.
+        internal const int MaximumSurfaceWalkHandles = 1024;
+
+        /// <summary>Walk from the top until a window covers the pet or its own surface is reached.
+        /// An exhausted walk leaves the pet on its surface. Only windows actually examined can dislodge it.</summary>
+        internal static bool IsSurfaceCovered(IntPtr surface, Func<IntPtr, IntPtr> nextWindow, Predicate<IntPtr> covers)
+        {
+            IntPtr window = IntPtr.Zero;
+            for (int visited = 0; visited < MaximumSurfaceWalkHandles; visited++)
+            {
+                window = nextWindow(window);
+                if (window == IntPtr.Zero || window == surface) return false;
+                if (covers(window)) return true;
+            }
+            return false;
+        }
+
         /// <summary>Longest title kept. Titles reach the AI and the watcher, so they are bounded here
         /// rather than at each consumer.</summary>
         private const int MaximumTitleLength = 200;

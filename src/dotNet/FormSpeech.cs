@@ -78,7 +78,7 @@ namespace DesktopAICompanion
         /// <summary>--hardening-selftest's seam: when set, receives (window, insert-after, flags) instead of
         /// SetWindowPos, so the check counts the z-order changes and reads their flags without moving a real
         /// window. Null in production.</summary>
-        internal Func<IntPtr, IntPtr, uint, bool> ZOrderForSelfTest;
+        internal Func<IntPtr, IntPtr, uint, bool> ZOrderForSelfTest = null;
 
         protected override CreateParams CreateParams
         {
@@ -242,7 +242,7 @@ namespace DesktopAICompanion
         internal bool IsShowing => Visible && !_dismissed;
 
         /// <summary>
-        /// Keep the bubble in the same z-order policy as its pet. The pet polls fullscreen state
+        /// End the current remark when its pet yields the monitor. The pet polls fullscreen state
         /// even while stationary and calls this on EVERY tick while its monitor is blocked, so a call
         /// that changes nothing does nothing (N-cli-model-effort-16): no SetWindowPos at all. A change is
         /// applied without activation; before the handle exists it is only recorded, and CreateParams
@@ -253,7 +253,15 @@ namespace DesktopAICompanion
             if (IsDisposed) return;
             if (suppressed == _fullscreenSuppressed) return;
             _fullscreenSuppressed = suppressed;
+            DismissForFullscreen(suppressed, Visible, DismissSpeech);
             if (IsHandleCreated) ApplyZOrder(suppressed ? HwndNoTopMost : HwndTopMost);
+        }
+
+        // A borderless game and a demoted bubble can both occupy the non-topmost band. Dismiss the
+        // visible remark before changing bands, including when the pet is about to relocate.
+        internal static void DismissForFullscreen(bool suppressed, bool visible, Action dismiss)
+        {
+            if (suppressed && visible) dismiss();
         }
 
         /// <summary>
@@ -438,6 +446,12 @@ namespace DesktopAICompanion
 
         private void DismissTimer_Tick(object sender, EventArgs e)
         {
+            DismissSpeech();
+        }
+
+        private void DismissSpeech()
+        {
+            _typeTimer.Stop();
             _dismissTimer.Stop();
             _dismissed = true;
             Hide();

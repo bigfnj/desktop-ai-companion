@@ -7,7 +7,7 @@
        here since 2026-10-01 for RA-231) compiles here as it does there. Before DiagnosticLog joined, the
        harness also compiled with UseWindowsForms removed (measured 2026-09-30, RA-336; that comment used to
        name MutexAcl/AccessControl for AppSettingsStore, which F358 moved into ModuleKit's CrossSessionLock),
-       so the flag is load-bearing again only through DiagnosticLog. Console (OutputType Exe) so CI can read
+       and now both DesktopWindows and FormSpeech also use Windows Forms. Console (OutputType Exe) so CI can read
        its exit code + output at bin\Release\DesktopAICompanion.CoreTests.exe. -->
   <Import Project="$(MSBuildThisFileDirectory)..\..\ProductVersion.props" />
 
@@ -83,6 +83,9 @@
 
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="SettingsWriteIntentTests.cs" />
+    <Compile Include="FullscreenSpeechTests.cs" />
+    <Compile Include="DesktopWindowWalkTests.cs" />
     <Compile Include="ModuleKitTests.cs" />
     <Compile Include="SafeScriptTests.cs" />
     <Compile Include="TickEngineTests.cs" />
@@ -101,6 +104,10 @@
     <Compile Include="..\..\src\Portable\AppSettingsStore.cs">
       <Link>Production\AppSettingsStore.cs</Link>
     </Compile>
+    <Compile Include="..\..\src\Portable\LocalData.cs" Link="Production\LocalData.cs" />
+    <Compile Include="..\..\src\Portable\JsonRead.cs" Link="Production\JsonRead.cs" />
+    <Compile Include="..\..\src\dotNet\FormSpeech.cs" Link="Production\FormSpeech.cs" />
+    <Compile Include="..\..\src\dotNet\DesktopWindows.cs" Link="Production\DesktopWindows.cs" />
     <Compile Include="..\..\src\dotNet\RuntimeGeometry.cs">
       <Link>Production\RuntimeGeometry.cs</Link>
     </Compile>

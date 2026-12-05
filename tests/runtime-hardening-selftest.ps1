@@ -2813,7 +2813,7 @@ Assert-True (
 
 # The Preferences Apply and the reset are ONE durable write each (F361): the setters run inside a batch and
 # the batch's Commit is the write whose result reaches the user; what reads the store back runs after it.
-$prefsSaveBatch = $prefsSaveBody.IndexOf('using (LocalData.Batch batch = data.BeginBatch())')
+$prefsSaveBatch = $prefsSaveBody.IndexOf('using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: false))')
 $prefsFirstSet = $prefsSaveBody.IndexOf('data.Set')
 $prefsCommit = $prefsSaveBody.IndexOf('ok &= batch.Commit();')
 $prefsConfigure = $prefsSaveBody.IndexOf('DiagnosticLog.Configure(')
@@ -9437,6 +9437,26 @@ Assert-True ($pfsRows.Length -gt 0 -and $pfsClock -gt 0 -and $pfsClock -eq $pfsF
     $pfsSettingsHost -cnotmatch '<clock>') (
     'lane pfshim: F-A27 the Pets pane reads the clock as XML first, before the parse, with no text pattern for it' +
     ' -- clock test at ' + $pfsClock + ', first if at ' + $pfsFirstIf + ', parse at ' + $pfsParse)
+
+# F-C23. Window construction can fail locally. Both modal loops dispatch the UI thread's callbacks
+# and must let unexpected exceptions propagate to LastChance while relinquishing their tracked window.
+$modalSource = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\OptionsShell.cs') -Raw)
+foreach ($dialog in @(
+    @{ Signature = 'public static void Open(string initialPaneTitle)'; Window = 'OptionsWindow'; Slot = '_openWindow' }
+    @{ Signature = 'public static void OpenAbout(string author, string title, string version, string info)'; Window = 'AboutWindow'; Slot = '_openAbout' }
+)) {
+    $body = Get-MethodBody $modalSource $dialog.Signature @("`n        }`n")
+    $construction = [regex]::Match($body, ('(?s)\btry\s*\{\s*window\s*=\s*new\s+' + $dialog.Window +
+        '\s*\([^;]*\);\s*\}\s*catch\s*\(Exception ex\)\s*\{[^{}]*\breturn;\s*\}'))
+    $track = $body.IndexOf($dialog.Slot + ' = window;', [StringComparison]::Ordinal)
+    $show = $body.IndexOf('window.ShowDialog();', [StringComparison]::Ordinal)
+    $release = [regex]::Match($body, ('\bfinally\s*\{\s*if\s*\(ReferenceEquals\(' + $dialog.Slot +
+        ',\s*window\)\)\s*' + $dialog.Slot + '\s*=\s*null;\s*\}'))
+    Assert-True ($construction.Success -and $construction.Index + $construction.Length -le $track -and
+        $track -lt $show -and $release.Success -and $show -lt $release.Index -and
+        [regex]::Matches($body, '\bcatch\s*(?:\(|\{)').Count -eq 1) (
+        'w2-hostrt-a: ' + $dialog.Window + ' catches construction failures and releases modal ownership without swallowing dispatch exceptions')
+}
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

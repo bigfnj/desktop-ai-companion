@@ -79,9 +79,9 @@ internal static class StandDown
     //
     // Filtered by WS_EX_LAYERED (RA-348). The speech bubble (FormSpeech) is a top-level borderless Form of
     // the same class prefix, TopMost and not parked while it shows, so the Fortunes welcome that appears in
-    // the same UI-thread burst as the pet was tracked as a companion -- and the stand-down only drops a
-    // bubble's TopMost, it never hides it, so a tracked bubble failed the single-monitor step 3 outright
-    // and made step 5's "hide" latency the bubble's remaining life rather than the app's hide.
+    // the same UI-thread burst as the pet used to be tracked as a companion. A companion can relocate to
+    // a free monitor, while a visible bubble ends its dwell when the pet yields its monitor (F-C27).
+    // Only the companion windows belong in this relocation and visibility measurement.
     // WS_EX_TOOLWINDOW does not discriminate (both forms set it); WS_EX_LAYERED does: FormCompanion's
     // CreateParams forces it for UpdateLayeredWindow, and FormSpeech deliberately does not (its shape comes
     // from Form.Region). Report prints each tracked window's class and extended style, so the filter's

@@ -4528,9 +4528,16 @@ CASES = (
     (
         "tray-questions: the heads-up preference is dropped on save",
         APP_SETTINGS_CS,
-        b"            if (all || current.QuestionHeadsUp != baseline.QuestionHeadsUp)\n                target.QuestionHeadsUp = current.QuestionHeadsUp;\n",
+        b"            if (all || Wrote(nameof(current.QuestionHeadsUp)) || current.QuestionHeadsUp != baseline.QuestionHeadsUp)\n                target.QuestionHeadsUp = current.QuestionHeadsUp;\n",
         b"",
         "tray-questions: QuestionHeadsUp is cloned and merged",
+    ),
+    (
+        "w2-hostrt-a: Settings swallows exceptions dispatched by its modal loop",
+        OPTIONS_SHELL,
+        b"            try { window.ShowDialog(); }\n",
+        b"            try { window.ShowDialog(); }\n            catch (Exception) { }\n",
+        "w2-hostrt-a: OptionsWindow catches construction failures",
     ),
     # ---- lane feature/host-runtime ----
     # The call sites that hand the lane's tested pure rules their argument. Names carry "host-runtime:".

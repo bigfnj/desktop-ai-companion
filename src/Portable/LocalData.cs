@@ -49,7 +49,7 @@ namespace DesktopAICompanion
         public bool SetVolume(double volume)
         {
             volume = NormalizeVolume(volume);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.Volume)),
                 delegate { return Math.Abs(_settings.Volume - volume) > 0.000001; },
                 delegate { _settings.Volume = volume; });
         }
@@ -63,7 +63,7 @@ namespace DesktopAICompanion
         public bool SetScale(int level)
         {
             level = ScalePolicy.ClampLevel(level);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.ScaleLevel)),
                 delegate { return _settings.ScaleLevel != level; },
                 delegate { _settings.ScaleLevel = level; });
         }
@@ -77,7 +77,7 @@ namespace DesktopAICompanion
 
         public bool SetMultiscreen(bool multi)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.MultiScreen)),
                 delegate { return _settings.MultiScreen != multi; },
                 delegate { _settings.MultiScreen = multi; });
         }
@@ -89,14 +89,14 @@ namespace DesktopAICompanion
 
         public bool SetWindowForeground(bool foreground)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.WindowForeground)),
                 delegate { return _settings.WindowForeground != foreground; },
                 delegate { _settings.WindowForeground = foreground; });
         }
 
         public bool SetStealTaskbarFocus(bool steal)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.StealTaskbarFocus)),
                 delegate { return _settings.StealTaskbarFocus != steal; },
                 delegate { _settings.StealTaskbarFocus = steal; });
         }
@@ -119,7 +119,7 @@ namespace DesktopAICompanion
             autostart = Math.Max(
                 1,
                 Math.Min(AppSettingsDocument.MaximumAutoStartPets, autostart));
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.AutoStartPets)),
                 delegate { return _settings.AutoStartPets != autostart; },
                 delegate { _settings.AutoStartPets = autostart; });
         }
@@ -138,7 +138,7 @@ namespace DesktopAICompanion
             System.Collections.Generic.List<CompanionCountEntry> value =
                 AppSettingsDocument.ClonePetMix(pets)
                 ?? new System.Collections.Generic.List<CompanionCountEntry>();
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.Pets)),
                 delegate { return !AppSettingsDocument.PetMixEquals(_settings.Pets, value); },
                 delegate { _settings.Pets = value; });
         }
@@ -170,7 +170,7 @@ namespace DesktopAICompanion
         {
             string key = (id ?? "").Trim();
             if (key.Length == 0 || key.Length > AppSettingsDocument.MaximumPetIdLength) return false;
-            return Update(
+            return Update(writes => writes.AddKey(nameof(AppSettingsDocument.PetMonitors), key.ToUpperInvariant()),
                 delegate
                 {
                     int current = -1;
@@ -217,7 +217,7 @@ namespace DesktopAICompanion
             string typeId = (id ?? "").Trim();
             if (typeId.Length == 0 || typeId.Length > AppSettingsDocument.MaximumPetIdLength) return false;
             if (!AppSettingsDocument.IsAcceptableSwitchKey(key)) return false;
-            return Update(
+            return Update(writes => writes.AddKey(nameof(AppSettingsDocument.CompanionSwitches), typeId.ToUpperInvariant() + "\n" + key),
                 delegate { return FindCompanionSwitchNoLock(typeId, key) != on; },
                 delegate
                 {
@@ -295,13 +295,14 @@ namespace DesktopAICompanion
             string key = id ?? "";
             bool clear = percent < ScalePolicy.MinimumPercent || percent > ScalePolicy.MaximumPercent;
             int value = clear ? 0 : percent;
-            return Update(
+            return Update(writes => writes.AddKey(nameof(AppSettingsDocument.PetSizes), key.ToUpperInvariant()),
                 delegate
                 {
                     CompanionSizeEntry current = FindPetSizeEntryNoLock(key);
                     int currentPercent = current != null && current.Percent >= ScalePolicy.MinimumPercent
                         ? current.Percent : 0;
-                    return currentPercent != value;
+                    // Clearing also removes a legacy level-only override, whose percent is already zero.
+                    return clear ? current != null : currentPercent != value;
                 },
                 delegate
                 {
@@ -363,7 +364,7 @@ namespace DesktopAICompanion
         {
             string key = petId ?? "";
             string module = (moduleId ?? "").Trim();
-            return Update(
+            return Update(writes => writes.AddKey(nameof(AppSettingsDocument.TriggerSpeech), key.ToUpperInvariant()),
                 delegate
                 {
                     return !string.Equals(FindTriggerSpeechNoLock(key), module, StringComparison.OrdinalIgnoreCase);
@@ -390,7 +391,7 @@ namespace DesktopAICompanion
         public bool SetThemeMode(string mode)
         {
             string value = AppSettingsDocument.NormalizeThemeMode(mode);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.ThemeMode)),
                 delegate { return !string.Equals(AppSettingsDocument.NormalizeThemeMode(_settings.ThemeMode), value, StringComparison.Ordinal); },
                 delegate { _settings.ThemeMode = value; });
         }
@@ -404,7 +405,7 @@ namespace DesktopAICompanion
         public bool SetAudioDeviceId(string id)
         {
             string value = AppSettingsDocument.NormalizeAudioDeviceId(id);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.AudioDeviceId)),
                 delegate { return !string.Equals(AppSettingsDocument.NormalizeAudioDeviceId(_settings.AudioDeviceId), value, StringComparison.Ordinal); },
                 delegate { _settings.AudioDeviceId = value; });
         }
@@ -426,7 +427,7 @@ namespace DesktopAICompanion
         internal bool SetPetSoundEnabled(string id, bool enabled)
         {
             string key = id ?? "";
-            return Update(
+            return Update(writes => writes.AddKey(nameof(AppSettingsDocument.MutedPets), key.ToUpperInvariant()),
                 delegate { return IsPetMutedNoLock(key) == enabled; },   // muted==enabled means the state must flip
                 delegate
                 {
@@ -456,7 +457,7 @@ namespace DesktopAICompanion
         {
             string key = id ?? "";
             if (key.Length == 0) return false;
-            return Update(
+            return Update(writes => writes.AddKey(nameof(AppSettingsDocument.EggArrivalOff), key.ToUpperInvariant()),
                 delegate { return IsEggArrivalOffNoLock(key) == enabled; },   // off==enabled means the state must flip
                 delegate
                 {
@@ -477,7 +478,7 @@ namespace DesktopAICompanion
         public bool SetActivePetId(string id)
         {
             string value = AppSettingsDocument.NormalizeActivePetId(id);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.ActivePetId)),
                 delegate { return !string.Equals(AppSettingsDocument.NormalizeActivePetId(_settings.ActivePetId), value, StringComparison.Ordinal); },
                 delegate { _settings.ActivePetId = value; });
         }
@@ -491,7 +492,7 @@ namespace DesktopAICompanion
 
         public bool SetPetSoundsEnabled(bool enabled)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.PetSoundsEnabled)),
                 delegate { return (_settings.PetSoundsEnabled ?? true) != enabled; },
                 delegate { _settings.PetSoundsEnabled = enabled; });
         }
@@ -505,7 +506,7 @@ namespace DesktopAICompanion
 
         public bool SetNotificationSoundsEnabled(bool enabled)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.NotificationSoundsEnabled)),
                 delegate { return (_settings.NotificationSoundsEnabled ?? true) != enabled; },
                 delegate { _settings.NotificationSoundsEnabled = enabled; });
         }
@@ -519,7 +520,7 @@ namespace DesktopAICompanion
 
         public bool SetQuestionHeadsUp(bool enabled)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.QuestionHeadsUp)),
                 delegate { return (_settings.QuestionHeadsUp ?? false) != enabled; },
                 delegate { _settings.QuestionHeadsUp = enabled; });
         }
@@ -537,7 +538,7 @@ namespace DesktopAICompanion
         public bool SetNotificationSoundPath(string path)
         {
             string value = AppSettingsDocument.NormalizeNotificationSoundPath(path);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.NotificationSoundPath)),
                 delegate { return !string.Equals(AppSettingsDocument.NormalizeNotificationSoundPath(_settings.NotificationSoundPath), value, StringComparison.Ordinal); },
                 delegate { _settings.NotificationSoundPath = value; });
         }
@@ -549,7 +550,7 @@ namespace DesktopAICompanion
 
         public bool SetSpeechEnabled(bool enabled)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.SpeechEnabled)),
                 delegate { return _settings.SpeechEnabled != enabled; },
                 delegate { _settings.SpeechEnabled = enabled; });
         }
@@ -563,7 +564,7 @@ namespace DesktopAICompanion
         public bool SetSpeechDuration(int seconds)
         {
             seconds = Math.Max(2, Math.Min(30, seconds));
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.SpeechDurationSeconds)),
                 delegate { return _settings.SpeechDurationSeconds != seconds; },
                 delegate { _settings.SpeechDurationSeconds = seconds; });
         }
@@ -577,7 +578,7 @@ namespace DesktopAICompanion
 
         public bool SetSuppressRepeats(bool on)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.SuppressRepeats)),
                 delegate { return _settings.SuppressRepeats != on; },
                 delegate { _settings.SuppressRepeats = on; });
         }
@@ -593,7 +594,7 @@ namespace DesktopAICompanion
 
         public bool SetMonthlyModuleUpdateCheck(bool on)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.MonthlyModuleUpdateCheck)),
                 delegate { return _settings.MonthlyModuleUpdateCheck != on; },
                 delegate { _settings.MonthlyModuleUpdateCheck = on; });
         }
@@ -609,7 +610,7 @@ namespace DesktopAICompanion
         {
             string v = (typeId ?? "").Trim();
             if (v.Length > AppSettingsDocument.MaximumPetIdLength) v = "";
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.DefaultSpeakingPet)),
                 delegate { return !string.Equals(_settings.DefaultSpeakingPet, v, StringComparison.Ordinal); },
                 delegate { _settings.DefaultSpeakingPet = v; });
         }
@@ -623,7 +624,7 @@ namespace DesktopAICompanion
 
         public bool SetAppUpdateCheck(bool on)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.AppUpdateCheck)),
                 delegate { return _settings.AppUpdateCheck != on; },
                 delegate { _settings.AppUpdateCheck = on; });
         }
@@ -651,7 +652,7 @@ namespace DesktopAICompanion
             string stamp = checkedUtc.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture);
             string v = (latestVersion ?? "").Trim();
             if (v.Length > 64) v = "";
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.AppUpdateLastCheckUtc), nameof(AppSettingsDocument.AppUpdateLatestVersion)),
                 delegate
                 {
                     return !string.Equals(_settings.AppUpdateLastCheckUtc, stamp, StringComparison.Ordinal)
@@ -697,7 +698,7 @@ namespace DesktopAICompanion
         public bool SetModuleUpdateResult(DateTimeOffset checkedUtc)
         {
             string stamp = checkedUtc.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.ModuleUpdateLastCheckUtc)),
                 delegate
                 {
                     return !string.Equals(_settings.ModuleUpdateLastCheckUtc, stamp, StringComparison.Ordinal);
@@ -716,7 +717,7 @@ namespace DesktopAICompanion
 
         public bool SetPetUpdateCheck(bool on)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.PetUpdateCheck)),
                 delegate { return _settings.PetUpdateCheck != on; },
                 delegate { _settings.PetUpdateCheck = on; });
         }
@@ -739,7 +740,7 @@ namespace DesktopAICompanion
 
         public bool SetDiagnosticLog(bool value)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.DiagnosticLog)),
                 delegate { return (_settings.DiagnosticLog ?? true) != value; },
                 delegate { _settings.DiagnosticLog = value; });
         }
@@ -759,7 +760,7 @@ namespace DesktopAICompanion
         public bool SetDiagnosticLogMaxKilobytes(int value)
         {
             int v = Math.Min(65536, Math.Max(16, value));
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.DiagnosticLogMaxKilobytes)),
                 delegate { return _settings.DiagnosticLogMaxKilobytes != v; },
                 delegate { _settings.DiagnosticLogMaxKilobytes = v; });
         }
@@ -778,7 +779,7 @@ namespace DesktopAICompanion
         public bool SetDiagnosticLogKeep(int value)
         {
             int v = Math.Min(20, Math.Max(1, value));
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.DiagnosticLogKeep)),
                 delegate { return _settings.DiagnosticLogKeep != v; },
                 delegate { _settings.DiagnosticLogKeep = v; });
         }
@@ -792,7 +793,7 @@ namespace DesktopAICompanion
         public bool SetDiagnosticLogMutedCategories(string value)
         {
             string v = Clamp(value);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.DiagnosticLogMutedCategories)),
                 delegate { return !string.Equals(_settings.DiagnosticLogMutedCategories, v, StringComparison.Ordinal); },
                 delegate { _settings.DiagnosticLogMutedCategories = v; });
         }
@@ -806,7 +807,7 @@ namespace DesktopAICompanion
         public bool SetDiagnosticLogMutedModules(string value)
         {
             string v = Clamp(value);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.DiagnosticLogMutedModules)),
                 delegate { return !string.Equals(_settings.DiagnosticLogMutedModules, v, StringComparison.Ordinal); },
                 delegate { _settings.DiagnosticLogMutedModules = v; });
         }
@@ -819,7 +820,7 @@ namespace DesktopAICompanion
         public bool SetPetUpdateResult(DateTimeOffset checkedUtc)
         {
             string stamp = checkedUtc.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture);
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.PetUpdateLastCheckUtc)),
                 delegate
                 {
                     return !string.Equals(_settings.PetUpdateLastCheckUtc, stamp, StringComparison.Ordinal);
@@ -858,7 +859,7 @@ namespace DesktopAICompanion
         /// <summary>Persist all three random-drop fields together (the Preferences pane edits them as a set).</summary>
         public bool SetRandomDrop(bool enabled, int minutes, int jitter)
         {
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.RandomDropEnabled), nameof(AppSettingsDocument.RandomDropMinutes), nameof(AppSettingsDocument.RandomDropJitterMinutes)),
                 delegate
                 {
                     return _settings.RandomDropEnabled != enabled
@@ -921,7 +922,7 @@ namespace DesktopAICompanion
         {
             string value = xml ?? "";
             string marker = source ?? "";
-            return Update(
+            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.Xml), nameof(AppSettingsDocument.XmlSource)),
                 delegate
                 {
                     return !string.Equals(_settings.Xml, value, StringComparison.Ordinal) ||
@@ -944,7 +945,10 @@ namespace DesktopAICompanion
                 _settings.Icon = icon ?? "";
                 _settings.XmlSource = xmlSource ?? "";
                 _settings.Normalize();
-                if (_store.Save(_settings)) return true;
+                var writes = new SettingsWriteIntent();
+                writes.AddFields(nameof(AppSettingsDocument.Xml), nameof(AppSettingsDocument.Images),
+                    nameof(AppSettingsDocument.Icon), nameof(AppSettingsDocument.XmlSource));
+                if (_store.Save(_settings, writes)) return true;
                 _settings = before;
                 return false;
             }
@@ -999,6 +1003,8 @@ namespace DesktopAICompanion
         private int _batchThreadId;
         private bool _batchDirty;
         private bool _batchAbandoned;
+        private bool _batchReapplyUnchanged;
+        private SettingsWriteIntent _batchWrites;
         private AppSettingsDocument _batchBefore;
 
         /// <summary>A scope of setters that share one durable write. See <see cref="BeginBatch"/>.</summary>
@@ -1033,7 +1039,11 @@ namespace DesktopAICompanion
         }
 
         /// <summary>Open a batch on the calling thread. Nestable; the outermost Commit is the durable one.</summary>
-        public Batch BeginBatch()
+        public Batch BeginBatch() { return BeginBatch(true); }
+
+        // A form-wide Apply resubmits untouched controls. Reset explicitly writes the preferences it names.
+        // Nested scopes share the outermost scope's choice and durable commit.
+        public Batch BeginBatch(bool reapplyUnchanged)
         {
             lock (_sync)
             {
@@ -1043,6 +1053,8 @@ namespace DesktopAICompanion
                     _batchThreadId = Thread.CurrentThread.ManagedThreadId;
                     _batchDirty = false;
                     _batchAbandoned = false;
+                    _batchReapplyUnchanged = reapplyUnchanged;
+                    _batchWrites = new SettingsWriteIntent();
                 }
                 _batchDepth++;
                 return new Batch(this);
@@ -1064,12 +1076,14 @@ namespace DesktopAICompanion
                 }
                 AppSettingsDocument before = _batchBefore;
                 _batchBefore = null;
+                SettingsWriteIntent writes = _batchWrites;
+                _batchWrites = null;
                 bool dirty = _batchDirty;
                 bool abandoned = _batchAbandoned;
                 _batchDirty = false;
                 _batchAbandoned = false;
                 if (!dirty) return !abandoned;
-                if (commit && !abandoned && _store.Save(_settings)) return true;
+                if (commit && !abandoned && _store.Save(_settings, writes)) return true;
                 _settings = before;
                 return false;
             }
@@ -1080,20 +1094,26 @@ namespace DesktopAICompanion
             get { return _batchDepth > 0 && Thread.CurrentThread.ManagedThreadId == _batchThreadId; }
         }
 
-        private bool Update(Func<bool> changed, Action apply)
+        private bool Update(Action<SettingsWriteIntent> mark, Func<bool> changed, Action apply)
         {
             lock (_sync)
             {
-                if (!changed()) return true;
+                bool different = changed();
+                if (!different && InBatchOnThisThread && !_batchReapplyUnchanged) return true;
                 if (InBatchOnThisThread)
                 {
                     // Applied in memory; the batch's Commit is the durable write, and its rollback point
                     // is the snapshot BeginBatch took.
-                    apply();
+                    if (different) apply();
                     _settings.Normalize();
+                    // Apply submits whole controls, including compound values. Its ordinary three-way merge
+                    // keeps a sibling's unedited members of such a control; Reset names them all explicitly.
+                    if (_batchReapplyUnchanged) mark(_batchWrites);
                     _batchDirty = true;
                     return true;
                 }
+                var writes = new SettingsWriteIntent();
+                mark(writes);
                 if (_batchDepth > 0)
                 {
                     // Another thread, while a batch is open on its owner (RA-305, RA-306, RA-307): applied to
@@ -1104,21 +1124,25 @@ namespace DesktopAICompanion
                     // write fails, because the setter's bool is read as a durable result.
                     AppSettingsDocument liveBefore = CloneSettings(_settings);
                     AppSettingsDocument pointBefore = CloneSettings(_batchBefore);
-                    apply();
+                    if (different) apply();
                     _settings.Normalize();
                     AppSettingsDocument live = _settings;
                     _settings = _batchBefore;
-                    try { apply(); _settings.Normalize(); }
+                    try { if (changed()) apply(); _settings.Normalize(); }
                     finally { _batchBefore = _settings; _settings = live; }
-                    if (_store.Save(_batchBefore)) return true;
+                    if (_store.Save(_batchBefore, writes))
+                    {
+                        _batchWrites.Except(writes);
+                        return true;
+                    }
                     _settings = liveBefore;
                     _batchBefore = pointBefore;
                     return false;
                 }
                 AppSettingsDocument before = CloneSettings(_settings);
-                apply();
+                if (different) apply();
                 _settings.Normalize();
-                if (_store.Save(_settings)) return true;
+                if (_store.Save(_settings, writes)) return true;
                 _settings = before;
                 return false;
             }

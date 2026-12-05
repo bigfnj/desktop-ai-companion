@@ -35,30 +35,28 @@ namespace DesktopAICompanion.Wpf
         /// </summary>
         public static void Open(string initialPaneTitle)
         {
+            if (_openWindow != null)
+            {
+                _openWindow.Activate();
+                if (!string.IsNullOrEmpty(initialPaneTitle)) RedirectOpenWindow(_openWindow, initialPaneTitle);
+                return;
+            }
+
+            OptionsWindow window;
             try
             {
-                if (_openWindow != null)
-                {
-                    // Already up. Show the caller's pane on the window that exists rather than
-                    // refusing outright: a balloon asking for Modules should still get Modules.
-                    try
-                    {
-                        _openWindow.Activate();
-                        if (!string.IsNullOrEmpty(initialPaneTitle)) RedirectOpenWindow(_openWindow, initialPaneTitle);
-                    }
-                    catch (Exception) { }
-                    return;
-                }
-
-                var window = new OptionsWindow(CollectPanes(), initialPaneTitle);
-                _openWindow = window;
-                try { window.ShowDialog(); }
-                finally { if (ReferenceEquals(_openWindow, window)) _openWindow = null; }
+                window = new OptionsWindow(CollectPanes(), initialPaneTitle);
             }
             catch (Exception ex)
             {
                 StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.warning, "WPF settings window failed: " + ex.Message);
+                return;
             }
+
+            // ShowDialog also dispatches unrelated UI callbacks. Let their exceptions reach LastChance.
+            _openWindow = window;
+            try { window.ShowDialog(); }
+            finally { if (ReferenceEquals(_openWindow, window)) _openWindow = null; }
         }
 
         /// <summary>
@@ -124,22 +122,25 @@ namespace DesktopAICompanion.Wpf
         /// info at the bottom). The tray's single "About / Help" entry calls this; mirrors <see cref="Open"/>.</summary>
         public static void OpenAbout(string author, string title, string version, string info)
         {
+            AboutWindow window;
             try
             {
-                var window = new AboutWindow(author, title, version, info);
-                _openAbout = window;
-                try
-                {
-                    Func<System.Windows.Window, bool?> show = ShowAboutForSelfTest;
-                    if (show != null) show(window);
-                    else window.ShowDialog();
-                }
-                finally { if (ReferenceEquals(_openAbout, window)) _openAbout = null; }
+                window = new AboutWindow(author, title, version, info);
             }
             catch (Exception ex)
             {
                 StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.warning, "WPF About window failed: " + ex.Message);
+                return;
             }
+
+            _openAbout = window;
+            try
+            {
+                Func<System.Windows.Window, bool?> show = ShowAboutForSelfTest;
+                if (show != null) show(window);
+                else window.ShowDialog();
+            }
+            finally { if (ReferenceEquals(_openAbout, window)) _openAbout = null; }
         }
 
         /// <summary>The window's sections: core Preferences fixed first, the Modules manager fixed second
@@ -576,7 +577,9 @@ namespace DesktopAICompanion.Wpf
                     // memory; batch.Commit() is the write whose result `ok` carries, and it rolls every
                     // setter back on failure, so the read-back and dialog below keep meaning what they say.
                     bool audioDeviceChosen = false;   // set inside the batch, acted on after its commit (RA-322)
-                    using (LocalData.Batch batch = data.BeginBatch())
+                    // Apply submits the entire form. Fields still showing this instance's old values
+                    // must leave another instance's newer edits intact. Reset explicitly reapplies defaults.
+                    using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: false))
                     {
                     // The field shows the volume ROUNDED to tenths (Load above), and every Apply posts every field, so
                     // writing the posted tenth back unconditionally moved a stored volume off the 0.1 grid (an earlier

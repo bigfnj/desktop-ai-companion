@@ -47,6 +47,9 @@ namespace DesktopAICompanion
                 Run("AppPaths portable marker and override", TestPortableMarkerAndOverride);
                 Run("AppPaths current-directory independence", TestCurrentDirectoryIndependence);
                 Run("Settings fresh defaults and clamps", TestFreshDefaultsAndClamps);
+                Run("Settings explicit writes survive stale views", TestSettingsExplicitWrites);
+                Run("Fullscreen stand-down dismisses a visible speech bubble", TestFullscreenSpeechStandDown);
+                Run("DesktopWindows surface occlusion stops at its z-order bound", TestSurfaceOcclusionWalkBound);
                 Run("Settings legacy volume migration", TestLegacyVolumeMigration);
                 Run("Settings one-time migration", TestOneTimeMigration);
                 Run("Settings atomic backup", TestAtomicBackup);
@@ -1235,6 +1238,7 @@ namespace DesktopAICompanion
         private static void TestSettingsListMergeAcrossInstances()
         {
             string directory = NewDirectory("settings-list-merge");
+            CheckStaleSwitchAndEggSaves(Path.Combine(directory, "switch-and-egg.json"));
             string path = Path.Combine(directory, "settings.json");
             var seedStore = new AppSettingsStore(path, new string[0]);
             AppSettingsDocument seed = seedStore.Load();
@@ -1306,6 +1310,31 @@ namespace DesktopAICompanion
             AssertTrue(storeA.Save(c) && storeB.Save(d), "WITNESS: the same-key saves failed.");
             AssertEqual(2, new AppSettingsStore(path, new string[0]).Load().PetSizes.Find(e => e.Id == "alpha").Level,
                 "WITNESS: the same key edited by both instances is not the later writer's.");
+        }
+
+        private static void CheckStaleSwitchAndEggSaves(string path)
+        {
+            var siblingStore = new AppSettingsStore(path, new string[0]);
+            var staleStore = new AppSettingsStore(path, new string[0]);
+            AppSettingsDocument sibling = siblingStore.Load();
+            AppSettingsDocument stale = staleStore.Load();
+
+            sibling.Volume = 0.5;
+            AssertTrue(siblingStore.Save(sibling), "WITNESS: the sibling could not save its first volume.");
+            stale.CompanionSwitches.Add(new CompanionSwitchEntry { Id = "alpha", Key = "Breeding", On = false });
+            bool saved = staleStore.Save(stale);
+            AppSettingsDocument disk = new AppSettingsStore(path, new string[0]).Load();
+            AssertTrue(saved && disk.Volume == 0.5 &&
+                disk.CompanionSwitches.Exists(e => e.Id == "alpha" && e.Key == "Breeding" && !e.On),
+                "Companion switches: a stale save must persist its switch and keep the sibling's volume.");
+
+            sibling.Volume = 0.75;
+            AssertTrue(siblingStore.Save(sibling), "WITNESS: the sibling could not save its second volume.");
+            stale.EggArrivalOff.Add("bravo");
+            saved = staleStore.Save(stale);
+            disk = new AppSettingsStore(path, new string[0]).Load();
+            AssertTrue(saved && disk.Volume == 0.75 && disk.EggArrivalOff.Contains("bravo"),
+                "Egg-arrival exceptions: a stale save must persist its choice and keep the sibling's volume.");
         }
 
         /// <summary>F-A37 review (Codex A; the lead's ruling). The key merge carries both instances' additions, and the

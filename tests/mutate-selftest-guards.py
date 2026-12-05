@@ -12698,7 +12698,7 @@ CASES = (
     # dropped while Save returns true, the trap ScalePercent fell into.
     ("stale-pet-xml: the settings merge drops the source marker",
      APPSETTINGS_STORE,
-     b'            if (all || !string.Equals(current.XmlSource, baseline.XmlSource, StringComparison.Ordinal))\n'
+     b'            if (all || Wrote(nameof(current.XmlSource)) || !string.Equals(current.XmlSource, baseline.XmlSource, StringComparison.Ordinal))\n'
      b'                target.XmlSource = current.XmlSource;\n',
      b'',
      HOST_CSPROJ, HOST_DLL,
@@ -21294,7 +21294,7 @@ CASES = (
     # back runs through a fake record. Generated from the real source text, each old text asserted to occur once.
     ('shimeji-settings: a save does not merge the switch list',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
-     b'            if (all || !AppSettingsDocument.CompanionSwitchesEqual(current.CompanionSwitches, baseline.CompanionSwitches))\n',
+     b'            if (all || Wrote(nameof(current.CompanionSwitches)) || !AppSettingsDocument.CompanionSwitchesEqual(current.CompanionSwitches, baseline.CompanionSwitches))\n',
      b'            if (all && !all)\n',
      CORETESTS_CSPROJ, CORETESTS_DLL,
      # A declared two-label owner since F-A37 (lane 1201-pfhost): the two-instance list merge group reads the switch list too.
@@ -21624,7 +21624,7 @@ CASES = (
      CORETESTS, None, 'Tick packs settings: Arrive as an egg defaults on and a turned-off one survives saves'),
     ('shimeji-packs: a merged save drops the egg-arrival change',
      os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
-     b'            if (all || !StringListEquals(current.EggArrivalOff, baseline.EggArrivalOff))\n',
+     b'            if (all || Wrote(nameof(current.EggArrivalOff)) || !StringListEquals(current.EggArrivalOff, baseline.EggArrivalOff))\n',
      b'            if (all)\n',
      CORETESTS_CSPROJ, CORETESTS_DLL,
      # A declared two-label owner since F-A37 (lane 1201-pfhost): the two-instance list merge group reads the egg list too.
@@ -37458,6 +37458,24 @@ CASES += (
      b'',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "Studio bounds the physical directory before reading its first record"),
+)
+
+CASES += (
+    ("w2-hostrt-a: C26 an explicit setter skips the value shown by the stale instance",
+     os.path.join(REPO, "src", "Portable", "LocalData.cs"),
+     b'                if (!different && InBatchOnThisThread && !_batchReapplyUnchanged) return true;\n',
+     b'                if (!different) return true;\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Settings explicit writes survive stale views"),
+    ("w2-hostrt-a: C27 a visible bubble stays up during stand-down",
+     os.path.join(REPO, "src", "dotNet", "FormSpeech.cs"),
+     b'            if (suppressed && visible) dismiss();\n',
+     b'',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Fullscreen stand-down dismisses a visible speech bubble"),
+    ("w2-hostrt-a: C32 the surface walk examines one handle beyond its bound",
+     os.path.join(REPO, "src", "dotNet", "DesktopWindows.cs"),
+     b'            for (int visited = 0; visited < MaximumSurfaceWalkHandles; visited++)\n',
+     b'            for (int visited = 0; visited <= MaximumSurfaceWalkHandles; visited++)\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "DesktopWindows surface occlusion stops at its z-order bound"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

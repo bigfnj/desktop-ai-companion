@@ -993,6 +993,50 @@ namespace DesktopAICompanion
         public string Module;
     }
 
+    // An explicit setter names its fields or the keys it controls. Keep them until this write commits or rolls back.
+    internal sealed class SettingsWriteIntent
+    {
+        private readonly HashSet<string> _fields = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, HashSet<string>> _keys = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        internal void AddFields(params string[] fields)
+        {
+            foreach (string field in fields) _fields.Add(field);
+        }
+
+        internal void AddKey(string field, string key)
+        {
+            HashSet<string> keys;
+            if (!_keys.TryGetValue(field, out keys))
+            {
+                keys = new HashSet<string>(StringComparer.Ordinal);
+                _keys.Add(field, keys);
+            }
+            keys.Add(key);
+        }
+
+        internal bool Contains(string field) { return _fields.Contains(field) || _keys.ContainsKey(field); }
+
+        internal HashSet<string> KeysFor(string field)
+        {
+            HashSet<string> keys;
+            return _keys.TryGetValue(field, out keys) ? keys : null;
+        }
+
+        // A successful write from another thread supersedes an earlier choice in the still-open batch.
+        internal void Except(SettingsWriteIntent newer)
+        {
+            _fields.ExceptWith(newer._fields);
+            foreach (var entry in newer._keys)
+            {
+                HashSet<string> keys = KeysFor(entry.Key);
+                if (keys == null) continue;
+                keys.ExceptWith(entry.Value);
+                if (keys.Count == 0) _keys.Remove(entry.Key);
+            }
+        }
+    }
+
     /// <summary>
     /// Atomic JSON settings persistence with a previous-version backup, corrupt-file preservation,
     /// schema migration, and one-time import from the historical DesktopAICompanion.config formats.
@@ -1130,7 +1174,9 @@ namespace DesktopAICompanion
             }
         }
 
-        public bool Save(AppSettingsDocument settings)
+        public bool Save(AppSettingsDocument settings) { return Save(settings, null); }
+
+        internal bool Save(AppSettingsDocument settings, SettingsWriteIntent writes)
         {
             if (settings == null) return false;
             lock (ProcessLock)
@@ -1138,7 +1184,7 @@ namespace DesktopAICompanion
                 if (_writesBlockedByLoadFailure) return false;
                 try
                 {
-                    return WithFileLock(delegate { return SaveMerged(settings); });
+                    return WithFileLock(delegate { return SaveMerged(settings, writes); });
                 }
                 catch
                 {
@@ -1260,7 +1306,7 @@ namespace DesktopAICompanion
                 LastLoadWarning = warning;
         }
 
-        private bool SaveMerged(AppSettingsDocument settings)
+        private bool SaveMerged(AppSettingsDocument settings, SettingsWriteIntent writes)
         {
             if (_writesBlockedByFutureSchema ||
                 settings.SchemaVersion > AppSettingsDocument.CurrentSchemaVersion)
@@ -1281,10 +1327,15 @@ namespace DesktopAICompanion
             settings.Normalize();
             AppSettingsDocument target =
                 result == ReadResult.Loaded ? existing : Clone(settings);
+            string durableSettingsJson = null;
             if (result == ReadResult.Loaded)
             {
+                // Compare values under the lease, before the merge edits this document in place. If TryRead
+                // repaired a value, the normalized snapshot still needs to be written back to disk.
+                if (writes != null && !changed)
+                    durableSettingsJson = JsonSerializer.Serialize(existing, JsonOptions);
                 target.Normalize();
-                MergeChangedFields(settings, _baseline, target);
+                MergeChangedFields(settings, _baseline, target, writes);
                 // The merged lists as the merge left them, before the caps (F-A37 rework): what both checks below protect.
                 AppSettingsDocument merged = Clone(target);
                 // The merged document again (marathon 2026-12-01, F-B18): each side was normalized alone, but a pair with
@@ -1299,7 +1350,7 @@ namespace DesktopAICompanion
                 if (!KeepsOtherListEntries(settings, _baseline, merged, target)) return false;
             }
 
-            if (!SaveCore(target)) return false;
+            if (!SaveCore(target, durableSettingsJson)) return false;
 
             // The baseline follows the values this caller observed/wrote, not unrelated fields
             // merged from another process. A later save therefore changes only newly edited fields.
@@ -1359,11 +1410,13 @@ namespace DesktopAICompanion
         /// checkable, rather than as a timing.</summary>
         public int DurableWrites { get; private set; }
 
-        private bool SaveCore(AppSettingsDocument settings)
+        private bool SaveCore(AppSettingsDocument settings, string durableSettingsJson = null)
         {
             try
             {
                 string json = JsonSerializer.Serialize(settings, JsonOptions);
+                // The request was checked under the file lease. An already-durable choice keeps its backup.
+                if (string.Equals(json, durableSettingsJson, StringComparison.Ordinal)) return true;
                 if (StrictUtf8.GetByteCount(json) > MaximumSettingsFileBytes)
                     return false;
                 bool written = AtomicFile.TryWriteAllText(_filePath, json, _backupPath);
@@ -1379,14 +1432,16 @@ namespace DesktopAICompanion
         private static void MergeChangedFields(
             AppSettingsDocument current,
             AppSettingsDocument baseline,
-            AppSettingsDocument target)
+            AppSettingsDocument target,
+            SettingsWriteIntent writes)
         {
             bool all = baseline == null;
+            bool Wrote(string field) { return writes != null && writes.Contains(field); }
             if (all || current.SchemaVersion != baseline.SchemaVersion)
                 target.SchemaVersion = current.SchemaVersion;
-            if (all || current.Volume != baseline.Volume)
+            if (all || Wrote(nameof(current.Volume)) || current.Volume != baseline.Volume)
                 target.Volume = current.Volume;
-            if (all || current.ScaleLevel != baseline.ScaleLevel)
+            if (all || Wrote(nameof(current.ScaleLevel)) || current.ScaleLevel != baseline.ScaleLevel)
                 target.ScaleLevel = current.ScaleLevel;
             // ScalePercent belongs here for the same reason ScaleLevel does, and was the ONE persisted field
             // missing from both this method and Clone. Diffed against all 50 members of the document: every
@@ -1397,121 +1452,131 @@ namespace DesktopAICompanion
             // reverted to 100% while Save returned true.
             if (all || current.ScalePercent != baseline.ScalePercent)
                 target.ScalePercent = current.ScalePercent;
-            if (all || current.AutoStartPets != baseline.AutoStartPets)
+            if (all || Wrote(nameof(current.AutoStartPets)) || current.AutoStartPets != baseline.AutoStartPets)
                 target.AutoStartPets = current.AutoStartPets;
-            if (all || current.MultiScreen != baseline.MultiScreen)
+            if (all || Wrote(nameof(current.MultiScreen)) || current.MultiScreen != baseline.MultiScreen)
                 target.MultiScreen = current.MultiScreen;
-            if (all || current.WindowForeground != baseline.WindowForeground)
+            if (all || Wrote(nameof(current.WindowForeground)) || current.WindowForeground != baseline.WindowForeground)
                 target.WindowForeground = current.WindowForeground;
-            if (all || current.StealTaskbarFocus != baseline.StealTaskbarFocus)
+            if (all || Wrote(nameof(current.StealTaskbarFocus)) || current.StealTaskbarFocus != baseline.StealTaskbarFocus)
                 target.StealTaskbarFocus = current.StealTaskbarFocus;
-            if (all || current.SpeechEnabled != baseline.SpeechEnabled)
+            if (all || Wrote(nameof(current.SpeechEnabled)) || current.SpeechEnabled != baseline.SpeechEnabled)
                 target.SpeechEnabled = current.SpeechEnabled;
-            if (all || current.SpeechDurationSeconds != baseline.SpeechDurationSeconds)
+            if (all || Wrote(nameof(current.SpeechDurationSeconds)) || current.SpeechDurationSeconds != baseline.SpeechDurationSeconds)
                 target.SpeechDurationSeconds = current.SpeechDurationSeconds;
-            if (all || !string.Equals(current.Xml, baseline.Xml, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.Xml)) || !string.Equals(current.Xml, baseline.Xml, StringComparison.Ordinal))
                 target.Xml = current.Xml;
-            if (all || !string.Equals(current.Images, baseline.Images, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.Images)) || !string.Equals(current.Images, baseline.Images, StringComparison.Ordinal))
                 target.Images = current.Images;
-            if (all || !string.Equals(current.Icon, baseline.Icon, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.Icon)) || !string.Equals(current.Icon, baseline.Icon, StringComparison.Ordinal))
                 target.Icon = current.Icon;
-            if (all || !string.Equals(current.XmlSource, baseline.XmlSource, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.XmlSource)) || !string.Equals(current.XmlSource, baseline.XmlSource, StringComparison.Ordinal))
                 target.XmlSource = current.XmlSource;
             // The list-valued settings merge PER KEY when another instance has moved the same list since this caller loaded
             // (marathon 2026-12-01, F-A37); see MergeKeyedList.
-            if (all || !AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets))
+            // SetPetMix supplies a whole observed mix. On a changed mix the three-way merge owns its delta.
+            // Reapplying the identical mix reasserts its named pets and preserves newly added sibling keys.
+            if (all || Wrote(nameof(current.Pets)) || !AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets))
                 target.Pets = all || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)
                     ? AppSettingsDocument.ClonePetMix(current.Pets)
                     : MergeKeyedList(current.Pets, baseline.Pets, target.Pets,
                         e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Count == y.Count,
-                        e => new CompanionCountEntry { Id = e.Id, Count = e.Count });
-            if (all || !AppSettingsDocument.PetSizesEqual(current.PetSizes, baseline.PetSizes))
+                        e => new CompanionCountEntry { Id = e.Id, Count = e.Count },
+                        Wrote(nameof(current.Pets)) && AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets)
+                            ? new HashSet<string>(IndexByKey(current.Pets, e => (e.Id ?? "").ToUpperInvariant()).Keys, StringComparer.Ordinal) : null);
+            if (all || Wrote(nameof(current.PetSizes)) || !AppSettingsDocument.PetSizesEqual(current.PetSizes, baseline.PetSizes))
                 target.PetSizes = all || AppSettingsDocument.PetSizesEqual(target.PetSizes, baseline.PetSizes)
                     ? AppSettingsDocument.ClonePetSizes(current.PetSizes)
                     : MergeKeyedList(current.PetSizes, baseline.PetSizes, target.PetSizes,
                         e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Level == y.Level && x.Percent == y.Percent,
-                        e => new CompanionSizeEntry { Id = e.Id, Level = e.Level, Percent = e.Percent });
-            if (all || !AppSettingsDocument.PetMonitorsEqual(current.PetMonitors, baseline.PetMonitors))
+                        e => new CompanionSizeEntry { Id = e.Id, Level = e.Level, Percent = e.Percent },
+                        writes?.KeysFor(nameof(current.PetSizes)));
+            if (all || Wrote(nameof(current.PetMonitors)) || !AppSettingsDocument.PetMonitorsEqual(current.PetMonitors, baseline.PetMonitors))
                 target.PetMonitors = all || AppSettingsDocument.PetMonitorsEqual(target.PetMonitors, baseline.PetMonitors)
                     ? AppSettingsDocument.ClonePetMonitors(current.PetMonitors)
                     : MergeKeyedList(current.PetMonitors, baseline.PetMonitors, target.PetMonitors,
                         e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Display == y.Display,
-                        e => new CompanionMonitorEntry { Id = e.Id, Display = e.Display });
-            if (all || !string.Equals(current.ThemeMode, baseline.ThemeMode, StringComparison.Ordinal))
+                        e => new CompanionMonitorEntry { Id = e.Id, Display = e.Display },
+                        writes?.KeysFor(nameof(current.PetMonitors)));
+            if (all || Wrote(nameof(current.ThemeMode)) || !string.Equals(current.ThemeMode, baseline.ThemeMode, StringComparison.Ordinal))
                 target.ThemeMode = current.ThemeMode;
-            if (all || !string.Equals(current.AudioDeviceId, baseline.AudioDeviceId, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.AudioDeviceId)) || !string.Equals(current.AudioDeviceId, baseline.AudioDeviceId, StringComparison.Ordinal))
                 target.AudioDeviceId = current.AudioDeviceId;
-            if (all || !StringListEquals(current.MutedPets, baseline.MutedPets))
+            if (all || Wrote(nameof(current.MutedPets)) || !StringListEquals(current.MutedPets, baseline.MutedPets))
                 target.MutedPets = all || StringListEquals(target.MutedPets, baseline.MutedPets)
                     ? (current.MutedPets == null ? null : new List<string>(current.MutedPets))
                     : MergeKeyedList(current.MutedPets, baseline.MutedPets, target.MutedPets,
-                        id => id.ToUpperInvariant(), (x, y) => true, id => id);
-            if (all || !StringListEquals(current.EggArrivalOff, baseline.EggArrivalOff))
+                        id => id.ToUpperInvariant(), (x, y) => true, id => id,
+                        writes?.KeysFor(nameof(current.MutedPets)));
+            if (all || Wrote(nameof(current.EggArrivalOff)) || !StringListEquals(current.EggArrivalOff, baseline.EggArrivalOff))
                 target.EggArrivalOff = all || StringListEquals(target.EggArrivalOff, baseline.EggArrivalOff)
                     ? (current.EggArrivalOff == null ? null : new List<string>(current.EggArrivalOff))
                     : MergeKeyedList(current.EggArrivalOff, baseline.EggArrivalOff, target.EggArrivalOff,
-                        id => id.ToUpperInvariant(), (x, y) => true, id => id);
-            if (all || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.Ordinal))
+                        id => id.ToUpperInvariant(), (x, y) => true, id => id,
+                        writes?.KeysFor(nameof(current.EggArrivalOff)));
+            if (all || Wrote(nameof(current.ActivePetId)) || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.Ordinal))
                 target.ActivePetId = current.ActivePetId;
-            if (all || current.SuppressRepeats != baseline.SuppressRepeats)
+            if (all || Wrote(nameof(current.SuppressRepeats)) || current.SuppressRepeats != baseline.SuppressRepeats)
                 target.SuppressRepeats = current.SuppressRepeats;
-            if (all || current.RandomDropEnabled != baseline.RandomDropEnabled)
+            if (all || Wrote(nameof(current.RandomDropEnabled)) || current.RandomDropEnabled != baseline.RandomDropEnabled)
                 target.RandomDropEnabled = current.RandomDropEnabled;
-            if (all || current.PetSoundsEnabled != baseline.PetSoundsEnabled)
+            if (all || Wrote(nameof(current.PetSoundsEnabled)) || current.PetSoundsEnabled != baseline.PetSoundsEnabled)
                 target.PetSoundsEnabled = current.PetSoundsEnabled;
-            if (all || current.NotificationSoundsEnabled != baseline.NotificationSoundsEnabled)
+            if (all || Wrote(nameof(current.NotificationSoundsEnabled)) || current.NotificationSoundsEnabled != baseline.NotificationSoundsEnabled)
                 target.NotificationSoundsEnabled = current.NotificationSoundsEnabled;
             // A new field is only persisted once it is named HERE as well as in Clone: Save reads the file
             // back and copies across the fields that moved, so one that is not listed is silently dropped
             // and Save still returns true. Found by the round-trip assertion in --audio-selftest, which
             // is the only thing between this trap and a setting that never sticks.
-            if (all || !string.Equals(current.NotificationSoundPath, baseline.NotificationSoundPath, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.NotificationSoundPath)) || !string.Equals(current.NotificationSoundPath, baseline.NotificationSoundPath, StringComparison.Ordinal))
                 target.NotificationSoundPath = current.NotificationSoundPath;
-            if (all || current.QuestionHeadsUp != baseline.QuestionHeadsUp)
+            if (all || Wrote(nameof(current.QuestionHeadsUp)) || current.QuestionHeadsUp != baseline.QuestionHeadsUp)
                 target.QuestionHeadsUp = current.QuestionHeadsUp;
-            if (all || current.RandomDropMinutes != baseline.RandomDropMinutes)
+            if (all || Wrote(nameof(current.RandomDropMinutes)) || current.RandomDropMinutes != baseline.RandomDropMinutes)
                 target.RandomDropMinutes = current.RandomDropMinutes;
-            if (all || current.RandomDropJitterMinutes != baseline.RandomDropJitterMinutes)
+            if (all || Wrote(nameof(current.RandomDropJitterMinutes)) || current.RandomDropJitterMinutes != baseline.RandomDropJitterMinutes)
                 target.RandomDropJitterMinutes = current.RandomDropJitterMinutes;
-            if (all || current.MonthlyModuleUpdateCheck != baseline.MonthlyModuleUpdateCheck)
+            if (all || Wrote(nameof(current.MonthlyModuleUpdateCheck)) || current.MonthlyModuleUpdateCheck != baseline.MonthlyModuleUpdateCheck)
                 target.MonthlyModuleUpdateCheck = current.MonthlyModuleUpdateCheck;
-            if (all || !string.Equals(current.DefaultSpeakingPet, baseline.DefaultSpeakingPet, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.DefaultSpeakingPet)) || !string.Equals(current.DefaultSpeakingPet, baseline.DefaultSpeakingPet, StringComparison.Ordinal))
                 target.DefaultSpeakingPet = current.DefaultSpeakingPet;
-            if (all || current.AppUpdateCheck != baseline.AppUpdateCheck)
+            if (all || Wrote(nameof(current.AppUpdateCheck)) || current.AppUpdateCheck != baseline.AppUpdateCheck)
                 target.AppUpdateCheck = current.AppUpdateCheck;
-            if (all || !string.Equals(current.AppUpdateLastCheckUtc, baseline.AppUpdateLastCheckUtc, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.AppUpdateLastCheckUtc)) || !string.Equals(current.AppUpdateLastCheckUtc, baseline.AppUpdateLastCheckUtc, StringComparison.Ordinal))
                 target.AppUpdateLastCheckUtc = current.AppUpdateLastCheckUtc;
-            if (all || !string.Equals(current.AppUpdateLatestVersion, baseline.AppUpdateLatestVersion, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.AppUpdateLatestVersion)) || !string.Equals(current.AppUpdateLatestVersion, baseline.AppUpdateLatestVersion, StringComparison.Ordinal))
                 target.AppUpdateLatestVersion = current.AppUpdateLatestVersion;
-            if (all || !string.Equals(current.ModuleUpdateLastCheckUtc, baseline.ModuleUpdateLastCheckUtc, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.ModuleUpdateLastCheckUtc)) || !string.Equals(current.ModuleUpdateLastCheckUtc, baseline.ModuleUpdateLastCheckUtc, StringComparison.Ordinal))
                 target.ModuleUpdateLastCheckUtc = current.ModuleUpdateLastCheckUtc;
-            if (all || current.PetUpdateCheck != baseline.PetUpdateCheck)
+            if (all || Wrote(nameof(current.PetUpdateCheck)) || current.PetUpdateCheck != baseline.PetUpdateCheck)
                 target.PetUpdateCheck = current.PetUpdateCheck;
-            if (all || !string.Equals(current.PetUpdateLastCheckUtc, baseline.PetUpdateLastCheckUtc, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.PetUpdateLastCheckUtc)) || !string.Equals(current.PetUpdateLastCheckUtc, baseline.PetUpdateLastCheckUtc, StringComparison.Ordinal))
                 target.PetUpdateLastCheckUtc = current.PetUpdateLastCheckUtc;
-            if (all || current.DiagnosticLog != baseline.DiagnosticLog)
+            if (all || Wrote(nameof(current.DiagnosticLog)) || current.DiagnosticLog != baseline.DiagnosticLog)
                 target.DiagnosticLog = current.DiagnosticLog;
-            if (all || current.DiagnosticLogMaxKilobytes != baseline.DiagnosticLogMaxKilobytes)
+            if (all || Wrote(nameof(current.DiagnosticLogMaxKilobytes)) || current.DiagnosticLogMaxKilobytes != baseline.DiagnosticLogMaxKilobytes)
                 target.DiagnosticLogMaxKilobytes = current.DiagnosticLogMaxKilobytes;
-            if (all || current.DiagnosticLogKeep != baseline.DiagnosticLogKeep)
+            if (all || Wrote(nameof(current.DiagnosticLogKeep)) || current.DiagnosticLogKeep != baseline.DiagnosticLogKeep)
                 target.DiagnosticLogKeep = current.DiagnosticLogKeep;
-            if (all || !string.Equals(current.DiagnosticLogMutedCategories, baseline.DiagnosticLogMutedCategories, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.DiagnosticLogMutedCategories)) || !string.Equals(current.DiagnosticLogMutedCategories, baseline.DiagnosticLogMutedCategories, StringComparison.Ordinal))
                 target.DiagnosticLogMutedCategories = current.DiagnosticLogMutedCategories;
-            if (all || !string.Equals(current.DiagnosticLogMutedModules, baseline.DiagnosticLogMutedModules, StringComparison.Ordinal))
+            if (all || Wrote(nameof(current.DiagnosticLogMutedModules)) || !string.Equals(current.DiagnosticLogMutedModules, baseline.DiagnosticLogMutedModules, StringComparison.Ordinal))
                 target.DiagnosticLogMutedModules = current.DiagnosticLogMutedModules;
-            if (all || !AppSettingsDocument.TriggerSpeechEqual(current.TriggerSpeech, baseline.TriggerSpeech))
+            if (all || Wrote(nameof(current.TriggerSpeech)) || !AppSettingsDocument.TriggerSpeechEqual(current.TriggerSpeech, baseline.TriggerSpeech))
                 target.TriggerSpeech = all || AppSettingsDocument.TriggerSpeechEqual(target.TriggerSpeech, baseline.TriggerSpeech)
                     ? AppSettingsDocument.CloneTriggerSpeech(current.TriggerSpeech)
                     : MergeKeyedList(current.TriggerSpeech, baseline.TriggerSpeech, target.TriggerSpeech,
                         e => (e.Id ?? "").ToUpperInvariant(),
                         (x, y) => string.Equals(x.Module ?? "", y.Module ?? "", StringComparison.OrdinalIgnoreCase),
-                        e => new TriggerSpeechEntry { Id = e.Id, Module = e.Module });
-            if (all || !AppSettingsDocument.CompanionSwitchesEqual(current.CompanionSwitches, baseline.CompanionSwitches))
+                        e => new TriggerSpeechEntry { Id = e.Id, Module = e.Module },
+                        writes?.KeysFor(nameof(current.TriggerSpeech)));
+            if (all || Wrote(nameof(current.CompanionSwitches)) || !AppSettingsDocument.CompanionSwitchesEqual(current.CompanionSwitches, baseline.CompanionSwitches))
                 target.CompanionSwitches = all || AppSettingsDocument.CompanionSwitchesEqual(target.CompanionSwitches, baseline.CompanionSwitches)
                     ? AppSettingsDocument.CloneCompanionSwitches(current.CompanionSwitches)
                     : MergeKeyedList(current.CompanionSwitches, baseline.CompanionSwitches, target.CompanionSwitches,
                         e => (e.Id ?? "").ToUpperInvariant() + "\n" + (e.Key ?? ""), (x, y) => x.On == y.On,
-                        e => new CompanionSwitchEntry { Id = e.Id, Key = e.Key, On = e.On });
+                        e => new CompanionSwitchEntry { Id = e.Id, Key = e.Key, On = e.On },
+                        writes?.KeysFor(nameof(current.CompanionSwitches)));
         }
 
         /// <summary>
@@ -1529,7 +1594,8 @@ namespace DesktopAICompanion
         /// </summary>
         internal static List<T> MergeKeyedList<T>(
             List<T> current, List<T> baseline, List<T> latest,
-            Func<T, string> keyOf, Func<T, T, bool> sameValue, Func<T, T> clone) where T : class
+            Func<T, string> keyOf, Func<T, T, bool> sameValue, Func<T, T> clone,
+            HashSet<string> writtenKeys = null) where T : class
         {
             Dictionary<string, T> mine = IndexByKey(current, keyOf);
             Dictionary<string, T> before = IndexByKey(baseline, keyOf);
@@ -1544,7 +1610,8 @@ namespace DesktopAICompanion
                     T now, was;
                     bool inMine = mine.TryGetValue(key, out now);
                     bool inBefore = before.TryGetValue(key, out was);
-                    bool untouched = inMine == inBefore && (!inMine || sameValue(now, was));
+                    bool explicitlyWritten = writtenKeys != null && writtenKeys.Contains(key);
+                    bool untouched = !explicitlyWritten && inMine == inBefore && (!inMine || sameValue(now, was));
                     if (untouched) result.Add(clone(entry));
                     else if (inMine) result.Add(clone(now));
                 }
@@ -1555,7 +1622,8 @@ namespace DesktopAICompanion
                     string key = keyOf(entry);
                     if (placed.Contains(key)) continue;
                     T was;
-                    if (before.TryGetValue(key, out was) && sameValue(entry, was)) continue;   // the other instance removed it
+                    if (before.TryGetValue(key, out was) && sameValue(entry, was) &&
+                        (writtenKeys == null || !writtenKeys.Contains(key))) continue;   // the other instance removed it
                     placed.Add(key);
                     result.Add(clone(entry));
                 }
