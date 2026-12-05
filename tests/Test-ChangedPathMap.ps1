@@ -439,6 +439,9 @@ $helperData = Join-Path (Split-Path -Parent $PSScriptRoot) 'helperdata.txt'
 $root = Split-Path -Parent $PSScriptRoot
 $items = @(Get-ChildItem -LiteralPath (Join-Path $root 'content') -Recurse -File)
 $settings = [IO.File]::ReadAllText("$root\cfg\settings.ini")
+$settingsRoot = (Get-Item -LiteralPath $root).FullName
+$localSettings = "$settingsRoot\cfg\settings.local.ini"
+if ([IO.File]::Exists($localSettings)) { $settings += [IO.File]::ReadAllText($localSettings) }
 $profileFolder = Join-Path $root 'cfg\profiles'
 Write-Output 'SUITE-RAN content'
 '@
@@ -532,7 +535,11 @@ try {
     Test-DecisionCase 'named-script-is-followed' $base $base { Set-FixtureFile 'data/deep.json' "{ `"deep`": 2 }`n" } 'partial' @('data')
     Test-DecisionCase 'script-folder-relative-name' $base $base { Set-FixtureFile 'tests/fixtures/engine-input.txt' "changed`n" } 'partial' @('engine')
     Test-DecisionCase 'parent-relative-name' $base $base { Set-FixtureFile 'engine-data/table.csv' "c,d`n" } 'partial' @('engine')
-    Test-DecisionCase 'variable-prefixed-path' $base $base { Set-FixtureFile 'cfg/settings.ini' "[changed]`n" } 'partial' @('content')
+    # Stage the optional settings file only for this case. The script resolves its prefix at runtime.
+    Test-DecisionCase 'variable-prefixed-path' $base $base {
+        Set-FixtureFile 'cfg/settings.local.ini' "[changed]`n"
+        Add-FixturePath 'cfg/settings.local.ini'
+    } 'partial' @('content')
     Test-DecisionCase 'named-folder' $base $base { Set-FixtureFile 'cfg/profiles/p1.ini' "[changed]`n" } 'partial' @('content')
     Test-DecisionCase 'content-folder' $base $base { Set-FixtureFile 'content/a/item.xml' "<item changed='1' />`n" } 'partial' @('content')
     Test-DecisionCase 'bare-source-folder-ignored' $base $base { Set-FixtureFile 'engine/Engine.cs' "class Engine { int x; }`n" } 'partial' @('engine')
