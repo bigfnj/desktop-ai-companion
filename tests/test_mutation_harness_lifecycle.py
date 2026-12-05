@@ -1263,12 +1263,14 @@ class PinRunnerExitPathTests(unittest.TestCase):
     HEALTHY = {"AgentBroker.Worker.Tests.dll": {"sha256": "healthy-tests"}, "AgentBroker.Worker.dll": {"sha256": "healthy-worker"}}
     MUTANT = {"AgentBroker.Worker.Tests.dll": {"sha256": "healthy-tests"}, "AgentBroker.Worker.dll": {"sha256": "mutant-worker"}}
 
+    DESKTOP_HEALTHY = {"desktop.dll": {"sha256": "healthy-desktop"}}
+
     @classmethod
     def setUpClass(cls):
         cls.pin = load("run_agentbroker_pin_diagnostic_mutations")
 
     def run_main(self, witness_error=None, restore_error=None, restored_error=None, write_error=None, unlink_error=None,
-                 start_error=None, on_disk=None):
+                 start_error=None, on_disk=None, selected_families=("worker",)):
         scratch = tempfile.TemporaryDirectory(prefix="pin-exit-path-")
         self.addCleanup(scratch.cleanup)
         root = Path(scratch.name)
@@ -1276,7 +1278,8 @@ class PinRunnerExitPathTests(unittest.TestCase):
         (root / "src" / "A.cs").write_bytes(b"synthetic original")
         disk = {"worker": dict(self.HEALTHY if on_disk is None else on_disk)}
         calls = []
-        healthy_set, mutant_set = self.HEALTHY, self.MUTANT
+        healthy_sets = {"worker": self.HEALTHY, "desktop": self.DESKTOP_HEALTHY}
+        mutant_sets = {"worker": self.MUTANT, "desktop": {"desktop.dll": {"sha256": "mutant-desktop"}}}
 
         class StandIn:
             def __init__(self, evidence):
@@ -1292,12 +1295,13 @@ class PinRunnerExitPathTests(unittest.TestCase):
                 if prefix == "restored" and restored_error is not None:
                     raise restored_error
                 for family in families:
-                    disk[family] = dict(healthy_set)
+                    disk[family] = dict(healthy_sets[family])
                     self.built_artifacts[family] = dict(disk[family])
 
-            def witness(self, witness):
+            def witness(self, witness, healthy_artifacts):
+                calls.append(("witness", witness.family, dict(healthy_artifacts)))
                 self.mutation_attempted = True
-                disk["worker"] = dict(mutant_set)
+                disk[witness.family] = dict(mutant_sets[witness.family])
                 if witness_error is not None:
                     raise witness_error
                 return {"name": witness.name, "verdict": "FIRED"}
@@ -1309,11 +1313,13 @@ class PinRunnerExitPathTests(unittest.TestCase):
 
             def build(self, family, label):
                 calls.append(("build", label))
-                disk[family] = dict(healthy_set)
+                disk[family] = dict(healthy_sets[family])
 
-        name = next(w.name for w in self.pin.WITNESSES if w.family == "worker")
         evidence = root / "artifacts" / "pin-diagnostic-mutations-exitpath"
-        argv = ["run_agentbroker_pin_diagnostic_mutations.py", "--apply", "--case", name, "--output", str(evidence)]
+        argv = ["run_agentbroker_pin_diagnostic_mutations.py", "--apply", "--output", str(evidence)]
+        for family in selected_families:
+            name = next(w.name for w in self.pin.WITNESSES if w.family == family)
+            argv.extend(["--case", name])
         out = io.StringIO()
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(self.pin, "ROOT", root))
@@ -1340,9 +1346,12 @@ class PinRunnerExitPathTests(unittest.TestCase):
     def test_pin_a_clean_run_records_healthy_artefacts(self):
         # WITNESS for the fault cases below: with nothing failing, the stand-in run passes and its final artefacts are the
         # baseline's, so a case that fails is failing on its fault.
-        code, report, calls, out, lock = self.run_main()
+        code, report, calls, out, lock = self.run_main(selected_families=("worker", "desktop"))
         self.assertEqual((code, report["verdict"]), (0, "PASS"), out)
-        self.assertEqual(report["finalArtifacts"], {"worker": self.HEALTHY})
+        self.assertCountEqual([call for call in calls if call[0] == "witness"],
+                              [("witness", "worker", self.HEALTHY), ("witness", "desktop", self.DESKTOP_HEALTHY)],
+                              "each witness must receive the healthy snapshot for its own family")
+        self.assertEqual(report["finalArtifacts"], {"worker": self.HEALTHY, "desktop": self.DESKTOP_HEALTHY})
         self.assertIs(report["finalArtifactsMatchBaseline"], True)
         self.assertIs(report["lockReleased"], True)
         self.assertEqual((self.summary(out)["verdict"], self.summary(out)["lockReleased"]), ("PASS", True))
