@@ -236,6 +236,24 @@ namespace DesktopAICompanion.RemembranceModule
             });
         }
 
+        /// <summary>The region at <paramref name="index"/> among those added, KEPT AS THE SAME ELEMENT, given this control type,
+        /// AutomationId, Name and ClassName, and its children replaced by the observed shape holding these lines: each of the
+        /// container's properties a profile can test, changed on the element a reader holds.</summary>
+        public void ReshapeTeamsRegion(int index, AutomationControlType type, string automationId, string name, string className,
+            params string[] speakerThenWords)
+        {
+            Change(delegate
+            {
+                var region = (Shaped)_regions.Children[index];
+                region.Type = type;
+                region.ClassName = className;
+                AutomationProperties.SetAutomationId(region, automationId);
+                AutomationProperties.SetName(region, name);
+                region.Children.Clear();
+                FillTeamsShape(region, speakerThenWords);
+            });
+        }
+
         private static void FillTeamsShape(Shaped region, string[] speakerThenWords)
         {
             region.Children.Add(new Shaped(AutomationControlType.Slider));
@@ -257,22 +275,25 @@ namespace DesktopAICompanion.RemembranceModule
         /// control of the same type would bring children of its own template.</summary>
         private sealed class Shaped : StackPanel
         {
-            private readonly AutomationControlType _type;
+            /// <summary>The control type and ClassName UI Automation reports, read at each ask, so <see
+            /// cref="ReshapeTeamsRegion"/> can change them on the same element. Set on the window's thread only.</summary>
+            public AutomationControlType Type { get; set; }
+            public string ClassName { get; set; } = "SyntheticShaped";
 
-            public Shaped(AutomationControlType type) { _type = type; }
+            public Shaped(AutomationControlType type) { Type = type; }
 
-            protected override AutomationPeer OnCreateAutomationPeer() { return new ShapedPeer(this, _type); }
+            protected override AutomationPeer OnCreateAutomationPeer() { return new ShapedPeer(this); }
         }
 
         private sealed class ShapedPeer : FrameworkElementAutomationPeer
         {
-            private readonly AutomationControlType _type;
+            private readonly Shaped _owner;
 
-            public ShapedPeer(FrameworkElement owner, AutomationControlType type) : base(owner) { _type = type; }
+            public ShapedPeer(Shaped owner) : base(owner) { _owner = owner; }
 
-            protected override AutomationControlType GetAutomationControlTypeCore() { return _type; }
+            protected override AutomationControlType GetAutomationControlTypeCore() { return _owner.Type; }
 
-            protected override string GetClassNameCore() { return "SyntheticShaped"; }
+            protected override string GetClassNameCore() { return _owner.ClassName; }
         }
 
         /// <summary>An item holding only a speaker, which heads the items after it in a grouped layout.</summary>

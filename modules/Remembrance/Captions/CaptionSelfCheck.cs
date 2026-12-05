@@ -379,6 +379,85 @@ namespace DesktopAICompanion.RemembranceModule
             return read != null && read.Kind == CaptionReadKind.Unreadable && read.Why == why && read.Lines.Count == 0;
         }
 
+        /// <summary>A profile for a Teams-shaped region found by its control type, its AutomationId and, when it is not null, a
+        /// class token, never its Name: items the Groups two levels down, the speaker and the words by position.</summary>
+        private static TeamsCaptionSource.Profile ShapedProfile(string name, UIA.ControlType type, string automationId, string classToken)
+        {
+            return new TeamsCaptionSource.Profile
+            {
+                Name = name,
+                ContainerType = type,
+                ContainerAutomationId = automationId,
+                ContainerClassToken = classToken,
+                ItemType = UIA.ControlType.Group,
+                ItemDepth = 2,
+                SpeakerIndex = 0,
+                TextIndex = 1,
+            };
+        }
+
+        /// <summary>
+        /// The Teams-shaped region at index 0 of <paramref name="teams"/> set back to a Group marked by
+        /// <see cref="SyntheticCaptionsWindow.LiveId"/> holding <paramref name="live"/>, held by a source with
+        /// <paramref name="held"/>, then changed by <paramref name="reshape"/> on the same element (sentinel rows in it) and
+        /// read again at 1 s on the source's fake clock. True when the held read was the live line, the element kept its
+        /// RuntimeId (found after by <paramref name="idAfter"/>), the new rows parse under <paramref name="witness"/>, and the
+        /// read at 1 s is "none showing" with no sentinel text.
+        /// </summary>
+        private static bool HeldThenReshaped(SyntheticCaptionsWindow teams, TeamsCaptionSource.Profile held, Action reshape,
+            TeamsCaptionSource.Profile witness, string idAfter, string live, string sentinel, out string said)
+        {
+            teams.ReshapeTeamsRegion(0, System.Windows.Automation.Peers.AutomationControlType.Group, SyntheticCaptionsWindow.LiveId,
+                "Live Captions", "SyntheticShaped dp-synthetic-live-class", "Casey", live);
+            TimeSpan now = TimeSpan.Zero;
+            var source = new TeamsCaptionSource(WindowsOf(teams), new[] { held }, TeamsCaptionSource.LocateEvery,
+                delegate { return false; }, delegate { return now; });
+            CaptionRead before = ReadOnPool(source);
+            string idBefore = RuntimeKeyOf(teams.Element(), SyntheticCaptionsWindow.LiveId);
+            reshape();
+            string sameId = RuntimeKeyOf(teams.Element(), idAfter);
+            CaptionRead refilled = ReadOnPool(new TeamsCaptionSource(WindowsOf(teams), new[] { witness }, TimeSpan.Zero));
+            now = TimeSpan.FromSeconds(1);
+            CaptionRead after = ReadOnPool(source);
+            bool sameElement = idBefore.Length > 0 && idBefore == sameId;
+            said = "at 1 s " + Describe(after) + "; before " + Describe(before) + "; WITNESS the same element " + sameElement +
+                   ", its new rows parse under a profile naming the new value: " + Describe(refilled);
+            return OneLine(before, live) && sameElement && OneLine(refilled, sentinel) &&
+                   after != null && after.Kind == CaptionReadKind.NoneShowing && !after.Lines.Any(l => l.Text == sentinel);
+        }
+
+        /// <summary>
+        /// A source holding <paramref name="window"/>'s region, then reading with every window's RuntimeId read through
+        /// <paramref name="runtimeId"/> (<see cref="TeamsCaptionSource.WindowRuntimeIdForDiagnostics"/>): at 1 s, and at 2 s
+        /// after the region is taken out of the window. True when both reads searched: the region read at 1 s, and "none
+        /// showing" at 2 s, where a held read would have the element WPF keeps answering for, with no children.
+        /// </summary>
+        private static bool UnknownWindowSearches(SyntheticCaptionsWindow window, TeamsCaptionSource.Profile[] profiles,
+            Func<UIA.AutomationElement, int[]> runtimeId, string held, out string said)
+        {
+            TimeSpan now = TimeSpan.Zero;
+            var source = new TeamsCaptionSource(WindowsOf(window), profiles, TeamsCaptionSource.LocateEvery,
+                delegate { return false; }, delegate { return now; });
+            CaptionRead known = ReadOnPool(source);
+            CaptionRead first, gone;
+            TeamsCaptionSource.WindowRuntimeIdForDiagnostics = runtimeId;
+            try
+            {
+                now = TimeSpan.FromSeconds(1);
+                first = ReadOnPool(source);
+                window.RemoveRegion();
+                now = TimeSpan.FromSeconds(2);
+                gone = ReadOnPool(source);
+            }
+            finally
+            {
+                TeamsCaptionSource.WindowRuntimeIdForDiagnostics = null;
+                window.RestoreRegion();
+            }
+            said = "at 1 s " + Describe(first) + "; at 2 s, the region taken out, " + Describe(gone) + "; held before " + Describe(known);
+            return OneLine(known, held) && OneLine(first, held) && gone != null && gone.Kind == CaptionReadKind.NoneShowing;
+        }
+
         /// <summary>One read with <see cref="TeamsCaptionSource.ElementOnlyCacheForDiagnostics"/> on, so the read of a region
         /// throws (a cache that cannot hand over the region's children).</summary>
         private static CaptionRead ReadWithChildrenWithheld(ICaptionSource source)
@@ -390,9 +469,10 @@ namespace DesktopAICompanion.RemembranceModule
 
         /// <summary>
         /// What a held region may return between searches (marathon-1201, captions-r3), through real UI Automation on
-        /// synthetic windows and the source's fake clock: only while Teams' windows are the ones the search looked in, only
-        /// while the held element is still its profiles' container, and a failure said again until the next search; and
-        /// two profiles that agree on the words of one region but not on its items are ambiguous. Labels start
+        /// synthetic windows and the source's fake clock: only while Teams' windows are the ones the search looked in (and
+        /// never while their identity cannot be told), only while the held element is still its profiles' container (each of
+        /// its control type, AutomationId, Name and class token changed alone), and a failure said again until the next
+        /// search; and two profiles that agree on the words of one region but not on its items are ambiguous. Labels start
         /// "captions reader: held region:" (the last "captions reader: uniqueness:"). Every name and line here is made up.
         /// </summary>
         internal static void RunHeldRegion(Action<string, bool> check)
@@ -451,6 +531,32 @@ namespace DesktopAICompanion.RemembranceModule
                     OneLine(before, Live) && sameElement && OneLine(refilled, Sentinel) &&
                     renamed != null && renamed.Kind == CaptionReadKind.NoneShowing && !renamed.Lines.Any(l => l.Text == Sentinel));
 
+                // (a2, a3, a4) each other container test, changed alone on the same held element: its control type, its
+                // AutomationId, its class token. Each held profile names that property and the AutomationId, never the Name.
+                const string OtherId = "dp-synthetic-other";
+                const string Token = "dp-synthetic-live-class";
+                string said;
+                bool asPane = HeldThenReshaped(teams, ShapedProfile("synthetic-held-type", UIA.ControlType.Group, SyntheticCaptionsWindow.LiveId, null),
+                    delegate { teams.ReshapeTeamsRegion(0, System.Windows.Automation.Peers.AutomationControlType.Pane, SyntheticCaptionsWindow.LiveId,
+                        "Live Captions", "SyntheticShaped " + Token, "Sentinel Speaker", Sentinel); },
+                    ShapedProfile("synthetic-as-pane", UIA.ControlType.Pane, SyntheticCaptionsWindow.LiveId, null), SyntheticCaptionsWindow.LiveId,
+                    Live, Sentinel, out said);
+                check("captions reader: held region: the held element turned into another control type and refilled is never returned as " +
+                      "captions inside the interval: " + said, asPane);
+                bool asOtherId = HeldThenReshaped(teams, ShapedProfile("synthetic-held-id", UIA.ControlType.Group, SyntheticCaptionsWindow.LiveId, null),
+                    delegate { teams.ReshapeTeamsRegion(0, System.Windows.Automation.Peers.AutomationControlType.Group, OtherId,
+                        "Live Captions", "SyntheticShaped " + Token, "Sentinel Speaker", Sentinel); },
+                    ShapedProfile("synthetic-as-other-id", UIA.ControlType.Group, OtherId, null), OtherId, Live, Sentinel, out said);
+                check("captions reader: held region: the held element given another AutomationId and refilled is never returned as captions " +
+                      "inside the interval: " + said, asOtherId);
+                bool asNoToken = HeldThenReshaped(teams, ShapedProfile("synthetic-held-class", UIA.ControlType.Group, SyntheticCaptionsWindow.LiveId, Token),
+                    delegate { teams.ReshapeTeamsRegion(0, System.Windows.Automation.Peers.AutomationControlType.Group, SyntheticCaptionsWindow.LiveId,
+                        "Live Captions", "SyntheticShaped", "Sentinel Speaker", Sentinel); },
+                    ShapedProfile("synthetic-without-token", UIA.ControlType.Group, SyntheticCaptionsWindow.LiveId, "SyntheticShaped"),
+                    SyntheticCaptionsWindow.LiveId, Live, Sentinel, out said);
+                check("captions reader: held region: the held element stripped of its class token and refilled is never returned as captions " +
+                      "inside the interval: " + said, asNoToken);
+
                 // (f1) the held region's window drops out of Teams' windows while its element still answers.
                 TimeSpan fNow = TimeSpan.Zero;
                 SyntheticCaptionsWindow[] fShown = { heldWindow };
@@ -475,9 +581,14 @@ namespace DesktopAICompanion.RemembranceModule
                 gShown = new[] { heldWindow, otherWindow };
                 gNow = TimeSpan.FromSeconds(1);
                 CaptionRead added = ReadOnPool(joined);
+                // ...and the read after it, the windows now unchanged, inside the interval: the search at the change dropped the
+                // held region, so this is that search's outcome again, never the old region's lines.
+                gNow = TimeSpan.FromSeconds(2);
+                CaptionRead stillTwo = ReadOnPool(joined);
                 check("captions reader: held region: a window holding a second captions region, added while one is held, makes that same read " +
-                      "ambiguous with no lines: at 1 s " + Describe(added) + "; held before " + Describe(gHeld),
-                    OneLine(gHeld, Held) && IsAmbiguous(added));
+                      "ambiguous with no lines, and the read after it inside the interval too: at 1 s " + Describe(added) + "; at 2 s " +
+                      Describe(stillTwo) + "; held before " + Describe(gHeld),
+                    OneLine(gHeld, Held) && IsAmbiguous(added) && IsAmbiguous(stillTwo));
 
                 // (c1) a search that throws (here the read of the one region it found): said again inside the interval, then
                 // the next search reads the region.
@@ -529,6 +640,16 @@ namespace DesktopAICompanion.RemembranceModule
                       "after it inside the interval: " + Describe(eAfter) + "; the failed search " + Describe(eThrown) + "; the next " + Describe(eNone),
                     FailedWith(eThrown, "InvalidOperationException") && eNone != null && eNone.Kind == CaptionReadKind.NoneShowing &&
                     eAfter != null && eAfter.Kind == CaptionReadKind.NoneShowing);
+
+                // (g1, g2) a window identity that cannot be told: every read searches, even twice in a row with the same
+                // unknown set, so a region taken out between two such reads is "none showing", never the held element read
+                // again (WPF keeps answering for it, with no children).
+                bool unreadable = UnknownWindowSearches(heldWindow, one, delegate { throw new UIA.ElementNotAvailableException(); }, Held, out said);
+                check("captions reader: held region: a window whose RuntimeId cannot be read makes every read search at once, never the held " +
+                      "region alone: " + said, unreadable);
+                bool empty = UnknownWindowSearches(heldWindow, one, delegate { return new int[0]; }, Held, out said);
+                check("captions reader: held region: a window whose RuntimeId comes back empty makes every read search at once, never the held " +
+                      "region alone: " + said, empty);
 
                 // (b) the residual case: a second region appearing inside the same set of Teams windows is found at the next
                 // search, within one locate interval, and the held region's lines are returned until then.

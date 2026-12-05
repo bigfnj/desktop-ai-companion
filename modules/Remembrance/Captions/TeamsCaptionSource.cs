@@ -29,21 +29,23 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
     /// several profiles counts once, and only when every one of them parses it to the same lines, the same items (by
     /// RuntimeId) with the same speaker and text in the same order; otherwise it is ambiguous too.
     ///
-    /// BETWEEN SEARCHES, for at most one locate interval, the held region alone is re-read, and only while Teams' windows
-    /// are the ones the search looked in. Every read asks each Teams window for its RuntimeId; a window gone, a window
-    /// added, or a RuntimeId that cannot be read means a full search at once, with the held region and anything else the
-    /// last search established dropped. With the same windows, the held read is one cache request for the held region and
-    /// its descendants, their Names included, and the region's own container properties in that cache are checked again
-    /// against every profile that found it. A region that no longer matches is treated as gone and a full search runs at
-    /// once; its lines are not returned, though the cache request has already brought its descendants' Names into this
-    /// process. With no region held and the same windows, a read inside the interval says again what the last search
-    /// established (none showing, ambiguous, a failure) and fetches nothing from any region. A second matching region that
-    /// appears inside an unchanged set of Teams windows is found at the next search, within one locate interval (5 s), and
-    /// until then the held region's lines are still returned.
+    /// BETWEEN SEARCHES, for at most one locate interval, the held region alone is re-read, and only while Teams' windows,
+    /// as this read found them, are the ones the search looked in. Every read asks each Teams window for its RuntimeId; a
+    /// window gone, a window added, or a RuntimeId that cannot be read or is empty means a full search at once, and the
+    /// search drops the held region and anything else the last search established. With the same windows, the held read is
+    /// one cache request for the held region and its descendants, their Names included, and the region's own container
+    /// properties in that cache are checked again against every profile that found it, by the same tests a search finds a
+    /// container by. A region that no longer matches is treated as gone and a full search runs at once; its lines are not
+    /// returned, though the cache request has already brought its descendants' Names into this process. With no region
+    /// held and the same windows, a read inside the interval says again what the last search established (none showing,
+    /// ambiguous, a failure) and fetches nothing from any region. A second matching region that appears inside an
+    /// unchanged set of Teams windows is found at the next search, within one locate interval (5 s), and until then the
+    /// held region's lines are still returned.
     ///
-    /// A READ THAT FAILS (a search or a held read that throws) is "not readable" with the exception's type, and so is every
-    /// read after it that finds the same windows, until the next search: "none showing" is what only a search that found
-    /// nothing establishes.
+    /// A READ THAT THROWS (any read: taking the window list, reading the windows' identity, a search or a held read) is
+    /// "not readable" with the exception's type, and so is every read after it that finds the same windows, until the next
+    /// search: "none showing" is what only a search establishes, one that found nothing or whose one region was gone (or no
+    /// longer the container) by the time it was read.
     ///
     /// ONE PROFILE SHIPS (marathon-1201): Teams 26304 with captions at the bottom of the meeting window, written from the
     /// owner's selector check in a real meeting, never guessed. A placement, a Teams version or a display language it does
@@ -142,8 +144,9 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
         private Region _held;
         /// <summary>The last search found more than one region (or one its profiles disagree on): said again until the next.</summary>
         private bool _ambiguous;
-        /// <summary>The last search, or a read of the held region since, threw: the read that said so ("not readable" with the
-        /// exception's type), said again until the next search.</summary>
+        /// <summary>A read threw since the last search started (taking the window list, reading the windows' identity, the
+        /// search itself or a read of the held region): the read that said so ("not readable" with the exception's type),
+        /// said again until the next search.</summary>
         private CaptionRead _failed;
         /// <summary>The identity of the windows the last search looked in (<see cref="WindowSet"/>); null before any search
         /// and when it could not be told.</summary>
@@ -212,10 +215,7 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
                 // windows are not exactly those, by RuntimeId, or whose windows' RuntimeIds cannot all be read, searches.
                 string shown = WindowSet(windows);
                 if (shown == null || shown != _searchedWindows)
-                {
-                    _held = null;
                     return Search(windows, shown);
-                }
                 bool due = !_lastLocate.HasValue || Now() - _lastLocate.Value >= _locateEvery;
                 if (_held != null)
                 {
@@ -225,8 +225,8 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
                     // what CONFIRMS AN EMPTY REGION: a provider may keep answering for an element taken out of its window,
                     // with no children rather than an error (WPF does: measured on the self-test's synthetic window), and a
                     // closed captions pane would then read as captions on with nobody talking, for the rest of the meeting.
-                    // Between searches the held region alone is read, and only while it is still its profiles' container
-                    // (ReadRegion).
+                    // Between searches the held region alone is read, and its lines are returned only while it is still its
+                    // profiles' container (ReadRegion).
                     if (!due)
                     {
                         CaptionRead held = ReadRegion(_held);
@@ -241,12 +241,12 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
                         }
                     }
                     // Gone (re-rendered, closed, or no longer the container), or due a search: look again now, everywhere.
-                    _held = null;
+                    // The search drops the held region.
                 }
                 else if (!due)
                 {
-                    // A FAILED SEARCH OR HELD READ IS SAID AGAIN until the next search, ahead of anything else: no search
-                    // since has found the region missing, so "none showing" would be a finding nobody made.
+                    // A READ THAT THREW IS SAID AGAIN until the next search, ahead of anything else: no search since has found
+                    // the region missing, so "none showing" would be a finding nobody made.
                     if (_failed != null) return _failed;
                     return _ambiguous ? Ambiguous() : CaptionRead.NoneShowing();
                 }
@@ -265,13 +265,14 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
         /// <summary>
         /// Every region every profile finds in every window, one per RuntimeId, and the read of it only when exactly one
         /// remains. Two or more are ambiguous before any of them is read, so no caption text is fetched at all. Records the
-        /// windows it looked in (<paramref name="shown"/>, their identity) and drops what the last search established, a
-        /// remembered failure included.
+        /// windows it looked in (<paramref name="shown"/>, their identity) and drops what the last search established, the
+        /// held region and a remembered failure included, for every caller.
         /// </summary>
         private CaptionRead Search(IReadOnlyList<AutomationElement> windows, string shown)
         {
             _lastLocate = Now();
             _searchedWindows = shown;
+            _held = null;
             _ambiguous = false;
             _failed = null;
             var regions = new List<Region>();
@@ -286,7 +287,7 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
                 return Ambiguous();
             }
             CaptionRead read = ReadRegion(regions[0]);
-            if (read == null) return CaptionRead.NoneShowing();   // gone between the search and the read
+            if (read == null) return CaptionRead.NoneShowing();   // gone, or no longer the container, between the search and the read
             if (IsAmbiguous(read)) _ambiguous = true;
             else _held = regions[0];
             return read;
@@ -312,20 +313,26 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
         }
 
         /// <summary>The identity of a set of windows: their RuntimeIds, each once, in order, joined. Null when any window's
-        /// RuntimeId cannot be read or is empty: an unknown set, which matches no set, itself included.</summary>
+        /// RuntimeId cannot be read or is empty: an unknown set, which matches no set, itself included. The RuntimeId is the
+        /// only thing read from a window here.</summary>
         private static string WindowSet(IReadOnlyList<AutomationElement> windows)
         {
             var ids = new SortedSet<string>(StringComparer.Ordinal);
             foreach (AutomationElement shown in windows)
             {
                 int[] id;
-                try { id = shown.GetRuntimeId(); }
+                try { id = WindowRuntimeIdForDiagnostics != null ? WindowRuntimeIdForDiagnostics(shown) : shown.GetRuntimeId(); }
                 catch (ElementNotAvailableException) { return null; }
                 if (id == null || id.Length == 0) return null;
                 ids.Add(string.Join(".", id));
             }
             return string.Join(" ", ids);
         }
+
+        /// <summary>Test seam: a window's RuntimeId as <see cref="WindowSet"/> reads it, in place of GetRuntimeId, so the
+        /// self-test can make it throw ElementNotAvailableException or come back empty, which a live window's does not.
+        /// Null in the shipped module.</summary>
+        internal static Func<AutomationElement, int[]> WindowRuntimeIdForDiagnostics;
 
         private static CaptionRead Ambiguous() { return CaptionRead.Unreadable(CaptionRead.AmbiguousWhy, ""); }
 
@@ -334,7 +341,6 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
             return read.Kind == CaptionReadKind.Unreadable && read.Why == CaptionRead.AmbiguousWhy;
         }
 
-        /// <summary>The top-level windows of every ms-teams process, through UI Automation's root.</summary>
         /// <summary>Whether any ms-teams process runs.</summary>
         internal static bool TeamsRunning()
         {
@@ -343,6 +349,7 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
             return processes.Length > 0;
         }
 
+        /// <summary>The top-level windows of every ms-teams process, through UI Automation's root.</summary>
         internal static IReadOnlyList<AutomationElement> TeamsWindows()
         {
             var windows = new List<AutomationElement>();
@@ -369,11 +376,9 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
         {
             var found = new List<AutomationElement>();
             var conditions = new List<Condition>();
-            if (profile.ContainerType != null) conditions.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, profile.ContainerType));
-            if (!string.IsNullOrEmpty(profile.ContainerAutomationId))
-                conditions.Add(new PropertyCondition(AutomationElement.AutomationIdProperty, profile.ContainerAutomationId));
-            if (!string.IsNullOrEmpty(profile.ContainerName))
-                conditions.Add(new PropertyCondition(AutomationElement.NameProperty, profile.ContainerName));
+            // The same tests as the held region's re-check (IsContainer): both take them from ContainerTests.
+            foreach (KeyValuePair<AutomationProperty, object> test in ContainerTests(profile))
+                conditions.Add(new PropertyCondition(test.Key, test.Value));
             if (conditions.Count == 0) return found;   // a profile that names nothing would match everything
             Condition condition = conditions.Count == 1 ? conditions[0] : new AndCondition(conditions.ToArray());
             foreach (AutomationElement candidate in window.FindAll(TreeScope.Descendants, condition))
@@ -382,17 +387,28 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
             return found;
         }
 
+        /// <summary>The property tests that make an element a profile's container, besides the class token: the control type,
+        /// the AutomationId and the Name, each only where the profile names it. ONE LIST for Locate's search condition and
+        /// the held region's re-check (<see cref="IsContainer"/>), so a property added here reaches both.</summary>
+        private static List<KeyValuePair<AutomationProperty, object>> ContainerTests(Profile profile)
+        {
+            var tests = new List<KeyValuePair<AutomationProperty, object>>();
+            if (profile.ContainerType != null)
+                tests.Add(new KeyValuePair<AutomationProperty, object>(AutomationElement.ControlTypeProperty, profile.ContainerType));
+            if (!string.IsNullOrEmpty(profile.ContainerAutomationId))
+                tests.Add(new KeyValuePair<AutomationProperty, object>(AutomationElement.AutomationIdProperty, profile.ContainerAutomationId));
+            if (!string.IsNullOrEmpty(profile.ContainerName))
+                tests.Add(new KeyValuePair<AutomationProperty, object>(AutomationElement.NameProperty, profile.ContainerName));
+            return tests;
+        }
+
         /// <summary>Whether a cached element is still this profile's container, by the tests <see cref="Locate"/> found it
-        /// by: the control type, the AutomationId and the Name each equal to the profile's where it names them (exactly, as
-        /// the search's property conditions compare), and the class token through <see cref="HasContainerClass"/>.</summary>
+        /// by: each of <see cref="ContainerTests"/> equal on the cached value (exactly, as the search's property conditions
+        /// compare), and the class token through <see cref="HasContainerClass"/>.</summary>
         private static bool IsContainer(AutomationElement cached, Profile profile)
         {
-            if (profile.ContainerType != null && !Equals(cached.GetCachedPropertyValue(AutomationElement.ControlTypeProperty), profile.ContainerType))
-                return false;
-            if (!string.IsNullOrEmpty(profile.ContainerAutomationId) && Cached(cached, AutomationElement.AutomationIdProperty) != profile.ContainerAutomationId)
-                return false;
-            if (!string.IsNullOrEmpty(profile.ContainerName) && Cached(cached, AutomationElement.NameProperty) != profile.ContainerName)
-                return false;
+            foreach (KeyValuePair<AutomationProperty, object> test in ContainerTests(profile))
+                if (!Equals(cached.GetCachedPropertyValue(test.Key, true), test.Value)) return false;
             return HasContainerClass(profile, delegate { return Cached(cached, AutomationElement.ClassNameProperty); });
         }
 
