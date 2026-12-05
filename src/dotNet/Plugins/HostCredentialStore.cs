@@ -149,7 +149,8 @@ namespace DesktopAICompanion.Plugins
             if (!declared) { reason = "not-declared"; return HostCredentialState.Denied; }
             // A grants record that cannot be read, or is damaged, is Unavailable and never "not allowed" (the independent
             // review's P2-1): read as not allowed, a module with no old token would run its calls on Claude Code's own
-            // sign-in, another account than the one the user saved a token for.
+            // sign-in, another account than the one the user saved a token for. So is a revocations file that cannot be read,
+            // and an Allow an uninstall has revoked and not yet forgotten is not allowed (N-audit-1201-F-C07; IsGranted).
             bool readable;
             bool granted = IsGranted(_directory, moduleId, out readable);
             if (!readable) { reason = "grants-unreadable"; return HostCredentialState.Unavailable; }
@@ -672,6 +673,26 @@ namespace DesktopAICompanion.Plugins
         // reads only the grants, and this list only decides whether the start question is asked.
         private const string NotAskedMember = "claudeCodeSignInNotAsked";
 
+        // ---- the revocations (N-audit-1201-F-C07, the review's first point) ----
+        //
+        // An uninstall forgets the removed module's answer, and that forget can fail: grants.json held by another program, a
+        // write refused, a process ended between the removal and the forget. Until it lands, the answer is still in the record,
+        // and a module installed later under the same id would read it as its own. So BEFORE an uninstall removes anything
+        // (PendingModuleRemovals, under the removal marker's lease), its revocation is recorded HERE, in a file of its own
+        // beside grants.json, one entry per module id with a generation of its own: {"schema":1,"claudeCodeSignIn":
+        // {"aibrain":"<32 hex>"}}. While an entry stands, that id's answer counts for nothing (IsGranted, IsNotAsked and the
+        // store's gate read it as unanswered: fail closed), unless the user answered AFTER the revocation was recorded:
+        // Record writes, beside such an answer, the generation it was given over ("claudeCodeSignInAnsweredOver" in
+        // grants.json). Every start finishes the outstanding entries (CompleteRevocations): an answer given over the entry's
+        // generation is the user's later decision and stays; any other answer for the id is forgotten; then the entry goes. A
+        // file of its own so an uninstall is not held up by a grants.json another program holds, and so the entry survives a
+        // grants.json that cannot be rewritten. Written under the grants' own lock, so a Record and a completion never
+        // interleave.
+        internal const string RevocationsFileName = "sign-in-revocations.json";
+        private const string AnsweredOverMember = "claudeCodeSignInAnsweredOver";
+
+        private static string RevocationsPath(string directory) { return Path.Combine(directory ?? "", RevocationsFileName); }
+
         /// <summary>
         /// Both lists of grants.json, told apart three ways (the independent review's P2-1 and P3-15): no file is an empty
         /// record; a file that could not be read now, or that is damaged, is NO answer at all (false), never an empty list.
@@ -680,8 +701,17 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         private static bool TryReadAnswers(string directory, out List<string> grants, out List<string> notAsked)
         {
+            Dictionary<string, string> answeredOver;
+            return TryReadAnswers(directory, out grants, out notAsked, out answeredOver);
+        }
+
+        /// <summary>As above, with the generation of the revocation each answer was given over (N-audit-1201-F-C07), by id.</summary>
+        private static bool TryReadAnswers(string directory, out List<string> grants, out List<string> notAsked,
+            out Dictionary<string, string> answeredOver)
+        {
             grants = new List<string>();
             notAsked = new List<string>();
+            answeredOver = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string text;
             FileRead read = TryReadShared(GrantsPath(directory), out text);
             if (read == FileRead.Missing) return true;
@@ -690,9 +720,254 @@ namespace DesktopAICompanion.Plugins
             {
                 var o = JsonNode.Parse(text) as JsonObject;
                 if (o == null || o["schema"] == null || o["schema"].GetValue<int>() != Schema) return false;
-                return ReadIds(o[GrantsMember], grants) && ReadIds(o[NotAskedMember], notAsked);
+                return ReadIds(o[GrantsMember], grants) && ReadIds(o[NotAskedMember], notAsked) &&
+                       ReadGenerations(o[AnsweredOverMember], answeredOver);
             }
             catch { return false; }
+        }
+
+        /// <summary>An object of id to generation, as the revocations and the answered-over map hold it; true for none.</summary>
+        private static bool ReadGenerations(JsonNode node, Dictionary<string, string> generations)
+        {
+            if (node == null) return true;
+            var map = node as JsonObject;
+            if (map == null) return false;
+            foreach (KeyValuePair<string, JsonNode> entry in map)
+            {
+                string id = (entry.Key ?? "").Trim();
+                string generation = entry.Value == null ? "" : (entry.Value.GetValue<string>() ?? "").Trim();
+                if (id.Length == 0 || generation.Length == 0) return false;
+                generations[id] = generation;
+            }
+            return true;
+        }
+
+        private static JsonObject WriteGenerations(Dictionary<string, string> generations)
+        {
+            var map = new JsonObject();
+            foreach (KeyValuePair<string, string> entry in generations) map[entry.Key.ToLowerInvariant()] = entry.Value;
+            return map;
+        }
+
+        /// <summary>The outstanding revocations, by id: no file is none; a file that could not be read now, or that is damaged,
+        /// is false, and every caller then fails closed (the gate answers Unavailable, a Record and an uninstall refuse).</summary>
+        private static bool TryReadRevocations(string directory, out Dictionary<string, string> revocations)
+        {
+            revocations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string text;
+            FileRead read = TryReadShared(RevocationsPath(directory), out text);
+            if (read == FileRead.Missing) return true;
+            if (read != FileRead.Read) return false;   // held by another program, or access refused: no answer
+            try
+            {
+                var o = JsonNode.Parse(text) as JsonObject;
+                if (o == null || o["schema"] == null || o["schema"].GetValue<int>() != Schema) return false;
+                return ReadGenerations(o[GrantsMember], revocations);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Whether an answer for <paramref name="id"/> counts: no revocation of it stands, or the answer was given over
+        /// the one that does (N-audit-1201-F-C07).</summary>
+        private static bool AnswerCounts(string id, Dictionary<string, string> revocations, Dictionary<string, string> answeredOver)
+        {
+            string revoked, over;
+            if (!revocations.TryGetValue(id, out revoked)) return true;
+            return answeredOver.TryGetValue(id, out over) && string.Equals(over, revoked, StringComparison.Ordinal);
+        }
+
+        /// <summary>The record's answers for one id as they COUNT: both files read, and an answer under an outstanding
+        /// revocation it was not given over read as no answer (N-audit-1201-F-C07). False when either file cannot be read.</summary>
+        private static bool TryReadCountedAnswer(string directory, string id, out bool granted, out bool notAsked)
+        {
+            granted = false;
+            notAsked = false;
+            List<string> grants, declined;
+            Dictionary<string, string> answeredOver, revocations;
+            if (!TryReadAnswers(directory, out grants, out declined, out answeredOver)) return false;
+            if (!TryReadRevocations(directory, out revocations)) return false;
+            if (!AnswerCounts(id, revocations, answeredOver)) return true;
+            granted = Contains(grants, id);
+            notAsked = Contains(declined, id);
+            return true;
+        }
+
+        /// <summary>The grants' lock, which every write of grants.json and of the revocations takes (N-audit-1201-F-C07).</summary>
+        private static IDisposable GrantsLock(string directory)
+        {
+            string path = GrantsPath(directory);
+            return CrossSessionLock.TryAcquire(CrossSessionLock.BuildGlobalMutexName("credential-grants", path), path, LockTimeoutMilliseconds);
+        }
+
+        private static bool WriteWithRetries(string path, string json)
+        {
+            bool written = false;
+            for (int attempt = 1; attempt <= RecordAttempts && !written; attempt++)
+            {
+                written = AtomicFile.TryWriteAllText(path, json, null);
+                if (!written && attempt < RecordAttempts) Thread.Sleep(RecordRetryDelay);
+            }
+            return written;
+        }
+
+        private static string GrantsJson(List<string> grants, List<string> declined, Dictionary<string, string> answeredOver)
+        {
+            var grantList = new JsonArray();
+            foreach (string g in grants) grantList.Add(JsonValue.Create(g));
+            var declinedList = new JsonArray();
+            foreach (string g in declined) declinedList.Add(JsonValue.Create(g));
+            var o = new JsonObject { ["schema"] = Schema, [GrantsMember] = grantList, [NotAskedMember] = declinedList };
+            if (answeredOver.Count > 0) o[AnsweredOverMember] = WriteGenerations(answeredOver);
+            return o.ToJsonString();
+        }
+
+        /// <summary>
+        /// Record a revocation of each of <paramref name="moduleIds"/>' answers, each with a new generation, before an uninstall
+        /// removes anything (N-audit-1201-F-C07). One write of the revocations file, under the grants' lock, with the record's
+        /// three tries. False, with nothing written, when the lock cannot be had, the file cannot be read (rewriting it would
+        /// drop what it holds) or the write fails: the uninstall then does not run this start and stays marked.
+        /// </summary>
+        internal static bool RecordRevocations(string directory, IEnumerable<string> moduleIds, Action<string> log)
+        {
+            if (string.IsNullOrWhiteSpace(directory)) return false;
+            var ids = new List<string>();
+            foreach (string moduleId in moduleIds ?? new string[0])
+            {
+                string id = (moduleId ?? "").Trim();
+                if (id.Length > 0 && !Contains(ids, id)) ids.Add(id);
+            }
+            if (ids.Count == 0) return true;
+            try
+            {
+                System.IO.Directory.CreateDirectory(directory);
+                using (IDisposable lease = GrantsLock(directory))
+                {
+                    if (lease == null) { log?.Invoke("the record of sign-in answers to forget could not be locked"); return false; }
+                    Dictionary<string, string> revocations;
+                    if (!TryReadRevocations(directory, out revocations))
+                    {
+                        log?.Invoke("the record of sign-in answers to forget could not be read, so it was left as it was");
+                        return false;
+                    }
+                    foreach (string id in ids) revocations[id] = Guid.NewGuid().ToString("N");
+                    var o = new JsonObject { ["schema"] = Schema, [GrantsMember] = WriteGenerations(revocations) };
+                    if (!WriteWithRetries(RevocationsPath(directory), o.ToJsonString()))
+                    {
+                        log?.Invoke("the record of sign-in answers to forget could not be written");
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke("the record of sign-in answers to forget could not be updated (" + ex.GetType().Name + ")");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Finish every outstanding revocation (N-audit-1201-F-C07), at every start before any module loads: under the grants'
+        /// lock, an answer the user gave over the revocation's generation stays (their later decision); every other answer for
+        /// the id goes from grants.json; then the entries go from the revocations file. Nothing is done while either file
+        /// cannot be read, and an entry stays until grants.json holds no answer of the id's that it was not given over, so a
+        /// write that fails anywhere is finished at a later start. Can only take an answer away, never give one. Returns how
+        /// many revocations still stand (0 when none were outstanding), or -1 when that could not be read.
+        /// </summary>
+        internal static int CompleteRevocations(string directory, Action<string> log)
+        {
+            if (string.IsNullOrWhiteSpace(directory)) return 0;
+            // No file, no lock: the common start has nothing outstanding and takes nothing.
+            string probe;
+            if (TryReadShared(RevocationsPath(directory), out probe) == FileRead.Missing) return 0;
+            try
+            {
+                using (IDisposable lease = GrantsLock(directory))
+                {
+                    if (lease == null) { log?.Invoke("the sign-in answers of uninstalled modules were not forgotten this start: the record could not be locked"); return -1; }
+                    Dictionary<string, string> revocations;
+                    if (!TryReadRevocations(directory, out revocations))
+                    {
+                        log?.Invoke("the record of sign-in answers to forget could not be read; it is tried again at the next start");
+                        return -1;
+                    }
+                    if (revocations.Count == 0)
+                    {
+                        try { File.Delete(RevocationsPath(directory)); } catch { }
+                        return 0;
+                    }
+                    List<string> grants, declined;
+                    Dictionary<string, string> answeredOver;
+                    if (!TryReadAnswers(directory, out grants, out declined, out answeredOver))
+                    {
+                        log?.Invoke("the sign-in answers of " + string.Join(", ", revocations.Keys) + " could not be forgotten now (the " +
+                            "grants record could not be read); they count for nothing until they are, at a later start");
+                        return revocations.Count;
+                    }
+                    bool changed = false;
+                    var finished = new List<string>();
+                    foreach (KeyValuePair<string, string> revocation in revocations)
+                    {
+                        string id = revocation.Key;
+                        Predicate<string> same = delegate (string g) { return string.Equals(g, id, StringComparison.OrdinalIgnoreCase); };
+                        string over;
+                        bool decidedSince = answeredOver.TryGetValue(id, out over) && string.Equals(over, revocation.Value, StringComparison.Ordinal);
+                        if (!decidedSince)
+                        {
+                            int dropped = grants.RemoveAll(same);
+                            dropped += declined.RemoveAll(same);
+                            if (dropped > 0)
+                            {
+                                changed = true;
+                                log?.Invoke("credentials: claude-code-signin answer forgotten ('" + id + "' was uninstalled)");
+                            }
+                        }
+                        else log?.Invoke("credentials: the answer given for '" + id + "' after its uninstall is kept");
+                        if (answeredOver.Remove(id)) changed = true;
+                        finished.Add(id);
+                    }
+                    if (changed && !WriteWithRetries(GrantsPath(directory), GrantsJson(grants, declined, answeredOver)))
+                    {
+                        log?.Invoke("the sign-in answers of " + string.Join(", ", finished) + " could not be forgotten now (the grants " +
+                            "record could not be written); they count for nothing until they are, at a later start");
+                        return revocations.Count;
+                    }
+                    foreach (string id in finished) revocations.Remove(id);
+                    bool cleared;
+                    if (revocations.Count == 0)
+                    {
+                        try { File.Delete(RevocationsPath(directory)); cleared = true; }
+                        catch { cleared = false; }
+                    }
+                    else cleared = WriteWithRetries(RevocationsPath(directory),
+                        new JsonObject { ["schema"] = Schema, [GrantsMember] = WriteGenerations(revocations) }.ToJsonString());
+                    if (!cleared)
+                        log?.Invoke("the record of sign-in answers to forget could not be cleared; the forgets are done, and are " +
+                            "finished again at the next start");
+                    return cleared ? revocations.Count : finished.Count + revocations.Count;
+                }
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke("the sign-in answers of uninstalled modules were not forgotten this start (" + ex.GetType().Name + ")");
+                return -1;
+            }
+        }
+
+        /// <summary>--module-host-selftest: whether grants.json itself lists an Allow for <paramref name="moduleId"/>, revocations
+        /// aside (what a forget removes), null when it cannot be read.</summary>
+        internal static bool? IsGrantRecordedForSelfTest(string directory, string moduleId)
+        {
+            List<string> grants, declined;
+            if (!TryReadAnswers(directory, out grants, out declined)) return null;
+            return Contains(grants, (moduleId ?? "").Trim());
+        }
+
+        /// <summary>--module-host-selftest: the revocations standing, by id, or null when the file cannot be read.</summary>
+        internal static Dictionary<string, string> RevocationsForSelfTest(string directory)
+        {
+            Dictionary<string, string> revocations;
+            return TryReadRevocations(directory, out revocations) ? revocations : null;
         }
 
         private static bool ReadIds(JsonNode node, List<string> ids)
@@ -723,44 +998,39 @@ namespace DesktopAICompanion.Plugins
             return IsGranted(directory, moduleId, out readable);
         }
 
-        /// <param name="readable">False when grants.json is there and could not be read now, or is damaged: no answer.</param>
+        /// <param name="readable">False when grants.json or the revocations file is there and could not be read now, or is
+        /// damaged: no answer.</param>
+        /// <remarks>An Allow under an outstanding revocation it was not given over reads as NOT granted (N-audit-1201-F-C07):
+        /// the uninstall that recorded the revocation has not finished forgetting it, and a module installed since under the
+        /// same id must not inherit it. The store's gate, the Modules row and the start question all read this.</remarks>
         internal static bool IsGranted(string directory, string moduleId, out bool readable)
         {
             readable = true;
             string id = (moduleId ?? "").Trim();
             if (id.Length == 0 || string.IsNullOrWhiteSpace(directory)) return false;
-            List<string> grants, notAsked;
-            readable = TryReadAnswers(directory, out grants, out notAsked);
-            return readable && Contains(grants, id);
+            bool granted, notAsked;
+            readable = TryReadCountedAnswer(directory, id, out granted, out notAsked);
+            return readable && granted;
         }
 
         /// <summary>Whether the user answered no for <paramref name="moduleId"/> (Don't ask again, or Revoke sign-in), so the
-        /// start question is not asked for it.</summary>
+        /// start question is not asked for it. Under an outstanding revocation it was not given over, no (N-audit-1201-F-C07).</summary>
         internal static bool IsNotAsked(string directory, string moduleId)
         {
             string id = (moduleId ?? "").Trim();
             if (id.Length == 0 || string.IsNullOrWhiteSpace(directory)) return false;
-            List<string> grants, notAsked;
-            return TryReadAnswers(directory, out grants, out notAsked) && Contains(notAsked, id);
+            bool granted, notAsked;
+            return TryReadCountedAnswer(directory, id, out granted, out notAsked) && notAsked;
         }
 
-        /// <summary>Whether the record holds any answer for <paramref name="moduleId"/>, an Allow or a recorded no, from ONE read;
-        /// null when grants.json is there and could not be read now, or is damaged: no answer either way. What an uninstall's
-        /// forget asks first (N-audit-1201-F-C07), where IsGranted and IsNotAsked answered false for an unreadable record alike.</summary>
-        internal static bool? HasAnswer(string directory, string moduleId)
-        {
-            string id = (moduleId ?? "").Trim();
-            if (id.Length == 0 || string.IsNullOrWhiteSpace(directory)) return false;
-            List<string> grants, notAsked;
-            if (!TryReadAnswers(directory, out grants, out notAsked)) return null;
-            return Contains(grants, id) || Contains(notAsked, id);
-        }
-
-        /// <summary>Whether grants.json can be read now (missing counts): the start question asks nothing while it cannot.</summary>
+        /// <summary>Whether grants.json and the revocations file can be read now (missing counts): the start question asks
+        /// nothing while either cannot, since an Allow pressed then could not be recorded (Record reads both).</summary>
         internal static bool AnswersReadable(string directory)
         {
             List<string> grants, notAsked;
-            return !string.IsNullOrWhiteSpace(directory) && TryReadAnswers(directory, out grants, out notAsked);
+            Dictionary<string, string> revocations;
+            return !string.IsNullOrWhiteSpace(directory) && TryReadAnswers(directory, out grants, out notAsked) &&
+                   TryReadRevocations(directory, out revocations);
         }
 
         /// <summary>Record the user's Allow (<paramref name="allowed"/> true) or Revoke for one module; false when the record
@@ -800,13 +1070,14 @@ namespace DesktopAICompanion.Plugins
             {
                 System.IO.Directory.CreateDirectory(directory);
                 string path = GrantsPath(directory);
-                using (IDisposable lease = CrossSessionLock.TryAcquire(CrossSessionLock.BuildGlobalMutexName("credential-grants", path), path, LockTimeoutMilliseconds))
+                using (IDisposable lease = GrantsLock(directory))
                 {
                     if (lease == null) return false;
                     List<string> grants, declined;
+                    Dictionary<string, string> answeredOver;
                     // A record that cannot be read now, or is damaged, is kept as it is and the answer refused: rewriting it
                     // from what could be read would drop every other module's answer (P3-15).
-                    if (!TryReadAnswers(directory, out grants, out declined))
+                    if (!TryReadAnswers(directory, out grants, out declined, out answeredOver))
                     {
                         if (log != null) try { log(id, "credentials: the answer was not recorded: grants.json could not be read"); } catch { }
                         return false;
@@ -814,21 +1085,25 @@ namespace DesktopAICompanion.Plugins
                     Predicate<string> same = delegate (string g) { return string.Equals(g, id, StringComparison.OrdinalIgnoreCase); };
                     grants.RemoveAll(same);
                     declined.RemoveAll(same);
+                    answeredOver.Remove(id);
                     if (granted) grants.Add(id.ToLowerInvariant());
                     if (notAsked) declined.Add(id.ToLowerInvariant());
-                    var grantList = new JsonArray();
-                    foreach (string g in grants) grantList.Add(JsonValue.Create(g));
-                    var declinedList = new JsonArray();
-                    foreach (string g in declined) declinedList.Add(JsonValue.Create(g));
-                    var o = new JsonObject { ["schema"] = Schema, [GrantsMember] = grantList, [NotAskedMember] = declinedList };
-                    string json = o.ToJsonString();
-                    bool written = false;
-                    for (int attempt = 1; attempt <= RecordAttempts && !written; attempt++)
+                    // AN ANSWER GIVEN OVER AN OUTSTANDING REVOCATION (N-audit-1201-F-C07) carries that revocation's generation,
+                    // so it counts at once and the start that finishes the revocation keeps it: the user's explicit decision,
+                    // made after the uninstall was recorded, supersedes it. A revocations file that cannot be read refuses the
+                    // answer, as an unreadable grants.json does: it could hold one the answer must be given over.
+                    if (granted || notAsked)
                     {
-                        written = AtomicFile.TryWriteAllText(path, json, null);
-                        if (!written && attempt < RecordAttempts) Thread.Sleep(RecordRetryDelay);
+                        Dictionary<string, string> revocations;
+                        if (!TryReadRevocations(directory, out revocations))
+                        {
+                            if (log != null) try { log(id, "credentials: the answer was not recorded: the record of sign-in answers to forget could not be read"); } catch { }
+                            return false;
+                        }
+                        string revoked;
+                        if (revocations.TryGetValue(id, out revoked)) answeredOver[id] = revoked;
                     }
-                    if (!written) return false;
+                    if (!WriteWithRetries(path, GrantsJson(grants, declined, answeredOver))) return false;
                 }
                 if (log != null) try { log(id, "credentials: " + line); } catch { }
                 return true;

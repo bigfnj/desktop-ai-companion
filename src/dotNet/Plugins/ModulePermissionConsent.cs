@@ -85,13 +85,18 @@ namespace DesktopAICompanion.Plugins
             // a yes is the user's grant of it (ModulesPaneControl.ConfirmUpdatePermissions records it). The sentence about
             // the rest keeps its words when that flag is not asked for, and names "the others" when it is.
             bool signIn = (added & ModulePermissions.ClaudeCodeSignIn) == ModulePermissions.ClaudeCodeSignIn;
-            string body = name + " v" + (version ?? "?") + " is asking for access it did not have before:"
+            // Names this app cannot name are never "new" or "old" (UnknownToDisclose): with none of the known flags new, the
+            // opening says only that the build declares them.
+            string opening = added == ModulePermissions.None && unknownAdded > 0
+                ? " declares permissions this version of the app cannot name:"
+                : " is asking for access it did not have before:";
+            string body = name + " v" + (version ?? "?") + opening
                           + Environment.NewLine + Environment.NewLine
                           + "    " + Listed(added, unknownAdded)
                           + Environment.NewLine + Environment.NewLine;
             if (signIn)
                 body += SignInGrantSentence(name) + Environment.NewLine + Environment.NewLine;
-            body += Enforcement(name + " v" + (version ?? "?"), added, signIn, unknownAdded);
+            body += Enforcement(name + " v" + (version ?? "?"), added, signIn, unknownAdded, true);
             return body + (signIn ? "Update, and allow it?" : "Update anyway?");
         }
 
@@ -114,25 +119,21 @@ namespace DesktopAICompanion.Plugins
                 body += "The app enforces ClaudeCodeSignIn: " + name + " gets the shared Claude Code sign-in only while you allow it. " +
                         "Reinstalling allows nothing; an Allow you gave it before still stands, and Revoke sign-in on its row takes it back." +
                         Environment.NewLine + Environment.NewLine;
-            body += Enforcement(build, declared, signIn, unknownDeclared);
+            body += Enforcement(build, declared, signIn, unknownDeclared, false);
             return body + "Reinstall?";
         }
 
         /// <summary>
-        /// How many of <paramref name="offeredUnknown"/>, the names the catalog's entry declares that this app cannot name,
-        /// are new over <paramref name="installed"/> (N-audit-1201-F-C09). A module built against a newer contract keeps such a
-        /// flag in its own Info.Permissions as a bit this app has no name for, one bit per name, so the installed copy's
-        /// unnamed bits are taken as the ones already seen; only names beyond them are counted. Pure.
+        /// How many permission names an update question discloses for a catalog entry that declares
+        /// <paramref name="offeredUnknown"/> names this app cannot name (N-audit-1201-F-C09, the review's third point): ALL of
+        /// them, every time. The installed copy holds such a flag only as a bit this app has no name for, and the catalog
+        /// holds only the name, so nothing ties one to the other: an equal count of each proves nothing, since one new name
+        /// can take the place of a different old one. Subtracting the installed copy's unnamed bits (the first version of
+        /// this) skipped the question on exactly that replacement, and understated a mixed update. Pure.
         /// </summary>
-        internal static int UnknownNewlyRequested(ModulePermissions installed, int offeredUnknown)
+        internal static int UnknownToDisclose(int offeredUnknown)
         {
-            if (offeredUnknown <= 0) return 0;
-            long known = 0;
-            foreach (ModulePermissions flag in Enum.GetValues(typeof(ModulePermissions))) known |= Convert.ToInt64(flag);
-            long unnamed = Convert.ToInt64(installed) & ~known;
-            int seen = 0;
-            for (; unnamed != 0; unnamed &= unnamed - 1) seen++;
-            return Math.Max(0, offeredUnknown - seen);
+            return Math.Max(0, offeredUnknown);
         }
 
         /// <summary>The flags by name, then the count of names this app cannot name, for the indented line of a question and
@@ -151,8 +152,9 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>What the question says about who enforces <paramref name="flags"/>, ClaudeCodeSignIn aside (its own
-        /// sentence comes first): the verbs the host gates as enforced, the rest as statements, and the names it cannot read.</summary>
-        private static string Enforcement(string build, ModulePermissions flags, bool signIn, int unknown)
+        /// sentence comes first): the verbs the host gates as enforced, the rest as statements, and the names it cannot read,
+        /// which an update question (<paramref name="againstInstalled"/>) also says it cannot compare with the installed copy.</summary>
+        private static string Enforcement(string build, ModulePermissions flags, bool signIn, int unknown, bool againstInstalled)
         {
             ModulePermissions enforcedOnVerbs = flags & DesktopAICompanion.Wpf.ModulesPaneControl.EnforcedPermissions & ~ModulePermissions.ClaudeCodeSignIn;
             ModulePermissions declarative = flags & ~DesktopAICompanion.Wpf.ModulesPaneControl.EnforcedPermissions;
@@ -169,6 +171,10 @@ namespace DesktopAICompanion.Plugins
                     : "Nothing in the app enforces these, so they are a statement of what the module does rather than a restriction on what it can do. ";
             if (unknown > 0)
                 text += "This version of the app cannot say what " + (unknown == 1 ? "the one it cannot name allows" : "the ones it cannot name allow") +
+                        (againstInstalled
+                            ? ", or whether the installed copy already had " + (unknown == 1 ? "it" : "them") + ", so it asks about " +
+                              (unknown == 1 ? "it" : "them") + " at every update"
+                            : "") +
                         "; updating the app names " + (unknown == 1 ? "it" : "them") + ". ";
             return text;
         }

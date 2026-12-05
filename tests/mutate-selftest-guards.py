@@ -6075,7 +6075,17 @@ CASES = (
      b"                if (unfinished.Count > 99)\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "the one whose swap fails stays marked alone"),
+     # Declared by marathon-1201 lane w2-hostmods round 2, measured COLLATERAL with these seven and no other: the older
+     # F-B3/F-B4/F-B13 retries (stale at 71ecc188 too) and round 2's swap report (N-audit-1201-F-V02), each of which needs
+     # the unfinished lines written back. The "update:" checks it also fails are in the expected label's own group.
+     ("the one whose swap fails stays marked alone",
+      "F-B13 ALL_UPDATE_TARGETS_CHECKED",
+      "F-B13 MARKER_RETAINS_ORIGINAL_NAMES",
+      "F-B3 INTERRUPTED_UPDATE_RETRIES_RESTORE",
+      "F-B4 UNREADABLE_STAGED_UPDATE_RETRIES",
+      "F-B4 INACCESSIBLE_STAGED_FOLDER_RETRIES",
+      "update-report: a swap that fails at launch is reported for its folder, with the reason, and stays staged",
+      "update-report: WITNESS the next start puts the copy back and applies the update, as the notice says")),
     # IsStaged, the pane's "staged, applies at the next restart" row: both halves of its rule.
     ("feature/modules-update-all: IsStaged answers true for a marked id with no payload",
      PENDING_UPDATES,
@@ -13364,7 +13374,10 @@ CASES = (
      b"            known.Clear(); known.Add(moduleId);\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "WITNESS three ids marked back to back are all in the marker"),
+     # Declared by marathon-1201 lane w2-hostmods round 2, measured COLLATERAL with this one out of the "update:" group
+     # (stale at 71ecc188 too): a mark that clears the marker drops the names the launch cannot apply.
+     ("WITNESS three ids marked back to back are all in the marker",
+      "F-B13 MARKER_RETAINS_ORIGINAL_NAMES")),
 
     # N-modules-update-all-01: the scan stops asking the host question, so the balloon names a too-new update again.
     ("host-runtime: the weekly scan offers an update whose MinHostVersion this host cannot satisfy",
@@ -18614,14 +18627,28 @@ CASES = (
      b'            if (read == FileRead.Unavailable) return true;\n',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "abi180: review: a grants record another program holds reads Unavailable"),
+     # Declared by marathon-1201 lane w2-hostmods round 2, measured COLLATERAL with these five and no other: the Modules
+     # row's two checks (stale since 195bf391 added them over the same reader) and round 2's start that finishes a
+     # revocation over a held grants.json (N-audit-1201-F-C07), which must not take it for an empty record.
+     ("abi180: review: a grants record another program holds reads Unavailable",
+      "audit-host: modules row: a grants record held or damaged is no answer",
+      "final-host: modules row: an unreadable grants record names its file and the ways out",
+      "uninstall-grant: WITNESS the held record kept the grant's line through the start that removed the module",
+      "uninstall-grant: a grant the uninstall could not forget is forgotten at a later start")),
     ("abi180: review: a damaged grants record is rewritten from what could be read",
      os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
-     b'            catch { return false; }\n        }\n\n        private static bool ReadIds(',
-     b'            catch { return true; }\n        }\n\n        private static bool ReadIds(',
+     # Re-pointed by marathon-1201 lane w2-hostmods round 2 (N-audit-1201-F-C07): the reader of grants.json now also reads the
+     # generations answers were given over, and the helper for those follows it.
+     b'            catch { return false; }\n        }\n\n        /// <summary>An object of id to generation',
+     b'            catch { return true; }\n        }\n\n        /// <summary>An object of id to generation',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "abi180: review: a damaged grants record reads Unavailable, is kept byte for byte"),
+     # Declared by marathon-1201 lane w2-hostmods round 2, measured COLLATERAL with these three and no other (stale at
+     # 71ecc188 too: the same catch fed the Modules row and Record there): a damaged record read as empty offers Allow on
+     # the row, and lets an Allow be written over it.
+     ("abi180: review: a damaged grants record reads Unavailable, is kept byte for byte",
+      "audit-host: modules row: a grants record held or damaged is no answer",
+      "abi180: review: an Allow that could not be recorded is said on a second card")),
     ("abi180: review: the gate is not checked again under the lock",
      os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
      b'                if (late.HasValue)\n                {\n                    Log(moduleId, verb + " refused under the lock: "',
@@ -18755,10 +18782,12 @@ CASES = (
      PENDING_REMOVALS,
      # Re-pointed by marathon-1201 lane w2-hostmods (F-C07): the grant loop (ForgetGrants) takes the ids the one read under
      # the lease removed; the mutant reads the marker again for it on the branch where the marker cannot be read.
+     # Re-pointed again by round 2: the grant's revocation is recorded from the one read, and the mutant records it from a
+     # second read on that branch.
      b"                if (log != null) log(UnreadableMarkerLine);\n"
      b"                return new List<string>();\n",
      b"                if (log != null) log(UnreadableMarkerLine);\n"
-     b"                if (grantsDirectory != null) ForgetGrants(grantsDirectory, markerPath, ReadIds(markerPath), log);\n"
+     b"                if (grantsDirectory != null) HostCredentialStore.RecordRevocations(grantsDirectory, ReadIds(markerPath).ConvertAll(IdentityOf), log);\n"
      b"                return new List<string>();\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
@@ -18779,7 +18808,12 @@ CASES = (
      b"                if (onlyModule != null && onlyModule.Length == 0) continue;\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "final-host: store: an Allow recorded for one module is heard by that module alone"),
+     # Declared by marathon-1201 lane w2-hostmods round 2, measured COLLATERAL with these four and no other (CompanionHost.cs
+     # and the four checks are as at 71ecc188): an Allow announced to every module reaches the ones that must hear nothing.
+     ("final-host: store: an Allow recorded for one module is heard by that module alone",
+      "final-host: store: a recorded Allow raises CredentialChanged to that module at the store's current revision",
+      "abi180: store: WITNESS a save after a Remove is taken",
+      "abi180: store: a value no token can be is Refused with the reason")),
 
     # N-followups-01: the pet off Form.TopMost, graded by --hardening-selftest through FormCompanion's z-order seam. No
     # mutant here makes a real activating call: the Designer mutant fails the flag check BEFORE any pet window is made (the
@@ -18937,7 +18971,10 @@ CASES = (
      b'            return granted;\n',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "audit-host: modules row: a grants record held or damaged is no answer"),
+     # Declared by marathon-1201 lane w2-hostmods round 2, measured COLLATERAL with these two and no other (stale at
+     # 71ecc188 too): a held record answered as not allowed gives the row "Not allowed", not the line naming its files.
+     ("audit-host: modules row: a grants record held or damaged is no answer",
+      "final-host: modules row: an unreadable grants record names its file and the ways out")),
     ("audit-host: the Modules row offers Allow over a record it cannot read",
      os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
      b'            if (!granted.HasValue)\n            {\n                button = null;\n',
@@ -32588,7 +32625,11 @@ CASES = (
      b'                string identity = id;\n',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "removal: an uninstalled module's data and grant go only under the identity its removal proved"),
+     # marathon-1201 lane w2-hostmods round 2: the same identity is the one whose sign-in answer is revoked before the
+     # removal (N-audit-1201-F-C07), so the folder's name revoked in its place is caught there too. The other "removal:"
+     # checks this mutant fails are in the expected label's own group.
+     ("removal: an uninstalled module's data and grant go only under the identity its removal proved",
+      "uninstall-grant: the revocation is of the identity the removal proved, never the folder's name")),
     ("lane bl/d r2: removal does not forget the grant of the declared id (N-audit-1106-241)",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
      b'                    if (removed != null && identity != null) removed.Add(identity);   // the grant is forgotten under that id alone\n',
@@ -36889,9 +36930,10 @@ CASES += (
     # label set (the lead's F-A36 precedent); the Unmark writer's lock is the cancel case's alone.
     ("pfhost: F-A33 the update consumer lets the marker lock go before its snapshot again",
      PENDING_UPDATES,
-     # Re-pointed by marathon-1201 lane w2-hostmods: the consumer reports what it did not apply (F-V02).
-     b"            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure);\n",
-     b"            held.Dispose(); ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure);\n",
+     # Re-pointed by marathon-1201 lane w2-hostmods: the consumer reports what it did not apply (F-V02); and by round 2, it
+     # takes the self-test's fault seam (null in the app).
+     b"            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure, faultForSelfTest);\n",
+     b"            held.Dispose(); ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure, faultForSelfTest);\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      ("module updates: the same module queued again while its first swap finishes is applied at the next launch",
@@ -37022,7 +37064,9 @@ CASES += (
      PENDING_UPDATES,
      b"                if (log != null) log(\"the update marker's lock could not be taken (\" + reason + \"); nothing is swapped or swept this launch\");\n"
      b"                return;\n",
-     b"                ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);\n"
+     # Re-pointed by marathon-1201 lane w2-hostmods round 2: the call takes the consumer's report and the self-test's fault
+     # seam, so the mutant builds again (from lane w2-hostmods round 1 on, the four-argument call did not compile).
+     b"                ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure, faultForSelfTest);\n"
      b"                return;\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
@@ -37031,7 +37075,10 @@ CASES += (
      PENDING_REMOVALS,
      b"                if (log != null) log(\"the removal marker's lock could not be taken (\" + reason + \"); nothing is removed this launch, and it is tried again at the next\");\n"
      b"                return new List<string>();\n",
-     b"                return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);\n",
+     # Re-pointed by marathon-1201 lane w2-hostmods round 2: the call takes the grants' directory (N-audit-1201-F-C07), so
+     # the mutant builds.
+     b"                return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure,\n"
+     b"                    grantsDirectory);\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "module markers: a launch whose removal-marker lease cannot be had defers the removal and names the lease file"),
@@ -37562,32 +37609,41 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "update-dll: a staged payload with no module DLL leaves the installed module in place"),
     # F-V02: the launch's failed swap goes to the log only again; graded in both self-tests that read the report.
+    # Re-pointed by round 2 (the review's fifth point): the report is the notice for the state the failure left, and the
+    # round-2 cases that read it (a folder left missing) fail with the round-1 ones.
     ("w2-hostmods: F-V02 a swap that fails at launch is not reported again",
      PENDING_UPDATES,
-     b"                    Report(reportFailure, id, \"The update staged for \" + id + \" could not be applied at this start: \" +\n",
-     b"                    if (id == null) Report(reportFailure, id, \"The update staged for \" + id + \" could not be applied at this start: \" +\n",
+     b"                    Report(reportFailure, id, FailedSwapNotice(modulesRoot, stagingRoot, id, ex));\n",
+     b"                    if (id == null) Report(reportFailure, id, FailedSwapNotice(modulesRoot, stagingRoot, id, ex));\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "update-report: a swap that fails at launch is reported for its folder"),
+     ("update-report: a swap that fails at launch is reported for its folder",
+      "update-report: a swap whose installed copy could not be put back says the module's folder is missing")),
     ("w2-hostmods: F-V02 a swap that fails at launch is not reported again, as the pane sees it",
      PENDING_UPDATES,
-     b"                    Report(reportFailure, id, \"The update staged for \" + id + \" could not be applied at this start: \" +\n",
-     b"                    if (id == null) Report(reportFailure, id, \"The update staged for \" + id + \" could not be applied at this start: \" +\n",
+     b"                    Report(reportFailure, id, FailedSwapNotice(modulesRoot, stagingRoot, id, ex));\n",
+     b"                    if (id == null) Report(reportFailure, id, FailedSwapNotice(modulesRoot, stagingRoot, id, ex));\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      ("update-swap-failed: the launch reports the failed swap of demo",
-      "update-swap-failed: the staged row says why instead of")),
+      "update-swap-failed: the staged row says why instead of",
+      "update-folder-missing: an update notice whose module's folder is gone still has a line of its own")),
     ("w2-hostmods: F-V02 the staged row ignores why its swap failed",
      W2_PANE,
      b"                    Text = updateNotice ?? \"An update is staged and applies at the next restart.\",\n",
      b"                    Text = \"An update is staged and applies at the next restart.\",\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "update-swap-failed: the staged row says why instead of"),
-    # F-C07: a forget that did not happen is not kept for a later start again.
+    # F-C07: a forget that did not happen is not kept for a later start again. Re-pointed by round 2: the forget still to do is
+    # a standing revocation, and the mutant drops it when the grants record cannot be read, as round 1's list was dropped.
     ("w2-hostmods: F-C07 a grant the uninstall could not forget is not kept for a later start",
-     PENDING_REMOVALS,
-     b"                kept.Add(id);\n",
-     b"",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
+     b"                            \"grants record could not be read); they count for nothing until they are, at a later start\");\n"
+     b"                        return revocations.Count;\n",
+     b"                            \"grants record could not be read); they count for nothing until they are, at a later start\");\n"
+     b"                        File.Delete(RevocationsPath(directory));\n"
+     b"                        return 0;\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "uninstall-grant: a grant the uninstall could not forget is forgotten at a later start"),
+     ("uninstall-grant: WITNESS the held record kept the grant's line through the start that removed the module, counting for nothing",
+      "uninstall-grant: a grant the uninstall could not forget is forgotten at a later start")),
     # F-C08: the weekly scan leaves nothing staged out again.
     ("w2-hostmods: F-C08 the weekly scan announces an update already staged again",
      W2_SCAN,
@@ -37628,33 +37684,257 @@ CASES += (
      b"undid the uninstall without a word.\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "uninstall-declined: a declined restart after Uninstall redraws the row with its uninstall line"),
+    # Re-pointed by round 2: the check reads the version of the user's choice, and the round-2 reconfirmation case fails too.
     ("w2-hostmods: F-C04 an update landing after an uninstall confirmed during its download unmarks it again",
      W2_PANE,
-     b"                if (UninstalledMeanwhile(folder, removalPendingAtPress, module, stagedHere)) { stagedHere = null; return; }\n",
+     b"                if (UninstalledMeanwhile(folder, choiceAtPress, module, stagedHere)) { stagedHere = null; redraw = true; return; }\n",
      b"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "uninstall-during-download: an uninstall confirmed while that row's update downloads is kept"),
+     ("uninstall-during-download: an uninstall confirmed while that row's update downloads is kept",
+      "uninstall-reconfirmed: an uninstall confirmed again during the update that would cancel the first one wins")),
     # F-V01: the failed row never asks IsStaged again. Its held button then carries a handler, so the WITNESS press downloads.
+    # Round 2's redraw-mid-download WITNESS reads the same line: the failed row drawn after its reinstall published offers
+    # Reinstall again instead of saying it is staged.
     ("w2-hostmods: F-V01 the failed row offers a staged reinstall again",
      W2_PANE,
      b"                bool reinstallStaged = _seams.IsStaged(id);\n",
      b"                bool reinstallStaged = false;\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      ("reinstall-staged: after a declined restart the failed row holds Reinstall and says the reinstall is staged",
-      "reinstall-staged: WITNESS pressing the held Reinstall downloads nothing more")),
-    # F-C09: the names this app cannot name are not asked about, and not counted.
+      "reinstall-staged: WITNESS pressing the held Reinstall downloads nothing more",
+      "redraw-mid-download: WITNESS once both have published, the rows are drawn again and say each is staged")),
+    # F-C09: the names this app cannot name are not asked about, and not counted. Round 2's unknown-swapped cases (an
+    # equal count of unnamed bits and names, row and Update all) go through the same line.
     ("w2-hostmods: F-C09 an update asking only for names this app cannot name is not asked about",
      W2_PANE,
      b"            if (added == ModulePermissions.None && unknownAdded == 0) return true;\n",
      b"            if (added == ModulePermissions.None) return true;\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "consent-unknown: an update whose catalog entry declares a name this app cannot name asks"),
+     ("consent-unknown: an update whose catalog entry declares a name this app cannot name asks",
+      "unknown-swapped: a row's update declaring as many unnamed permissions as the installed copy held still asks",
+      "unknown-swapped: Update all asks about each update declaring as many unnamed permissions as its installed copy held")),
     ("w2-hostmods: F-C09 the catalog stops counting the permission names it drops",
      REMOTE_CATALOG,
      b"            unknown = unknownNames.Count;\n",
      b"            unknown = 0;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "an unknown permission name is counted on the entry"),
+)
+
+# ---- marathon-1201 lane w2-hostmods, round 2 ---- the Codex review of 71ecc188 (six findings). Named
+# "w2-hostmods: F-<id> (r2) ..." so --only=w2-hostmods still runs the whole lane and --only="(r2)" runs this round.
+W2_CREDS = os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs")
+CASES += (
+    # F-C07 (the review's first point): the revocation must be durable before any proof of the uninstall is retired, an
+    # outstanding one must make the old answer count for nothing, and an answer given after it must survive its completion.
+    ("w2-hostmods: F-C07 (r2) an uninstall removes its folder though its revocation could not be recorded",
+     PENDING_REMOVALS,
+     b"                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { identity }, log))\n",
+     b"                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { identity }, log) && identity == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("uninstall-grant: an uninstall whose revocation cannot be recorded removes nothing and stays marked",
+      "uninstall-grant: WITNESS released, the next start removes it and forgets its grant")),
+    ("w2-hostmods: F-C07 (r2) the gate honours an Allow an uninstall has revoked",
+     W2_CREDS,
+     b"            if (!revocations.TryGetValue(id, out revoked)) return true;\n",
+     b"            if (!revocations.TryGetValue(id, out revoked) || id != null) return true;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("uninstall-grant: WITNESS the held record kept the grant's line through the start that removed the module, counting for nothing",
+      "uninstall-grant: a start that ends between the removal and the forget leaves the old Allow counting for nothing",
+      "uninstall-grant: an outstanding revocation makes a readable old Allow count for nothing")),
+    ("w2-hostmods: F-C07 (r2) the start finishing a revocation forgets an Allow given after it",
+     W2_CREDS,
+     b"                        bool decidedSince = answeredOver.TryGetValue(id, out over) && string.Equals(over, revocation.Value, StringComparison.Ordinal);\n",
+     b"                        bool decidedSince = answeredOver.TryGetValue(id, out over) && over == null;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "uninstall-grant: an Allow given after the revocation counts at once and the start that finishes the revocation keeps it"),
+    ("w2-hostmods: F-C07 (r2) an answer given over an outstanding revocation does not carry its generation",
+     W2_CREDS,
+     b"                        if (revocations.TryGetValue(id, out revoked)) answeredOver[id] = revoked;\n",
+     b"                        if (revocations.TryGetValue(id, out revoked) && revoked == null) answeredOver[id] = revoked;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "uninstall-grant: an Allow given after the revocation counts at once and the start that finishes the revocation keeps it"),
+    ("w2-hostmods: F-C07 (r2) the uninstall revokes the folder's name instead of the identity it proved",
+     PENDING_REMOVALS,
+     b"                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { identity }, log))\n",
+     b"                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { id }, log))\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "uninstall-grant: the revocation is of the identity the removal proved, never the folder's name"),
+    # F-C01 follow-through (the review's second point): the update question's baseline and catalog id are the admission.
+    ("w2-hostmods: F-C01 (r2) the update question compares with the module's live Info again",
+     W2_PANE,
+     b"            added = DesktopAICompanion.Plugins.ModulePermissionConsent.NewlyRequested(AdmittedPermissions(folder), module.Permissions);\n",
+     b"            added = DesktopAICompanion.Plugins.ModulePermissionConsent.NewlyRequested(LoadedInfo(folder) != null ? LoadedInfo(folder).Permissions : ModulePermissions.None, module.Permissions);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("admitted-baseline: the row's update asks about a permission the module's Info gained after admission",
+      "admitted-baseline: Update all asks about the permissions each module's Info gained after admission")),
+    ("w2-hostmods: F-C01 (r2) the update looks its catalog entry up under the module's live id again",
+     W2_PANE,
+     b"            if (admitted != null) return admitted.Trim().Length > 0 ? admitted.Trim() : folder;\n",
+     b"            if (admitted != null && admitted == null) return admitted.Trim().Length > 0 ? admitted.Trim() : folder;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "admitted-baseline: the row looks its update up under the id the loader admitted"),
+    ("w2-hostmods: F-C01 (r2) the loader's per-folder admission answers no permissions",
+     MODULE_HOST,
+     b"                    return l.Permissions;\n",
+     b"                    return ModulePermissions.None;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "gate-admitted: the per-folder admission the update question reads is the loader's"),
+    # F-C09 (the review's third point): the installed copy's unnamed bits are subtracted from the names again (round 1's
+    # inference), through both update routes; and the helper itself discloses fewer than the entry declares.
+    ("w2-hostmods: F-C09 (r2) an update subtracts the installed copy's unnamed bits from the names it cannot name again",
+     W2_PANE,
+     b"            int unknownAdded = DesktopAICompanion.Plugins.ModulePermissionConsent.UnknownToDisclose(module.UnknownPermissions);\n",
+     b"            long namedMask = 0;\n"
+     b"            foreach (ModulePermissions named in Enum.GetValues(typeof(ModulePermissions))) namedMask |= Convert.ToInt64(named);\n"
+     b"            int unnamedHeld = System.Numerics.BitOperations.PopCount((ulong)(Convert.ToInt64(AdmittedPermissions(folder)) & ~namedMask));\n"
+     b"            int unknownAdded = DesktopAICompanion.Plugins.ModulePermissionConsent.UnknownToDisclose(module.UnknownPermissions - unnamedHeld);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("unknown-swapped: a row's update declaring as many unnamed permissions as the installed copy held still asks",
+      "unknown-swapped: Update all asks about each update declaring as many unnamed permissions as its installed copy held")),
+    ("w2-hostmods: F-C09 (r2) the question discloses fewer names than the entry declares",
+     CONSENT,
+     b"            return Math.Max(0, offeredUnknown);\n",
+     b"            return Math.Max(0, offeredUnknown - 1);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "consent-unknown: the question discloses every name this app cannot name"),
+    # F-C04 (the review's fourth point): the version of the user's choice, the in-flight owner across redraws, and each
+    # attempt's own staging folder, put back one at a time.
+    ("w2-hostmods: F-C04 (r2) an uninstall confirmed again during the update loses to it",
+     W2_PANE,
+     b"            bool confirmedSince = now.Confirmed != atPress.Confirmed;\n",
+     b"            bool confirmedSince = now.Confirmed != atPress.Confirmed && !atPress.Marked;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "uninstall-reconfirmed: an uninstall confirmed again during the update that would cancel the first one wins"),
+    ("w2-hostmods: F-C04 (r2) a redraw mid-download offers the row's Update again",
+     W2_PANE,
+     b"                bool updateDownloading = _publishing.Contains(id);\n",
+     b"                bool updateDownloading = false;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "redraw-mid-download: a redraw while a row's update downloads holds that row's Update"),
+    ("w2-hostmods: F-C04 (r2) a redraw mid-download offers the failed row's Reinstall again",
+     W2_PANE,
+     b"                offersReinstall = offered != null && reinstallNeeds == null && !reinstallStaged && !reinstallDownloading;\n",
+     b"                offersReinstall = offered != null && reinstallNeeds == null && !reinstallStaged;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "redraw-mid-download: a redraw while a failed row's reinstall downloads holds its Reinstall"),
+    ("w2-hostmods: F-C04 (r2) a check mid-install offers the module's Install again",
+     W2_PANE,
+     b"            install.IsEnabled = runnable && !_updatingAll && !_publishing.Contains(module.Id);\n",
+     b"            install.IsEnabled = runnable && !_updatingAll;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "install-mid-download: a check while a module installs holds its Install"),
+    ("w2-hostmods: F-C04 (r2) a stale button's press starts a second attempt at a folder still downloading",
+     W2_PANE,
+     b"            if (_publishing.Contains(folder))\n",
+     b"            if (_publishing.Contains(folder) && folder == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("redraw-mid-download: a redraw while a row's update downloads holds that row's Update",
+      "redraw-mid-download: a redraw while a failed row's reinstall downloads holds its Reinstall")),
+    ("w2-hostmods: F-C04 (r2) a failed attempt's cleanup also deletes the payload the folder has staged",
+     W2_PANE,
+     b"            catch\n"
+     b"            {\n"
+     b"                DiscardStaged(staged);\n"
+     b"                throw;\n"
+     b"            }\n",
+     b"            catch\n"
+     b"            {\n"
+     b"                DiscardStaged(staged);\n"
+     b"                DiscardStaged(DesktopAICompanion.Plugins.PendingModuleUpdates.StagedDirectory(folder, _seams.StagingRoot));\n"
+     b"                throw;\n"
+     b"            }\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "overlap: one copy's failed attempt at a folder leaves the payload another copy published for it"),
+    ("w2-hostmods: F-C04 (r2) a publication replaces the staged payload over a marker it could not read",
+     PENDING_UPDATES,
+     b"                if (known == null)\n"
+     b"                    throw new IOException(\"The list of updates waiting for the next start could not be read, so it was left \" +\n"
+     b"                        \"as it was, and so was any update already staged.",
+     b"                if (known == null) known = new List<string>();\n"
+     b"                if (known == null)\n"
+     b"                    throw new IOException(\"The list of updates waiting for the next start could not be read, so it was left \" +\n"
+     b"                        \"as it was, and so was any update already staged.",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("update-attempts: a marker that cannot be read refuses the publication and leaves the staged payload as it was",
+      "update-attempts: the launch applies the published payload, sweeps an abandoned attempt's folder and keeps a fresh one")),
+    ("w2-hostmods: F-C04 (r2) the launch never sweeps an abandoned attempt's folder",
+     PENDING_UPDATES,
+     b"                        if (name.EndsWith(AttemptSuffix, StringComparison.OrdinalIgnoreCase))\n",
+     b"                        if (name.EndsWith(AttemptSuffix, StringComparison.OrdinalIgnoreCase) && name == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-attempts: the launch applies the published payload, sweeps an abandoned attempt's folder and keeps a fresh one"),
+    # F-V02 (the review's fifth point): the state the swap reached, the notice with no row, and the superseded notice.
+    ("w2-hostmods: F-V02 (r2) a failed backup delete after the swap is reported as a failed update again",
+     PENDING_UPDATES,
+     b"                    \") and is left to the staging sweep\");\n"
+     b"                return;\n",
+     b"                    \") and is left to the staging sweep\");\n"
+     b"                throw;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-report: a swap whose new copy is in place and only the old copy's delete fails is applied, not reported failed"),
+    ("w2-hostmods: F-V02 (r2) a swap that leaves the module's folder missing says it stays staged",
+     PENDING_UPDATES,
+     b"            if (installed)\n"
+     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason +\n",
+     b"            if (installed || !installed)\n"
+     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason +\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-report: a swap whose installed copy could not be put back says the module's folder is missing"),
+    ("w2-hostmods: F-V02 (r2) a swap that leaves the module's folder missing says it stays staged, as the pane sees it",
+     PENDING_UPDATES,
+     b"            if (installed)\n"
+     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason +\n",
+     b"            if (installed || !installed)\n"
+     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason +\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "update-folder-missing: an update notice whose module's folder is gone still has a line of its own"),
+    ("w2-hostmods: F-V02 (r2) an update notice with no row is not shown",
+     W2_PANE,
+     b"                        if (!shown.Contains(notice.Key) && !string.IsNullOrWhiteSpace(notice.Value))\n",
+     b"                        if (!shown.Contains(notice.Key) && !string.IsNullOrWhiteSpace(notice.Value) && notice.Key == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "update-folder-missing: an update notice whose module's folder is gone still has a line of its own"),
+    ("w2-hostmods: F-V02 (r2) a new publication keeps the folder's old notice",
+     W2_PANE,
+     b"            _seams.PublishStaged(folder, attempt);\n"
+     b"            if (_seams.SupersedeUpdateNotice != null) _seams.SupersedeUpdateNotice(folder);\n",
+     b"            _seams.PublishStaged(folder, attempt);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "update-restaged: a fresh update staged after a refused one replaces the refusal on its row"),
+    ("w2-hostmods: F-V02 (r2) the swap's report loses its actionable reason",
+     PENDING_UPDATES,
+     b"\"the app with this module loaded does that). Close other copies of the app and any program using its files, then restart.\";\n",
+     b"\"the app with this module loaded does that).\";\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("update-report: a swap that fails at launch is reported for its folder, with the reason, and stays staged",
+      "update-report: a swap whose installed copy could not be put back says the module's folder is missing")),
+    ("w2-hostmods: F-V02 (r2) the swap's report loses its actionable reason, as the pane sees it",
+     PENDING_UPDATES,
+     b"\"the app with this module loaded does that). Close other copies of the app and any program using its files, then restart.\";\n",
+     b"\"the app with this module loaded does that).\";\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "update-swap-failed: the launch reports the failed swap of demo with its reason"),
+    # F-C29 (the review's sixth point): a start time of 0 is compared away again (round 1's wait), and the parse Main stores
+    # answers nothing.
+    ("w2-hostmods: F-C29 (r2) the replacement waits on a process named with no start time again",
+     W2_PROGRAM,
+     b"                    if (startTicks == 0)\n"
+     b"                        return \"the replaced process \" + processId + \" came with no start time, so it cannot be told from a reused id; nothing was waited for\";\n"
+     b"                    long runningTicks = StartTicksOf(previous);\n"
+     b"                    if (runningTicks == 0)\n"
+     b"                        return \"process \" + processId + \" has a start time that cannot be read, so it cannot be told from a reused id; nothing was waited for\";\n"
+     b"                    if (runningTicks != startTicks)\n",
+     b"                    long runningTicks = StartTicksOf(previous);\n"
+     b"                    if (startTicks != 0 && runningTicks != startTicks)\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "restart-wait: a replaced process named with no start time is not waited for"),
+    ("w2-hostmods: F-C29 (r2) the parse Main stores finds no --replaces-process value",
+     W2_PROGRAM,
+     b"                    return arg.Substring(ReplacesProcessPrefix.Length);\n",
+     b"                    return null;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "restart-wait: the --replaces-process value Main parses reaches the one-shot consumer"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

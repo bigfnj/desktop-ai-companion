@@ -575,8 +575,11 @@ namespace DesktopAICompanion
                         null, (folder, message) => reported[folder] = message);
                 string swapReason;
                 reported.TryGetValue("demo", out swapReason);
+                // The actionable reason, not only the opening words (the review's F-V02 evidence point).
                 ok &= Check(sb, "update-swap-failed: the launch reports the failed swap of demo with its reason (F-V02; " + (swapReason ?? "no report") + ")",
-                    swapReason != null && swapReason.Contains("could not be applied at this start"));
+                    swapReason != null && swapReason.Contains("could not be applied at this start") &&
+                    swapReason.Contains("Close other copies of the app and any program using its files, then restart.") &&
+                    swapReason.Contains("It stays staged, and the next start tries again."));
                 foreach (KeyValuePair<string, string> notice in reported) failedSwap.UpdateNotices[notice.Key] = notice.Value;
                 failedSwap.Build();
                 ok &= Check(sb, "update-swap-failed: the staged row says why instead of \"applies at the next restart\" (F-V02)",
@@ -613,6 +616,266 @@ namespace DesktopAICompanion
                     sb.AppendLine("NOTE: hostmods scratch left for the next sweep (" + releaseDetail + ")");
             }
             return ok;
+        }
+
+        /// <summary>
+        /// Marathon-1201 lane w2-hostmods, round 2: the Modules pane's halves of the review's findings, each on its own probe.
+        /// F-C01 follow-through: the update question's baseline and catalog id are the loader's admission, through the row and
+        /// Update all. F-C09: an equal count of unnamed permissions still asks, through both routes. F-C04: an uninstall
+        /// confirmed again during the update that would cancel the first wins; a redraw mid-download holds the row's Update;
+        /// one copy's failed attempt leaves another copy's published payload. F-V02: an update notice whose module's folder is
+        /// gone has a line of its own, and a fresh update staged after a refused one replaces the old notice.
+        /// </summary>
+        private static bool ModulesPaneHostModsRound2(StringBuilder sb)
+        {
+            bool ok = true;
+            string root = DesktopAICompanion.Plugins.SelfTestScratch.Create("hostmods2");
+            SynchronizationContext previousContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+            try
+            {
+                // ---- F-C01 follow-through: the admission is the baseline, not the module's Info as it reads now ----
+                Func<string, ModulesPaneProbe> grownSince = delegate (string name)
+                {
+                    var probe = new ModulesPaneProbe(root, name);
+                    probe.Offer("gadget", "Gadget", "1.0.0", "1.1.0", ModulePermissions.Speech, ModulePermissions.Speech | ModulePermissions.InputSynthesis);
+                    probe.Offer("gizmo", "Gizmo", "1.0.0", "1.1.0", ModulePermissions.Speech, ModulePermissions.Speech | ModulePermissions.AgentTranscripts);
+                    // Each module's Info reports a wider set than the loader admitted it with: what it says now, not what the host
+                    // enforces until the next start.
+                    probe.Loaded["gadget"].Permissions = ModulePermissions.Speech | ModulePermissions.InputSynthesis;
+                    probe.Loaded["gizmo"].Permissions = ModulePermissions.Speech | ModulePermissions.AgentTranscripts;
+                    probe.Build();
+                    return probe;
+                };
+                ModulesPaneProbe grownRow = grownSince("admitted-baseline-row");
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(grownRow.Buttons(), "Update to v1.1.0"));
+                PumpUntil(delegate { return !grownRow.Pane.IsBusy; }, 20000);
+                string grownQuestion = grownRow.Asked.Count > 0 ? grownRow.Asked[0] : "(none)";
+                ok &= Check(sb, "admitted-baseline: the row's update asks about a permission the module's Info gained after admission (F-C01; " + grownRow.Describe() + ")",
+                    grownQuestion.StartsWith("Update Gadget? | ", StringComparison.Ordinal) && grownQuestion.Contains("    InputSynthesis") &&
+                    grownRow.Downloads.Count == 0 && grownRow.MarkedIds().Length == 0);
+                ModulesPaneProbe grownAll = grownSince("admitted-baseline-all");
+                ModulesPaneProbe.Press(ModulesPaneProbe.UpdateAll(grownAll.Buttons()));
+                PumpUntil(delegate { return !grownAll.Pane.IsBusy; }, 20000);
+                string allQuestions = string.Join(" || ", grownAll.Asked.ToArray());
+                ok &= Check(sb, "admitted-baseline: Update all asks about the permissions each module's Info gained after admission (F-C01; " + grownAll.Describe() + ")",
+                    grownAll.ConsentQuestions() == 2 && allQuestions.Contains("    InputSynthesis") && allQuestions.Contains("    AgentTranscripts") &&
+                    grownAll.Downloads.Count == 0 && grownAll.MarkedIds().Length == 0);
+
+                // The catalog id too: a module admitted as "imp" whose Info now answers "gizmo" is offered imp's build, not gizmo's.
+                var renamed = new ModulesPaneProbe(root, "admitted-id");
+                renamed.Offer("imp", "Imp", "1.0.0", "1.2.0");
+                renamed.Available("gizmo", "Gizmo", "1.1.0");
+                renamed.AdmittedIds["imp"] = "imp";
+                renamed.Loaded["imp"].Id = "gizmo";
+                renamed.Build();
+                List<System.Windows.Controls.Button> renamedButtons = renamed.Buttons();
+                ok &= Check(sb, "admitted-baseline: the row looks its update up under the id the loader admitted, not the one its Info answers now (F-C01; " +
+                    ModulesPaneProbe.Captions(renamedButtons) + ")",
+                    ModulesPaneProbe.Find(renamedButtons, "Update to v1.2.0") != null && ModulesPaneProbe.Find(renamedButtons, "Update to v1.1.0") == null);
+
+                // ---- F-C09: one unnamed permission in place of another is still asked about, through both routes ----
+                Func<string, ModulesPaneProbe> swappedUnknown = delegate (string name)
+                {
+                    var probe = new ModulesPaneProbe(root, name);
+                    ModulePermissions unnamed = (ModulePermissions)(1 << 30);
+                    probe.Offer("gadget", "Gadget", "1.0.0", "1.1.0", ModulePermissions.Speech | unnamed, ModulePermissions.Speech);
+                    probe.Catalog.Modules[probe.Catalog.Modules.Count - 1].UnknownPermissions = 1;
+                    probe.Offer("gizmo", "Gizmo", "1.0.0", "1.1.0", ModulePermissions.Speech | unnamed, ModulePermissions.Speech);
+                    probe.Catalog.Modules[probe.Catalog.Modules.Count - 1].UnknownPermissions = 1;
+                    probe.Build();
+                    return probe;
+                };
+                ModulesPaneProbe swappedRow = swappedUnknown("unknown-swapped-row");
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(swappedRow.Buttons(), "Update to v1.1.0"));
+                PumpUntil(delegate { return !swappedRow.Pane.IsBusy; }, 20000);
+                string swappedQuestion = swappedRow.Asked.Count > 0 ? swappedRow.Asked[0] : "(none)";
+                ok &= Check(sb, "unknown-swapped: a row's update declaring as many unnamed permissions as the installed copy held still asks, and discloses them (F-C09; " +
+                    swappedRow.Describe() + ")",
+                    swappedQuestion.StartsWith("Update Gadget? | ", StringComparison.Ordinal) &&
+                    swappedQuestion.Contains("    1 permission this version of the app cannot name") &&
+                    swappedQuestion.Contains("whether the installed copy already had it") && swappedRow.Downloads.Count == 0);
+                ModulesPaneProbe swappedAll = swappedUnknown("unknown-swapped-all");
+                ModulesPaneProbe.Press(ModulesPaneProbe.UpdateAll(swappedAll.Buttons()));
+                PumpUntil(delegate { return !swappedAll.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "unknown-swapped: Update all asks about each update declaring as many unnamed permissions as its installed copy held (F-C09; " +
+                    swappedAll.Describe() + ")",
+                    swappedAll.ConsentQuestions() == 2 && swappedAll.Downloads.Count == 0 && swappedAll.MarkedIds().Length == 0);
+
+                // ---- F-C04: an uninstall confirmed AGAIN during the update that would cancel the first one wins ----
+                var reconfirmed = new ModulesPaneProbe(root, "uninstall-reconfirmed");
+                reconfirmed.Offer("beta", "Beta", "1.0.0", "1.1.0");
+                reconfirmed.Held["beta"] = new TaskCompletionSource<byte[]>();
+                reconfirmed.Build();
+                reconfirmed.Answer = delegate (string caption, string text) { return caption == "Uninstall module"; };
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(reconfirmed.Buttons(), "Uninstall"));
+                bool markedFirst = DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", reconfirmed.RemovalMarker);
+                // The user chooses the module (its update may cancel that uninstall, F352)...
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(reconfirmed.Buttons(), "Update to v1.1.0"));
+                bool reconfirmedBegan = PumpUntil(delegate { return reconfirmed.Downloads.Count == 1; }, 20000);
+                // ...and then confirms the uninstall again while it downloads.
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(reconfirmed.Buttons(), "Uninstall"));
+                reconfirmed.Held["beta"].SetResult(ModulesPaneProbe.Payload(reconfirmed.Catalog.Modules[0]));
+                bool reconfirmedDone = PumpUntil(delegate { return !reconfirmed.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "uninstall-reconfirmed: an uninstall confirmed again during the update that would cancel the first one wins (F-C04; marked first " +
+                    markedFirst + ", " + reconfirmed.Describe() + "; " + reconfirmed.Pane.StatusText + ")",
+                    markedFirst && reconfirmedBegan && reconfirmedDone &&
+                    DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", reconfirmed.RemovalMarker) &&
+                    reconfirmed.MarkedIds().Length == 0 && AttemptFolders(reconfirmed) == 0 &&
+                    !Directory.Exists(Path.Combine(reconfirmed.StagingRoot, "beta.staged")) &&
+                    reconfirmed.Pane.StatusText.Contains("you chose to uninstall it while it downloaded"));
+
+                // ---- F-C04: a redraw before the download completes holds that row's Update ----
+                var redrawn = new ModulesPaneProbe(root, "redraw-mid-download");
+                redrawn.FailedToLoad("bar", "Bar", "2.0.0", "Could not load file or assembly.");
+                redrawn.Offer("beta", "Beta", "1.0.0", "1.1.0");
+                redrawn.Offer("gamma", "Gamma", "1.0.0", "1.1.0", ModulePermissions.ClaudeCodeSignIn, ModulePermissions.ClaudeCodeSignIn);
+                redrawn.Held["beta"] = new TaskCompletionSource<byte[]>();
+                redrawn.Held["bar"] = new TaskCompletionSource<byte[]>();
+                redrawn.Build();
+                // bar's Reinstall first (a failed row), then beta's Update: both download while the rows are drawn again.
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(redrawn.Buttons(), "Reinstall v2.0.0"));
+                bool reinstallBegan = PumpUntil(delegate { return redrawn.Downloads.Count == 1; }, 20000);
+                System.Windows.Controls.Button betaBefore = ModulesPaneProbe.Find(redrawn.Buttons(), "Update to v1.1.0");
+                ModulesPaneProbe.Press(betaBefore);
+                bool redrawBegan = reinstallBegan && PumpUntil(delegate { return redrawn.Downloads.Count == 2; }, 20000);
+                // The rows are drawn again while beta downloads: the user allows gamma the shared sign-in.
+                redrawn.Answer = delegate (string caption, string text) { return caption == "Allow the shared Claude Code sign-in?"; };
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(redrawn.Buttons(), "Allow sign-in"));
+                List<System.Windows.Controls.Button> updatesAfter = redrawn.Buttons().FindAll(delegate (System.Windows.Controls.Button b)
+                {
+                    return (b.Content as string) == "Update to v1.1.0";
+                });
+                System.Windows.Controls.Button betaAfter = updatesAfter.Count > 0 ? updatesAfter[0] : null;
+                System.Windows.Controls.Button barAfter = ModulesPaneProbe.Find(redrawn.Buttons(), "Reinstall v2.0.0");
+                string heldGot = betaAfter == null ? "no button" : "enabled " + betaAfter.IsEnabled + ", tooltip " + (betaAfter.ToolTip as string ?? "none");
+                string reinstallHeld = barAfter == null ? "no button" : "enabled " + barAfter.IsEnabled + ", tooltip " + (barAfter.ToolTip as string ?? "none");
+                ModulesPaneProbe.Press(betaAfter);    // the redrawn buttons: held, with no handler
+                ModulesPaneProbe.Press(barAfter);
+                ModulesPaneProbe.Press(betaBefore);   // the button drawn before: its press is refused
+                PumpDispatcher();
+                int downloadsWhileHeld = redrawn.Downloads.Count;
+                redrawn.Answer = delegate { return false; };
+                redrawn.Held["beta"].SetResult(ModulesPaneProbe.Payload(redrawn.Catalog.Modules[1]));
+                redrawn.Held["bar"].SetResult(ModulesPaneProbe.Payload(redrawn.Catalog.Modules[0]));
+                bool redrawDone = PumpUntil(delegate { return !redrawn.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "redraw-mid-download: a redraw while a row's update downloads holds that row's Update, and no second download starts (F-C04; " +
+                    heldGot + "; downloads while held " + downloadsWhileHeld + "; " + redrawn.Describe() + ")",
+                    redrawBegan && redrawDone && redrawn.GrantCalls.Count == 1 && betaAfter != null && !betaAfter.IsEnabled &&
+                    (betaAfter.ToolTip as string) == DesktopAICompanion.Wpf.ModulesPaneControl.DownloadingNote &&
+                    downloadsWhileHeld == 2 && redrawn.Downloads.Count == 2 && redrawn.MarkedAre("bar", "beta") && redrawn.StagedHolds("beta", "Beta", "1.1.0"));
+                ok &= Check(sb, "redraw-mid-download: a redraw while a failed row's reinstall downloads holds its Reinstall (F-C04, F-V01; " + reinstallHeld + ")",
+                    barAfter != null && !barAfter.IsEnabled && (barAfter.ToolTip as string) == DesktopAICompanion.Wpf.ModulesPaneControl.DownloadingNote &&
+                    downloadsWhileHeld == 2 && redrawn.StagedHolds("bar", "Bar", "2.0.0"));
+                ok &= Check(sb, "redraw-mid-download: WITNESS once both have published, the rows are drawn again and say each is staged",
+                    redrawn.CountText(ModulesPaneProbe.StagedNote) == 1 && redrawn.CountText(DesktopAICompanion.Wpf.ModulesPaneControl.ReinstallStagedNote) == 1 &&
+                    updatesAfter.Count == 2 &&
+                    redrawn.Buttons().FindAll(delegate (System.Windows.Controls.Button b) { return (b.Content as string) == "Update to v1.1.0"; }).Count == 1);
+
+                // ---- F-C04: a check while a module installs holds its Install on the list drawn again ----
+                var installing = new ModulesPaneProbe(root, "install-mid-download");
+                installing.Available("delta", "Delta", "1.0.0");
+                installing.Held["delta"] = new TaskCompletionSource<byte[]>();
+                installing.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(installing.Buttons(), "Install"));
+                bool installBegan = PumpUntil(delegate { return installing.Downloads.Count == 1; }, 20000);
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(installing.Buttons(), "Check for modules online"));
+                PumpUntil(delegate { return installing.Refreshes == 1 && installing.Pane.StatusText.StartsWith("Checked", StringComparison.Ordinal); }, 20000);
+                System.Windows.Controls.Button installAfter = ModulesPaneProbe.Find(installing.Buttons(), "Install");
+                string installHeld = installAfter == null ? "no button" : "enabled " + installAfter.IsEnabled + ", tooltip " + (installAfter.ToolTip as string ?? "none");
+                ModulesPaneProbe.Press(installAfter);   // held: its press is refused, nothing more is fetched
+                PumpDispatcher();
+                int installDownloads = installing.Downloads.Count;
+                installing.Held["delta"].SetResult(ModulesPaneProbe.Payload(installing.Catalog.Modules[0]));
+                PumpUntil(delegate { return !installing.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "install-mid-download: a check while a module installs holds its Install on the list drawn again (F-C04; " + installHeld +
+                    "; downloads " + installDownloads + ")",
+                    installBegan && installAfter != null && !installAfter.IsEnabled &&
+                    (installAfter.ToolTip as string) == DesktopAICompanion.Wpf.ModulesPaneControl.DownloadingNote && installDownloads == 1);
+
+                // ---- F-C04: two copies of the app at one folder: one's failed attempt leaves the other's published payload ----
+                var copyA = new ModulesPaneProbe(root, "overlap");
+                copyA.Offer("beta", "Beta", "1.0.0", "1.1.0");
+                copyA.Held["beta"] = new TaskCompletionSource<byte[]>();
+                copyA.Build();
+                var copyB = new ModulesPaneProbe(root, "overlap");   // a second copy over the same modules, staging and markers
+                copyB.Offer("beta", "Beta", "1.0.0", "1.1.0");
+                copyB.Held["beta"] = new TaskCompletionSource<byte[]>();
+                copyB.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(copyA.Buttons(), "Update to v1.1.0"));
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(copyB.Buttons(), "Update to v1.1.0"));
+                bool bothBegan = PumpUntil(delegate { return copyA.Downloads.Count == 1 && copyB.Downloads.Count == 1; }, 20000);
+                copyB.Held["beta"].SetResult(ModulesPaneProbe.Payload(copyB.Catalog.Modules[0]));
+                PumpUntil(delegate { return !copyB.Pane.IsBusy; }, 20000);
+                bool bPublished = copyB.MarkedAre("beta") && copyB.StagedHolds("beta", "Beta", "1.1.0");
+                copyA.Held["beta"].SetResult(new byte[] { 1, 2, 3 });   // no zip: the unpack fails and its cleanup runs
+                bool aDone = PumpUntil(delegate { return !copyA.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "overlap: one copy's failed attempt at a folder leaves the payload another copy published for it (F-C04; B published " +
+                    bPublished + "; " + copyA.Describe() + "; attempt folders " + AttemptFolders(copyA) + ")",
+                    bothBegan && bPublished && aDone && copyA.MarkedAre("beta") && copyA.StagedHolds("beta", "Beta", "1.1.0") && AttemptFolders(copyA) == 0);
+
+                // ---- F-V02: an update notice whose module's folder is gone has a line of its own ----
+                var missing = new ModulesPaneProbe(root, "update-folder-missing");
+                missing.Offer("alpha", "Alpha", "1.0.0", "1.0.0");
+                string demoFolder = Directory.CreateDirectory(Path.Combine(missing.ModulesRoot, "demo")).FullName;
+                File.WriteAllText(Path.Combine(demoFolder, "Demo.dll"), "demo 1.0.0");
+                missing.StageBeforeBuild("demo", "Demo", "1.1.0");
+                DesktopAICompanion.Plugins.PendingModuleUpdates.ProcessPending(missing.ModulesRoot, missing.StagingRoot, missing.Marker, null,
+                    (folder, message) => missing.UpdateNotices[folder] = message,
+                    delegate (string step) { return step == "swap-in" || step == "restore" ? new IOException("held for the test", unchecked((int)0x80070020)) : null; });
+                string missingNotice;
+                missing.UpdateNotices.TryGetValue("demo", out missingNotice);
+                missing.Build();
+                ok &= Check(sb, "update-folder-missing: an update notice whose module's folder is gone still has a line of its own (F-V02; folder " +
+                    Directory.Exists(demoFolder) + "; " + (missingNotice ?? "no notice") + ")",
+                    !Directory.Exists(demoFolder) && missingNotice != null && missingNotice.Contains("the module's folder is missing") &&
+                    missing.CountText(missingNotice) == 1);
+
+                // ---- F-V02: a fresh update staged after a refused one replaces the refusal on its row ----
+                var restaged = new ModulesPaneProbe(root, "update-restaged");
+                restaged.Offer("demo", "Demo", "1.0.0", "1.1.0");
+                string refusedPayload = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareStagingDirectory("demo", restaged.StagingRoot);
+                File.WriteAllText(Path.Combine(refusedPayload, "readme.txt"), "no module here");
+                DesktopAICompanion.Plugins.PendingModuleUpdates.MarkForUpdate("demo", restaged.Marker);
+                DesktopAICompanion.Plugins.PendingModuleUpdates.ProcessPending(restaged.ModulesRoot, restaged.StagingRoot, restaged.Marker, null,
+                    (folder, message) => restaged.UpdateNotices[folder] = message);
+                string refusedNotice;
+                restaged.UpdateNotices.TryGetValue("demo", out refusedNotice);
+                restaged.Build();
+                bool refusalShown = refusedNotice != null && restaged.CountText(refusedNotice) == 1;
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(restaged.Buttons(), "Update to v1.1.0"));
+                bool restagedDone = PumpUntil(delegate { return !restaged.Pane.IsBusy && restaged.MarkedIds().Length == 1; }, 20000);
+                ok &= Check(sb, "update-restaged: a fresh update staged after a refused one replaces the refusal on its row (F-V02; shown first " + refusalShown +
+                    ", superseded " + string.Join(",", restaged.Superseded.ToArray()) + "; " + restaged.Describe() + ")",
+                    refusalShown && restagedDone && restaged.Superseded.Contains("demo") && restaged.CountText(refusedNotice) == 0 &&
+                    restaged.CountText(ModulesPaneProbe.StagedNote) == 1 && restaged.StagedHolds("demo", "Demo", "1.1.0"));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("FAIL: the hostmods round-2 probe threw " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+                string releaseDetail;
+                if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: hostmods round-2 scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>How many attempt folders (N-audit-1201-F-C04) are left under a probe's staging root.</summary>
+        private static int AttemptFolders(ModulesPaneProbe probe)
+        {
+            try
+            {
+                return Directory.Exists(probe.StagingRoot)
+                    ? Directory.GetDirectories(probe.StagingRoot, "*" + DesktopAICompanion.Plugins.PendingModuleUpdates.AttemptSuffix).Length
+                    : 0;
+            }
+            catch { return -1; }
         }
     }
 }

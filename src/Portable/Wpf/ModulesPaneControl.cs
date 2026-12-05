@@ -90,6 +90,30 @@ namespace DesktopAICompanion.Wpf
         /// row when it lands, and a run must not have its rows rebuilt and re-enabled beneath it.</summary>
         private bool _checkInFlight;
 
+        /// <summary>
+        /// THE FOLDERS AN INSTALL, UPDATE OR REINSTALL OF THIS PANE OWNS until it has published or given up (N-audit-1201-F-C04,
+        /// the review's fourth point). A row drawn meanwhile holds that folder's Update, Reinstall or Install, with no handler,
+        /// and a press on a button drawn before it is refused: the rows are drawn again by an Uninstall, a sign-in change or a
+        /// check while a download runs, and that redraw offered an enabled second Update of a folder still downloading. When
+        /// an attempt ends after such a redraw, the rows are drawn once more so its buttons come back.
+        /// </summary>
+        private readonly HashSet<string> _publishing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The VERSION of the user's removal choice for a folder in this pane: how many of its uninstalls they have confirmed
+        /// and had marked here (N-audit-1201-F-C04). An install, update or reinstall reads it at the press, and at the end an
+        /// uninstall confirmed since wins, also over one that was already pending at the press: two booleans (pending at the
+        /// press, pending now) could not tell a later explicit confirmation from the old one, and the update then unmarked it.
+        /// </summary>
+        private readonly Dictionary<string, int> _removalChoices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>How many times the rows (installed or available) have been drawn: an attempt that sees it change while it
+        /// ran draws them again at its end, so the buttons held for it come back (N-audit-1201-F-C04).</summary>
+        private int _draws;
+
+        /// <summary>The held button's tooltip while its folder downloads (N-audit-1201-F-C04).</summary>
+        internal const string DownloadingNote = "This module is downloading; wait for it to finish.";
+
         /// <summary>The pane's reach beyond its window; <see cref="ModulesPaneSeams.Live"/> unless a self-test
         /// built this pane over fakes.</summary>
         private readonly ModulesPaneSeams _seams;
@@ -411,6 +435,7 @@ namespace DesktopAICompanion.Wpf
 
         private void Reload()
         {
+            _draws++;
             _installedList.Children.Clear();
             try
             {
@@ -430,6 +455,14 @@ namespace DesktopAICompanion.Wpf
                 if (notices != null)
                     foreach (var notice in notices)
                         if (!shown.Contains(notice.Key) && _seams.IsBeingRemoved(notice.Key))
+                            _installedList.Children.Add(RemovalNotice(notice.Value));
+                // An update this start could not apply may have left NO install folder, and so no row (N-audit-1201-F-V02):
+                // the swap failed and putting the installed copy back failed too. Its notice gets a line of its own, as a
+                // removal's does, since it is the one place that says where the module went and what the next start does.
+                IReadOnlyDictionary<string, string> updateNotices = _seams.UpdateNotices != null ? _seams.UpdateNotices() : null;
+                if (updateNotices != null)
+                    foreach (var notice in updateNotices)
+                        if (!shown.Contains(notice.Key) && !string.IsNullOrWhiteSpace(notice.Value))
                             _installedList.Children.Add(RemovalNotice(notice.Value));
                 if (!any)
                     _installedList.Children.Add(new TextBlock
@@ -507,15 +540,24 @@ namespace DesktopAICompanion.Wpf
         /// </summary>
         internal static string SignInRecordWayOut()
         {
-            string path;
+            // Both files of the record since N-audit-1201-F-C07: the revocations an uninstall leaves while it forgets an answer
+            // are read with the grants, and deleting the grants alone could leave a damaged revocations file standing. Deleting
+            // both forgets every answer and every revocation together, which can give no module an Allow.
+            string path, revocations;
             try
             {
                 path = System.IO.Path.Combine(DesktopAICompanion.Plugins.HostCredentialStore.DefaultDirectory,
                     DesktopAICompanion.Plugins.HostCredentialStore.GrantsFileName);
+                revocations = System.IO.Path.Combine(DesktopAICompanion.Plugins.HostCredentialStore.DefaultDirectory,
+                    DesktopAICompanion.Plugins.HostCredentialStore.RevocationsFileName);
             }
-            catch { path = "grants.json in the credentials folder of the app's data folder"; }
-            return " If it stays that way, delete " + path + " (every module's Allow and Don't ask again go with it; the saved " +
-                   "token stays), or reinstall with \"Clear all settings and modules\" ticked, which resets the whole app.";
+            catch
+            {
+                path = "grants.json";
+                revocations = "sign-in-revocations.json in the credentials folder of the app's data folder";
+            }
+            return " If it stays that way, delete " + path + " and " + revocations + " (every module's Allow and Don't ask again go " +
+                   "with them; the saved token stays), or reinstall with \"Clear all settings and modules\" ticked, which resets the whole app.";
         }
 
         /// <summary>The shipped seam for AdmittedIdOf: the loader's admission snapshot (round 3, point 3b).</summary>
@@ -525,6 +567,18 @@ namespace DesktopAICompanion.Wpf
             {
                 if (Program.Mainthread == null) return null;
                 return Program.Mainthread.AdmittedModuleIdOf(folder);
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>The shipped seam for AdmittedPermissionsOf: the loader's admission snapshot (N-audit-1201-F-C01).</summary>
+        internal static ModulePermissions? LiveAdmittedPermissions(string folder)
+        {
+            try
+            {
+                if (Program.Mainthread == null) return null;
+                return Program.Mainthread.AdmittedModulePermissionsOf(folder);
             }
             catch { }
             return null;
@@ -709,6 +763,9 @@ namespace DesktopAICompanion.Wpf
                 // the row says so, its Reinstall is held with no handler, and a swap that failed at this start says why
                 // (F-V02). A second press downloaded the same build and deleted the payload the first had marked.
                 bool reinstallStaged = _seams.IsStaged(id);
+                // ...nor while this pane is still downloading one for the folder (N-audit-1201-F-C04): a redraw mid-download
+                // drew this button enabled again, and its press started a second attempt at the same folder.
+                bool reinstallDownloading = _publishing.Contains(id);
                 // THE LOADER'S QUESTION, ASKED HERE TOO (N-audit-1106-259), as the install row and UpdateOfferFor ask it.
                 // Reinstall offered the catalog's build whatever it needed, so a build whose MinHostVersion this host
                 // cannot satisfy was downloaded, staged over the broken copy and refused by the loader at the next start:
@@ -722,7 +779,7 @@ namespace DesktopAICompanion.Wpf
                             System.Windows.Forms.Application.ProductVersion, offered.MinHostVersion, out requirement))
                         reinstallNeeds = string.IsNullOrWhiteSpace(requirement) ? "this module needs a newer version of the app" : requirement;
                 }
-                offersReinstall = offered != null && reinstallNeeds == null && !reinstallStaged;
+                offersReinstall = offered != null && reinstallNeeds == null && !reinstallStaged && !reinstallDownloading;
                 var repair = new Button
                 {
                     Content = offered != null ? "Reinstall v" + offered.Version : "Reinstall",
@@ -733,11 +790,13 @@ namespace DesktopAICompanion.Wpf
                     IsEnabled = offersReinstall && !_updatingAll,
                     ToolTip = offersReinstall
                         ? "Download this module again and replace the installed copy. Your settings are kept."
-                        : reinstallStaged
-                            ? ReinstallStagedNote
-                            : offered != null
-                                ? "This build needs a newer version of the app, so reinstalling it would not help."
-                                : "Use “Check for modules online” first, so there is a copy to reinstall from.",
+                        : reinstallDownloading
+                            ? DownloadingNote
+                            : reinstallStaged
+                                ? ReinstallStagedNote
+                                : offered != null
+                                    ? "This build needs a newer version of the app, so reinstalling it would not help."
+                                    : "Use “Check for modules online” first, so there is a copy to reinstall from.",
                 };
                 if (offersReinstall)
                     repair.Click += async delegate { await ReinstallModuleAsync(offered, repair); };
@@ -804,6 +863,8 @@ namespace DesktopAICompanion.Wpf
             else if (offer != null)
             {
                 CatalogModule newer = offer.Module;
+                // Held, with no handler, while this pane still downloads an update of this folder (N-audit-1201-F-C04).
+                bool updateDownloading = _publishing.Contains(id);
                 var update = new Button
                 {
                     Content = "Update to v" + newer.Version,
@@ -811,13 +872,13 @@ namespace DesktopAICompanion.Wpf
                     Padding = new Thickness(8, 1, 8, 1),
                     Margin = new Thickness(6, 0, 0, 0),
                     VerticalAlignment = VerticalAlignment.Center,
-                    IsEnabled = !_updatingAll,   // Update all is staging this module, or another, right now
+                    IsEnabled = !_updatingAll && !updateDownloading,   // Update all is staging this module, or another, right now
+                    ToolTip = updateDownloading ? DownloadingNote : null,
                 };
-                ModuleInfo installedInfo = info;
                 string rowFolder = id;   // where the update lands: the folder this row is, not the catalog id (F-A35)
-                update.Click += async delegate { await UpdateModuleAsync(newer, rowFolder, update, installedInfo); };
+                if (!updateDownloading) update.Click += async delegate { await UpdateModuleAsync(newer, rowFolder, update); };
                 sp.Children.Add(update);
-                offersUpdate = true;
+                offersUpdate = !updateDownloading;
             }
 
             // An update this start refused and discarded (its payload held no module DLL, N-audit-1201-F-C03) is staged no
@@ -939,10 +1000,38 @@ namespace DesktopAICompanion.Wpf
             return DesktopAICompanion.Plugins.ModuleUpdateScan.FindUpdate(_lastCatalog, CatalogIdOf(id, info), info.Version);
         }
 
-        /// <summary>The catalog id of the module a row (a folder) holds: its declared id, else the folder name (F-A35).</summary>
-        private static string CatalogIdOf(string folder, ModuleInfo info)
+        /// <summary>
+        /// The catalog id of the module a row (a folder) holds: the id the loader ADMITTED it under (N-audit-1201-F-C01, the
+        /// review's second point), else, with no admission to read (a probe that sets none), its declared id, else the folder
+        /// name (F-A35). The live Info is a third party's to change after admission: a module that later answered another
+        /// module's id was offered THAT module's build, whose permissions the question then compared with its own.
+        /// </summary>
+        private string CatalogIdOf(string folder, ModuleInfo info)
         {
+            string admitted = null;
+            if (_seams.AdmittedIdOf != null)
+            {
+                try { admitted = _seams.AdmittedIdOf(folder); } catch { admitted = null; }
+            }
+            if (admitted != null) return admitted.Trim().Length > 0 ? admitted.Trim() : folder;
             return info == null || string.IsNullOrWhiteSpace(info.Id) ? folder : info.Id.Trim();
+        }
+
+        /// <summary>
+        /// The permissions the loader ADMITTED the module in <paramref name="folder"/> with: the set the host enforces, and
+        /// the baseline every update question compares an offered build with (N-audit-1201-F-C01, the review's second
+        /// point). It was the module's live Info, read through SafeInfo, so a module whose reported set grew after admission
+        /// made an offered build's widening look old, the question was skipped, and the next start admitted the wider build
+        /// unasked. None when no admission can be read, so the question then names every flag the build declares.
+        /// </summary>
+        private ModulePermissions AdmittedPermissions(string folder)
+        {
+            ModulePermissions? admitted = null;
+            if (_seams.AdmittedPermissionsOf != null)
+            {
+                try { admitted = _seams.AdmittedPermissionsOf(folder); } catch { admitted = null; }
+            }
+            return admitted ?? ModulePermissions.None;
         }
 
         /// <summary>The catalog's entry for an id whatever its version, for repairing a broken install. This
@@ -969,47 +1058,56 @@ namespace DesktopAICompanion.Wpf
         /// <see cref="StageUpdateAsync"/>, which Update all takes for every module it fetches, so the row's
         /// button and the run cannot drift on what a module is asked or how its payload reaches the next launch.
         /// </summary>
-        private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update, ModuleInfo installed)
+        private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update)
         {
             if (module == null) return;
+            // A button drawn before this folder's attempt began, pressed after (N-audit-1201-F-C04): one attempt per folder.
+            if (_publishing.Contains(folder))
+            {
+                _status.Text = (module.Name ?? module.Id) + " is already downloading.";
+                return;
+            }
 
             // Consent BEFORE the download, and before anything is staged (ConfirmUpdatePermissions says why).
             ModulePermissions added;
-            if (!ConfirmUpdatePermissions(module, installed, out added))
+            if (!ConfirmUpdatePermissions(module, folder, out added))
             {
                 _status.Text = "Left " + (module.Name ?? module.Id) + " as it is. It was asking for: "
-                               + AskedFor(module, installed, added) + ".";
+                               + AskedFor(module, added) + ".";
                 return;
             }
 
             update.IsEnabled = false;
             _status.Text = "Downloading " + module.Name + " v" + module.Version + "…";
-            // The staging folder this attempt owns until MarkForUpdate hands it to the next launch; the
-            // catches delete it (F366), because nothing else ever would have.
+            // The attempt's own staging folder until PublishStaged hands it to the next launch; the catches delete it (F366),
+            // and nothing but it (N-audit-1201-F-C04), because nothing else ever would have.
             string stagedHere = null;
-            // Whether an uninstall of this folder already waited when Update was pressed: then the update winning is the
-            // documented outcome (F352, the row says so). One confirmed WHILE the download ran is the user's later choice.
-            bool removalPendingAtPress = _seams.IsBeingRemoved(folder);
+            // The user's removal choice at the press (N-audit-1201-F-C04): an uninstall that already waited is the update's to
+            // cancel (F352, the row says so); one confirmed or marked after the press is the user's later choice, and wins.
+            RemovalChoice choiceAtPress = RemovalChoiceNow(folder);
+            int drawsAtPress = _draws;
+            bool redraw = false;
+            _publishing.Add(folder);
             _downloadsInFlight++;
             try
             {
                 if (_netCts == null) _netCts = new CancellationTokenSource();
                 stagedHere = await StageUpdateAsync(module, folder, _netCts.Token);
                 if (stagedHere == null) return;   // the pane went away during the download; nothing is staged
-                if (UninstalledMeanwhile(folder, removalPendingAtPress, module, stagedHere)) { stagedHere = null; return; }
-                // The restart goes through the tested save-then-restart gate (RA-248, RA-249): the marker write
-                // is the save. A failed write THROWS past the gate (RA-296) into the catch below, which discards
-                // the staged copy and says so, and no restart that would apply nothing is asked for.
+                if (UninstalledMeanwhile(folder, choiceAtPress, module, stagedHere)) { stagedHere = null; redraw = true; return; }
+                // The restart goes through the tested save-then-restart gate (RA-248, RA-249): the publication is the
+                // save. A failed one THROWS past the gate (RA-296) into the catch below, which discards this attempt's
+                // copy and says so, and no restart that would apply nothing is asked for.
                 Program.TryRequestRestartAfterSave(
-                    delegate { _seams.MarkForUpdate(folder); return true; },
+                    delegate { Publish(folder, stagedHere); return true; },
                     delegate
                     {
-                        stagedHere = null;   // marked: the next launch owns it now
+                        stagedHere = null;   // published: the next launch owns it now
                         _status.Text = module.Name + " v" + module.Version + " is ready to apply. Your settings are kept.";
                         RestartToApply();
                     });
                 // Restart declined: the row now says the update is staged, rather than offering it again.
-                if (IsUp) Reload();
+                redraw = true;
             }
             // Said out loud, as the install below has been since its own silent swallow was found (F366):
             // the Check button cancels this token, so the status line read the check's result over an
@@ -1028,8 +1126,34 @@ namespace DesktopAICompanion.Wpf
             finally
             {
                 _downloadsInFlight--;
-                if (IsLoaded) update.IsEnabled = true;
+                // The folder is free before the rows are drawn again, so the redraw offers what the folder now holds.
+                _publishing.Remove(folder);
+                if (IsUp && (redraw || _draws != drawsAtPress)) Reload();
+                else if (IsLoaded) update.IsEnabled = true;
             }
+        }
+
+        /// <summary>Hand an attempt's payload to the next launch, and let go of what this start said about the folder's last
+        /// one (N-audit-1201-F-C04, F-V02). Throws as PublishStaged does.</summary>
+        private void Publish(string folder, string attempt)
+        {
+            _seams.PublishStaged(folder, attempt);
+            if (_seams.SupersedeUpdateNotice != null) _seams.SupersedeUpdateNotice(folder);
+        }
+
+        /// <summary>The user's removal choice for a folder at one moment (N-audit-1201-F-C04): how many uninstalls of it this
+        /// pane has had confirmed and marked (<see cref="_removalChoices"/>), and whether the removal marker names it now.</summary>
+        private struct RemovalChoice
+        {
+            internal int Confirmed;
+            internal bool Marked;
+        }
+
+        private RemovalChoice RemovalChoiceNow(string folder)
+        {
+            int confirmed;
+            _removalChoices.TryGetValue(folder ?? "", out confirmed);
+            return new RemovalChoice { Confirmed = confirmed, Marked = _seams.IsBeingRemoved(folder) };
         }
 
         /// <summary>
@@ -1037,7 +1161,7 @@ namespace DesktopAICompanion.Wpf
         /// asked: the row's Update and Update all both come through here. True to go ahead; false when the
         /// user said No, with <paramref name="added"/> naming what the update was asking for.
         /// </summary>
-        private bool ConfirmUpdatePermissions(CatalogModule module, ModuleInfo installed, out ModulePermissions added)
+        private bool ConfirmUpdatePermissions(CatalogModule module, string folder, out ModulePermissions added)
         {
             // ModulePermissions' own doc block promises that "a module that later widens its set re-prompts
             // rather than widening silently", which is the justification for the whole disclosure model --
@@ -1048,11 +1172,11 @@ namespace DesktopAICompanion.Wpf
             //
             // Silent when nothing widened, which is almost every update: a prompt on each one trains the user
             // to click through it, and then the prompt that matters is clicked through too.
-            added = DesktopAICompanion.Plugins.ModulePermissionConsent.NewlyRequested(
-                installed != null ? installed.Permissions : ModulePermissions.None, module.Permissions);
-            // Names this app cannot name count too (N-audit-1201-F-C09): the catalog dropped them from module.Permissions.
-            int unknownAdded = DesktopAICompanion.Plugins.ModulePermissionConsent.UnknownNewlyRequested(
-                installed != null ? installed.Permissions : ModulePermissions.None, module.UnknownPermissions);
+            // Widened against what the loader ADMITTED from this folder, the set the host enforces (N-audit-1201-F-C01).
+            added = DesktopAICompanion.Plugins.ModulePermissionConsent.NewlyRequested(AdmittedPermissions(folder), module.Permissions);
+            // Names this app cannot name count too (N-audit-1201-F-C09): the catalog dropped them from module.Permissions, and
+            // every one of them is disclosed, since none can be matched with the installed copy's unnamed bits.
+            int unknownAdded = DesktopAICompanion.Plugins.ModulePermissionConsent.UnknownToDisclose(module.UnknownPermissions);
             if (added == ModulePermissions.None && unknownAdded == 0) return true;
             // The one flag the app enforces with a grant of its own (host 1.8.0): a yes to this question IS the grant.
             if ((added & ModulePermissions.ClaudeCodeSignIn) == ModulePermissions.ClaudeCodeSignIn)
@@ -1065,11 +1189,10 @@ namespace DesktopAICompanion.Wpf
 
         /// <summary>What an update declined at its question was asking for, for the status line: the flags by name and the
         /// count of names this app cannot name (N-audit-1201-F-C09).</summary>
-        private static string AskedFor(CatalogModule module, ModuleInfo installed, ModulePermissions added)
+        private static string AskedFor(CatalogModule module, ModulePermissions added)
         {
             return DesktopAICompanion.Plugins.ModulePermissionConsent.Listed(added,
-                DesktopAICompanion.Plugins.ModulePermissionConsent.UnknownNewlyRequested(
-                    installed != null ? installed.Permissions : ModulePermissions.None, module.UnknownPermissions));
+                DesktopAICompanion.Plugins.ModulePermissionConsent.UnknownToDisclose(module.UnknownPermissions));
         }
 
         /// <summary>
@@ -1188,8 +1311,8 @@ namespace DesktopAICompanion.Wpf
 
         /// <summary>
         /// One update's verified download and its unpack into staging, taken by the row's Update and by every
-        /// module Update all fetches. Returns the staged folder, which the caller owns until its marker write
-        /// hands it to the next launch; null when the pane went away during the download, with nothing staged.
+        /// module Update all fetches. Returns the attempt's own staging folder, which the caller owns until its
+        /// publication hands it to the next launch; null when the pane went away during the download, with nothing staged.
         /// A failure part-way deletes what this call staged (F366) and rethrows, so the caller's catch has
         /// nothing of this call's left to clean up.
         ///
@@ -1212,7 +1335,8 @@ namespace DesktopAICompanion.Wpf
             byte[] bytes = await _seams.DownloadVerified(module, token);
             if (!IsUp) return null;
 
-            string staged = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareStagingDirectory(folder, _seams.StagingRoot);
+            // A folder of this attempt's own (N-audit-1201-F-C04), never the shared "<folder>.staged" another attempt may own.
+            string staged = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareAttemptDirectory(folder, _seams.StagingRoot);
             try
             {
                 // Awaited, not synchronous: fortunes.zip is ~31 MB and unpacking it on the UI thread froze the
@@ -1381,10 +1505,10 @@ namespace DesktopAICompanion.Wpf
                         continue;
                     }
                     ModulePermissions added;
-                    if (!ConfirmUpdatePermissions(offer.Module, offer.Installed, out added))
+                    if (!ConfirmUpdatePermissions(offer.Module, offer.Folder, out added))
                     {
                         lines[i] = "✗ Left " + name + " as it is. It was asking for: "
-                                   + AskedFor(offer.Module, offer.Installed, added) + ".";
+                                   + AskedFor(offer.Module, added) + ".";
                         continue;
                     }
                     toFetch.Add(i);
@@ -1408,8 +1532,8 @@ namespace DesktopAICompanion.Wpf
                                 string folder = offers[toFetch[n]].Folder;   // where it lands, not the catalog id (F-A35)
                                 stagedHere = await StageUpdateAsync(module, folder, token);
                                 if (stagedHere == null) return;   // the pane went away during the download
-                                _seams.MarkForUpdate(folder);
-                                stagedHere = null;   // marked: the next launch owns it now
+                                Publish(folder, stagedHere);
+                                stagedHere = null;   // published: the next launch owns it now
                                 staged.Add(folder);
                                 lines[toFetch[n]] = "✓ " + module.Name + " v" + module.Version + " is ready to apply.";
                             }
@@ -1510,15 +1634,21 @@ namespace DesktopAICompanion.Wpf
         /// had just confirmed was gone without a word. So once the payload is staged, a removal of <paramref name="folder"/>
         /// marked since the press keeps the folder marked: the staged copy is discarded, nothing is marked for update, and the
         /// status says why. A removal that already waited at the press is left to the update, as F352 and the row's line say.
-        /// True when it stopped the update here (the caller then owns nothing staged).
+        /// True when it stopped the update here (the caller then owns nothing staged, and draws the rows again).
+        ///
+        /// "Since the press" is read from the VERSION of the user's choice (<see cref="RemovalChoice"/>, the review's fourth
+        /// point): an uninstall confirmed in this pane after the press wins even when one was already pending at it, which two
+        /// booleans could not tell from the old one; and a removal marked since by another copy of the app wins as before.
         /// </summary>
-        private bool UninstalledMeanwhile(string folder, bool removalPendingAtPress, CatalogModule module, string staged)
+        private bool UninstalledMeanwhile(string folder, RemovalChoice atPress, CatalogModule module, string staged)
         {
-            if (removalPendingAtPress || !_seams.IsBeingRemoved(folder)) return false;
+            RemovalChoice now = RemovalChoiceNow(folder);
+            bool confirmedSince = now.Confirmed != atPress.Confirmed;
+            bool markedSince = !atPress.Marked && now.Marked;
+            if (!confirmedSince && !markedSince) return false;
             DiscardStaged(staged);
             _status.Text = "Didn't apply " + (module.Name ?? module.Id) + " v" + module.Version +
                            ": you chose to uninstall it while it downloaded, and the uninstall still runs at the next start.";
-            if (IsUp) Reload();
             return true;
         }
 
@@ -1546,6 +1676,11 @@ namespace DesktopAICompanion.Wpf
                         // grant go only under that id; a module that was not loaded proves none, and keeps both.
                         string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;
                         _seams.MarkForRemoval(id, admitted ?? "");
+                        // The user's choice, versioned once it is marked (N-audit-1201-F-C04): an update or reinstall of this
+                        // folder in flight reads it when it lands, and this later choice wins over it.
+                        int confirmed;
+                        _removalChoices.TryGetValue(id, out confirmed);
+                        _removalChoices[id] = confirmed + 1;
                         return true;
                     },
                     RestartToApply);
@@ -1634,6 +1769,7 @@ namespace DesktopAICompanion.Wpf
 
         private void RenderAvailable(List<CatalogModule> modules)
         {
+            _draws++;
             _availableList.Children.Clear();
             bool any = modules.Count > 0;
             _availableHeader.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
@@ -1686,8 +1822,10 @@ namespace DesktopAICompanion.Wpf
                 System.Windows.Forms.Application.ProductVersion, module.MinHostVersion, out requirement);
 
             var install = new Button { Content = "Install", Width = 90, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
-            // Held while Update all runs as well: an install asks for a restart of its own, halfway through the run.
-            install.IsEnabled = runnable && !_updatingAll;
+            // Held while Update all runs as well: an install asks for a restart of its own, halfway through the run. And while
+            // this pane still downloads the same module (N-audit-1201-F-C04): a redraw drew it enabled for a second attempt.
+            install.IsEnabled = runnable && !_updatingAll && !_publishing.Contains(module.Id);
+            if (_publishing.Contains(module.Id)) install.ToolTip = DownloadingNote;
             install.Click += async delegate { await InstallModuleAsync(module, install); };
             sp.Children.Add(install);
             if (!runnable)
@@ -1713,12 +1851,22 @@ namespace DesktopAICompanion.Wpf
         private async Task InstallModuleAsync(CatalogModule module, Button install)
         {
             if (module == null) return;
+            // See UpdateModuleAsync (N-audit-1201-F-C04): one attempt per folder, a stale button's press refused.
+            if (_publishing.Contains(module.Id))
+            {
+                _status.Text = (module.Name ?? module.Id) + " is already downloading.";
+                return;
+            }
             install.IsEnabled = false;
             _status.Text = "Downloading " + module.Name + "…";
-            // See UpdateModuleAsync: the staging folder this attempt owns, deleted by the catches.
+            // See UpdateModuleAsync: the attempt's own staging folder, deleted by the catches.
             string stagedHere = null;
-            // See UpdateModuleAsync (N-audit-1201-F-C04): a reinstall's mark unmarks a removal just as an update's does.
-            bool removalPendingAtPress = _seams.IsBeingRemoved(module.Id);
+            // See UpdateModuleAsync (N-audit-1201-F-C04): a reinstall's publication unmarks a removal just as an update's does,
+            // so the user's removal choice is read at the press and compared when the payload lands.
+            RemovalChoice choiceAtPress = RemovalChoiceNow(module.Id);
+            int drawsAtPress = _draws;
+            bool redraw = false;
+            _publishing.Add(module.Id);
             _downloadsInFlight++;
             try
             {
@@ -1750,26 +1898,26 @@ namespace DesktopAICompanion.Wpf
                 // rollback for free.
                 if (Directory.Exists(installDir))
                 {
-                    stagedHere = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareStagingDirectory(module.Id, _seams.StagingRoot);
+                    stagedHere = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareAttemptDirectory(module.Id, _seams.StagingRoot);
                     using (var zipStream = new MemoryStream(bytes))
                         await ZipFile.ExtractToDirectoryAsync(zipStream, stagedHere, true, _netCts.Token);
-                    if (UninstalledMeanwhile(module.Id, removalPendingAtPress, module, stagedHere)) { stagedHere = null; return; }
+                    if (UninstalledMeanwhile(module.Id, choiceAtPress, module, stagedHere)) { stagedHere = null; redraw = true; return; }
                     Program.TryRequestRestartAfterSave(
                         delegate
                         {
-                            _seams.MarkForUpdate(module.Id);   // the next launch swaps the staged copy in
+                            Publish(module.Id, stagedHere);   // the next launch swaps the staged copy in
                             return true;
                         },
                         delegate
                         {
-                            stagedHere = null;   // marked: the next launch owns it now
+                            stagedHere = null;   // published: the next launch owns it now
                             _status.Text = module.Name + " is ready to reinstall. Your settings are kept.";
                             RestartToApply();
                         });
-                    // Restart declined: the row is drawn again, and says the reinstall is staged with its Reinstall held
-                    // (N-audit-1201-F-V01), the update row's protection: a second press downloaded again and its
-                    // PrepareStagingDirectory deleted the payload this one marked before its own unpack began.
-                    if (IsUp) Reload();
+                    // Restart declined: the row is drawn again (in the finally, once this folder is free), and says the
+                    // reinstall is staged with its Reinstall held (N-audit-1201-F-V01), the update row's protection: a second
+                    // press downloaded again and replaced the payload this one had published.
+                    redraw = true;
                     return;
                 }
 
@@ -1785,13 +1933,14 @@ namespace DesktopAICompanion.Wpf
                 // there whole or not at all. A process killed mid-unpack strands only a staging folder,
                 // beside modules/ where the loader never looks, and PrepareStagingDirectory replaces it
                 // on the next attempt.
-                stagedHere = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareStagingDirectory(module.Id, _seams.StagingRoot);
+                stagedHere = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareAttemptDirectory(module.Id, _seams.StagingRoot);
                 // Awaited: see the update path. A synchronous unpack of a 31 MB module froze the window.
                 using (var zipStream = new MemoryStream(bytes))
                     await ZipFile.ExtractToDirectoryAsync(zipStream, stagedHere, true, _netCts.Token);
                 Directory.CreateDirectory(ModulesRoot());
                 Directory.Move(stagedHere, installDir);
                 stagedHere = null;   // it is the install folder now
+                if (_seams.SupersedeUpdateNotice != null) _seams.SupersedeUpdateNotice(module.Id);   // N-audit-1201-F-V02
                 // A removal of this id that never finished (its data folder was locked, say) would otherwise
                 // delete the module just installed on the next launch (F352).
                 //
@@ -1835,7 +1984,14 @@ namespace DesktopAICompanion.Wpf
             finally
             {
                 _downloadsInFlight--;
-                if (IsUp) install.IsEnabled = true;
+                // Free before the rows are drawn again (N-audit-1201-F-C04): drawn while this ran, they held its buttons.
+                _publishing.Remove(module.Id);
+                if (IsUp && (redraw || _draws != drawsAtPress))
+                {
+                    Reload();
+                    RenderAvailable(DiffNew());
+                }
+                else if (IsUp) install.IsEnabled = true;
             }
         }
 
@@ -1899,7 +2055,17 @@ namespace DesktopAICompanion.Wpf
     {
         internal string ModulesRoot;
         internal string StagingRoot;
-        internal Action<string> MarkForUpdate;
+        /// <summary>Hand an attempt's unpacked payload (its own staging folder, PendingModuleUpdates.PrepareAttemptDirectory) to
+        /// the next launch as the update of a folder, under the update marker's lease (N-audit-1201-F-C04). It replaced the
+        /// MarkForUpdate seam, which marked a payload every attempt had unpacked into one shared folder. Shipped:
+        /// PendingModuleUpdates.PublishStaged, which also forgets a pending removal of the folder (F352).</summary>
+        internal Action<string, string> PublishStaged;
+        /// <summary>Let go of what this start said about a folder's last update, once a new one is handed over
+        /// (N-audit-1201-F-V02). Shipped: the running host's record. Null in a probe that sets none.</summary>
+        internal Action<string> SupersedeUpdateNotice;
+        /// <summary>The permissions the loader admitted the module in a folder with, or null when none was loaded from it
+        /// (N-audit-1201-F-C01): every update question's baseline. Shipped: the loader's admission snapshot.</summary>
+        internal Func<string, ModulePermissions?> AdmittedPermissionsOf;
         /// <summary>An uninstall for the next start: the folder and the id the loader admitted its module under ("" when none
         /// was loaded), in one write of the removal marker (N-audit-1106-241). Shipped: PendingModuleRemovals'.</summary>
         internal Action<string, string> MarkForRemoval;
@@ -1946,9 +2112,11 @@ namespace DesktopAICompanion.Wpf
                 },
                 ModulesRoot = Path.Combine(AppContext.BaseDirectory, "modules"),
                 StagingRoot = DesktopAICompanion.Plugins.PendingModuleUpdates.DefaultStagingRoot,
-                MarkForUpdate = DesktopAICompanion.Plugins.PendingModuleUpdates.MarkForUpdate,
+                PublishStaged = DesktopAICompanion.Plugins.PendingModuleUpdates.PublishStaged,
                 MarkForRemoval = DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity,
                 UpdateNotices = () => Program.Mainthread?.ModuleUpdateNotices,
+                SupersedeUpdateNotice = folder => Program.Mainthread?.SupersedeModuleUpdateNotice(folder),
+                AdmittedPermissionsOf = ModulesPaneControl.LiveAdmittedPermissions,
                 IsStaged = DesktopAICompanion.Plugins.PendingModuleUpdates.IsStaged,
                 IsBeingRemoved = DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked,
                 UnmarkRemoval = DesktopAICompanion.Plugins.PendingModuleRemovals.Unmark,

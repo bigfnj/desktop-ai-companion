@@ -1839,7 +1839,9 @@ $modulesPaneMemberStops = @("`n        private ", "`n        internal ", "`n    
 $confirmUpdateCode = Get-MethodBody $modulesPaneHelpersCode 'private bool ConfirmUpdatePermissions(' $modulesPaneMemberStops
 $stageUpdateCode = Get-MethodBody $modulesPaneHelpersCode 'private async Task<string> StageUpdateAsync(' $modulesPaneMemberStops
 $liveSeamsCode = Get-MethodBody $modulesPaneHelpersCode 'internal static ModulesPaneSeams Live()' $modulesPaneMemberStops
-$consentIndex = $updateCode.IndexOf('ConfirmUpdatePermissions(module, installed, out added)')
+# Re-pointed by marathon-1201 lane w2-hostmods round 2 (N-audit-1201-F-C01): the question's baseline is the folder's
+# admission, so the consent takes the folder, never the module's Info.
+$consentIndex = $updateCode.IndexOf('ConfirmUpdatePermissions(module, folder, out added)')
 $downloadIndex = $updateCode.IndexOf('StageUpdateAsync(module, folder, _netCts.Token)')
 Assert-True ($consentIndex -ge 0 -and $confirmUpdateCode -cmatch 'ModulePermissionConsent\.NewlyRequested\(') (
     'the module update path consults ModulePermissionConsent at all')
@@ -2512,7 +2514,7 @@ Assert-True (
 $modulesPaneCodeHost = Remove-LineComments $modulesPaneSource
 $installBody = Get-MethodBody $modulesPaneCodeHost 'private async Task InstallModuleAsync(CatalogModule module, Button install)' `
     @("`n        private ", "`n        internal ", "`n        public ")
-$updateBody = Get-MethodBody $modulesPaneCodeHost 'private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update, ModuleInfo installed)' `
+$updateBody = Get-MethodBody $modulesPaneCodeHost 'private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update)' `
     @("`n        private ", "`n        internal ", "`n        public ")
 Assert-True ($installBody.Length -gt 0 -and $updateBody.Length -gt 0) 'InstallModuleAsync and UpdateModuleAsync were located'
 $installExtract = $installBody.LastIndexOf('ZipFile.ExtractToDirectoryAsync(zipStream, stagedHere, true, _netCts.Token)')
@@ -5030,8 +5032,8 @@ $updatePathPaneCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $
 $updatePathStops = @("`n        private ", "`n        internal ", "`n        public ")
 $liveSeamsWiring = Get-MethodBody $updatePathPaneCode 'internal static ModulesPaneSeams Live()' $updatePathStops
 $updatePathBodies = @(@(
-        'private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update, ModuleInfo installed)',
-        'private bool ConfirmUpdatePermissions(CatalogModule module, ModuleInfo installed, out ModulePermissions added)',
+        'private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update)',
+        'private bool ConfirmUpdatePermissions(CatalogModule module, string folder, out ModulePermissions added)',
         'private async Task<string> StageUpdateAsync(CatalogModule module, string folder, CancellationToken token)',
         'private async Task UpdateAllAsync()',
         'private void RestartToApply(int changes)') |
@@ -5042,7 +5044,7 @@ Assert-True ($liveSeamsWiring.Length -gt 0 -and $updatePathBodies.Count -eq 5 -a
 Assert-True (
     $liveSeamsWiring -cmatch 'RemoteCatalogClient\.DownloadVerifiedAsync\(m\.Url, m\.Sha256, RemoteCatalogClient\.MaximumModuleBytes,\s*proxySignIn: (?:true|false), cancellationToken: t\)' -and
     $liveSeamsWiring -cmatch 'MessageBox\.Show\(text, caption, MessageBoxButton\.YesNo, icon\) == MessageBoxResult\.Yes' -and
-    $liveSeamsWiring -cmatch 'MarkForUpdate = DesktopAICompanion\.Plugins\.PendingModuleUpdates\.MarkForUpdate,' -and
+    $liveSeamsWiring -cmatch 'PublishStaged = DesktopAICompanion\.Plugins\.PendingModuleUpdates\.PublishStaged,' -and
     $liveSeamsWiring -cmatch 'IsStaged = DesktopAICompanion\.Plugins\.PendingModuleUpdates\.IsStaged,' -and
     $liveSeamsWiring -cmatch 'IsBeingRemoved = DesktopAICompanion\.Plugins\.PendingModuleRemovals\.IsMarked,' -and
     $liveSeamsWiring -cmatch 'StagingRoot = DesktopAICompanion\.Plugins\.PendingModuleUpdates\.DefaultStagingRoot,' -and
@@ -9701,6 +9703,61 @@ Assert-True ($w2hmBlocks -gt 100) "lane w2-hostmods: WITNESS the module host's s
 Assert-True ($w2hmDouble.Count -eq 0) (
     'lane w2-hostmods: no member of the module host carries two summary elements (N-audit-1201-F-C11)' +
     $(if ($w2hmDouble.Count -gt 0) { ' -- ' + ($w2hmDouble -join ', ') } else { '' }))
+
+# ---- marathon-1201 lane w2-hostmods, round 2 (the Codex review of 71ecc188) ----
+# The behaviour of each fix is --module-host-selftest's and --wpf-options-selftest's; the pane runs there over fakes and Main
+# cannot run at all, so the SHIPPED wiring each of them stands on is pinned here, by its arguments and order.
+$w2r2Stops = @("`n        internal ", "`n        private ", "`n        public ")
+$w2r2Program = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Program.cs') -Raw)
+$w2r2Pane = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\ModulesPaneControl.cs') -Raw)
+$w2r2StartUpSource = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\StartUp.cs') -Raw)
+$w2r2Updates = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\PendingModuleUpdates.cs') -Raw)
+$w2r2Live = Get-MethodBody $w2r2Pane 'internal static ModulesPaneSeams Live()' $w2r2Stops
+
+# N-audit-1201-F-C29: the value Main parses reaches the one-shot consumer (the review: the assignment in Main fed nothing a
+# check read). Stored in the very field WaitForReplacedProcess exchanges, and BEFORE the StartUp whose constructor runs the
+# wait; --module-host-selftest proves ReplacesProcessFrom's parse and that the consumer reads the field once.
+$w2r2Main = Get-MethodBody $w2r2Program 'static void Main(string[] args)' $w2r2Stops
+$w2r2StoreAt = $w2r2Main.IndexOf('ReplacesProcessArgument = ReplacesProcessFrom(args);')
+$w2r2StartUpAt = $w2r2Main.IndexOf('Mainthread = new StartUp(pi);')
+$w2r2Consumer = Get-MethodBody $w2r2Program 'internal static void WaitForReplacedProcess(Action<string> log)' $w2r2Stops
+Assert-True ($w2r2Main.Length -gt 0 -and $w2r2StoreAt -ge 0 -and $w2r2StartUpAt -gt $w2r2StoreAt -and
+    $w2r2Consumer -cmatch 'string argument = Interlocked\.Exchange\(ref ReplacesProcessArgument, null\);') (
+    'lane w2-hostmods: Main stores the --replaces-process value it parses where the one-shot wait reads it, before the StartUp that waits (N-audit-1201-F-C29)' +
+    " -- stored at $w2r2StoreAt, StartUp at $w2r2StartUpAt")
+
+# N-audit-1201-F-C01 follow-through: the update question's baseline is the loader's per-folder admission, through the shipped
+# seam down to the loader's record (whose answer --module-host-selftest checks), and the consent reads no Info.
+$w2r2LiveAdmitted = Get-MethodBody $w2r2Pane 'internal static ModulePermissions? LiveAdmittedPermissions(string folder)' $w2r2Stops
+$w2r2Confirm = Get-MethodBody $w2r2Pane 'private bool ConfirmUpdatePermissions(CatalogModule module, string folder, out ModulePermissions added)' $w2r2Stops
+Assert-True ($w2r2Confirm.Length -gt 0 -and
+    $w2r2Live -cmatch 'AdmittedPermissionsOf = ModulesPaneControl\.LiveAdmittedPermissions,' -and
+    $w2r2LiveAdmitted -cmatch 'return Program\.Mainthread\.AdmittedModulePermissionsOf\(folder\);' -and
+    $w2r2StartUpSource -cmatch 'return moduleHost != null \? moduleHost\.AdmittedPermissionsOf\(folder\) : null;' -and
+    $w2r2Confirm -cmatch 'added = DesktopAICompanion\.Plugins\.ModulePermissionConsent\.NewlyRequested\(AdmittedPermissions\(folder\), module\.Permissions\);' -and
+    $w2r2Confirm -cnotmatch 'LoadedInfo|SafeInfo|installed') (
+    "lane w2-hostmods: the shipped update question compares an offered build with the loader's admission of its folder, never the module's Info (N-audit-1201-F-C01)")
+
+# N-audit-1201-F-V02: a new hand-over supersedes this start's notice for the folder, in the very dictionary the rows read.
+$w2r2Supersede = Get-MethodBody $w2r2StartUpSource 'internal void SupersedeModuleUpdateNotice(string folder)' $w2r2Stops
+Assert-True ($w2r2Live -cmatch 'SupersedeUpdateNotice = folder => Program\.Mainthread\?\.SupersedeModuleUpdateNotice\(folder\),' -and
+    $w2r2Live -cmatch 'UpdateNotices = \(\) => Program\.Mainthread\?\.ModuleUpdateNotices,' -and
+    $w2r2Supersede -cmatch 'if \(!string\.IsNullOrEmpty\(folder\)\) moduleUpdateNotices\.Remove\(folder\);' -and
+    $w2r2StartUpSource -cmatch 'internal IReadOnlyDictionary<string, string> ModuleUpdateNotices => moduleUpdateNotices;') (
+    "lane w2-hostmods: the shipped pane lets go of a folder's update notice in the dictionary its rows read (N-audit-1201-F-V02)")
+
+# N-audit-1201-F-C04: every pane attempt unpacks into a folder of its own, never the shared one PrepareStagingDirectory empties,
+# and the shipped publication writes the real marker and staging root BEFORE it forgets a pending removal (F352).
+$w2r2Publish = Get-MethodBody $w2r2Updates 'internal static void PublishStaged(string folder, string attempt)' $w2r2Stops
+$w2r2PublishAt = $w2r2Publish.IndexOf('PublishStaged(folder, attempt, DefaultStagingRoot, FilePath, ')
+$w2r2UnmarkAt = $w2r2Publish.IndexOf('PendingModuleRemovals.Unmark(folder);')
+Assert-True ($w2r2Pane -cmatch 'PendingModuleUpdates\.PrepareAttemptDirectory\(folder, _seams\.StagingRoot\)' -and
+    ([regex]::Matches($w2r2Pane, 'PendingModuleUpdates\.PrepareAttemptDirectory\(module\.Id, _seams\.StagingRoot\)')).Count -eq 2 -and
+    $w2r2Pane -cnotmatch 'PrepareStagingDirectory\(') (
+    'lane w2-hostmods: every Modules pane attempt unpacks into a folder of its own, never the shared staging folder (N-audit-1201-F-C04)')
+Assert-True ($w2r2PublishAt -ge 0 -and $w2r2UnmarkAt -gt $w2r2PublishAt) (
+    'lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets a pending removal of the folder (N-audit-1201-F-C04)' +
+    " -- publication at $w2r2PublishAt, unmark at $w2r2UnmarkAt")
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

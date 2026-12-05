@@ -201,9 +201,9 @@ namespace DesktopAICompanion
                 foreach (string arg in args)
                     if (arg != null && arg.StartsWith(reopenPrefix, StringComparison.OrdinalIgnoreCase))
                     { ReopenOptionsPane = arg.Substring(reopenPrefix.Length); break; }
-                foreach (string arg in args)
-                    if (arg != null && arg.StartsWith(ReplacesProcessPrefix, StringComparison.OrdinalIgnoreCase))
-                    { ReplacesProcessArgument = arg.Substring(ReplacesProcessPrefix.Length); break; }
+                // Read by ReplacesProcessFrom, the parse --module-host-selftest hands to the one-shot consumer
+                // (N-audit-1201-F-C29); runtime-hardening-selftest.ps1 pins this assignment ahead of the StartUp below.
+                ReplacesProcessArgument = ReplacesProcessFrom(args);
             }
             if (args != null)
             {
@@ -657,7 +657,7 @@ namespace DesktopAICompanion
         /// and update swaps (StartUp.ApplyPendingModuleChanges): it was launched the moment the instance lease was released, so
         /// a module DLL this process had loaded (a foreground thread a module left, a slow shutdown) could still block the
         /// Directory.Move the swap makes, and the update stayed staged with the reason in the log only. The start time keeps a
-        /// reused process id from being waited for. Pure.
+        /// reused process id from being waited for; with no start time (0) the replacement waits for nothing at all. Pure.
         /// </summary>
         internal static ProcessStartInfo ReplacementStartInfo(string executablePath, string reopenPane, int processId, long startTicks)
         {
@@ -667,6 +667,17 @@ namespace DesktopAICompanion
             info.ArgumentList.Add(ReplacesProcessPrefix + processId.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
                 Math.Max(0L, startTicks).ToString(System.Globalization.CultureInfo.InvariantCulture));
             return info;
+        }
+
+        /// <summary>The value of this launch's first <c>--replaces-process=</c> switch, or null when it has none: what Main
+        /// stores in <see cref="ReplacesProcessArgument"/> for <see cref="WaitForReplacedProcess"/>. Pure.</summary>
+        internal static string ReplacesProcessFrom(string[] args)
+        {
+            if (args == null) return null;
+            foreach (string arg in args)
+                if (arg != null && arg.StartsWith(ReplacesProcessPrefix, StringComparison.OrdinalIgnoreCase))
+                    return arg.Substring(ReplacesProcessPrefix.Length);
+            return null;
         }
 
         /// <summary>A process's start time as UTC ticks, or 0 when it cannot be read.</summary>
@@ -693,7 +704,12 @@ namespace DesktopAICompanion
         /// <summary>
         /// Wait up to <paramref name="timeoutMilliseconds"/> for the process <paramref name="argument"/> names
         /// ("&lt;pid&gt;:&lt;start ticks&gt;") to exit, and say what happened. A process that is gone, or whose start time is not
-        /// the one named (its id was reused), is not waited for; a start time of 0 is not compared. Never throws.
+        /// the one named (its id was reused), is not waited for. Never throws.
+        ///
+        /// BOTH HALVES OF THE IDENTITY OR NO WAIT (N-audit-1201-F-C29, the review's sixth point). A start time of 0 (the
+        /// sender could not read its own) and a process whose start time cannot be read now are not compared, and the wait
+        /// is skipped: the id alone may be a reused one, and waiting on it would hold an unrelated process's bounded ten
+        /// seconds in front of every module change. The wait is a scheduling hint either way, never proof of parentage.
         /// </summary>
         internal static string WaitForProcessExit(string argument, int timeoutMilliseconds)
         {
@@ -712,7 +728,12 @@ namespace DesktopAICompanion
             {
                 try
                 {
-                    if (startTicks != 0 && StartTicksOf(previous) != startTicks)
+                    if (startTicks == 0)
+                        return "the replaced process " + processId + " came with no start time, so it cannot be told from a reused id; nothing was waited for";
+                    long runningTicks = StartTicksOf(previous);
+                    if (runningTicks == 0)
+                        return "process " + processId + " has a start time that cannot be read, so it cannot be told from a reused id; nothing was waited for";
+                    if (runningTicks != startTicks)
                         return "process " + processId + " is not the one replaced (its id was reused); nothing was waited for";
                     var waited = Stopwatch.StartNew();
                     if (previous.WaitForExit(Math.Max(0, timeoutMilliseconds)))

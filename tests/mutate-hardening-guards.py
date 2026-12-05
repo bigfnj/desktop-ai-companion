@@ -1089,14 +1089,16 @@ CASES = (
     # Re-pointed 2026-10-02 by lane feature/modules-update-all: the consent and the download moved into
     # ConfirmUpdatePermissions and StageUpdateAsync (which Update all takes too), so the regression is now a
     # stage call placed ahead of the consent call inside UpdateModuleAsync. Same intent, new bytes.
+    # Re-pointed by marathon-1201 lane w2-hostmods round 2 (N-audit-1201-F-C01): the consent takes the folder, whose admission
+    # is the question's baseline, in place of the module's Info.
     (
         "the module payload is downloaded BEFORE the permission prompt",
         PETSPANE_MODULES,
         b"            ModulePermissions added;\n"
-        b"            if (!ConfirmUpdatePermissions(module, installed, out added))",
+        b"            if (!ConfirmUpdatePermissions(module, folder, out added))",
         b"            string prefetched = await StageUpdateAsync(module, folder, _netCts.Token);\n"
         b"            ModulePermissions added;\n"
-        b"            if (!ConfirmUpdatePermissions(module, installed, out added))",
+        b"            if (!ConfirmUpdatePermissions(module, folder, out added))",
         "BEFORE the update is downloaded",
     ),
     (
@@ -2213,8 +2215,14 @@ CASES = (
         b"                        // ff5c1ae9, point 3b: never a fresh read of Info, which a module can change): data and the sign-in\n"
         b"                        // grant go only under that id; a module that was not loaded proves none, and keeps both.\n"
         # Re-pointed by marathon-1201 lane w2-hostmods (N-audit-1201-F-C04): the write goes through the MarkForRemoval seam.
+        # Re-pointed again by round 2 (F-C04): the confirmed choice is versioned once it is marked.
         b"                        string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;\n"
         b"                        _seams.MarkForRemoval(id, admitted ?? \"\");\n"
+        b"                        // The user's choice, versioned once it is marked (N-audit-1201-F-C04): an update or reinstall of this\n"
+        b"                        // folder in flight reads it when it lands, and this later choice wins over it.\n"
+        b"                        int confirmed;\n"
+        b"                        _removalChoices.TryGetValue(id, out confirmed);\n"
+        b"                        _removalChoices[id] = confirmed + 1;\n"
         b"                        return true;\n"
         b"                    },\n"
         b"                    RestartToApply);\n",
@@ -3295,9 +3303,9 @@ CASES = (
     (
         "feature/modules-update-all: the consent helper stops consulting ModulePermissionConsent",
         PETSPANE_MODULES,
-        b"            added = DesktopAICompanion.Plugins.ModulePermissionConsent.NewlyRequested(\n"
-        b"                installed != null ? installed.Permissions : ModulePermissions.None, module.Permissions);\n",
-        b"            added = module.Permissions & ~(installed != null ? installed.Permissions : ModulePermissions.None);\n",
+        # Re-pointed by marathon-1201 lane w2-hostmods round 2 (N-audit-1201-F-C01): the baseline is the folder's admission.
+        b"            added = DesktopAICompanion.Plugins.ModulePermissionConsent.NewlyRequested(AdmittedPermissions(folder), module.Permissions);\n",
+        b"            added = module.Permissions & ~AdmittedPermissions(folder);\n",
         "consults ModulePermissionConsent at all",
     ),
     (
@@ -8322,6 +8330,39 @@ CASES = (
      b"                    PendingModuleSteps.Live());\n",
      b"                    new PendingModuleSteps { WaitForReplacedProcess = delegate { }, ProcessRemovals = DesktopAICompanion.Plugins.PendingModuleRemovals.ProcessPending, ProcessUpdates = DesktopAICompanion.Plugins.PendingModuleUpdates.ProcessPending });\n",
      "the launch hands the loader the removals that could not finish"),
+    # ---- round 2 (the Codex review of 71ecc188): the shipped wiring under each fix, which no running self-test can see ----
+    # F-C29: Main parses the switch and drops it, so the wait has nothing to read (the review's evidence point).
+    ("w2-hostmods: Main parses --replaces-process and stores nothing for the wait (N-audit-1201-F-C29)",
+     PROGRAM,
+     b"                ReplacesProcessArgument = ReplacesProcessFrom(args);\n",
+     b"                ReplacesProcessFrom(args);\n",
+     "lane w2-hostmods: Main stores the --replaces-process value it parses where the one-shot wait reads it"),
+    # F-C01: the shipped seam answers the module's live Info again, the baseline the review found.
+    ("w2-hostmods: the shipped update question reads the module's live Info again (N-audit-1201-F-C01)",
+     PETSPANE_MODULES,
+     b"                AdmittedPermissionsOf = ModulesPaneControl.LiveAdmittedPermissions,\n",
+     b"                AdmittedPermissionsOf = delegate (string folder) { ModuleInfo live = ModulesPaneControl.LiveLoadedInfo(folder); return live != null ? live.Permissions : (ModulePermissions?)null; },\n",
+     "lane w2-hostmods: the shipped update question compares an offered build with the loader's admission"),
+    # F-V02: the shipped seam lets go of nothing, so a refused update's notice stays over its replacement.
+    ("w2-hostmods: the shipped pane keeps a superseded update notice (N-audit-1201-F-V02)",
+     PETSPANE_MODULES,
+     b"                SupersedeUpdateNotice = folder => Program.Mainthread?.SupersedeModuleUpdateNotice(folder),\n",
+     b"                SupersedeUpdateNotice = folder => { },\n",
+     "lane w2-hostmods: the shipped pane lets go of a folder's update notice"),
+    # F-C04: the update's attempt unpacks into the shared folder PrepareStagingDirectory empties again.
+    ("w2-hostmods: an update attempt unpacks into the shared staging folder again (N-audit-1201-F-C04)",
+     PETSPANE_MODULES,
+     b"            string staged = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareAttemptDirectory(folder, _seams.StagingRoot);\n",
+     b"            string staged = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareStagingDirectory(folder, _seams.StagingRoot);\n",
+     "lane w2-hostmods: every Modules pane attempt unpacks into a folder of its own"),
+    # F-C04: the shipped publication forgets the pending removal first, so a refused publication still undoes the uninstall.
+    ("w2-hostmods: the shipped publication forgets a pending removal before it publishes (N-audit-1201-F-C04)",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleUpdates.cs"),
+     b"            PublishStaged(folder, attempt, DefaultStagingRoot, FilePath, delegate { Thread.Sleep(MarkerReReadDelayMilliseconds); });\n"
+     b"            PendingModuleRemovals.Unmark(folder);\n",
+     b"            PendingModuleRemovals.Unmark(folder);\n"
+     b"            PublishStaged(folder, attempt, DefaultStagingRoot, FilePath, delegate { Thread.Sleep(MarkerReReadDelayMilliseconds); });\n",
+     "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
 
     # ---- lane bl/c r4 ----
     # H4 (N-shipped-shimeji-tick-01, design 4.3): the catalog install looks at a file only by opening it and removes one only

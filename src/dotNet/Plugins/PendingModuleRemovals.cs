@@ -266,72 +266,30 @@ namespace DesktopAICompanion.Plugins
                 reportFailure, HostCredentialStore.DefaultDirectory);
         }
 
-        /// <summary>Where the sign-in grants still to forget are kept between launches (N-audit-1201-F-C07): beside the removal
-        /// marker, and NOT in the marker, whose line a reinstall or update of the same id unmarks (F352).</summary>
-        internal static string ForgetGrantsPath(string markerPath)
-        {
-            return markerPath + ".forget-grants";
-        }
-
         /// <summary>
         /// A removed module's grant of the shared Claude Code sign-in goes with it (host 1.8.0), and so does a no the user
         /// recorded for it, so a module installed later under the same id is asked afresh; the saved token itself stays for
         /// the other modules allowed it, since uninstalling one module is not a Remove token. Only for the ids removed.
         ///
-        /// THE MARKER IS READ ONCE, by ProcessPendingLocked, which hands back the ids it actually removed (the 2026-10-29
-        /// audit, A-host-01). This used to read it a second time, written against the ReadIds that never answered null: an
-        /// unreadable marker then threw a NullReferenceException out of the loop, StartUp's catch logged "module host init
-        /// failed" and the launch loaded no module and applied no staged update; and a read that succeeded where the removal's
-        /// failed forgot the grants of modules whose uninstall never ran.
+        /// THE MARKER IS READ ONCE, by ProcessPendingLocked (the 2026-10-29 audit, A-host-01). This used to read it a second
+        /// time, written against the ReadIds that never answered null: an unreadable marker then threw a NullReferenceException
+        /// out of the loop, StartUp's catch logged "module host init failed" and the launch loaded no module and applied no
+        /// staged update; and a read that succeeded where the removal's failed forgot the grants of modules whose uninstall
+        /// never ran.
         ///
-        /// A FORGET THAT DID NOT HAPPEN IS KEPT AND TRIED AGAIN (N-audit-1201-F-C07). The forget ran only when IsGranted or
-        /// IsNotAsked answered true, both of which answer false for a grants record that cannot be read now or is damaged, and
-        /// ForgetGrant's own refusal (a lock not had in time, three failed writes) was dropped; by then the marker line and its
-        /// receipt were gone and the removed ids lived for that launch only, so the grant outlived the uninstall for good and a
-        /// module installed later under the same id got the shared token without being asked. Now every id whose answer could
-        /// not be read, or whose forget failed, is written to <see cref="ForgetGrantsPath"/>, and every start (before any
-        /// module loads) tries those again, with no uninstall needed, until each record reads with no answer for it. A
-        /// pending forget can only take a grant away, never give one.
+        /// THE REVOCATION IS RECORDED BEFORE ANYTHING IS REMOVED (N-audit-1201-F-C07, the review's first point). The forget ran
+        /// after the marker line and its receipt were retired, so a process that ended in between, a grants record that could
+        /// not be read or written, or a lost write of the first version's retry list left an old Allow with nothing to say it
+        /// should go, and a module installed later under the same id inherited it. Now ProcessPendingLocked records, under the
+        /// grants' lock and in a file of its own (HostCredentialStore.RecordRevocations), a revocation of every identity it is
+        /// about to remove, and removes nothing of a line whose revocation could not be recorded (it stays marked, as a locked
+        /// folder does). While a revocation stands the store counts that id's answer for nothing, unless the user answered
+        /// after it was recorded; every start finishes the outstanding ones (HostCredentialStore.CompleteRevocations), and
+        /// keeps an answer given after the revocation, which carries the revocation's generation.
         /// </summary>
-        private static void ForgetGrants(string grantsDirectory, string markerPath, List<string> removedNow, Action<string> log)
+        private static void CompleteRevocations(string grantsDirectory, Action<string> log)
         {
-            string forgetPath = ForgetGrantsPath(markerPath);
-            List<string> pending = ReadIds(forgetPath);
-            bool pendingReadable = pending != null;
-            var ids = new List<string>();
-            foreach (string id in (pending ?? new List<string>()).Concat(removedNow))
-            {
-                string trimmed = (id ?? "").Trim();
-                if (trimmed.Length > 0 && !ids.Exists(x => string.Equals(x, trimmed, StringComparison.OrdinalIgnoreCase))) ids.Add(trimmed);
-            }
-            var kept = new List<string>();
-            foreach (string id in ids)
-            {
-                bool? answered = HostCredentialStore.HasAnswer(grantsDirectory, id);
-                if (answered == false) continue;   // the record reads, and holds nothing for the id: nothing to forget
-                if (answered == true && HostCredentialStore.ForgetGrant(grantsDirectory, id,
-                        delegate (string moduleId, string line) { if (log != null) log(line + " ('" + moduleId + "' was uninstalled)"); }))
-                    continue;
-                kept.Add(id);
-            }
-            if (kept.Count > 0 && log != null)
-                log("the sign-in answers of " + string.Join(", ", kept) + " could not be forgotten now (the grants record could not be " +
-                    "read or written); they are tried again at the next start");
-            if (!pendingReadable)
-            {
-                // Rewriting a list that could not be read would drop what it holds: it is left as it is, and said.
-                if (log != null)
-                    log("the list of sign-in answers still to forget could not be read; it is left as it is" +
-                        (kept.Count > 0 ? ", and " + string.Join(", ", kept) + " could not be added to it" : ""));
-                return;
-            }
-            // Nothing was waiting and nothing is left: the list is not touched, so a start with no forget to do writes nothing.
-            if (pending.Count == 0 && kept.Count == 0) return;
-            try { WriteIds(forgetPath, kept); }
-            catch (Exception ex)
-            {
-                if (log != null) log("could not record the sign-in answers still to forget (" + ex.Message + ")");
-            }
+            HostCredentialStore.CompleteRevocations(grantsDirectory, log);
         }
 
         internal static IReadOnlyList<string> ProcessPending(
@@ -359,8 +317,29 @@ namespace DesktopAICompanion.Plugins
             ProcessPending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure, null);
 
         /// <summary>The removals, as above, and, with a <paramref name="grantsDirectory"/>, the sign-in answers of every module
-        /// removed now or left from an earlier start forgotten in it (<see cref="ForgetGrants"/>), under the marker's lock.</summary>
+        /// removed now or left from an earlier start forgotten in it (<see cref="CompleteRevocations"/>): a revocation of each
+        /// identity recorded there before its folder is touched, and every outstanding one finished after the removals.</summary>
         internal static IReadOnlyList<string> ProcessPending(string modulesRoot, string markerPath,
+            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
+            string grantsDirectory) =>
+            ProcessPending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure, grantsDirectory, null);
+
+        /// <summary>As above; <paramref name="afterRemovalsForSelfTest"/> runs between the removals and the revocations' finish,
+        /// where --module-host-selftest ends the "process" with a throw. Null in the app.</summary>
+        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, string markerPath,
+            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
+            string grantsDirectory, Action afterRemovalsForSelfTest)
+        {
+            IReadOnlyList<string> unfinished = RemovePending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed,
+                reportFailure, grantsDirectory);
+            if (afterRemovalsForSelfTest != null) afterRemovalsForSelfTest();
+            // On every start, whatever the marker said or whether its lease was had: a revocation an earlier start recorded and
+            // could not finish stands until this does, and it has its own lock (the grants').
+            if (grantsDirectory != null) CompleteRevocations(grantsDirectory, log);
+            return unfinished;
+        }
+
+        private static IReadOnlyList<string> RemovePending(string modulesRoot, string markerPath,
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
             string grantsDirectory)
         {
@@ -391,15 +370,16 @@ namespace DesktopAICompanion.Plugins
             using (held)
             {
                 var removedNow = new List<string>();
-                IReadOnlyList<string> unfinished = ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removedNow, reportFailure);
+                IReadOnlyList<string> unfinished = ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removedNow, reportFailure,
+                    grantsDirectory);
                 if (removed != null) removed.AddRange(removedNow);
-                if (grantsDirectory != null) ForgetGrants(grantsDirectory, markerPath, removedNow, log);
                 return unfinished;
             }
         }
 
         private static IReadOnlyList<string> ProcessPendingLocked(string modulesRoot, string markerPath,
-            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure)
+            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
+            string grantsDirectory)
         {
             List<string> ids = ReadIds(markerPath);
             var unfinished = new List<string>();
@@ -423,6 +403,21 @@ namespace DesktopAICompanion.Plugins
                 string id = FolderOf(line);
                 string identity = IdentityOf(line);
                 bool installRemoved = false;
+                // THE REVOCATION FIRST (N-audit-1201-F-C07): the identity's answer is recorded as to be forgotten before any
+                // of the line's folders is touched. When that cannot be had, nothing of the line is removed this start: it
+                // stays marked, its module is not loaded (the loader skips what is still being removed), and the next start
+                // tries again. No line's proof is ever retired without its revocation standing.
+                if (identity != null && grantsDirectory != null &&
+                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { identity }, log))
+                {
+                    unfinished.Add(id);
+                    unfinishedLines.Add(line);
+                    string message = id + " was not removed: the app could not record that its sign-in answer is to be forgotten " +
+                        "(the credentials record in the app's data folder could not be read or written).";
+                    log?.Invoke(message + " The uninstall stays marked for the next start.");
+                    reportFailure?.Invoke(id, message);
+                    continue;
+                }
                 try
                 {
                     // Install folder first, data folder second, in ONE try: a locked install folder must not

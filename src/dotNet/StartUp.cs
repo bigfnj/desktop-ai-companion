@@ -178,6 +178,13 @@ namespace DesktopAICompanion
             get { return moduleHost != null ? moduleHost.Admissions : Array.Empty<DesktopAICompanion.Plugins.ModuleAdmission>(); }
         }
 
+        /// <summary>The permissions the module loaded from <paramref name="folder"/> was admitted with, or null when none was
+        /// loaded from it: the baseline of the Modules pane's update question (N-audit-1201-F-C01), never the module's Info.</summary>
+        internal DesktopAICompanion.Modules.ModulePermissions? AdmittedModulePermissionsOf(string folder)
+        {
+            return moduleHost != null ? moduleHost.AdmittedPermissionsOf(folder) : null;
+        }
+
         /// <summary>The id the module loaded from <paramref name="folder"/> was admitted under (Codex ff5c1ae9, point 3b), or
         /// null when none was loaded from it: what an uninstall records, never a fresh read of the module's Info.</summary>
         internal string AdmittedModuleIdOf(string folder)
@@ -192,6 +199,15 @@ namespace DesktopAICompanion
         /// (N-audit-1201-F-V02): the Modules pane says it on the row in place of "applies at the next restart".</summary>
         private readonly Dictionary<string, string> moduleUpdateNotices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         internal IReadOnlyDictionary<string, string> ModuleUpdateNotices => moduleUpdateNotices;
+
+        /// <summary>A new update, reinstall or install of <paramref name="folder"/> was handed over in this session, so what this
+        /// start said about the folder's last one no longer describes it (N-audit-1201-F-V02): a row whose payload was
+        /// refused at launch read "discarded" over a freshly staged replacement until the next start. On the UI thread, as the
+        /// Modules pane that calls it.</summary>
+        internal void SupersedeModuleUpdateNotice(string folder)
+        {
+            if (!string.IsNullOrEmpty(folder)) moduleUpdateNotices.Remove(folder);
+        }
 
         /// <summary>The three launch steps <see cref="ApplyPendingModuleChanges"/> takes, so --module-host-selftest can record
         /// their order with steps of its own. <see cref="Live"/> is the shipped wiring.</summary>

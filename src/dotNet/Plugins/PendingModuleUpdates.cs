@@ -30,6 +30,8 @@ namespace DesktopAICompanion.Plugins
     {
         private const string StagedSuffix = ".staged";
         private const string ReplacedSuffix = ".replaced";
+        /// <summary>The end of an attempt's own folder, "&lt;folder&gt;.&lt;32 hex&gt;.attempt" (N-audit-1201-F-C04).</summary>
+        internal const string AttemptSuffix = ".attempt";
 
         private static string FilePath { get { return Path.Combine(AppPaths.DataRoot, "pending-module-updates.txt"); } }
 
@@ -47,6 +49,11 @@ namespace DesktopAICompanion.Plugins
         /// The staging root is always the caller's (N-audit-1201-F-C10): a one-argument overload that defaulted to
         /// <see cref="DefaultStagingRoot"/> had no caller, and a new one, a self-test above all, could have picked it and
         /// staged under the real install's staging folder rather than the root it was given.
+        ///
+        /// NOT THE PANE'S DOOR (N-audit-1201-F-C04): it empties the one shared "&lt;id&gt;.staged", which is how two attempts at
+        /// the same folder erased each other's payload. The Modules pane unpacks into <see cref="PrepareAttemptDirectory"/>
+        /// and hands the result over with <see cref="PublishStaged(string, string)"/>; this stays for the self-tests'
+        /// fixtures, which stage a payload by hand.
         /// </summary>
         internal static string PrepareStagingDirectory(string moduleId, string stagingRoot)
         {
@@ -58,6 +65,92 @@ namespace DesktopAICompanion.Plugins
                 if (!directories.Present(staged)) throw new IOException("The staging directory could not be verified.");
             }
             return staged;
+        }
+
+        /// <summary>
+        /// AN EMPTY FOLDER OF ITS OWN for one install, update or reinstall attempt to unpack into (N-audit-1201-F-C04):
+        /// "&lt;folder&gt;.&lt;32 hex&gt;.attempt" under <paramref name="stagingRoot"/>, new for every call. Every attempt used to
+        /// unpack into the one "&lt;folder&gt;.staged", emptied first by PrepareStagingDirectory, so a second attempt at the same
+        /// folder (a row drawn again mid-download, a stale row in another copy of the app, a marker that could not be read
+        /// making the row offer Update again) deleted the payload the first had marked, and either one's failure cleanup
+        /// deleted the other's. An attempt owns only this folder, and its cleanup deletes only this folder; the payload
+        /// becomes "&lt;folder&gt;.staged" only under the marker's lease (<see cref="PublishStaged(string, string)"/>), or the
+        /// install folder itself for a new module. The launch sweep takes one left by a process that died, once it is older
+        /// than <see cref="AbandonedStagingAge"/>.
+        /// </summary>
+        internal static string PrepareAttemptDirectory(string folder, string stagingRoot)
+        {
+            string attempt = ModuleUpdateDirectories.Child(stagingRoot, folder, "." + Guid.NewGuid().ToString("N") + AttemptSuffix);
+            using (var directories = new ModuleUpdateDirectories())
+            {
+                if (directories.Present(attempt, createParents: true)) throw new IOException("A staging folder for this attempt already exists.");
+                Directory.CreateDirectory(attempt);
+                if (!directories.Present(attempt)) throw new IOException("The staging directory could not be verified.");
+            }
+            return attempt;
+        }
+
+        /// <summary>The shipped publication of an attempt's payload (N-audit-1201-F-C04): the real marker and staging root,
+        /// then a pending removal of the same folder forgotten, as <see cref="MarkForUpdate(string)"/> does (F352).</summary>
+        internal static void PublishStaged(string folder, string attempt)
+        {
+            PublishStaged(folder, attempt, DefaultStagingRoot, FilePath, delegate { Thread.Sleep(MarkerReReadDelayMilliseconds); });
+            PendingModuleRemovals.Unmark(folder);
+        }
+
+        /// <summary>
+        /// Hand <paramref name="attempt"/>'s payload to the next launch as the update of <paramref name="folder"/>, as ONE
+        /// step under the update marker's lease (N-audit-1201-F-C04), so two attempts at the same folder, in this copy of the
+        /// app or another, publish one after the other and never into each other. Under the lease: the marker is read first
+        /// (an unreadable one THROWS before anything is touched, as MarkForUpdate's does, so a payload already staged is never
+        /// replaced over a list that cannot be read); then the payload this one supersedes, if any, goes; the attempt becomes
+        /// "&lt;folder&gt;.staged"; and the folder is added to the marker when it is not named there yet. A marker write that
+        /// fails moves the payload back to the attempt's folder, for the caller's cleanup, and throws.
+        /// </summary>
+        internal static void PublishStaged(string folder, string attempt, string stagingRoot, string markerPath, Action beforeReRead)
+        {
+            ModuleUpdateDirectories.RequireName(folder);
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));
+            string attemptName = Path.GetFileName(attempt ?? "");
+            if (!attemptName.StartsWith(folder + ".", StringComparison.OrdinalIgnoreCase) ||
+                !attemptName.EndsWith(AttemptSuffix, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The downloaded copy is not one this attempt staged.");
+            ModuleUpdateDirectories.RequireDirectChild(root, Path.GetFullPath(attempt), attemptName);
+            using (WriterLease(markerPath))
+            {
+                List<string> known = ReadIdsReReading(markerPath, beforeReRead);
+                if (known == null)
+                    throw new IOException("The list of updates waiting for the next start could not be read, so it was left " +
+                        "as it was, and so was any update already staged. Try the update again in a moment.");
+                string staged = StagedDirectory(folder, stagingRoot);
+                using (var directories = new ModuleUpdateDirectories())
+                {
+                    if (!directories.Present(attempt)) throw new DirectoryNotFoundException("The downloaded copy is no longer there.");
+                    directories.DeleteIfPresent(staged);   // a payload staged before, which this one supersedes
+                    directories.Move(attempt, staged);
+                }
+                if (known.Exists(id => string.Equals(id, folder, StringComparison.OrdinalIgnoreCase))) return;
+                known.Add(folder);
+                try { File.WriteAllLines(markerPath, known, new UTF8Encoding(false)); }
+                catch
+                {
+                    try { using (var directories = new ModuleUpdateDirectories()) directories.Move(staged, attempt); } catch { }
+                    throw;
+                }
+            }
+        }
+
+        /// <summary>ReadIds, read again up to <see cref="MarkerReReads"/> times while it answers null, <paramref name="beforeReRead"/>
+        /// before each: MarkForUpdate's read and the publication's (N-audit-1201-F-C04), one loop for both.</summary>
+        private static List<string> ReadIdsReReading(string markerPath, Action beforeReRead)
+        {
+            List<string> known = ReadIds(markerPath);
+            for (int reRead = 0; known == null && reRead < MarkerReReads; reRead++)
+            {
+                if (beforeReRead != null) beforeReRead();
+                known = ReadIds(markerPath);
+            }
+            return known;
         }
 
         internal static void MarkForUpdate(string moduleId)
@@ -101,9 +194,17 @@ namespace DesktopAICompanion.Plugins
         internal static void MarkForUpdate(string moduleId, string markerPath, Action beforeReRead)
         {
             if (string.IsNullOrWhiteSpace(moduleId)) return;
-            // The marker's writers and its launch consumer take turns, across instances (marathon 2026-12-01, F-A33). No
-            // lease, no write (F-A57 rework, the lead's ruling): a lease another copy holds and one that cannot be had at all
-            // each refuse with their own message, and nothing is written without it.
+            using (WriterLease(markerPath)) MarkForUpdateLocked(moduleId, markerPath, beforeReRead);
+        }
+
+        /// <summary>
+        /// The lease a writer of the update marker holds, a mark or a publication (N-audit-1201-F-C04): the marker's writers and
+        /// its launch consumer take turns, across instances (marathon 2026-12-01, F-A33). No lease, no write (F-A57 rework, the
+        /// lead's ruling): a lease another copy holds and one that cannot be had at all each refuse with their own message, and
+        /// nothing is written without it.
+        /// </summary>
+        private static IDisposable WriterLease(string markerPath)
+        {
             MarkerLeaseCause cause;
             string reason;
             IDisposable held = MarkerLock(markerPath, out cause, out reason);
@@ -113,7 +214,7 @@ namespace DesktopAICompanion.Plugins
             if (held == null)
                 throw new IOException("The list of updates waiting for the next start could not be locked (" + reason +
                     "), so this one was not queued.");
-            using (held) MarkForUpdateLocked(moduleId, markerPath, beforeReRead);
+            return held;
         }
 
         /// <summary>
@@ -205,12 +306,7 @@ namespace DesktopAICompanion.Plugins
         {
             if (string.IsNullOrWhiteSpace(moduleId)) return;
             ModuleUpdateDirectories.RequireName(moduleId);
-            List<string> known = ReadIds(markerPath);
-            for (int reRead = 0; known == null && reRead < MarkerReReads; reRead++)
-            {
-                if (beforeReRead != null) beforeReRead();
-                known = ReadIds(markerPath);
-            }
+            List<string> known = ReadIdsReReading(markerPath, beforeReRead);
             if (known == null)
                 throw new IOException("The list of updates waiting for the next start could not be read, so it was left " +
                     "as it was. Try the update again in a moment.");
@@ -222,7 +318,9 @@ namespace DesktopAICompanion.Plugins
         /// names it AND its payload is in the staging folder, since a marked id with no payload applies nothing
         /// (ProcessPending skips it). The Modules pane reads this so a staged update is shown as staged instead
         /// of being offered, and downloaded, again. An unreadable marker answers false: the pane then offers
-        /// the update again, and staging the same id twice only replaces the first payload.</summary>
+        /// the update again, and that attempt unpacks into a folder of its own and is refused at its publication, which
+        /// reads the same marker under the lease before it touches the staged payload (N-audit-1201-F-C04), so the payload
+        /// already staged is never replaced or deleted by it.</summary>
         internal static bool IsStaged(string moduleId)
         {
             return IsStaged(moduleId, FilePath, DefaultStagingRoot);
@@ -295,6 +393,19 @@ namespace DesktopAICompanion.Plugins
             Action<string> log,
             Action<string, string> reportFailure)
         {
+            ProcessPending(modulesRoot, stagingRoot, markerPath, log, reportFailure, null);
+        }
+
+        /// <summary>As above, with <paramref name="faultForSelfTest"/>: --module-host-selftest's way to fail one step of a swap
+        /// ("recover", "swap-in", "restore", "delete-backup") with the exception it returns, null for none. Null in the app.</summary>
+        internal static void ProcessPending(
+            string modulesRoot,
+            string stagingRoot,
+            string markerPath,
+            Action<string> log,
+            Action<string, string> reportFailure,
+            Func<string, Exception> faultForSelfTest)
+        {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33), so a sibling's update queued meanwhile
             // waits and lands after the rewrite, for the next launch, instead of being erased by it.
             // A marker this account cannot read first, through the sharing probe (F-A57 rework): its single "could not be read"
@@ -318,7 +429,7 @@ namespace DesktopAICompanion.Plugins
                 if (log != null) log("the update marker's lock could not be taken (" + reason + "); nothing is swapped or swept this launch");
                 return;
             }
-            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure);
+            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure, faultForSelfTest);
         }
 
         private static void ProcessPendingLocked(
@@ -326,7 +437,8 @@ namespace DesktopAICompanion.Plugins
             string stagingRoot,
             string markerPath,
             Action<string> log,
-            Action<string, string> reportFailure)
+            Action<string, string> reportFailure,
+            Func<string, Exception> faultForSelfTest)
         {
             List<string> ids = ReadIds(markerPath);
             if (ids == null)
@@ -347,7 +459,7 @@ namespace DesktopAICompanion.Plugins
                 try
                 {
                     using (var directories = new ModuleUpdateDirectories())
-                        ApplyUpdate(directories, modulesRoot, stagingRoot, id, log, reportFailure);
+                        ApplyUpdate(directories, modulesRoot, stagingRoot, id, log, reportFailure, faultForSelfTest);
                 }
                 catch (Exception ex)
                 {
@@ -355,9 +467,9 @@ namespace DesktopAICompanion.Plugins
                     if (log != null)
                         log("could not update '" + id + "': " + ex.Message +
                             " -- keeping the staged copy so the next launch can retry");
-                    // Said on the row too (N-audit-1201-F-V02).
-                    Report(reportFailure, id, "The update staged for " + id + " could not be applied at this start: " +
-                        SwapFailureReason(ex) + " It stays staged, and the next start tries again.");
+                    // Said on the row too (N-audit-1201-F-V02), as the state it left: the installed copy still in place, or
+                    // the module's folder gone with its previous copy waiting to be put back.
+                    Report(reportFailure, id, FailedSwapNotice(modulesRoot, stagingRoot, id, ex));
                 }
             }
             if (ids.Count > 0)
@@ -393,7 +505,7 @@ namespace DesktopAICompanion.Plugins
         }
 
         private static void ApplyUpdate(ModuleUpdateDirectories directories, string modulesRoot, string stagingRoot, string id, Action<string> log,
-            Action<string, string> reportFailure)
+            Action<string, string> reportFailure, Func<string, Exception> fault)
         {
             string install = ModuleUpdateDirectories.Child(modulesRoot, id, "");
             string staged = StagedDirectory(id, stagingRoot);
@@ -410,6 +522,7 @@ namespace DesktopAICompanion.Plugins
             {
                 try
                 {
+                    Fault(fault, "recover");
                     directories.Move(replaced, install);
                     installed = true;
                     log?.Invoke("recovered module '" + id + "' from an interrupted update");
@@ -441,14 +554,79 @@ namespace DesktopAICompanion.Plugins
             }
             directories.DeleteIfPresent(replaced);
             directories.Move(install, replaced);
-            try { directories.Move(staged, install); }
+            try
+            {
+                Fault(fault, "swap-in");
+                directories.Move(staged, install);
+            }
             catch
             {
-                try { if (!directories.Present(install)) directories.Move(replaced, install); } catch { }
+                // The installed copy goes back. When that fails too, the module's folder is missing this start: the caller's
+                // notice reads the folders as they are left (FailedSwapNotice), and the next start puts the copy back first.
+                try
+                {
+                    if (!directories.Present(install))
+                    {
+                        Fault(fault, "restore");
+                        directories.Move(replaced, install);
+                    }
+                }
+                catch (Exception restoreError) { log?.Invoke("could not put the installed copy of '" + id + "' back: " + restoreError.Message); }
                 throw;
             }
-            directories.DeleteIfPresent(replaced);
+            // THE UPDATE IS IN PLACE FROM HERE (N-audit-1201-F-V02). The previous copy's delete is housekeeping: it used to
+            // throw into the caller's catch, which kept the id marked and said the update "could not be applied" and "stays
+            // staged", while the staged folder had already become the install. A copy that will not go now is logged and
+            // left to the sweep (it takes a .replaced whose install folder is back, this start and every later one), and
+            // nothing is said on the row, which shows the new version.
+            try
+            {
+                Fault(fault, "delete-backup");
+                directories.DeleteIfPresent(replaced);
+            }
+            catch (Exception cleanupError)
+            {
+                log?.Invoke("updated module '" + id + "'; its previous copy could not be removed (" + cleanupError.Message +
+                    ") and is left to the staging sweep");
+                return;
+            }
             log?.Invoke("updated module '" + id + "'");
+        }
+
+        /// <summary>Throw what <paramref name="fault"/> answers for <paramref name="step"/>: the self-test's fault, never the app's.</summary>
+        private static void Fault(Func<string, Exception> fault, string step)
+        {
+            Exception failure = fault != null ? fault(step) : null;
+            if (failure != null) throw failure;
+        }
+
+        /// <summary>
+        /// What the row says about an update this start could not apply (N-audit-1201-F-V02), from the folders as the failure
+        /// left them: with the installed copy in place, that the update stays staged and the next start tries again; with the
+        /// module's folder gone (the swap failed and so did putting the installed copy back, or an earlier start's copy could
+        /// not be recovered), that the module is not installed this start, where its previous copy is, and that the next start
+        /// puts it back first. The Modules pane shows it even when the folder, and so the module's row, is missing.
+        /// </summary>
+        internal static string FailedSwapNotice(string modulesRoot, string stagingRoot, string id, Exception error)
+        {
+            bool installed, backup;
+            try
+            {
+                using (var directories = new ModuleUpdateDirectories())
+                {
+                    installed = directories.Present(ModuleUpdateDirectories.Child(modulesRoot, id, ""));
+                    backup = directories.Present(ReplacedDirectory(id, stagingRoot));
+                }
+            }
+            catch { installed = true; backup = false; }
+            string reason = SwapFailureReason(error);
+            if (installed)
+                return "The update staged for " + id + " could not be applied at this start: " + reason +
+                       " It stays staged, and the next start tries again.";
+            return "The update staged for " + id + " could not be applied at this start, and the module's folder is missing: " +
+                   reason + (backup
+                       ? " Its previous copy is kept in the staging folder as " + id + ReplacedSuffix + ", and the next start puts it back, then tries the update again."
+                       : " No previous copy was found to put back; reinstall it from the catalog.");
         }
 
         /// <summary>
@@ -459,7 +637,8 @@ namespace DesktopAICompanion.Plugins
         /// -- an unpack whose process died before MarkForUpdate, which the pane's own catches (F366, F367)
         /// cannot reach. Age gates the second so a fresh unmarked folder, which a sibling process could be
         /// writing, is left alone. An unmarked <c>.replaced</c> with NO install folder is left too: it may be
-        /// the only copy of that module left, and the marked recovery path above is what puts it back.
+        /// the only copy of that module left, and the marked recovery path above is what puts it back. An attempt's own
+        /// <c>&lt;folder&gt;.&lt;hex&gt;.attempt</c> (N-audit-1201-F-C04) older than the same age goes too.
         /// </summary>
         private static void SweepStrands(string modulesRoot, string stagingRoot, List<string> keepStaged, Action<string> log)
         {
@@ -472,6 +651,22 @@ namespace DesktopAICompanion.Plugins
                     foreach (string dir in Directory.GetDirectories(Path.GetFullPath(stagingRoot)))
                     {
                         string name = Path.GetFileName(dir);
+                        // An attempt's own folder (N-audit-1201-F-C04) is nobody's once its process is gone: published, it was
+                        // renamed away; failed or cancelled, its own cleanup deleted it. One left behind is a process that died
+                        // mid-unpack, taken by age alone, as an unmarked .staged is, so one a live attempt is writing stays.
+                        if (name.EndsWith(AttemptSuffix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try
+                            {
+                                if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(dir) < AbandonedStagingAge) continue;
+                                string parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));
+                                ModuleUpdateDirectories.RequireDirectChild(parent, Path.GetFullPath(dir), name);
+                                directories.DeleteIfPresent(Path.GetFullPath(dir));
+                                log?.Invoke("removed an abandoned download folder, '" + name + "'");
+                            }
+                            catch (Exception ex) { log?.Invoke("could not tidy '" + name + "' in the staging folder: " + ex.Message); }
+                            continue;
+                        }
                         bool backup = name.EndsWith(ReplacedSuffix, StringComparison.OrdinalIgnoreCase);
                         if (!backup && !name.EndsWith(StagedSuffix, StringComparison.OrdinalIgnoreCase)) continue;
                         string id = name.Substring(0, name.Length - (backup ? ReplacedSuffix : StagedSuffix).Length);

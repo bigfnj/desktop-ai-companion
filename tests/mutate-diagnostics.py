@@ -359,8 +359,8 @@ CASES = [
      "            if (taken.Count < 1)\n",
      "wpf", "WITNESS one offer shows no Update all"),
     ("feature/modules-update-all: a row's Update is not held while Update all runs", MODULESPANE,
-     "                    IsEnabled = !_updatingAll,   // Update all is staging this module, or another, right now\n",
-     "",
+     "                    IsEnabled = !_updatingAll && !updateDownloading,   // Update all is staging this module, or another, right now\n",
+     "                    IsEnabled = !updateDownloading,   // Update all is staging this module, or another, right now\n",
      "wpf", "while it runs, Update all, every row's Update and Uninstall"),
     ("feature/modules-update-all: Uninstall is not held while Update all runs", MODULESPANE,
      "Width = 80, VerticalAlignment = VerticalAlignment.Center, IsEnabled = !_updatingAll };",
@@ -376,8 +376,8 @@ CASES = [
      "            _updatingAll = true;\n",
      "wpf", "while it runs, Update all, every row's Update and Uninstall"),
     ("feature/modules-update-all: an Install card is not held while Update all runs", MODULESPANE,
-     "            install.IsEnabled = runnable && !_updatingAll;",
-     "            install.IsEnabled = runnable;",
+     "            install.IsEnabled = runnable && !_updatingAll && !_publishing.Contains(module.Id);",
+     "            install.IsEnabled = runnable && !_publishing.Contains(module.Id);",
      "wpf", "while it runs, Update all, every row's Update and Uninstall"),
     ("feature/modules-update-all: a second press starts a second run", MODULESPANE,
      "            if (_updatingAll) return;   // a second press while the run is going\n",
@@ -390,11 +390,8 @@ CASES = [
      "wpf", "the progress names each module as it is fetched"),
     # Re-pointed by lane 1201-pfhost (F-A35): Update all stages and marks the row's folder.
     ("feature/modules-update-all: Update all stops marking what it staged", MODULESPANE,
-     "                                _seams.MarkForUpdate(folder);\n"
-     "                                stagedHere = null;   // marked: the next launch owns it now\n"
-     "                                staged.Add(folder);\n",
-     "                                stagedHere = null;   // marked: the next launch owns it now\n"
-     "                                staged.Add(folder);\n",
+     "                                Publish(folder, stagedHere);\n",
+     "",
      "wpf", "a press stages both through the row's path"),
     ("feature/modules-update-all: Update all asks to restart once per module", MODULESPANE,
      "                                staged.Add(folder);\n",
@@ -450,8 +447,8 @@ CASES = [
      "wpf", "an update already staged shows as staged on its row"),
     ("feature/modules-update-all: the row is not redrawn after its own update stages", MODULESPANE,
      "                // Restart declined: the row now says the update is staged, rather than offering it again.\n"
-     "                if (IsUp) Reload();\n",
-     "",
+     "                redraw = true;\n",
+     "                // Restart declined: the row now says the update is staged, rather than offering it again.\n",
      "wpf", "once the row's own update is staged and the restart declined"),
     ("feature/modules-update-all: the Check button stays disabled after the run", MODULESPANE,
      "                    _checkButton.IsEnabled = true;\n"
@@ -459,16 +456,16 @@ CASES = [
      "                    // The buttons come back",
      "wpf", "WITNESS once the run has finished every button left is enabled again"),
     ("feature/modules-update-all: Update all asks no consent", MODULESPANE,
-     "                    if (!ConfirmUpdatePermissions(offer.Module, offer.Installed, out added))\n",
+     "                    if (!ConfirmUpdatePermissions(offer.Module, offer.Folder, out added))\n",
      "                    added = ModulePermissions.None;\n"
      "                    if (added != ModulePermissions.None)\n",
      "wpf", "consent is asked per module whose update widens its permissions"),
     ("feature/modules-update-all: a declined consent is fetched anyway", MODULESPANE,
-     "                                   + DesktopAICompanion.Plugins.ModulePermissionConsent.Describe(added) + \".\";\n"
+     "                                   + AskedFor(offer.Module, added) + \".\";\n"
      "                        continue;\n"
      "                    }\n"
      "                    toFetch.Add(i);\n",
-     "                                   + DesktopAICompanion.Plugins.ModulePermissionConsent.Describe(added) + \".\";\n"
+     "                                   + AskedFor(offer.Module, added) + \".\";\n"
      "                    }\n"
      "                    toFetch.Add(i);\n",
      "wpf", "consent is asked per module whose update widens its permissions"),
@@ -477,7 +474,7 @@ CASES = [
      "            if (_checkInFlight)\n",
      "wpf", "pressed while a row's own update is downloading, it starts nothing"),
     ("feature/modules-update-all: the row's own Update stops marking its payload", MODULESPANE,
-     "                    delegate { _seams.MarkForUpdate(folder); return true; },\n",
+     "                    delegate { Publish(folder, stagedHere); return true; },\n",
      "                    delegate { return true; },\n",
      "wpf", "WITNESS the row's own Update still stages its one module"),
 
@@ -1228,7 +1225,7 @@ CASES = [
      "                try { }\n",
      "wpf", "install-press: Install forgets a pending uninstall"),
     ("bd-w2-host-1: Reinstall stages without marking it for the next launch", MODULESPANE,
-     "                            _seams.MarkForUpdate(module.Id);   // the next launch swaps the staged copy in\n",
+     "                            Publish(module.Id, stagedHere);   // the next launch swaps the staged copy in\n",
      "",
      "wpf", "install-press: Reinstall stages the payload and marks it for the next launch"),
     # ---- burndown/w7-options-ui-1 ----

@@ -97,6 +97,13 @@ namespace DesktopAICompanion.Plugins
                         (testAdmission != null ? testAdmission.Permissions.ToString() : "not admitted") + ", declares " + declaredByTest + ")",
                         testAdmission != null && declaredByTest != ModulePermissions.None && testAdmission.Permissions == declaredByTest &&
                         ReferenceEquals(testAdmission.Module, testModule));
+                    // N-audit-1201-F-C01, round 2: the per-folder lookup the Modules pane's update question takes its baseline from
+                    // (ModulesPaneControl.LiveAdmittedPermissions, through StartUp) answers the admission, and nothing for a folder
+                    // no module loaded from.
+                    ModulePermissions? lookedUp = loader.AdmittedPermissionsOf("testmodule");
+                    ok &= Check(sb, "gate-admitted: the per-folder admission the update question reads is the loader's (F-C01; " +
+                        (lookedUp.HasValue ? lookedUp.Value.ToString() : "none") + ")",
+                        testAdmission != null && lookedUp == testAdmission.Permissions && loader.AdmittedPermissionsOf("no-module-here") == null);
                     ok &= Check(sb, "module contributed a tray item", host.TrayItems.Count >= 1);
                     ok &= Check(sb, "module contributed an options pane", host.OptionsPanes.Count >= 1);
 
@@ -157,6 +164,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= ConsentNamesWhoEnforces(sb);
                 ok &= UpdateNeedsAModuleDll(sb);
                 ok &= UpdateSwapFailureIsReported(sb);
+                ok &= UpdateAttemptsOwnTheirFolders(sb);
                 ok &= UninstallForgetsGrantLater(sb);
                 ok &= WeeklyScanLeavesStagedOut(sb);
                 ok &= RestartWaitsForReplacedProcess(sb);
@@ -3412,9 +3420,11 @@ namespace DesktopAICompanion.Plugins
                     !rowWhileHeld.HasValue && !rowWhileDamaged.HasValue && heldCaption == null && heldLine.Contains("can't be read just now"));
                 // BACKLOG N-audit-host-01: nothing in the app clears such a record, so the line names its real file and the two
                 // ways out, and says the saved token is not part of it.
+                // Both files of the record since N-audit-1201-F-C07: the revocations an uninstall leaves are read with the grants.
                 string recordFile = Path.Combine(HostCredentialStore.DefaultDirectory, HostCredentialStore.GrantsFileName);
+                string revocationsFile = Path.Combine(HostCredentialStore.DefaultDirectory, HostCredentialStore.RevocationsFileName);
                 ok &= Check(sb, "final-host: modules row: an unreadable grants record names its file and the ways out: " + heldLine,
-                    heldLine.Contains("delete " + recordFile + " (") && heldLine.Contains("Allow and Don't ask again go with it") &&
+                    heldLine.Contains("delete " + recordFile + " and " + revocationsFile + " (") && heldLine.Contains("Allow and Don't ask again go with them") &&
                     heldLine.Contains("the saved token stays") && heldLine.Contains("\"Clear all settings and modules\""));
 
                 // P3-5: the start question for a long name still fits, and names the module's id beside it.
@@ -3969,13 +3979,25 @@ namespace DesktopAICompanion.Plugins
                 mixed.Contains("The app enforces Audio on its own verbs") && mixed.Contains("Nothing in the app enforces the others, so they are a statement of what the module does. ") &&
                 mixed.EndsWith("Update anyway?", StringComparison.Ordinal));
 
+            // F-C09, round 2 (the review's third point): a name this app cannot name cannot be matched with the installed copy's
+            // unnamed bits, so every one the catalog entry declares is disclosed, whatever the installed copy held. The first
+            // version subtracted those bits and expected an update replacing one unnamed flag with another to ask nothing.
             string unknownOnly = ModulePermissionConsent.PromptText("X", "2", ModulePermissions.None, 1);
-            ok &= Check(sb, "consent-unknown: the question counts the names this app cannot name, and only those the installed copy did not declare (F-C09)",
+            string unknownMixed = ModulePermissionConsent.PromptText("X", "2", ModulePermissions.Speech, 2);
+            ok &= Check(sb, "consent-unknown: the question discloses every name this app cannot name and says it cannot compare them with the installed copy (F-C09; " +
+                ModulePermissionConsent.UnknownToDisclose(1) + "," + ModulePermissionConsent.UnknownToDisclose(2) + "," +
+                ModulePermissionConsent.UnknownToDisclose(0) + "," + ModulePermissionConsent.UnknownToDisclose(-1) + ")",
+                unknownOnly.Contains("X v2 declares permissions this version of the app cannot name:") &&
                 unknownOnly.Contains("    1 permission this version of the app cannot name") &&
-                ModulePermissionConsent.UnknownNewlyRequested(ModulePermissions.Speech, 1) == 1 &&
-                ModulePermissionConsent.UnknownNewlyRequested((ModulePermissions)(1 << 30), 1) == 0 &&
-                ModulePermissionConsent.UnknownNewlyRequested((ModulePermissions)(1 << 30), 2) == 1 &&
-                ModulePermissionConsent.UnknownNewlyRequested(ModulePermissions.None, 0) == 0);
+                unknownOnly.Contains("or whether the installed copy already had it, so it asks about it at every update") &&
+                unknownMixed.Contains("X v2 is asking for access it did not have before:") &&
+                unknownMixed.Contains("    Speech, and 2 permissions this version of the app cannot name") &&
+                unknownMixed.Contains("or whether the installed copy already had them") &&
+                ModulePermissionConsent.UnknownToDisclose(1) == 1 && ModulePermissionConsent.UnknownToDisclose(2) == 2 &&
+                ModulePermissionConsent.UnknownToDisclose(0) == 0 && ModulePermissionConsent.UnknownToDisclose(-1) == 0);
+            ok &= Check(sb, "consent-unknown: WITNESS the reinstall question counts them without an installed copy to compare with",
+                !ModulePermissionConsent.ReinstallPromptText("X", "2", ModulePermissions.None, 1).Contains("installed copy already had") &&
+                ModulePermissionConsent.ReinstallPromptText("X", "2", ModulePermissions.None, 1).Contains("    1 permission this version of the app cannot name"));
 
             string reinstall = ModulePermissionConsent.ReinstallPromptText("Foo", "2.0", ModulePermissions.AgentTranscripts | ModulePermissions.ClaudeCodeSignIn, 0);
             ok &= Check(sb, "reinstall-consent: the reinstall question names every flag the build declares and records no grant (F-C02)",
@@ -4058,10 +4080,59 @@ namespace DesktopAICompanion.Plugins
                     PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, (id, message) => reported[id] = message);
                 string message0;
                 reported.TryGetValue("demo", out message0);
+                // The reason the user can act on, not only the prefix (the review's F-V02 evidence point): a report that kept its
+                // opening words and lost the cause passed the first version of this check.
                 ok &= Check(sb, "update-report: a swap that fails at launch is reported for its folder, with the reason, and stays staged (F-V02; " +
                     (message0 ?? "no report") + ")",
                     message0 != null && message0.StartsWith("The update staged for demo could not be applied at this start: ", StringComparison.Ordinal) &&
+                    message0.Contains("a file in it is in use or access to it was denied") &&
+                    message0.Contains("Close other copies of the app and any program using its files, then restart.") &&
+                    message0.EndsWith(" It stays staged, and the next start tries again.", StringComparison.Ordinal) &&
                     PendingModuleUpdates.IsStaged("demo", marker, stagingRoot) && File.ReadAllText(Path.Combine(installed, "demo.dll")) == "old");
+
+                // THE STATE THE SWAP REACHED (N-audit-1201-F-V02, round 2). Each case below fails one step through the consumer's
+                // fault seam, on a fresh "<id>" whose installed copy says "old" and staged copy "new".
+                Func<string, Func<string, Exception>> failAt = delegate (string step)
+                {
+                    return delegate (string at) { return at == step ? new IOException("held for the test", unchecked((int)0x80070020)) : null; };
+                };
+
+                // (a) FAILED CLEANUP: the new copy is in place and only the previous copy's delete fails. It used to be reported as
+                // "could not be applied ... stays staged" and kept marked, though the staged folder had already become the install.
+                string cleanupInstall = StageSwapFixture(modulesRoot, stagingRoot, marker, "cleanup");
+                var cleanupReports = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var cleanupLog = new List<string>();
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, cleanupLog.Add,
+                    (id, message) => cleanupReports[id] = message, failAt("delete-backup"));
+                string cleanupGot = "dll " + ReadOr(Path.Combine(cleanupInstall, "cleanup.dll")) + ", reports " + cleanupReports.Count +
+                    ", still marked " + PendingModuleUpdates.IsStaged("cleanup", marker, stagingRoot) + ", marker " + (File.Exists(marker) ? "kept" : "gone") +
+                    ", logged " + cleanupLog.Exists(line => line.Contains("its previous copy could not be removed"));
+                ok &= Check(sb, "update-report: a swap whose new copy is in place and only the old copy's delete fails is applied, not reported failed (F-V02; " + cleanupGot + ")",
+                    cleanupGot == "dll new, reports 0, still marked False, marker gone, logged True");
+
+                // (b) FAILED RESTORE: the swap fails and so does putting the installed copy back, so the module's folder is MISSING.
+                // The report used to say it "stays staged" as if the installed copy were still there.
+                string restoreInstall = StageSwapFixture(modulesRoot, stagingRoot, marker, "restore");
+                var restoreReports = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                Func<string, Exception> swapAndRestore = delegate (string at)
+                {
+                    return at == "swap-in" || at == "restore" ? new IOException("held for the test", unchecked((int)0x80070020)) : null;
+                };
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, (id, message) => restoreReports[id] = message, swapAndRestore);
+                string restoreMessage;
+                restoreReports.TryGetValue("restore", out restoreMessage);
+                bool folderGone = !Directory.Exists(restoreInstall) && Directory.Exists(PendingModuleUpdates.ReplacedDirectory("restore", stagingRoot));
+                ok &= Check(sb, "update-report: a swap whose installed copy could not be put back says the module's folder is missing and where its copy is (F-V02; " +
+                    (restoreMessage ?? "no report") + ")",
+                    folderGone && restoreMessage != null &&
+                    restoreMessage.StartsWith("The update staged for restore could not be applied at this start, and the module's folder is missing: ", StringComparison.Ordinal) &&
+                    restoreMessage.Contains("Close other copies of the app and any program using its files, then restart.") &&
+                    restoreMessage.Contains("Its previous copy is kept in the staging folder as restore.replaced, and the next start puts it back, then tries the update again.") &&
+                    !restoreMessage.Contains("It stays staged"));
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, null);
+                ok &= Check(sb, "update-report: WITNESS the next start puts the copy back and applies the update, as the notice says",
+                    ReadOr(Path.Combine(restoreInstall, "restore.dll")) == "new" &&
+                    !Directory.Exists(PendingModuleUpdates.ReplacedDirectory("restore", stagingRoot)));
             }
             catch (Exception ex)
             {
@@ -4077,12 +4148,154 @@ namespace DesktopAICompanion.Plugins
             return ok;
         }
 
+        /// <summary>modules/&lt;id&gt;/&lt;id&gt;.dll reading "old", a staged copy reading "new", and &lt;id&gt; marked; the install path.</summary>
+        private static string StageSwapFixture(string modulesRoot, string stagingRoot, string marker, string id)
+        {
+            string installed = Directory.CreateDirectory(Path.Combine(modulesRoot, id)).FullName;
+            File.WriteAllText(Path.Combine(installed, id + ".dll"), "old");
+            string staged = PendingModuleUpdates.PrepareStagingDirectory(id, stagingRoot);
+            File.WriteAllText(Path.Combine(staged, id + ".dll"), "new");
+            PendingModuleUpdates.MarkForUpdate(id, marker);
+            return installed;
+        }
+
+        private static string ReadOr(string path)
+        {
+            try { return File.Exists(path) ? File.ReadAllText(path) : "missing"; }
+            catch (Exception ex) { return ex.GetType().Name; }
+        }
+
         /// <summary>
-        /// N-audit-1201-F-C07: aibrain, granted the shared sign-in, is uninstalled on a start whose grants.json another program
-        /// holds with FileShare.None. The folder goes; the grant cannot be read, so it cannot be forgotten. The forget used to
-        /// be tried once (and only when IsGranted answered true, which it does not for an unreadable record), with the marker
-        /// line and the removed ids gone afterwards, so the grant stayed for good. Released, the next start (no uninstall left
-        /// to run) must forget it. WITNESS: the grant really did survive the first start.
+        /// N-audit-1201-F-C04, the launch half: an attempt unpacks into a folder of its own and publishes under the marker's
+        /// lease. Two attempts at one folder publish one after the other; a failing attempt's cleanup deletes only its own
+        /// folder; a marker that cannot be read refuses the publication before the payload already staged is touched; and an
+        /// attempt folder a dead process left is swept by age, while a fresh one stays.
+        /// </summary>
+        private static bool UpdateAttemptsOwnTheirFolders(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-update-attempts");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                string marker = Path.Combine(root, "pending-module-updates.txt");
+                string installed = Directory.CreateDirectory(Path.Combine(modulesRoot, "demo")).FullName;
+                File.WriteAllText(Path.Combine(installed, "demo.dll"), "old");
+                string first = PendingModuleUpdates.PrepareAttemptDirectory("demo", stagingRoot);
+                string second = PendingModuleUpdates.PrepareAttemptDirectory("demo", stagingRoot);
+                File.WriteAllText(Path.Combine(first, "demo.dll"), "first");
+                File.WriteAllText(Path.Combine(second, "demo.dll"), "second");
+                string staged = PendingModuleUpdates.StagedDirectory("demo", stagingRoot);
+                PendingModuleUpdates.PublishStaged("demo", first, stagingRoot, marker, null);
+                bool firstPublished = ReadOr(Path.Combine(staged, "demo.dll")) == "first" && !Directory.Exists(first) && Directory.Exists(second);
+                ok &= Check(sb, "update-attempts: two attempts at one folder unpack into folders of their own, and publishing one leaves the other's (F-C04; " +
+                    Path.GetFileName(first) + " / " + Path.GetFileName(second) + ")",
+                    !string.Equals(first, second, StringComparison.OrdinalIgnoreCase) && firstPublished &&
+                    PendingModuleUpdates.IsStaged("demo", marker, stagingRoot));
+
+                // The second attempt fails: its cleanup takes its own folder, and the published payload stays.
+                Directory.Delete(second, true);
+                ok &= Check(sb, "update-attempts: WITNESS a failed attempt's cleanup leaves the payload another published",
+                    ReadOr(Path.Combine(staged, "demo.dll")) == "first" && PendingModuleUpdates.IsStaged("demo", marker, stagingRoot));
+
+                // A marker that cannot be read: a third attempt's publication refuses, and the staged payload is untouched.
+                string third = PendingModuleUpdates.PrepareAttemptDirectory("demo", stagingRoot);
+                File.WriteAllText(Path.Combine(third, "demo.dll"), "third");
+                string refusal = "(none)";
+                using (new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    try { PendingModuleUpdates.PublishStaged("demo", third, stagingRoot, marker, null); }
+                    catch (IOException ex) { refusal = ex.Message; }
+                }
+                ok &= Check(sb, "update-attempts: a marker that cannot be read refuses the publication and leaves the staged payload as it was (F-C04; " + refusal + ")",
+                    refusal.Contains("could not be read") && ReadOr(Path.Combine(staged, "demo.dll")) == "first" && Directory.Exists(third) &&
+                    File.ReadAllText(marker).Trim() == "demo");
+                Directory.Delete(third, true);
+
+                // An attempt folder a dead process left: swept once it is older than the abandoned age, a fresh one kept.
+                string old = PendingModuleUpdates.PrepareAttemptDirectory("demo", stagingRoot);
+                File.WriteAllText(Path.Combine(old, "demo.dll"), "dead");
+                Directory.SetLastWriteTimeUtc(old, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromHours(1));
+                string fresh = PendingModuleUpdates.PrepareAttemptDirectory("demo", stagingRoot);
+                File.WriteAllText(Path.Combine(fresh, "demo.dll"), "live");
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null);
+                ok &= Check(sb, "update-attempts: the launch applies the published payload, sweeps an abandoned attempt's folder and keeps a fresh one",
+                    ReadOr(Path.Combine(installed, "demo.dll")) == "first" && !Directory.Exists(old) && Directory.Exists(fresh));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (update attempts): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>One uninstall fixture of the F-C07 checks: its own modules, data, staging, credentials and marker.</summary>
+        private sealed class RemovalGrantFixture
+        {
+            internal string Modules, Data, Staging, Grants, Marker;
+            internal readonly List<string> Log = new List<string>();
+            internal readonly Dictionary<string, string> Reports = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            internal RemovalGrantFixture(string root, string name)
+            {
+                string home = Path.Combine(root, name);
+                Modules = Path.Combine(home, "modules");
+                Data = Path.Combine(home, "data", "modules");
+                Staging = Path.Combine(home, "staging");
+                Grants = Path.Combine(home, "credentials");
+                Marker = Path.Combine(home, "pending-module-removals.txt");
+                Directory.CreateDirectory(Data);
+            }
+
+            /// <summary>A module installed in a folder named after its id, allowed the sign-in, and marked for removal.</summary>
+            internal bool InstallGrantAndMark(string id)
+            {
+                InstallRemovalFixture(Modules, id);
+                bool granted = HostCredentialStore.SetGrant(Grants, id, true, null);
+                PendingModuleRemovals.MarkForRemoval(id, id, Marker);
+                return granted;
+            }
+
+            /// <summary>One start's removals with the grants directory, as the shipped launch path runs them.</summary>
+            internal IReadOnlyList<string> Start(Action afterRemovals = null)
+            {
+                return PendingModuleRemovals.ProcessPending(Modules, Marker, Data, Staging, Log.Add, null,
+                    (folder, message) => Reports[folder] = message, Grants, afterRemovals);
+            }
+
+            internal string GrantsFile { get { return Path.Combine(Grants, HostCredentialStore.GrantsFileName); } }
+            internal string RevocationsFile { get { return Path.Combine(Grants, HostCredentialStore.RevocationsFileName); } }
+
+            internal int Revocations()
+            {
+                Dictionary<string, string> standing = HostCredentialStore.RevocationsForSelfTest(Grants);
+                return standing == null ? -1 : standing.Count;
+            }
+
+            /// <summary>What the store's gate answers a module loaded under <paramref name="id"/> again, declaring the flag.</summary>
+            internal HostCredentialState Gate(string id)
+            {
+                var store = new HostCredentialStore(Grants, delegate { return true; }, null);
+                return store.Read(id, HostCredentialId.ClaudeCodeSignIn).State;
+            }
+        }
+
+        /// <summary>
+        /// N-audit-1201-F-C07, round 2 (the review's first point). An uninstall's forget of the shared sign-in answer could be
+        /// lost: the forget ran after the marker line and its receipt were retired, so a start that ended in between, a grants
+        /// record that could not be read or written, or a lost write of round 1's retry list left the old Allow with nothing to
+        /// say it should go, and a module installed again under the same id inherited it. Now a revocation of the identity is
+        /// recorded BEFORE anything is removed, the store counts the answer for nothing while it stands, every start finishes
+        /// it, and an answer the user gives after it was recorded is kept. Four fixtures: grants.json held while the module is
+        /// removed (round 1's case), the revocation's own write lost, a start ended between removal and forget, and an Allow
+        /// that stays readable because grants.json cannot be rewritten, with a later Allow for a second module.
         /// </summary>
         private static bool UninstallForgetsGrantLater(StringBuilder sb)
         {
@@ -4090,28 +4303,109 @@ namespace DesktopAICompanion.Plugins
             bool ok = true;
             try
             {
-                string modulesRoot = Path.Combine(root, "modules"), dataRoot = Path.Combine(root, "data", "modules");
-                string stagingRoot = Path.Combine(root, "staging"), grants = Path.Combine(root, "credentials");
-                string marker = Path.Combine(root, "pending-module-removals.txt");
-                Directory.CreateDirectory(dataRoot);
-                InstallRemovalFixture(modulesRoot, "aibrain");
-                bool granted = HostCredentialStore.SetGrant(grants, "aibrain", true, null);
-                PendingModuleRemovals.MarkForRemoval("aibrain", "aibrain", marker);
-                var lines = new List<string>();
-                string grantsFile = Path.Combine(grants, HostCredentialStore.GrantsFileName);
-                using (new FileStream(grantsFile, FileMode.Open, FileAccess.Read, FileShare.None))
-                    PendingModuleRemovals.ProcessPending(modulesRoot, marker, dataRoot, stagingRoot, lines.Add, null, null, grants);
-                bool removed = !Directory.Exists(Path.Combine(modulesRoot, "aibrain"));
-                bool keptThrough = HostCredentialStore.IsGranted(grants, "aibrain");
-                ok &= Check(sb, "uninstall-grant: WITNESS the held record kept the grant through the start that removed the module (granted " +
-                    granted + ", removed " + removed + ", still granted " + keptThrough + ")",
-                    granted && removed && keptThrough);
-                PendingModuleRemovals.ProcessPending(modulesRoot, marker, dataRoot, stagingRoot, lines.Add, null, null, grants);
-                bool forgotten = !HostCredentialStore.IsGranted(grants, "aibrain");
-                bool listCleared = !File.Exists(PendingModuleRemovals.ForgetGrantsPath(marker));
-                ok &= Check(sb, "uninstall-grant: a grant the uninstall could not forget is forgotten at a later start (F-C07; forgotten " +
-                    forgotten + ", list cleared " + listCleared + ")",
-                    forgotten && listCleared);
+                // (0) grants.json held with no sharing through the start that removes aibrain: the revocation is recorded in its
+                // own file, the module goes, the Allow stays in the record but counts for nothing, and a later start forgets it.
+                var held = new RemovalGrantFixture(root, "held");
+                bool granted = held.InstallGrantAndMark("aibrain");
+                using (new FileStream(held.GrantsFile, FileMode.Open, FileAccess.Read, FileShare.None))
+                    held.Start();
+                bool removed = !Directory.Exists(Path.Combine(held.Modules, "aibrain"));
+                bool? keptThrough = HostCredentialStore.IsGrantRecordedForSelfTest(held.Grants, "aibrain");
+                bool countedThrough = HostCredentialStore.IsGranted(held.Grants, "aibrain");
+                ok &= Check(sb, "uninstall-grant: WITNESS the held record kept the grant's line through the start that removed the module, counting for nothing (granted " +
+                    granted + ", removed " + removed + ", recorded " + keptThrough + ", counted " + countedThrough + ")",
+                    granted && removed && keptThrough == true && !countedThrough && held.Revocations() == 1);
+                held.Start();
+                bool? recordedAfter = HostCredentialStore.IsGrantRecordedForSelfTest(held.Grants, "aibrain");
+                ok &= Check(sb, "uninstall-grant: a grant the uninstall could not forget is forgotten at a later start (F-C07; recorded " +
+                    recordedAfter + ", revocations " + held.Revocations() + ")",
+                    recordedAfter == false && held.Revocations() == 0 && !File.Exists(held.RevocationsFile));
+
+                // (1) THE REVOCATION'S WRITE IS LOST: its file can be read and not replaced. Nothing of aibrain is removed, so no
+                // proof of the uninstall is retired; it stays marked, is reported, and the launch would not load it. Released,
+                // the next start removes it and forgets its grant.
+                var lost = new RemovalGrantFixture(root, "lost-write");
+                lost.InstallGrantAndMark("aibrain");
+                HostCredentialStore.RecordRevocations(lost.Grants, new[] { "unrelated" }, null);   // the file now exists to hold
+                IReadOnlyList<string> stillRemoving;
+                using (new FileStream(lost.RevocationsFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    stillRemoving = lost.Start();
+                string lostReport;
+                lost.Reports.TryGetValue("aibrain", out lostReport);
+                string lostGot = "installed " + Directory.Exists(Path.Combine(lost.Modules, "aibrain")) + ", marked " +
+                    PendingModuleRemovals.IsMarked("aibrain", lost.Marker) + ", skipped " + (stillRemoving != null && new List<string>(stillRemoving).Contains("aibrain")) +
+                    ", receipt " + File.Exists(ModuleRemovalTarget.ReceiptPath(lost.Marker, "aibrain"));
+                ok &= Check(sb, "uninstall-grant: an uninstall whose revocation cannot be recorded removes nothing and stays marked (F-C07; " + lostGot + "; " +
+                    (lostReport ?? "no report") + ")",
+                    lostGot == "installed True, marked True, skipped True, receipt False" && lostReport != null &&
+                    lostReport.Contains("its sign-in answer is to be forgotten"));
+                lost.Start();
+                ok &= Check(sb, "uninstall-grant: WITNESS released, the next start removes it and forgets its grant",
+                    !Directory.Exists(Path.Combine(lost.Modules, "aibrain")) && !PendingModuleRemovals.IsMarked("aibrain", lost.Marker) &&
+                    HostCredentialStore.IsGrantRecordedForSelfTest(lost.Grants, "aibrain") == false && lost.Revocations() == 0);
+
+                // (2) A START ENDED BETWEEN THE REMOVAL AND THE FORGET: the folder, the marker line and the receipt are gone, the
+                // Allow is still in the record. A module loaded again under the id is refused, and the next start forgets it.
+                var cut = new RemovalGrantFixture(root, "interrupted");
+                cut.InstallGrantAndMark("aibrain");
+                string cutOutcome = "ran on";
+                try { cut.Start(delegate { throw new OperationCanceledException("the start ends here"); }); }
+                catch (OperationCanceledException) { cutOutcome = "ended"; }
+                string cutGot = cutOutcome + ", folder " + Directory.Exists(Path.Combine(cut.Modules, "aibrain")) + ", marker " + File.Exists(cut.Marker) +
+                    ", receipt " + File.Exists(ModuleRemovalTarget.ReceiptPath(cut.Marker, "aibrain")) + ", recorded " +
+                    HostCredentialStore.IsGrantRecordedForSelfTest(cut.Grants, "aibrain") + ", gate " + cut.Gate("aibrain") + ", row " +
+                    DesktopAICompanion.Wpf.ModulesPaneControl.SignInGrantAnswer(cut.Grants, "aibrain");
+                ok &= Check(sb, "uninstall-grant: a start that ends between the removal and the forget leaves the old Allow counting for nothing (F-C07; " + cutGot + ")",
+                    cutGot == "ended, folder False, marker False, receipt False, recorded True, gate ConsentRequired, row False");
+                cut.Start();
+                ok &= Check(sb, "uninstall-grant: WITNESS the next start forgets it, with no uninstall left to run",
+                    HostCredentialStore.IsGrantRecordedForSelfTest(cut.Grants, "aibrain") == false && cut.Revocations() == 0);
+
+                // (3) A READABLE OUTSTANDING ALLOW: grants.json can be read and not rewritten through the start that removes
+                // aibrain and remembrance, so both Allows stay in the record under standing revocations, and count for nothing.
+                // The user then allows remembrance again (its reinstall's question): that Allow counts at once, and the next start
+                // keeps it while it forgets aibrain's, which nobody gave again.
+                var standing = new RemovalGrantFixture(root, "outstanding");
+                standing.InstallGrantAndMark("aibrain");
+                standing.InstallGrantAndMark("remembrance");
+                using (new FileStream(standing.GrantsFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    standing.Start();
+                string standingGot = "removed " + (!Directory.Exists(Path.Combine(standing.Modules, "aibrain")) && !Directory.Exists(Path.Combine(standing.Modules, "remembrance"))) +
+                    ", recorded " + HostCredentialStore.IsGrantRecordedForSelfTest(standing.Grants, "aibrain") + "/" +
+                    HostCredentialStore.IsGrantRecordedForSelfTest(standing.Grants, "remembrance") + ", revocations " + standing.Revocations() +
+                    ", gate " + standing.Gate("aibrain") + ", granted " + HostCredentialStore.IsGranted(standing.Grants, "aibrain") +
+                    ", asked " + string.Join(",", SignInGrantQuestion.ModulesToAsk(new[] { new ModuleInfo { Id = "aibrain", Permissions = ModulePermissions.ClaudeCodeSignIn } }, standing.Grants));
+                ok &= Check(sb, "uninstall-grant: an outstanding revocation makes a readable old Allow count for nothing (F-C07; " + standingGot + ")",
+                    standingGot == "removed True, recorded True/True, revocations 2, gate ConsentRequired, granted False, asked aibrain");
+                bool allowedAgain = HostCredentialStore.SetGrant(standing.Grants, "remembrance", true, null);
+                string countsAtOnce = "granted " + HostCredentialStore.IsGranted(standing.Grants, "remembrance") + ", gate " + standing.Gate("remembrance");
+                standing.Start();
+                string afterFinish = "kept " + HostCredentialStore.IsGranted(standing.Grants, "remembrance") + ", recorded " +
+                    HostCredentialStore.IsGrantRecordedForSelfTest(standing.Grants, "remembrance");
+                ok &= Check(sb, "uninstall-grant: an Allow given after the revocation counts at once and the start that finishes the revocation keeps it (F-C07; allowed " +
+                    allowedAgain + ", " + countsAtOnce + "; " + afterFinish + ")",
+                    allowedAgain && countsAtOnce == "granted True, gate None" && afterFinish == "kept True, recorded True");
+                ok &= Check(sb, "uninstall-grant: WITNESS the same start forgets the Allow nobody gave again, and clears both revocations",
+                    HostCredentialStore.IsGrantRecordedForSelfTest(standing.Grants, "aibrain") == false && standing.Revocations() == 0);
+
+                // (4) THE IDENTITY THE REMOVAL PROVED, never the folder's name: the folder "renamed" held "declared-mod", and
+                // another module may declare "renamed" from a folder of its own (N-audit-1106-241). Both are allowed; only the
+                // removed module's answer is revoked and forgotten.
+                var named = new RemovalGrantFixture(root, "declared-id");
+                InstallRemovalFixture(named.Modules, "renamed");
+                HostCredentialStore.SetGrant(named.Grants, "declared-mod", true, null);
+                HostCredentialStore.SetGrant(named.Grants, "renamed", true, null);
+                PendingModuleRemovals.MarkForRemoval("renamed", "declared-mod", named.Marker);
+                string namedRevoked = "(none)";
+                named.Start(delegate
+                {
+                    Dictionary<string, string> standingNow = HostCredentialStore.RevocationsForSelfTest(named.Grants);
+                    namedRevoked = standingNow == null ? "unreadable" : string.Join(",", standingNow.Keys);
+                });
+                ok &= Check(sb, "uninstall-grant: the revocation is of the identity the removal proved, never the folder's name (F-C07; revoked " + namedRevoked +
+                    ", declared-mod " + HostCredentialStore.IsGranted(named.Grants, "declared-mod") + ", renamed " + HostCredentialStore.IsGranted(named.Grants, "renamed") + ")",
+                    namedRevoked == "declared-mod" && !HostCredentialStore.IsGranted(named.Grants, "declared-mod") &&
+                    HostCredentialStore.IsGranted(named.Grants, "renamed") && named.Revocations() == 0);
             }
             catch (Exception ex)
             {
@@ -4186,17 +4480,55 @@ namespace DesktopAICompanion.Plugins
                 live.ProcessRemovals.Method.DeclaringType == typeof(PendingModuleRemovals) && live.ProcessRemovals.Method.Name == "ProcessPending" &&
                 live.ProcessUpdates.Method.DeclaringType == typeof(PendingModuleUpdates) && live.ProcessUpdates.Method.Name == "ProcessPending");
 
-            string selfArgument, bounded, reused, gone = "(not run)";
-            long boundedMs;
+            string selfArgument, bounded, reused, zeroTime, gone = "(not run)";
+            long boundedMs, zeroMs;
+            int selfId;
             using (System.Diagnostics.Process self = System.Diagnostics.Process.GetCurrentProcess())
             {
+                selfId = self.Id;
                 long ticks = Program.StartTicksOf(self);
                 selfArgument = self.Id + ":" + ticks;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 bounded = Program.WaitForProcessExit(selfArgument, 300);
                 boundedMs = clock.ElapsedMilliseconds;
                 reused = Program.WaitForProcessExit(self.Id + ":" + (ticks + 1), 5000);
+                // F-C29, round 2 (the review's sixth point): a start time of 0, the sender's "could not read it", is no identity.
+                // Asked about this very process, which is alive, so a wait would last the whole bound.
+                var zeroClock = System.Diagnostics.Stopwatch.StartNew();
+                zeroTime = Program.WaitForProcessExit(self.Id + ":0", 5000);
+                zeroMs = zeroClock.ElapsedMilliseconds;
             }
+            ok &= Check(sb, "restart-wait: a replaced process named with no start time is not waited for, even while a process has that id (F-C29; " +
+                zeroTime + " in " + zeroMs + " ms)",
+                zeroTime.Contains("came with no start time") && zeroTime.Contains("nothing was waited for") && zeroMs < 2500);
+            // A start time that cannot be READ is no identity either: the System process (id 4), whose start time an ordinary
+            // account is refused. An elevated run can read it and finds another time instead; neither is waited for.
+            var unverifiedClock = System.Diagnostics.Stopwatch.StartNew();
+            string unverified = Program.WaitForProcessExit("4:" + DateTime.UtcNow.Ticks, 5000);
+            long unverifiedMs = unverifiedClock.ElapsedMilliseconds;
+            bool unverifiedSkipped = unverified.Contains("had already exited") ||
+                (unverified.Contains("nothing was waited for") &&
+                 (unverified.Contains("has a start time that cannot be read") || unverified.Contains("is not the one replaced")));
+            ok &= Check(sb, "restart-wait: a process whose start time cannot be verified is not waited for (F-C29; " + unverified + " in " + unverifiedMs + " ms)",
+                unverifiedSkipped && unverifiedMs < 2500);
+
+            // The value Main parses reaches the one-shot consumer, once (the review's evidence point: the assignment in Main fed
+            // nothing any check read). Main stores ReplacesProcessFrom(args); runtime-hardening-selftest.ps1 pins that line and
+            // its place before the StartUp that runs the wait. Named with no start time, so the consumer answers at once.
+            string parsed = Program.ReplacesProcessFrom(new[] { "--reopen-options=Modules", Program.ReplacesProcessPrefix + selfId + ":0" });
+            string previousArgument = Program.ReplacesProcessArgument;
+            var consumed = new List<string>();
+            try
+            {
+                Program.ReplacesProcessArgument = parsed;
+                Program.WaitForReplacedProcess(consumed.Add);
+                Program.WaitForReplacedProcess(consumed.Add);
+            }
+            finally { Program.ReplacesProcessArgument = previousArgument; }
+            ok &= Check(sb, "restart-wait: the --replaces-process value Main parses reaches the one-shot consumer, once (" + (parsed ?? "null") + "; " +
+                string.Join(" | ", consumed) + ")",
+                parsed == selfId + ":0" && consumed.Count == 1 && consumed[0].StartsWith("restart: the replaced process " + selfId + " ", StringComparison.Ordinal) &&
+                Program.ReplacesProcessFrom(new[] { "--reopen-options=Modules" }) == null && Program.ReplacesProcessFrom(null) == null);
             try
             {
                 var exitAtOnce = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c exit 0")

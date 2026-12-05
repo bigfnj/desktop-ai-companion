@@ -313,6 +313,17 @@ namespace DesktopAICompanion.Plugins
             return null;
         }
 
+        /// <summary>The permissions the module loaded from <paramref name="folder"/> was ADMITTED with, the set the permission
+        /// gate enforces (F-C01), or null when no module was loaded from it: the Modules pane's update question compares an
+        /// offered build with these, never with the module's Info read again (N-audit-1201-F-C01, the review's second point).</summary>
+        internal ModulePermissions? AdmittedPermissionsOf(string folder)
+        {
+            foreach (Loaded l in _loaded)
+                if (l != null && string.Equals(l.Folder, folder, StringComparison.OrdinalIgnoreCase))
+                    return l.Permissions;
+            return null;
+        }
+
         /// <summary>--module-host-selftest: admit <paramref name="module"/> as if it had loaded from <paramref name="folder"/>
         /// declaring <paramref name="id"/>, so the uniqueness check can be asked about a module whose getter has since failed.</summary>
         internal void AdmitForSelfTest(IModule module, string folder, string id)
