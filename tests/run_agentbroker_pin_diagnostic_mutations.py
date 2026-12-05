@@ -1922,15 +1922,7 @@ def main() -> int:
     artifacts.mkdir(exist_ok=True)
     lock_path = artifacts / ".pin-diagnostics-mutation.lock"
     refuse_links(lock_path)
-    lock = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    try:
-        os.write(lock, (str(os.getpid()) + "\n").encode("ascii"))
-        evidence.mkdir(exist_ok=False)
-    except BaseException:
-        os.close(lock)
-        lock_path.unlink()
-        raise
-    report = {"schema": 1, "startedUtc": utc_now(), "evidence": evidence.relative_to(ROOT).as_posix(),
+    report = {"schema": 1, "startedUtc": utc_now(),
               "sourceBackupsManifest": "source-backups.json", "focusedAssertions": FOCUSED_COUNTS,
               "existingAssertions": EXISTING_COUNTS, "deferredClaimAssertions": 4, "selectedFamilies": families,
               "expectedFailureExitCode": 1, "witnesses": [], "verdict": "INCOMPLETE"}
@@ -1940,38 +1932,51 @@ def main() -> int:
     failed = False
     interrupted = False
     baseline_artifacts = None
+    evidence_created = False
+    lock = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     try:
-        runner = Runner(evidence)
-        report["sourceSha256Before"] = {relative: sha256(raw) for relative, raw in runner.original.items()}
-        runner.healthy("baseline", families, tuple(selected))
-        baseline_artifacts = {family: dict(runner.built_artifacts[family]) for family in families}
-        for witness in selected:
-            report["witnesses"].append(runner.witness(witness, baseline_artifacts[witness.family]))
-        report["verdict"] = "PASS"
-    except BaseException as error:
-        failed = True
-        interrupted = isinstance(error, KeyboardInterrupt)
-        report["error"] = type(error).__name__ + ": " + str(error)
-        report["verdict"] = "INTERRUPTED" if interrupted else "FAIL"
-    finally:
-        # marathon-1106 DECISIONS 30 and 31 (N-shared-runner-exit-paths-01): every action from here on is guarded on its
-        # own, so one that fails cannot skip the next, the artefacts' identities are recorded on every exit path, and the
-        # report is written whatever happens. Restore and rebuild used to share one try (a failed rebuild recorded no
-        # identities), an interrupt skipped the rebuild and left a mutant's DLLs, and a failed report write lost the run.
-        if runner is None:
-            # The constructor failed while it backed the sources up, so nothing was mutated or rebuilt; the families are
-            # known, and their artefacts are recorded as on every other exit path (Codex's review, finding 1).
-            report.update(finalArtifacts=final_artifacts(families), finalArtifactsMatchBaseline=None)
-        elif finish_run(runner, report, families, tuple(selected), interrupted, baseline_artifacts):
+        os.write(lock, (str(os.getpid()) + "\n").encode("ascii"))
+        report["evidence"] = evidence.relative_to(ROOT.resolve()).as_posix()
+        evidence.mkdir(exist_ok=False)
+        evidence_created = True
+        try:
+            runner = Runner(evidence)
+            report["sourceSha256Before"] = {relative: sha256(raw) for relative, raw in runner.original.items()}
+            runner.healthy("baseline", families, tuple(selected))
+            baseline_artifacts = {family: dict(runner.built_artifacts[family]) for family in families}
+            for witness in selected:
+                report["witnesses"].append(runner.witness(witness, baseline_artifacts[witness.family]))
+            report["verdict"] = "PASS"
+        except BaseException as error:
             failed = True
+            interrupted = isinstance(error, KeyboardInterrupt)
+            report["error"] = type(error).__name__ + ": " + str(error)
+            report["verdict"] = "INTERRUPTED" if interrupted else "FAIL"
+        finally:
+            # marathon-1106 DECISIONS 30 and 31 (N-shared-runner-exit-paths-01): every action from here on is guarded on its
+            # own, so one that fails cannot skip the next, the artefacts' identities are recorded on every exit path, and the
+            # report is written whatever happens. Restore and rebuild used to share one try (a failed rebuild recorded no
+            # identities), an interrupt skipped the rebuild and left a mutant's DLLs, and a failed report write lost the run.
+            if runner is None:
+                # The constructor failed while it backed the sources up, so nothing was mutated or rebuilt; the families are
+                # known, and their artefacts are recorded as on every other exit path (Codex's review, finding 1).
+                report.update(finalArtifacts=final_artifacts(families), finalArtifactsMatchBaseline=None)
+            elif finish_run(runner, report, families, tuple(selected), interrupted, baseline_artifacts):
+                failed = True
+    except BaseException:
+        failed = True
+        raise
+    finally:
         if not release_lock(lock, lock_path, report):
             failed = True
         if failed and report["verdict"] == "PASS":
             report["verdict"] = "FAIL"
-        report["finishedUtc"] = utc_now()
-        report["failureEvidence"] = failure_evidence_summary(selected, report["witnesses"])
-        if not write_report(evidence, report):
-            failed = True
+        # Only this run's new directory can receive a report, including when an exception is still unwinding.
+        if evidence_created:
+            report["finishedUtc"] = utc_now()
+            report["failureEvidence"] = failure_evidence_summary(selected, report["witnesses"])
+            if not write_report(evidence, report):
+                failed = True
     # The verdict written, printed and returned agree: PASS only when nothing failed, the lock's release included.
     print(json.dumps({"verdict": report["verdict"], "witnesses": len(report["witnesses"]),
                       "failureEvidence": report["failureEvidence"],

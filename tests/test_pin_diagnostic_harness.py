@@ -174,7 +174,7 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
         named = replace(self.witness(), failure_check="first", failure_check_provenance="source_review")
         other = replace(named, name="unselected", failure_check_provenance="fixture_only")
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             output = io.StringIO()
             destination = root / "artifacts" / "pin-diagnostic-mutations-synthetic"
             args = ["synthetic", "--apply", "--case", named.name, "--output", str(destination)]
@@ -187,6 +187,7 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
                 runner.witness.return_value = {"name": named.name, "verdict": "FIRED"}
                 self.assertEqual(self.harness.main(), 0)
             report = json.loads((destination / "results.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["evidence"], "artifacts/pin-diagnostic-mutations-synthetic")
             initial, final = output.getvalue().split("\n", 1)
             self.assertEqual(json.loads(initial)["catalogueWithoutOriginalRun"], 2)
             self.assertEqual(json.loads(initial)["selectedWithoutOriginalRun"], 1)
@@ -228,13 +229,50 @@ class PinDiagnosticHarnessTests(unittest.TestCase):
             sentinel = evidence / 'sentinel.txt'
             sentinel.write_bytes(b'preserved')
             args = ['synthetic', '--apply', '--case', self.harness.WITNESSES[0].name, '--output', str(evidence)]
-            with patch.object(self.harness, 'ROOT', root), patch.object(sys, 'argv', args), \
+            # An alternate spelling of the same root must reach the evidence collision on any filesystem.
+            root_alias = root / '..' / root.name
+            with patch.object(self.harness, 'ROOT', root_alias), patch.object(sys, 'argv', args), \
                     patch.object(self.harness, 'Runner') as launch:
                 with self.assertRaises(FileExistsError):
                     self.harness.main()
                 launch.assert_not_called()
             self.assertFalse((artifacts / '.pin-diagnostics-mutation.lock').exists())
             self.assertEqual(sentinel.read_bytes(), b'preserved')
+
+    def test_report_path_failure_releases_the_acquired_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            artifacts = root / "artifacts"
+            lock_path = artifacts / ".pin-diagnostics-mutation.lock"
+            evidence = artifacts / "pin-diagnostic-mutations-path-error"
+            argv = ["synthetic", "--apply", "--case", self.harness.WITNESSES[0].name, "--output", str(evidence)]
+            opened = []
+            open_file = os.open
+
+            def open_lock(path, flags):
+                descriptor = open_file(path, flags)
+                opened.append((descriptor, os.fstat(descriptor)))
+                return descriptor
+
+            try:
+                with patch.object(self.harness, "ROOT", root), patch.object(sys, "argv", argv), \
+                        patch.object(os, "open", side_effect=open_lock), patch.object(self.harness, "Runner") as launch, \
+                        patch.object(Path, "relative_to", side_effect=ValueError("synthetic report path failure")), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaisesRegex(ValueError, "synthetic report path failure"):
+                        self.harness.main()
+                launch.assert_not_called()
+                self.assertEqual(len(opened), 1)
+                self.assertFalse(lock_path.exists(), "report path failure left the acquired lock on disk")
+                with self.assertRaises(OSError):
+                    os.fstat(opened[0][0])
+            finally:
+                # A regression must not leave an open descriptor that masks the assertion during fixture cleanup.
+                if opened:
+                    descriptor, identity = opened[0]
+                    with contextlib.suppress(OSError):
+                        if os.path.samestat(identity, os.fstat(descriptor)):
+                            os.close(descriptor)
 
 
 class PinArtifactWitnessTests(unittest.TestCase):
