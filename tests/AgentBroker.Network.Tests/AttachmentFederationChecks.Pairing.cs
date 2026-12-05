@@ -509,8 +509,12 @@ internal static partial class AttachmentFederationChecks
     // another thread: the new pairing cannot land inside the decision, the file the decision authorized is served in full and
     // the recipient admits the message; the new pairing lands after the lock is released. R5 (Codex D's review of R4): the
     // competitor sets a signal immediately before its AuthorizePeer call, whose first statement takes the store lock; the seam
-    // waits for that signal, so the competitor is known to have reached its lock attempt during the decision, then gives it a
-    // further 2 s and requires it not to have completed. Scheduling delay can no longer pass for contention.
+    // waits for that signal. R6 (Codex D's review of R5): that still read contention from a 2 s window, so a competitor
+    // descheduled for longer passed with no lock held. The seam now observes the real store monitor synchronously: the decision's
+    // own thread must hold it (Monitor.IsEntered on BrokerStore's lock object, the private field `gate`, read by reflection as
+    // WaitToolChecks.cs does), and the competitor's Monitor.TryEnter on it, made before its signal, must fail. A decision made
+    // outside the store lock fails the first however the threads are scheduled. The re-pair stays end to end: it has not
+    // completed when the seam returns, it lands after the decision, and the file the decision authorized is served in full.
     private static async Task ServeDecisionOneOperationAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
         var clock = new TestClock();
@@ -523,19 +527,24 @@ internal static partial class AttachmentFederationChecks
             byte[] content = "Synthetic content served under one decision."u8.ToArray();
             var message = SendAttached(a, sender, recipient, Source(scratch, "r4-servedecision", "data.txt", content));
             var trust = a.Store.Peers().Single(peer => peer.BrokerId == b.Store.BrokerId);
+            object storeLock = typeof(BrokerStore).GetField("gate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(a.Store)!;
             Task? repair = null;
-            bool reachedLock = false, landedInside = true;
+            bool heldByDecision = false, refusedToCompetitor = false, reachedLock = false, landedInside = true;
             using var atLock = new ManualResetEventSlim(false);
             a.Federation.AtServeDecision = () =>
             {
                 if (repair is not null) return;
+                heldByDecision = Monitor.IsEntered(storeLock);
                 repair = Task.Run(() =>
                 {
+                    refusedToCompetitor = !Monitor.TryEnter(storeLock);
+                    if (!refusedToCompetitor) Monitor.Exit(storeLock);
                     atLock.Set();
                     a.Store.AuthorizePeer(trust with { PairedAt = trust.PairedAt.AddSeconds(1) });
                 });
                 reachedLock = atLock.Wait(TimeSpan.FromSeconds(30));
-                landedInside = repair.Wait(TimeSpan.FromSeconds(2)) || repair.IsCompleted;
+                landedInside = repair.IsCompleted;
             };
             long bytes = Volatile.Read(ref b.Federation.AttachmentBodyBytesRead);
             string answer = await Submit(a, b, message);
@@ -547,13 +556,14 @@ internal static partial class AttachmentFederationChecks
                 catch (Exception) { }
             }
             string file = Path.Combine(Folder(b, a, message.Id), "0-data.txt");
-            bool decided = repair is not null && reachedLock && !landedInside && repairedAfter &&
+            bool decided = repair is not null && heldByDecision && refusedToCompetitor && reachedLock && !landedInside && repairedAfter &&
                 a.Store.Peers().Single(peer => peer.BrokerId == b.Store.BrokerId).PairedAt != trust.PairedAt &&
                 Volatile.Read(ref b.Federation.AttachmentBodyBytesRead) - bytes == content.Length && b.Store.FindReceipt(message.Id) is not null &&
                 File.Exists(file) && File.ReadAllBytes(file).AsSpan().SequenceEqual(content);
             if (!decided)
-                Console.WriteLine("OBSERVED: ATTACHMENT_SERVE_DECISION_ONE_STORE_OPERATION decision reached " + (repair is not null) + "; competitor at its lock attempt " +
-                    reachedLock + "; new pairing landed inside it " +
+                Console.WriteLine("OBSERVED: ATTACHMENT_SERVE_DECISION_ONE_STORE_OPERATION decision reached " + (repair is not null) +
+                    "; store lock held by the decision thread " + heldByDecision + "; store lock refused to the competitor " + refusedToCompetitor +
+                    "; competitor at its lock attempt " + reachedLock + "; new pairing landed inside it " +
                     landedInside + "; landed after " + repairedAfter + "; answer " + answer + "; body bytes " + (Volatile.Read(ref b.Federation.AttachmentBodyBytesRead) - bytes) +
                     "; recipient " + (b.Store.FindReceipt(message.Id) is not null));
             check(decided,
