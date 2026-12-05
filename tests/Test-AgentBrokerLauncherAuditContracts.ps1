@@ -172,3 +172,4 @@ try {
     # Remove only this test's newly allocated tree, with the real launcher's reparse refusal.
     Remove-LauncherProcessDirectory $owner $owner
 }
+$global:LASTEXITCODE = 0

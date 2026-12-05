@@ -92,7 +92,10 @@ try {
     Write-Output 'PASS FIXTURE_LAUNCHER_REMOVES_COMPLETED_DIRECTORY'
     Write-Output 'PASS FIXTURE_LAUNCHER_RETAINS_UNREGISTERED_INTENT'
 } finally {
-    foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process') }
+    foreach ($key in $previous.Keys) {
+        if ($null -eq $previous[$key]) { Remove-Item -LiteralPath ('Env:' + $key) -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process') }
+    }
     if ([IO.Directory]::Exists($data)) { [IO.Directory]::Delete($data) }
     if ([IO.Directory]::Exists($temp)) { [IO.Directory]::Delete($temp) }
     [IO.Directory]::Delete($root)

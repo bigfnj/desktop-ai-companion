@@ -147,7 +147,8 @@ internal static class FixtureKeyAudit
             var start = new ProcessStartInfo("dotnet")
             {
                 UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true
+                RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
+                RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
             };
             start.ArgumentList.Add(typeof(FixtureKeyAudit).Assembly.Location);
             foreach (string argument in arguments) start.ArgumentList.Add(argument);
