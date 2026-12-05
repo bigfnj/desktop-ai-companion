@@ -72,7 +72,10 @@ public class StandIn {
         string marker = args[0].StartsWith("--module-selftest=")
             ? "dp-module-" + args[0].Substring("--module-selftest=".Length) + "-selftest.txt"
             : "dp-aibrain-selftest.txt";
-        File.WriteAllLines(Path.Combine(temp, marker), new[] { "PASS: stand-in", "RESULT=PASS" });
+        var lines = new System.Collections.Generic.List<string>();
+        for (int i = 0; i < 8; i++) lines.Add("PASS: stand-in " + i);
+        lines.Add("RESULT=PASS");
+        File.WriteAllLines(Path.Combine(temp, marker), lines);
         return 0;
     }
 }
@@ -113,6 +116,11 @@ if ($module) {
     $realInputSkipPattern = '^SKIPPED: real input'
 }
 else {
+    $floor = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $n.Name -ceq 'Get-HostSelfTestFloorFailure' }, $true))
+    if ($floor.Count -ne 1) { throw "Expected one host marker grader in $Launcher" }
+    $parts += $floor[0]
+    $gradedCount = 0
     $loop = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.ForEachStatementAst] -and
         $n.Condition.Extent.Text -eq '$SelfTestFlags.Keys' }, $true))
     if ($loop.Count -ne 1) { throw "Expected one self-test flag loop in $Launcher" }

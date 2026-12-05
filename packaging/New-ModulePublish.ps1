@@ -148,61 +148,10 @@ $versionMatch = [regex]::Match($sourceText, '(?m)^\s*Version\s*=\s*"([^"]+)"')
 if (-not $versionMatch.Success) { throw "Could not read ModuleInfo.Version from $($moduleSource.Name)." }
 $version = $versionMatch.Groups[1].Value
 
-# COMMENTS ARE STRIPPED FIRST. The old pattern was [^,;]+?, which cannot cross a comma -- and a
-# multi-line Permissions expression with an explanatory // comment in it contains commas in prose.
-# The match then failed, $permissions fell back to '', and the block below treated that as
-# "nothing to change" and kept whatever modules.json already said. AgentFlow shipped a catalog
-# entry claiming four permissions while the code declared eight, including InputSynthesis and
-# Audio -- an UNDERSTATED consent screen, which is the one direction that matters.
-#
-# This file's own synopsis promises the catalog "cannot disagree with the code". It could, and did,
-# so an unreadable declaration is now a hard failure rather than a silent carry-forward.
+. (Join-Path $PSScriptRoot 'ModulePublishContract.ps1')
+$enumSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src\DesktopAICompanion.Contracts\PluginApi.cs') -Raw
+$permissions = @(Get-ModuleSourcePermissionNames $sourceText $moduleSource.Name $enumSource) -join ', '
 $codeOnly = ($sourceText -split "`n" | ForEach-Object { $_ -replace '//.*$', '' }) -join "`n"
-# THE EXPRESSION ITSELF, not "everything up to the next semicolon". The capture used to be `(.+?);`,
-# which ran to the `;` closing the whole ModuleInfo initialiser and was then scrubbed to letters per
-# `|`-separated piece. That worked only while Permissions was the LAST field: any field after it --
-# `Homepage = "https://..."` once the comment stripper had eaten the URL's `//`, or a plain string --
-# was swallowed into the final flag, producing a token such as `NetworkHomepagehttps`, which the host
-# then IGNORED (RemoteCatalog.TryParsePermissions drops a name it does not know), so the consent
-# screen lost the module's last real flag: the understated direction again (F214). Now the match is a
-# run of `ModulePermissions.<Name>` joined by `|`, and every name is checked against the enum in the
-# Contracts source, because the host's forward-compatibility rule means the catalog will never reject
-# an invented name on its own. The validation is the load-bearing half.
-#
-# AND THE RUN MUST END AT THE INITIALISER BOUNDARY (`,`, `;` or `}`). Without the lookahead a piece
-# spelled any other way -- a local `const ModulePermissions OcrPermissions = ...`, another enum's
-# member -- was not an unknown token to this parser but the END of the match: the tokens before it were
-# published as the whole declaration, the enum validation saw only those, and the read-back agreed
-# with itself, so the catalog understated the consent screen by every flag from that piece onwards
-# (RA-187). Now such a run fails the match and the refusal below fires.
-$permissionsMatch = [regex]::Match($codeOnly, 'Permissions\s*=\s*((?:ModulePermissions\.[A-Za-z_][A-Za-z0-9_]*\s*(?:\|\s*)?)+)(?=\s*[,;}])')
-if (-not $permissionsMatch.Success) {
-    throw "Could not read ModuleInfo.Permissions from $($moduleSource.Name) as a run of ModulePermissions.<Name>" +
-          " tokens ending at the initialiser boundary: every |-separated piece must be spelled" +
-          " ModulePermissions.<Name>, because this parser cannot resolve a const or another enum's member." +
-          " Refusing to publish a catalog entry that would silently keep, or understate, the permission list."
-}
-$permissionEnumSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src\DesktopAICompanion.Contracts\PluginApi.cs') -Raw
-$permissionEnumBody = [regex]::Match($permissionEnumSource, '(?s)enum ModulePermissions\s*\{(.*?)\r?\n    \}')
-if (-not $permissionEnumBody.Success) { throw 'Could not locate the ModulePermissions enum in src\DesktopAICompanion.Contracts\PluginApi.cs.' }
-$knownPermissions = @([regex]::Matches(
-    (($permissionEnumBody.Groups[1].Value -split "`n" | ForEach-Object { $_ -replace '//.*$', '' }) -join "`n"),
-    '(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=') | ForEach-Object { $_.Groups[1].Value })
-if ($knownPermissions.Count -lt 2) { throw 'The ModulePermissions enum parsed to fewer than two members; the validator below would refuse everything.' }
-# "ModulePermissions.Pets | ModulePermissions.Storage" -> "Pets, Storage"
-$permissionTokens = @($permissionsMatch.Groups[1].Value -split '\|' |
-    ForEach-Object { ($_ -replace 'ModulePermissions\.', '').Trim() } |
-    Where-Object { $_ })
-$unknownPermissions = @($permissionTokens | Where-Object { $knownPermissions -cnotcontains $_ })
-if ($unknownPermissions.Count -gt 0) {
-    throw (("ModuleInfo.Permissions in $($moduleSource.Name) names {0}, which is not a member of ModulePermissions " +
-            "(known: {1}). Refusing to publish a flag the host would silently drop from the consent screen.") -f
-            ($unknownPermissions -join ', '), ($knownPermissions -join ', '))
-}
-$permissions = @($permissionTokens | Where-Object { $_ -ne 'None' }) -join ', '
-if (-not $permissions) {
-    throw "ModuleInfo.Permissions in $($moduleSource.Name) parsed to nothing. Refusing to publish."
-}
 
 # The host floor, which nothing read before. A module that needs a newer host than the user has is
 # refused at LOAD time by its own ModuleInfo -- but without this in the catalog the user is offered

@@ -23,40 +23,63 @@ $workflow = [IO.File]::ReadAllText((Join-Path $repoRoot '.github\workflows\relea
 $step = [regex]::Match($workflow, '(?ms)^      - name: Publish the GitHub release\r?\n.*?        run: \|\r?\n(?<body>(?:          [^\r\n]*\r?\n|\r?\n)+)')
 if (-not $step.Success) { throw 'RELEASE_NOTES_STEP_FOUND: the publish step''s run block was not found in release.yml.' }
 $tag = 'v9.9.9'
-$block = $step.Groups['body'].Value.Replace('${{ steps.tag.outputs.tag }}', $tag).
-    Replace('${{ steps.tag.outputs.portable }}', 'DesktopAICompanion-v9.9.9-x64.zip').
-    Replace('${{ steps.tag.outputs.installer }}', 'DesktopAICompanion-v9.9.9-x64.msi')
+$block = $step.Groups['body'].Value.Replace('${{ needs.release.outputs.tag }}', $tag).
+    Replace('${{ needs.release.outputs.portable }}', 'DesktopAICompanion-v9.9.9-x64.zip').
+    Replace('${{ needs.release.outputs.installer }}', 'DesktopAICompanion-v9.9.9-x64.msi')
 if ($block.Contains('${{')) { throw 'RELEASE_NOTES_STEP_EXPRESSIONS: the publish block uses an expression this check does not supply.' }
 $tokens = $null; $errors = $null
 $null = [Management.Automation.Language.Parser]::ParseInput($block, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw ('RELEASE_NOTES_STEP_PARSES: ' + $errors[0].Message) }
 
-$line = { param($word) "$word x64 build for $tag. Verify downloads against SHA256SUMS.txt." }
+$line = { param($word) "$word x64 host binaries and MSI for $tag. The module-author NuGet packages are unsigned. Verify downloads against SHA256SUMS.txt." }
 $operator = 'Known issue: the tray icon is blurry at 125% scale.'
 # The double's state, read and written by the gh function below.
 $script:ghExists = $false; $script:ghBody = ''; $script:ghAssets = ''; $script:ghUploadFails = $false; $script:ghNewAssets = ''
 $script:ghCalls = New-Object Collections.Generic.List[string]
+$script:ghDraft = $false
+$script:ghRemoteNames = @()
+$script:ghWrongName = $false
+$script:ghListFails = $false
 function gh {
     $a = @($args | ForEach-Object { [string]$_ })
-    if ($a.Count -lt 2 -or $a[0] -cne 'release') { throw 'RELEASE_NOTES_DOUBLE: unexpected gh command: ' + ($a -join ' ') }
-    $script:ghCalls.Add($a[1])
     $global:LASTEXITCODE = 0
+    if ($a.Count -gt 0 -and $a[0] -ceq 'api') {
+        if (($a -join ' ') -cne ('api --paginate repos/' + $env:GITHUB_REPOSITORY + '/releases?per_page=100 --jq .[] | [.tag_name, .draft] | @tsv')) {
+            throw ('RELEASE_NOTES_DOUBLE: unexpected releases-list query: ' + ($a -join ' '))
+        }
+        $script:ghCalls.Add('list')
+        if ($script:ghListFails) { $global:LASTEXITCODE = 13; return }
+        if ($script:ghExists) { Write-Output ("$tag`t" + $script:ghDraft.ToString().ToLowerInvariant()) }
+        return
+    }
+    if ($a.Count -lt 2 -or $a[0] -cne 'release') { throw 'RELEASE_NOTES_DOUBLE: unexpected gh command: ' + ($a -join ' ') }
+    if ($a -contains '--draft=false') { $script:ghCalls.Add('publish') } else { $script:ghCalls.Add($a[1]) }
     switch -CaseSensitive ($a[1]) {
         'view' {
             if (-not $script:ghExists) { $global:LASTEXITCODE = 1; return }
-            if ($a -contains '--json') { Write-Output $script:ghBody }
+            $field = $a[[array]::IndexOf($a, '--json') + 1]
+            if ($field -ceq 'assets' -and $a[-1] -ceq '.assets[].name') { return $script:ghRemoteNames }
+            if ($field -ceq 'body' -and $a[-1] -ceq '.body') { return $script:ghBody }
+            throw 'RELEASE_NOTES_DOUBLE: unexpected release view fields.'
             return
         }
         'create' {
             if ($script:ghExists) { $global:LASTEXITCODE = 1; return }
+            $script:ghDraft = $a -ccontains '--draft'
             $script:ghBody = $a[[array]::IndexOf($a, '--notes') + 1]; $script:ghExists = $true; return
         }
         'edit' {
             if (-not $script:ghExists) { $global:LASTEXITCODE = 1; return }
+            if ($a -ccontains '--draft=false') { $script:ghDraft = $false; return }
             $script:ghBody = $a[[array]::IndexOf($a, '--notes') + 1]; return
         }
         'upload' {
             if (-not $script:ghExists -or $script:ghUploadFails) { $global:LASTEXITCODE = 17; return }
+            $firstPath = [array]::IndexOf($a, '--clobber') + 1
+            $script:ghRemoteNames = @($a[$firstPath..($a.Count - 1)] | ForEach-Object { [IO.Path]::GetFileName($_) })
+            if ($script:ghWrongName) {
+                $script:ghRemoteNames = @($script:ghRemoteNames -creplace '^DesktopAICompanion\.ModuleKit\.', 'Unexpected.')
+            }
             $script:ghAssets = $script:ghNewAssets; return
         }
         default { throw 'RELEASE_NOTES_DOUBLE: unexpected gh release action: ' + $a[1] }
@@ -68,17 +91,29 @@ $scratch = Join-Path $parent ('dac-release-notes-' + [guid]::NewGuid().ToString(
 $savedThumbprint = [Environment]::GetEnvironmentVariable('SIGNING_THUMBPRINT', 'Process')
 $savedRepository = [Environment]::GetEnvironmentVariable('GITHUB_REPOSITORY', 'Process')
 $checks = 0
-function Invoke-PublishCase([bool]$Exists, [string]$Body, [string]$OldSigning, [string]$NewSigning, [bool]$UploadFails) {
-    $script:ghExists = $Exists; $script:ghBody = $Body; $script:ghAssets = $(if ($Exists) { $OldSigning } else { '' })
+function Invoke-PublishCase([bool]$Exists, [string]$Body, [string]$OldSigning, [string]$NewSigning, [bool]$UploadFails,
+                            [switch]$Resume, [switch]$WrongRemoteName, [switch]$ListFails) {
+    if (-not $Resume) {
+        $script:ghExists = $Exists; $script:ghDraft = $false; $script:ghBody = $Body
+        $script:ghAssets = $(if ($Exists) { $OldSigning } else { '' })
+        $script:ghRemoteNames = @()
+        if ($Exists) {
+            $script:ghRemoteNames = @('DesktopAICompanion-v9.9.9-x64.zip', 'DesktopAICompanion-v9.9.9-x64.msi', 'SHA256SUMS.txt',
+                'DesktopAICompanion.Contracts.9.9.9.nupkg', 'DesktopAICompanion.ModuleKit.9.9.9.nupkg')
+        }
+    }
+    $script:ghWrongName = $WrongRemoteName; $script:ghListFails = $ListFails
     $script:ghNewAssets = $NewSigning; $script:ghUploadFails = $UploadFails; $script:ghCalls.Clear()
     [Environment]::SetEnvironmentVariable('SIGNING_THUMBPRINT', $(if ($NewSigning -ceq 'Signed') { 'ABCDEF0123456789ABCDEF0123456789ABCDEF01' } else { $null }), 'Process')
     $failure = ''
     try { $null = & ([scriptblock]::Create($block)) 6>$null } catch { $failure = $_.Exception.Message }
-    return [pscustomobject]@{ Body = $script:ghBody; Assets = $script:ghAssets; Calls = @($script:ghCalls); Failure = $failure }
+    return [pscustomobject]@{ Body = $script:ghBody; Assets = $script:ghAssets; Calls = @($script:ghCalls); Failure = $failure
+                             Exists = $script:ghExists; Draft = $script:ghDraft; Names = @($script:ghRemoteNames) }
 }
 try {
     [void][IO.Directory]::CreateDirectory((Join-Path $scratch 'dist\nuget'))
     [IO.File]::WriteAllText((Join-Path $scratch 'dist\nuget\DesktopAICompanion.Contracts.9.9.9.nupkg'), 'synthetic')
+    [IO.File]::WriteAllText((Join-Path $scratch 'dist\nuget\DesktopAICompanion.ModuleKit.9.9.9.nupkg'), 'synthetic')
     [Environment]::SetEnvironmentVariable('GITHUB_REPOSITORY', 'example/desktop-ai-companion', 'Process')
     Push-Location -LiteralPath $scratch
     try {
@@ -118,7 +153,7 @@ try {
         if ($exampleFailures.Count -ne 0) { throw ($exampleFailures -join ' || ') }
         $checks += 2
         $failed = Invoke-PublishCase $true ((& $line 'Unsigned') + "`n`n" + $operator) 'Unsigned' 'Signed' $true
-        if (-not $failed.Failure -or $failed.Assets -cne 'Unsigned' -or $failed.Body -cne ((& $line 'Unsigned') + "`n`n" + $operator) -or
+        if (-not $failed.Failure -or $failed.Draft -or $failed.Assets -cne 'Unsigned' -or $failed.Body -cne ((& $line 'Unsigned') + "`n`n" + $operator) -or
             $failed.Calls -contains 'edit') {
             throw ('RELEASE_NOTES_UPLOAD_FAILURE_KEEPS_NOTES: a failed upload did not stop the step with the notes still describing the kept assets: ' +
                    $failed.Body + ' / calls ' + ($failed.Calls -join ',') + ' / ' + $failed.Failure)
@@ -128,6 +163,31 @@ try {
         if ($same.Failure -or $same.Calls -contains 'edit' -or $same.Body -cne ((& $line 'Signed') + "`n`n" + $operator)) {
             throw ('RELEASE_NOTES_UNCHANGED_NO_EDIT: a rerun whose notes were already true edited them: calls ' + ($same.Calls -join ',') + ' / ' + $same.Failure)
         }
+        $checks++
+        foreach ($oldWord in @('Unsigned', 'Signed')) {
+            $legacy = "$oldWord x64 build for $tag. Verify downloads against SHA256SUMS.txt."
+            $bodyTail = "`n`n" + $operator + "`n`n" + $legacy
+            $upgraded = Invoke-PublishCase $true ($legacy + $bodyTail) $oldWord 'Signed' $false
+            if ($upgraded.Failure -or $upgraded.Body -cne ((& $line 'Signed') + $bodyTail)) {
+                throw "RELEASE_NOTES_LEGACY_MANAGED_LINE: the historical $oldWord first line was not replaced exactly once."
+            }
+        }
+        $checks++
+        $incomplete = Invoke-PublishCase $false '' '' 'Unsigned' $true
+        if ($incomplete.Failure -notlike 'gh release upload failed*' -or -not $incomplete.Exists -or -not $incomplete.Draft -or
+            $incomplete.Calls -contains 'publish') { throw 'RELEASE_FAILED_UPLOAD_STAYS_DRAFT' }
+        $checks++
+        $continued = Invoke-PublishCase $false '' '' 'Unsigned' $false -Resume
+        if ($continued.Failure -or $continued.Draft -or $continued.Names.Count -ne 5 -or
+            ($continued.Calls -join ',') -cne 'list,upload,view,view,publish') { throw 'RELEASE_EXISTING_DRAFT_RESUMED' }
+        $checks++
+        $wrong = Invoke-PublishCase $false '' '' 'Unsigned' $false -WrongRemoteName
+        if ($wrong.Failure -notlike '*missing expected asset*DesktopAICompanion.ModuleKit.9.9.9.nupkg*' -or
+            -not $wrong.Draft -or $wrong.Names.Count -ne 5 -or $wrong.Calls -contains 'publish') { throw 'RELEASE_ASSET_NAMES_VERIFIED' }
+        $checks++
+        $unknown = Invoke-PublishCase $false '' '' 'Unsigned' $false -ListFails
+        if ($unknown.Failure -notlike 'Could not list releases*' -or $unknown.Exists -or
+            ($unknown.Calls -join ',') -cne 'list') { throw 'RELEASE_DRAFT_LOOKUP_FAILS_CLOSED' }
         $checks++
     }
     finally { Pop-Location }

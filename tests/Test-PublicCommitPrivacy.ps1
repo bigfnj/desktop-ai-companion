@@ -209,12 +209,17 @@ function Invoke-IndexedGitProcess([Diagnostics.ProcessStartInfo]$Start, [Validat
                                   [switch]$Bytes) {
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $Start
-    $started = $false
-    $memory = [IO.MemoryStream]::new()
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    try { [void]$process.Start() }
+    catch { $process.Dispose(); throw }
+    return Complete-IndexedGitProcess $process $timer $TimeoutMilliseconds -Bytes:$Bytes
+}
+
+# Owns the started child and its redirected pipes. Production charges process startup to the same deadline.
+function Complete-IndexedGitProcess([Diagnostics.Process]$Process, [Diagnostics.Stopwatch]$Timer,
+                                    [int]$TimeoutMilliseconds, [switch]$Bytes) {
+    $memory = [IO.MemoryStream]::new()
     try {
-        [void]$process.Start()
-        $started = $true
         if ($Bytes) {
             $stdout = $process.StandardOutput.BaseStream.CopyToAsync($memory)
         }
@@ -242,7 +247,7 @@ function Invoke-IndexedGitProcess([Diagnostics.ProcessStartInfo]$Start, [Validat
     finally {
         # The process is disposed even when its kill fails, and that failure still throws.
         try {
-            if ($started -and -not $process.HasExited) {
+            if (-not $process.HasExited) {
                 $process.Kill()
                 if (-not $process.WaitForExit(5000)) { throw 'The privacy check could not stop its owned Git child.' }
             }
@@ -1570,44 +1575,79 @@ $helper.CreateNoWindow = $true
 $helper.RedirectStandardInput = $true
 $helper.ISOLATED_STREAM = $true
 $helperCommand = {
+    $ErrorActionPreference = 'Stop'
+    $fixtureDirectory = [IO.Path]::GetDirectoryName($env:PRIVACY_TEST_MARKER)
+    if (-not [IO.Directory]::Exists($fixtureDirectory)) { return }
     [IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER, 'ready')
+    # Startup and pipe holding have independent finite lifetimes. A slow direct-child exit must
+    # not spend the watchdog that keeps the pipe open during the measured read.
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    while (-not [IO.File]::Exists($env:PRIVACY_TEST_MARKER + '.release') -and $timer.Elapsed.TotalSeconds -lt 18) {
+    $go = $env:PRIVACY_TEST_MARKER + '.measure'
+    $release = $env:PRIVACY_TEST_MARKER + '.release'
+    while ([IO.Directory]::Exists($fixtureDirectory) -and -not [IO.File]::Exists($go) -and -not [IO.File]::Exists($release) -and $timer.Elapsed.TotalSeconds -lt 45) {
         Start-Sleep -Milliseconds 50
     }
-    [IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER + '.done', 'done')
+    $timer.Restart()
+    while ([IO.Directory]::Exists($fixtureDirectory) -and [IO.File]::Exists($go) -and -not [IO.File]::Exists($release) -and $timer.ElapsedMilliseconds -lt [int]$env:PRIVACY_TEST_HOLD_MS) {
+        Start-Sleep -Milliseconds 50
+    }
+    if ([IO.Directory]::Exists($fixtureDirectory)) { [IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER + '.done', 'done') }
 }.ToString()
 foreach ($arg in '-NoProfile','-NonInteractive','-Command',$helperCommand) { $helper.ArgumentList.Add($arg) }
 [Diagnostics.Process]::Start($helper).Dispose()
+[IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER + '.spawned', 'started')
+if ([int]$env:PRIVACY_TEST_EXIT_DELAY_MS -gt 0) {
+    $readyWait = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [IO.File]::Exists($env:PRIVACY_TEST_MARKER) -and $readyWait.Elapsed.TotalSeconds -lt 30) {
+        Start-Sleep -Milliseconds 50
+    }
+    Start-Sleep -Milliseconds ([int]$env:PRIVACY_TEST_EXIT_DELAY_MS)
+}
 [IO.File]::WriteAllText($env:PRIVACY_TEST_MARKER + '.exited', 'exited')
 '@
-        function Assert-GitCallBound([string]$Name, [int]$IsolatedHandle, [string]$IsolatedStream, [switch]$Bytes) {
+        function Assert-GitCallBound([string]$Name, [int]$IsolatedHandle, [string]$IsolatedStream, [switch]$Bytes,
+                                     [int]$BoundMs = 5000, [int]$DelayMs = 0) {
             $marker = Join-Path $fixtureRoot ($Name + '.ready')
-            $start = Child-Start $holdGitPipe.Replace('ISOLATED_HANDLE', [string]$IsolatedHandle).Replace('ISOLATED_STREAM', $IsolatedStream)
+            $command = $holdGitPipe.Replace('ISOLATED_HANDLE', [string]$IsolatedHandle).Replace('ISOLATED_STREAM', $IsolatedStream)
+            $start = Child-Start $command
             # As Invoke-IndexedGit starts git: stdin inherited, stdout and stderr redirected.
             $start.RedirectStandardInput = $false
             $start.Environment['PRIVACY_TEST_MARKER'] = $marker
-            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $start.Environment['PRIVACY_TEST_EXIT_DELAY_MS'] = [string]$DelayMs
+            $start.Environment['PRIVACY_TEST_HOLD_MS'] = if ($DelayMs) { '2000' } else { '18000' }
             $refusal = ''
+            $process = [Diagnostics.Process]::Start($start)
             try {
-                try { [void](Invoke-IndexedGitProcess $start 5000 -Bytes:$Bytes) }
+                $startup = [Diagnostics.Stopwatch]::StartNew()
+                while (-not ([IO.File]::Exists($marker) -and [IO.File]::Exists($marker + '.exited') -and $process.HasExited)) {
+                    if ($startup.Elapsed.TotalSeconds -ge 30) { throw "Fixture startup timed out for $Name before pipe timing began." }
+                    Start-Sleep -Milliseconds 50
+                }
+                $readyAt = $startup.ElapsedMilliseconds
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                [IO.File]::WriteAllText($marker + '.measure', 'start')
+                try { [void](Complete-IndexedGitProcess $process $timer $BoundMs -Bytes:$Bytes) }
                 catch { $refusal = $_.Exception.Message }
-                $elapsed = $timer.ElapsedMilliseconds
+                # Complete-IndexedGitProcess disposed the child.
+                $process = $null
+                $elapsed = $startup.ElapsedMilliseconds - $readyAt
             } finally {
                 [IO.File]::WriteAllText($marker + '.release', 'done')
-                if ([IO.File]::Exists($marker)) {
+                if ($null -ne $process) {
+                    try { if (-not $process.HasExited) { $process.Kill(); [void]$process.WaitForExit(5000) } }
+                    finally { $process.Dispose() }
+                }
+                if ([IO.File]::Exists($marker) -or [IO.File]::Exists($marker + '.spawned') -or [IO.File]::Exists($marker + '.exited')) {
                     $join = [Diagnostics.Stopwatch]::StartNew()
                     while (-not [IO.File]::Exists($marker + '.done') -and $join.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 50 }
                     if (-not [IO.File]::Exists($marker + '.done')) { throw "Public privacy $Name fixture did not finish." }
                 }
             }
-            if (-not [IO.File]::Exists($marker) -or -not [IO.File]::Exists($marker + '.exited')) {
-                throw "Synthetic step failed: the child of $Name did not start its helper and exit inside the bound."
-            }
-            if ($refusal -cne 'The privacy check exceeded its 60-second git bound.' -or $elapsed -gt 12000) {
+            if ($refusal -cne 'The privacy check exceeded its 60-second git bound.' -or $elapsed -gt ($BoundMs + 7000) -or
+                ($DelayMs -and $elapsed -lt ($BoundMs - 50))) {
                 throw "Public privacy process self-test failed: $Name did not reach its bounded refusal."
             }
-            Write-Host "PASS: $Name (refused after $elapsed ms under a 5000 ms bound)"
+            Write-Host "PASS: $Name (fixture ready in $readyAt ms; pipe refused after $elapsed ms under a $BoundMs ms bound)"
         }
         Assert-GitCallBound 'GIT_CALL_STDERR_AFTER_EXIT_BOUND' -11 'RedirectStandardOutput'
         $count++
@@ -1615,6 +1655,8 @@ foreach ($arg in '-NoProfile','-NonInteractive','-Command',$helperCommand) { $he
         $count++
         # The module zip scan's blob read copies stdout's raw bytes (-Bytes), a read of its own: the helper holds stdout.
         Assert-GitCallBound 'BLOB_CALL_STDOUT_AFTER_EXIT_BOUND' -12 'RedirectStandardError' -Bytes
+        $count++
+        Assert-GitCallBound 'GIT_CALL_SLOW_FIXTURE_START' -11 'RedirectStandardOutput' -BoundMs 500 -DelayMs 2500
         $count++
         # And every git call of both modes reaches that bounded boundary: Invoke-IndexedGit, run where a stand-in records
         # the start it is given instead of running it, must hand over its git command line.

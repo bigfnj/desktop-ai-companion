@@ -80,18 +80,9 @@ Set-StrictMode -Version Latest
 
 # Every failure line carries this. See .OUTPUTS for why a sentinel rather than the pipeline.
 $FailurePrefix = 'SELFTEST-FAILURE: '
-# How many self-tests this table registers, reported to the CALLER on stdout.
-#
-# It exists because a caller cannot see $SelfTestFlags. This script is invoked with & (a child
-# scope), so run-gate.ps1's summary line read an unset variable -- and under
-# Set-StrictMode -Version Latest that is a TERMINATING error, not an empty string. The gate
-# therefore worked on failure, where it exits before the summary, and threw on SUCCESS. It shipped
-# that way for hours because the gate is red for an unrelated reason (module payload freshness), so
-# the success path was never reached. Found by an audit, not by a run.
-#
-# Emitted BEFORE any work, so it is present even on the early return below: a caller reporting
-# "0 self-tests" instead of failing would be the same class of bug one level up.
+# A caller grades the failure lines and this final count of flags with a verdict.
 $CountPrefix = 'SELFTEST-COUNT: '
+$gradedCount = 0
 
 # One directory per run, and it is ALSO the child's TEMP (set below, before the loop). The markers
 # are written by the exe under Path.GetTempPath() and read from $LogDirectory, two things that only
@@ -169,10 +160,34 @@ $SelfTestFlags = [ordered]@{
     # folder, because the flags that remain load modules too.
 }
 
-Write-Output ($CountPrefix + $SelfTestFlags.Count)
+# Conservative floors for the suites' own checks. Result summaries, catalog_parse=PASS and
+# a DEGRADED notice carry no assertion. The two engine flags share one host wrapper.
+function Get-HostSelfTestFloorFailure([string]$Flag, [string]$MarkerPath) {
+    $floors = @{
+        '--catalog-selftest' = 200
+        '--fullscreen-selftest' = 20
+        '--pettyperegistry-selftest' = 20
+        '--hardening-selftest' = 200
+        '--audio-selftest' = 20
+        '--module-host-selftest' = 200
+        '--fortunes-selftest' = 12
+        '--fortunes-engine-selftest' = 9
+        '--aibrain-selftest' = 8
+        '--petstudio-selftest' = 40
+        '--wpf-options-selftest' = 400
+        '--fortunes-smart-progress-selftest' = 9
+        '--trayquestions-selftest' = 16
+        '--shimeji-window-selftest' = 300
+    }
+    if (-not $floors.ContainsKey($Flag)) { return "$Flag (marker has no recorded assertion floor)" }
+    $count = @(Select-String -LiteralPath $MarkerPath -CaseSensitive -Pattern '^\s*(?:\[[^\]]+\]\s*)?PASS:\s*\S').Count
+    $minimum = $floors[$Flag]
+    if ($count -lt $minimum) { return "$Flag (marker has $count PASS: assertion lines, minimum $minimum)" }
+}
 
 if (-not (Test-Path -LiteralPath $ExecutablePath)) {
     Write-Output ($FailurePrefix + "the executable is missing: $ExecutablePath")
+    Write-Output ($CountPrefix + $gradedCount)
     return
 }
 
@@ -262,6 +277,7 @@ try {
                 $anyFailure = $true
                 Write-Output ($FailurePrefix + ('{0} (stale marker could not be deleted, so any verdict would be the previous run''s: {1})' -f $flag, $markerPath))
                 Write-Host ('  FAIL  {0} -- stale marker' -f $flag) -ForegroundColor Red
+                $gradedCount++
                 continue
             }
         }
@@ -275,6 +291,7 @@ try {
             $anyFailure = $true
             Write-Output ($FailurePrefix + ('{0} (could not run: {1})' -f $flag, $_.Exception.Message))
             Write-Host ('  FAIL  {0} -- could not run' -f $flag) -ForegroundColor Red
+            $gradedCount++
             continue
         }
         if (-not $child.Exited) {
@@ -286,6 +303,7 @@ try {
                 if (-not (Test-Path -LiteralPath $logPath)) { continue }
                 Get-Content -LiteralPath $logPath | Select-Object -Last 20 | ForEach-Object { Write-Host "        $_" }
             }
+            $gradedCount++
             continue
         }
 
@@ -320,6 +338,7 @@ try {
                 }
                 $lines | Select-Object -Last 40 | ForEach-Object { Write-Host "        $_" }
             }
+            $gradedCount++
             continue
         }
 
@@ -328,6 +347,7 @@ try {
                 $anyFailure = $true
                 Write-Output ($FailurePrefix + ('{0} (wrote no marker file)' -f $flag))
                 Write-Host ('  FAIL  {0} -- no marker' -f $flag) -ForegroundColor Red
+                $gradedCount++
                 continue
             }
             # Leading whitespace AND an optional '[<id>] ' tag, because two report writers reshape the
@@ -353,6 +373,7 @@ try {
                 $anyFailure = $true
                 Write-Output ($FailurePrefix + ('{0} (SKIPPED: {1})' -f $flag, $skips[0].Line.Trim()))
                 Write-Host ('  FAIL  {0} -- skipped, did not actually run' -f $flag) -ForegroundColor Red
+                $gradedCount++
                 continue
             }
             # A FAIL: or EXC: line under exit 0 is not a pass either (R-063): a Check() whose bool was never
@@ -368,6 +389,15 @@ try {
                 $anyFailure = $true
                 Write-Output ($FailurePrefix + ('{0} (exit 0 but the marker carries a FAIL/EXC line: {1})' -f $flag, $unfolded[0].Line.Trim()))
                 Write-Host ('  FAIL  {0} -- a FAIL/EXC line under a green exit' -f $flag) -ForegroundColor Red
+                $gradedCount++
+                continue
+            }
+            $floorFailure = Get-HostSelfTestFloorFailure $flag $markerPath
+            if ($floorFailure) {
+                $anyFailure = $true
+                Write-Output ($FailurePrefix + $floorFailure)
+                Write-Host ('  FAIL  {0}' -f $floorFailure) -ForegroundColor Red
+                $gradedCount++
                 continue
             }
             # A DEGRADED line under a green exit is a pass that left a leg unexercised on this machine (N-bd-w12-review-02),
@@ -379,11 +409,13 @@ try {
             if ($degraded.Count -gt 0) {
                 Write-Host ('  ok    {0} -- DEGRADED ({1} leg(s) not exercised here)' -f $flag, $degraded.Count) -ForegroundColor Yellow
                 foreach ($line in $degraded) { Write-Host ('        {0}' -f $line.Line.Trim()) -ForegroundColor Yellow }
+                $gradedCount++
                 continue
             }
         }
 
         Write-Host ('  ok    {0}' -f $flag) -ForegroundColor DarkGray
+        $gradedCount++
     }
 }
 finally {
@@ -416,3 +448,8 @@ finally {
     }
     catch { }
 }
+
+if ($gradedCount -ne $SelfTestFlags.Count) {
+    Write-Output ($FailurePrefix + "graded $gradedCount of $($SelfTestFlags.Count) registered flags")
+}
+Write-Output ($CountPrefix + $gradedCount)

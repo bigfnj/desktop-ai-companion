@@ -3646,7 +3646,7 @@ Assert-True (($buildStepSlices[0] -cmatch '(?m)^        id: build\s*$') -and
 # tokens and a conservative nonnegative combined count of unquoted []/{} must close on each line.
 # Multiline flow is unsupported; plain ASCII key prefixes and leading tag/anchor/alias limits remain.
 # MappingLayout lets only an empty value or bare literal | own continuation data. The build retains
-# its legacy inline pack form; current pack blocks check privacy then pack. In release, selected Pack/Assemble/Publish
+# its legacy inline pack form and pre-pack privacy self-test. Release runs privacy self-tests in its test job. Pack/Assemble/Publish
 # ordering/if are judged; Assemble/Publish may use continue-on-error. Other steps/scripts are unqualified.
 function Test-NuGetMappingLayout([string]$Body, [string[]]$AllowedKeys, [string[]]$RequiredKeys, [int]$IndentWidth) {
     # Only an empty mapping or literal-block header can own more-indented data. A scalar's first line
@@ -3733,6 +3733,7 @@ function Test-NuGetPackBody([string]$Body, [bool]$AllowInline) {
         if ($lines[$index] -cnotmatch '^          ') { break }
         $commands += $lines[$index].Trim()
     }
+    if (-not $AllowInline) { return $commands.Count -eq 1 -and $commands[0] -ceq $packCommand }
     return $commands.Count -eq 2 -and $commands[0] -ceq '.\tests\Test-NuGetPackagePrivacyRules.ps1' -and $commands[1] -ceq $packCommand
 }
 function Test-NuGetUploadInputs([string]$Body) {
@@ -3814,25 +3815,87 @@ $releaseWorkflowText = Get-Content -LiteralPath (Join-Path $repoRoot '.github\wo
 function Test-NuGetReleasePackFailure([string]$WorkflowText) {
     $raCode = Get-NuGetWorkflowCode $WorkflowText
     if ($null -eq $raCode) { return $false }
-    $raJobBlocks = [regex]::Matches($raCode, '(?ms)^jobs:[ \t]*\r?\n(?<body>.*?)(?=^\S|\z)')
-    if ($raJobBlocks.Count -ne 1) { return $false }
-    $raJobs = [regex]::Matches($raJobBlocks[0].Groups['body'].Value, '(?ms)^  release:[ \t]*\r?\n(?<body>.*?)(?=^  \S|\z)')
-    if ($raJobs.Count -ne 1) { return $false }
-    if (-not (Test-NuGetMappingLayout $raJobs[0].Groups['body'].Value @('name', 'runs-on', 'timeout-minutes', 'steps') @('runs-on', 'steps') 4)) { return $false }
-    $raStepBlocks = [regex]::Matches($raJobs[0].Groups['body'].Value, '(?ms)^    steps:[ \t]*\r?\n(?<body>.*?)(?=^    \S|\z)')
-    if ($raStepBlocks.Count -ne 1) { return $false }
-    $raSteps = @([regex]::Matches($raStepBlocks[0].Groups['body'].Value, '(?ms)^      - name: (?<name>[^\r\n]+)\r?\n(?<body>.*?)(?=^      - |\z)'))
-    $raPack = @($raSteps | Where-Object { $_.Groups['name'].Value -ceq 'Pack the module-author NuGet packages' })
-    $raAssemble = @($raSteps | Where-Object { $_.Groups['name'].Value -ceq 'Assemble release assets and checksums' })
-    $raPublish = @($raSteps | Where-Object { $_.Groups['name'].Value -ceq 'Publish the GitHub release' })
-    return ($raPack.Count -eq 1 -and $raAssemble.Count -eq 1 -and $raPublish.Count -eq 1 -and
-        $raPack[0].Index -lt $raAssemble[0].Index -and $raAssemble[0].Index -lt $raPublish[0].Index -and
-        (Test-NuGetPackBody $raPack[0].Groups['body'].Value $false) -and
-        (Test-NuGetMappingLayout $raAssemble[0].Groups['body'].Value @('shell', 'run', 'continue-on-error') @('shell', 'run') 8) -and
-        (Test-NuGetMappingLayout $raPublish[0].Groups['body'].Value @('env', 'shell', 'run', 'continue-on-error') @('shell', 'run') 8))
+    $blocks = [regex]::Matches($raCode, '(?ms)^jobs:[ \t]*\n(?<body>.*?)(?=^\S|\z)')
+    if ($blocks.Count -ne 1) { return $false }
+    $steps = @{}
+    foreach ($id in @('release', 'publish')) {
+        $job = [regex]::Matches($blocks[0].Groups['body'].Value, '(?ms)^  ' + $id + ':[ \t]*\n(?<body>.*?)(?=^  \S|\z)')
+        if ($job.Count -ne 1) { return $false }
+        $body = $job[0].Groups['body'].Value
+        $allowed = @('name','runs-on','timeout-minutes','steps')
+        if ($id -ceq 'release') { $allowed += 'outputs' }
+        else {
+            $allowed += @('needs','permissions')
+            if ($body -cnotmatch '(?m)^    needs: \[release, test\][ \t]*$') { return $false }
+        }
+        if (-not (Test-NuGetMappingLayout $body $allowed @('runs-on','steps') 4)) { return $false }
+        $group = [regex]::Matches($body, '(?ms)^    steps:[ \t]*\n(?<body>.*?)(?=^    \S|\z)')
+        if ($group.Count -ne 1) { return $false }
+        $steps[$id] = @([regex]::Matches($group[0].Groups['body'].Value, '(?ms)^      - name: (?<name>[^\n]+)\n(?<body>.*?)(?=^      - |\z)'))
+    }
+    $pack = @($steps['release'] | Where-Object { $_.Groups['name'].Value -ceq 'Pack the module-author NuGet packages' })
+    $assemble = @($steps['publish'] | Where-Object { $_.Groups['name'].Value -ceq 'Assemble release assets and checksums' })
+    $publish = @($steps['publish'] | Where-Object { $_.Groups['name'].Value -ceq 'Publish the GitHub release' })
+    return ($pack.Count -eq 1 -and $assemble.Count -eq 1 -and $publish.Count -eq 1 -and
+        $assemble[0].Index -lt $publish[0].Index -and
+        (Test-NuGetPackBody $pack[0].Groups['body'].Value $false) -and
+        (Test-NuGetMappingLayout $assemble[0].Groups['body'].Value @('shell','run','continue-on-error') @('shell','run') 8) -and
+        (Test-NuGetMappingLayout $publish[0].Groups['body'].Value @('env','shell','run','continue-on-error') @('shell','run') 8))
 }
 Assert-True (Test-NuGetReleasePackFailure $releaseWorkflowText) (
     'release.yml propagates the module-author NuGet pack failure (RA-190)')
+
+# F-C15. The hosted runners have separate workspaces. Only the build job
+# supplies artifact IDs, and the publisher requires the test job's success.
+function Test-ReleasePublisherIsolation([string]$Workflow) {
+    $code = Get-NuGetWorkflowCode $Workflow
+    if ($null -eq $code) { return $false }
+    $jobs = @{}
+    foreach ($id in @('release', 'test', 'publish')) {
+        $match = [regex]::Matches($code, '(?ms)^  ' + $id + ':[ \t]*\n(?<body>.*?)(?=^  \S|\z)')
+        if ($match.Count -ne 1) { return $false }
+        $jobs[$id] = $match[0].Groups['body'].Value
+    }
+    # Check the release IDs in the job's first step. download-artifact interprets an empty ID as "all".
+    foreach ($id in @('test', 'publish')) {
+        $first = [regex]::Match($jobs[$id], '(?ms)^    steps:[ \t]*\n      - name: [^\n]+\n(?<body>.*?)(?=^      - |\z)')
+        $body = $first.Groups['body'].Value
+        if (-not $first.Success -or -not (Test-NuGetMappingLayout $body @('shell','env','run') @('shell','env','run') 8)) { return $false }
+        $required = [ordered]@{ ASSET_ID = @('assets', '[1-9][0-9]*') }
+        if ($id -ceq 'test') {
+            $required = [ordered]@{ BUILD_COMMIT = @('commit', '[0-9a-f]{40}'); ASSET_ID = $required['ASSET_ID'] }
+        }
+        $run = [regex]::Match($body, '(?ms)^        run: \|\n(?<commands>.*)\z')
+        $commands = @($run.Groups['commands'].Value -split "\n" | Where-Object { $_.Trim().Length })
+        if (-not $run.Success -or $commands.Count -ne $required.Count) { return $false }
+        $index = 0
+        foreach ($entry in $required.GetEnumerator()) {
+            $mapping = '          ' + $entry.Key + ': ${{ needs.release.outputs.' + $entry.Value[0] + ' }}'
+            $condition = '          if ($env:' + $entry.Key + ' -notmatch ''\A' + $entry.Value[1] + '\z'') { throw '''
+            if (-not $body.Contains($mapping) -or $commands[$index] -cnotmatch ('^' + [regex]::Escape($condition) + '[^'']+'' \}$')) { return $false }
+            $index++
+        }
+    }
+    $publisher = $jobs['publish']
+    $forbidden = '(?i)(?:\bpip(?:3(?:\.\d+)?)?(?:\.exe)?\b[^\r\n;&|]*\binstall\b|\bdotnet\s+(?:test|vstest)\b|\b(?:pytest|Invoke-Pester)\b|\bpython(?:3)?\s+-m\s+unittest\b|(?:^|[\\/''"\s])tests[\\/]|[\\/](?:Test-|Invoke-.*Checks)\S*\.ps1\b|--[\w-]*self-?tests?\b)'
+    $assetId = 'artifact-ids: ${{ needs.release.outputs.assets }}'
+    return ($jobs['release'] -cmatch '(?m)^      assets: \$\{\{ steps\.assets\.outputs\.artifact-id \}\}[ \t]*$' -and
+            $jobs['release'] -cmatch '(?m)^        id: assets\n        uses: actions/upload-artifact@[0-9a-f]{40}\b' -and
+            $jobs['test'] -cmatch '(?m)^    needs: release[ \t]*$' -and
+            $jobs['test'] -cnotmatch '(?m)^    (?:outputs|continue-on-error|if):' -and
+            $jobs['release'] -cnotmatch '(?m)^          path: build[/\\]' -and
+            $jobs['test'] -cmatch '(?m)^          ref: \$\{\{ needs\.release\.outputs\.commit \}\}[ \t]*$' -and
+            $jobs['test'].Contains($assetId) -and
+            $publisher -cmatch '(?m)^    needs: \[release, test\][ \t]*$' -and
+            $publisher -cnotmatch '(?m)^    (?:if|continue-on-error):' -and
+            $publisher -cmatch '(?m)^        uses: actions/download-artifact@[0-9a-f]{40}[^\n]*\n        with:\n          artifact-ids: \$\{\{ needs\.release\.outputs\.assets \}\}\n          path: dist\n' -and
+            $publisher -cnotmatch '(?m)^        uses: (?!actions/download-artifact@[0-9a-f]{40}\b)' -and
+            $publisher -cnotmatch 'needs\.test\.outputs\.' -and
+            $publisher -notmatch $forbidden)
+}
+$releasePublisherIsolated = Test-ReleasePublisherIsolation $releaseWorkflowText
+Assert-True $releasePublisherIsolated (
+    'F-C15: release.yml publisher hashes the original build artifact after isolated tests, without a test runner or pip install')
 
 # F-A50: an unpublished module leaves freshness red. The remaining evidence still belongs to this build.
 $freshnessStep = @($buildWorkflowSteps | Where-Object { $_ -cmatch '\A Check published module payloads are current\r?\n' })
@@ -3909,10 +3972,11 @@ Assert-True $nugetScalarContract (
 # asserted absent from every run body of the file.
 $releasePublishSlices = @([regex]::Split($releaseWorkflowText, '(?m)^      - name:') | Select-Object -Skip 1 |
     ForEach-Object { $_ -replace '(?m)^[ \t]*#.*$', '' } | Where-Object { $_ -cmatch '\A Publish the GitHub release' })
-$releaseNotesFromThumbprint = '--notes "$signedWord x64 build for $tag'
+$releaseNotesFromThumbprint = '$notesLine = "$signedWord x64 '
 Assert-True ($releasePublishSlices.Count -eq 1 -and
-             ($releasePublishSlices[0] -cmatch '(?m)^          SIGNING_THUMBPRINT: \$\{\{ steps\.signing\.outputs\.thumbprint \}\}\s*$') -and
-             ($releasePublishSlices[0] -cmatch [regex]::Escape($releaseNotesFromThumbprint))) (
+             ($releasePublishSlices[0] -cmatch '(?m)^          SIGNING_THUMBPRINT: \$\{\{ needs\.release\.outputs\.thumbprint \}\}\s*$') -and
+             ($releasePublishSlices[0] -cmatch [regex]::Escape($releaseNotesFromThumbprint)) -and
+             ($releasePublishSlices[0] -cmatch '(?m)^              --notes \$notesLine\s*$')) (
     "release.yml's publish step takes the thumbprint through env and words the notes from it (RA-002)")
 $releaseRunBodiesForNotes = @()
 foreach ($releaseNoteStep in @([regex]::Split($releaseWorkflowText, '(?m)^      - name:') | Select-Object -Skip 1)) {
@@ -6509,7 +6573,9 @@ foreach ($w5pWorkflow in @('build.yml', 'release.yml')) {
         if ($w5pWorkflow -ceq 'release.yml' -and $w5pSteps[$w5pIndex] -cmatch '\A Remove the signing certificate from the runner\r?\n') { $w5pReleaseScrubAt = $w5pIndex }
     }
     if ($w5pRunnerAt -ge 0) { $w5pRunnerFiles++ }
-    if ($w5pRunnerAt -ge 0 -and ($w5pPillowAt -lt 0 -or $w5pPillowAt -gt $w5pRunnerAt)) { $w5pOrderFaults += ($w5pWorkflow + ' (Pillow step ' + $w5pPillowAt + ', runner step ' + $w5pRunnerAt + ')') }
+    # A misplaced install in the publisher already has the F-C15 runner-isolation diagnostic.
+    $w5pPublisherMisplaced = $w5pWorkflow -ceq 'release.yml' -and -not $releasePublisherIsolated -and $w5pPillowAt -gt $w5pRunnerAt
+    if (-not $w5pPublisherMisplaced -and $w5pRunnerAt -ge 0 -and ($w5pPillowAt -lt 0 -or $w5pPillowAt -gt $w5pRunnerAt)) { $w5pOrderFaults += ($w5pWorkflow + ' (Pillow step ' + $w5pPillowAt + ', runner step ' + $w5pRunnerAt + ')') }
     if ($w5pWorkflow -ceq 'release.yml') { $w5pReleasePillowAt = $w5pPillowAt }
 }
 Assert-True ($w5pRunnerFiles -eq 2) (

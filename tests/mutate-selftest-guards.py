@@ -31856,6 +31856,12 @@ CASES = (
     # after the direct child exits, so a process that child started and that still holds the pipe keeps the call waiting,
     # or Invoke-IndexedGit stops going through the bounded boundary (its master body, put back). "audit-1150-privacy:" for
     # one --only.
+    ("1201-f-l09: the synthetic pipe deadline starts before the fixture is ready",
+     PRIVACY_PS1,
+     b"Complete-IndexedGitProcess $process $timer $BoundMs -Bytes:$Bytes",
+     b"Complete-IndexedGitProcess $process $startup $BoundMs -Bytes:$Bytes",
+     None, None, PRIVACY, None,
+     "GIT_CALL_SLOW_FIXTURE_START did not reach its bounded refusal"),
     ("audit-1150-privacy: a git call reads both pipes without a bound after the child exits",
      PRIVACY_PS1,
      b"        foreach ($read in @($stdout, $stderr)) {\n"

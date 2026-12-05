@@ -1259,4 +1259,88 @@ finally {
     if ([IO.Directory]::Exists($script:rvFakeRoot)) { [IO.Directory]::Delete($script:rvFakeRoot, $true) }
 }
 
+# A real compiled initializer supplies two different literals for Version and MinHostVersion.
+. (Join-Path $RepoRoot 'packaging\ModulePublishContract.ps1')
+$contractRoot = Join-Path $tempRoot ('dac-freshness-rules-' + [guid]::NewGuid().ToString('N'))
+try {
+    $abi = [IO.Directory]::CreateDirectory((Join-Path $contractRoot 'abi')).FullName
+    $module = [IO.Directory]::CreateDirectory((Join-Path $contractRoot 'module')).FullName
+    $cached = [IO.Directory]::CreateDirectory((Join-Path $contractRoot 'cached')).FullName
+    $project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>{0}</Project>'
+    [IO.File]::WriteAllText((Join-Path $abi 'DesktopAICompanion.Contracts.csproj'), ($project -f ''))
+    [IO.File]::WriteAllText((Join-Path $abi 'Api.cs'), @'
+namespace DesktopAICompanion.Modules {
+    public interface IModule { ModuleInfo Info { get; } }
+    public sealed class ModuleInfo { public string Version { get; set; } public string MinHostVersion { get; set; } }
+}
+'@)
+    $csproj = Join-Path $module 'sample.csproj'
+    $reference = '<ItemGroup><ProjectReference Include="../abi/DesktopAICompanion.Contracts.csproj" /></ItemGroup>'
+    [IO.File]::WriteAllText((Join-Path $cached 'cached.csproj'), ($project -f $reference))
+    $alsoBuildCached = '<ItemGroup><ProjectReference Include="../cached/cached.csproj" ReferenceOutputAssembly="false" /></ItemGroup>'
+    [IO.File]::WriteAllText($csproj, ($project -f ($reference + $alsoBuildCached)))
+    [IO.File]::WriteAllText((Join-Path $module 'Sample.cs'), @'
+using DesktopAICompanion.Modules;
+public sealed class Sample : IModule {
+    public ModuleInfo Info { get; } = new ModuleInfo { Version = "1.1.9", MinHostVersion = "1.2.0" };
+}
+'@)
+    [IO.File]::WriteAllText((Join-Path $cached 'Cached.cs'), @'
+using DesktopAICompanion.Modules;
+public sealed class Cached : IModule {
+    private readonly ModuleInfo current = new ModuleInfo { Version = "1.1.9" };
+    public ModuleInfo Info {
+        get { System.GC.KeepAlive(new ModuleInfo { Version = "1.2.0" }); return current; }
+    }
+}
+'@)
+    # The SDK reference packs are local. The fixture has no packages or network sources.
+    [IO.File]::WriteAllText((Join-Path $contractRoot 'NuGet.Config'), '<configuration><packageSources><clear /></packageSources></configuration>')
+    $buildLog = @(& dotnet build $csproj -c Release --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false --nologo)
+    if ($LASTEXITCODE -ne 0) { throw ('FRESHNESS_MODULE_FIXTURE_BUILD: ' + ($buildLog -join ' ')) }
+    $moduleDll = [IO.File]::ReadAllBytes((Join-Path $module 'bin/Release/net10.0/sample.dll'))
+    $sampleZip = New-SyntheticZip @{ 'sample.dll' = $moduleDll }
+    $cachedDll = [IO.File]::ReadAllBytes((Join-Path $cached 'bin/Release/net10.0/cached.dll'))
+    $cachedZip = New-SyntheticZip @{ 'cached.dll' = $cachedDll }
+    $facts = Read-ModulePayloadVersions @((Get-ModuleZipVersionInput 'sample' $sampleZip), (Get-ModuleZipVersionInput 'cached' $cachedZip))
+    $fact = $facts['sample']
+    $zipHealthy = { $fact.Version -ceq '1.1.9' -and -not (Get-ModuleZipVersionProblem 'sample' $fact '1.1.9' '1.1.9' '1.1.9') }
+    $zipStale = { (Get-ModuleZipVersionProblem 'sample' $fact '1.2.0' '1.2.0' '1.2.0') -clike "modules-dist/sample.zip DLL declares '1.1.9'*" }
+    Invoke-Case 'MODULE_ZIP_VERSION_AGREES' 'the source, both indexes and the actual setter literal agree' $zipHealthy
+    Invoke-Case 'MODULE_ZIP_VERSION_STALE' 'the zip is named when its DLL is older than all three declarations, even when its minimum host version matches them' $zipStale
+    Invoke-Case 'MODULE_ZIP_UNSUPPORTED_GETTER' 'a temporary ModuleInfo does not certify the different value returned by the getter' {
+        $null -eq $facts['cached'].Version -and (Get-ModuleZipVersionProblem 'cached' $facts['cached'] '1.2.0' '1.2.0' '1.2.0') -clike 'modules-dist/cached.zip could not be checked:*'
+    }
+
+    $contractLib = [IO.File]::ReadAllText((Join-Path $RepoRoot 'packaging\ModulePublishContract.ps1'))
+    $zipComparison = Get-G6FunctionText $contractLib 'Get-ModuleZipVersionProblem'
+    Invoke-Case 'MODULE_ZIP_VERSION_CONTROL' 'substituting the source version loses only the stale-zip verdict' {
+        . ([scriptblock]::Create((Get-G6Variant $zipComparison '$version = [string]$Fact.Version' '$version = $Source')))
+        (Test-G6Leg $zipHealthy) -and -not (Test-G6Leg $zipStale)
+    }
+} finally {
+    if ([IO.Directory]::Exists($contractRoot)) { Remove-FixtureRepository -Path $contractRoot -Parent $tempRoot }
+}
+
+$contractEnum = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src\DesktopAICompanion.Contracts\PluginApi.cs'))
+$fixtureDeclaration = "Permissions = ModulePermissions.Network | // declared flags, in source order`n ModulePermissions.Storage,"
+$sourceFlags = @(Get-ModuleSourcePermissionNames $fixtureDeclaration 'SampleModule.cs' $contractEnum)
+$permissionsHealthy = { ($sourceFlags -join ',') -ceq 'Network,Storage' -and @(Get-ModulePermissionProblems 'sample' $sourceFlags 'Storage, Network' 'Network, Storage').Count -eq 0 }
+$manifestUnderstates = {
+    $rows = @(Get-ModulePermissionProblems 'sample' $sourceFlags 'Storage' 'Storage, Network')
+    $rows.Count -eq 1 -and $rows[0] -clike 'sample permissions differ in modules.json:*'
+}
+$catalogUnderstates = {
+    $rows = @(Get-ModulePermissionProblems 'sample' $sourceFlags 'Storage, Network' 'Storage')
+    $rows.Count -eq 1 -and $rows[0] -clike 'sample permissions differ in catalog.json:*'
+}
+Invoke-Case 'MODULE_PERMISSIONS_SET' 'a differently ordered declaration matches both indexes' $permissionsHealthy
+Invoke-Case 'MODULE_PERMISSIONS_MANIFEST' 'the module and its understated manifest are named' $manifestUnderstates
+Invoke-Case 'MODULE_PERMISSIONS_CATALOG' 'a separate catalog discrepancy names the module and catalog' $catalogUnderstates
+$permissionComparison = Get-G6FunctionText $contractLib 'Get-ModulePermissionProblems'
+Invoke-Case 'MODULE_PERMISSIONS_CONTROL' 'omitting the manifest comparison loses only the manifest discrepancy' {
+    . ([scriptblock]::Create((Get-G6Variant $permissionComparison 'if (-not $declared.SetEquals($names))' 'if ($entry.Key -ne ''modules.json'' -and -not $declared.SetEquals($names))')))
+    (Test-G6Leg $permissionsHealthy) -and -not (Test-G6Leg $manifestUnderstates) -and (Test-G6Leg $catalogUnderstates)
+}
+
 Write-Output ('SUMMARY: Test-ModulePublishFreshnessRules passed ' + $script:checks + ' checks under PowerShell ' + $PSVersionTable.PSVersion + '; synthetic repository removed.')

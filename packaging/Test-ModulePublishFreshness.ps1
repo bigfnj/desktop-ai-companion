@@ -566,20 +566,24 @@ if ($ModuleId) {
 
 # modules.json's version per id, for the parity check below.
 $declaredVersions = @{}
+$manifestPermissions = @{}
 foreach ($m in (Get-Content -LiteralPath $modulesJson -Raw | ConvertFrom-Json).modules) {
     $declaredVersions[[string]$m.id] = [string]$m.version
+    $manifestPermissions[[string]$m.id] = if ($m.PSObject.Properties['permissions']) { [string]$m.permissions } else { '' }
 }
 
 # catalog.json's version per id. The catalog is generated FROM modules.json, but it is a separately
 # committed artifact that the app actually fetches from master, so it can be stale on its own -- and it is
 # the file ModuleUpdateScan compares against to decide whether to offer an update.
 $catalogVersions = @{}
+$catalogPermissions = @{}
 $catalogPath = Join-Path $RepoRoot 'catalog.json'
 $catalogAppVersion = $null
 if (Test-Path -LiteralPath $catalogPath) {
     $catalogObject = Get-Content -LiteralPath $catalogPath -Raw | ConvertFrom-Json
     foreach ($m in $catalogObject.modules) {
         $catalogVersions[[string]$m.id] = [string]$m.version
+        $catalogPermissions[[string]$m.id] = if ($m.PSObject.Properties['permissions']) { [string]$m.permissions } else { '' }
     }
     if ($catalogObject.PSObject.Properties['app'] -and $catalogObject.app.PSObject.Properties['version']) {
         $catalogAppVersion = [string]$catalogObject.app.version
@@ -664,6 +668,11 @@ else {
 $stale = @()
 $degraded = @()
 $mismatched = @()
+. (Join-Path $PSScriptRoot 'ModulePublishContract.ps1')
+$permissionEnumSource = Get-Content -LiteralPath (Join-Path $RepoRoot 'src\DesktopAICompanion.Contracts\PluginApi.cs') -Raw
+$contractFindings = New-Object 'Collections.Generic.List[string]'
+$versionInputs = New-Object 'Collections.Generic.List[object]'
+$sourceVersions = @{}
 foreach ($id in $ids) {
     # The module's source directory is capitalized (modules\Fortunes) while its id and zip are not;
     # resolve the real directory rather than assuming either casing survives a case-sensitive host.
@@ -686,6 +695,12 @@ foreach ($id in $ids) {
         }
     } else {
         $moduleSource = Get-Content -LiteralPath $moduleClass[0].FullName -Raw
+        try {
+            $sourceNames = @(Get-ModuleSourcePermissionNames $moduleSource $moduleClass[0].Name $permissionEnumSource)
+            foreach ($issue in @(Get-ModulePermissionProblems $id $sourceNames $manifestPermissions[$id] $catalogPermissions[$id])) {
+                $contractFindings.Add($issue)
+            }
+        } catch { $contractFindings.Add("$id permissions could not be checked: $($_.Exception.Message)") }
         # Anchored to the start of the line: an unanchored 'Version\s*=' also matches MinHostVersion, which
         # sits two lines below it in every module.
         $versionMatches = @([regex]::Matches($moduleSource, '(?m)^\s*Version\s*=\s*"([^"]+)"'))
@@ -696,6 +711,7 @@ foreach ($id in $ids) {
             }
         } else {
             $sourceVersion = $versionMatches[0].Groups[1].Value
+            $sourceVersions[$id] = $sourceVersion
             $jsonVersion = $declaredVersions[$id]
             $catalogVersion = if ($catalogVersions.ContainsKey($id)) { $catalogVersions[$id] } else { '(absent)' }
             if ($sourceVersion -ne $jsonVersion -or $sourceVersion -ne $catalogVersion) {
@@ -719,6 +735,14 @@ foreach ($id in $ids) {
     if (-not $zipCommit) {
         $stale += [pscustomobject]@{ Id = $id; Reason = "$zipRelative is not committed" }
         continue
+    }
+
+    if ($sourceVersions.ContainsKey($id)) {
+        try {
+            $zip = Read-CommittedBlobBytes -Repository $RepoRoot -Spec ('HEAD:' + $zipRelative)
+            $versionInputs.Add((Get-ModuleZipVersionInput $id $zip))
+            $zip = $null
+        } catch { $contractFindings.Add("$zipRelative could not be inspected: $($_.Exception.Message)") }
     }
 
     # Commits touching anything the published zip is built from that it cannot possibly contain. The
@@ -789,6 +813,24 @@ foreach ($id in $ids) {
 # blob), and in the scan an empty .csproj set, a failed synthetic proof, a DLL the embedded-PDB reader refuses and a
 # zip that changed between its two passes.
 $verdicts = New-Object 'Collections.Generic.List[string]'
+
+if ($versionInputs.Count) {
+    try {
+        $versions = Read-ModulePayloadVersions $versionInputs.ToArray()
+        foreach ($item in $versionInputs) {
+            $id = $item.Id
+            $issue = Get-ModuleZipVersionProblem $id $versions[$id] $sourceVersions[$id] $declaredVersions[$id] $catalogVersions[$id]
+            if ($issue) { $contractFindings.Add($issue) }
+        }
+    } catch { $contractFindings.Add("Committed module DLL versions could not be verified: $($_.Exception.Message)") }
+}
+if ($versionInputs.Count -eq $ids.Count -and $contractFindings.Count -eq 0) {
+    Write-Host "OK   $($ids.Count) committed module DLL version(s) and source permission set(s) agree with both indexes."
+}
+foreach ($issue in $contractFindings) {
+    Write-Host "MISMATCH $issue"
+    $verdicts.Add($issue)
+}
 
 if ($mismatched.Count -gt 0) {
     Write-Host ''

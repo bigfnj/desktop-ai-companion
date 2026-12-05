@@ -224,6 +224,8 @@ def nuget_v5_variant(match, kind):
     fake_release = (pack_name + b"        shell: pwsh\n" + pack_run +
                     assemble_name + b"        shell: pwsh\n        run: ignored\n" +
                     publish_name + b"        shell: pwsh\n        run: ignored\n")
+    if kind.startswith("release-") or kind in ("assemble-always", "publish-always", "publish-before-pack"):
+        pack_run = b"        run: |\n          .\\packaging\\New-NuGetPackages.ps1 -OutputDirectory dist\\nuget\n"
     if kind == "quoted-root":
         jobs = list(re.finditer(rb"(?ms)^  build:\n.*?(?=^  \S|\Z)", body))
         if len(jobs) != 1:
@@ -283,7 +285,7 @@ def nuget_v5_variant(match, kind):
         once(assemble_name, b"      - name: Actual Assemble release assets and checksums\n")
         once(publish_name, b"      - name: Actual Publish the GitHub release\n")
         if kind == "release-fake-name":
-            once(b"    name: Build and publish the x64 release\n", b"")
+            once(b"    name: Build the x64 release\n", b"")
             body = body.rstrip(b"\n") + b"\n\n    name: |\n" + fake_release
         else:
             once(b"name: release\n", b"")
@@ -469,7 +471,7 @@ def nuget_v6_variant(match, kind):
                     b'\n'
                     b'jobs:\n'
                     b'  release:\n'
-                    b'    name: Build and publish the x64 release\n'
+                    b'    name: Build the x64 release\n'
                     b'    runs-on: windows-2025\n'
                 ), (
                     b'\n'
@@ -499,7 +501,7 @@ def nuget_v6_variant(match, kind):
                     b'          gh release create --notes "$signedWord x64 build for $tag"\n'
                     b"  #'\n"
                     b'  actual-release:\n'
-                    b'    name: Build and publish the x64 release\n'
+                    b'    name: Build the x64 release\n'
                     b'    runs-on: windows-2025\n'
                 )),
             ((
@@ -757,7 +759,7 @@ def nuget_v7_span_variant(match, kind):
                     b'\n'
                     b'jobs:\n'
                     b'  release:\n'
-                    b'    name: Build and publish the x64 release\n'
+                    b'    name: Build the x64 release\n'
                     b'    runs-on: windows-2025\n'
                 ), (
                     b'\n'
@@ -786,7 +788,7 @@ def nuget_v7_span_variant(match, kind):
                     b'          gh release create --notes "$signedWord x64 build for $tag"\n'
                     b"  #']\n"
                     b'  actual-release:\n'
-                    b'    name: Build and publish the x64 release\n'
+                    b'    name: Build the x64 release\n'
                     b'    runs-on: windows-2025\n'
                 )),
             ((
@@ -2710,8 +2712,8 @@ CASES = (
     (
         "release.yml: the release notes hardcode Unsigned again",
         RELEASE_YML,
-        b'              --notes "$signedWord x64 build for $tag. Verify downloads against SHA256SUMS.txt."\n',
-        b'              --notes "Unsigned x64 build for $tag. Verify downloads against SHA256SUMS.txt."\n',
+        b'$notesLine = "$signedWord x64 host binaries and MSI for $tag.',
+        b'$notesLine = "Unsigned x64 host binaries and MSI for $tag.',
         "words the notes from it",
     ),
     # RA-203: a restore slipped back ahead of the module-list assertions, the pre-fix order.
@@ -5624,6 +5626,13 @@ CASES = (
         b"if (Test-Path -LiteralPath $target) {\n",
         b"if ($false) {\n",
         "w5-options-ui-1: Set-QuietSettings.ps1 copies quiet-settings.json",
+    ),
+    (
+        "F-C15: the Pillow installation runs on the publishing runner",
+        RELEASE_YML,
+        re.compile(rb"(?ms)^(      - name: Install the parity generator test dependency\r?\n.*?)(?=^      - name: Test the build being released)(.*?^    steps:\r?\n)(?=      - name: Require the build artifact ID for publication)"),
+        rb"\2\1",
+        "F-C15: release.yml publisher hashes the original build artifact",
     ),
     # ---- burndown/w5-packaging-ci-1 ----
     # release.yml's test step calls Invoke-OfflineScriptChecks.ps1, which fails without Pillow: the install step goes, loses

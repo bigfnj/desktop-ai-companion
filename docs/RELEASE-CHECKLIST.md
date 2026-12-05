@@ -48,7 +48,8 @@ To cut a release:
    expected state of an unreleased build and passes.
    **In that same post-tag commit, move the module template's `packageVersion` default** in
    [`template.json`](../templates/desktop-ai-companion-module/.template.config/template.json) to the
-   version just released. `release.yml` keeps the Releases page to the three most recent builds, and
+   version just released. `release.yml` keeps the three most recent public builds plus the current run's
+   release when its tagged commit is older. Drafts are excluded from pruning.
    `packaging/Test-ModuleTemplate.ps1` (which `build.yml` runs) refuses a default that is not among the
    three newest `v*` tags, so the first push after the new tag fails until the default moves. Before the
    tag the old default is still among the three, which is why this bump belongs after the tag and not

@@ -81,6 +81,14 @@ CASES = (
         os.path.join(TESTS, "Test-IsolatedDotnetEnvironment.ps1"), "pwsh",
         "Test-IsolatedDotnetEnvironment.ps1: Gate child requires MSBUILDDISABLENODEREUSE=1 before SDK",
     ),
+    (
+        "1201-f-c17: an empty host marker passes on its verdict alone",
+        os.path.join(TESTS, "Invoke-SelfTests.ps1"),
+        b"if ($count -lt $minimum) { return",
+        b"if ($false) { return",
+        os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "pwsh",
+        "HOST_VERDICT_ONLY_MARKER_REFUSED",
+    ),
     # ---- lane 1129-tools ----
     # Test-ModuleAssertionContracts.ps1 guards HarnessOutput.ps1's module counter reader: two counters from one module must
     # be refused, since either could be the stale one.
@@ -180,6 +188,22 @@ CASES = (
         b"Push-Location -LiteralPath (Get-Location).Path\ntry {\n$dotnet = Resolve-DotnetCli\n",
         os.path.join(TESTS, "Test-BuildSdkPin.ps1"), "pwsh",
         "BUILD_SDK_PIN_CALLER_CWD",
+    ),
+    (
+        "F-C19: release notes revert to a signing claim for the whole build",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b'$notesLine = "$signedWord x64 host binaries and MSI for $tag. The module-author NuGet packages are unsigned.',
+        b'$notesLine = "$signedWord x64 build for $tag.',
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "pwsh",
+        "RELEASE_NOTES_CREATE",
+    ),
+    (
+        "F-C19: historical managed signing lines lose recognition",
+        os.path.join(REPO, ".github", "workflows", "release.yml"),
+        b"x64 (?:build for ' + $escapedTag",
+        b"x64 (?:discontinued template for ' + $escapedTag",
+        os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "desktop",
+        "RELEASE_NOTES_LEGACY_MANAGED_LINE",
     ),
     # F-A10: a rerun of an existing release replaces the assets and leaves the notes alone again, so "Unsigned" stays over
     # signed assets (or "Signed" over unsigned ones).
