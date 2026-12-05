@@ -34,6 +34,16 @@ namespace DesktopAICompanion.PetStudioModule
                     RefusesChangedHeader(original, directoryBytes, bytes =>
                         BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(footer + 20), 1),
                         "Studio cannot import a ZIP with trailing data or an ambiguous end marker in its comment."));
+                probe.Check("Studio rejects one trailing byte after the declared ZIP comment", () =>
+                {
+                    if (original.Length >= MaximumFixtureBytes) throw new InvalidDataException("The test ZIP exceeds 1 KiB.");
+                    var withComment = new byte[original.Length + 1];
+                    original.CopyTo(withComment, 0);
+                    BinaryPrimitives.WriteUInt16LittleEndian(withComment.AsSpan(footer + 20), 1);
+                    return RefusesChangedHeader(withComment, directoryBytes, bytes =>
+                        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(footer + 20), 0),
+                        "Studio cannot import a ZIP with trailing data or an ambiguous end marker in its comment.");
+                });
                 probe.Check("Studio rejects a ZIP directory declared longer than its actual span", () =>
                     RefusesChangedHeader(original, directoryBytes + 1, bytes =>
                         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(footer + 12), checked((uint)directoryBytes + 1)),
@@ -90,9 +100,24 @@ namespace DesktopAICompanion.PetStudioModule
 
                 string zip64 = Path.Combine(root, "tiny-zip64.zip");
                 int classicFooter = WriteSmallZip64(original, footer, directoryBytes, zip64);
+                byte[] zip64Bytes = ReadTinyArchive(zip64);
+                // The 20-byte locator precedes the classic footer. Read the true values from the
+                // ZIP64 record it points to, before changing only the corresponding classic field.
+                int locator = classicFooter - 20;
+                int zip64Footer = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(zip64Bytes.AsSpan(locator + 8)));
+                uint zip64Size = checked((uint)BinaryPrimitives.ReadUInt64LittleEndian(zip64Bytes.AsSpan(zip64Footer + 40)));
+                uint zip64Start = checked((uint)BinaryPrimitives.ReadUInt64LittleEndian(zip64Bytes.AsSpan(zip64Footer + 48)));
                 probe.Check("Studio rejects a classic entry count larger than the ZIP64 count in the same file", () =>
-                    RefusesChangedHeader(ReadTinyArchive(zip64), directoryBytes, bytes =>
+                    RefusesChangedHeader(zip64Bytes, directoryBytes, bytes =>
                         BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(classicFooter + 10), 4),
+                        "The skin ZIP has inconsistent central-directory metadata."));
+                probe.Check("Studio rejects a classic directory size larger than the ZIP64 size in the same file", () =>
+                    RefusesChangedHeader(zip64Bytes, directoryBytes, bytes =>
+                        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(classicFooter + 12), checked(zip64Size + 1u)),
+                        "The skin ZIP has inconsistent central-directory metadata."));
+                probe.Check("Studio rejects a classic directory start beyond the ZIP64 start in the same file", () =>
+                    RefusesChangedHeader(zip64Bytes, directoryBytes, bytes =>
+                        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(classicFooter + 16), checked(zip64Start + 1u)),
                         "The skin ZIP has inconsistent central-directory metadata."));
                 string zip64Dir = Path.Combine(root, "zip64-out");
                 probe.Check("Studio accepts a single-disk ZIP64 skin with a comment", () =>

@@ -71,6 +71,8 @@ namespace DesktopAICompanion.PetStudioModule
             CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd);
             if (entryCount > maximumEntries)
                 throw new IOException("This skin archive contains more than " + maximumEntries + " entries.");
+            // The layout check makes the declared size equal the physical span. Reject before seeking
+            // to the directory. CheckRecords also bounds its own scan.
             if (directoryBytes > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);
 
             file.Position = directoryStart;
