@@ -276,9 +276,20 @@ namespace DesktopAICompanion.Wpf
                     action = "Remove what it left";
                     break;
             }
+            // An update that did not finish left the companion installed, with every row of its committed install in the
+            // record, so a removal here would uninstall it unasked (N-audit-1201-F-C36). Its card says that Update again
+            // finishes it and offers the installed card's own Uninstall, which looks at the folder again and asks first;
+            // CatalogTickInstall.Cancel refuses it as well.
+            bool updatePending = unfinished.State == CatalogUnfinishedState.Pending && string.Equals(unfinished.Reason, "update", StringComparison.Ordinal);
+            if (updatePending)
+            {
+                text = "An update of “" + entryId + "” did not finish. Update again finishes it; Uninstall removes it.";
+                action = "Uninstall";
+            }
             sp.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold });
             var remove = new Button { Content = action, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
-            remove.Click += delegate { RemoveUnfinished(entryId); };
+            if (updatePending) remove.Click += delegate { UninstallPet(entryId, entryId); };
+            else remove.Click += delegate { RemoveUnfinished(entryId); };
             sp.Children.Add(remove);
             if (unfinished.State == CatalogUnfinishedState.Tombstone)
             {
@@ -1697,7 +1708,8 @@ namespace DesktopAICompanion.Wpf
         }
 
         /// <summary>Uninstall a catalog-installed companion: exactly ONE call, CatalogTickInstall.Uninstall, which asks once,
-        /// removes only the files the app can show it wrote (taking each type off the screen first) and lists the rest.
+        /// removes only the files the app can show it wrote (taking a type off the screen first when its animations.xml is
+        /// among them) and lists the rest.
         /// This renders what it did and touches no file of its own.</summary>
         private void UninstallCatalogPet(string id, string name)
         {

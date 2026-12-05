@@ -556,6 +556,17 @@ namespace DesktopAICompanion
             return true;
         }
 
+        /// <summary>Whether <paramref name="name"/> may be a replace's backup as a record row or an intent names it: the
+        /// ".&lt;file&gt;.&lt;guid&gt;.replaced" shape WriteIfUnchanged makes, judged by the very rule a held folder applies
+        /// before it opens a name (CatalogFiles.IsSingleName). Checking only for '\', '/' and ':' let a damaged or
+        /// hand-edited ".x&lt;y.replaced" through, and the folder then threw on it inside Reconcile, so the entry could be
+        /// neither planned, uninstalled nor cancelled and its set-aside was never offered (N-audit-1201-F-C44).</summary>
+        internal static bool IsBackupName(string name)
+        {
+            return name != null && name.StartsWith(".", StringComparison.Ordinal) && name.EndsWith(".replaced", StringComparison.Ordinal) &&
+                CatalogFiles.IsSingleName(name);
+        }
+
         /// <summary>Whether <paramref name="name"/> belongs to the record family (design 1.2): the record, its intent,
         /// conflict marker, set-aside and kept copies, its temporary and backup files, and bl/c's unreleased family.</summary>
         internal static bool IsRecordFamily(string name)
@@ -663,8 +674,7 @@ namespace DesktopAICompanion
                         NewSha256 = Text(o["newSha256"]), OldProof = Text(o["oldProof"]),
                     };
                     if (!FileRule(row.File, entryId, out reason)) { reason = where + " " + reason; return null; }
-                    if (row.Backup == null || !row.Backup.StartsWith(".", StringComparison.Ordinal) ||
-                        !row.Backup.EndsWith(".replaced", StringComparison.Ordinal) || row.Backup.IndexOfAny(new[] { '\\', '/', ':' }) >= 0)
+                    if (!IsBackupName(row.Backup))
                     { reason = where + " has no valid backup name"; return null; }
                     if (!IsSha(row.OldSha256) || !IsSha(row.NewSha256)) { reason = where + " has no valid sha256"; return null; }
                     if (row.OldProof != "row" && row.OldProof != "approved") { reason = where + " has no valid oldProof"; return null; }
@@ -1046,7 +1056,9 @@ namespace DesktopAICompanion
         /// <summary>
         /// Settle what a crash in a replace left, before anything destructive runs for the entry. The record's own intent:
         /// the clean case (the record is the intended new bytes AND the backup the expected old ones, the record this
-        /// operation read) removes the backup and the intent; ANY other combination keeps the displaced bytes
+        /// operation read) removes the backup and the intent; the settled case (the record is the intended new bytes, the
+        /// backup already gone and no kept copy of a record in the folder: a finished write stopped before its intent went,
+        /// N-audit-1201-F-C35) removes only the intent; ANY other combination keeps the displaced bytes
         /// (catalog.install.json.kept-n) and turns the intent into the durable conflict marker. A member's replacing row:
         /// only a "row" backup equal to the expected old bytes, with the canonical the intended new bytes, is removed; an
         /// "approved" backup is the user's and is kept; on a mismatch the backup is kept and the written row for that file
@@ -1070,17 +1082,31 @@ namespace DesktopAICompanion
                         if (o != null) { backup = Text(o["backup"]); oldSha = Text(o["oldSha256"]); newSha = Text(o["newSha256"]); }
                     }
                     catch (Exception) { }
-                    bool named = backup != null && backup.StartsWith(".", StringComparison.Ordinal) && backup.EndsWith(".replaced", StringComparison.Ordinal) &&
-                        backup.IndexOfAny(new[] { '\\', '/', ':' }) < 0;
+                    bool named = IsBackupName(backup);
                     CatalogFileObservation canonical = folder.Observe(RecordFileName);
                     CatalogFileObservation backupSeen = named ? folder.Observe(backup) : new CatalogFileObservation { State = CatalogFileState.Absent };
-                    bool clean = named && canonical.State == CatalogFileState.Hashed && canonical.Hash == newSha &&
-                        backupSeen.State == CatalogFileState.Hashed && backupSeen.Hash == oldSha;
-                    if (clean)
+                    bool written = named && canonical.State == CatalogFileState.Hashed && canonical.Hash == newSha;
+                    bool clean = written && backupSeen.State == CatalogFileState.Hashed && backupSeen.Hash == oldSha;
+                    // A replace that FINISHED and was stopped before its intent went (N-audit-1201-F-C35): the record holds
+                    // the intent's new bytes and the backup is gone, because settling a verified replace of the app's own
+                    // record removes its backup first (CatalogFolder.SettleBackup) and only then is the intent removed
+                    // (RecordGuard.Write, and the clean case just below). Nothing is left to settle but the intent. A kept
+                    // copy of a record in the folder rules this reading out: a replace that displaced another writer's
+                    // record renames it to catalog.install.json.kept-n BEFORE its intent becomes the conflict marker, and a
+                    // stop between the two looks the same apart from that copy, so then the conflict stands, as before.
+                    bool settled = written && backupSeen.State == CatalogFileState.Absent && !HoldsKeptRecord(libraryRoot, entryId);
+                    if (clean || settled)
                     {
-                        CatalogAct gone = folder.RemoveIfUnchanged(backup, oldSha);
-                        if (!gone.Succeeded) return "the record's earlier copy could not be removed: " + gone;
-                        folder.RemoveIfUnchanged(IntentFileName, intentSeen.Hash);
+                        if (clean)
+                        {
+                            CatalogAct gone = folder.RemoveIfUnchanged(backup, oldSha);
+                            if (!gone.Succeeded) return "the record's earlier copy could not be removed: " + gone;
+                        }
+                        // Said, never ignored: an intent left behind reads as an unresolved replace (KindOf Damaged), and a
+                        // plan would then offer a set-aside of a record that is fine. Stopped here, the next attempt
+                        // settles it.
+                        CatalogAct intentGone = folder.RemoveIfUnchanged(IntentFileName, intentSeen.Hash);
+                        if (!intentGone.Succeeded) return "the record's replace intent could not be removed: " + intentGone;
                     }
                     else
                     {
@@ -1139,6 +1165,68 @@ namespace DesktopAICompanion
                 record.Pending.Replacing.Remove(row);
             }
             return guard.Write(record, seams, kept);
+        }
+
+        /// <summary>Whether the entry's folder holds a kept copy of a record (catalog.install.json.kept-n), the trace a
+        /// displacing record replace leaves before its conflict marker, or cannot be listed (then the answer is yes, so
+        /// nothing is settled on a folder that could not be seen whole).</summary>
+        private static bool HoldsKeptRecord(string libraryRoot, string entryId)
+        {
+            List<string> family = FamilyNames(libraryRoot, entryId);
+            if (family == null) return true;
+            foreach (string name in family)
+                if (name.StartsWith(RecordFileName + ".kept-", StringComparison.OrdinalIgnoreCase) && IsKeptName(name)) return true;
+            return false;
+        }
+
+        /// <summary>Whether <paramref name="name"/> is the temporary file WriteIfUnchanged makes for a record-family file:
+        /// "." + that file's name + "." + a 32-character lowercase hexadecimal GUID + ".tmp" (CatalogFolder.WriteIfUnchanged).
+        /// Nothing else is: a name of that family in any other shape is not the app's own temporary file.</summary>
+        internal static bool IsRecordTemporary(string name)
+        {
+            if (name == null || name.Length < 1 + 1 + 1 + 32 + 4 || !name.StartsWith(".", StringComparison.Ordinal) ||
+                !name.EndsWith(".tmp", StringComparison.Ordinal))
+                return false;
+            string inner = name.Substring(1, name.Length - 1 - 4);
+            int cut = inner.LastIndexOf('.');
+            if (cut <= 0 || inner.Length - cut - 1 != 32) return false;
+            for (int i = cut + 1; i < inner.Length; i++)
+            {
+                char c = inner[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            string target = inner.Substring(0, cut);
+            return !target.StartsWith(".", StringComparison.Ordinal) && IsRecordFamily(target);
+        }
+
+        /// <summary>
+        /// Remove the record family's stale temporary files from the entry's folder (N-audit-1201-F-C45), each through
+        /// the handle that proves the bytes it was seen to hold. A record write stopped after it made its temporary file
+        /// leaves one, which the uninstall's test for other files passes over as part of the record family; left there,
+        /// the folder could not be removed with the record, and the entry came back as a damaged card no button cleared.
+        /// Run under the lease, before the record goes: none can be a live write, since every record write holds the
+        /// lease. Null, or why one stays, in which case the record is kept and the next attempt tries again.
+        /// </summary>
+        private static string RemoveStaleTemporaries(string libraryRoot, string entry)
+        {
+            List<string> family = FamilyNames(libraryRoot, entry);
+            if (family == null) return entry + " could not be listed, so the record of what the app installed is kept";
+            var stale = new List<string>();
+            foreach (string name in family) if (IsRecordTemporary(name)) stale.Add(name);
+            if (stale.Count == 0) return null;
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entry);
+            if (open.Result == CatalogActResult.AlreadyAbsent) return null;
+            if (open.Folder == null) return entry + " " + open.Reason;
+            using (CatalogFolder folder = open.Folder)
+                foreach (string name in stale)
+                {
+                    CatalogFileObservation seen = folder.Observe(name);
+                    if (seen.State == CatalogFileState.Absent) continue;
+                    if (seen.State != CatalogFileState.Hashed) return entry + "\\" + name + " " + seen;
+                    CatalogAct gone = folder.RemoveIfUnchanged(name, seen.Hash);
+                    if (!gone.Succeeded) return entry + "\\" + name + ": " + gone;
+                }
+            return null;
         }
 
         // ---- wording (design 2.6) -------------------------------------------------------------------------------------
@@ -2116,9 +2204,10 @@ namespace DesktopAICompanion
             return w.Shown + ": " + act;
         }
 
-        /// <summary>The removals in one folder (design 2.2 step 5): the callback, then the record checked, then each row's
-        /// file removed through the handle that proves its hash. Done or already gone drops the row; Changed gives it up
-        /// (the folder is released, the file listed); in use or unreadable keeps the row, lists the file and stops.</summary>
+        /// <summary>The removals in one folder (design 2.2 step 5): the callback, when the folder's companion file is among
+        /// them, then the record checked, then each row's file removed through the handle that proves its hash. Done or
+        /// already gone drops the row; Changed gives it up (the folder is released, the file listed); in use or unreadable
+        /// keeps the row, lists the file and stops.</summary>
         private static string RemoveRows(string id, List<TickRemoval> removals, CatalogInstallRecord record, RecordGuard guard, CatalogSeams seams,
             TickInstallOutcome outcome, List<string> givenUp, HashSet<string> attempted)
         {
@@ -2126,7 +2215,10 @@ namespace DesktopAICompanion
             foreach (TickRemoval r in removals) if (string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase)) mine.Add(r);
             if (mine.Count == 0) return null;
             mine.Sort(delegate (TickRemoval a, TickRemoval b) { return (a.Name == FileName ? 0 : 1).CompareTo(b.Name == FileName ? 0 : 1); });
-            BeforeTypeRemoved(seams, id);
+            // The type leaves the screen only when its companion file goes (N-audit-1201-F-C43). A folder whose
+            // animations.xml the user changed keeps it, and the uninstall's question promises the companion stays; its
+            // stamp is still the app's to remove, and that alone must not take the companions off the screen.
+            if (mine.Exists(r => string.Equals(r.Name, FileName, StringComparison.OrdinalIgnoreCase))) BeforeTypeRemoved(seams, id);
             bool changed = false;
             string stop = null;
             CatalogFolderOpen open = CatalogFiles.OpenFolder(guard.Root, id);
@@ -2191,10 +2283,18 @@ namespace DesktopAICompanion
         }
 
         /// <summary>Cancel an unfinished install, or Clear a tombstone (design 2.4, A6): the same pipeline as uninstall,
-        /// with no question and no catalog. Damaged or set aside: nothing removed, the card stays.</summary>
+        /// with no question and no catalog. Damaged or set aside: nothing removed, the card stays. An update left pending
+        /// is refused with <see cref="UpdatePendingText"/>: the companion is still installed, and only Update again or an
+        /// Uninstall, which asks, may change that (N-audit-1201-F-C36).</summary>
         internal static TickInstallOutcome Cancel(string id, string libraryRoot, CatalogSeams seams)
         {
             return Remove(id, id, libraryRoot, null, seams, "cancel");
+        }
+
+        /// <summary>Why a cancel removes nothing for an update that did not finish (N-audit-1201-F-C36).</summary>
+        internal static string UpdatePendingText(string entry)
+        {
+            return "an update of “" + entry + "” did not finish and a cancel never uninstalls a companion; Update again finishes the update, and Uninstall removes it";
         }
 
         private static TickInstallOutcome Remove(string id, string display, string libraryRoot, Func<string, bool> ask, CatalogSeams seams, string operation)
@@ -2206,6 +2306,16 @@ namespace DesktopAICompanion
             {
                 RemovalSurvey survey = SurveyRemoval(id, libraryRoot, seams, outcome, true);
                 if (survey == null) return outcome;
+                // A cancel finishes what an interrupted install or removal started; it never uninstalls a companion an
+                // update left pending (N-audit-1201-F-C36). That record still holds every row of the committed install,
+                // the main file's included, so a cancel would remove the installed companion with no question. Decided
+                // here, under the lease and after recovery, from the record as it is now.
+                if (string.Equals(operation, "cancel", StringComparison.Ordinal) && survey.Record.Pending != null &&
+                    string.Equals(survey.Record.Pending.Operation, "update", StringComparison.Ordinal))
+                {
+                    outcome.Refusal = UpdatePendingText(survey.Entry);
+                    return outcome;
+                }
                 if (ask != null)
                 {
                     // The question is asked outside the lease (a modal dialog need not hold it); under the lease again,
@@ -2385,6 +2495,10 @@ namespace DesktopAICompanion
             }
             else
             {
+                // The record family's own leftovers from a stopped write go with the record, first, so the folder can go
+                // too (N-audit-1201-F-C45); one that stays keeps the record, and with it a card that can finish this.
+                stop = RemoveStaleTemporaries(libraryRoot, entry);
+                if (stop != null) { outcome.Error = stop; return; }
                 if (guard.Expected.State == CatalogFileState.Hashed)
                 {
                     stop = guard.RemoveIfMine();

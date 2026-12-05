@@ -116,6 +116,7 @@ namespace DesktopAICompanion
             bool ok = true;
             const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
             const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
+            const string keptOnScreen = "dp-wpf-cat-kept-on-screen", goneFromScreen = "dp-wpf-cat-gone-from-screen", updating = "dp-wpf-cat-updating";
             var created = new List<string>();
             var informed = new List<string>();
             Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
@@ -260,6 +261,67 @@ namespace DesktopAICompanion
                     (setErrorSaid.Length == 0 || setErrorSaid.IndexOf("was set aside as " + setErrorAsked.SetAsideAs, StringComparison.Ordinal) >= 0) &&
                     plainErrorStatus.StartsWith("Couldn't finish downloading Plain error", StringComparison.Ordinal));
 
+                // N-audit-1201-F-C43: an uninstall that keeps the main file the user edited keeps the companion, as its question
+                // promises, so its companions stay on the screen although its stamp is removed. WITNESS: an unedited one's
+                // uninstall takes them off before its file goes.
+                string keptDir = Path.Combine(library, keptOnScreen), goneDir = Path.Combine(library, goneFromScreen);
+                string installedKept = install(keptOnScreen), installedGone = install(goneFromScreen);
+                File.WriteAllBytes(Path.Combine(keptDir, "animations.xml"), edited);
+                var offScreen = new List<string>();
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate (string id)
+                { offScreen.Add(id + (File.Exists(Path.Combine(library, id, "animations.xml")) ? ":present" : ":gone")); };
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question) { return true; };
+                informed.Clear();
+                if (catalogKind(keptOnScreen)) uninstall.Invoke(pane, new object[] { keptOnScreen, "Kept" });
+                string keptSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                if (catalogKind(goneFromScreen)) uninstall.Invoke(pane, new object[] { goneFromScreen, "Gone" });
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = null;
+                ok &= Check(sb, "catalog uninstall (pane): F-C43 an uninstall that keeps the edited main file leaves its companions on the screen (" +
+                    (installedKept ?? "installed") + "; taken off: " + string.Join(", ", offScreen.ToArray()) + ")",
+                    installedKept == null && !offScreen.Exists(s => s.StartsWith(keptOnScreen + ":", StringComparison.Ordinal)) &&
+                    CompanionProvenance.HashFile(Path.Combine(keptDir, "animations.xml")) == CompanionProvenance.HashBytes(edited) &&
+                    !File.Exists(Path.Combine(keptDir, "catalog.sha256")) && keptSaid.IndexOf("is still installed", StringComparison.Ordinal) >= 0);
+                ok &= Check(sb, "catalog uninstall (pane): F-C43 WITNESS an uninstall that removes the main file takes its companions off the screen first (" +
+                    (installedGone ?? "installed") + "; taken off: " + string.Join(", ", offScreen.ToArray()) + ")",
+                    installedGone == null && offScreen.Contains(goneFromScreen + ":present") && !Directory.Exists(goneDir));
+
+                // N-audit-1201-F-C36: the card of an update that did not finish says Update again finishes it and offers the
+                // uninstall, which asks, never "Remove what it left": a no keeps the installed companion as it was committed.
+                string updatingDir = Path.Combine(library, updating);
+                string installedUpdating = install(updating);
+                string committed = CompanionProvenance.HashFile(Path.Combine(updatingDir, "animations.xml"));
+                var updatingPet = new CatalogCompanion { Id = updating, Name = updating, Sha256 = CompanionProvenance.HashBytes(edited) };
+                TickInstallPlan updatingPlan = CatalogTickInstall.PlanInstall(updatingPet, null, library, null, true);
+                TickInstallOutcome updatingStop = CatalogTickInstall.Execute(updatingPlan, new Dictionary<string, byte[]> { { "", edited } },
+                    CatalogConsent.To(updatingPlan), library, null, new CatalogSeams
+                    {
+                        Fault = delegate (string step) { if (step == "write:" + updating) throw new IOException("injected stop at the main file's write"); },
+                    });
+                paneType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(pane, null);
+                var updatingGrid = (Panel)paneType.GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+                FrameworkElement updatingCard = null;
+                // The unfinished card of the entry, by its id in either wording, so a card that went back to the removal is
+                // still found and clicked.
+                foreach (UIElement child in updatingGrid.Children)
+                    if (TextOf(child).Exists(t => t.IndexOf("update of “" + updating + "”", StringComparison.Ordinal) >= 0))
+                        updatingCard = child as FrameworkElement;
+                bool updatingWorded = updatingCard != null && TextOf(updatingCard).Exists(t =>
+                    t.IndexOf("An update of “" + updating + "” did not finish. Update again finishes it", StringComparison.Ordinal) >= 0);
+                List<string> updatingButtons = ButtonsIn(updatingCard);
+                Button updatingAction = FirstButton(updatingCard);
+                var updatingAsked = new List<string>();
+                DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question) { updatingAsked.Add(question); return false; };
+                if (updatingAction != null)
+                    updatingAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                ok &= Check(sb, "catalog uninstall (pane): F-C36 an update that did not finish offers the uninstall, which asks, and a no keeps the companion (" +
+                    (installedUpdating ?? "installed") + "; " + (updatingStop.Error ?? "not stopped") + "; buttons " + string.Join(", ", updatingButtons.ToArray()) +
+                    "; asked " + updatingAsked.Count + ")",
+                    installedUpdating == null && !updatingStop.Complete && updatingCard != null && updatingWorded && updatingButtons.Count == 1 &&
+                    updatingButtons[0] == "Uninstall" && updatingAsked.Count == 1 &&
+                    updatingAsked[0].IndexOf("Uninstall “" + updating + "”?", StringComparison.Ordinal) == 0 &&
+                    CompanionProvenance.HashFile(Path.Combine(updatingDir, "animations.xml")) == committed &&
+                    CatalogTickInstall.HasPending(updating, library));
+
                 // A plain folder's uninstall refused because another instance holds the library's lease leaves the type's
                 // companions on the screen; admitted, it takes them off before the folder goes.
                 string plainDir = Path.Combine(library, plain);
@@ -349,6 +411,20 @@ namespace DesktopAICompanion
                 if (d != null) found.AddRange(ButtonsIn(d));
             }
             return found;
+        }
+
+        /// <summary>The first Button under <paramref name="root"/>, by the logical tree, or null.</summary>
+        private static Button FirstButton(DependencyObject root)
+        {
+            if (root == null) return null;
+            var button = root as Button;
+            if (button != null) return button;
+            foreach (object child in LogicalTreeHelper.GetChildren(root))
+            {
+                Button found = FirstButton(child as DependencyObject);
+                if (found != null) return found;
+            }
+            return null;
         }
 
         private static TextBox FirstTextBox(DependencyObject root)

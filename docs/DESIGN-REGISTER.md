@@ -8830,7 +8830,15 @@ Decisions a later reader could take for defects:
   record outlives every folder it names: when anything survives it stays as a TOMBSTONE (installed and
   pending null, no rows, the surviving ids released), shown as its own card with Show what was kept and Clear. If the
   user deletes the tombstone or its folder by hand while a kept helper survives, nothing on disk names that helper and
-  it becomes NotCatalog: the app cannot tell it from a hand-placed pet, because the user removed the evidence.
+  it becomes NotCatalog: the app cannot tell it from a hand-placed pet, because the user removed the evidence. A
+  stopped record write's temporary files (`.<record-family file>.<32 hex>.tmp`, the shape WriteIfUnchanged makes, no
+  other) go with the record, before it and each through the handle that proves its bytes, so the folder can go too; one
+  that cannot goes nowhere and keeps the record and its card (N-audit-1201-F-C45). A type leaves the screen only when
+  its folder's animations.xml is among the removals, so an uninstall that keeps an edited main file, as its question
+  says, keeps its companions running (N-audit-1201-F-C43). A cancel (the unfinished card's Remove what it left) finishes
+  an interrupted install or removal and clears a tombstone; it never uninstalls a companion an update left pending, whose
+  record still holds every row of the committed install: CatalogTickInstall.Cancel refuses it, naming Update again and
+  Uninstall, and that card offers Uninstall, which asks (N-audit-1201-F-C36).
 - QUESTIONS REMAIN FOR TWO THINGS ONLY: replacing a file the app cannot show it wrote (one question naming every such
   file with what was observed in it; the yes is bound to those observations and the old bytes are kept as
   `<name>.kept-<n>`), and setting a damaged record aside (bound to the record's bytes; a record that is unreadable is
@@ -8859,7 +8867,14 @@ Decisions a later reader could take for defects:
   callback and before every write, removal, set-aside and commit (RecordGuard). A replace persists its intent first;
   after a crash a fresh engine reconciles: only the app's own verified old bytes may go, an approved file's old bytes
   are always kept, a member mismatch drops that file's row, and a record replace that displaced another writer's record
-  leaves the durable `catalog.install.json.conflict` marker, after which nothing is removed until a set-aside.
+  leaves the durable `catalog.install.json.conflict` marker, after which nothing is removed until a set-aside. A record
+  replace that finished and was stopped before its intent went (the record at the intent's new bytes, the backup gone,
+  no `catalog.install.json.kept-<n>` in the folder) is settled by removing only the intent, because settling the app's
+  own verified old record removes its backup first; with a kept record copy there, the same state is what a displacing
+  replace leaves before its marker, so it stays a conflict (N-audit-1201-F-C35). A member's row is not settled that way:
+  a stop between a member's write and its row leaves that file unproven, by design (4.1 item 5). A backup name a row
+  or an intent gives is judged by the held folder's own name rule, so one Windows forbids is damage, never a throw
+  (N-audit-1201-F-C44).
 - ONE LEASE PER LIBRARY, ACROSS PROCESSES (Codex B's round-two review: two app processes on one entry produced outcomes
   no sequence of them can). `CatalogTickInstall.AcquireLease` is CrossSessionLock (a current-user Global mutex and a
   file lease at `<library>.locks\library.lock`, outside the library), held from an operation's first look at the files

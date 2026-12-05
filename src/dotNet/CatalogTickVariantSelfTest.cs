@@ -28,6 +28,8 @@ namespace DesktopAICompanion
             catch (Exception ex) { check("tick variant: the parse checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
             try { Floors(check); }
             catch (Exception ex) { check("tick variant: the floor checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
+            try { HotspotCulture(check); }
+            catch (Exception ex) { check("tick variant: the hotspot culture checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
             try { Library(check); }
             catch (Exception ex) { check("tick variant: the library checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
             try { Files(check); }
@@ -141,6 +143,76 @@ namespace DesktopAICompanion
                   CatalogTickInstall.Choose(pet, "2.0") == variant);
             check("tick variant: WITNESS an entry with no variant installs its classic file on any host",
                   CatalogTickInstall.Choose(new CatalogCompanion { Id = "fox" }, "99.0.0") == null);
+        }
+
+        // ---- a member's hotspot pairs, whatever the user's culture (N-audit-1201-F-C42) ----------------------------------
+
+        /// <summary>
+        /// Every downloaded member is validated before it is installed (CheckMembers), and a tick member's hotspot "x,y" must
+        /// be read there as the emitter writes it and the compiler reads it: in the invariant culture. Culture witnesses
+        /// first (ar-EG's own parse refuses an ASCII "-8", sv-SE's reads a U+2212 "-8"), set on this thread only and put
+        /// back in a finally. One check per coordinate, so reverting either parse fails its own.
+        /// </summary>
+        private static void HotspotCulture(Action<string, bool> check)
+        {
+            XmlData.RootNode classic;
+            string error;
+            if (!CompanionXmlValidator.TryParse(Properties.Resources.animations, out classic, out error))
+            {
+                check("tick variant: the bundled pet parses, so the hotspot documents can be built (" + error + ")", false);
+                return;
+            }
+            Func<string, string> withHotspot = delegate (string origin)
+            {
+                XmlData.RootNode r = SecuritySelfTest.TickFixture(classic);
+                r.Header.Features += " hotspots";
+                r.Animations.Animation[2].Act.Variants.Variant[0].Hotspots = new XmlData.HotspotsNode
+                {
+                    Hotspot = new[] { new XmlData.HotspotNode { Shape = "rect", Origin = origin, Size = "16,16" } },
+                };
+                return SecuritySelfTest.Serialize(r);
+            };
+            // Null when the document is valid under <culture>, else the validator's refusal.
+            Func<string, string, string> under = delegate (string culture, string origin)
+            {
+                System.Globalization.CultureInfo before = System.Globalization.CultureInfo.CurrentCulture;
+                try
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = culture.Length == 0
+                        ? System.Globalization.CultureInfo.InvariantCulture : System.Globalization.CultureInfo.GetCultureInfo(culture);
+                    XmlData.RootNode parsed;
+                    string refusal;
+                    return CompanionXmlValidator.TryParse(withHotspot(origin), out parsed, out refusal) ? null : (refusal ?? "refused");
+                }
+                finally { System.Globalization.CultureInfo.CurrentCulture = before; }
+            };
+            string minus = ((char)0x2212).ToString();
+            bool arabicRefuses, swedishReads;
+            System.Globalization.CultureInfo saved = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                int ignored;
+                System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ar-EG");
+                arabicRefuses = !int.TryParse("-8", out ignored);
+                System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("sv-SE");
+                swedishReads = int.TryParse(minus + "8", out ignored) && ignored == -8;
+            }
+            finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+            string plainInvariant = under("", "8,8"), plainArabic = under("ar-EG", "8,8"), plainSwedish = under("sv-SE", "8,8");
+            check("tick variant: WITNESS ar-EG's own parse refuses an ASCII -8, sv-SE's reads a U+2212 -8, and a hotspot at 8,8 validates under both (" +
+                  (plainInvariant ?? "valid") + "; " + (plainArabic ?? "valid") + "; " + (plainSwedish ?? "valid") + ")",
+                  arabicRefuses && swedishReads && plainInvariant == null && plainArabic == null && plainSwedish == null);
+            const string named = "has a hotspot whose origin or size is not 'x,y'";
+            string arabicX = under("ar-EG", "-8,0"), swedishX = under("sv-SE", minus + "8,0");
+            check("tick variant: a hotspot x of -8 validates under ar-EG, and one written with U+2212 is refused by name under sv-SE (" +
+                  (arabicX ?? "valid") + "; " + (swedishX ?? "valid") + ")",
+                  arabicX == null && swedishX != null && swedishX.IndexOf(named, StringComparison.Ordinal) >= 0);
+            string arabicY = under("ar-EG", "0,-8"), swedishY = under("sv-SE", "0," + minus + "8");
+            check("tick variant: a hotspot y of -8 validates under ar-EG, and one written with U+2212 is refused by name under sv-SE (" +
+                  (arabicY ?? "valid") + "; " + (swedishY ?? "valid") + ")",
+                  arabicY == null && swedishY != null && swedishY.IndexOf(named, StringComparison.Ordinal) >= 0);
+            check("tick variant: the hotspot checks put the thread's culture back (" + System.Globalization.CultureInfo.CurrentCulture.Name + ")",
+                  System.Globalization.CultureInfo.CurrentCulture.Equals(saved));
         }
 
         // ---- the library: ids, checks, install, freshness, replace, uninstall ----------------------------------------

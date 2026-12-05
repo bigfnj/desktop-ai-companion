@@ -1485,6 +1485,173 @@ namespace DesktopAICompanion
                   (reserved == null ? "not run" : reserved.Error ?? reserved.Refusal ?? "finished") + "; " + reservedKind + ")",
                   reserved != null && reserved.Complete && reservedRecord != null && reservedRecord.Released.Contains(HelperId) &&
                   reservedKind.Kind == CatalogKind.Member && reservedKind.Entry == EntryId && sha(helperFile) == shaOf(f.Edited));
+
+            AuditSlice5(check, f, plan, run, faultAt, yes, fresh, clear, reset);
+            clear();
+        }
+
+        /// <summary>
+        /// The catalog half of audit slice 5 (marathon-1201 lane w2-catalog): a finished record write stopped before its
+        /// intent went (N-audit-1201-F-C35), a cancel of an update left pending (F-C36), a backup name Windows forbids
+        /// (F-C44), and a stopped record write's temporary file at an uninstall (F-C45). Each leg starts from a known library.
+        /// </summary>
+        private static void AuditSlice5(Action<string, bool> check, RuleFixture f, Func<CatalogTickVariant, TickInstallPlan> plan,
+            Func<TickInstallPlan, Dictionary<string, byte[]>, CatalogSeams, TickInstallOutcome> run, Func<string, CatalogSeams> faultAt,
+            Func<string, bool> yes, Action fresh, Action clear, Action reset)
+        {
+            string library = f.Library;
+            string mainDir = Path.Combine(library, EntryId);
+            string mainFile = Path.Combine(mainDir, "animations.xml");
+            string stampFile = Path.Combine(mainDir, "catalog.sha256");
+            string helperDir = Path.Combine(library, HelperId);
+            string helperFile = Path.Combine(helperDir, "animations.xml");
+            string recordFile = Path.Combine(mainDir, CatalogTickInstall.RecordFileName);
+            string intentFile = Path.Combine(mainDir, CatalogTickInstall.IntentFileName);
+            string markerFile = Path.Combine(mainDir, CatalogTickInstall.ConflictFileName);
+            Func<string, string> sha = delegate (string path) { return File.Exists(path) ? CompanionProvenance.HashFile(path) : "missing"; };
+            var utf8 = new UTF8Encoding(false);
+
+            // ---- F-C35: the record at the intent's new bytes, its backup gone: the write finished ----------------------------
+            // RecordGuard.Write settles the backup of the app's own record (removing it) and only then removes the intent, and
+            // Reconcile's clean case does the same; a stop between the two leaves exactly this, written here as IntentBytes
+            // writes an intent, naming a backup that does not exist and the record's own hash.
+            Action<string> intentFor = delegate (string newSha)
+            {
+                File.WriteAllBytes(intentFile, CatalogTickInstall.IntentBytes(new CatalogReplaceIntent
+                {
+                    Backup = "." + CatalogTickInstall.RecordFileName + "." + Guid.NewGuid().ToString("N") + ".replaced",
+                    Expected = new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = new string('e', 64) },
+                    NewSha = newSha,
+                }));
+            };
+            reset();
+            string c35Record = sha(recordFile);
+            intentFor(c35Record);
+            fresh();
+            string c35Settled = CatalogTickInstall.Reconcile(EntryId, library, null, null);
+            fresh();
+            CatalogEntryKind c35Kind = CatalogTickInstall.KindOf(EntryId, library);
+            check("catalog install: F-C35 a finished record write stopped before its intent went is settled: only the intent goes, and the entry reads as recorded (" +
+                  (c35Settled ?? "settled") + "; " + c35Kind + ")",
+                  c35Settled == null && c35Kind.Kind == CatalogKind.Recorded && !File.Exists(intentFile) && !File.Exists(markerFile) &&
+                  sha(recordFile) == c35Record && File.Exists(mainFile) && File.Exists(helperFile));
+            // The same state beside a kept copy of a record is what a replace that displaced another writer's record leaves
+            // when stopped between renaming those bytes aside and turning its intent into the conflict marker: it stays a
+            // conflict, the kept copy untouched.
+            reset();
+            File.WriteAllText(recordFile + ".kept-1", "{ another writer's record }");
+            intentFor(sha(recordFile));
+            fresh();
+            string c35KeptSettled = CatalogTickInstall.Reconcile(EntryId, library, null, null);
+            fresh();
+            CatalogEntryKind c35KeptKind = CatalogTickInstall.KindOf(EntryId, library);
+            check("catalog install: F-C35 the same state beside a kept copy of a record stays a conflict, as a stopped displacing replace must (" +
+                  (c35KeptSettled ?? "settled") + "; " + c35KeptKind + ")",
+                  c35KeptSettled == null && c35KeptKind.Kind == CatalogKind.Damaged && File.Exists(markerFile) && !File.Exists(intentFile) &&
+                  File.Exists(recordFile + ".kept-1") && File.ReadAllText(recordFile + ".kept-1") == "{ another writer's record }");
+
+            // ---- F-C36: a cancel never uninstalls a companion an update left pending ------------------------------------------
+            // A release whose main member changed, stopped at the main member's write: the update is pending, every row of the
+            // committed install still in the record.
+            byte[] main2 = utf8.GetBytes(utf8.GetString(f.Main) + "\n<!-- release 2 of the main member -->");
+            var updated = new List<KeyValuePair<string, byte[]>>
+            {
+                new KeyValuePair<string, byte[]>(MainKey, main2), new KeyValuePair<string, byte[]>(HelperKey, f.Helper),
+            };
+            CatalogTickVariant update = VariantOf("1.13.0", PackId, updated);
+            reset();
+            string c36Committed = sha(mainFile);
+            TickInstallOutcome c36Stop = run(plan(update), BytesOf(updated), faultAt("write:" + EntryId));
+            fresh();
+            List<CatalogUnfinished> c36Listed = CatalogTickInstall.UnfinishedInstalls(library);
+            TickInstallOutcome c36Cancel = CatalogTickInstall.Cancel(EntryId, library, null);
+            string c36Text = CatalogTickInstall.CancelText(EntryId, c36Cancel, library);
+            check("catalog install: F-C36 a cancel of an update left pending removes nothing and names Update again (" +
+                  string.Join(", ", c36Listed.ConvertAll(u => u.Id + " " + u.State + " " + u.Reason).ToArray()) + "; " + c36Text.Split('\n')[0] + ")",
+                  !c36Stop.Complete && c36Listed.Exists(u => u.Id == EntryId && u.State == CatalogUnfinishedState.Pending && u.Reason == "update") &&
+                  !c36Cancel.Complete && c36Cancel.Removed.Count == 0 && c36Cancel.Error == null && c36Cancel.Refusal != null &&
+                  c36Cancel.Refusal.IndexOf("Update again", StringComparison.Ordinal) >= 0 && c36Text.IndexOf("Update again", StringComparison.Ordinal) >= 0 &&
+                  sha(mainFile) == c36Committed && File.Exists(helperFile) && File.Exists(stampFile) &&
+                  CatalogTickInstall.HasPending(EntryId, library));
+            // WITNESS: the uninstall the refusal names, which asks, still removes a companion an update left pending.
+            reset();
+            run(plan(update), BytesOf(updated), faultAt("write:" + EntryId));
+            fresh();
+            TickInstallOutcome c36Uninstall = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            check("catalog install: F-C36 WITNESS an uninstall, which asks, removes a companion an update left pending (" +
+                  (c36Uninstall.Error ?? c36Uninstall.Refusal ?? "finished") + ")",
+                  c36Uninstall.Complete && !Directory.Exists(mainDir) && !Directory.Exists(helperDir));
+
+            // ---- F-C44: a backup name Windows forbids -------------------------------------------------------------------------
+            // Two damaged inputs: a record whose replace row names ".x<y.replaced", and an intent that names it. Each is set up
+            // afresh before each operation, so every operation meets the damage as it was written.
+            Action rowDamage = delegate
+            {
+                reset();
+                JsonObject rec = (JsonObject)JsonNode.Parse(File.ReadAllText(recordFile));
+                rec["pending"] = new JsonObject
+                {
+                    ["operation"] = "update",
+                    ["planned"] = new JsonArray(),
+                    ["replacing"] = new JsonArray(new JsonObject
+                    {
+                        ["file"] = EntryId + "/animations.xml", ["backup"] = ".x<y.replaced", ["oldSha256"] = new string('a', 64),
+                        ["newSha256"] = new string('b', 64), ["oldProof"] = "row",
+                    }),
+                };
+                File.WriteAllText(recordFile, rec.ToJsonString());
+                fresh();
+            };
+            Action intentDamage = delegate
+            {
+                reset();
+                File.WriteAllText(intentFile, "{\"backup\":\".x<y.replaced\",\"oldSha256\":\"" + new string('a', 64) + "\",\"newSha256\":\"" + sha(recordFile) + "\"}");
+                fresh();
+            };
+            Func<Action, string> damagedEverywhere = delegate (Action damage)
+            {
+                var wrong = new List<string>();
+                damage();
+                TickInstallOutcome u = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+                if (!u.Damaged || u.Error != null || u.Removed.Count > 0) wrong.Add("uninstall " + (u.Error ?? (u.Damaged ? "damaged" : "not damaged")));
+                damage();
+                TickInstallOutcome c = CatalogTickInstall.Cancel(EntryId, library, null);
+                if (!c.Damaged || c.Error != null || c.Removed.Count > 0) wrong.Add("cancel " + (c.Error ?? (c.Damaged ? "damaged" : "not damaged")));
+                damage();
+                try
+                {
+                    TickInstallPlan p = plan(f.Variant);
+                    if (p.RecordProblem == null || p.SetAsideFile == null) wrong.Add("plan offers no set-aside (" + (p.RecordProblem ?? "no problem") + ")");
+                }
+                catch (Exception ex) { wrong.Add("plan threw " + ex.GetType().Name + ": " + ex.Message); }
+                if (!File.Exists(mainFile) || !File.Exists(helperFile)) wrong.Add("a file was removed");
+                return wrong.Count == 0 ? null : string.Join("; ", wrong.ToArray());
+            };
+            string c44Row = damagedEverywhere(rowDamage);
+            check("catalog install: F-C44 a record whose replace row names a backup Windows forbids is damaged: uninstall and cancel say so, and a plan offers the set-aside (" +
+                  (c44Row ?? "as designed") + ")", c44Row == null);
+            string c44Intent = damagedEverywhere(intentDamage);
+            check("catalog install: F-C44 an intent naming a backup Windows forbids is a conflict: uninstall and cancel say damaged, and a plan offers the set-aside (" +
+                  (c44Intent ?? "as designed") + ")", c44Intent == null);
+
+            // ---- F-C45: a stopped record write's temporary file goes with the record ---------------------------------------------
+            // Each as WriteIfUnchanged names its temporary file: "." + the record family file + "." + a GUID + ".tmp".
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, "." + CatalogTickInstall.RecordFileName + "." + Guid.NewGuid().ToString("N") + ".tmp"), "{ a record write stopped part way");
+            File.WriteAllText(Path.Combine(mainDir, "." + CatalogTickInstall.IntentFileName + "." + Guid.NewGuid().ToString("N") + ".tmp"), "{ an intent write stopped part way");
+            TickInstallOutcome c45 = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            List<CatalogUnfinished> c45Left = CatalogTickInstall.UnfinishedInstalls(library);
+            check("catalog install: F-C45 an uninstall removes a stopped record write's temporary files with the record, so no damaged card stays (" +
+                  (c45.Error ?? c45.Refusal ?? "finished") + "; " + string.Join(", ", c45Left.ConvertAll(u => u.Id + " " + u.State + " " + u.Reason).ToArray()) + ")",
+                  c45.Complete && !c45.Tombstone && !Directory.Exists(mainDir) && !Directory.Exists(helperDir) && c45Left.Count == 0);
+            // WITNESS: only that shape is the app's temporary file; a near miss is not removed.
+            reset();
+            string nearMiss = Path.Combine(mainDir, "." + CatalogTickInstall.RecordFileName + ".0123456789abcdef.tmp");
+            File.WriteAllText(nearMiss, "not the app's");
+            TickInstallOutcome c45Near = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            check("catalog install: F-C45 WITNESS a record-family name that is not a temporary file's shape is never removed (" +
+                  (c45Near.Error ?? c45Near.Refusal ?? "finished") + ")",
+                  c45Near.Complete && File.Exists(nearMiss) && File.ReadAllText(nearMiss) == "not the app's" && !File.Exists(mainFile));
             clear();
         }
     }

@@ -972,9 +972,18 @@ namespace DesktopAICompanion
 
         internal static void CheckName(string name)
         {
-            if (string.IsNullOrEmpty(name) || name == "." || name == ".." ||
-                name.IndexOfAny(new[] { '\\', '/', ':' }) >= 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            if (!IsSingleName(name))
                 throw new ArgumentException("\"" + (name ?? "") + "\" is not a single file name.", "name");
+        }
+
+        /// <summary>Whether <paramref name="name"/> is a name <see cref="CheckName"/> accepts: one path segment, not "." or
+        /// "..", with no separator, no colon and no character Windows forbids in a file name. A name read from a record or
+        /// an intent is judged by this before any folder is asked for it, so a damaged one is refused, never thrown on
+        /// (N-audit-1201-F-C44).</summary>
+        internal static bool IsSingleName(string name)
+        {
+            return !string.IsNullOrEmpty(name) && name != "." && name != ".." &&
+                name.IndexOfAny(new[] { '\\', '/', ':' }) < 0 && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
         }
 
         /// <summary>The exclusive open a removal or rename proves through: GENERIC_READ | DELETE, no sharing, the link itself.

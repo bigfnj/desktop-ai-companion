@@ -784,12 +784,18 @@ namespace DesktopAICompanion
             Require(declared, CompanionFormatFeatures.Statements, program.UsesStatements, where + " statements");
         }
 
+        /// <summary>A hotspot's "x,y", read as the emitter writes it and the compiler reads it (TickModel.ParsePair): integers
+        /// in the invariant culture. Read in the user's culture, an ASCII "-8" was refused wherever the minus sign starts
+        /// with a bidi mark (ar-EG among some 57 cultures), and a U+2212 minus passed here in sv-SE and then threw at
+        /// compile instead of being refused by name (N-audit-1201-F-C42).</summary>
         private static bool IsPair(string value)
         {
             if (string.IsNullOrEmpty(value)) return false;
             string[] parts = value.Split(',');
             int x, y;
-            return parts.Length == 2 && int.TryParse(parts[0].Trim(), out x) && int.TryParse(parts[1].Trim(), out y)
+            return parts.Length == 2
+                && int.TryParse(parts[0].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out x)
+                && int.TryParse(parts[1].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out y)
                 && x >= -4096 && x <= 4096 && y >= -4096 && y <= 4096;
         }
 
