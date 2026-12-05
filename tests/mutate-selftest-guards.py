@@ -34191,7 +34191,9 @@ CASES += (
      b"                if (shown == null)\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      ("captions reader: held region: a held region whose window is no longer among Teams' windows",
-      "captions reader: held region: a window holding a second captions region, added while one is held")),
+      "captions reader: held region: a window holding a second captions region, added while one is held",
+      # R5: the zero-match successor of f1 is a window change too
+      "captions reader: held region: a held region whose window is replaced by one with no captions region")),
     # ---- round 2 (the cold review's findings 1 to 3) ----
     # Search drops the held region for every caller. Without it, a search at a window change that finds two regions
     # leaves the old one held, and the next read inside the interval returns its lines (f2's read at 2 s); the existing
@@ -34202,7 +34204,34 @@ CASES += (
      b"            _ambiguous = false;\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      ("captions reader: held region: a window holding a second captions region, added while one is held",
-      "captions reader: uniqueness: a second region appearing beside a held one")),
+      "captions reader: uniqueness: a second region appearing beside a held one",
+      # R5: and after a window change whose search finds no region (f1b)
+      "captions reader: held region: a held region whose window is replaced by one with no captions region")),
+    # R5 (Codex C's review of 48c9a892): the narrower regression, the clear moved below the zero-region early return. A
+    # search that finds two regions, or one, still drops (or replaces) the hold; only a search that finds none keeps the
+    # old one, and only f1b reads again after such a search with the windows unchanged.
+    ("remembrance caption held: a search that finds no region keeps the old held region",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            _held = null;\n"
+     b"            _ambiguous = false;\n"
+     b"            _failed = null;\n"
+     b"            var regions = new List<Region>();\n"
+     b"            foreach (AutomationElement window in windows)\n"
+     b"                foreach (Profile profile in _profiles)\n"
+     b"                    foreach (AutomationElement found in Locate(window, profile))\n"
+     b"                        AddRegion(regions, found, profile);\n"
+     b"            if (regions.Count == 0) return CaptionRead.NoneShowing();\n",
+     b"            _ambiguous = false;\n"
+     b"            _failed = null;\n"
+     b"            var regions = new List<Region>();\n"
+     b"            foreach (AutomationElement window in windows)\n"
+     b"                foreach (Profile profile in _profiles)\n"
+     b"                    foreach (AutomationElement found in Locate(window, profile))\n"
+     b"                        AddRegion(regions, found, profile);\n"
+     b"            if (regions.Count == 0) return CaptionRead.NoneShowing();\n"
+     b"            _held = null;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: held region: a held region whose window is replaced by one with no captions region"),
     # A window identity that cannot be told searches at every read (seam: WindowRuntimeIdForDiagnostics).
     ("remembrance caption held: an unknown window set is compared like a known one",
      os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),

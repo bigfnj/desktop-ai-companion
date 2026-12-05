@@ -331,7 +331,10 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
 
         /// <summary>Test seam: a window's RuntimeId as <see cref="WindowSet"/> reads it, in place of GetRuntimeId, so the
         /// self-test can make it throw ElementNotAvailableException or come back empty, which a live window's does not.
-        /// Null in the shipped module.</summary>
+        /// NULL DURING ORDINARY CAPTURE: nothing but the module self-test sets it (CaptionSelfCheck.UnknownWindowSearches,
+        /// which puts it back to null in a finally). It is static, so while that self-test runs, a second reader in the same
+        /// loaded instance of this assembly would see the override too; isolating concurrent readers would need it to be
+        /// an instance dependency instead.</summary>
         internal static Func<AutomationElement, int[]> WindowRuntimeIdForDiagnostics;
 
         private static CaptionRead Ambiguous() { return CaptionRead.Unreadable(CaptionRead.AmbiguousWhy, ""); }

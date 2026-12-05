@@ -429,8 +429,10 @@ namespace DesktopAICompanion.RemembranceModule
         /// <summary>
         /// A source holding <paramref name="window"/>'s region, then reading with every window's RuntimeId read through
         /// <paramref name="runtimeId"/> (<see cref="TeamsCaptionSource.WindowRuntimeIdForDiagnostics"/>): at 1 s, and at 2 s
-        /// after the region is taken out of the window. True when both reads searched: the region read at 1 s, and "none
-        /// showing" at 2 s, where a held read would have the element WPF keeps answering for, with no children.
+        /// after the region is taken out of the window. THE 1 S READ IS SETUP: it makes the unknown set the one the last
+        /// search recorded, and it cannot tell a search from a held read (both return the line). THE 2 S READ IS THE PROOF:
+        /// the second unknown set in a row must still search, so it is "none showing", where a held read would get the
+        /// element WPF keeps answering for, with no children. True when the setup read the line and the proof read none.
         /// </summary>
         private static bool UnknownWindowSearches(SyntheticCaptionsWindow window, TeamsCaptionSource.Profile[] profiles,
             Func<UIA.AutomationElement, int[]> runtimeId, string held, out string said)
@@ -454,7 +456,8 @@ namespace DesktopAICompanion.RemembranceModule
                 TeamsCaptionSource.WindowRuntimeIdForDiagnostics = null;
                 window.RestoreRegion();
             }
-            said = "at 1 s " + Describe(first) + "; at 2 s, the region taken out, " + Describe(gone) + "; held before " + Describe(known);
+            said = "the second unknown read in a row, at 2 s, the region taken out: " + Describe(gone) + "; setup: the first unknown read, at 1 s, " +
+                   Describe(first) + ", held before " + Describe(known);
             return OneLine(known, held) && OneLine(first, held) && gone != null && gone.Kind == CaptionReadKind.NoneShowing;
         }
 
@@ -572,6 +575,29 @@ namespace DesktopAICompanion.RemembranceModule
                       Describe(alive),
                     OneLine(fHeld, Held) && OneLine(alive, Held) && OneLine(moved, Other));
 
+                // (f1b) the zero-match successor of f1: the held region's window is replaced by one with no captions region
+                // (the Teams-shaped window, which holds no list), while the former window is still alive and holding text.
+                // The search at the change finds nothing; the read after it, the windows now unchanged, must find nothing
+                // too, never the former region's line. Here no new region overwrites the hold, so only the search's own
+                // clear of the held region keeps the old one from coming back.
+                TimeSpan zNow = TimeSpan.Zero;
+                SyntheticCaptionsWindow[] zShown = { heldWindow };
+                var replaced = new TeamsCaptionSource(delegate { return zShown.Select(w => w.Element()).ToArray(); }, one,
+                    TeamsCaptionSource.LocateEvery, delegate { return false; }, delegate { return zNow; });
+                CaptionRead zHeld = ReadOnPool(replaced);
+                zShown = new[] { teams };
+                zNow = TimeSpan.FromSeconds(1);
+                CaptionRead zAtChange = ReadOnPool(replaced);
+                CaptionRead stillThere = ReadOnPool(new TeamsCaptionSource(WindowsOf(heldWindow), one, TimeSpan.Zero));
+                zNow = TimeSpan.FromSeconds(2);
+                CaptionRead zAfter = ReadOnPool(replaced);
+                check("captions reader: held region: a held region whose window is replaced by one with no captions region is none showing at " +
+                      "the change and at the read after it: at 1 s " + Describe(zAtChange) + "; at 2 s " + Describe(zAfter) + "; held before " +
+                      Describe(zHeld) + "; WITNESS the former window's element still reads between the two: " + Describe(stillThere),
+                    OneLine(zHeld, Held) && OneLine(stillThere, Held) &&
+                    zAtChange != null && zAtChange.Kind == CaptionReadKind.NoneShowing &&
+                    zAfter != null && zAfter.Kind == CaptionReadKind.NoneShowing);
+
                 // (f2) a window holding a second captions region joins Teams' windows while one is held.
                 TimeSpan gNow = TimeSpan.Zero;
                 SyntheticCaptionsWindow[] gShown = { heldWindow };
@@ -641,15 +667,15 @@ namespace DesktopAICompanion.RemembranceModule
                     FailedWith(eThrown, "InvalidOperationException") && eNone != null && eNone.Kind == CaptionReadKind.NoneShowing &&
                     eAfter != null && eAfter.Kind == CaptionReadKind.NoneShowing);
 
-                // (g1, g2) a window identity that cannot be told: every read searches, even twice in a row with the same
-                // unknown set, so a region taken out between two such reads is "none showing", never the held element read
-                // again (WPF keeps answering for it, with no children).
+                // (g1, g2) a window identity that cannot be told: the second unknown read in a row still searches, so a region
+                // taken out between the two is "none showing", never the held element read again (WPF keeps answering for
+                // it, with no children). The first unknown read is setup only: a search and a held read both return its line.
                 bool unreadable = UnknownWindowSearches(heldWindow, one, delegate { throw new UIA.ElementNotAvailableException(); }, Held, out said);
-                check("captions reader: held region: a window whose RuntimeId cannot be read makes every read search at once, never the held " +
-                      "region alone: " + said, unreadable);
+                check("captions reader: held region: a window whose RuntimeId cannot be read, the second such read in a row, still searches " +
+                      "rather than reading the held region alone (the first is setup): " + said, unreadable);
                 bool empty = UnknownWindowSearches(heldWindow, one, delegate { return new int[0]; }, Held, out said);
-                check("captions reader: held region: a window whose RuntimeId comes back empty makes every read search at once, never the held " +
-                      "region alone: " + said, empty);
+                check("captions reader: held region: a window whose RuntimeId comes back empty, the second such read in a row, still searches " +
+                      "rather than reading the held region alone (the first is setup): " + said, empty);
 
                 // (b) the residual case: a second region appearing inside the same set of Teams windows is found at the next
                 // search, within one locate interval, and the held region's lines are returned until then.
