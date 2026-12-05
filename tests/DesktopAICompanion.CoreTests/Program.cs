@@ -409,43 +409,16 @@ namespace DesktopAICompanion
                 AssertPathEqual(first.ExecutableDirectory, second.ExecutableDirectory);
                 AssertPathEqual(first.DataRoot, second.DataRoot);
 
-                // The legacy candidates are anchored to the executable directory and %LOCALAPPDATA%,
-                // never to the current directory. This used to compare each candidate against
-                // <secondCwd>\DesktopAICompanion.config -- a file name LegacySettingsFiles never yields,
-                // because the legacy file is the PRE-RENAME DesktopPet.config (see TestInstalledLayouts) --
-                // so the loop could not fail on any input, including the regression its own message named
-                // (F383). Structural now, and both arms asserted: the exact anchored list when migration
-                // is enabled, and an EMPTY list when the data-root override is set in the running shell,
-                // which used to make the loop iterate nothing and say so to nobody.
-                IList<string> legacy = AppPaths.LegacySettingsFiles;
-                if (AppPaths.LegacyMigrationEnabled)
-                {
-                    AssertEqual(2, legacy.Count, "LegacySettingsFiles did not yield exactly its two anchored candidates.");
-                    string localAppData = Path.GetFullPath(
-                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-                    foreach (string candidate in legacy)
-                    {
-                        AssertEqual("DesktopPet.config", Path.GetFileName(candidate),
-                            "A legacy candidate is not the pre-rename file name: " + candidate);
-                        string parent = Path.GetDirectoryName(Path.GetFullPath(candidate));
-                        AssertFalse(
-                            parent.StartsWith(_testRoot, StringComparison.OrdinalIgnoreCase),
-                            "Legacy settings lookup trusted the current directory: " + candidate);
-                        AssertTrue(
-                            SameDirectory(parent, AppPaths.ExecutableDirectory) ||
-                            SameDirectory(parent, Path.Combine(localAppData, "DesktopPet")),
-                            "A legacy candidate is anchored to neither the executable directory nor " +
-                            "%LOCALAPPDATA%\\DesktopPet: " + candidate);
-                    }
-                }
-                else
-                {
-                    Console.WriteLine(
-                        "  NOTE: " + AppPaths.DataRootOverrideEnvironmentVariable +
-                        " is set in this shell, so the legacy list is empty by design; only that is asserted.");
-                    AssertEqual(0, legacy.Count,
-                        "LegacySettingsFiles must be empty when the data root is overridden.");
-                }
+                // Both policy states use private inputs, independent of the harness's environment.
+                IList<string> legacy = AppPaths.ResolveLegacySettingsFiles(true, executable, local);
+                AssertEqual(2, legacy.Count, "LegacySettingsFiles did not yield exactly its two anchored candidates.");
+                AssertPathEqual(Path.Combine(executable, "DesktopPet.config"), legacy[0]);
+                AssertPathEqual(Path.Combine(local, "DesktopPet", "DesktopPet.config"), legacy[1]);
+                AssertEqual(0, AppPaths.ResolveLegacySettingsFiles(false, executable, local).Count,
+                    "An overridden layout must have no legacy candidates.");
+
+                AssertEqual(AppPaths.IsDataRootOverridden ? 0 : 2, AppPaths.LegacySettingsFiles.Count,
+                    "The running application's legacy lookup must follow its data-root policy.");
             }
             finally
             {

@@ -86,14 +86,16 @@ namespace DesktopAICompanion
         /// </summary>
         public static IList<string> LegacySettingsFiles
         {
-            get
-            {
-                var result = new List<string>();
-                if (!LegacyMigrationEnabled) return result;
-                AddUnique(result, Path.Combine(ExecutableDirectory, "DesktopPet.config"));
-                AddUnique(result, Path.Combine(LocalAppData, "DesktopPet", "DesktopPet.config"));
-                return result;
-            }
+            get { return ResolveLegacySettingsFiles(LegacyMigrationEnabled, ExecutableDirectory, LocalAppData); }
+        }
+
+        internal static IList<string> ResolveLegacySettingsFiles(bool migrationEnabled, string executableDirectory, string localAppData)
+        {
+            var result = new List<string>();
+            if (!migrationEnabled) return result;
+            AddUnique(result, Path.Combine(executableDirectory, "DesktopPet.config"));
+            AddUnique(result, Path.Combine(localAppData, "DesktopPet", "DesktopPet.config"));
+            return result;
         }
 
         // The pre-1.0 roaming-root migration cluster was here: LegacyRoamingDataRoot, LegacyFortunesDirectory,

@@ -277,17 +277,20 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
             self.assertEqual(harness.main(), 0)
             self.assertEqual(list(Path(folder).iterdir()), [], "a clean run removed both run directories")
 
-    def test_guards_coretests_uses_private_temp_for_its_unoverridden_layout(self):
+    def test_guards_coretests_uses_private_temp_and_data(self):
         harness = self.harness
         with tempfile.TemporaryDirectory(prefix="guard-core-", dir=TESTS) as folder:
             caller = {"DESKTOP_AI_COMPANION_DATA_ROOT": str(Path(folder) / "parent")}
             seen = []
 
             def capture(command, *, env, **options):
-                self.assertNotIn("DESKTOP_AI_COMPANION_DATA_ROOT", env)
                 private = Path(env["TEMP"])
+                data = Path(env["DESKTOP_AI_COMPANION_DATA_ROOT"])
                 self.assertEqual(env["TMP"], str(private))
-                self.assertEqual(private.parent, Path(folder))
+                self.assertEqual(private.parent.parent, Path(folder))
+                self.assertEqual(data.parent, private.parent)
+                self.assertNotEqual(data, private)
+                self.assertTrue(data.is_dir())
                 self.assertTrue(private.is_dir())
                 seen.append(private)
                 return subprocess.CompletedProcess(command, 0, "PASS: synthetic layout\n", "")

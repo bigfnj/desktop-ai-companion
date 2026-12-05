@@ -31,7 +31,7 @@ N-fulltier-1123-04).
 
 Each run gets a private RUN_TEMP for fixed-name markers so concurrent runs grade their own
 builds (F418). Ordinary children share this TEMP and get fresh app data in RUN_DATA/d-*,
-in a sibling tree. CoreTests uses its default app layout and gets RUN_TEMP/c-* as its TEMP.
+in a sibling tree. CoreTests gets sibling temp and data directories under RUN_TEMP/c-*.
 After a zero exit the harness removes the child's folder. A nonzero exit or exception leaves
 it for the run verdict, including during timeout processing. A clean run removes both trees.
 Other runs print the paths of nonempty trees kept for inspection. RUN_TEMP holds each graded
@@ -771,9 +771,9 @@ CASES = (
     # so it could not fail on the regression its own message named (F383).
     ("the legacy settings lookup trusts the current directory",
      APPPATHS,
-     b'                AddUnique(result, Path.Combine(LocalAppData, "DesktopPet", "DesktopPet.config"));',
-     b'                AddUnique(result, Path.Combine(LocalAppData, "DesktopPet", "DesktopPet.config"));\n'
-     b'                AddUnique(result, Path.Combine(Environment.CurrentDirectory, "DesktopPet.config"));',
+     b'            AddUnique(result, Path.Combine(localAppData, "DesktopPet", "DesktopPet.config"));',
+     b'            AddUnique(result, Path.Combine(localAppData, "DesktopPet", "DesktopPet.config"));\n'
+     b'            AddUnique(result, Path.Combine(Environment.CurrentDirectory, "DesktopPet.config"));',
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "AppPaths current-directory independence"),
 
@@ -36809,9 +36809,14 @@ CASES += (
      None, None, MUTATION_UNITTESTS, None, "test_guards_main_repairs_before_it_scores"),
     ("F-A86b: the harness documentation directs CoreTests to the shared marker TEMP",
      os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
-     b'in a sibling tree. CoreTests uses its default app layout and gets RUN_TEMP/c-* as its TEMP.\n',
-     b'in a sibling tree. CoreTests uses its default app layout and the shared marker TEMP.\n',
+     b'in a sibling tree. CoreTests gets sibling temp and data directories under RUN_TEMP/c-*.\n',
+     b'in a sibling tree. CoreTests uses the shared marker TEMP.\n',
      None, None, MUTATION_UNITTESTS, None, "test_guards_documents_child_scratch_locations"),
+    ("F-A86: CoreTests loses its private application data directory",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'        child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = child_data\n',
+     b'        pass\n',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_coretests_uses_private_temp_and_data"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
@@ -37253,7 +37258,7 @@ RELEASE_PUBLICATION_PROPERTIES = ("-p:EnableSourceLink=false", "-p:EmbedUntracke
 
 
 def run_isolated_child(launch, command, *, env=None, **options):
-    """Every child except CoreTests gets fresh app data apart from TEMP. CoreTests gets fresh TEMP.
+    """Give every child fresh app data apart from TEMP. CoreTests also gets fresh TEMP.
 
     Release a successful child's folder immediately. The run owns failure and timeout evidence.
     """
@@ -37264,10 +37269,13 @@ def run_isolated_child(launch, command, *, env=None, **options):
         raise FileNotFoundError(RUN_TEMP)
     child_env = dict(base_env)
     if command == [CORETESTS_EXE]:
-        # The anchored legacy-settings check needs the default checkout layout.
-        child_env.pop("DESKTOP_AI_COMPANION_DATA_ROOT", None)
         data_root = tempfile.mkdtemp(prefix="c-", dir=RUN_TEMP)
-        child_env["TEMP"] = child_env["TMP"] = data_root
+        child_temp = os.path.join(data_root, "temp")
+        child_data = os.path.join(data_root, "data")
+        os.mkdir(child_temp)
+        os.mkdir(child_data)
+        child_env["TEMP"] = child_env["TMP"] = child_temp
+        child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = child_data
     else:
         data_root = tempfile.mkdtemp(prefix="d-", dir=RUN_DATA)
         child_env["TEMP"] = child_env["TMP"] = RUN_TEMP
@@ -37399,8 +37407,7 @@ def coretests(timeout):
     """
     if not os.path.isfile(CORETESTS_EXE):
         return None, "CoreTests exe is missing: " + CORETESTS_EXE
-    # run_isolated_child gives CoreTests private TEMP and clears the data-root override
-    # so its current-directory test checks both anchored legacy paths (F383).
+    # CoreTests uses private TEMP and app data. It exercises the legacy path policy using explicit inputs.
     proc = run_text([CORETESTS_EXE], capture_output=True, timeout=timeout, env=CHILD_ENV)
     lines = (proc.stdout or "").splitlines()
     in_failures = False
